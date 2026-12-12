@@ -19,6 +19,7 @@ func TestSSHCancelAllowsFreshAttemptBeforeOldReceipt(t *testing.T) {
 			v := New(layoutModel(), app.NewController(""), "")
 			v.sshCheck, v.sshTarget = sshEditing, "user@example.test"
 			ui := n.NewTester(v.View, 1100, 800)
+			v.Sync()
 			ui.Advance(time.Second)
 			v.checkSSHDevice()
 			old := welcomeJob(t, v.Controller, "$device.check")
@@ -31,6 +32,7 @@ func TestSSHCancelAllowsFreshAttemptBeforeOldReceipt(t *testing.T) {
 			}
 			welcomeJob(t, v.Controller, "$device.cancel")
 			v.sshCheck = v.sshCheck.show()
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if v.sshCheck.busy() || ui.HasText("正在检查设备服务") {
@@ -40,6 +42,7 @@ func TestSSHCancelAllowsFreshAttemptBeforeOldReceipt(t *testing.T) {
 				t.Fatal("reopening restored the canceled address", v.sshTarget)
 			}
 			v.sshTarget = "fresh@example.test"
+			v.Sync()
 			ui.Frame()
 			if err := ui.Click("连接并准备服务"); err != nil {
 				t.Fatal(err)
@@ -50,6 +53,7 @@ func TestSSHCancelAllowsFreshAttemptBeforeOldReceipt(t *testing.T) {
 				t.Fatal("old receipt changed the new attempt", v.sshCheck, v.sshError)
 			}
 			fresh.Apply(v.Model, nil, context.DeadlineExceeded)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if v.sshCheck.busy() || !ui.HasText("连接超时（10 秒），请检查地址后重试") {
@@ -122,6 +126,7 @@ func TestCancelAddingDeviceDiscardsSSHAndTailnetDrafts(t *testing.T) {
 					if route == "ssh" {
 						v.welcome = nil
 						v.sshCheck = v.sshCheck.show()
+						v.Sync()
 						ui.Frame()
 						advance(time.Second)
 					} else {
@@ -151,7 +156,7 @@ func TestCancelAddingDeviceDiscardsSSHAndTailnetDrafts(t *testing.T) {
 					if !ok {
 						t.Fatal("missing field", field.name)
 					}
-					ui.ClickAt(input.X+input.W/2, row.Y+row.H/2)
+					ui.ClickAt(n.Point{X: input.X + input.W/2, Y: row.Y + row.H/2})
 					ui.Key(n.Cmd, n.KeyA)
 					ui.Type(field.text)
 				}
@@ -163,7 +168,7 @@ func TestCancelAddingDeviceDiscardsSSHAndTailnetDrafts(t *testing.T) {
 				v.saveWelcomeSSHInput()
 				v.sshExpectedDevice = "abandoned-device"
 				if action == "backdrop" {
-					ui.ClickAt(10, 10)
+					ui.ClickAt(n.Point{X: 10, Y: 10})
 				} else if action == "quick-cancel" {
 					if e := ui.Click("取消"); e != nil {
 						t.Fatal(e)
@@ -173,6 +178,7 @@ func TestCancelAddingDeviceDiscardsSSHAndTailnetDrafts(t *testing.T) {
 				} else if e := ui.Click(action); e != nil {
 					t.Fatal(e)
 				}
+				v.Sync()
 				ui.Frame()
 				if action != "quick-cancel" {
 					advance(time.Second)

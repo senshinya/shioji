@@ -98,6 +98,10 @@ func (v *View) recovery(t *n.Theme, d domain.SessionDetail) {
 		if live, ok := m.Details[sessionID]; ok && live.Session.ID != "" {
 			curDetail = live
 		}
+		if v.feedbackStatusID != "" && v.feedbackStatusID != "recovery" {
+			curDetail.Session.Status = "completed"
+			curDetail.Session.Recovery = nil
+		}
 		st := v.recoveries[key]
 		if st == nil {
 			st = &recoveryState{}
@@ -181,21 +185,42 @@ func (v *View) recovery(t *n.Theme, d domain.SessionDetail) {
 	})
 
 	anim := motionAnimation(240 * time.Millisecond)
-	if c.Preferences().ReduceMotion {
-		anim.Duration = 0
-	}
-	shownAnim := n.AnimateTo(func() float32 {
+	shownAnim := n.NewAnimated(func() float32 {
+		if initial.active {
+			return initialHeight
+		}
+		return 0
+	}(), anim)
+	gapAnim := n.NewAnimated(func() float32 {
+		if initial.active {
+			return 8
+		}
+		return 0
+	}(), anim)
+	n.Watch(func() float32 {
 		if readSnap().active {
 			return naturalHeight.Get()
 		}
 		return 0
-	}, anim)
-	gapAnim := n.AnimateTo(func() float32 {
+	}, func(target, _ float32) {
+		if n.Untrack(c.Preferences).ReduceMotion {
+			shownAnim.Jump(target)
+			return
+		}
+		shownAnim.Animate(target, anim)
+	})
+	n.Watch(func() float32 {
 		if readSnap().active {
 			return 8
 		}
 		return 0
-	}, anim)
+	}, func(target, _ float32) {
+		if n.Untrack(c.Preferences).ReduceMotion {
+			gapAnim.Jump(target)
+			return
+		}
+		gapAnim.Animate(target, anim)
+	})
 
 	card := n.Column().Key("session-recovery:"+key).
 		Style(
@@ -203,7 +228,7 @@ func (v *View) recovery(t *n.Theme, d domain.SessionDetail) {
 			style.MaxWidth(768),
 			style.Overflow(style.Clip),
 			style.Height(func() style.Length { return style.Px(shownAnim.Get()) }),
-			style.Margin(func() style.Edges { return style.Pad(0, 0, gapAnim.Get()-8, 0) }),
+			style.Dynamic(func() style.Attr { return style.Margin(style.Pad(0, 0, gapAnim.Get()-8, 0)) }),
 			style.Background(func() style.Color {
 				if retainedMode.Get() == domain.RecoveryChecking {
 					return style.Palette.Background
@@ -242,14 +267,14 @@ func (v *View) recovery(t *n.Theme, d domain.SessionDetail) {
 								}
 								return "正在核对上次回复…"
 							}
-							inlineSymbol(recoveryIcon, "正在核对上次回复…", n.Font{Family: c.Theme().Font, Size: 12, Weight: 400}, 12, style.Palette.TextMuted)
+							inlineSymbol(recoveryIcon, "正在核对上次回复…", n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 400}, 12, style.Palette.TextMuted)
 							status := n.Text(textFn).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted), style.Grow(1))
 							n.Dynamic(func() {
 								sig.feedbackRev.Get()
 								v.feedbackStatusPager(c.Theme(), len(v.feedbackStatuses), v.feedbackSelection)
 							})
 							if n.Untrack(readSnap).connected {
-								shimmer(status, c.Theme().TextMuted, c.Theme().Text)
+								shimmer(status, style.Palette.TextMuted, style.Palette.Text)
 							}
 						})
 					})
@@ -257,7 +282,7 @@ func (v *View) recovery(t *n.Theme, d domain.SessionDetail) {
 					content.Children(func() {
 						processingPanelSurface(
 							n.Row().Style(style.Width(style.Fill), style.Height(44), style.Padding(8, processingPanelInset), style.Gap(8), style.Align(style.Center)).Label("会话恢复提示"),
-							c.Theme(),
+							nil,
 						).Children(func() {
 							labelFn := func() string {
 								if retainedSession.Get().Status == "interrupted" {
@@ -266,7 +291,7 @@ func (v *View) recovery(t *n.Theme, d domain.SessionDetail) {
 								return "上次回复未完成"
 							}
 							n.Row().Style(style.Gap(7), style.Align(style.Baseline), style.Grow(1)).Children(func() {
-								inlineSymbol(recoveryIcon, "上次回复未完成", n.Font{Family: c.Theme().Font, Size: 12, Weight: 400}, 14, style.Palette.TextMuted)
+								inlineSymbol(recoveryIcon, "上次回复未完成", n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 400}, 14, style.Palette.TextMuted)
 								n.Text(labelFn).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
 								n.Dynamic(func() {
 									sig.feedbackRev.Get()

@@ -8,20 +8,26 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
 
 func latestMotionFixture() (*View, *n.Tester) {
 	v := toolTailFixture(1)
-	state := &n.ListState{}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Background(c.Theme().Background).Children(func() {
-			dock := n.Column(c.Key("dock")).Absolute().Left(40).Right(40).Bottom(16).Height(108).Radius(14).Background(c.Theme().Surface).Label("会话底部面板")
-			v.returnToLatest(c, c.Theme(), state, dock)
+	d := v.Model.Details["s"]
+	d.History = &domain.HistoryWindow{Newer: true}
+	v.Model.Details["s"] = d
+	state := newTranscriptList()
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+			dock := n.Column().Key("dock").Style(s.Position(s.Absolute), s.Left(40), s.Right(40), s.Bottom(16), s.Height(108), s.Radius(14), s.Background(s.Palette.Surface)).Label("会话底部面板")
+			v.returnToLatest(c.Theme(), state, dock)
 		})
 	}, 800, 260)
 	ui.SetDark(false)
+	v.Sync()
 	ui.Advance(time.Second)
 	return v, ui
 }
@@ -56,6 +62,7 @@ func latestMotionPhase(v *View, phase string) {
 		}
 	}
 	v.Model.Details["s"] = d
+	v.Sync()
 }
 
 func TestLatestControlRapidChangesAndReduceMotion(t *testing.T) {
@@ -69,7 +76,8 @@ func TestLatestControlRapidChangesAndReduceMotion(t *testing.T) {
 				ui.Frame() // Sample the in-flight width at the exact retarget time.
 				before, _ := ui.Find("回到最新")
 				latestMotionPhase(v, phase)
-				ui.Frame()
+				v.Sync()
+				ui.Render()
 				first, _ := ui.Find("回到最新")
 				if !reduced && math.Abs(float64(first.W-before.W)) > 1 {
 					t.Fatal("rapid reversal restarts from another width", phase, before, first)
@@ -99,12 +107,11 @@ func TestLatestControlAnimatesClockWidthAtMinuteBoundary(t *testing.T) {
 	started := ui.Now().Add(-59 * time.Second)
 	d.Turns[0].StartedAt = &started
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
-	ui.Advance(690 * time.Millisecond)
-	ui.Frame()
+	ui.Advance(650 * time.Millisecond)
 	before, _ := ui.Find("回到最新")
-	ui.Advance(10 * time.Millisecond)
 	ui.Frame()
 	first, _ := ui.Find("回到最新")
 	ui.Advance(60 * time.Millisecond)
@@ -134,8 +141,9 @@ func TestLatestControlNativeMotionRecording(t *testing.T) {
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.SetDark(false)
+	v.Sync()
 	ui.Advance(time.Second)
-	ui.Scroll(1000, 300, 0, -900)
+	ui.Scroll(n.Point{X: 1000, Y: 300}, 0, -900)
 	ui.Frame()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("回到最新"); !ok {
@@ -180,7 +188,8 @@ func TestLatestControlInterpolatesWidthAndStaysCentered(t *testing.T) {
 	beforeLabel, _ := ui.Find("正在执行命令")
 	saveNativeSkillImage(t, ui, "before-command.png")
 	latestMotionPhase(v, "compaction")
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 	first, _ := ui.Find("回到最新")
 	firstLabel, _ := ui.Find("正在压缩上下文")
 	saveNativeSkillImage(t, ui, "before-change.png")
@@ -201,7 +210,8 @@ func TestLatestControlInterpolatesWidthAndStaysCentered(t *testing.T) {
 	}
 	// Completion removes the clock and status dot, through the same width clock.
 	latestMotionPhase(v, "done")
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 	first, _ = ui.Find("回到最新")
 	ui.Advance(60 * time.Millisecond)
 	middle, _ = ui.Find("回到最新")
@@ -242,8 +252,7 @@ func captionCrossfadeInk(ui *n.Tester, label n.Rect, change func()) (first, midd
 	sample := func() [3]*image.RGBA {
 		var frames [3]*image.RGBA
 		for i, offset := range []time.Duration{delay, blend, settle} {
-			ui.Advance(offset)
-			ui.Frame()
+			ui.Advance(offset - 16*time.Millisecond)
 			frames[i] = ui.Image()
 		}
 		return frames
@@ -251,12 +260,11 @@ func captionCrossfadeInk(ui *n.Tester, label n.Rect, change func()) (first, midd
 	// Compare the same sweep phase so the moving highlight does not count as
 	// a change of caption.
 	reference := sample()
-	ui.Advance(sweepPeriod - delay - blend - settle)
+	ui.Advance(sweepPeriod - delay - blend - settle - 16*time.Millisecond)
 	change()
-	ui.Frame()
+	ui.Render()
 	changing := sample()
-	ui.Advance(sweepPeriod - settle)
-	ui.Frame()
+	ui.Advance(sweepPeriod - settle - 16*time.Millisecond)
 	return latestTextDifference(reference[0], changing[0], label),
 		latestTextDifference(reference[1], changing[1], label),
 		latestTextDifference(reference[2], changing[2], label),

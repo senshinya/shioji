@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/tailnet"
@@ -24,6 +25,7 @@ func TestGlobalSidebarPanelsFitContentCapHeightAndPreserveFooter(t *testing.T) {
 			v := New(m, nil, "")
 			ui := n.NewTester(v.View, 1240, 820)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			footer, ok := ui.Find("全局快捷栏")
 			if !ok {
@@ -100,9 +102,10 @@ func TestGlobalFooterKeepsOnlyThreeDIPAroundUnchangedTargets(t *testing.T) {
 }
 
 func TestQuickRowsExposeConnectionStateWithoutVisibleStatusLabels(t *testing.T) {
-	ui := n.NewTester(func(c *n.Context) {
-		quickRow(c, c.Theme(), "设备概览：开发机", "开发机", "SSH", "12 ms", true)
-		quickRow(c, c.Theme(), "Tailnet 对端：构建机", "构建机", "100.80.0.2", "—", false)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		quickRow(c.Theme(), "设备概览：开发机", "开发机", "SSH", "12 ms", true)
+		quickRow(c.Theme(), "Tailnet 对端：构建机", "构建机", "100.80.0.2", "—", false)
 	}, 300, 200)
 	for _, label := range []string{"设备概览：开发机，在线", "Tailnet 对端：构建机，离线"} {
 		if _, ok := ui.Find(label); !ok {
@@ -123,6 +126,7 @@ func TestGlobalTailnetScrollKeepsNodeAndHeadingFixed(t *testing.T) {
 	}
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 920, 640)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("Tailnet")
 	ui.Advance(time.Second)
@@ -132,7 +136,7 @@ func TestGlobalTailnetScrollKeepsNodeAndHeadingFixed(t *testing.T) {
 	if !ok {
 		t.Fatal("peer scrollport missing")
 	}
-	ui.Scroll(list.X+list.W/2, list.Y+list.H/2, 0, 400)
+	ui.Scroll(n.Point{X: list.X + list.W/2, Y: list.Y + list.H/2}, 0, 400)
 	ui.Advance(time.Second)
 	if after, _ := ui.Find("shioji-mac"); after != node {
 		t.Fatal("node scrolled", node, after)
@@ -182,10 +186,13 @@ func TestGlobalDockIconsHaveEqualVisibleExtentAndOpticalCenter(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, scale := range []float32{1, 2} {
 			icons := []*n.SVG{quickDeviceIcon, tailscaleMark, quickForwardIcon, quickQuotaIcon, settingsIcon}
-			ui := n.NewTester(func(c *n.Context) {
-				n.Row(c).Fill().Padding(12).Gap(8).Background(c.Theme().Surface).AlignItems(n.Start).Children(func() {
+			ui := n.NewTester(func() {
+				n.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Gap(8), s.Background(s.Palette.Surface), s.Align(s.Start)).Children(func() {
+					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					for i, icon := range icons {
-						n.Column(c).Size(28, 28).AlignItems(n.Center).Justify(n.Center).Children(func() { n.Icon(c, icon).Size(16, 16).TextColor(c.Theme().TextMuted).Label(fmt.Sprint("glyph", i)) })
+						n.Column().Style(s.Width(28), s.Height(28), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+							n.Icon(icon).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.TextMuted)).Label(fmt.Sprint("glyph", i))
+						})
 					}
 				})
 			}, 220, 60)
@@ -213,10 +220,11 @@ func TestQuickHeadingActionsStayCompactAndAlignToTitleInk(t *testing.T) {
 			for _, kind := range []string{"devices", "tailnet", "ports", "quota"} {
 				t.Run(fmt.Sprintf("%v/%g/%s", dark, scale, kind), func(t *testing.T) {
 					v := New(deviceUIModel(), nil, "")
-					ui := n.NewTester(func(c *n.Context) {
-						n.Column(c).Fill().Background(c.Theme().Surface).Children(func() {
-							v.quickHeading(c, c.Theme(), kind)
-							n.Box(c).FillWidth().Height(8).Label("面板内容起点")
+					ui := n.NewTester(func() {
+						c := n.Current()
+						n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() {
+							v.quickHeading(c.Theme(), kind)
+							n.Box().Style(s.Width(s.Fill), s.Height(8)).Label("面板内容起点")
 						})
 					}, 260, 50)
 					ui.SetDark(dark)
@@ -261,8 +269,9 @@ func TestQuickHeadingActionsStayCompactAndAlignToTitleInk(t *testing.T) {
 func TestQuickStatusDotsAlignToFirstLineChineseAndLatinInk(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, name := range []string{"HHH", "国国国", "国 H 国"} {
-			ui := n.NewTester(func(c *n.Context) {
-				n.Column(c).Fill().Background(c.Theme().Surface).Children(func() { quickRow(c, c.Theme(), "row", name, "100.80.0.2", "12 ms", true) })
+			ui := n.NewTester(func() {
+				c := n.Current()
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() { quickRow(c.Theme(), "row", name, "100.80.0.2", "12 ms", true) })
 			}, 240, 60)
 			ui.SetDark(dark)
 			dot, _ := ui.Find("连接状态点")

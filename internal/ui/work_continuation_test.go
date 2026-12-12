@@ -26,6 +26,7 @@ func TestWorkContinuationUsesCompactSpacingAndPrecedesCompaction(t *testing.T) {
 	m.Details[m.SessionID] = detail
 	m.FoldToolHistory[m.SessionID] = true
 	tester.SetScale(2)
+	v.Sync()
 	tester.Frame()
 	tester.Advance(time.Second)
 

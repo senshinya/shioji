@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
 )
@@ -17,9 +18,9 @@ func TestComposerEditorPaintStaysInsideScrollViewport(t *testing.T) {
 	// One soft-wrapped paragraph is painted as one text layout, including the
 	// lines below the viewport. It must not paint into neighbouring controls.
 	doc := richtext.NewDocument(richtext.NewText(strings.Repeat("长文本 viewport boundary https://example.com/path ", 80)))
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Padding(24).Background(n.RGB(255, 255, 255)).Children(func() {
-			richtext.EditorBase(c, doc, richtext.EditorOptions{Label: "editor", PlainText: true, MaxLines: 7, LineHeight: 26, Font: n.Font{Size: 15}, Theme: &richtext.Theme{Text: n.RGB(255, 0, 0)}}).Width(420)
+	ui := n.NewTester(func() {
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Background(s.RGB(255, 255, 255))).Children(func() {
+			richtext.EditorBase(doc, richtext.EditorOptions{Label: "editor", PlainText: true, MaxLines: 7, FontSize: 15, LineHeight: 26.0 / 15, ExactLineHeight: true, Theme: &richtext.Theme{Text: s.RGB(255, 0, 0)}}).Style(s.Width(420))
 		})
 	}, 480, 340)
 	box, ok := ui.Find("editor")
@@ -27,7 +28,7 @@ func TestComposerEditorPaintStaysInsideScrollViewport(t *testing.T) {
 		t.Fatal("missing editor")
 	}
 	for _, scroll := range []float32{0, 95, -47} {
-		ui.Scroll(box.X+100, box.Y+50, 0, scroll)
+		ui.Scroll(n.Point{X: box.X + 100, Y: box.Y + 50}, 0, scroll)
 		img := ui.Image()
 		ink := 0
 		for y := 0; y < img.Bounds().Max.Y; y++ {
@@ -75,7 +76,7 @@ func TestComposerWrapsInsideSymmetricTextInsets(t *testing.T) {
 			font := n.Font{Size: size, Weight: 400}
 			line := strings.Repeat("接", int((right-start.X)/size)-1)
 			for {
-				width, _ := n.ShapeRichText([]n.Span{{Text: line + "i"}}, font, 0).Size()
+				width := n.ShapeRichText([]n.Span{{Text: line + "i"}}, fontStyleAttr(font), 0).Width
 				if width > right-start.X {
 					break
 				}
@@ -173,12 +174,13 @@ func TestLongComposerNativeCapture(t *testing.T) {
 				v := New(m, nil, "")
 				ui := n.NewTester(v.View, 1240, 820)
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Advance(time.Second)
 				box, ok := ui.Find("消息输入")
 				if !ok {
 					t.Fatal("missing composer")
 				}
-				ui.Scroll(box.X+100, box.Y+50, 0, 95)
+				ui.Scroll(n.Point{X: box.X + 100, Y: box.Y + 50}, 0, 95)
 				footer, ok := ui.Find("权限")
 				if !ok || box.Y+box.H > footer.Y {
 					t.Fatal("input viewport overlaps footer", box, footer)
@@ -189,13 +191,15 @@ func TestLongComposerNativeCapture(t *testing.T) {
 					long := m.Drafts[m.DraftKey()]
 					for frame := 0; frame < 120; frame++ {
 						if frame < 30 {
-							ui.Scroll(box.X+100, box.Y+50, 0, 7)
+							ui.Scroll(n.Point{X: box.X + 100, Y: box.Y + 50}, 0, 7)
 						} else if frame < 60 {
-							ui.Scroll(box.X+100, box.Y+50, 0, -7)
+							ui.Scroll(n.Point{X: box.X + 100, Y: box.Y + 50}, 0, -7)
 						} else if frame == 60 {
 							m.Drafts[m.DraftKey()] = "短内容输入检查"
+							v.Sync()
 						} else if frame == 85 {
 							m.Drafts[m.DraftKey()] = long
+							v.Sync()
 						}
 						ui.Advance(time.Second / 30)
 						ui.Frame()

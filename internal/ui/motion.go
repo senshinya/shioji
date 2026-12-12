@@ -107,11 +107,11 @@ var (
 		}),
 	)
 	workspacePopupAttr = s.Of(
-		s.Enter(s.Collapse(true)),
-		s.Exit(s.Collapse(true)),
+		s.Enter(s.ClipInset(s.Inset{Bottom: 100, Percent: true})),
+		s.Exit(s.ClipInset(s.Inset{Bottom: 100, Percent: true})),
 		n.Animate(&n.Transition{
 			Animation: n.Animation{Duration: 180 * time.Millisecond, Ease: n.EaseOut},
-			Size:      true,
+			ClipInset: true,
 		}),
 	)
 	drawerMotionAttr = s.Of(
@@ -156,14 +156,14 @@ func textHoverStyle(rest s.Color) s.Attr {
 }
 
 func motionAnimation(duration time.Duration) n.Animation {
-	if c := n.Current(); c != nil && c.Preferences().ReduceMotion {
+	if c := n.TryCurrent(); c != nil && n.Untrack(c.Preferences).ReduceMotion {
 		duration = min(duration, 60*time.Millisecond)
 	}
 	return n.Animation{Duration: duration, Ease: n.EaseOut}
 }
 
 func nonMotionAnimation(duration time.Duration) n.Animation {
-	if c := n.Current(); c != nil && c.Preferences().ReduceMotion {
+	if c := n.TryCurrent(); c != nil && n.Untrack(c.Preferences).ReduceMotion {
 		duration = min(duration, 100*time.Millisecond)
 	}
 	return n.Animation{Duration: duration, Ease: n.EaseOut, NonMotion: true}
@@ -203,6 +203,9 @@ func popupMotionStyle() s.Attr {
 // Reveal the directory menu downward from its top edge. Its contents retain
 // their final layout and opacity while the actual panel height opens/closes.
 func workspacePopupStyle() s.Attr {
+	if c := n.TryCurrent(); c != nil && n.Untrack(c.Preferences).ReduceMotion {
+		return s.Of()
+	}
 	return workspacePopupAttr
 }
 
@@ -224,9 +227,10 @@ func drawerMotionStyle() s.Attr {
 }
 
 func columnMotionStyle(width float32) s.Attr {
+	_ = width
 	return s.Of(
-		s.Enter(s.Collapse(true), s.X(width), s.Opacity(0)),
-		s.Exit(s.Collapse(true), s.X(width), s.Opacity(0)),
+		s.Enter(s.Collapse(true), s.Opacity(0)),
+		s.Exit(s.Collapse(true), s.Opacity(0)),
 		n.Animate(&n.Transition{
 			Animation: n.Animation{Duration: 200 * time.Millisecond, Ease: n.EaseOut},
 			Position:  true,

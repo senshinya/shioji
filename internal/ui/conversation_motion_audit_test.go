@@ -49,6 +49,7 @@ func TestFollowLagDrainsWithoutSnapOnProseSteerAndToolArrival(t *testing.T) {
 			domain.Item{ID: "reply", TurnID: "active", Kind: "assistant", Text: "第一段正在输出的内容。\n\n", Final: false},
 		)
 		v.Model.Details["s"] = detail
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		v.lists["s"].ScrollToEnd()
@@ -63,6 +64,7 @@ func TestFollowLagDrainsWithoutSnapOnProseSteerAndToolArrival(t *testing.T) {
 			detail := v.Model.Details["s"]
 			detail.Items[len(detail.Items)-1].Text += fmt.Sprintf("第 %d 批流式输出正文，包含足够长度触发换行并积累跟随滞后。\n\n", step)
 			v.Model.Details["s"] = detail
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second / 60)
 		}
@@ -77,9 +79,10 @@ func TestFollowLagDrainsWithoutSnapOnProseSteerAndToolArrival(t *testing.T) {
 		if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "submission", SessionID: "s", Item: &steer}); err != nil {
 			t.Fatal(err)
 		}
-		ui.Frame()
+		v.Sync()
+		ui.Render()
 		_, holdStartAfter := v.lists["s"].ScrollEdges()
-		if v.lists["s"].FollowAnimation != nil {
+		if v.lists["s"].followAnim != nil {
 			t.Fatal("expected prose steer hold to clear FollowAnimation")
 		}
 		if drop := prevAfter - holdStartAfter; drop > 6 {
@@ -88,7 +91,7 @@ func TestFollowLagDrainsWithoutSnapOnProseSteerAndToolArrival(t *testing.T) {
 		prevAfter = holdStartAfter
 		// Drain across the 180ms hold window (10 frames @ 60Hz) without a single-frame cliff.
 		for frame := range 10 {
-			ui.Advance(time.Second / 60)
+			ui.Frame()
 			curY := v.historyRowBounds[replyID].Y
 			_, curAfter := v.lists["s"].ScrollEdges()
 			if drop := prevAfter - curAfter; drop < -0.5 || drop > 8 {
@@ -107,6 +110,7 @@ func TestFollowLagDrainsWithoutSnapOnProseSteerAndToolArrival(t *testing.T) {
 			detail := v.Model.Details["s"]
 			detail.Items[len(detail.Items)-1].Text += fmt.Sprintf("第 %d 批流式输出正文，用于建立非零 followLag。\n\n", step)
 			v.Model.Details["s"] = detail
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second / 60)
 		}
@@ -122,8 +126,9 @@ func TestFollowLagDrainsWithoutSnapOnProseSteerAndToolArrival(t *testing.T) {
 			ID: "tool-new", TurnID: "active", Kind: "tool", Presentation: "command", Name: "go test ./internal/ui", Status: "running",
 		})
 		v.Model.Details["s"] = detail
-		ui.Frame()
-		if v.lists["s"].FollowAnimation != nil {
+		v.Sync()
+		ui.Render()
+		if v.lists["s"].followAnim != nil {
 			t.Fatal("expected tool arrival reveal to clear FollowAnimation")
 		}
 		_, insertAfter := v.lists["s"].ScrollEdges()
@@ -136,7 +141,7 @@ func TestFollowLagDrainsWithoutSnapOnProseSteerAndToolArrival(t *testing.T) {
 		}
 		prevAfter, prevFooterBottom = insertAfter, insertFooterBottom
 		for frame := range 12 {
-			ui.Advance(time.Second / 60)
+			ui.Frame()
 			_, curAfter := v.lists["s"].ScrollEdges()
 			curFooterBottom := v.historyRowBounds["turn-footer:active"].Y + v.historyRowBounds["turn-footer:active"].H
 			if drop := prevAfter - curAfter; drop < -0.5 || drop > 8 {
@@ -163,6 +168,7 @@ func TestStreamingReplyOverflowDoesNotSnapHeight(t *testing.T) {
 		{ID: "reply", TurnID: "active", Kind: "assistant", Text: "开头第一行。\n", Final: false},
 	}
 	v.Model.Details["s"] = detail
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
@@ -174,6 +180,7 @@ func TestStreamingReplyOverflowDoesNotSnapHeight(t *testing.T) {
 	detail = v.Model.Details["s"]
 	detail.Items[1].Text += burst.String()
 	v.Model.Details["s"] = detail
+	v.Sync()
 	ui.Frame()
 
 	prevH := v.historyRowBounds["reply"].H
@@ -207,6 +214,7 @@ func TestStaleProgressHandoffExpiresAndDoesNotDuplicateStatus(t *testing.T) {
 		ID: "reply-mid", TurnID: "active", Kind: "assistant", Text: "工具执行完成，继续分析。", Final: false,
 	})
 	v.Model.Details["s"] = detail
+	v.Sync()
 	ui.Frame()
 	if v.runningProgress == nil || v.runningProgress.handoff == nil {
 		t.Fatal("expected progress handoff when transitioning from tool to prose")
@@ -224,6 +232,7 @@ func TestStaleProgressHandoffExpiresAndDoesNotDuplicateStatus(t *testing.T) {
 		ID: "tool-2", TurnID: "active", Kind: "tool", Presentation: "command", Name: "go test ./internal/conversationui", Status: "running",
 	})
 	v.Model.Details["s"] = detail
+	v.Sync()
 	ui.Frame()
 	for frame := range 24 {
 		if count := countTextOccurrences(ui, "正在执行命令"); count > 1 {
@@ -270,6 +279,7 @@ func TestNewToolDuringToolOnlySteerAvoidsBlackoutAndHeightReversal(t *testing.T)
 					if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "submission", SessionID: "s", Operation: &op, Item: &steerItem}); err != nil {
 						t.Fatal(err)
 					}
+					v.Sync()
 					ui.Frame()
 				case 5:
 					detail := v.Model.Details["s"]
@@ -283,6 +293,7 @@ func TestNewToolDuringToolOnlySteerAvoidsBlackoutAndHeightReversal(t *testing.T)
 						ID: "tool2", TurnID: "active", Kind: "tool", Presentation: "command", Name: "go test ./internal/app", Status: "running",
 					})
 					v.Model.Details["s"] = detail
+					v.Sync()
 					ui.Frame()
 				}
 				if count := countTextOccurrences(ui, "正在执行命令"); count > 1 {
@@ -336,6 +347,7 @@ func TestToolOnlySteerAvoidsDuplicateStatusAndBubbleDestinationDrift(t *testing.
 					if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "submission", SessionID: "s", Operation: &op, Item: &steerItem}); err != nil {
 						t.Fatal(err)
 					}
+					v.Sync()
 					ui.Frame()
 				}
 				if ui.HasText("正在发送") {
@@ -370,6 +382,7 @@ func TestProseSteerHandoffPreservesHeldReplyRevealAndDoubleSteerMotion(t *testin
 		detail.Items[0].Text = "已经完成第一段正文。"
 		detail.Items[0].Final = true
 		v.Model.Details["s"] = detail
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 
@@ -378,6 +391,7 @@ func TestProseSteerHandoffPreservesHeldReplyRevealAndDoubleSteerMotion(t *testin
 		if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "submission", SessionID: "s", Item: &steer}); err != nil {
 			t.Fatal(err)
 		}
+		v.Sync()
 		ui.Frame()
 		ui.Advance(steerFooterDuration + time.Second/60)
 		if v.sent == nil || !v.sent.afterToolFooter {
@@ -397,6 +411,7 @@ func TestProseSteerHandoffPreservesHeldReplyRevealAndDoubleSteerMotion(t *testin
 		detail.Items[0].Text = "已经完成第一段正文。"
 		detail.Items[0].Final = true
 		v.Model.Details["s"] = detail
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 
@@ -414,6 +429,7 @@ func TestProseSteerHandoffPreservesHeldReplyRevealAndDoubleSteerMotion(t *testin
 		if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "submission", SessionID: "s", Operation: &op1, Item: &item1}); err != nil {
 			t.Fatal(err)
 		}
+		v.Sync()
 		ui.Frame()
 		if v.sent == nil || v.sent.phase != sentAwaitingRow {
 			t.Fatalf("expected steer #1 in sentAwaitingRow during hold, got %+v", v.sent)
@@ -443,6 +459,7 @@ func TestProseSteerHandoffPreservesHeldReplyRevealAndDoubleSteerMotion(t *testin
 		detail.Items[0].Text = "已经完成第一段正文。"
 		detail.Items[0].Final = true
 		v.Model.Details["s"] = detail
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 
@@ -451,6 +468,7 @@ func TestProseSteerHandoffPreservesHeldReplyRevealAndDoubleSteerMotion(t *testin
 		if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "submission", SessionID: "s", Item: &steer}); err != nil {
 			t.Fatal(err)
 		}
+		v.Sync()
 		ui.Frame()
 		// A complete post-steer reply arrives while steer is still held for 180ms.
 		ui.Advance(2 * time.Second / 60)
@@ -459,6 +477,7 @@ func TestProseSteerHandoffPreservesHeldReplyRevealAndDoubleSteerMotion(t *testin
 			ID: "reply2", TurnID: "active", Kind: "assistant", Text: "这是插话后抵达的完整第二段回复内容。", Final: true,
 		})
 		v.Model.Details["s"] = detail
+		v.Sync()
 		ui.Frame()
 		for range 5 {
 			ui.Advance(time.Second / 60)
@@ -489,6 +508,7 @@ func TestLiveEmptyReasoningSteerHandsOffSmoothly(t *testing.T) {
 		{ID: "reason-empty", TurnID: "active", Kind: "reasoning", Text: "", Final: false},
 	}
 	v.Model.Details["s"] = detail
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if v.runningReasoning != "reason-empty" {
@@ -523,6 +543,7 @@ func TestLiveEmptyReasoningSteerHandsOffSmoothly(t *testing.T) {
 			if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "submission", SessionID: "s", Operation: &op, Item: &steerItem}); err != nil {
 				t.Fatal(err)
 			}
+			v.Sync()
 			ui.Frame()
 		}
 		if ui.HasText("正在发送") {
@@ -562,6 +583,7 @@ func TestRejectedDispatchingSteerDoesNotLockToolDisclosureBoundary(t *testing.T)
 
 	// Reject the dispatching steer.
 	job.Apply(v.Model, nil, &protocol.RemoteError{Code: "notSent", Message: "steer rejected"})
+	v.Sync()
 	ui.Frame()
 	if v.Model.ToolDisclosure(group).SawProse() {
 		t.Fatalf("rejected dispatching steer locked tool group into SawProse state: %v", v.Model.ToolDisclosure(group))
@@ -575,6 +597,7 @@ func TestRejectedDispatchingSteerDoesNotLockToolDisclosureBoundary(t *testing.T)
 		ID: "reply-after-reject", TurnID: "active", Kind: "assistant", Text: "插话被拒绝后继续正常回复。", Final: false,
 	})
 	v.Model.Details["s"] = detail
+	v.Sync()
 	ui.Frame()
 	ui.Advance(400 * time.Millisecond)
 	if !v.Model.ToolDisclosure(group).Closed() {

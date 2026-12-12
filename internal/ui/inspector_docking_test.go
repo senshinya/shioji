@@ -40,7 +40,7 @@ func TestInspectorTabContextMenuReordersWithoutSplitting(t *testing.T) {
 	if err := ui.RightClick("Todo"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ui.ChooseMenuItem("左移一位"); err != nil {
+	if err := ui.Click("左移一位"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(300 * time.Millisecond)
@@ -64,9 +64,9 @@ func TestInspectorDragReordersTabsAndPersistsAfterRestart(t *testing.T) {
 	if !ok {
 		t.Fatal("missing 更改 tab")
 	}
-	ui.Press(task.X+task.W/2, task.Y+task.H/2)
-	ui.Move(changes.X+4, changes.Y+changes.H/2)
-	ui.Release(changes.X+4, changes.Y+changes.H/2)
+	ui.Press(n.Point{X: task.X + task.W/2, Y: task.Y + task.H/2}, 0)
+	ui.MoveTo(n.Point{X: changes.X + 4, Y: changes.Y + changes.H/2})
+	ui.Release(n.Point{X: changes.X + 4, Y: changes.Y + changes.H/2})
 	ui.Advance(300 * time.Millisecond)
 	views, _ := v.unifiedInspectorViews("s")
 	if slices.Index(views, "tasks") != 0 {

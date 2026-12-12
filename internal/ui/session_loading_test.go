@@ -42,6 +42,7 @@ func completeSessionLoading(v *View) {
 	d.History = &domain.HistoryWindow{First: 1, Last: 1}
 	v.Model.Details["s"] = d
 	delete(v.Model.HistoryReads, "s")
+	v.Sync()
 }
 
 // A stalled initial read must have visible feedback, while the native editor
@@ -65,6 +66,7 @@ func TestSessionLoadingDelaysFeedbackAndPreservesDraft(t *testing.T) {
 		t.Fatal("invisible loading editor accepted input")
 	}
 	completeSessionLoading(v)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("正在读取会话") || !ui.HasText("设备返回的真实消息") {
@@ -101,12 +103,14 @@ func TestSessionLoadingDoesNotRestartForHistoryResetInVisibleSession(t *testing.
 	v := New(layoutModel(), app.NewController(""), "")
 	v.Model.WorkerMinor = 37
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	d := v.Model.Details["s"]
 	d.Items = nil
 	d.History = &domain.HistoryWindow{Invalidated: true}
 	v.Model.Details["s"] = d
 	v.Model.HistoryReads["s"] = &app.HistoryRead{Pending: true}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(400 * time.Millisecond)
 	if ui.HasText("正在读取会话") {
@@ -119,6 +123,7 @@ func TestSessionLoadingFailureStopsAnimationAndRetriesOnOwningDevice(t *testing.
 	ui.Advance(400 * time.Millisecond)
 	v.Model.HistoryReads["s"].Pending = false
 	v.Model.HistoryReads["s"].Error = "history unavailable"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(400 * time.Millisecond)
 	if ui.HasText("正在读取会话") || !ui.HasText("无法读取会话历史") {
@@ -135,6 +140,7 @@ func TestSessionLoadingFailureStopsAnimationAndRetriesOnOwningDevice(t *testing.
 	complete.History = &domain.HistoryWindow{}
 	b, _ := json.Marshal(complete)
 	j.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("正在读取会话") || ui.HasText("无法读取会话历史") {
@@ -156,6 +162,7 @@ func TestSessionLoadingRemoteRetryKeepsDeviceAndConnectionEpoch(t *testing.T) {
 	m.HistoryReads[m.SessionID] = &app.HistoryRead{Error: "remote read failed"}
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(400 * time.Millisecond)
 	if err := ui.Click("重试读取会话"); err != nil {
 		t.Fatal(err)
@@ -178,6 +185,7 @@ func TestSessionLoadingHandoffKeepsComposerAndInputCoordinates(t *testing.T) {
 		before, _ := ui.Find("消息编辑器")
 		input, _ := ui.Find("消息输入")
 		completeSessionLoading(v)
+		v.Sync()
 		ui.Frame()
 		for i := 0; i < 30; i++ {
 			ui.Advance(time.Second / 60)
@@ -199,6 +207,7 @@ func TestSessionLoadingPaintsCrossfadeAndStopsWhenDisconnected(t *testing.T) {
 		area := image.Rect(int(box.X)+8, int(box.Y)+8, int(box.X+box.W)-8, int(box.Y+box.H)-8)
 		before := copyFrame(ui)
 		completeSessionLoading(v)
+		v.Sync()
 		ui.Frame()
 		if differentPixels(before, ui.Image(), area) != 0 {
 			t.Fatal("composer contents flash at the start of handoff")
@@ -212,6 +221,7 @@ func TestSessionLoadingPaintsCrossfadeAndStopsWhenDisconnected(t *testing.T) {
 		v, ui = sessionLoadingFixture()
 		ui.Advance(400 * time.Millisecond)
 		v.Model.Connected, v.Model.ConnectionEpoch, v.Model.ConnectionPhase = false, "", app.ConnectionUnavailable
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		if ui.HasText("正在读取会话") || !ui.HasText("暂时连不上 这台 Mac") {
@@ -229,6 +239,7 @@ func TestSessionLoadingKeepsKnownStopAndPendingQuestionsUsable(t *testing.T) {
 	d.Turns = []domain.Turn{{ID: "active", Status: domain.ExecutionRunning}}
 	d.Requests = []domain.PendingRequest{{ID: "question", SessionID: "s", Kind: "questions", State: "pending", Questions: []domain.Question{{ID: "q", Text: "请选择继续方式", Custom: true}}}}
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("请选择继续方式") {
@@ -255,6 +266,7 @@ func TestSessionLoadingStopButtonKeepsRoundedBackground(t *testing.T) {
 			d.Session.Status = domain.ExecutionRunning
 			d.Turns = []domain.Turn{{ID: "active", Status: domain.ExecutionRunning}}
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(400 * time.Millisecond)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("stop-dark-%t-loading.png", dark))
@@ -274,6 +286,7 @@ func TestSessionLoadingStopButtonKeepsRoundedBackground(t *testing.T) {
 			}
 			assertRoundedStop()
 			completeSessionLoading(v)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("stop-dark-%t-ready.png", dark))
@@ -291,6 +304,7 @@ func TestSessionLoadingIsScopedToEachVisiblePane(t *testing.T) {
 	v.Model.HistoryReads[other.ID] = &app.HistoryRead{Pending: true}
 	ui := n.NewTester(v.View, 1440, 900)
 	v.openParallel(other.ID)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(400 * time.Millisecond)
 	if !ui.HasText("正在读取会话") || !ui.HasText("Aligned reply") {
@@ -307,6 +321,7 @@ func TestSessionLoadingIsScopedToEachVisiblePane(t *testing.T) {
 	d.History = &domain.HistoryWindow{}
 	v.Model.Details[other.ID] = d
 	delete(v.Model.HistoryReads, other.ID)
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("后台返回的另一会话") || !ui.HasText("Aligned reply") {
 		t.Fatal("late hydration replaced the current pane")
@@ -330,6 +345,7 @@ func TestSessionLoadingMotionUsesNativePaintAndRespectsReducedMotion(t *testing.
 			t.Fatalf("native curve repaint does not respect Reduce Motion: reduced=%v pixels=%d", reduced, changed)
 		}
 		completeSessionLoading(v)
+		v.Sync()
 		ui.Frame()
 		if reduced {
 			if ui.HasText("正在读取会话") || v.loadingBlocksComposer() {
@@ -356,13 +372,14 @@ func TestSessionLoadingNativeRecording(t *testing.T) {
 			for frame := 0; frame < 240; frame++ {
 				if frame == 207 {
 					completeSessionLoading(v)
+					v.Sync()
 					ui.Frame()
 				}
 				ui.Advance(time.Second / 30)
 				saveNativeSkillImage(t, ui, fmt.Sprintf("frame-%04d.png", frame))
 			}
 			v, ui = sessionLoadingFixture()
-			ui.SetSize(950, 650)
+			ui.Resize(950, 650)
 			ui.SetDark(dark)
 			ui.Advance(400 * time.Millisecond)
 			saveNativeSkillImage(t, ui, "narrow.png")
@@ -371,6 +388,7 @@ func TestSessionLoadingNativeRecording(t *testing.T) {
 			saveNativeSkillImage(t, ui, "reduced.png")
 			v.Model.HistoryReads["s"].Pending = false
 			v.Model.HistoryReads["s"].Error = "fixture history unavailable"
+			v.Sync()
 			ui.Frame()
 			ui.Advance(400 * time.Millisecond)
 			saveNativeSkillImage(t, ui, "failed.png")
@@ -421,7 +439,9 @@ func checkInitialHistoryLiveTail(t *testing.T, dark, reduced bool, delay time.Du
 	}
 	if delay == 0 {
 		v.sessionLoad = nil
-	} // Event was already queued before the first visible loading frame.
+	}
+	v. // Event was already queued before the first visible loading frame.
+		Sync()
 	ui.Frame()
 	advance()
 	saveNativeSkillImage(t, ui, "pending-history.png")
@@ -440,6 +460,7 @@ func checkInitialHistoryLiveTail(t *testing.T, dark, reduced bool, delay time.Du
 		t.Fatal(err)
 	}
 	v.Model.FoldToolHistory["s"] = true
+	v.Sync()
 	ui.Frame()
 	advance()
 	saveNativeSkillImage(t, ui, "complete-history.png")
@@ -449,12 +470,13 @@ func checkInitialHistoryLiveTail(t *testing.T, dark, reduced bool, delay time.Du
 		t.Fatal("live event exposed an incomplete initial history before the owning worker read completed")
 	}
 	if v.loadingHistoryOpacity() != 1 || ui.HasText("正在读取会话") || !v.lists["s"].AtEnd() || !ui.HasText("历史尚未到达时收到的实时回复") {
-		t.Fatal("completed history did not enter at its natural latest position")
+		t.Fatalf("completed history did not enter at its natural latest position: op=%v hasLoader=%v atEnd=%v hasTail=%v items=%d load=%+v",
+			v.loadingHistoryOpacity(), ui.HasText("正在读取会话"), v.lists["s"].AtEnd(), ui.HasText("历史尚未到达时收到的实时回复"), len(v.Model.Details["s"].Items), v.sessionLoad)
 	}
 	if v.Model.Drafts["session:s"] != "保留的普通草稿" {
 		t.Fatal("initial read changed the draft")
 	}
-	ui.Scroll(850, 350, 0, -120)
+	ui.Scroll(n.Point{X: 850, Y: 350}, 0, -120)
 	ui.Frame()
 	if v.lists["s"].FollowingEnd() {
 		t.Fatal("completed history did not release normal scrolling")

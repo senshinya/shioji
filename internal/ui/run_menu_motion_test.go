@@ -16,6 +16,7 @@ func TestRunModelAndEffortPagesSlideIntoAndBackFromSelection(t *testing.T) {
 			m.Readiness.Models = []domain.Model{{ID: "a", Name: "Alpha", Default: true, Efforts: []string{"low", "medium", "high"}, DefaultEffort: "low"}, {ID: "b", Name: "Beta", Efforts: []string{"low", "medium", "high"}, DefaultEffort: "medium"}}
 			v := New(m, nil, "")
 			ui := n.NewTester(v.View, 1240, 820)
+			v.Sync()
 			ui.Advance(time.Second)
 			ui.Click("运行配置")
 			ui.Advance(time.Second)
@@ -59,6 +60,7 @@ func TestRunMenuRetainsAnchorWhenSelectionChangesSummaryWidth(t *testing.T) {
 	m.Readiness.Models = []domain.Model{{ID: "a", Default: true, Efforts: []string{"low", "medium"}, DefaultEffort: "low"}}
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("运行配置")
 	ui.Advance(time.Second)

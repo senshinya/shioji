@@ -15,7 +15,7 @@ func runOptionToggle(label string, icon *n.SVG, value *n.Signal[bool]) n.Element
 	e := controlFeedback(n.SwitchBase(value).Style(s.Width(s.Fill), s.Height(28), s.Padding(0, 8, 0, 8), s.Radius(4)).Label(label+" 开关"), 4)
 	e.Children(func() {
 		n.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			inlineIconText(icon, label, n.Font{Family: c.Theme().Font, Size: 13, Weight: 400}, 14, 8, s.Palette.Text).Style(s.Grow(1))
+			inlineIconText(icon, label, n.Font{Family: n.Untrack(c.Theme).Font, Size: 13, Weight: 400}, 14, 8, s.Palette.Text).Style(s.Grow(1))
 			configurationSwitchIndicator(n.Column().Style(s.Width(34), s.Height(20)).IgnoreInput(true), value.Get)
 		})
 	})

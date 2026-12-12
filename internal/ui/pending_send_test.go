@@ -21,6 +21,7 @@ func pendingSendRow(t *testing.T, configure ...func(*app.Model)) (*View, *n.Test
 	d := v.Model.Details["s"]
 	d.Items = append(d.Items, domain.Item{ID: "input:" + in.OperationID, Kind: "user", Text: in.Text, Attachments: in.Attachments, Skills: in.Skills, ReferencePositions: in.ReferencePositions, Status: "dispatching", Final: true})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	return v, ui, in
@@ -52,6 +53,7 @@ func TestExistingSendAnimatesBeforeWorkerReceipt(t *testing.T) {
 		t.Fatal("local message disappeared while receipt was delayed")
 	}
 	v.Model.Reject(in, "not sent")
+	v.Sync()
 	ui.Frame()
 	if got := v.composerDocuments["session:s"].doc.Text().String(); got != in.Text {
 		t.Fatalf("rejection did not restore original input: %q", got)
@@ -138,6 +140,7 @@ func TestPendingSendKeepsNextDraftIndependent(t *testing.T) {
 func TestPendingSendRejectionRestoresUntouchedEditor(t *testing.T) {
 	v, ui, in := pendingSendRow(t)
 	v.Model.Reject(in, "not sent")
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if got := v.composerDocuments["session:s"].doc.Text().String(); got != in.Text {
@@ -149,6 +152,7 @@ func TestPendingSendKeepsNewAttachmentVisible(t *testing.T) {
 	v, ui, _ := pendingSendRow(t)
 	a := domain.Attachment{ID: "next-image", Name: "next.png", MIME: "image/png", Size: 20, SHA256: strings.Repeat("a", 64)}
 	v.Model.Attachments["session:s"] = []app.DraftAttachment{{Attachment: a, Ready: true, WorkspaceID: "w"}}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("next.png") {
@@ -172,6 +176,7 @@ func TestPendingSendRejectionKeepsNewAttachmentOnly(t *testing.T) {
 	v.appendAttachments("session:s", []app.DraftAttachment{{Attachment: next}})
 	ui.Frame()
 	v.Model.Reject(in, "not sent")
+	v.Sync()
 	ui.Frame()
 	if text := v.composerDocuments["session:s"].doc.Text().String(); text != "" {
 		t.Fatalf("rejection put old text in the attachment-only draft: %q", text)
@@ -202,6 +207,7 @@ func TestPendingSendReferenceSnapshotSurvivesEditorHandoff(t *testing.T) {
 		t.Fatal("test did not clear the stored draft while the send was pending")
 	}
 	v.Model.Reject(in, "not sent")
+	v.Sync()
 	ui.Frame()
 	if got := v.composerDocuments["session:s"].doc.Text().String(); !strings.Contains(got, "\uFFFC") || !strings.Contains(got, in.Text) {
 		t.Fatalf("rejection lost the inline reference or original text: %q", got)

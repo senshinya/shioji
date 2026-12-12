@@ -60,7 +60,8 @@ func TestSteerShowsOneMovingBubbleAcrossWorkerUpdates(t *testing.T) {
 			} else {
 				job.Apply(v.Model, body, nil)
 			}
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 			first, visible := ui.Find(label)
 			if !visible || first != before {
 				t.Fatalf("first update jumped or hid the bubble (%v %v): %v → %v", delay, eventFirst, before, first)
@@ -91,6 +92,7 @@ func TestSteerKeepsTheRunningFooterWhileWaitingInReducedMotion(t *testing.T) {
 		detail.Items[0].Final = true
 		v.Model.Details["s"] = detail
 		ui.SetPreferences(n.Preferences{ReduceMotion: true})
+		v.Sync()
 		ui.Frame()
 		progress := v.runningProgress
 		before := v.historyRowBounds["turn-footer:active"]
@@ -111,6 +113,7 @@ func TestSteerKeepsTheRunningFooterWhileWaitingInReducedMotion(t *testing.T) {
 		}
 		accepted, _ := json.Marshal(domain.Operation{ID: in.OperationID, SessionID: "s", State: domain.OperationAccepted})
 		job.Apply(v.Model, accepted, nil)
+		v.Sync()
 		ui.Frame()
 		if current, ok := ui.Find("进行中"); !ok || current != running {
 			t.Fatal("worker acceptance changed the still-pending indicator", running, current)
@@ -128,6 +131,7 @@ func TestSteerKeepsTheRunningFooterWhileWaitingInReducedMotion(t *testing.T) {
 		} else {
 			ack()
 		}
+		v.Sync()
 		ui.Frame()
 		if ui.HasText("正在发送") || !ui.HasText("进行中") {
 			t.Fatal("first confirmation did not update the existing indicator")
@@ -142,6 +146,7 @@ func TestSteerKeepsTheRunningFooterWhileWaitingInReducedMotion(t *testing.T) {
 		}
 		ack()
 		job.Apply(v.Model, accepted, nil)
+		v.Sync()
 		ui.Frame()
 		tail := v.historyRowBounds["turn-footer:active"]
 		inserted := v.historyRowBounds[item.ID]
@@ -167,6 +172,7 @@ func TestSecondSteerKeepsConfirmedBubbleWhileItsItemIsDelayed(t *testing.T) {
 		t.Fatal(err)
 	}
 	job.Apply(v.Model, receipt, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Type("第二条追加")
 	ui.Key(n.Cmd, n.KeyEnter)
@@ -194,6 +200,7 @@ func TestSecondSteerKeepsConfirmedBubbleWhileItsItemIsDelayed(t *testing.T) {
 	detail := v.Model.Details["s"]
 	detail.Items = append(detail.Items, domain.Item{ID: id, TurnID: "active", Kind: "user", Text: in.Text, Status: "sent", Final: true})
 	v.Model.Details["s"] = detail
+	v.Sync()
 	ui.Frame()
 	check()
 	firstAfter, _ := ui.Find(in.Text)
@@ -247,6 +254,7 @@ func TestQueuedFlightSurvivesDeliveryOrderAndRestoresRejectedItem(t *testing.T) 
 			v, ui := nativeQueueFixture()
 			v.Model.Drafts["session:s"] = "keep this draft"
 			feedbackClick(t, ui, "待发送 2")
+			v.Sync()
 			ui.Advance(time.Second)
 			beforeQueue := v.Model.Queue()
 			first := beforeQueue.Items[0]
@@ -259,6 +267,7 @@ func TestQueuedFlightSurvivesDeliveryOrderAndRestoresRejectedItem(t *testing.T) 
 			id := "input:" + first.Input.OperationID
 			if order == "not-sent" {
 				job.Apply(v.Model, nil, &protocol.RemoteError{Code: "notSent", Message: "未发送"})
+				v.Sync()
 				ui.Frame()
 				ui.Advance(500 * time.Millisecond)
 				if _, ok := ui.Find("用户消息气泡"); ok || !ui.HasText(first.Input.Text) || len(v.Model.Queue().Items) != 2 {
@@ -268,6 +277,7 @@ func TestQueuedFlightSurvivesDeliveryOrderAndRestoresRejectedItem(t *testing.T) 
 			}
 			if order == "unknown" {
 				job.Apply(v.Model, nil, errors.New("connection lost"))
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				if !ui.HasText("发送结果待核实") {
@@ -282,6 +292,7 @@ func TestQueuedFlightSurvivesDeliveryOrderAndRestoresRejectedItem(t *testing.T) 
 			d := v.Model.Details["s"]
 			d.Items = append(d.Items, domain.Item{ID: id, Kind: "queued", TurnID: "active", Text: first.Input.Text, Final: true})
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			before, visible := ui.Find("用户消息气泡")
 			if !visible {
@@ -298,6 +309,7 @@ func TestQueuedFlightSurvivesDeliveryOrderAndRestoresRejectedItem(t *testing.T) 
 			}
 			if order == "reply-first" {
 				job.Apply(v.Model, body, nil)
+				v.Sync()
 				ui.Frame()
 				accept()
 			} else {
@@ -306,6 +318,7 @@ func TestQueuedFlightSurvivesDeliveryOrderAndRestoresRejectedItem(t *testing.T) 
 				job.Apply(v.Model, body, nil)
 			}
 			job.Apply(v.Model, body, nil)
+			v.Sync()
 			ui.Frame()
 			after, visible := ui.Find("用户消息气泡")
 			if !visible || before != after || v.sent != nil || v.Model.Drafts["session:s"] != "keep this draft" {
@@ -322,6 +335,7 @@ func TestQueuedFlightIntoAnIdleSessionKeepsPositionWhenTheTurnArrives(t *testing
 	d.Turns[0].Status = domain.ExecutionCompleted
 	v.Model.Details["s"] = d
 	v.Model.Snapshot.Sessions[0] = d.Session
+	v.Sync()
 	ui.Frame()
 	feedbackClick(t, ui, "待发送 2")
 	ui.Advance(time.Second)
@@ -339,12 +353,14 @@ func TestQueuedFlightIntoAnIdleSessionKeepsPositionWhenTheTurnArrives(t *testing
 	d = v.Model.Details["s"]
 	d.Items[len(d.Items)-1].TurnID = "new-turn"
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	if frame, ok := ui.Find("回复信息"); !ok || frame != indicatorBefore {
 		t.Fatal("message arrived before the turn and displaced its status", indicatorBefore, frame)
 	}
 	d.Turns = append(d.Turns, domain.Turn{ID: "new-turn", Status: domain.ExecutionRunning})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(500 * time.Millisecond)
 	after, visible := ui.Find("用户消息气泡")
@@ -364,6 +380,7 @@ func TestSessionRenameShowsSavingWhilePreservingTheProposal(t *testing.T) {
 	v.Model.WorkerMinor = 5
 	v.rename = &sessionRename{Connection: "local", Session: v.Model.Details["s"].Session, Title: "renamed", Open: true}
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	feedbackClick(t, ui, "保存名称")
 	job := feedbackJob(t, v, "session.rename")
@@ -372,6 +389,7 @@ func TestSessionRenameShowsSavingWhilePreservingTheProposal(t *testing.T) {
 		t.Fatal("rename has no in-place progress")
 	}
 	job.Apply(v.Model, nil, errors.New("device offline"))
+	v.Sync()
 	ui.Advance(500 * time.Millisecond)
 	if !v.rename.Open || v.rename.Title != "renamed" || !ui.HasText("device offline") {
 		t.Fatal("rename failure did not preserve the input")
@@ -389,6 +407,7 @@ func TestQueuedRemovalStartsBeforeReplyAndRestoresRejectedRow(t *testing.T) {
 		t.Fatal("pending removal did not leave the view while keeping the worker queue")
 	}
 	job.Apply(v.Model, nil, &protocol.RemoteError{Code: "notSent", Message: "未移除"})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	restored, _ := ui.Find("Add a small example")
@@ -401,6 +420,7 @@ func TestQueuedEditReturnsToOrdinaryDraftBeforeReplyAndRestoresOnFailure(t *test
 	v, ui := nativeQueueFixture()
 	v.Model.Drafts["session:s"] = "ordinary draft"
 	feedbackClick(t, ui, "待发送 2")
+	v.Sync()
 	ui.Advance(time.Second)
 	feedbackClick(t, ui, "编辑待发消息 1")
 	ui.Advance(time.Second)
@@ -415,6 +435,7 @@ func TestQueuedEditReturnsToOrdinaryDraftBeforeReplyAndRestoresOnFailure(t *test
 	ui.Type(" next")
 	ordinary := v.Model.Drafts["session:s"]
 	job.Apply(v.Model, nil, &protocol.RemoteError{Code: "notSent", Message: "未保存"})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(500 * time.Millisecond)
 	if v.Model.Drafts["session:s"] != ordinary || !ui.Focused("消息输入") {
@@ -462,6 +483,7 @@ func TestKeepAwakeReportsPendingOnTheDeviceControl(t *testing.T) {
 		t.Fatal("device control has no confirmed-versus-pending feedback")
 	}
 	job.Apply(v.Model, nil, &protocol.RemoteError{Code: "notSent", Message: "未更新"})
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("正在更新") {
 		t.Fatal("pending feedback outlived the failed operation")
@@ -475,6 +497,7 @@ func TestChildSendProjectsOneMessageWhileTheNextDraftStaysEditable(t *testing.T)
 	d.Works[0].CanSteer = true
 	v.Model.Details["s"] = d
 	feedbackClick(t, ui, "查看子 Agent：检查边界条件")
+	v.Sync()
 	ui.Advance(time.Second)
 	feedbackClick(t, ui, "发送消息")
 	ui.Advance(time.Second)
@@ -493,6 +516,7 @@ func TestChildSendProjectsOneMessageWhileTheNextDraftStaysEditable(t *testing.T)
 	detail := v.Model.WorkDetails[key]
 	detail.Items = append(detail.Items, domain.WorkItem{Item: domain.Item{ID: "input:" + in.OperationID, Kind: "user", Text: in.Text, Final: true}})
 	v.Model.WorkDetails[key] = detail
+	v.Sync()
 	ui.Frame()
 	after, ok := ui.Find(in.Text)
 	if !ok || after != before {
@@ -500,6 +524,7 @@ func TestChildSendProjectsOneMessageWhileTheNextDraftStaysEditable(t *testing.T)
 	}
 	body, _ := json.Marshal(domain.WorkInputOperation{Input: in, State: domain.OperationConfirmed})
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	u := v.workPanel("agents").detail("agent-a")
 	if u.input.draft != "子任务下一条" || !ui.Focused("子 Agent 消息输入") {
@@ -517,6 +542,7 @@ func TestContinueOriginalSessionShowsInputBeforeWorkerAndKeepsDraft(t *testing.T
 	m.Drafts["session:s"] = "ordinary continuation draft"
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	feedbackClick(t, ui, "继续原会话")
 	feedbackJob(t, v, "session.submit")
@@ -556,6 +582,7 @@ func TestSessionArchiveAndRestoreAnimateBeforeCatalogChanges(t *testing.T) {
 				if outcome == "reduced motion" {
 					ui.SetPreferences(n.Preferences{ReduceMotion: true})
 				}
+				v.Sync()
 				ui.Advance(time.Second)
 				sourceVisible := func() bool {
 					row, found := ui.Find(action.row)
@@ -568,16 +595,14 @@ func TestSessionArchiveAndRestoreAnimateBeforeCatalogChanges(t *testing.T) {
 				source, _ := ui.Find(action.row)
 				if action.archived {
 					row, _ := ui.Find(action.row)
-					ui.Move(row.X+10, row.Y+row.H/2)
+					ui.MoveTo(n.Point{X: row.X + 10, Y: row.Y + row.H/2})
 					ui.Frame()
 					feedbackClick(t, ui, "恢复会话：Layout")
 				} else {
 					if err := ui.RightClick(action.row); err != nil {
 						t.Fatal(err)
 					}
-					if err := ui.ChooseMenuItem("归档会话"); err != nil {
-						t.Fatal(err)
-					}
+					feedbackClick(t, ui, "归档会话")
 				}
 				job := feedbackJob(t, v, "session.archive")
 				if m.Snapshot.Sessions[0].Archived != action.archived {
@@ -585,14 +610,15 @@ func TestSessionArchiveAndRestoreAnimateBeforeCatalogChanges(t *testing.T) {
 				}
 				updateCatalog := func() {
 					m.Snapshot.Sessions[0].Archived = !action.archived
-					ui.Frame()
+					v.Sync()
+					ui.Render()
 				}
 				switch outcome {
 				case "fast":
 					updateCatalog()
 				case "mid-flight":
-					ui.Advance(32 * time.Millisecond)
-					ui.Frame()
+					ui.Advance(16 * time.Millisecond)
+					ui.Render()
 					if leavingAttention && !ui.HasText("分区：待我处理") {
 						t.Fatal("attention heading disappeared while its last row was still leaving")
 					}
@@ -616,7 +642,7 @@ func TestSessionArchiveAndRestoreAnimateBeforeCatalogChanges(t *testing.T) {
 					return
 				}
 				if outcome == "mid-flight" {
-					ui.Advance(48 * time.Millisecond)
+					ui.Advance(32 * time.Millisecond)
 				} else {
 					ui.Advance(80 * time.Millisecond)
 				}
@@ -637,6 +663,7 @@ func TestSessionArchiveAndRestoreAnimateBeforeCatalogChanges(t *testing.T) {
 				}
 				if outcome == "rejected" {
 					job.Apply(m, nil, errors.New("revision changed"))
+					v.Sync()
 					ui.Frame()
 					ui.Advance(300 * time.Millisecond)
 					after, _ := ui.Find(action.next)
@@ -680,6 +707,7 @@ func TestCheckoutShowsPendingUntilOwningDeviceConfirms(t *testing.T) {
 	v := New(m, app.NewController(""), "")
 	v.gitLoads = map[string]*gitLoadState{"session:s": {tag: "git-epoch:0", phase: gitReady}}
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	v.chooseBranch("topic")
 	job := feedbackJob(t, v, "git.checkout")
@@ -689,6 +717,7 @@ func TestCheckoutShowsPendingUntilOwningDeviceConfirms(t *testing.T) {
 	}
 	body, _ := json.Marshal(domain.GitStatus{Applicable: true, Branch: "topic", Branches: []string{"main", "topic"}})
 	job.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("正在切换分支") || m.GitStatuses["session:s"].Branch != "topic" {
 		t.Fatal("checkout did not settle")
@@ -710,11 +739,13 @@ func TestActiveConversationConfirmsObservedBranchAndClearsNotice(t *testing.T) {
 	v := New(m, app.NewController(""), "")
 	v.gitLoads = map[string]*gitLoadState{"session:s": {tag: "git-epoch:0:review", phase: gitReady}}
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "active-branch-notice.png")
 	feedbackClick(t, ui, "查看分支")
 	body, _ := json.Marshal(status)
 	feedbackJob(t, v, "git.status").Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "active-branch-menu.png")
@@ -731,6 +762,7 @@ func TestActiveConversationConfirmsObservedBranchAndClearsNotice(t *testing.T) {
 	if err := m.ApplyEvent(domain.Event{Sequence: 1, Type: "session", SessionID: "s", Session: &confirmed}); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "active-branch-confirmed.png")
@@ -746,6 +778,7 @@ func TestBackgroundSwitchHandsPendingCaptionToControllerState(t *testing.T) {
 	v := New(m, app.NewController(""), "")
 	v.devices, v.deviceTab, v.deviceSelected = true, "settings", "air"
 	ui := n.NewTester(v.View, 1240, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	feedbackClick(t, ui, "登录后启动服务开关")
 	feedbackJob(t, v, "$background.enable")
@@ -772,11 +805,13 @@ func TestTailnetInboundShowsPendingUntilMatchingServiceObservation(t *testing.T)
 		t.Fatal("inbound control has no pending state")
 	}
 	v.Model.Tailnet.OperationID = "unrelated"
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("正在关闭入站转发") {
 		t.Fatal("unrelated service update retired the pending action")
 	}
 	v.Model.Tailnet.OperationID, v.Model.Tailnet.InboundEnabled = in.ID, false
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("正在关闭入站转发") {
 		t.Fatal("matching service update did not settle the control")
@@ -792,6 +827,7 @@ func TestRejectedSteerKeepsOnlyNextDraftAndFailureFeedback(t *testing.T) {
 	ui.Advance(150 * time.Millisecond)
 	ui.Type("独立的下一条")
 	job.Apply(v.Model, nil, &protocol.RemoteError{Code: "notSent", Message: "未接纳"})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	saveNativeSkillImage(t, ui, "rejected-steer.png")
@@ -851,6 +887,7 @@ func TestChildStopShowsPendingThroughCommandReceipt(t *testing.T) {
 	d.Works[0].CanStop = true
 	v.Model.Details["s"] = d
 	feedbackClick(t, ui, "查看子 Agent：检查边界条件")
+	v.Sync()
 	ui.Advance(time.Second)
 	feedbackClick(t, ui, "停止子 Agent")
 	job := feedbackJob(t, v, "session.work.stop")
@@ -859,12 +896,14 @@ func TestChildStopShowsPendingThroughCommandReceipt(t *testing.T) {
 		t.Fatal("stop has no pending feedback")
 	}
 	job.Apply(v.Model, nil, nil)
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("正在停止") {
 		t.Fatal("command response alone reset the stop control")
 	}
 	d.Works[0].State = "stopped"
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("正在停止") {
 		t.Fatal("authoritatively stopped child still shows pending")
@@ -882,11 +921,13 @@ func TestKeepAwakeIgnoresLateFailureAfterMatchingDeviceState(t *testing.T) {
 	observed.KeepAwake.Enabled = true
 	observed.KeepAwake.Revision++
 	v.Model.SetDeviceHealth(observed, time.Now())
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("正在更新") {
 		t.Fatal("matching device state did not settle the same control")
 	}
 	job.Apply(v.Model, nil, contextDeadlineError{})
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("未知") || !v.Model.DeviceHealth.KeepAwake.Enabled {
 		t.Fatal("late command failure reset the confirmed control")

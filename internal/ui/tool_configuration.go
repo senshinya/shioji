@@ -177,8 +177,8 @@ func toolConfigurationFeedback(t *n.Theme, message string) {
 func toolConfigurationFeedbackDyn(_ *n.Theme, message func() string) {
 	frame := n.Column().Key("feedback").Style(s.Width(s.Fill), s.Overflow(s.Clip))
 	retained := n.NewSignal(n.Untrack(message))
-	n.Effect(func() {
-		if msg := message(); msg != "" {
+	n.Watch(message, func(msg, _ string) {
+		if msg != "" {
 			retained.Set(msg)
 		}
 	})
@@ -200,7 +200,7 @@ func toolServiceRefreshButtonDyn(label string, loading, disabled func() bool) n.
 	return button.Children(func() {
 		n.Show(loading, func() {
 			started = c.Now()
-			reduced := c.Preferences().ReduceMotion
+			reduced := n.Untrack(c.Preferences).ReduceMotion
 			n.Box().Key("glyph").Style(s.Width(16), s.Height(16)).Label("MCP 刷新进度").Draw(func(p *n.Painter, r n.Rect) {
 				angle := float32(0)
 				if !reduced {
@@ -608,8 +608,8 @@ func toolDraftRow(id int, added *bool, removed func() bool, build func()) {
 		*added = false
 	}
 	heightAnim := n.NewAnimated(startH, motionAnimation(180*time.Millisecond))
-	n.Effect(func() {
-		if removed() {
+	n.Watch(removed, func(isRemoved, _ bool) {
+		if isRemoved {
 			heightAnim.Set(0)
 		} else {
 			heightAnim.Set(36)
@@ -743,7 +743,7 @@ func (v *View) toolValueFields(_ *n.Theme, d *toolConfigurationDraft, entries *[
 
 func toolAddAction(label string) n.Element {
 	c := n.Current()
-	font := n.Font{Family: c.Theme().Font, Size: 12, Weight: 400}
+	font := n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 400}
 	width := n.ShapeText(label, fontStyleAttr(font), 0).Width
 	return control(5).Style(s.Width(width+20), s.Height(28), s.Justify(s.Start)).Children(func() {
 		inlineIconText(plus, label, font, 14, 6, s.Palette.TextMuted)

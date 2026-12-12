@@ -169,10 +169,11 @@ func TestSidebarToggleKeepsLatestPillStableAcrossOutlineThreshold(t *testing.T) 
 			v := New(m, nil, "")
 			ui := n.NewTester(v.View, 1280, 800)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(500 * time.Millisecond)
 
 			for i := 0; i < 6; i++ {
-				ui.Scroll(640, 400, 0, -240)
+				ui.Scroll(n.Point{X: 640, Y: 400}, 0, -240)
 				ui.Frame()
 			}
 			ui.Advance(250 * time.Millisecond)
@@ -234,6 +235,7 @@ func TestSidebarCollapseExpandKeepsToggleAndHistoryButtonsStationary(t *testing.
 					ui.SetDark(dark)
 					ui.SetScale(2)
 					ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+					v.Sync()
 					ui.Advance(500 * time.Millisecond)
 					ui.Frame()
 

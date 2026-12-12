@@ -702,7 +702,7 @@ func (v *View) orchestratedChildrenSection(t *n.Theme, children []domain.Delegat
 									return "正在清理…"
 								}
 								return fmt.Sprintf("清理已完成 (%d)", finishedCountOf())
-							}), c.Theme().Radius).Style(
+							}), n.Untrack(c.Theme).Radius).Style(
 								style.FontWeight(400),
 								style.Justify(style.Start),
 								style.Background(style.Transparent),
@@ -739,14 +739,20 @@ func (v *View) orchestratedChildrenSection(t *n.Theme, children []domain.Delegat
 				})
 
 				n.For(childIDs, func(id string) string { return id }, func(chID string) {
+					var lastChild domain.DelegatedChild
 					childOf := func() domain.DelegatedChild {
 						for _, ch := range orderedMemo.Get() {
 							if ch.ID == chID {
+								lastChild = ch
 								return ch
 							}
 						}
+						if lastChild.ID != "" {
+							return lastChild
+						}
 						return domain.DelegatedChild{ID: chID}
 					}
+					lastChild = n.Untrack(childOf)
 					slot := n.Column().Key("orch-slot:"+chID).Style(
 						style.Width(style.Fill),
 						style.Overflow(style.Clip),
@@ -755,7 +761,7 @@ func (v *View) orchestratedChildrenSection(t *n.Theme, children []domain.Delegat
 						n.Animate(&n.Transition{
 							Animation: motionAnimation(orchRowExitDuration),
 							Size:      true,
-							Position:  !c.Preferences().ReduceMotion,
+							Position:  !n.Untrack(c.Preferences).ReduceMotion,
 							Pose:      true,
 							Opacity:   true,
 						}),

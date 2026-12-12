@@ -27,6 +27,7 @@ func TestColdGitHydrationKeepsComposerLayout(t *testing.T) {
 			before, _ := ui.Find("消息编辑器")
 			key, _ := v.gitQuery()
 			m.SetGitStatus(key, domain.GitStatus{Applicable: true, Repository: "/repo", Branch: "main", Branches: []string{"main"}, DefaultBranch: "main"})
+			v.Sync()
 			ui.Frame()
 			ui.Advance(300 * time.Millisecond)
 			after, _ := ui.Find("消息编辑器")
@@ -44,9 +45,11 @@ func TestPreviouslyUnknownBranchExpandsWithoutAHeightJump(t *testing.T) {
 	m.SessionID = ""
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	before, _ := ui.Find("消息编辑器")
 	m.GitStatuses["workspace:w"] = domain.GitStatus{Applicable: true, Branch: "main"}
+	v.Sync()
 	ui.Frame()
 	first, _ := ui.Find("消息编辑器")
 	ui.Advance(80 * time.Millisecond)

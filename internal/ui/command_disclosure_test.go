@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -28,6 +29,7 @@ func TestNewCommandFoldsOlderOutputAndPreservesManualInspection(t *testing.T) {
 	}
 	d.Items[0].Text += "\nlate first output"
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if !ui.HasText("late first output") {
@@ -36,6 +38,7 @@ func TestNewCommandFoldsOlderOutputAndPreservesManualInspection(t *testing.T) {
 	// Fold immediately on the new command, before it has any stdout.
 	d.Items = append(d.Items, domain.Item{ID: "third", TurnID: "t", Kind: "tool", Presentation: "command", Name: "third command", Status: "running"})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	saveNativeSkillImage(t, ui, "commands-new-empty.png")
@@ -44,6 +47,7 @@ func TestNewCommandFoldsOlderOutputAndPreservesManualInspection(t *testing.T) {
 	}
 	d.Items[2].Text = "third output"
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if ui.HasText("third output") {
@@ -59,6 +63,7 @@ func TestNewCommandFoldsOlderOutputAndPreservesManualInspection(t *testing.T) {
 	ui.Advance(250 * time.Millisecond)
 	d.Items[2].Text += "\nmore third output"
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if ui.HasText("third output") {
@@ -67,6 +72,7 @@ func TestNewCommandFoldsOlderOutputAndPreservesManualInspection(t *testing.T) {
 	ui.Click("third command")
 	d.Items = append(d.Items, domain.Item{ID: "mcp", TurnID: "t", Kind: "tool", Presentation: "mcp", Name: "other tool"})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if !ui.HasText("third output") {
@@ -81,9 +87,10 @@ func TestLongCommandHeadingUsesTwoLinesAndCopiesOriginal(t *testing.T) {
 			command := "/bin/zsh -lc 'python3 - <<\"PY\"\n" + strings.Repeat("print(\"一条很长的多行命令，需要保留完整原文\")\n", 60) + "PY'"
 			code := 1
 			item := domain.Item{ID: "long", Kind: "tool", Presentation: "command", Name: command, Text: "output remains visible", Status: "failed", ExitCode: &code, Final: true}
-			ui := n.NewTester(func(c *n.Context) {
-				theme := applyAppearance(c, v.Model.Preferences)
-				n.Column(c).Fill().Padding(20).Gap(8).Background(theme.Background).Children(func() { v.item(c, theme, item) })
+			ui := n.NewTester(func() {
+				theme := applyAppearance(v.Model.Preferences)
+				// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(8), s.Background(theme.Background)).Children(func() { v.item(theme, item) })
 			}, 620, 240)
 			ui.SetDark(dark)
 			ui.Advance(time.Second)
@@ -100,7 +107,7 @@ func TestLongCommandHeadingUsesTwoLinesAndCopiesOriginal(t *testing.T) {
 			if err := ui.RightClick(command); err != nil {
 				t.Fatal(err)
 			}
-			if err := ui.ChooseMenuItem("复制命令"); err != nil || ui.Clipboard() != command {
+			if err := ui.Click("复制命令"); err != nil || ui.Clipboard() != command {
 				t.Error("abbreviated heading loses the original multiline command", err)
 			}
 		})
@@ -114,6 +121,7 @@ func TestChildCommandOutputsAndBackgroundCommandStayCompact(t *testing.T) {
 	detail.Items = []domain.WorkItem{{Item: domain.Item{ID: "a", Kind: "tool", Presentation: "command", Name: "first child command", Text: "old child output", Final: true}}, {Item: domain.Item{ID: "b", Kind: "tool", Presentation: "command", Name: "latest child command", Text: "latest child output", Final: true}}}
 	v.Model.WorkDetails[key] = detail
 	ui.Click("查看子 Agent：检查边界条件")
+	v.Sync()
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "child-command-output.png")
 	if ui.HasText("old child output") || ui.HasText("latest child output") {
@@ -137,6 +145,7 @@ func TestChildCommandOutputsAndBackgroundCommandStayCompact(t *testing.T) {
 	detail.Work.Brief = command
 	v.Model.WorkDetails[key] = detail
 	ui.Click("后台任务")
+	v.Sync()
 	ui.Advance(300 * time.Millisecond)
 	ui.Click("查看后台任务：运行回归测试")
 	ui.Advance(time.Second)
@@ -153,17 +162,20 @@ func TestCommandDisclosureDoesNotLeakAcrossSessions(t *testing.T) {
 	b.Model.Collapsed = a.Model.Collapsed
 	left := []domain.Item{{ID: "same", Kind: "tool", Presentation: "command", Name: "A first", Text: "A older output"}, {ID: "next", Kind: "tool", Presentation: "command", Name: "A latest", Text: "A latest output"}}
 	right := []domain.Item{{ID: "same", Kind: "tool", Presentation: "command", Name: "B latest", Text: "B latest output"}}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Row(c).Fill().Children(func() {
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for i, v := range []*View{a, b} {
 				items := left
 				if i == 1 {
 					items = right
 				}
-				n.Column(c.Key(i)).Width(380).Padding(12).Gap(8).Children(func() {
+				n.Column().Key(i).Style(s.Width(380), s.Padding(12), s.Gap(8)).Children(func() {
 					v.transcriptRows(items)
 					for _, item := range items {
-						v.item(c.Key(item.ID), c.Theme(), item)
+						// TODO(mygo 1.0): item no longer takes a context: give the key to the element it makes with .Key
+						v.item(c.Theme(), item)
 					}
 				})
 			}
@@ -190,6 +202,7 @@ func TestChildLongCommandHeadingUsesTwoLines(t *testing.T) {
 			d.Items = []domain.WorkItem{{Item: domain.Item{ID: "long-child-command", Kind: "tool", Presentation: "command", Name: command, Text: "child result", Final: true}}}
 			v.Model.WorkDetails[key] = d
 			ui.Click("查看子 Agent：检查边界条件")
+			v.Sync()
 			ui.Advance(time.Second)
 			if err := ui.Click("1 次工具调用"); err != nil {
 				t.Fatal(err)
@@ -202,7 +215,7 @@ func TestChildLongCommandHeadingUsesTwoLines(t *testing.T) {
 			if err := ui.RightClick(command); err != nil {
 				t.Fatal(err)
 			}
-			if err := ui.ChooseMenuItem("复制命令"); err != nil || ui.Clipboard() != command {
+			if err := ui.Click("复制命令"); err != nil || ui.Clipboard() != command {
 				t.Error("two-line child command loses original text", err)
 			}
 		})

@@ -14,6 +14,7 @@ func licenseSettingsUI(t *testing.T, reduced bool) (*Settings, *n.Tester) {
 	s := NewSettings(v)
 	s.selectPage("about")
 	ui := n.NewTester(s.View, 968, 756)
+	v.Sync()
 	ui.Advance(time.Second)
 	return s, ui
 }

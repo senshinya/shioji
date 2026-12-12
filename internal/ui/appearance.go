@@ -129,12 +129,9 @@ func gitColors(t *n.Theme) (added, deleted, addedFill, deletedFill s.Color) {
 	return s.Hex("#45634f"), s.Hex("#90564f"), s.Hex("#f0f5f1"), s.Hex("#faf1ef")
 }
 
-func applyAppearance(prefs app.ClientPreferences) *n.Theme {
-	c := n.Current()
-	t := *c.Theme()
-	if prefs.Appearance != "system" && prefs.Appearance != "" {
-		t.Dark = prefs.Appearance == "dark"
-	}
+func buildShiojiTheme(base n.Theme, prefs app.ClientPreferences, dark bool) n.Theme {
+	t := base
+	t.Dark = dark
 	t.FontSize = 13
 	t.Font = prefs.InterfaceFont
 	t.FontAntialiased = true
@@ -173,7 +170,20 @@ func applyAppearance(prefs app.ClientPreferences) *n.Theme {
 	}
 	t.AccentHover = t.Accent
 	t.AccentPressed = t.Accent
-	c.SetTheme(&t)
+	return t
+}
+
+func applyAppearance(prefs app.ClientPreferences) *n.Theme {
+	c := n.Current()
+	base := *c.Theme()
+	if prefs.Appearance == "system" || prefs.Appearance == "" {
+		light := buildShiojiTheme(base, prefs, false)
+		dark := buildShiojiTheme(base, prefs, true)
+		c.SetThemes(&light, &dark)
+	} else {
+		t := buildShiojiTheme(base, prefs, prefs.Appearance == "dark")
+		c.SetTheme(&t)
+	}
 	c.SetMenuPresentation(n.PopoverMenus)
 	c.SetMenuStyle(windowMenuStyle)
 	c.SetTooltipStyle(windowTooltipStyle)
@@ -182,7 +192,8 @@ func applyAppearance(prefs app.ClientPreferences) *n.Theme {
 	} else {
 		c.SetMotion(n.MotionSystem)
 	}
-	return &t
+	res := *c.Theme()
+	return &res
 }
 
 func (v *View) applyAppearance(prefs app.ClientPreferences) *n.Theme {

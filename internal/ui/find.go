@@ -71,8 +71,6 @@ type conversationFind struct {
 func (s *conversationFind) ensureQuerySig() *n.Signal[string] {
 	if s.querySig == nil {
 		s.querySig = n.NewSignal(s.query)
-	} else if s.querySig.Peek() != s.query {
-		s.querySig.Set(s.query)
 	}
 	return s.querySig
 }
@@ -145,8 +143,8 @@ func (v *View) closeConversationFindFor(sid string) {
 }
 
 func (v *View) closeConversationFind() {
-	v.closeConversationFindFor(v.Model.SessionID)
 	v.focusComposer = true
+	v.closeConversationFindFor(v.Model.SessionID)
 }
 
 func (v *View) visibleLocalFindText(item domain.Item) (string, bool) {

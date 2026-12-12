@@ -29,6 +29,7 @@ func TestArchiveDeleteAllCapturesUnfilteredListAndOnlyRetriesFailures(t *testing
 		domain.Session{ID: "other", WorkspaceID: "w", Title: "Hidden by search", Archived: true, Revision: 7},
 		domain.Session{ID: "keep", WorkspaceID: "w", Title: "Not archived", Revision: 9})
 	v.archive.query = "Layout"
+	v.Sync()
 	ui.Frame()
 	if err := ui.Click("删除全部"); err != nil {
 		t.Fatal(err)
@@ -59,6 +60,7 @@ func TestArchiveDeleteAllCapturesUnfilteredListAndOnlyRetriesFailures(t *testing
 	}
 	body, _ := json.Marshal(domain.ArchiveDeletion{DeviceID: v.Model.Snapshot.DeviceID, SessionIDs: []string{secondID}})
 	second.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("still running") || v.archive.deletion == nil || v.archive.deletion.open {
 		t.Fatal("partial failure hidden")
@@ -70,6 +72,7 @@ func TestArchiveDeleteAllCapturesUnfilteredListAndOnlyRetriesFailures(t *testing
 	}
 	body, _ = json.Marshal(domain.ArchiveDeletion{DeviceID: v.Model.Snapshot.DeviceID, SessionIDs: []string{firstID}})
 	retry.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	if len(v.Model.Snapshot.Sessions) != 2 {
 		t.Fatal("deleted unarchived or late session", v.Model.Snapshot.Sessions)
@@ -80,6 +83,7 @@ func TestArchiveDeleteAllWorkspacesCapturesWorkspaceRevision(t *testing.T) {
 	v, ui := archiveViewFixture()
 	v.Model.Snapshot.Workspaces = append(v.Model.Snapshot.Workspaces, domain.Workspace{ID: "old", Name: "Old", Archived: true, Revision: 12})
 	v.archive.tab = "workspaces"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("删除全部"); err != nil {
@@ -152,6 +156,7 @@ func TestArchiveDeleteUsesSingleActionAndAcceptsCleanupWarning(t *testing.T) {
 	v, ui := archiveViewFixture()
 	v.Model.WorkerMinor = 44
 	ui.Click("删除全部")
+	v.Sync()
 	ui.Advance(time.Second)
 	if ui.HasText("强制删除") {
 		t.Fatal("duplicate force deletion action retained")
@@ -168,6 +173,7 @@ func TestArchiveDeleteUsesSingleActionAndAcceptsCleanupWarning(t *testing.T) {
 	}
 	body, _ = json.Marshal(domain.ArchiveDeletion{DeviceID: v.Model.Snapshot.DeviceID, SessionIDs: []string{"s"}, Warning: "后台将继续清理"})
 	j.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	if v.archive.deletion != nil && v.archive.deletion.open || len(v.Model.Snapshot.Sessions) != 0 {
 		t.Fatal("warning blocked accepted force deletion")

@@ -15,6 +15,7 @@ func TestArchiveSingleDeleteDoesNotBlockAndOnlyRetriesThatSession(t *testing.T) 
 	v, ui := archiveViewFixture()
 	session := v.Model.Snapshot.Sessions[0]
 	v.archive.deletion = &archiveDeleteUI{connection: "local", workspace: v.Model.Snapshot.Workspaces[0], session: session, open: true}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	ui.Click("彻底删除")
@@ -24,6 +25,7 @@ func TestArchiveSingleDeleteDoesNotBlockAndOnlyRetriesThatSession(t *testing.T) 
 		t.Fatal("single deletion still blocks the interface")
 	}
 	j.Apply(v.Model, nil, errors.New("connection lost"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("重试失败项"); err != nil {
@@ -35,6 +37,7 @@ func TestArchiveSingleDeleteDoesNotBlockAndOnlyRetriesThatSession(t *testing.T) 
 	}
 	body, _ := json.Marshal(domain.ArchiveDeletion{DeviceID: v.Model.Snapshot.DeviceID, SessionIDs: []string{session.ID}})
 	retry.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	if len(v.Model.Snapshot.Sessions) != 0 {
 		t.Fatal("single retry did not remove its archive")
@@ -46,11 +49,12 @@ func TestArchiveBackgroundDeleteNativeStates(t *testing.T) {
 		v, ui := archiveViewFixture()
 		ui.SetDark(dark)
 		if dark {
-			ui.SetSize(850, 600)
+			ui.Resize(850, 600)
 		}
 		for i := 0; i < 15; i++ {
 			v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, domain.Session{ID: fmt.Sprint("older-", i), WorkspaceID: "w", Title: fmt.Sprint("历史会话 ", i), Archived: true, Revision: 1})
 		}
+		v.Sync()
 		ui.Frame()
 		headerBefore, headerOK := ui.Find("归档工作区列")
 		if !headerOK {
@@ -61,6 +65,7 @@ func TestArchiveBackgroundDeleteNativeStates(t *testing.T) {
 		saveNativeSkillImage(t, ui, fmt.Sprintf("confirm-dark-%v.png", dark))
 		ui.Click("彻底删除")
 		nextArchiveDelete(t, v).Apply(v.Model, nil, errors.New("所属设备已断开连接，请重连后重试"))
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		status, statusOK := ui.Find("删除中 1/16")
@@ -79,6 +84,7 @@ func TestArchiveBackgroundDeleteNativeStates(t *testing.T) {
 			body, _ := json.Marshal(domain.ArchiveDeletion{DeviceID: v.Model.Snapshot.DeviceID, SessionIDs: []string{id}})
 			j.Apply(v.Model, body, nil)
 		}
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		if !ui.HasText("1 项未删除") || v.archive.deletion.open {
@@ -92,6 +98,8 @@ func TestArchiveDeletionContinuesAfterLeavingPage(t *testing.T) {
 	v, ui := archiveViewFixture()
 	v.Model.Drafts["home"] = "keep this draft"
 	v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, domain.Session{ID: "second", WorkspaceID: "w", Title: "Second", Archived: true, Revision: 1})
+	v.Sync()
+	ui.Frame()
 	ui.Click("删除全部")
 	ui.Advance(time.Second)
 	ui.Click("彻底删除")
@@ -113,11 +121,13 @@ func TestArchiveDeletionContinuesAfterLeavingPage(t *testing.T) {
 	secondID := second.Input.(protocol.ArchiveDeleteInput).SessionID
 	body, _ := json.Marshal(domain.ArchiveDeletion{DeviceID: v.Model.Snapshot.DeviceID, SessionIDs: []string{secondID}})
 	second.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Advance(time.Second)
 	if v.archive.open || ui.HasText("彻底删除全部归档会话？") || v.Model.Drafts["home"] != "keep this draft" {
 		t.Fatal("background result interrupted navigation or lost the draft")
 	}
 	v.openArchive()
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("device disconnected") {
@@ -132,6 +142,7 @@ func TestArchiveDeletionContinuesAfterLeavingPage(t *testing.T) {
 	}
 	body, _ = json.Marshal(domain.ArchiveDeletion{DeviceID: v.Model.Snapshot.DeviceID, SessionIDs: []string{firstID}})
 	retry.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Advance(time.Second)
 	if len(v.Model.Snapshot.Sessions) != 0 {
 		t.Fatal("retry did not finish the captured batch")

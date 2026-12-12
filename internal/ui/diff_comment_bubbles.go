@@ -82,7 +82,7 @@ func diffCommentBubbleHeight(t *n.Theme, d *diffCommentDraft, present bool, widt
 	}
 	now := time.Now()
 	reduce := false
-	if c := n.Current(); c != nil {
+	if c := n.TryCurrent(); c != nil {
 		now = c.Now()
 		reduce = c.Preferences().ReduceMotion
 	}
@@ -142,13 +142,39 @@ func (v *View) locateVisibleDiffComment(state *changesState, part editor.DiffTex
 }
 
 func (v *View) diffCommentBubble(t *n.Theme, state *changesState, d *diffCommentDraft) {
+	c := n.Current()
 	// Direct editor callers (including initial layout) use the same geometry.
 	if !d.Bubble.initialized {
 		diffCommentBubbleHeight(t, d, true, state.CommentWidth)
 	}
+	geomTick := n.NewSignal(uint64(0))
+	bubbleLoop := n.OnFrame(func(n.Frame) bool {
+		present := d.Open || d.Editing.ID != ""
+		if d.Closing && d.Editing.ID == "" {
+			present = false
+		}
+		diffCommentBubbleHeight(c.Theme(), d, present, state.CommentWidth)
+		geomTick.Set(geomTick.Peek() + 1)
+		return d.Bubble.animating
+	})
+	if !d.Bubble.animating {
+		bubbleLoop.Stop()
+	}
+	n.Watch(d.signal().Get, func(_, _ uint64) {
+		present := d.Open || d.Editing.ID != ""
+		if d.Closing && d.Editing.ID == "" {
+			present = false
+		}
+		diffCommentBubbleHeight(c.Theme(), d, present, state.CommentWidth)
+		geomTick.Set(geomTick.Peek() + 1)
+		if d.Bubble.animating {
+			bubbleLoop.Start()
+		}
+	})
 	geom := func() commentBubbleGeometry {
 		state.signal().Get()
 		d.signal().Get()
+		geomTick.Get()
 		return d.Bubble.shown
 	}
 	textSig := d.textSignal()

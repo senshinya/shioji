@@ -23,8 +23,10 @@ func TestUnavailableModelUsesRunControlWithoutConsumingDraft(t *testing.T) {
 			v := New(m, app.NewController(""), "")
 			ui := n.NewTester(v.View, 1240, 820)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			m.Readiness.Models = []domain.Model{{ID: "replacement", Name: "可用的新模型", Default: true}}
+			v.Sync()
 			ui.Frame()
 			ui.Advance(240 * time.Millisecond)
 			if ui.HasText("当前模型已不可用，请更换模型") || ui.HasText("更换模型") {
@@ -67,6 +69,7 @@ func TestStaleCatalogCannotChangeRunModel(t *testing.T) {
 	v := New(m, app.NewController(""), "")
 	v.runMenu = runMenuModels
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("旧模型")
 	ui.Frame()

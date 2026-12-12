@@ -40,6 +40,7 @@ func TestComposerImmediateEnterAfterReopeningSession(t *testing.T) {
 				ui.SetDark(dark)
 				v.Model.Drafts["session:s"] = "send immediately"
 				v.home()
+				v.Sync()
 				ui.Frame()
 				if err := ui.Click("Layout"); err != nil {
 					t.Fatal(err)

@@ -40,6 +40,9 @@ type archiveUI struct {
 type archiveReturn struct {
 	session, workspace, secondary, secondaryWorkspace string
 	focusSecondary                                    bool
+	anchorRow                                         int
+	anchorY                                           float32
+	hasAnchor                                         bool
 }
 
 func (a *archiveUI) selectList(tab, scope string) {
@@ -281,7 +284,33 @@ func (v *View) openArchive() {
 	a := root.archiveState()
 	if !a.open && a.viewing == "" {
 		m := root.Model
-		a.returnTo = &archiveReturn{m.SessionID, m.WorkspaceID, m.SecondarySessionID, m.SecondaryWorkspaceID, m.FocusSecondary}
+		ret := &archiveReturn{
+			session:            m.SessionID,
+			workspace:          m.WorkspaceID,
+			secondary:          m.SecondarySessionID,
+			secondaryWorkspace: m.SecondaryWorkspaceID,
+			focusSecondary:     m.FocusSecondary,
+		}
+		if m.SessionID != "" {
+			if st := root.lists[m.SessionID]; st != nil && st.el != nil && !st.AtEnd() {
+				detail := root.homeSendDetail(root.stoppingReplyDetail(m.Details[m.SessionID]))
+				detail.Items = root.projectQueuedSends(detail.Items)
+				_, rows, _, _ := root.buildTranscriptProjection(detail, m.FoldToolHistory[m.SessionID], nil)
+				topY := root.historyViewport.Y
+				if topY == 0 {
+					topY = st.el.Bounds().Y
+				}
+				for i, row := range rows {
+					if b, ok := root.historyRowBounds[row.key]; ok && b.H > 0 && b.Y+b.H > topY {
+						ret.anchorRow = i + 1
+						ret.anchorY = b.Y - topY
+						ret.hasAnchor = true
+						break
+					}
+				}
+			}
+		}
+		a.returnTo = ret
 	}
 	a.open = true
 	a.viewing = ""
@@ -325,6 +354,11 @@ func (v *View) closeArchive() {
 		m.SessionID, m.WorkspaceID = source.session, source.workspace
 		m.SecondarySessionID, m.SecondaryWorkspaceID = source.secondary, source.secondaryWorkspace
 		m.FocusSecondary = source.focusSecondary && source.session != "" && source.secondary != ""
+		if source.hasAnchor && source.session != "" {
+			if st := root.lists[source.session]; st != nil {
+				st.KeepRow(source.anchorRow, source.anchorY)
+			}
+		}
 		a.returnTo = nil
 	}
 	root.Sync()
@@ -371,10 +405,12 @@ func (v *View) archivePage(t *n.Theme) {
 	m := v.Model
 	size := c.Size()
 	tabSig := n.NewSignal(a.tab)
-	n.Effect(func() {
+	n.Watch(func() string {
 		v.signals().archivesRev.Get()
-		if tabSig.Peek() != a.tab {
-			tabSig.Set(a.tab)
+		return a.tab
+	}, func(tab, _ string) {
+		if tabSig.Peek() != tab {
+			tabSig.Set(tab)
 		}
 	})
 	n.Watch(tabSig.Get, func(next, _ string) {
@@ -390,12 +426,12 @@ func (v *View) archivePage(t *n.Theme) {
 			style.MaxWidth(912),
 			style.Grow(1),
 			style.MinHeight(0),
-			style.Padding(func() style.Edges {
+			style.Dynamic(func() style.Attr {
 				inset := float32(configurationInset)
 				if size.Get().Width <= 1000 {
 					inset = 24
 				}
-				return style.Pad(0, inset, 24, inset)
+				return style.Padding(style.Pad(0, inset, 24, inset))
 			}),
 		).Children(func() {
 			n.DynamicOn(func() string {
@@ -496,17 +532,22 @@ func (v *View) archiveTable(t *n.Theme, a *archiveUI, scope domain.Workspace, ke
 
 	itemsSig := n.NewSignalFunc([]archiveListItem(nil), nil)
 	revealsSig := n.NewSignalFunc([]n.ListReveal(nil), nil)
+	presenceSig := n.NewSignalFunc(map[string]float32(nil), nil)
 	restoringSig := n.NewSignal(false)
 	restoreTick := n.NewSignal(uint64(0))
-	var frameLoop *n.FrameLoop
-	n.OnCleanup(func() {
-		if frameLoop != nil {
-			frameLoop.Stop()
-			frameLoop = nil
-		}
-	})
-
-	refreshList := func() {
+	type archiveListState struct {
+		items     []archiveListItem
+		reveals   []n.ListReveal
+		presence  map[string]float32
+		restoring bool
+		moving    bool
+	}
+	computeList := func() archiveListState {
+		v.signals().archivesRev.Get()
+		v.signals().sidebarRev.Get()
+		v.signals().devicesRev.Get()
+		querySig.Get()
+		restoreTick.Get()
 		metadataWidth := float32(160)
 		gap := float32(16)
 		if size.Get().Width <= 1000 {
@@ -528,10 +569,7 @@ func (v *View) archiveTable(t *n.Theme, a *archiveUI, scope domain.Workspace, ke
 					gap:           gap,
 				})
 			}
-			itemsSig.Set(items)
-			revealsSig.Set(nil)
-			restoringSig.Set(false)
-			return
+			return archiveListState{items: items}
 		}
 		sessions, progress, restoring, moving := v.archiveSessionRows(a, scope.ID)
 		items := make([]archiveListItem, 0, len(sessions))
@@ -554,33 +592,27 @@ func (v *View) archiveTable(t *n.Theme, a *archiveUI, scope domain.Workspace, ke
 				gap:           gap,
 			})
 		}
-		itemsSig.Set(items)
-		revealsSig.Set(reveals)
-		restoringSig.Set(restoring)
-		if moving {
-			if frameLoop == nil {
-				frameLoop = n.OnFrame(func(_ n.Frame) bool {
-					if len(a.sessionRestores) == 0 {
-						return false
-					}
-					restoreTick.Set(restoreTick.Peek() + 1)
-					return len(a.sessionRestores) > 0
-				})
-			} else {
-				frameLoop.Start()
-			}
-		}
+		return archiveListState{items: items, reveals: reveals, presence: progress, restoring: restoring, moving: moving}
 	}
 
-	n.Effect(func() {
-		v.signals().archivesRev.Get()
-		v.signals().sidebarRev.Get()
-		v.signals().devicesRev.Get()
-		querySig.Get()
-		restoreTick.Get()
-		size.Get()
-		refreshList()
+	frameLoop := n.OnFrame(func(_ n.Frame) bool {
+		if len(a.sessionRestores) == 0 {
+			return false
+		}
+		restoreTick.Set(restoreTick.Peek() + 1)
+		return len(a.sessionRestores) > 0
 	})
+	frameLoop.Stop()
+
+	n.WatchFunc(computeList, func(st, _ archiveListState) {
+		itemsSig.Set(st.items)
+		revealsSig.Set(st.reveals)
+		presenceSig.Set(st.presence)
+		restoringSig.Set(st.restoring)
+		if st.moving {
+			frameLoop.Start()
+		}
+	}, nil)
 
 	n.Row().Style(style.Width(style.Fill), style.Height(28), style.Gap(12), style.Align(style.Center), style.Margin(0, 0, 8, 0)).Children(func() {
 		field := fieldFeedback(n.Row().Style(style.Grow(1), style.MaxWidth(300), style.Height(28), style.Padding(0, 8, 0, 8), style.Gap(8), style.Align(style.Center), style.Radius(6), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Background)))
@@ -711,16 +743,16 @@ func (v *View) archiveTable(t *n.Theme, a *archiveUI, scope domain.Workspace, ke
 		n.Spacer().Style(style.Grow(1))
 	}, func() {
 		list := n.List(itemsSig, func(it archiveListItem) string { return it.id }, func(it archiveListItem, _ n.ListRow) {
-			v.archiveRow(t, a, it)
+			v.archiveRow(t, a, it, presenceSig)
 		}).KeepOffset(true).Reveals(revealsSig).Label("已归档" + kind + "列表")
 		list.TrackScroll(scroll)
 		list.Key("archive-list:"+key).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
 	})
 }
 
-func (v *View) archiveRow(t *n.Theme, a *archiveUI, item archiveListItem) {
+func (v *View) archiveRow(t *n.Theme, a *archiveUI, item archiveListItem, presenceSig *n.Signal[map[string]float32]) {
 	c := n.Current()
-	w, s, title, metadata, metadataWidth, gap, presence, isWorkspace := item.workspace, item.session, item.title, item.metadata, item.metadataWidth, item.gap, item.presence, item.isWorkspace
+	w, s, title, metadata, metadataWidth, gap, isWorkspace := item.workspace, item.session, item.title, item.metadata, item.metadataWidth, item.gap, item.isWorkspace
 	connection := v.Model.WorkspaceConnection(w.ID)
 	isLocked := func() bool {
 		v.signals().archivesRev.Get()
@@ -736,7 +768,15 @@ func (v *View) archiveRow(t *n.Theme, a *archiveUI, item archiveListItem) {
 		style.Gap(gap),
 		style.Align(style.Center),
 		style.BorderColor(style.Palette.Border),
-		style.Opacity(presence),
+		style.Opacity(func() float32 {
+			if isWorkspace || presenceSig == nil {
+				return 1
+			}
+			if p, ok := presenceSig.Get()[s.ID]; ok {
+				return p
+			}
+			return 1
+		}),
 		style.BorderWidth(0, 0, .5, 0),
 		archiveRowFeedbackStyle,
 	)
@@ -881,15 +921,16 @@ func (v *View) canDeleteArchive(key string) bool {
 
 func (v *View) archiveDialogs(t *n.Theme) {
 	openSig := v.dialogOpenSignal("archive-delete")
-	n.Effect(func() {
+	n.Watch(func() bool {
 		v.signals().archivesRev.Get()
 		a := v.archive
-		open := a != nil && a.deletion != nil && a.deletion.open
+		return a != nil && a.deletion != nil && a.deletion.open
+	}, func(open, _ bool) {
 		openSig.Set(open)
 	})
 	n.Watch(openSig.Get, func(on, _ bool) {
 		a := v.archive
-		if !on && a != nil && a.deletion != nil {
+		if !on && a != nil && a.deletion != nil && a.deletion.open {
 			a.deletion.open = false
 			if !a.deletion.busy && a.deletion.error == "" {
 				a.deletion = nil

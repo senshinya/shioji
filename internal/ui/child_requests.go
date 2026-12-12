@@ -177,8 +177,12 @@ func (v *View) requestOriginDyn(t *n.Theme, reqFn func() domain.PendingRequest) 
 func (v *View) requestSource(t *n.Theme, item domain.Item, child bool, stream *replyStream) {
 	sig := v.signals()
 	row := n.Column().Key("request-source").Style(style.Width(style.Fill), style.MinWidth(0))
+	statusKey := v.Model.DraftKey() + "/" + item.ID
+	if child {
+		statusKey += "/child"
+	}
 	if item.Status == "answered" && item.Presentation == "questions" && len(item.Parts) > 0 {
-		progress := v.requestStatusProgress(func() string { return "answered-question" })
+		progress := v.requestStatusProgress(statusKey, func() string { return "answered-question" })
 		row.Children(func() { v.answeredQuestion(t, item, child, progress) })
 		return
 	}
@@ -244,7 +248,7 @@ func (v *View) requestSource(t *n.Theme, item domain.Item, child bool, stream *r
 	if child {
 		name = "子 Agent 请求来源：" + name
 	}
-	progress := v.requestStatusProgress(func() string { return suffix })
+	progress := v.requestStatusProgress(statusKey, func() string { return suffix })
 	row.Children(func() {
 		var source n.Element
 		if active {

@@ -22,6 +22,7 @@ func TestSSHLegacyMigrationRequiresConsentAndQueriesUncertainStart(t *testing.T)
 	job := welcomeJob(t, v.Controller, "$device.check")
 	body, _ := json.Marshal(legacySetupReply())
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(350 * time.Millisecond)
 	if !ui.HasText("需要更新设备服务") || !ui.HasText("停止旧版并升级") {
@@ -43,6 +44,7 @@ func TestSSHLegacyMigrationRequiresConsentAndQueriesUncertainStart(t *testing.T)
 		t.Fatal("operation was not recorded before submission")
 	}
 	job.Apply(v.Model, nil, errors.New("connection lost"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(1200 * time.Millisecond)
 	query := welcomeJob(t, v.Controller, "$worker.migration").Input.(app.WorkerMigrationAction)
@@ -62,6 +64,7 @@ func TestSSHLegacyBusyStateDoesNotOfferStop(t *testing.T) {
 	reply.Info.Legacy.Message = "设备仍有任务或待处理请求，请空闲后更新"
 	b, _ := json.Marshal(reply)
 	job.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(350 * time.Millisecond)
 	if !ui.HasText("等待任务结束") {
@@ -83,6 +86,7 @@ func TestLegacyDeviceMigrationIsReadOnlyUntilExplicitStop(t *testing.T) {
 	v := New(m, app.NewController(""), "")
 	v.devices, v.deviceSelected, v.deviceTab = true, "air", "settings"
 	ui := n.NewTester(v.View, 1240, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("准备更新执行服务"); err != nil {
 		t.Fatal(err, ui.Texts())
@@ -97,6 +101,7 @@ func TestLegacyDeviceMigrationIsReadOnlyUntilExplicitStop(t *testing.T) {
 	reply.Legacy.DeviceID = reply.DeviceID
 	b, _ := json.Marshal(reply)
 	job.Apply(m, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	if err := ui.Click("停止旧版并升级"); err != nil {
@@ -115,6 +120,7 @@ func TestLegacyMigrationRestoresQueryWithoutStealingNavigation(t *testing.T) {
 	m.WorkerMigrations = map[string]app.WorkerMigrationTarget{"legacy-device": {Setup: true, SSH: &transport.SSH{Target: "user@example.test"}, Info: legacySetupReply().Info, Input: domain.WorkerMigrationInput{ID: "accepted-id", DeviceID: "legacy-device", OwnerRef: "opaque-owner"}, Request: app.MigrationSubmitting}}
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1240, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	in := welcomeJob(t, v.Controller, "$worker.migration").Input.(app.WorkerMigrationAction)
 	if in.Action != "status" || in.Target.Input.ID != "accepted-id" {
@@ -153,6 +159,7 @@ func TestDisconnectedDeviceCanDiscoverMigrationFromAnotherClient(t *testing.T) {
 	v.deviceSelected = "air"
 	v.deviceTab = "settings"
 	ui := n.NewTester(v.View, 1240, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if e := ui.Click("检查设备服务"); e != nil {
 		t.Fatal(e, ui.Texts())
@@ -164,6 +171,7 @@ func TestDisconnectedDeviceCanDiscoverMigrationFromAnotherClient(t *testing.T) {
 	info.Migration = &domain.WorkerMigrationStatus{ID: "other-client-operation", DeviceID: info.DeviceID, OwnerRef: "owner", Phase: domain.MigrationFailed, CanResume: true}
 	b, _ := json.Marshal(info)
 	job.Apply(m, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	if !ui.HasText("继续准备") || m.WorkerMigrations[info.DeviceID].Input.ID != info.Migration.ID {
@@ -178,6 +186,7 @@ func TestLostResumeReplyQueriesSameOperation(t *testing.T) {
 	reply.Migration = &domain.WorkerMigrationStatus{ID: "resume-id", DeviceID: reply.DeviceID, OwnerRef: "owner", Phase: domain.MigrationFailed, CanResume: true}
 	v.sshSetup.Info = reply
 	v.acceptSSHMigration(reply)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	if e := ui.Click("继续准备"); e != nil {
@@ -189,6 +198,7 @@ func TestLostResumeReplyQueriesSameOperation(t *testing.T) {
 		t.Fatal(in)
 	}
 	job.Apply(v.Model, nil, errors.New("reply lost"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(1500 * time.Millisecond)
 	in = welcomeJob(t, v.Controller, "$worker.migration").Input.(app.WorkerMigrationAction)

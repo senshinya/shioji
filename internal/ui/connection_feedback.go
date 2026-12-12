@@ -37,7 +37,10 @@ func (v *View) transientDisconnectMap() map[string]time.Time {
 }
 
 func (v *View) deviceTransientDeferred(key string, connected bool, rawPhase app.ConnectionPhase, paths []app.DevicePathStatus) bool {
-	c := n.Current()
+	c := n.TryCurrent()
+	if c == nil {
+		c = v.uiContext()
+	}
 	if connected {
 		delete(v.transientDisconnectMap(), key)
 		return false
@@ -69,6 +72,12 @@ func (v *View) deviceTransientDeferred(key string, connected bool, rawPhase app.
 	}
 	if c != nil {
 		c.After(remaining, func() {
+			s := v.signals()
+			sid := ""
+			if v.Model != nil {
+				sid = v.Model.SessionID
+			}
+			v.bump(v.transcriptRev(sid), s.bannerRev, s.composerRev, s.devicesRev, s.hooksRev, s.skillsRev, s.headerRev)
 			v.Sync()
 		})
 	}

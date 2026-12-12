@@ -22,10 +22,11 @@ func switchToLoadingSession(dark, reduced bool) (*View, *n.Tester) {
 	ui.SetDark(dark)
 	ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
 	v.navigateSession(other.ID, "w")
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	v.navigateSession("s", "w")
-	ui.Frame()
+	ui.Render()
 	return v, ui
 }
 
@@ -84,7 +85,7 @@ func TestSessionLoadingHandoffContinuesFromEntranceOpacity(t *testing.T) {
 				body, _ := ui.Find("会话正文加载骨架")
 				bodyArea := image.Rect(int(body.X), int(body.Y), int(body.X+body.W), int(body.Y+body.H))
 				completeSessionLoading(v)
-				ui.Frame()
+				ui.Render()
 				if differentPixels(before, ui.Image(), area) != 0 {
 					t.Fatal("history arrival jumps composer opacity during its entrance fade")
 				}
@@ -110,9 +111,11 @@ func TestSessionLoadingFastReadDoesNotWaitForSkeletonExit(t *testing.T) {
 		for _, at := range []time.Duration{0, 16 * time.Millisecond, 50 * time.Millisecond, 150 * time.Millisecond, 199 * time.Millisecond} {
 			t.Run(fmt.Sprintf("dark=%v/ready=%v", dark, at), func(t *testing.T) {
 				v, ui := switchToLoadingSession(dark, false)
-				ui.Advance(at)
+				if at >= 16*time.Millisecond {
+					ui.Advance(at - 16*time.Millisecond)
+				}
 				completeSessionLoading(v)
-				ui.Frame()
+				ui.Render()
 				ui.Advance(time.Second / 60)
 				if v.loadingHistoryOpacity() == 0 || v.loadingBlocksComposer() {
 					t.Fatal("fast history waits for the loading exit before showing content or enabling input")

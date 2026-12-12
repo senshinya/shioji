@@ -618,12 +618,17 @@ func (v *View) conversationImportList(t *n.Theme, u *conversationImportUI) {
 	sig := v.signals()
 	querySig := u.querySignal()
 	filterSig := u.filterSignal()
-	if querySig.Peek() != u.query {
-		querySig.Set(u.query)
-	}
-	if filterSig.Peek() != u.filter {
-		filterSig.Set(u.filter)
-	}
+	n.Watch(func() [2]string {
+		_ = u.revSignal().Get()
+		return [2]string{u.query, u.filter}
+	}, func(vals, _ [2]string) {
+		if querySig.Peek() != vals[0] {
+			querySig.Set(vals[0])
+		}
+		if filterSig.Peek() != vals[1] {
+			filterSig.Set(vals[1])
+		}
+	})
 	n.Watch(filterSig.Get, func(next, _ string) {
 		if u.filter != next {
 			u.filter = next
@@ -686,8 +691,6 @@ func (v *View) conversationImportList(t *n.Theme, u *conversationImportUI) {
 }
 func (v *View) conversationImportFilteredList(t *n.Theme, u *conversationImportUI) {
 	sig := v.signals()
-	selectAllSig := n.NewSignal(false)
-
 	computeSelectAll := func() (all bool, available int) {
 		shown := u.shown()
 		all = true
@@ -702,11 +705,13 @@ func (v *View) conversationImportFilteredList(t *n.Theme, u *conversationImportU
 	}
 
 	initAll, _ := computeSelectAll()
-	selectAllSig.Set(initAll)
-	n.Effect(func() {
+	selectAllSig := n.NewSignal(initAll)
+	n.Watch(func() bool {
 		_ = u.revSignal().Get()
 		_ = sig.importRev.Get()
 		all, _ := computeSelectAll()
+		return all
+	}, func(all, _ bool) {
 		if selectAllSig.Peek() != all {
 			selectAllSig.Set(all)
 		}
@@ -848,10 +853,11 @@ func (v *View) conversationImportRow(t *n.Theme, u *conversationImportUI, initia
 	}
 
 	checkedSig := n.NewSignal(u.selected[sourceRef] || initial.ImportedSessionID != "")
-	n.Effect(func() {
+	n.Watch(func() bool {
 		_ = u.revSignal().Get()
 		cur := currentItem()
-		want := u.selected[sourceRef] || cur.ImportedSessionID != ""
+		return u.selected[sourceRef] || cur.ImportedSessionID != ""
+	}, func(want, _ bool) {
 		if checkedSig.Peek() != want {
 			checkedSig.Set(want)
 		}

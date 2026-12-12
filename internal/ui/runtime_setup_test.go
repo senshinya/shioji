@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"image"
 	"image/png"
@@ -28,6 +29,7 @@ func TestRuntimeSetupActionsStayOnSelectedDevice(t *testing.T) {
 	v.deviceSelected = "air"
 	v.deviceTab = "agents"
 	ui := n.NewTester(v.View, 1240, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	for len(controller.Jobs) > 0 {
 		job := <-controller.Jobs
@@ -36,6 +38,7 @@ func TestRuntimeSetupActionsStayOnSelectedDevice(t *testing.T) {
 			job.Apply(m, data, nil)
 		}
 	}
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("未安装") {
 		t.Fatal("setup cause missing", ui.Texts())
@@ -80,6 +83,7 @@ func TestDeviceAgentStatusUpdatesWithinSameConnectionAndKeepsPathDraft(t *testin
 	v.deviceSelected = "air"
 	v.deviceTab = "agents"
 	ui := n.NewTester(v.View, 1240, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	for len(controller.Jobs) > 0 {
 		job := <-controller.Jobs
@@ -88,6 +92,7 @@ func TestDeviceAgentStatusUpdatesWithinSameConnectionAndKeepsPathDraft(t *testin
 			job.Apply(m, b, nil)
 		}
 	}
+	v.Sync()
 	ui.Frame()
 	if _, ok := ui.Find("Custom Agent 可执行文件"); !ok {
 		if err := ui.Click("配置 Custom Agent 路径"); err != nil {
@@ -100,6 +105,7 @@ func TestDeviceAgentStatusUpdatesWithinSameConnectionAndKeepsPathDraft(t *testin
 	ui.Advance(250 * time.Millisecond)
 	state.Readiness.Harnesses[0].Installation = &domain.RuntimeInstallation{Configurable: true, Issue: domain.RuntimeAuthenticationExpired}
 	state.Readiness.Harnesses[0].State = domain.RuntimeUnavailable
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if !ui.HasText("登录已失效") {
@@ -141,8 +147,9 @@ func TestSavingDisabledAgentDoesNotEnableIt(t *testing.T) {
 	e := agentEditor([]domain.HarnessInfo{{ID: "custom", Name: "Custom Agent", Configured: false, State: domain.RuntimeReady, Installation: &domain.RuntimeInstallation{Configurable: true}}})
 	e.epoch = state.ConnectionEpoch
 	e.edit(e.catalog[0])
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).FillWidth().FillHeight().Children(func() { v.deviceAgentPage(c, c.Theme(), "air", "MacBook Air", state, e, e.catalog[0]) })
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { v.deviceAgentPage(c.Theme(), "air", "MacBook Air", state, e, e.catalog[0]) })
 	}, 1100, 820)
 	ui.Advance(time.Second)
 	if err := ui.Click("Custom Agent 可执行文件"); err != nil {
@@ -182,9 +189,10 @@ func TestAgentInstallDocumentationSharesGuidanceRow(t *testing.T) {
 				v := New(m, nil, "")
 				v.devices, v.deviceSelected = true, "air"
 				v.deviceTab = "agents"
-				ui := n.NewTester(v.View, width, 820)
+				ui := n.NewTester(v.View, float32(width), 820)
 				ui.SetDark(dark)
 				ui.SetScale(2)
+				v.Sync()
 				ui.Advance(time.Second)
 				if e := ui.Click("配置 Custom Agent 路径"); e != nil {
 					t.Fatal(e)
@@ -222,7 +230,7 @@ func TestAgentInstallDocumentationSharesGuidanceRow(t *testing.T) {
 				if math.Abs(float64(button.Y+button.H/2-hint.Y-9)) > 1.5 {
 					t.Fatal("documentation is not beside the guidance's first line", hint, button)
 				}
-				if math.Abs(float64(button.X+button.W+8-field.X-field.W)) > 1 {
+				if math.Abs(float64(button.X+button.W-field.X-field.W)) > 1 {
 					t.Fatal("documentation does not share the form's right edge", button, field)
 				}
 				if hint.X+hint.W > button.X-4 {

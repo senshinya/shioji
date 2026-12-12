@@ -36,6 +36,7 @@ func TestChildReceiptCompletesBeforeItsContinuationReveals(t *testing.T) {
 		ui.Advance(time.Second)
 		ui.Click("消息输入")
 		completeChildQuestion(v)
+		v.Sync()
 		ui.Frame()
 		ui.Advance(90 * time.Millisecond)
 		if !reduce && ui.HasText("收到，我会继续检查根节点与空子树。") {
@@ -69,6 +70,7 @@ func TestChildRequestSourceNavigationAndPagerKeepRealMotion(t *testing.T) {
 	d := v.Model.Details["s"]
 	d.Requests[1].Questions[0].Text = strings.Repeat("较长的主会话问题。", 24)
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	before, _ := ui.Find("请求内容区域")
 	ui.Click("下一个请求")
@@ -120,18 +122,20 @@ func TestChildRequestsNativeAppearance(t *testing.T) {
 		d.Turns = []domain.Turn{{ID: "t", Status: "completed"}}
 		d.Session.Status = "completed"
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		saveNativeSkillImage(t, ui, "child-requests-"+name+"-approval.png")
 		if !ui.HasText("等待授权") || !ui.HasText("允许这一次") {
 			t.Fatal("parent completion hides child approval")
 		}
-		ui.SetSize(1050, 720)
+		ui.Resize(1050, 720)
 		ui.Frame()
 		ui.Advance(time.Second)
 		saveNativeSkillImage(t, ui, "child-requests-"+name+"-narrow.png")
-		ui.SetSize(1440, 900)
+		ui.Resize(1440, 900)
 		v.Model.Connected = false
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		saveNativeSkillImage(t, ui, "child-requests-"+name+"-offline.png")
@@ -206,6 +210,7 @@ func TestAsyncChildHistorySeedsSettledAndPreservesConcurrentArrival(t *testing.T
 			if err := ui.Click("查看子 Agent：检查边界条件"); err != nil {
 				t.Fatal(err)
 			}
+			v.Sync()
 			ui.Advance(time.Second)
 			var read app.Job
 			for len(controller.Jobs) > 0 {
@@ -223,6 +228,7 @@ func TestAsyncChildHistorySeedsSettledAndPreservesConcurrentArrival(t *testing.T
 				if err := v.Model.ApplyEvent(domain.Event{Sequence: 11, SessionID: "s", Type: "work.item", WorkID: "agent-a", WorkItem: &live}); err != nil {
 					t.Fatal(err)
 				}
+				v.Sync()
 				ui.Frame()
 			}
 			old := domain.Item{ID: "old", Kind: "assistant", Text: "已经完成的历史正文", Final: true, Order: 2}
@@ -230,6 +236,7 @@ func TestAsyncChildHistorySeedsSettledAndPreservesConcurrentArrival(t *testing.T
 			snapshot := domain.WorkDetail{SessionID: "s", Work: v.Model.Details["s"].Works[0], Sequence: 10, Items: []domain.WorkItem{{Item: old, Revision: 2}, {Item: receipt, Revision: 3}}}
 			b, _ := json.Marshal(snapshot)
 			read.Apply(v.Model, b, nil)
+			v.Sync()
 			ui.Frame()
 			state := v.workPanel("agents").detail("agent-a")
 			if state.streams["old"].live() || state.streams["old-receipt"].live() {

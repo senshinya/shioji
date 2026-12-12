@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/app"
@@ -48,9 +49,16 @@ func TestDeviceStorageTrailingTextSharesCapacityEdge(t *testing.T) {
 			t.Run(fmt.Sprintf("%d/dark=%t", width, dark), func(t *testing.T) {
 				v := New(deviceUIModel(), nil, "")
 				s := &deviceStorageState{phase: storageReady, report: &domain.StorageReport{Usage: domain.StorageUsage{LogBytes: 52 << 20}}}
-				ui := n.NewTester(func(c *n.Context) {
-					n.Column(c).FillWidth().PaddingX(32).Children(func() { v.storageGroup(c, c.Theme(), "存储", s, true, "", func(bool) {}) })
-				}, width+64, 480)
+				rev := n.NewSignal(0)
+				ui := n.NewTester(func() {
+					c := n.Current()
+					n.Column().Style(style.Width(style.Fill), style.Padding(0, 32, 0, 32)).Children(func() {
+						n.Dynamic(func() {
+							rev.Get()
+							v.storageGroup(c.Theme(), "存储", s, true, "", func(bool) {})
+						})
+					})
+				}, float32(width+64), 480)
 				ui.SetDark(dark)
 				ui.Advance(time.Second)
 				capacity, ok := ui.Find("52 MB")
@@ -63,6 +71,7 @@ func TestDeviceStorageTrailingTextSharesCapacityEdge(t *testing.T) {
 					if phase == storagePartial {
 						s.report.Failures = []domain.StorageFailure{{Name: "worker.log.1", Reason: "无法删除文件"}}
 					}
+					rev.Set(rev.Peek() + 1)
 					ui.Frame()
 					ui.Advance(time.Second)
 					caption, ok := ui.Find("存储清理状态")
@@ -87,7 +96,7 @@ func TestDeviceStorageTrailingTextSharesCapacityEdge(t *testing.T) {
 					}
 					if phase == storagePartial {
 						retry, _ := ui.Find("重试")
-						if math.Abs(float64(retry.X+retry.W-capacity.X-capacity.W)) > 1 {
+						if math.Abs(float64(retry.X+retry.W-configurationHoverInset-capacity.X-capacity.W)) > 1 {
 							t.Fatal("retry text has a different trailing inset", retry, capacity)
 						}
 					}
@@ -102,9 +111,10 @@ func TestClientStorageCleanupButtonCentersLabelAndAlignsTrailingEdge(t *testing.
 		t.Run(fmt.Sprintf("dark=%t", dark), func(t *testing.T) {
 			v := New(deviceUIModel(), nil, "")
 			s := &deviceStorageState{phase: storageReady, report: &domain.StorageReport{Usage: domain.StorageUsage{PreviewBytes: 25 << 20}}}
-			ui := n.NewTester(func(c *n.Context) {
-				n.Column(c).Fill().Background(c.Theme().Background).Padding(24, 32).Children(func() {
-					v.storageGroup(c, c.Theme(), "本机显示缓存", s, true, "", func(bool) {})
+			ui := n.NewTester(func() {
+				c := n.Current()
+				n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background), style.Padding(24, 32)).Children(func() {
+					v.storageGroup(c.Theme(), "本机显示缓存", s, true, "", func(bool) {})
 				})
 			}, 820, 200)
 			ui.SetDark(dark)
@@ -138,7 +148,14 @@ func TestClientStorageCleanupButtonCentersLabelAndAlignsTrailingEdge(t *testing.
 func TestStorageSuccessReplacesRunningCaptionWithoutChangingGroupHeight(t *testing.T) {
 	v := New(deviceUIModel(), nil, "")
 	s := &deviceStorageState{phase: storageCleaning, report: &domain.StorageReport{Usage: domain.StorageUsage{UploadBytes: 448 << 20}}}
-	ui := n.NewTester(func(c *n.Context) { v.storageGroup(c, c.Theme(), "存储", s, true, "", func(bool) {}) }, 700, 360)
+	rev := n.NewSignal(0)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Dynamic(func() {
+			rev.Get()
+			v.storageGroup(c.Theme(), "存储", s, true, "", func(bool) {})
+		})
+	}, 700, 360)
 	ui.Advance(time.Second)
 	before, ok := ui.Find("存储清理状态")
 	if !ok {
@@ -146,6 +163,7 @@ func TestStorageSuccessReplacesRunningCaptionWithoutChangingGroupHeight(t *testi
 	}
 	groupBefore, _ := ui.Find("存储区域")
 	s.finish(domain.StorageReport{FreedBytes: 448 << 20}, nil, true)
+	rev.Set(rev.Peek() + 1)
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	after, _ := ui.Find("存储清理状态")
@@ -162,12 +180,18 @@ func TestStorageBusyBlocksRepeatedCleanupAndUnknownIsNotZero(t *testing.T) {
 	v := New(deviceUIModel(), nil, "")
 	s := &deviceStorageState{phase: storageReady, report: &domain.StorageReport{Usage: domain.StorageUsage{LogBytes: 17}}}
 	calls := 0
-	ui := n.NewTester(func(c *n.Context) {
-		v.storageGroup(c, c.Theme(), "存储", s, true, "", func(clean bool) {
-			if clean {
-				calls++
-				s.phase = storageCleaning
-			}
+	rev := n.NewSignal(0)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Dynamic(func() {
+			rev.Get()
+			v.storageGroup(c.Theme(), "存储", s, true, "", func(clean bool) {
+				if clean {
+					calls++
+					s.phase = storageCleaning
+					rev.Set(rev.Peek() + 1)
+				}
+			})
 		})
 	}, 700, 360)
 	ui.Click("清理设备可回收内容")
@@ -178,6 +202,7 @@ func TestStorageBusyBlocksRepeatedCleanupAndUnknownIsNotZero(t *testing.T) {
 	}
 	s.phase = storageUnloaded
 	s.report = nil
+	rev.Set(rev.Peek() + 1)
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("0 B") {

@@ -168,63 +168,93 @@ func (v *View) goalRowStateFor(key string, initialPresence float32) *goalRowMoti
 
 // sessionGoal reports whether the dock still needs to cover history behind the row.
 func (v *View) sessionGoal(t *n.Theme) bool {
+	c := n.Current()
+	sig := v.signals()
 	m := v.Model
-	session := v.contextSession()
-	key := m.WorkKey(session.ID, "")
-	frameKey := "goal-presence:" + key.DeviceID + ":" + key.SessionID + ":" + session.ThreadID + ":" + m.ConversationGeneration()
-	active := session.Goal != nil && strings.TrimSpace(session.Goal.Objective) != ""
+
+	readMeta := func() (domain.Session, app.WorkKey, string, bool) {
+		session := v.contextSession()
+		key := m.WorkKey(session.ID, "")
+		frameKey := "goal-presence:" + key.DeviceID + ":" + key.SessionID + ":" + session.ThreadID + ":" + m.ConversationGeneration()
+		active := session.Goal != nil && strings.TrimSpace(session.Goal.Objective) != ""
+		return session, key, frameKey, active
+	}
+
+	initSession, initKey, initFrameKey, initActive := readMeta()
 	initialPresence := float32(0)
-	if active {
+	if initActive {
 		initialPresence = 1
 	}
-	state := v.goalRowStateFor(frameKey, initialPresence)
-	target := float32(0)
-	if active {
-		target = 1
-		if send := v.homeSend; send != nil && !send.goalPresented && send.session == session.ID && send.in.GoalObjective == session.Goal.Objective {
-			// The new thread and its first goal can arrive before the dock is mounted.
-			if state.goal.Objective == "" {
-				state.presence.Jump(0)
+	state := v.goalRowStateFor(initFrameKey, initialPresence)
+	activeSig := n.NewSignal(initActive)
+	goalRev := n.NewSignal(uint64(0))
+
+	syncGoal := func(initial bool) {
+		session, _, frameKey, active := readMeta()
+		if frameKey != initFrameKey {
+			if next := v.goalRowStateFor(frameKey, state.presence.Peek()); next != state {
+				goalRowStates[goalRowStateKey{view: v, key: frameKey}] = state
 			}
-			send.goalPresented = true
+			initFrameKey = frameKey
 		}
-		state.goal = *session.Goal
+		target := float32(0)
+		if active {
+			target = 1
+			if send := v.homeSend; send != nil && !send.goalPresented && send.session == session.ID && send.in.GoalObjective == session.Goal.Objective {
+				// The new thread and its first goal can arrive before the dock is mounted.
+				if state.goal.Objective == "" {
+					state.presence.Jump(0)
+				}
+				send.goalPresented = true
+			}
+			state.goal = *session.Goal
+		}
+		if n.Untrack(c.Preferences).ReduceMotion {
+			state.presence.Jump(target)
+		} else {
+			state.presence.Animate(target, motionAnimation(180*time.Millisecond))
+		}
+		if !active && state.presence.Peek() == 0 {
+			state.goal = domain.Goal{}
+			state.clockAnchor = goalElapsedAnchor{}
+		}
+		if !initial {
+			activeSig.Set(active)
+			goalRev.Set(goalRev.Peek() + 1)
+		}
 	}
-	if n.Current().Preferences().ReduceMotion {
-		state.presence.Jump(target)
-	} else {
-		state.presence.Animate(target, motionAnimation(180*time.Millisecond))
-	}
-	if !active && state.presence.Peek() == 0 {
-		state.goal = domain.Goal{}
-		state.clockAnchor = goalElapsedAnchor{}
-	}
-	frame := n.Column().Key(frameKey).Style(
+	syncGoal(true)
+
+	n.Watch(func() [4]uint64 {
+		sid := sig.activeSessionID.Get()
+		return [4]uint64{sig.composerRev.Get(), sig.headerRev.Get(), sig.sidebarRev.Get(), v.transcriptRev(sid).Get()}
+	}, func(_, _ [4]uint64) {
+		syncGoal(false)
+	})
+	_ = initSession
+	_ = initKey
+
+	frame := n.Column().Key(initFrameKey).Style(
 		s.Width(s.Fill),
 		s.Overflow(s.Clip),
 		s.Height(func() s.Length { return s.Px(goalDockHeight * state.presence.Get()) }),
 	).Hidden(func() bool { return state.presence.Get() == 0 }).
-		IgnoreInput(!active).
-		AccessHidden(!active)
+		IgnoreInput(func() bool { return !activeSig.Get() }).
+		AccessHidden(func() bool { return !activeSig.Get() })
 	frame.Children(func() {
 		n.Show(func() bool { return state.presence.Get() > 0 }, func() {
-			v.goalRow(t, session, key, state, active)
+			v.goalRowReactive(t, state, activeSig, goalRev)
 		})
 	})
-	return active || state.presence.Peek() > 0
+	return initActive || state.presence.Peek() > 0
 }
 
-func (v *View) goalRow(t *n.Theme, session domain.Session, key app.WorkKey, state *goalRowMotion, active bool) {
+func (v *View) goalRowReactive(t *n.Theme, state *goalRowMotion, activeSig *n.Signal[bool], goalRev *n.Signal[uint64]) {
 	m := v.Model
-	goal := state.goal
 	root := v.splitRoot()
-	controllable := m.WorkerMinor >= protocol.GoalMinor && m.Connected && v.Controller != nil &&
-		m.RunReadiness().Capabilities.Goals && !session.Archived && m.ArchivedContext() == ""
-	busy := root.goalActions[key]
-	canResume := goal.CanResume()
-	canPause := goal.Active()
-	resumeDisabled := busy || !session.Status.CanSubmit() || session.ContextChanged || session.ExecutionGuard != "" || m.HasPendingInput()
-	rowKey := "goal-row:" + key.DeviceID + ":" + key.SessionID
+	initSession := v.contextSession()
+	initKey := m.WorkKey(initSession.ID, "")
+	rowKey := "goal-row:" + initKey.DeviceID + ":" + initKey.SessionID
 	row := n.Row().Key(rowKey).Style(
 		s.Width(s.Fill),
 		s.Height(goalRowHeight),
@@ -246,96 +276,151 @@ func (v *View) goalRow(t *n.Theme, session domain.Session, key app.WorkKey, stat
 	row.OnHover(func(in bool) {
 		state.hovered.Set(in)
 	})
+	controllableFn := func() bool {
+		_ = goalRev.Get()
+		session := v.contextSession()
+		return m.WorkerMinor >= protocol.GoalMinor && m.Connected && v.Controller != nil &&
+			m.RunReadiness().Capabilities.Goals && !session.Archived && m.ArchivedContext() == ""
+	}
 	showFn := func() bool {
-		return active && controllable && (state.hovered.Get() || row.FocusWithin())
+		return activeSig.Get() && controllableFn() && (state.hovered.Get() || row.FocusWithin())
 	}
 	n.Watch(showFn, func(show, _ bool) {
-		if !active {
+		if !activeSig.Peek() {
 			return
 		}
 		target := float32(0)
 		if show {
 			target = 1
 		}
-		if n.Current().Preferences().ReduceMotion {
+		if n.Untrack(n.Current().Preferences).ReduceMotion {
 			state.actions.Jump(target)
 		} else {
 			state.actions.Animate(target, motionAnimation(160*time.Millisecond))
 		}
 	})
-	width := float32(goalActionWidth)
-	if canPause {
-		width += goalActionWidth
-	}
-	status := goalStatusLabel(goal.State)
-	font := n.Font{Family: t.Font, Size: 12, Weight: 400}
 	row.Children(func() {
-		summary := n.Column().Key("summary").Style(s.Grow(1), s.MinWidth(0), s.Height(goalControlHeight), s.Justify(s.Center), s.Radius(6)).
-			Focusable().FocusRing(true).Label("目标摘要").Description(status + "，" + goal.Objective).Tooltip(goal.Objective)
-		summary.Children(func() {
-			n.Row().Style(s.Width(s.Fill), s.Height(goalLineHeight), s.Align(s.Baseline), s.Gap(6), s.Overflow(s.Clip)).Children(func() {
-				inlineSymbol(goalTargetIcon, "目标", font, goalIconSize, s.Palette.Text).Style(s.NoShrink(true), s.MarginEnd(-3))
-				n.Text("目标").Style(s.FontSize(12), s.FixedLineHeight(goalLineHeight), s.TextColor(s.Palette.Text), s.NoShrink(true)).Role(n.RoleNone)
-				n.Text(status).Style(s.FontSize(12), s.FixedLineHeight(goalLineHeight), s.TextColor(s.Palette.TextMuted), s.NoShrink(true)).Role(n.RoleNone)
-				n.Text("·").Style(s.FontSize(12), s.FixedLineHeight(goalLineHeight), s.TextColor(s.Palette.TextMuted), s.NoShrink(true)).Role(n.RoleNone)
-				n.Text(goal.Objective).Style(s.FontSize(12), s.FixedLineHeight(goalLineHeight), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.MarginStart(4)).Role(n.RoleNone)
+		n.DynamicOn(func() struct {
+			state    domain.GoalState
+			obj      string
+			elapsed  int64
+			active   bool
+			busy     bool
+			ctrl     bool
+			resDis   bool
+		} {
+			_ = goalRev.Get()
+			session := v.contextSession()
+			key := m.WorkKey(session.ID, "")
+			goal := state.goal
+			busy := root.goalActions[key]
+			ctrl := m.WorkerMinor >= protocol.GoalMinor && m.Connected && v.Controller != nil &&
+				m.RunReadiness().Capabilities.Goals && !session.Archived && m.ArchivedContext() == ""
+			resDis := busy || !session.Status.CanSubmit() || session.ContextChanged || session.ExecutionGuard != "" || m.HasPendingInput()
+			return struct {
+				state   domain.GoalState
+				obj     string
+				elapsed int64
+				active  bool
+				busy    bool
+				ctrl    bool
+				resDis  bool
+			}{
+				state:   goal.State,
+				obj:     goal.Objective,
+				elapsed: goal.ElapsedSeconds,
+				active:  activeSig.Get(),
+				busy:    busy,
+				ctrl:    ctrl,
+				resDis:  resDis,
+			}
+		}, func(snap struct {
+			state   domain.GoalState
+			obj     string
+			elapsed int64
+			active  bool
+			busy    bool
+			ctrl    bool
+			resDis  bool
+		}) {
+			session := v.contextSession()
+			key := m.WorkKey(session.ID, "")
+			goal := state.goal
+			canResume := goal.CanResume()
+			canPause := goal.Active()
+			width := float32(goalActionWidth)
+			if canPause {
+				width += goalActionWidth
+			}
+			status := goalStatusLabel(goal.State)
+			font := n.Font{Family: t.Font, Size: 12, Weight: 400}
+			summary := n.Column().Key("summary").Style(s.Grow(1), s.MinWidth(0), s.Height(goalControlHeight), s.Justify(s.Center), s.Radius(6)).
+				Focusable().FocusRing(true).Label("目标摘要").Description(status + "，" + goal.Objective).Tooltip(goal.Objective)
+			summary.Children(func() {
+				n.Row().Style(s.Width(s.Fill), s.Height(goalLineHeight), s.Align(s.Baseline), s.Gap(6), s.Overflow(s.Clip)).Children(func() {
+					inlineSymbol(goalTargetIcon, "目标", font, goalIconSize, s.Palette.Text).Style(s.NoShrink(true), s.MarginEnd(-3))
+					n.Text("目标").Style(s.FontSize(12), s.FixedLineHeight(goalLineHeight), s.TextColor(s.Palette.Text), s.NoShrink(true)).Role(n.RoleNone)
+					n.Text(status).Style(s.FontSize(12), s.FixedLineHeight(goalLineHeight), s.TextColor(s.Palette.TextMuted), s.NoShrink(true)).Role(n.RoleNone)
+					n.Text("·").Style(s.FontSize(12), s.FixedLineHeight(goalLineHeight), s.TextColor(s.Palette.TextMuted), s.NoShrink(true)).Role(n.RoleNone)
+					n.Text(goal.Objective).Style(s.FontSize(12), s.FixedLineHeight(goalLineHeight), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.MarginStart(4)).Role(n.RoleNone)
+				})
 			})
-		})
-		// Align the rightmost label with the composer while letting its hover surface extend past the text guide.
-		n.Row().Style(s.NoShrink(true), s.MarginEnd(-goalActionInset), s.Align(s.Center)).Children(func() {
-			if active {
-				if origin, live := v.goalLiveOrigin(session, goal, &state.clockAnchor); live {
-					clockFont := n.Font{Family: t.Font, Size: 12, Weight: 400, Features: "tnum"}
-					liveClockText(clockFont, goalLineHeight, s.Palette.TextMuted, true, "秒", func(now time.Time) (string, time.Duration) {
-						d := max(time.Duration(0), now.Sub(origin))
-						return goalElapsed(int64(d / time.Second)), goalElapsedTick(d)
-					}).Style(s.MarginEnd(goalActionInset))
+			// Align the rightmost label with the composer while letting its hover surface extend past the text guide.
+			n.Row().Style(s.NoShrink(true), s.MarginEnd(-goalActionInset), s.Align(s.Center)).Children(func() {
+				if snap.active {
+					if origin, live := v.goalLiveOrigin(session, goal, &state.clockAnchor); live {
+						clockFont := n.Font{Family: t.Font, Size: 12, Weight: 400, Features: "tnum"}
+						liveClockText(clockFont, goalLineHeight, s.Palette.TextMuted, true, "秒", func(now time.Time) (string, time.Duration) {
+							d := max(time.Duration(0), now.Sub(origin))
+							return goalElapsed(int64(d / time.Second)), goalElapsedTick(d)
+						}).Style(s.MarginEnd(goalActionInset))
+					} else {
+						n.Text(goalElapsed(goal.ElapsedSeconds)).Style(s.FontSize(12), s.FixedLineHeight(goalLineHeight), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true), s.MarginEnd(goalActionInset))
+					}
 				} else {
 					n.Text(goalElapsed(goal.ElapsedSeconds)).Style(s.FontSize(12), s.FixedLineHeight(goalLineHeight), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true), s.MarginEnd(goalActionInset))
 				}
-			} else {
-				n.Text(goalElapsed(goal.ElapsedSeconds)).Style(s.FontSize(12), s.FixedLineHeight(goalLineHeight), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true), s.MarginEnd(goalActionInset))
-			}
-			if canResume {
-				goalButton(t, "恢复", !controllable || resumeDisabled).OnClick(func() {
-					if active {
-						v.controlGoal(key, session, domain.ResumeGoal)
-					}
-				})
-			}
-			n.Show(func() bool { return state.actions.Get() > 0 }, func() {
-				actions := n.Column().Key("actions").Style(
-					s.Width(func() s.Length { return s.Px(width * state.actions.Get()) }),
-					s.Height(goalControlHeight),
-					s.NoShrink(true),
-					s.Dynamic(func() s.Attr {
-						if state.actions.Get() < 1 {
-							return s.Overflow(s.Clip)
+				if canResume {
+					goalButton(t, "恢复", !snap.ctrl || snap.resDis).OnClick(func() {
+						if activeSig.Peek() {
+							v.controlGoal(key, session, domain.ResumeGoal)
 						}
-						return s.Of()
-					}),
-				).IgnoreInput(func() bool { return !showFn() }).AccessHidden(func() bool { return !showFn() })
-				actions.Children(func() {
-					n.Row().Style(
-						s.Position(s.Absolute),
-						s.Left(0),
-						s.Top(0),
-						s.Width(width),
+					})
+				}
+				n.Show(func() bool { return state.actions.Get() > 0 }, func() {
+					actions := n.Column().Key("actions").Style(
+						s.Width(func() s.Length { return s.Px(width * state.actions.Get()) }),
 						s.Height(goalControlHeight),
-						s.Align(s.Center),
-						s.X(func() float32 { return 14 * (1 - state.actions.Get()) }),
-					).Children(func() {
-						if canPause {
-							goalButton(t, "暂停", busy).OnClick(func() {
-								if active {
-									v.controlGoal(key, session, domain.PauseGoal)
+						s.NoShrink(true),
+						s.Dynamic(func() s.Attr {
+							if state.actions.Get() < 1 {
+								return s.Overflow(s.Clip)
+							}
+							return s.Of()
+						}),
+					).IgnoreInput(func() bool { return !showFn() }).AccessHidden(func() bool { return !showFn() })
+					actions.Children(func() {
+						n.Row().Style(
+							s.Position(s.Absolute),
+							s.Left(0),
+							s.Top(0),
+							s.Width(width),
+							s.Height(goalControlHeight),
+							s.Align(s.Center),
+							s.X(func() float32 { return 14 * (1 - state.actions.Get()) }),
+						).Children(func() {
+							if canPause {
+								goalButton(t, "暂停", snap.busy).OnClick(func() {
+									if activeSig.Peek() {
+										v.controlGoal(key, session, domain.PauseGoal)
+									}
+								})
+							}
+							goalButton(t, "清除", snap.busy).OnClick(func() {
+								if activeSig.Peek() {
+									v.controlGoal(key, session, domain.ClearGoal)
 								}
 							})
-						}
-						goalButton(t, "清除", busy).OnClick(func() {
-							if active {
-								v.controlGoal(key, session, domain.ClearGoal)
-							}
 						})
 					})
 				})
@@ -368,6 +453,7 @@ func (v *View) controlGoal(key app.WorkKey, session domain.Session, action domai
 	connection := v.Model.ConnectionID()
 	in := domain.GoalRequest{OperationID: domain.NewID(), SessionID: session.ID, Target: *session.Goal, Action: action}
 	if !v.do(app.Job{Method: "session.goal.control", Input: in, Apply: func(m *app.Model, b json.RawMessage, err error) {
+		defer v.Sync()
 		delete(root.goalActions, key)
 		message := "目标操作尚未确认"
 		if err != nil {

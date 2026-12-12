@@ -23,6 +23,7 @@ func progressFollowFixture() (*View, *n.Tester) {
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1200, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	return v, ui
 }
@@ -30,6 +31,7 @@ func appendFollowProgress(v *View, label string) {
 	d := v.Model.Details["s"]
 	d.Items = append(d.Items, domain.Item{ID: label, TurnID: "turn", Kind: "activity", Name: label, Final: true})
 	v.Model.Details["s"] = d
+	v.Sync()
 }
 func TestLiveFollowGlidesMeasuredProgressInsteadOfJumping(t *testing.T) {
 	v, ui := progressFollowFixture()
@@ -38,7 +40,7 @@ func TestLiveFollowGlidesMeasuredProgressInsteadOfJumping(t *testing.T) {
 		t.Fatal("fixture is not following the live tail")
 	}
 	appendFollowProgress(v, "新进度")
-	ui.Frame()
+	ui.Render()
 	first, _ := ui.Find("进度 35")
 	ui.Advance(80 * time.Millisecond)
 	middle, _ := ui.Find("进度 35")
@@ -62,7 +64,7 @@ func TestLiveFollowStopsOnReaderScrollAndResumesAtLatest(t *testing.T) {
 	appendFollowProgress(v, "新进度")
 	ui.Frame()
 	ui.Advance(30 * time.Millisecond)
-	ui.Scroll(800, 350, 0, -180)
+	ui.Scroll(n.Point{X: 800, Y: 350}, 0, -180)
 	ui.Frame()
 	if v.lists["s"].FollowingEnd() {
 		t.Fatal("reader scroll did not interrupt following")
@@ -92,9 +94,10 @@ func TestLiveMarkdownGrowthRetainsTheReadersPosition(t *testing.T) {
 	d := v.Model.Details["s"]
 	d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "turn", Kind: "assistant", Text: strings.Repeat("较早的段落。\n\n", 30) + "阅读标记\n\n" + strings.Repeat("末尾段落。\n\n", 8)})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(3 * time.Second)
-	ui.Wheel(800, 350, 0, -200)
+	ui.Wheel(n.Point{X: 800, Y: 350}, 0, -200, false, 0)
 	ui.Advance(180 * time.Millisecond)
 	before, ok := ui.Find("阅读标记")
 	if !ok || v.lists["s"].FollowingEnd() {
@@ -103,6 +106,7 @@ func TestLiveMarkdownGrowthRetainsTheReadersPosition(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		d.Items[len(d.Items)-1].Text += "\n\n新增流式段落。"
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(40 * time.Millisecond)
 		after, ok := ui.Find("阅读标记")
@@ -114,6 +118,7 @@ func TestLiveMarkdownGrowthRetainsTheReadersPosition(t *testing.T) {
 	d.Session.Status, d.Turns[0].Status = "completed", "completed"
 	v.Model.Snapshot.Sessions[0].Status = "completed"
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	after, ok := ui.Find("阅读标记")
@@ -132,6 +137,7 @@ func TestLiveFollowFinishesItsGlideAfterExecutionCompletes(t *testing.T) {
 	d.Session.Status, d.Turns[0].Status = "completed", "completed"
 	v.Model.Snapshot.Sessions[0].Status = "completed"
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	first, _ := ui.Find("进度 35")
 	ui.Advance(time.Second)
@@ -160,6 +166,7 @@ func TestReopeningLiveHistoryDoesNotReplayBackgroundProgress(t *testing.T) {
 	v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, other)
 	v.Model.Details["other"] = domain.SessionDetail{Session: other}
 	v.navigateSession("other", "w")
+	v.Sync()
 	ui.Frame()
 	for i := 0; i < 6; i++ {
 		appendFollowProgress(v, fmt.Sprint("后台进度 ", i))
@@ -184,6 +191,7 @@ func TestFollowKeepsProgressAboveAnOpeningQuestionDock(t *testing.T) {
 	d := v.Model.Details["s"]
 	d.Requests = []domain.PendingRequest{{ID: "question", SessionID: "s", State: "pending", Kind: "questions", Title: "需要回答", Questions: []domain.Question{{ID: "q", Text: "请选择接下来的方向", Custom: true, Options: []domain.Option{{Label: "继续检查"}, {Label: "补充测试"}}}}}}
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	for i := 0; i < 30; i++ {
 		ui.Advance(time.Second / 60)
@@ -212,6 +220,7 @@ func TestHistoryRestartFollowsTheReplacementReply(t *testing.T) {
 	}
 	ui.Advance(time.Second)
 	v.Model.Drafts[v.Model.HistoryDraftKey()] = "修订后的问题"
+	v.Sync()
 	ui.Frame()
 	v.restartHistory()
 	ui.Advance(historyShatterDuration + historyCollapseDuration + 100*time.Millisecond)
@@ -219,11 +228,14 @@ func TestHistoryRestartFollowsTheReplacementReply(t *testing.T) {
 	before, _ := ui.Find("用户消息气泡")
 	keep := int64(-1)
 	v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "history.reset", SessionID: "s", HistoryTurnOrder: &keep})
+	v.Sync()
 	ui.Frame()
 	replacement := domain.Item{ID: "input:" + in.OperationID, TurnID: "replacement", Kind: "user", Text: in.Text, Status: "sent", Final: true}
 	v.Model.ApplyEvent(domain.Event{Sequence: 2, Type: "submission", SessionID: "s", Item: &replacement, Operation: &domain.Operation{ID: in.OperationID, SessionID: "s", State: "confirmed"}})
+	v.Sync()
 	ui.Frame()
 	v.Model.ApplyEvent(domain.Event{Sequence: 3, Type: "turn", SessionID: "s", Turn: &domain.Turn{ID: "replacement", Status: "running"}})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(600 * time.Millisecond)
 	after, _ := ui.Find("用户消息气泡")
@@ -232,6 +244,7 @@ func TestHistoryRestartFollowsTheReplacementReply(t *testing.T) {
 	}
 	for i := 0; i < 40; i++ {
 		v.Model.ApplyEvent(domain.Event{Sequence: int64(4 + i), Type: "item.upsert", SessionID: "s", Item: &domain.Item{ID: fmt.Sprint("replacement-progress-", i), TurnID: "replacement", Kind: "activity", Name: fmt.Sprint("重开进度 ", i), Final: true}})
+		v.Sync()
 		ui.Frame()
 		ui.Advance(50 * time.Millisecond)
 	}
@@ -241,7 +254,7 @@ func TestHistoryRestartFollowsTheReplacementReply(t *testing.T) {
 	if !v.lists["s"].FollowingEnd() || !v.lists["s"].AtEnd() || !ok || footer.H < 1 || footer.Y+footer.H > dock.Y {
 		t.Fatal("replacement reply stays pinned instead of following progress", footer, dock)
 	}
-	ui.Scroll(800, 350, 0, -180)
+	ui.Scroll(n.Point{X: 800, Y: 350}, 0, -180)
 	ui.Frame()
 	if v.lists["s"].FollowingEnd() {
 		t.Fatal("reader cannot interrupt replacement follow")
@@ -251,6 +264,7 @@ func TestHistoryRestartFollowsTheReplacementReply(t *testing.T) {
 		t.Fatal("reading marker missing")
 	}
 	v.Model.ApplyEvent(domain.Event{Sequence: 44, Type: "item.upsert", SessionID: "s", Item: &domain.Item{ID: "later-progress", TurnID: "replacement", Kind: "activity", Name: "后续进度", Final: true}})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	settled, ok := ui.Find("重开进度 30")
@@ -268,6 +282,7 @@ func TestFirstReplyReplacesTheWaitingLineAtTheSamePosition(t *testing.T) {
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1200, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	waiting, ok := ui.Find("进行中")
 	if !ok {
@@ -275,6 +290,7 @@ func TestFirstReplyReplacesTheWaitingLineAtTheSamePosition(t *testing.T) {
 	}
 	d.Items = append(d.Items, domain.Item{ID: "first-reply", TurnID: "turn", Kind: "assistant", Text: "首行回复接替等待位置。"})
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	first, ok := ui.Find("首行回复接替等待位置。")

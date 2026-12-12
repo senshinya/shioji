@@ -37,6 +37,7 @@ func TestFileDiffReplacesListInsideSingleInspector(t *testing.T) {
 	}
 	body, _ := json.Marshal(domain.FileVersions{Path: "main.go", Old: "old\n", New: "new\n"})
 	file.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	panel, _ := ui.Find("更改侧栏")
@@ -81,10 +82,12 @@ func TestFileDiffSlidesFromRightWithoutMovingInspector(t *testing.T) {
 		close, _ := ui.Find("关闭更改侧栏")
 		list, _ := ui.Find("查看文件:main.go")
 		state.selectFile("file.go")
+		v.bumpChanges(state)
+		v.Sync()
 		ui.Frame()
 		ui.Advance(80 * time.Millisecond)
 		diff, ok := ui.Find("原生文件差异")
-		if !ok || !reduced && (diff.X <= panel.X || diff.W >= panel.W) || reduced && diff.X != panel.X {
+		if !ok || !reduced && (diff.X <= panel.X || diff.X >= panel.X+panel.W) || reduced && diff.X != panel.X {
 			t.Fatal("file diff did not slide in from right / honor Reduce Motion", reduced, panel, diff)
 		}
 		back, _ := ui.Find("返回更改列表")
@@ -143,14 +146,15 @@ func TestInspectorDividerTracksDragAndPersistsWidth(t *testing.T) {
 		t.Fatal("inspector has no resize handle")
 	}
 	x, y := grip.X+grip.W/2, grip.Y+100
-	ui.Press(x, y)
-	ui.Move(x-150, y)
+	ui.Press(n.Point{X: x, Y: y}, 0)
+	ui.MoveTo(n.Point{X: x - 150, Y: y})
+	v.Sync()
 	ui.Frame()
 	during, _ := ui.Find("更改侧栏")
 	if math.Abs(float64(during.W-before.W-150)) > 1 {
 		t.Fatal("inspector does not follow the divider while dragging", before, during)
 	}
-	ui.Release(x-150, y)
+	ui.Release(n.Point{X: x - 150, Y: y})
 	ui.Advance(250 * time.Millisecond)
 	history, _ := ui.Find("对话记录")
 	if history.X+history.W > during.X+.5 {
@@ -192,12 +196,13 @@ func TestInspectorResizeBoundsInListAndFileViews(t *testing.T) {
 			if file {
 				v.changesFor("s").selectFile("main.go")
 			}
-			ui := n.NewTester(v.View, layout.width, 900)
+			ui := n.NewTester(v.View, float32(layout.width), 900)
 			grip, _ := ui.Find("调整右侧栏宽度")
 			x, y := grip.X+3, grip.Y+100
-			ui.Press(x, y)
-			ui.Move(x-2000, y)
-			ui.Release(x-2000, y)
+			ui.Press(n.Point{X: x, Y: y}, 0)
+			ui.MoveTo(n.Point{X: x - 2000, Y: y})
+			ui.Release(n.Point{X: x - 2000, Y: y})
+			v.Sync()
 			ui.Advance(250 * time.Millisecond)
 			panel, _ := ui.Find("更改侧栏")
 			if panel.W != layout.limit {
@@ -205,9 +210,9 @@ func TestInspectorResizeBoundsInListAndFileViews(t *testing.T) {
 			}
 			grip, _ = ui.Find("调整右侧栏宽度")
 			x = grip.X + 3
-			ui.Press(x, y)
-			ui.Move(x+2000, y)
-			ui.Release(x+2000, y)
+			ui.Press(n.Point{X: x, Y: y}, 0)
+			ui.MoveTo(n.Point{X: x + 2000, Y: y})
+			ui.Release(n.Point{X: x + 2000, Y: y})
 			ui.Advance(250 * time.Millisecond)
 			panel, _ = ui.Find("更改侧栏")
 			if panel.W != inspectorMinWidth {

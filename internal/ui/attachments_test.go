@@ -1,6 +1,7 @@
 package ui
 
 import (
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"image"
 	"image/color"
@@ -28,10 +29,12 @@ func TestPreviewImageReplacementDoesNotFlashDuringMotion(t *testing.T) {
 	ui := n.NewTester(v.View, 1440, 900)
 	ui.Advance(time.Second)
 	v.attachmentPreview = &attachmentPreview{Attachment: domain.Attachment{ID: "color", Name: "image.png", MIME: "image/png"}, presence: previewOpening, Loading: true, Source: n.Rect{X: 500, Y: 700, W: 36, H: 36}, Image: red(64)}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(70 * time.Millisecond)
 	v.attachmentPreview.Image = red(256)
 	v.attachmentPreview.Loading = false
+	v.Sync()
 	ui.Frame()
 	for i := 0; i < 8; i++ {
 		ui.Advance(16 * time.Millisecond)
@@ -55,6 +58,7 @@ func TestAttachmentPreviewZoomsFromItsClickedSourceAndReturns(t *testing.T) {
 	defer v.Saver.Close()
 	v.attachmentImages = map[string]*attachmentImage{a.ID: {Image: n.NewBitmap(image.NewRGBA(image.Rect(0, 0, 60, 60)))}}
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("预览附件：origin.png")
 	ui.Advance(60 * time.Millisecond)
@@ -89,15 +93,16 @@ func TestFilePreviewStartsAndEndsAtTheWholeSourceCard(t *testing.T) {
 		ui := n.NewTester(v.View, 1240, 820)
 		ui.Advance(time.Second)
 		v.attachmentPreview = &attachmentPreview{Attachment: domain.Attachment{ID: "file-shape", Name: "example.go", MIME: "text/plain"}, presence: previewOpening, Source: source, Text: "package example\n"}
-		ui.Frame()
+		v.Sync()
+		ui.Render()
 		start, ok := ui.Find("附件预览")
 		if !ok || math.Abs(float64(start.W-source.W)) > 1 || math.Abs(float64(start.H-source.H)) > 1 || math.Abs(float64(start.X-source.X)) > 1 || math.Abs(float64(start.Y-source.Y)) > 1 {
 			t.Fatal("file preview starts from a narrow point instead of the complete card", start, source)
 		}
 		ui.Advance(500 * time.Millisecond)
 		v.attachmentPreview.close()
-		ui.Frame()
-		ui.Advance(280 * time.Millisecond)
+		ui.Render()
+		ui.Advance(250 * time.Millisecond)
 		end, ok := ui.Find("附件预览")
 		if !ok || math.Abs(float64(end.W-source.W)) > 1 || math.Abs(float64(end.H-source.H)) > 1 || math.Abs(float64(end.X-source.X)) > 1 || math.Abs(float64(end.Y-source.Y)) > 1 {
 			t.Fatal("file preview does not return to the complete card", end, source)
@@ -118,6 +123,7 @@ func TestImagePreviewSurfaceGrowsAndShrinksWithItsImage(t *testing.T) {
 			}
 		}
 		v.attachmentPreview = &attachmentPreview{Attachment: domain.Attachment{ID: "surface", Name: "image.png", MIME: "image/png"}, presence: previewOpening, Source: n.Rect{X: 500, Y: 700, W: 100, H: 50}, Image: n.NewBitmap(bitmap)}
+		v.Sync()
 		ui.Frame()
 		ui.Advance(80 * time.Millisecond)
 		moving, _ := ui.Find("附件预览")
@@ -150,6 +156,7 @@ func TestReducedMotionImagePreviewDoesNotZoomOrFade(t *testing.T) {
 	ui.Advance(time.Second)
 	rest := ui.Image().RGBAAt(1300, 500)
 	v.attachmentPreview = &attachmentPreview{Attachment: domain.Attachment{ID: "reduced", Name: "image.png", MIME: "image/png"}, presence: previewOpening, Source: n.Rect{X: 500, Y: 700, W: 36, H: 36}, Image: n.NewBitmap(image.NewRGBA(image.Rect(0, 0, 60, 60)))}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(20 * time.Millisecond)
 	entering := ui.Image().RGBAAt(1300, 500)
@@ -179,6 +186,7 @@ func TestImageBackdropTransitionsBeforeTheThumbnailReturns(t *testing.T) {
 	ui.Advance(time.Second)
 	rest := ui.Image().RGBAAt(1350, 400)
 	v.attachmentPreview = &attachmentPreview{Attachment: domain.Attachment{ID: "backdrop", Name: "image.png", MIME: "image/png"}, presence: previewOpening, Source: n.Rect{X: 500, Y: 700, W: 100, H: 50}, Image: n.NewBitmap(image.NewRGBA(image.Rect(0, 0, 64, 32)))}
+	v.Sync()
 	ui.Frame()
 	first := ui.Image().RGBAAt(1350, 400)
 	if first != rest {
@@ -202,8 +210,9 @@ func TestImageBackdropTransitionsBeforeTheThumbnailReturns(t *testing.T) {
 
 func TestInlineImagePreviewRetainsItsTagWhileClosing(t *testing.T) {
 	v := New(layoutModel(), nil, "")
-	v.attachmentPreview = &attachmentPreview{Attachment: domain.Attachment{ID: "inline-image", Name: "image.png", MIME: "image/png"}, presence: previewOpening, Source: n.Rect{X: 500, Y: 700, W: 100, H: 20}, Image: n.NewBitmap(image.NewRGBA(image.Rect(0, 0, 100, 200))), Origin: &attachmentPreviewOrigin{Radius: 5, Surface: n.Hex("#f5f5f5"), Content: func(c *n.Context) { n.Text(c, "image.png").FontSize(12) }}}
+	v.attachmentPreview = &attachmentPreview{Attachment: domain.Attachment{ID: "inline-image", Name: "image.png", MIME: "image/png"}, presence: previewOpening, Source: n.Rect{X: 500, Y: 700, W: 100, H: 20}, Image: n.NewBitmap(image.NewRGBA(image.Rect(0, 0, 100, 200))), Origin: &attachmentPreviewOrigin{Radius: 5, Surface: s.Hex("#f5f5f5"), Content: func() { n.Text("image.png").Style(s.FontSize(12)) }}}
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	v.attachmentPreview.close()
 	ui.Frame()
@@ -222,12 +231,13 @@ func TestClosingPreviewDuringItsEntranceContinuesFromTheCurrentBox(t *testing.T)
 	ui := n.NewTester(v.View, 1440, 900)
 	ui.Advance(time.Second)
 	v.attachmentPreview = &attachmentPreview{Attachment: domain.Attachment{ID: "reverse", Name: "image.png", MIME: "image/png"}, presence: previewOpening, Source: n.Rect{X: 500, Y: 700, W: 36, H: 36}, Image: n.NewBitmap(image.NewRGBA(image.Rect(0, 0, 60, 60)))}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(70 * time.Millisecond)
 	ui.Frame()
 	before, _ := ui.Find("图片预览内容")
 	v.attachmentPreview.close()
-	ui.Frame()
+	ui.Render()
 	after, _ := ui.Find("图片预览内容")
 	if math.Abs(float64(before.X-after.X))+math.Abs(float64(before.Y-after.Y))+math.Abs(float64(before.W-after.W)) > 1 {
 		t.Fatal("interrupted preview zoom jumps", before, after)
@@ -299,6 +309,7 @@ func TestRemovingAttachmentAnimatesComposerHeight(t *testing.T) {
 	m.Attachments["session:s"] = []app.DraftAttachment{{Attachment: a, WorkspaceID: m.WorkspaceID, Ready: true}}
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	before, _ := ui.Find("消息编辑器")
 	if err := ui.Click("移除附件：sample.go"); err != nil {
@@ -357,7 +368,7 @@ func TestThumbnailQueueStaysBoundedWhileEarlierImagesLoad(t *testing.T) {
 		v.attachmentImages[domain.NewID()] = &attachmentImage{phase: attachmentImageLoading}
 	}
 	a := domain.Attachment{ID: domain.NewID(), Name: "image.png", MIME: "image/png", Size: 1, SHA256: strings.Repeat("a", 64)}
-	n.NewTester(func(c *n.Context) { v.attachmentThumbnail(c, c.Theme(), a, "w", 36) }, 200, 100)
+	n.NewTester(func() { c := n.Current(); v.attachmentThumbnail(c.Theme(), a, "w", 36) }, 200, 100)
 	if len(v.attachmentImages) > 32 {
 		t.Fatal("thumbnail jobs exceeded cache bound", len(v.attachmentImages))
 	}

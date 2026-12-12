@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -29,7 +30,7 @@ func readyDeviceSceneView() *View {
 // every detail panel would expose the wrong SSH credentials after handoff.
 func TestDeviceStatusSceneShowsRealRoutesAndKeepsDetailsOnTheirRoute(t *testing.T) {
 	v := readyDeviceSceneView()
-	ui := n.NewTester(v.View, 1240, 1000)
+	ui := n.NewTesterWith(v.View, 1240, 1000, n.TesterOptions{Now: time.Now()})
 	ui.Advance(time.Second)
 	stage, ok := ui.Find("设备连接图")
 	if !ok || stage.W < 750 {
@@ -58,6 +59,7 @@ func TestDeviceStatusSceneShowsRealRoutesAndKeepsDetailsOnTheirRoute(t *testing.
 	s := v.Model.DeviceStates["air"]
 	s.Paths[0].Phase = app.PathReady
 	s.Paths[1].Phase = app.PathActive
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	for _, route := range connection.Routes {
@@ -128,11 +130,13 @@ func TestOfflineDevicePageShowsUnknownRuntimeAndBackgroundStatus(t *testing.T) {
 	}
 	saveNativeSkillImage(t, ui, "offline-device-status.png")
 	state.WorkerService.Background = &domain.BackgroundService{State: "enabled"}
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("上次已开启") {
 		t.Fatal("offline registration lost its last confirmed value")
 	}
 	state.Connected, state.ConnectionPhase = true, app.ConnectionIdle
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if _, visible := ui.Find("登录后启动服务开关"); !visible || ui.HasText("上次已开启") {
@@ -145,7 +149,7 @@ func TestDeviceStatusSceneEdgesAndTargetFollowSelectedIcon(t *testing.T) {
 		for _, dark := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d-%v", width, dark), func(t *testing.T) {
 				v := readyDeviceSceneView()
-				ui := n.NewTester(v.View, width, 1000)
+				ui := n.NewTester(v.View, float32(width), 1000)
 				ui.SetDark(dark)
 				ui.Advance(time.Second)
 				stage, ok := ui.Find("设备状态区域")
@@ -160,6 +164,7 @@ func TestDeviceStatusSceneEdgesAndTargetFollowSelectedIcon(t *testing.T) {
 					if err := v.Model.SetDeviceIcon("air", icon); err != nil {
 						t.Fatal(err)
 					}
+					v.Sync()
 					ui.Frame()
 					ui.Advance(300 * time.Millisecond)
 					saveNativeSkillImage(t, ui, fmt.Sprintf("scene-%s-%d-%v.png", icon, width, dark))
@@ -183,13 +188,14 @@ func TestDeviceSceneInputPortOnlyAppearsWithRemoteRoutes(t *testing.T) {
 					state := v.Model.DeviceStates[key]
 					state.Readiness = v.Model.DeviceStates["air"].Readiness
 					state.WorkerService = &app.WorkerService{Phase: app.WorkerUpdating}
-					ui := n.NewTester(v.View, width, 1000)
+					ui := n.NewTester(v.View, float32(width), 1000)
 					ui.SetDark(dark)
 					ui.SetPreferences(n.Preferences{ReduceMotion: true})
 					for _, icon := range icons {
 						if err := v.Model.SetDeviceIcon(key, icon); err != nil {
 							t.Fatal(err)
 						}
+						v.Sync()
 						ui.Frame()
 						ui.Advance(300 * time.Millisecond)
 						scene, ok := ui.Find("设备连接图")
@@ -301,9 +307,11 @@ func TestDeviceSceneRecheckIsExplicitAndLateReplyCannotCrossEpoch(t *testing.T) 
 		t.Fatal("changing tabs lost the pending device recheck")
 	}
 	v.Model.DeviceStates["air"].ConnectionEpoch = "replacement"
+	v.Sync()
 	ui.Frame()
 	body := []byte(`{"state":"unavailable","harnesses":[]}`)
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	if v.Model.DeviceStates["air"].Readiness.State != domain.RuntimeReady {
 		t.Fatal("late reply replaced current epoch")
@@ -333,9 +341,9 @@ func TestDeviceSceneKeyboardOpensFocusedRouteAndReducedMotionSettles(t *testing.
 	if _, ok := ui.Find("路径地址:" + route.ID); !ok {
 		t.Fatal("Space did not open focused route")
 	}
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(time.Second)
-	if ui.FramePending() {
+	if ui.FrameRequested() {
 		t.Fatal("static reduced-motion scene keeps requesting frames")
 	}
 }
@@ -366,6 +374,7 @@ func TestDeviceSceneNativeRecording(t *testing.T) {
 			record(24)
 			for _, icon := range []app.DeviceIcon{app.DeviceIconPhone, app.DeviceIconTablet, app.DeviceIconLaptop, app.DeviceIconMonitor, app.DeviceIconServer} {
 				v.Model.SetDeviceIcon("air", icon)
+				v.Sync()
 				ui.Frame()
 				record(24)
 			}
@@ -376,6 +385,7 @@ func TestDeviceSceneNativeRecording(t *testing.T) {
 			record(20)
 			v.Model.DeviceStates["air"].Paths[0].Phase = app.PathReady
 			v.Model.DeviceStates["air"].Paths[1].Phase = app.PathActive
+			v.Sync()
 			ui.Frame()
 			record(36)
 			ui.Click("重新检测设备")
@@ -384,6 +394,7 @@ func TestDeviceSceneNativeRecording(t *testing.T) {
 			v.Model.ApplyDeviceUpdate("air", func(m *app.Model) {
 				job.Apply(m, []byte(`{"state":"ready","harnesses":[{"id":"custom","configured":true,"state":"ready"}]}`), nil)
 			})
+			v.Sync()
 			ui.Frame()
 			record(36)
 			ui.Click("工作区")
@@ -397,7 +408,7 @@ func TestDeviceSceneNativeRecording(t *testing.T) {
 func TestDeviceSceneSectionsShareEdgesAndVerticalRhythm(t *testing.T) {
 	for _, width := range []int{600, 850, 1240} {
 		v := readyDeviceSceneView()
-		ui := n.NewTester(v.View, width, 1100)
+		ui := n.NewTester(v.View, float32(width), 1100)
 		ui.Advance(time.Second)
 		previous, ok := ui.Find("设备状态区域")
 		if !ok {
@@ -440,7 +451,7 @@ func TestDeviceTabsAlignFirstContentRow(t *testing.T) {
 				if tab == "Profile" {
 					state.WorkerMinor = protocol.AgentProfileMinor
 				}
-				ui := n.NewTester(v.View, width, 860)
+				ui := n.NewTester(v.View, float32(width), 860)
 				ui.SetDark(width == 600)
 				find := func(label string) n.Rect {
 					t.Helper()
@@ -485,7 +496,7 @@ func TestDeviceTabActionsShareProfilePosition(t *testing.T) {
 			state.WorkerMinor = protocol.AgentProfileMinor
 			state.Readiness.Harnesses[0].ProfileModes = []domain.AgentProfileMode{domain.AgentProfileAccount}
 			state.Readiness.Harnesses[0].Installation = &domain.RuntimeInstallation{SignInMethods: []domain.SignInMethod{domain.SignInBrowser}}
-			ui := n.NewTester(v.View, width, 900)
+			ui := n.NewTester(v.View, float32(width), 900)
 			ui.Advance(time.Second)
 			find := func(label string) n.Rect {
 				t.Helper()
@@ -516,6 +527,7 @@ func TestDeviceTabActionsShareProfilePosition(t *testing.T) {
 			if err := ui.Click("新建工作区"); err != nil {
 				t.Fatal(err)
 			}
+			v.Sync()
 			ui.Advance(time.Second)
 			find("远程主目录")
 		})
@@ -528,7 +540,7 @@ func TestDeviceSceneScreenStatusUsesNativeCapAlignment(t *testing.T) {
 			for _, icon := range []app.DeviceIcon{app.DeviceIconMonitor, app.DeviceIconLaptop, app.DeviceIconServer, app.DeviceIconPhone, app.DeviceIconTablet} {
 				v := readyDeviceSceneView()
 				v.Model.SetDeviceIcon("air", icon)
-				ui := n.NewTester(v.View, width, 900)
+				ui := n.NewTester(v.View, float32(width), 900)
 				ui.SetDark(dark)
 				ui.Advance(time.Second)
 				for _, kind := range []string{"Worker", "Agent"} {
@@ -557,8 +569,9 @@ func TestDeviceSceneScreenStatusUsesNativeCapAlignment(t *testing.T) {
 func TestDeviceSceneScreenMarkMatchesHAndCJKReferenceInk(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, name := range []string{"H", "国"} {
-			ui := n.NewTester(func(c *n.Context) {
-				n.Column(c).Padding(20).Children(func() { deviceSceneScreenRow(c, c.Theme(), "reference", name, "", true, false).Width(120) })
+			ui := n.NewTester(func() {
+				c := n.Current()
+				n.Column().Style(style.Padding(20)).Children(func() { deviceSceneScreenRow(c.Theme(), "reference", name, "", true, false).Style(style.Width(120)) })
 			}, 180, 80)
 			ui.SetDark(dark)
 			text, _ := ui.Find("屏幕reference名称")
@@ -593,7 +606,8 @@ func TestDeviceScenePeerRelayRemainsPeerRelayWhenStale(t *testing.T) {
 	m := v.Model.Tailnet.Peers[0].Measurement
 	m.Path = "peer-relay"
 	m.ObservedAt = time.Now().Add(-time.Minute)
-	ui := n.NewTester(v.View, 1240, 900)
+	ui := n.NewTesterWith(v.View, 1240, 900, n.TesterOptions{Now: time.Now()})
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("Relay") || ui.HasText("DERP") {
 		t.Fatal("stale peer relay was mislabeled DERP", ui.Texts())
@@ -629,6 +643,7 @@ func TestDeviceSceneOneAndMultipleRoutesKeepDistinctEndpointsAndHitRegions(t *te
 			state.Paths = append(state.Paths, app.DevicePathStatus{ID: route.ID, Phase: app.PathReady})
 		}
 		ui := n.NewTester(v.View, 600, 1300)
+		v.Sync()
 		ui.Advance(time.Second)
 		diagram, _ := ui.Find("设备连接图")
 		lastBottom := float32(0)
@@ -666,6 +681,7 @@ func TestDeviceSceneRecheckSurvivesOwningDeviceProjection(t *testing.T) {
 	v.Model.ApplyDeviceUpdate("air", func(m *app.Model) {
 		job.Apply(m, []byte(`{"state":"unavailable","harnesses":[{"id":"custom","configured":true,"state":"unavailable"}]}`), nil)
 	})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if v.Model.DeviceStates["air"].Readiness.State != domain.RuntimeUnavailable || !ui.HasText("Agent 不可用") {
@@ -699,6 +715,7 @@ func TestDeviceSceneFailedBackupRetainsItsOwnDiagnostic(t *testing.T) {
 	v.Model.DeviceStates["air"].Paths[1].Phase = app.PathUnavailable
 	v.Model.DeviceStates["air"].Paths[1].Error = "此 SSH 路径的设备身份不匹配，请核对目标设备"
 	ui := n.NewTester(v.View, 1240, 1100)
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("设备已就绪") {
 		t.Fatal("failed backup hid healthy active route")

@@ -270,7 +270,11 @@ func (v *View) deviceStatusScene(t *n.Theme, key string, state *app.DeviceState,
 			style.Margin(8, 0, 0, 0),
 		).Label("设备连接图")
 		local := key == "local"
-		reduced := c.Preferences().ReduceMotion
+		var reduced bool
+		n.Effect(func() {
+			reduced = c.Preferences().ReduceMotion
+			frame.Repaint()
+		})
 		frame.Draw(func(p *n.Painter, box n.Rect) {
 			v.drawDeviceScene(p, box, p.Theme(), icon, projection, height, lanes, local, reduced)
 		})
@@ -406,7 +410,6 @@ func (v *View) refreshDeviceScene(key string, state *app.DeviceState, ui *device
 
 func deviceSceneText(text string, x, y, width, height, size float32, color style.Color, label string, align style.Alignment) {
 	c := n.Current()
-	font := n.Font{Family: c.Theme().Font, Size: size, Weight: 400}
 	box := n.Column().Style(
 		style.Position(style.Absolute),
 		style.Left(style.Percent(x/600*100)),
@@ -426,14 +429,16 @@ func deviceSceneText(text string, x, y, width, height, size float32, color style
 			style.TextAlign(align),
 			style.TextColor(color),
 			style.SingleLine(true),
-			style.Y(inlineCenterOffset(text, font)),
+			style.Y(func() float32 {
+				return inlineCenterOffset(text, n.Font{Family: c.Theme().Font, Size: size, Weight: 400})
+			}),
 		)
 	})
 }
 
 func deviceSceneRouteCaption(r deviceSceneRoute, g deviceSceneRouteGeometry, height float32, opened *n.Signal[bool]) {
 	c := n.Current()
-	t := c.Theme()
+	t := n.Untrack(c.Theme)
 	font := n.Font{Family: t.Font, Size: 12, Weight: 400}
 	color := style.Palette.TextMuted
 	phaseColor := color

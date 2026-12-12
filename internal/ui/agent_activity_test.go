@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -30,6 +31,7 @@ func TestAgentActivityShowsEventWithoutDisclosureOrRecordStatus(t *testing.T) {
 				if err := ui.Click(label); err != nil {
 					t.Fatal(err)
 				}
+				v.Sync()
 				ui.Advance(250 * time.Millisecond)
 				if _, exists := m.Collapsed["activity:s/child-event"]; exists || !ui.HasText(label) {
 					t.Fatal("agent status created disclosure state")
@@ -50,10 +52,11 @@ func TestAgentActivityNativeRecording(t *testing.T) {
 			t.Setenv("SHIOJI_SKILL_SNAPSHOTS", filepath.Join(dir, fmt.Sprint(dark)))
 			v := New(layoutModel(), nil, "")
 			items := []domain.Item{{ID: "started", Kind: "activity", Presentation: "agents", Name: "tooltip_review", Text: "代理已开始", Status: "completed", Final: true}}
-			ui := n.NewTester(func(c *n.Context) {
-				n.Column(c).Fill().Padding(24).Gap(8).Background(c.Theme().Background).Children(func() {
+			ui := n.NewTester(func() {
+				c := n.Current()
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Gap(8), s.Background(s.Palette.Background)).Children(func() {
 					for _, item := range items {
-						n.Column(c.Key(item.ID)).FillWidth().Children(func() { v.item(c, c.Theme(), item) })
+						n.Column().Key(item.ID).Style(s.Width(s.Fill)).Children(func() { v.item(c.Theme(), item) })
 					}
 				})
 			}, 520, 220)

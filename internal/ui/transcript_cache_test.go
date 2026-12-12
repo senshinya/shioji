@@ -207,12 +207,14 @@ func TestTranscriptProjectionCacheInvalidationAndScrollNoCollapsedChurn(t *testi
 
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1200, 800)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
 	// Open the large tool group and settle its disclosure animation.
 	groupKey := "tool-group:s/tool-0000"
 	m.SetToolDisclosure(groupKey, app.ToolOpenedAfterProse)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
@@ -236,7 +238,7 @@ func TestTranscriptProjectionCacheInvalidationAndScrollNoCollapsedChurn(t *testi
 
 	// Scroll up through the expanded 120-tool group across multiple frames.
 	for range 12 {
-		ui.Scroll(600, 400, 0, 120)
+		ui.Scroll(n.Point{X: 600, Y: 400}, 0, -120)
 		ui.Frame()
 	}
 
@@ -294,6 +296,7 @@ func TestTranscriptProjectionCacheInvalidationAndScrollNoCollapsedChurn(t *testi
 		}
 	}
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	if v.transcriptCache == cachedBeforeScroll {
 		t.Fatal("expected in-place item mutation to invalidate transcriptCache")
@@ -305,6 +308,7 @@ func TestTranscriptProjectionCacheInvalidationAndScrollNoCollapsedChurn(t *testi
 	// Collapsing the tool group must also invalidate transcriptCache.
 	cachedAfterMutation := v.transcriptCache
 	m.SetToolDisclosure(groupKey, app.ToolClosedAfterProse)
+	v.Sync()
 	ui.Frame()
 	if v.transcriptCache == cachedAfterMutation {
 		t.Fatal("expected tool group disclosure change to invalidate transcriptCache")
@@ -329,6 +333,7 @@ func TestTryTailStreamingUpdateGuardsMetadataAndInvalidatesOutline(t *testing.T)
 
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1200, 800)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
@@ -347,6 +352,7 @@ func TestTryTailStreamingUpdateGuardsMetadataAndInvalidatesOutline(t *testing.T)
 	d.Items[lastIdx].Text = "Initial streaming text + more tokens"
 	m.Details["s"] = d
 	m.Sequence++
+	v.Sync()
 	ui.Frame()
 	if v.transcriptCache != proj {
 		t.Fatal("expected streaming text delta to take O(1) tail fast path")
@@ -362,6 +368,7 @@ func TestTryTailStreamingUpdateGuardsMetadataAndInvalidatesOutline(t *testing.T)
 	d2.Items[lastIdx].Phase = "commentary"
 	m.Details["s"] = d2
 	m.Sequence++
+	v.Sync()
 	ui.Frame()
 	if v.transcriptCache == proj {
 		t.Fatal("expected Phase metadata change to invalidate transcriptCache")
@@ -384,6 +391,7 @@ func TestToolDisclosureAnimationReusesTranscriptCacheAndDefersStateEncode(t *tes
 	defer v.Saver.Close()
 
 	ui := n.NewTester(v.View, 1200, 800)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
@@ -431,7 +439,7 @@ func TestToolDisclosureAnimationReusesTranscriptCacheAndDefersStateEncode(t *tes
 	}
 	v.lastQueueEncode = idleStamp
 	for step := range 8 {
-		ui.Advance(16 * time.Millisecond)
+		ui.Frame()
 		if v.toolsAnimating && v.transcriptCache != expandCache {
 			t.Fatalf("collapse frame %d rebuilt transcriptCache mid-animation", step)
 		}
@@ -439,8 +447,11 @@ func TestToolDisclosureAnimationReusesTranscriptCacheAndDefersStateEncode(t *tes
 			t.Fatalf("collapse frame %d encoded debounced state while still animating", step)
 		}
 	}
+	v.Sync(
 
 	// Mid-flight reversal back to open must keep reusing the same projection.
+	)
+
 	ui.Frame()
 	if err := ui.Click(heading); err != nil {
 		t.Fatalf("reversal click failed: %v", err)
@@ -515,9 +526,11 @@ func BenchmarkScrollExpanded500_16KB(b *testing.B) {
 
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1200, 800)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	m.SetToolDisclosure("tool-group:s/tool-0000", app.ToolOpenedAfterProse)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
@@ -528,6 +541,6 @@ func BenchmarkScrollExpanded500_16KB(b *testing.B) {
 		if (i/40)%2 == 1 {
 			dy = -60
 		}
-		ui.Scroll(600, 400, 0, dy)
+		ui.Scroll(n.Point{X: 600, Y: 400}, 0, dy)
 	}
 }

@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"image/png"
 	"math"
@@ -23,6 +24,8 @@ func TestHooksNativeAppearanceAndRowAlignment(t *testing.T) {
 			// Include mixed-script events, long definitions and different trust labels.
 			u := v.hookManagementFor("local", "custom", "w", "")
 			u.catalog.Entries = append(u.catalog.Entries, domain.HookEntry{ID: "chinese", DefinitionRevision: "d", Event: "提交前检查", Source: "项目", Scope: domain.HookProject, Kind: "command", Command: "./scripts/check.sh --workspace /very/long/project/path/with/many/segments", Enabled: true, Trust: domain.HookModified, CanTrust: true, CanEnable: true})
+			v.bump(v.signals().hooksRev)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			switchOne, ok := ui.Find("启停 Hook：PreToolUse")
@@ -75,7 +78,7 @@ func TestHooksNativeAppearanceAndRowAlignment(t *testing.T) {
 			// The top of the hit area is outside the text and chevron ink.
 			x, y := int(disclosure.X+disclosure.W/2), int(disclosure.Y+4)
 			resting := ui.Image().RGBAAt(x, y)
-			ui.Move(disclosure.X+disclosure.W/2, disclosure.Y+disclosure.H/2)
+			ui.MoveTo(n.Point{X: disclosure.X + disclosure.W/2, Y: disclosure.Y + disclosure.H/2})
 			ui.Advance(time.Second)
 			if hover := ui.Image().RGBAAt(x, y); hover != resting {
 				t.Fatal("Hook disclosure paints a hover background", resting, hover)
@@ -119,7 +122,7 @@ func TestHooksNativeNarrowZoomKeepsSearchAndEventReadable(t *testing.T) {
 			v.Model.DeviceStates["local"].WorkerMinor = protocol.HookBatchMinor
 			const zoom = 1.5
 			v.Model.Preferences.InterfaceZoom = zoom
-			ui.SetSize(850, 600)
+			ui.Resize(850, 600)
 			ui.SetDark(dark)
 			catalog := hookUICatalog(true)
 			project := &catalog.Entries[1]
@@ -128,6 +131,7 @@ func TestHooksNativeNarrowZoomKeepsSearchAndEventReadable(t *testing.T) {
 			project.Matcher = "Bash|Edit|Write"
 			body, _ := json.Marshal(catalog)
 			welcomeJob(t, v.Controller, "runtime.hooks.list").Apply(v.Model, body, nil)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 
@@ -139,19 +143,19 @@ func TestHooksNativeNarrowZoomKeepsSearchAndEventReadable(t *testing.T) {
 			}
 			event, _ := ui.Find(project.Event)
 			trust, _ := ui.Find("待审核")
-			eventWidth, _ := n.ShapeText(project.Event, n.Font{Family: "system-ui", Size: 13, Weight: 400}, 0).Size()
+			eventWidth := n.ShapeText(project.Event, s.Of(s.Font("system-ui"), s.FontSize(13), s.FontWeight(400)), 0).Width
 			if event.W < eventWidth*zoom || trust.Y <= event.Y || !ui.HasText(project.Matcher) || ui.HasText(project.Command) {
 				t.Fatal("list needs a full event and compact identifying metadata", event, trust, ui.Texts())
 			}
 			saveNativeSkillImage(t, ui, fmt.Sprintf("hooks-narrow-zoom-%v.png", dark))
-			ui.SetSize(1240, 820)
+			ui.Resize(1240, 820)
 			ui.Advance(time.Second)
 			wideSearch, _ := ui.Find("搜索 Hooks")
 			wideAgent, _ := ui.Find("Custom Agent")
 			if wideAgent.Y < wideSearch.Y || wideAgent.Y+wideAgent.H > wideSearch.Y+wideSearch.H {
 				t.Fatal("widening did not restore the inline Agent context", wideSearch, wideAgent)
 			}
-			ui.SetSize(850, 600)
+			ui.Resize(850, 600)
 			ui.Advance(time.Second)
 			if err := ui.Click("查看 Hook 详情：" + project.Event); err != nil {
 				t.Fatal(err)

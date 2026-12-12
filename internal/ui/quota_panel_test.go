@@ -488,6 +488,7 @@ func TestQuotaPanelClaudeSubscriptionTagAndWindows(t *testing.T) {
 
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("额度"); err != nil {
 		t.Fatal(err)

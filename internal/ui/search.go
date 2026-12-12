@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -32,7 +33,10 @@ func (v *View) toggleSearch() {
 }
 
 func (v *View) requestSearch(query string) {
-	c := n.Current()
+	c := n.TryCurrent()
+	if c == nil {
+		c = v.uiContext()
+	}
 	v.resetSearchRequest()
 	v.searchSent = query
 	v.searchResultsQuery, v.searchResults = "", nil
@@ -250,7 +254,9 @@ func (v *View) searchControl(_ *n.Theme) {
 				})
 			})
 
-			v.searchList = n.List(resultsFn, func(r domain.SearchResult) string { return r.SessionID }, func(r domain.SearchResult, _ n.ListRow) {
+			v.searchList = n.List(resultsFn, func(r domain.SearchResult) string {
+				return fmt.Sprintf("%s:%s:%d:%d:%s", r.SessionID, r.ItemID, r.MatchStart, r.MatchEnd, r.Snippet)
+			}, func(r domain.SearchResult, _ n.ListRow) {
 				workspace, device := "", ""
 				for _, w := range v.Model.Snapshot.Workspaces {
 					if w.ID == r.WorkspaceID {
@@ -312,6 +318,7 @@ func (v *View) openSearchResult(r domain.SearchResult) {
 		s.mode, s.focus, s.placement = findPassive, false, findAwaitingHistory
 		s.query, s.compiled, s.cache = v.searchResultsQuery, "", nil
 		s.result, s.target = r, findTarget{}
+		pane.bump(pane.signals().findRev)
 	}
 	v.Sync()
 }

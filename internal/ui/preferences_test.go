@@ -15,6 +15,7 @@ import (
 func TestConfiguredComposerBindingDispatchesQueueInsteadOfSteer(t *testing.T) {
 	v, ui := nativeQueueFixture()
 	v.Model.Preferences.Shortcuts = app.ComposerShortcuts{Send: "Cmd+Enter", Newline: "Enter", Steer: "Alt+Enter"}
+	v.Sync()
 	ui.Frame()
 	ui.Click("消息输入")
 	ui.Type("next task")
@@ -33,6 +34,7 @@ func TestConfiguredComposerBindingDispatchesQueueInsteadOfSteer(t *testing.T) {
 func TestConfiguredEnterNewlinePreservesTextSelectionAndDoesNotDispatch(t *testing.T) {
 	v, ui := nativeQueueFixture()
 	v.Model.Preferences.Shortcuts = app.ComposerShortcuts{Send: "Cmd+Enter", Newline: "Enter", Steer: "Alt+Enter"}
+	v.Sync()
 	ui.Frame()
 	ui.Click("消息输入")
 	ui.Type("replace this")
@@ -203,6 +205,7 @@ func TestClientAppearanceAndReplySizeApplyToVisibleConversation(t *testing.T) {
 	m.Preferences.CodeFont = "Menlo"
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1200, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	r, _ := ui.Find("Aligned reply")
 	if r.H < 29 {
@@ -218,6 +221,7 @@ func TestClientAppearanceAndReplySizeApplyToVisibleConversation(t *testing.T) {
 func TestClientReduceMotionSettlesQueueWithoutSpatialAnimation(t *testing.T) {
 	v, ui := nativeQueueFixture()
 	v.Model.Preferences.ReduceMotion = true
+	v.Sync()
 	ui.Frame()
 	ui.Click("待发送 2")
 	ui.Advance(time.Millisecond)

@@ -43,11 +43,11 @@ func TestConversationChromeCoversHistoryAtThePaneEdges(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, width := range []int{1000, 1240, 1800} {
 			v := occlusionView("markdown")
-			ui := n.NewTester(v.View, width, 820)
+			ui := n.NewTester(v.View, float32(width), 820)
 			ui.SetDark(dark)
 			ui.Advance(time.Second)
-			ui.Scroll(float32(width-200), 300, 0, -380)
-			ui.Move(0, 0)
+			ui.Scroll(n.Point{X: float32(width - 200), Y: 300}, 0, -380)
+			ui.MoveTo(n.Point{X: 0, Y: 0})
 			ui.Frame()
 			ui.Advance(time.Second)
 			history, _ := ui.Find("对话记录")
@@ -60,7 +60,7 @@ func TestConversationChromeCoversHistoryAtThePaneEdges(t *testing.T) {
 			d := empty.Model.Details["s"]
 			d.Items = nil
 			empty.Model.Details["s"] = d
-			baseline := n.NewTester(empty.View, width, 820)
+			baseline := n.NewTester(empty.View, float32(width), 820)
 			baseline.SetDark(dark)
 			baseline.Advance(time.Second)
 			a, b := ui.Image(), baseline.Image()
@@ -76,7 +76,7 @@ func TestConversationToolbarActionsAlignWithSidebarFrame(t *testing.T) {
 	for _, width := range []int{1000, 1240} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			v := New(layoutModel(), nil, "")
-			ui := n.NewTester(v.View, width, 820)
+			ui := n.NewTester(v.View, float32(width), 820)
 			ui.Advance(time.Second)
 			const sidebarFrameTop = 8
 			checkTop := func(label string) {
@@ -107,18 +107,19 @@ func TestMainWindowPageHeaderInsets(t *testing.T) {
 		tailnetLead      string
 	}{
 		{1240, 24, 24, "修改设备名称", "Tailnet 网络操作"},
-		// Find reports the vertical position of the text inside the narrow back button.
-		{850, 8, 15, "返回设备列表", "返回设备列表"},
+		// Find reports the bounds of the narrow back button itself in MyGo 1.0.
+		{850, 8, 8, "返回设备列表", "返回设备列表"},
 	} {
 		t.Run(fmt.Sprint(layout.width), func(t *testing.T) {
 			model := deviceUIModel()
 			model.DeviceStates["local"].WorkerMinor = 22
 			model.DeviceStates["local"].Readiness.Harnesses = setupCatalog()
 			v := New(model, nil, "")
-			ui := n.NewTester(v.View, layout.width, 820)
+			ui := n.NewTester(v.View, float32(layout.width), 820)
 			ui.SetDark(layout.width == 850)
 			checkTop := func(page, label string, want float32) {
 				t.Helper()
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				saveNativeSkillImage(t, ui, fmt.Sprintf("header-%s-%d.png", page, layout.width))
@@ -204,8 +205,8 @@ func TestConversationDockKeepsUpperCornersOpenAndCoversLowerCorners(t *testing.T
 				_, ui := makeView(true)
 				_, baseline := makeView(false)
 				for i := 0; i < 4; i++ {
-					ui.Scroll(800, 300, 0, -float32(90+i*7))
-					ui.Move(0, 0)
+					ui.Scroll(n.Point{X: 800, Y: 300}, 0, -float32(90+i*7))
+					ui.MoveTo(n.Point{X: 0, Y: 0})
 					ui.Frame()
 					ui.Advance(time.Second)
 					dock, _ := ui.Find("会话底部面板")
@@ -262,11 +263,12 @@ func TestConversationDockPlainStatusStillHasAnOpaqueBackground(t *testing.T) {
 			}
 			v.Model.Details["s"] = d
 			ui := n.NewTester(v.View, 1000, 820)
+			v.Sync()
 			ui.Advance(time.Second)
 			return ui
 		}
 		ui, baseline := makeView(true), makeView(false)
-		ui.Scroll(800, 300, 0, -400)
+		ui.Scroll(n.Point{X: 800, Y: 300}, 0, -400)
 		ui.Advance(time.Second)
 		baseline.Advance(time.Second)
 		label := "会话状态面板"
@@ -289,11 +291,12 @@ func TestConversationContentStaysInsideTheComposerRightEdge(t *testing.T) {
 		for _, width := range []int{1000, 1240, 1800} {
 			v := occlusionView(kind)
 			v.Model.InspectorRailHidden = true
-			ui := n.NewTester(v.View, width, 820)
+			ui := n.NewTester(v.View, float32(width), 820)
 			ui.SetDark(true)
+			v.Sync()
 			ui.Advance(time.Second)
-			ui.Scroll(float32(width-200), 300, 0, -380)
-			ui.Move(0, 0)
+			ui.Scroll(n.Point{X: float32(width - 200), Y: 300}, 0, -380)
+			ui.MoveTo(n.Point{X: 0, Y: 0})
 			ui.Frame()
 			ui.Advance(time.Second)
 			composer, _ := ui.Find("消息编辑器")
@@ -334,26 +337,29 @@ func TestConversationOcclusionNativeRecording(t *testing.T) {
 		for frame := 0; frame < 480; frame++ {
 			switch frame {
 			case 60, 120:
-				ui.Scroll(1000, 300, 0, -380)
+				ui.Scroll(n.Point{X: 1000, Y: 300}, 0, -380)
 			case 180:
-				ui.Scroll(1000, 300, 0, 120)
+				ui.Scroll(n.Point{X: 1000, Y: 300}, 0, 120)
 			case 240:
 				d := v.Model.Details["s"]
 				d.Requests = []domain.PendingRequest{{ID: "q", SessionID: "s", Kind: "questions", State: "pending", Title: "遮挡检查", Questions: []domain.Question{{ID: "q", Text: "检查内容边界", Custom: true}}}}
 				v.Model.Details["s"] = d
+				v.Sync()
 			case 300:
 				v.Model.Drafts["session:s"] = "第一行\n第二行\n第三行\n第四行\n第五行"
+				v.Sync()
 			case 360:
 				d := v.Model.Details["s"]
 				d.Requests = nil
 				v.Model.Details["s"] = d
 				v.Model.Drafts["session:s"] = ""
+				v.Sync()
 			case 420:
 				if err := ui.Click("回到最新"); err != nil {
 					t.Fatal(err)
 				}
 			}
-			ui.Move(0, 0)
+			ui.MoveTo(n.Point{X: 0, Y: 0})
 			ui.Frame()
 			saveNativeSkillImage(t, ui, fmt.Sprintf("frame-%04d.png", frame))
 			ui.Advance(time.Second / 60)

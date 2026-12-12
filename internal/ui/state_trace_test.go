@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"image"
 	"image/color"
@@ -50,6 +51,7 @@ func TestStateTraceConversation(t *testing.T) {
 						Collapsed map[string]bool
 					}{ui.Texts(), geometry, m.Drafts["session:s"], ui.Focused("消息输入"), m.Pager["s"], m.Collapsed})
 				}
+				v.Sync()
 				ui.Advance(time.Second)
 				capture("history")
 				ui.Key(n.Cmd, n.KeyF)
@@ -66,6 +68,7 @@ func TestStateTraceConversation(t *testing.T) {
 				capture("find-closed")
 				d.Requests = []domain.PendingRequest{{ID: "r", SessionID: "s", Kind: "questions", Title: "需要回答", State: "pending", Questions: []domain.Question{{ID: "q", Text: "Continue the rotation?", Custom: true}}}}
 				m.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 				for i := 0; i < 5; i++ {
 					ui.Advance(80 * time.Millisecond)
@@ -73,30 +76,36 @@ func TestStateTraceConversation(t *testing.T) {
 				}
 				d.Requests = append(d.Requests, domain.PendingRequest{ID: "r2", SessionID: "s", Kind: "questions", Title: "需要回答", State: "pending", Questions: []domain.Question{{ID: "q2", Text: "Another question?", Custom: true}}})
 				m.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 				ui.Advance(400 * time.Millisecond)
 				capture("question-appended")
 				m.Collapsed["s"] = true
+				v.Sync()
 				ui.Frame()
 				ui.Advance(400 * time.Millisecond)
 				capture("question-collapsed")
 				d.Requests = nil
 				m.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 				ui.Advance(400 * time.Millisecond)
 				capture("question-removed")
 				d.Queue = domain.QueueState{SessionID: "s", Revision: 1, Items: []domain.QueueItem{{ID: "q", Input: domain.Submission{Text: "queued input"}}}}
 				m.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 				ui.Advance(400 * time.Millisecond)
 				capture("queue")
 				if err := m.EditQueued("q"); err != nil {
 					t.Fatal(err)
 				}
+				v.Sync()
 				ui.Frame()
 				ui.Advance(400 * time.Millisecond)
 				capture("queue-edit")
 				m.CancelQueueEdit("s")
+				v.Sync()
 				ui.Frame()
 				ui.Advance(400 * time.Millisecond)
 				capture("queue-cancel")
@@ -140,19 +149,23 @@ func TestStateTraceReplyReceiptFrames(t *testing.T) {
 			v := New(m, nil, "")
 			ui := n.NewTester(v.View, 1240, 820)
 			ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+			v.Sync()
 			ui.Advance(time.Second)
 			d.Items = []domain.Item{{ID: "receipt", Kind: "request_result", Text: "已提交回答", Final: true, Order: 1, Parts: []domain.ContentPart{{Text: "逐项检查"}}}, {ID: "live", Kind: "assistant", Text: replyBurst, Order: 2}}
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			for frame := 0; frame < 75; frame++ {
 				if frame == 5 {
 					d.Items[1].Text += "\n\n```go\nrotate(root)\n```"
 					m.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 				}
 				if frame == 10 {
 					d.Items[1].Final = true
 					m.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 				}
 				ui.Advance(time.Second / 60)
@@ -160,6 +173,7 @@ func TestStateTraceReplyReceiptFrames(t *testing.T) {
 			}
 			// Reconnect must display saved content immediately, with no replay.
 			m.ConnectionEpoch = "reconnected"
+			v.Sync()
 			ui.Frame()
 			traceNativeFrame(t, "reconnect", v, ui)
 		})
@@ -175,6 +189,7 @@ func TestStateTraceHistoryExitFrames(t *testing.T) {
 				ui.Advance(time.Second)
 				if action == "restart" {
 					v.beginHistoryEdit(item)
+					v.Sync()
 					ui.Frame()
 					ui.Advance(400 * time.Millisecond)
 					v.Model.Drafts["history:s:user"] = "revised question"
@@ -182,6 +197,7 @@ func TestStateTraceHistoryExitFrames(t *testing.T) {
 				} else {
 					v.forkSession(v.Model.Details["s"].Session, "turn")
 				}
+				v.Sync()
 				ui.Frame()
 				for frame := 0; frame < 50; frame++ {
 					ui.Advance(time.Second / 60)
@@ -208,6 +224,7 @@ func TestStateTraceQueueArrivalFrames(t *testing.T) {
 			q.Revision++
 			m.SetQueue(q)
 			m.QueueExpanded["s"] = true
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			job, in := submitNativeQueueDraft(t, v, ui, "queued input")
@@ -221,6 +238,7 @@ func TestStateTraceQueueArrivalFrames(t *testing.T) {
 				if frame == 4 && order != "receipt-first" || frame == 12 && order == "receipt-first" {
 					m.SetQueue(q)
 				}
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second / 60)
 				traceNativeFrame(t, fmt.Sprint("frame-", frame), v, ui)
@@ -236,9 +254,11 @@ func TestStateTraceQuestionSwitchAndTools(t *testing.T) {
 	d := v.Model.Details["s"]
 	d.Requests = append(d.Requests, domain.PendingRequest{ID: "r-added", SessionID: "s", Kind: "questions", Title: "需要回答", State: "pending", Questions: []domain.Question{{ID: "q-added", Text: "A second question with a different body height?", Custom: true}}})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(400 * time.Millisecond)
 	v.Model.Pager["s"] = len(d.Requests[0].Questions)
+	v.Sync()
 	for frame := 0; frame < 24; frame++ {
 		ui.Advance(time.Second / 60)
 		traceNativeFrame(t, fmt.Sprint("question-", frame), v, ui)
@@ -246,6 +266,7 @@ func TestStateTraceQuestionSwitchAndTools(t *testing.T) {
 	d.Requests = nil
 	d.Items = []domain.Item{{ID: "tool", Kind: "tool", Name: "Run command", Text: "Target marker", Final: true}, {ID: "reply", Kind: "assistant", Text: "Following prose", Final: true}}
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(400 * time.Millisecond)
 	ui.Click("1 次工具调用")
@@ -263,11 +284,20 @@ func TestStateTraceQuestionSwitchAndTools(t *testing.T) {
 func TestStateTraceListAnchorFrames(t *testing.T) {
 	for _, reduced := range []bool{false, true} {
 		t.Run(fmt.Sprint("reduced=", reduced), func(t *testing.T) {
-			count := 120
-			state := n.ListState{FollowEnd: true}
-			ui := n.NewTester(func(c *n.Context) {
-				state.Key = func(i int) any { return i }
-				n.List(c, &state, count, func(i int) { n.Text(c, fmt.Sprintf("Row %d", i)).Height(32) }).Fill()
+			makeItems := func(n int) []int {
+				out := make([]int, n)
+				for i := range out {
+					out[i] = i
+				}
+				return out
+			}
+			items := n.NewSignalFunc(makeItems(120), nil)
+			var state *n.ListElement[int, int]
+			ui := n.NewTester(func() {
+				state = n.List(items, func(i int) int { return i }, func(i int, _ n.ListRow) {
+					n.Textf("Row %d", i).Style(s.Height(32))
+				}).FollowEnd()
+				state.Style(s.Width(s.Fill), s.Height(s.Fill))
 			}, 400, 300)
 			ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
 			ui.Advance(time.Second)
@@ -293,7 +323,7 @@ func TestStateTraceListAnchorFrames(t *testing.T) {
 				ui.Advance(time.Second / 60)
 				capture(fmt.Sprint("sent-", i))
 			}
-			count = 145
+			items.Set(makeItems(145))
 			ui.Frame()
 			capture("grown")
 			state.ReleaseRow()
@@ -327,6 +357,7 @@ func TestStateTracePreviewFrames(t *testing.T) {
 			// Keep the real dialog lifecycle, but don't deliver asynchronous I/O into
 			// the fixed-clock replay. Its source pixels are already present in RAM.
 			v.Controller = nil
+			v.Sync()
 			ui.Frame()
 			for frame := 0; frame < 24; frame++ {
 				ui.Advance(time.Second / 60)
@@ -347,6 +378,7 @@ func TestStateTraceSSHCancelAndReopen(t *testing.T) {
 	v := New(layoutModel(), app.NewController(""), "")
 	v.devices = true
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	show := func() {
 		t.Helper()
@@ -360,9 +392,11 @@ func TestStateTraceSSHCancelAndReopen(t *testing.T) {
 	}
 	show()
 	v.sshTarget = "developer@air.local"
+	v.Sync()
 	ui.Frame()
 	traceNativeFrame(t, "editing", v, ui)
 	v.checkSSHDevice()
+	v.Sync()
 	ui.Frame()
 	traceNativeFrame(t, "checking", v, ui)
 	var check app.Job
@@ -376,16 +410,19 @@ func TestStateTraceSSHCancelAndReopen(t *testing.T) {
 		t.Fatal("missing check")
 	}
 	v.cancelSSHCheck()
+	v.Sync()
 	ui.Frame()
 	ui.Advance(150 * time.Millisecond)
 	traceNativeFrame(t, "canceled", v, ui)
 	show()
 	traceNativeFrame(t, "reopen-pending", v, ui)
 	check.Apply(v.Model, nil, errors.New("failed at 2026-11-07T12:00:00Z"))
+	v.Sync()
 	ui.Frame()
 	traceNativeFrame(t, "canceled-receipt", v, ui)
 	v.sshTarget = "developer@air.local"
 	v.checkSSHDevice()
+	v.Sync()
 	ui.Frame()
 	for len(v.Controller.Jobs) > 0 {
 		j := <-v.Controller.Jobs
@@ -394,6 +431,7 @@ func TestStateTraceSSHCancelAndReopen(t *testing.T) {
 		}
 	}
 	check.Apply(v.Model, nil, errors.New("failed at 2026-11-07T12:00:00Z"))
+	v.Sync()
 	ui.Frame()
 	traceNativeFrame(t, "error", v, ui)
 }
@@ -418,25 +456,31 @@ func TestStateTraceFileDiffLifecycle(t *testing.T) {
 	v.requestChanges(true)
 	take("git.changes").Apply(v.Model, json.RawMessage(`[{"path":"main.go"}]`), nil)
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	v.openChangedFile("main.go")
 	initial := take("git.file")
+	v.Sync()
 	ui.Frame()
 	ui.Advance(120 * time.Millisecond)
 	traceNativeFrame(t, "loading", v, ui)
 	initial.Apply(v.Model, json.RawMessage(`{"path":"main.go","old":"before\n","new":"after\n"}`), nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	traceNativeFrame(t, "ready", v, ui)
 	v.openChangedFile("main.go")
 	refresh := take("git.file")
+	v.Sync()
 	ui.Frame()
 	traceNativeFrame(t, "refreshing", v, ui)
 	refresh.Apply(v.Model, nil, errors.New("failed at 2026-11-07T12:00:00Z"))
+	v.Sync()
 	ui.Frame()
 	traceNativeFrame(t, "refresh-error", v, ui)
 	v.requestChanges(true)
 	take("git.changes").Apply(v.Model, json.RawMessage(`[{"path":"main.go"}]`), nil)
+	v.Sync()
 	ui.Frame()
 	traceNativeFrame(t, "cache-after-list-refresh", v, ui)
 	v.openChangedFile("other.go")
@@ -444,9 +488,11 @@ func TestStateTraceFileDiffLifecycle(t *testing.T) {
 	v.openChangedFile("third.go")
 	third := take("git.file")
 	other.Apply(v.Model, json.RawMessage(`{"path":"other.go","old":"stale","new":"stale"}`), nil)
+	v.Sync()
 	ui.Frame()
 	traceNativeFrame(t, "stale-ignored", v, ui)
 	third.Apply(v.Model, json.RawMessage(`{"path":"main.go","old":"before\n","new":"after\n"}`), nil)
+	v.Sync()
 	ui.Frame()
 	traceNativeFrame(t, "mismatched-path", v, ui)
 	if err := ui.Click("返回更改列表"); err != nil {
@@ -455,6 +501,7 @@ func TestStateTraceFileDiffLifecycle(t *testing.T) {
 	ui.Advance(300 * time.Millisecond)
 	traceNativeFrame(t, "closed", v, ui)
 	v.openChangedFile("main.go")
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	traceNativeFrame(t, "reopen-cache", v, ui)

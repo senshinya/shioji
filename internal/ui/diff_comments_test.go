@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"os"
@@ -20,13 +21,14 @@ func TestDiffCompareNamesExchangeWithoutMovingControls(t *testing.T) {
 	v.Model.WorkerMinor = 33
 	s := v.changesFor("s")
 	s.Comparison = domain.DiffComparison{Base: domain.DiffEndpoint{Kind: "branch", Name: "main"}, Target: domain.DiffEndpoint{Kind: "branch", Name: "feature"}}
-	tester := n.NewTester(func(c *n.Context) { v.diffComparisonBar(c, c.Theme(), s, 420) }, 420, 100)
+	tester := n.NewTester(func() { c := n.Current(); v.diffComparisonBar(c.Theme(), s, 420) }, 420, 100)
 	a, ok := tester.Find("比较名称:main")
 	if !ok {
 		t.Fatal("base name absent")
 	}
 	control, _ := tester.Find("交换比较方向")
 	s.Comparison.Base, s.Comparison.Target = s.Comparison.Target, s.Comparison.Base
+	s.bump()
 	tester.Frame()
 	tester.Advance(100 * time.Millisecond)
 	mid, _ := tester.Find("比较名称:main")
@@ -41,6 +43,7 @@ func TestDiffCompareNamesExchangeWithoutMovingControls(t *testing.T) {
 	}
 	tester.SetPreferences(n.Preferences{ReduceMotion: true})
 	s.Comparison.Base, s.Comparison.Target = s.Comparison.Target, s.Comparison.Base
+	s.bump()
 	tester.Frame()
 	back, _ := tester.Find("比较名称:main")
 	if back.X != a.X {
@@ -56,6 +59,7 @@ func TestCommentResourceRendersInlineAndCopiesItsLabel(t *testing.T) {
 	d := v.Model.Details["s"]
 	d.Items[0] = item
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("预览引用：rotation.go:13"); !ok {
@@ -77,6 +81,7 @@ func TestComparisonEmptyFileRetainsHeaderAndShowsExplicitState(t *testing.T) {
 	state.Path = "main.go"
 	state.installDiff(domain.FileVersions{Path: "main.go", Unchanged: true, Comparison: state.Comparison})
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("main.go") || !ui.HasText("当前文件无差异") {
 		t.Fatal("file disappeared instead of showing no diff", ui.Texts())
@@ -113,6 +118,7 @@ func TestNativeCommentInsertionPreservesDraftAndAddsPreciseReference(t *testing.
 	waitNative(t, ui, func() bool { return state.fileAvailable() && state.Versions.Snapshot.ID != "" })
 	binding := v.composerDocuments["home"]
 	v.Model.Drafts["home"] = "keep ordinary text"
+	v.Sync()
 	ui.Frame()
 	binding = v.composerDocuments["home"]
 	binding.doc.SetSelection(5, 5)
@@ -124,7 +130,7 @@ func TestNativeCommentInsertionPreservesDraftAndAddsPreciseReference(t *testing.
 	draft := &diffCommentDraft{Selection: selection, Snapshot: state.Versions.Snapshot, Versions: state.Versions, Text: "检查空值", Open: true}
 	// The actual acceptance callback enqueues insertion into a fresh native
 	// frame, never editing a document under its own Edit lock.
-	v.saveDiffComment(nil, state, draft)
+	v.saveDiffComment(state, draft)
 	waitNative(t, ui, func() bool { return len(v.Model.Attachments["home"]) == 1 })
 	if v.Model.Drafts["home"] != "keep ordinary text" {
 		t.Fatal("comment consumed ordinary input", v.Model.Drafts["home"])
@@ -143,7 +149,7 @@ func TestNativeCommentInsertionPreservesDraftAndAddsPreciseReference(t *testing.
 	v.editDiffComment(state, first, v.commentResources[v.commentResourceKey(first)].Record)
 	draft.Text = "修订后的检查"
 	state.PinnedSnapshot = true
-	v.saveDiffComment(nil, state, draft)
+	v.saveDiffComment(state, draft)
 	waitNative(t, ui, func() bool {
 		return len(v.Model.Attachments["home"]) == 1 && v.Model.Attachments["home"][0].Attachment.ID != first.Attachment.ID
 	})
@@ -153,7 +159,7 @@ func TestNativeCommentInsertionPreservesDraftAndAddsPreciseReference(t *testing.
 	if v.Model.Drafts["home"] != "keep ordinary text" {
 		t.Fatal("edit consumed independent composer")
 	}
-	bubbles := n.NewTester(func(c *n.Context) { v.diffBody(c, c.Theme(), state) }, 420, 300)
+	bubbles := n.NewTester(func() { c := n.Current(); v.diffBody(c.Theme(), state) }, 420, 300)
 	bubbles.Advance(time.Second)
 	if state.PinnedSnapshot || draft.Closing {
 		t.Fatal("saved edit left snapshot pinned")
@@ -177,9 +183,12 @@ func TestPreciseCommentOpensWithActualHeightAnimation(t *testing.T) {
 	state.Path = "main.go"
 	state.installDiff(domain.FileVersions{Path: "main.go", Old: "old\n", New: "root.Right = next.Left\n", Comparison: state.Comparison, Snapshot: domain.Attachment{ID: "snapshot", Kind: domain.DiffSnapshotResource}})
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	state.Diff.SetTextSelection(editor.DiffTextPoint{Side: editor.DiffNew, Offset: 13}, editor.DiffTextPoint{Side: editor.DiffNew, Offset: 22})
+	v.bumpChanges(state)
 	ui.Frame()
+	ui.Render()
 	if err := ui.Click("添加代码评论"); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +240,10 @@ func TestComparisonLateResultCannotReplaceNewerPairAndFailureKeepsFile(t *testin
 		t.Fatal("late comparison changed accepted content", state)
 	}
 	v.requestComparison(state, first)
-	failed := <-controller.Jobs
+	var failed app.Job
+	for failed.Method != "git.compare" {
+		failed = <-controller.Jobs
+	}
 	failed.Apply(m, nil, fmt.Errorf("could not read"))
 	if state.Comparison != second || !state.fileAvailable() || state.FailedComparison == nil || *state.FailedComparison != first {
 		t.Fatal("failed switch replaced file or lost retry target", state)
@@ -265,12 +277,19 @@ func TestComparisonReturnRetainsOpenCommentFileSnapshot(t *testing.T) {
 
 func TestNewCommentTagFadesWithoutChangingItsBox(t *testing.T) {
 	var born time.Time
-	ui := n.NewTester(func(c *n.Context) {
+	ui := n.NewTester(func() {
+		c := n.Current()
 		if born.IsZero() {
 			born = c.Now()
 		}
-		tag := inlineTagAttachment(c, "rotation.go:13", diffCommentIcon, 14, born)
-		n.RichText(c, n.Span{Text: "\uFFFC", ObjectWidth: tag.Width, ObjectHeight: tag.Height - tag.Descent, ObjectDescent: tag.Descent}).FontSize(14).FixedLineHeight(24).Label("tag").DrawObjects(func(p *n.Painter, _ int, r n.Rect) { tag.Draw(p, r) })
+		tag := inlineTagAttachment("rotation.go:13", diffCommentIcon, 14, born)
+		n.RichText(func() {
+			n.Box().Style(
+				style.Width(tag.Width),
+				style.Height(tag.Height),
+				style.BaselineShift(-tag.Descent),
+			).Draw(func(p *n.Painter, r n.Rect) { tag.Draw(p, r) })
+		}).Style(style.FontSize(14), style.FixedLineHeight(24)).Label("tag")
 	}, 320, 80)
 	box, _ := ui.Find("tag")
 	rest := ui.Image().RGBAAt(int(box.X+8), int(box.Y+8))
@@ -287,9 +306,9 @@ func TestNewCommentTagFadesWithoutChangingItsBox(t *testing.T) {
 func TestCommentGlyphHasTopBreathingRoomAtEveryUsedSize(t *testing.T) {
 	for _, size := range []float32{13, 14, 16} {
 		for _, scale := range []float32{1, 2} {
-			ui := n.NewTester(func(c *n.Context) {
-				n.Column(c).Fill().Background(c.Theme().Background).Draw(func(p *n.Painter, _ n.Rect) {
-					p.Icon(diffCommentIcon, n.Rect{X: 8, Y: 8, W: size, H: size}, c.Theme().Text)
+			ui := n.NewTester(func() {
+				n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background)).Draw(func(p *n.Painter, _ n.Rect) {
+					p.Icon(diffCommentIcon, n.Rect{X: 8, Y: 8, W: size, H: size}, style.Palette.Text)
 				})
 			}, 40, 40)
 			ui.SetScale(scale)
@@ -321,11 +340,13 @@ func TestDiffToEmptyKeepsOutgoingRendererAliveDuringFade(t *testing.T) {
 	state.Path = "file.go"
 	state.installDiff(domain.FileVersions{Path: "file.go", Old: "old\n", New: "new\n", Comparison: state.Comparison})
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	next := state.Comparison
 	next.Target = domain.DiffEndpoint{Kind: "branch", Name: "same"}
 	state.Comparison = next
 	state.installDiff(domain.FileVersions{Path: "file.go", Unchanged: true, Comparison: next})
+	v.bumpChanges(state)
 	ui.Frame()
 	ui.Advance(80 * time.Millisecond)
 	if !ui.HasText("当前文件无差异") {
@@ -346,12 +367,13 @@ func TestDiffLocateMissingFragmentStopsRequestingFrames(t *testing.T) {
 	state.Locating = true
 	state.LocateSequence = 1
 	// No selection and no matching fragment -> TextSelectionScrollTarget returns false.
-	tester := n.NewTester(func(c *n.Context) { v.diffBody(c, c.Theme(), state) }, 420, 300)
+	tester := n.NewTester(func() { c := n.Current(); v.diffBody(c.Theme(), state) }, 420, 300)
+	v.Sync()
 	tester.Advance(time.Second)
 	if state.Locating {
 		t.Fatal("missing locate target left state.Locating stuck true")
 	}
-	if tester.FramePending() {
+	if tester.FrameRequested() {
 		t.Fatal("missing locate target keeps requesting frames forever")
 	}
 }
@@ -376,7 +398,8 @@ func TestDiffLocateCancelsWhenUserScrolls(t *testing.T) {
 	}
 	state.installDiff(domain.FileVersions{Path: "long.go", Old: oldText, New: newText, Comparison: state.Comparison})
 	state.Diff.ExpandAll()
-	tester := n.NewTester(func(c *n.Context) { v.diffBody(c, c.Theme(), state) }, 420, 200)
+	tester := n.NewTester(func() { c := n.Current(); v.diffBody(c.Theme(), state) }, 420, 200)
+	v.Sync()
 	tester.Advance(time.Second)
 
 	offset := len(newText) - 30*len("line 000 value = 000\n")

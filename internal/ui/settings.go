@@ -282,6 +282,9 @@ func (s *Settings) syncFeedbackErrors() {
 
 func (s *Settings) View() {
 	c := n.Current()
+	if s.page == "" {
+		s.page = "appearance"
+	}
 	s.ensureSignals()
 	s.postFn = c.Post
 	n.OnCleanup(func() {
@@ -296,11 +299,17 @@ func (s *Settings) View() {
 		}
 	})
 
-	if s.page == "" {
-		s.page = "appearance"
+	initPage, initQuery := s.page, s.query
+	if s.sectionSig.Peek() != initPage || s.searchSig.Peek() != initQuery {
+		n.Watch(func() [2]string { return [2]string{initPage, initQuery} }, func(next, _ [2]string) {
+			if s.sectionSig.Peek() != next[0] {
+				s.sectionSig.Set(next[0])
+			}
+			if s.searchSig.Peek() != next[1] {
+				s.searchSig.Set(next[1])
+			}
+		})
 	}
-	s.sectionSig.Set(s.page)
-	s.searchSig.Set(s.query)
 
 	n.Watch(s.sectionSig.Get, func(next, _ string) {
 		if next != s.page {
@@ -311,9 +320,7 @@ func (s *Settings) View() {
 		s.query = next
 	})
 
-	s.applySettingsTheme()
-	n.Effect(func() {
-		s.rev.Get()
+	n.Watch(s.rev.Get, func(_, _ uint64) {
 		s.applySettingsTheme()
 	})
 
@@ -390,7 +397,7 @@ func (s *Settings) View() {
 						n.ScrollView().Key("settings-page:about").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Label("设置内容").Children(func() {
 							n.Column().Style(style.Width(style.Fill), style.Padding(0, configurationInset, configurationSectionGap, configurationInset)).Children(func() {
 								settingsPageHeading("关于")
-								s.about(c.Theme())
+								s.about(n.Untrack(c.Theme))
 							})
 						})
 					}, false).Key("settings-about-panel")
@@ -401,7 +408,7 @@ func (s *Settings) View() {
 						if key == "search" {
 							settingsPageHeading("搜索设置")
 							n.DynamicOn(func() string { return strings.ToLower(strings.TrimSpace(s.searchSig.Get())) }, func(_ string) {
-								s.search(c.Theme())
+								s.search(n.Untrack(c.Theme))
 							})
 							return
 						}
@@ -414,13 +421,13 @@ func (s *Settings) View() {
 						settingsPageHeading(title)
 						switch key {
 						case "appearance":
-							s.appearance(c.Theme())
+							s.appearance(n.Untrack(c.Theme))
 						case "conversation":
-							s.conversation(c.Theme())
+							s.conversation(n.Untrack(c.Theme))
 						case "notifications":
-							s.notifications(c.Theme())
+							s.notifications(n.Untrack(c.Theme))
 						case "shortcuts", "input":
-							s.shortcuts(c.Theme())
+							s.shortcuts(n.Untrack(c.Theme))
 						}
 					})
 				})
@@ -429,13 +436,13 @@ func (s *Settings) View() {
 	})
 
 	n.DynamicOn(func() uint64 { return s.feedbackRev.Get() }, func(_ uint64) {
-		s.owner.renderMessageOverlay(c.Theme(), &s.feedback, "设置")
+		s.owner.renderMessageOverlay(n.Untrack(c.Theme), &s.feedback, "设置")
 	})
 }
 
 func (s *Settings) syncErrorMessage(id, message string) {
 	now := time.Now()
-	if c := n.Current(); c != nil {
+	if c := n.TryCurrent(); c != nil {
 		now = c.Now()
 	}
 	entry := slices.IndexFunc(s.feedback.messages, func(item conversationMessage) bool { return item.ID == id })
@@ -478,8 +485,7 @@ func settingsRow(_ *n.Theme, label string, build func()) n.Element {
 }
 
 func (s *Settings) row(label string, build func()) {
-	c := n.Current()
-	s.revealSetting(label, settingsRow(c.Theme(), label, build))
+	s.revealSetting(label, settingsRow(nil, label, build))
 }
 
 func (s *Settings) revealSetting(label string, target n.Element) {
@@ -513,9 +519,7 @@ func (s *Settings) revealSetting(label string, target n.Element) {
 			alpha.Set(0)
 		})
 	}
-	trigger()
-	n.Effect(func() {
-		s.rev.Get()
+	n.Watch(s.rev.Get, func(_, _ uint64) {
 		trigger()
 	})
 	target.Style(style.Dynamic(func() style.Attr {
@@ -678,9 +682,9 @@ func (s *Settings) appearance(t *n.Theme) {
 				n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 					n.Column().Style(style.Width(style.Fill), style.Height(132), style.Radius(4), style.Overflow(style.Clip)).Draw(func(paint *n.Painter, r n.Rect) { drawThemeSample(paint, r, item.id) })
 					n.Row().Style(style.Width(style.Fill), style.Padding(0, 4, 0, 4), style.Align(style.Baseline)).Children(func() {
-						inlineIconText(item.icon, item.label, n.Font{Family: c.Theme().Font, Size: 12, Weight: 400}, 14, 6, style.Palette.Text).Style(style.Grow(1))
+						inlineIconText(item.icon, item.label, n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 400}, 14, 6, style.Palette.Text).Style(style.Grow(1))
 						n.Show(isSelected, func() {
-							inlineSymbol(check, item.label, n.Font{Family: c.Theme().Font, Size: 12, Weight: 400}, 12, style.Palette.Text)
+							inlineSymbol(check, item.label, n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 400}, 12, style.Palette.Text)
 						})
 					})
 				})
@@ -700,7 +704,6 @@ func (s *Settings) appearance(t *n.Theme) {
 					s.rev.Get()
 					return fmt.Sprintf("%d px", p.ReplySize)
 				}, func() []menuChoice {
-					s.rev.Get()
 					choices := make([]menuChoice, 0, 9)
 					for size := 12; size <= 20; size++ {
 						size := size
@@ -748,7 +751,6 @@ func (s *Settings) appearance(t *n.Theme) {
 					s.rev.Get()
 					return fmt.Sprintf("%d px", p.TerminalFontSize)
 				}, func() []menuChoice {
-					s.rev.Get()
 					choices := make([]menuChoice, 0, app.MaxTerminalFontSize-app.MinTerminalFontSize+1)
 					for size := app.MinTerminalFontSize; size <= app.MaxTerminalFontSize; size++ {
 						size := size
@@ -817,7 +819,6 @@ func (s *Settings) appearance(t *n.Theme) {
 					}
 					return "跟随系统"
 				}, func() []menuChoice {
-					s.rev.Get()
 					return []menuChoice{
 						{id: "system", name: "跟随系统", checked: !p.ReduceMotion, choose: func() { p.ReduceMotion = false; s.changed() }},
 						{id: "reduce", name: "开启", checked: p.ReduceMotion, choose: func() { p.ReduceMotion = true; s.changed() }},
@@ -842,7 +843,6 @@ func (s *Settings) conversation(t *n.Theme) {
 					s.rev.Get()
 					return fmt.Sprintf("%d 轮", p.HistoryPageRounds)
 				}, func() []menuChoice {
-					s.rev.Get()
 					choices := make([]menuChoice, 0, 5)
 					for _, count := range []int{5, 10, 20, 50, 100} {
 						count := count
@@ -853,9 +853,11 @@ func (s *Settings) conversation(t *n.Theme) {
 			})
 			s.row("自动展开最新工具调用", func() {
 				expandSig := n.NewSignal(!p.CollapseLatestTools)
-				n.Effect(func() {
+				n.Watch(func() bool {
 					s.rev.Get()
-					expandSig.Set(!p.CollapseLatestTools)
+					return !p.CollapseLatestTools
+				}, func(on, _ bool) {
+					expandSig.Set(on)
 				})
 				configurationSwitch(expandSig).Label("自动展开最新工具调用开关").OnChange(func() {
 					p.CollapseLatestTools = !expandSig.Peek()
@@ -934,7 +936,6 @@ func (s *Settings) fontPicker(t *n.Theme, code bool) {
 		}
 		return value
 	}, func() []menuChoice {
-		s.rev.Get()
 		value := p.InterfaceFont
 		if code {
 			value = p.CodeFont
@@ -989,7 +990,6 @@ func (s *Settings) terminalFontPicker(t *n.Theme) {
 		}
 		return p.TerminalFont
 	}, func() []menuChoice {
-		s.rev.Get()
 		value := p.TerminalFont
 		choices := []menuChoice{}
 		seen := map[string]bool{}
@@ -1056,7 +1056,7 @@ func (s *Settings) shortcuts(t *n.Theme) {
 		for _, item := range items {
 			item := item
 			s.row(item.label, func() {
-				font := n.Font{Family: c.Theme().Font, Size: configurationValueSize, Weight: 400}
+				font := n.Font{Family: n.Untrack(c.Theme).Font, Size: configurationValueSize, Weight: 400}
 				labelFn := func() string {
 					s.rev.Get()
 					return bindingLabel(*item.value)
@@ -1072,7 +1072,6 @@ func (s *Settings) shortcuts(t *n.Theme) {
 					})
 				})
 				s.menus.choiceMenuDyn(t, "binding:"+item.id, button, func() []menuChoice {
-					s.rev.Get()
 					current := *item.value
 					choices := make([]menuChoice, 0, len(app.ComposerBindings))
 					for _, binding := range app.ComposerBindings {

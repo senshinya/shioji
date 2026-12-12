@@ -70,6 +70,7 @@ func assertAnchorNeverMovesDown(t *testing.T, v *View, tester *n.Tester, anchorK
 	t.Helper()
 	for f := 0; f < frames; f++ {
 		if f == 0 {
+			v.Sync()
 			tester.Frame()
 		} else {
 			tester.Advance(16 * time.Millisecond)
@@ -326,6 +327,7 @@ func TestMidTurnDelegationBatchReportDoesNotCollapseActiveToolGroup(t *testing.T
 	m.Details["ses-parent"] = d
 	groupKey := "tool-group:ses-parent/tool-live-1"
 	m.SetToolDisclosure(groupKey, app.ToolOpenedBeforeProse)
+	v.Sync()
 	tester.Frame()
 	for range 16 {
 		tester.Advance(16 * time.Millisecond)
@@ -441,6 +443,9 @@ func TestOrchestrationEndToEndAutoContinueLinksTurnAndScrollsMonotonically(t *te
 				fn(m)
 				cnt++
 			default:
+				if cnt > 0 {
+					v.Sync()
+				}
 				return cnt
 			}
 		}
@@ -517,7 +522,7 @@ func TestOrchestrationEndToEndAutoContinueLinksTurnAndScrollsMonotonically(t *te
 				sawContinuationReply = true
 			}
 		}
-		if sawReport && sawWakeupLinked && sawContinuationReply && len(v.lists[parentID].Reveals) == 0 {
+		if sawReport && sawWakeupLinked && sawContinuationReply && len(v.lists[parentID].reveals.Get()) == 0 {
 			break
 		}
 	}
@@ -624,6 +629,7 @@ func TestDelegationReportOptionADisclosureAndInspectorFocus(t *testing.T) {
 	d.History.Last = order
 	m.Sequence++
 	m.Details["ses-parent"] = d
+	v.Sync()
 	tester.Frame()
 	for range 16 {
 		tester.Advance(16 * time.Millisecond)
@@ -777,6 +783,7 @@ func TestDelegationReportCompactRecording(t *testing.T) {
 			tester := n.NewTester(macViewWithTrafficLights(v), 1280, 800)
 			tester.SetDark(dark)
 			tester.SetScale(1)
+			v.Sync()
 			tester.Advance(500 * time.Millisecond)
 
 			const fps = 60
@@ -809,6 +816,7 @@ func TestDelegationReportCompactRecording(t *testing.T) {
 					d.History.Last = order
 					m.Sequence++
 					m.Details["ses-parent"] = d
+					v.Sync()
 					tester.Frame()
 
 				case 28: // 0.47s: orch-wakeup-1 arrives -> seamlessly merges in-place with report!
@@ -828,6 +836,7 @@ func TestDelegationReportCompactRecording(t *testing.T) {
 					d.History.Last = order
 					m.Sequence++
 					m.Details["ses-parent"] = d
+					v.Sync()
 					tester.Frame()
 
 				case 42: // 0.70s: turn-9 starts & links TurnID onto wakeup
@@ -844,6 +853,7 @@ func TestDelegationReportCompactRecording(t *testing.T) {
 					d.History.Last = order
 					m.Sequence++
 					m.Details["ses-parent"] = d
+					v.Sync()
 					tester.Frame()
 
 				case 58: // 0.97s: stream second half of reply
@@ -851,6 +861,7 @@ func TestDelegationReportCompactRecording(t *testing.T) {
 					d.Items[len(d.Items)-1].Text = "两个子会话都已结束：认证链路的 2 处刷新竞态已修复并通过单测，148 项回归测试全部绿灯。\n\n接下来直接整理变更说明并等待合并确认。"
 					m.Sequence++
 					m.Details["ses-parent"] = d
+					v.Sync()
 					tester.Frame()
 
 				case 76: // 1.27s: turn-9 completes
@@ -862,17 +873,18 @@ func TestDelegationReportCompactRecording(t *testing.T) {
 					d.Session.Status = domain.ExecutionCompleted
 					m.Sequence++
 					m.Details["ses-parent"] = d
+					v.Sync()
 					tester.Frame()
 
 				case 98: // 1.63s: click merged line to expand compact child list
 					if box, ok := tester.Find("2 个子会话已完成，自动继续"); ok {
-						tester.Move(box.X+28, box.Y+box.H/2)
+						tester.MoveTo(n.Point{X: box.X + 28, Y: box.Y + box.H/2})
 					}
 					_ = tester.Click("2 个子会话已完成，自动继续")
 
 				case 126: // 2.10s: hover & click first child row -> opens inspector & double-flashes
 					if box, ok := tester.Find("查看受管子会话：审查认证链路与边界条件"); ok {
-						tester.Move(box.X+32, box.Y+box.H/2)
+						tester.MoveTo(n.Point{X: box.X + 32, Y: box.Y + box.H/2})
 					}
 					_ = tester.Click("查看受管子会话：审查认证链路与边界条件")
 
@@ -930,6 +942,7 @@ func TestDelegationReportCompactRecording(t *testing.T) {
 					d.History.Last = order
 					m.Sequence++
 					m.Details["ses-parent"] = d
+					v.Sync()
 					tester.Frame()
 
 				case 244: // 4.07s: expand failure wave row to inspect red status dot

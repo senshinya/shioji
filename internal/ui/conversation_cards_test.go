@@ -889,6 +889,7 @@ func TestConversationShowsOnlyAuthoritativeHookStops(t *testing.T) {
 			tester := n.NewTester(v.View, 1000, 496)
 			tester.SetScale(2)
 			tester.SetDark(true)
+			v.Sync()
 			tester.Advance(time.Second)
 			if tester.HasText("Hook · Hook") || tester.HasText("SessionStart · 用户 Hook") ||
 				tester.HasText("已补充工作区上下文") || tester.HasText("legacy-hook-text") || tester.HasText("hook-text") ||

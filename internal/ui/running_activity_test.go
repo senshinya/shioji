@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -41,7 +42,10 @@ func TestRunningActivityUsesCurrentTurnEvidence(t *testing.T) {
 				d.Requests = []domain.PendingRequest{tc.request}
 			}
 			v.Model.Details["s"] = d
-			ui := n.NewTester(func(c *n.Context) { n.Column(c).Fill().Children(func() { v.turnFooter(c, c.Theme(), d.Turns[0]) }) }, 600, 120)
+			ui := n.NewTester(func() {
+				c := n.Current()
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { v.turnFooter(c.Theme(), d.Turns[0]) })
+			}, 600, 120)
 			// Transient captions are presented only after sustained activity; the raw
 			// normalized state still updates immediately.
 			if tc.item.Kind == "tool" && !tc.item.Final || tc.item.Presentation == "reasoning" {
@@ -67,11 +71,12 @@ func TestRunningActivityUsesCurrentTurnEvidence(t *testing.T) {
 func TestElapsedActivityPaintsWithoutRebuildingConversation(t *testing.T) {
 	v := liveCompletionModel()
 	builds := 0
-	ui := n.NewTester(func(c *n.Context) { builds++; v.View(c) }, 1240, 820)
+	ui := n.NewTester(func() { builds++; v.View() }, 1240, 820)
 	started := ui.Now().Add(-35 * time.Second)
 	d := v.Model.Details["s"]
 	d.Turns[0].StartedAt = &started
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	r, ok := ui.Find("运行时长")
@@ -90,6 +95,7 @@ func TestElapsedActivityPaintsWithoutRebuildingConversation(t *testing.T) {
 	}
 	d.Turns[0].StartedAt = nil
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("运行时长"); ok {
@@ -148,6 +154,7 @@ func TestLiveToolSummaryOwnsActivityExpandedAndCollapsed(t *testing.T) {
 	d.Turns[0].Status = "completed"
 	d.Session.Status = "completed"
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("工具组运行状态"); ok {
@@ -158,9 +165,14 @@ func TestLiveToolSummaryOwnsActivityExpandedAndCollapsed(t *testing.T) {
 func TestActivityLabelChangesRetainBreathingPhaseAndWaitingStopsIt(t *testing.T) {
 	reference := liveCompletionModel()
 	subject := liveCompletionModel()
-	build := func(v *View) func(*n.Context) {
-		return func(c *n.Context) {
-			n.Column(c).Fill().Children(func() { v.turnFooter(c, c.Theme(), v.Model.Details["s"].Turns[0]) })
+	build := func(v *View) func() {
+		return func() {
+			c := n.Current()
+			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				n.DynamicOn(v.transcriptRev("s").Get, func(_ uint64) {
+					v.turnFooter(c.Theme(), v.Model.Details["s"].Turns[0])
+				})
+			})
 		}
 	}
 	a := n.NewTester(build(reference), 600, 100)
@@ -172,7 +184,8 @@ func TestActivityLabelChangesRetainBreathingPhaseAndWaitingStopsIt(t *testing.T)
 		item.ID, item.TurnID = "phase", "t"
 		d.Items = []domain.Item{item}
 		subject.Model.Details["s"] = d
-		b.Frame()
+		subject.Sync()
+		b.Render()
 		a.Advance(350 * time.Millisecond)
 		b.Advance(350 * time.Millisecond)
 		ra, _ := a.Find("进行中状态")
@@ -189,11 +202,12 @@ func TestActivityLabelChangesRetainBreathingPhaseAndWaitingStopsIt(t *testing.T)
 	d := subject.Model.Details["s"]
 	d.Requests = []domain.PendingRequest{{ID: "q", TurnID: "t", Kind: "questions", State: "pending"}}
 	subject.Model.Details["s"] = d
+	subject.Sync()
 	b.Frame()
 	b.Advance(time.Second)
 	before := copyFrame(b)
 	b.Advance(time.Second)
-	if !bytes.Equal(before.Pix, b.Image().Pix) || b.FramePending() {
+	if !bytes.Equal(before.Pix, b.Image().Pix) || b.FrameRequested() {
 		t.Fatal("waiting state keeps animating without active work")
 	}
 }
@@ -395,11 +409,11 @@ func TestToolToProseProgressKeepsCoverageAndStableEndpoints(t *testing.T) {
 					return activityTitleInkX(ui, r, dark)
 				}
 				titleX := countX(header)
-				font := n.Font{Family: v.Model.Preferences.InterfaceFont, Size: 11, Weight: 400, Features: "tnum"}
-				titleWidth, _ := n.ShapeText("2 次工具调用", font, 0).Size()
+				font := fontStyleAttr(n.Font{Family: v.Model.Preferences.InterfaceFont, Size: 11, Weight: 400, Features: "tnum"})
+				titleWidth := n.ShapeText("2 次工具调用", font, 0).Width
 				titleWidth += toolGlyphSlot + toolSummaryGap
-				clockWidth, _ := n.ShapeText("37 秒", font, 0).Size()
-				phaseWidth, _ := n.ShapeText("正在执行命令", font, 0).Size()
+				clockWidth := n.ShapeText("37 秒", font, 0).Width
+				phaseWidth := n.ShapeText("正在执行命令", font, 0).Width
 				if right := activityLastInkX(ui, header, dark); right > titleX+titleWidth+phaseWidth+clockWidth+34 {
 					t.Fatal("running status extends beyond its elapsed time", titleX, right)
 				}
@@ -409,7 +423,8 @@ func TestToolToProseProgressKeepsCoverageAndStableEndpoints(t *testing.T) {
 				v.Model.Details["s"] = d
 				began := ui.Now()
 				ready := 180 * time.Millisecond
-				ui.Frame()
+				v.Sync()
+				ui.Render()
 				firstFooterY := float32(-1)
 				settledFooterY := float32(-1)
 				var path []float32
@@ -475,6 +490,7 @@ func TestToolToProseProgressKeepsCoverageAndStableEndpoints(t *testing.T) {
 				// place when the turn changes from prose to completed history.
 				d.Turns[0].Status, d.Session.Status = "completed", "completed"
 				v.Model.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				header, ok = ui.Find("2 次工具调用")
@@ -540,7 +556,10 @@ func TestToolToProseRetainsBreathingClock(t *testing.T) {
 	aView, bView := makeView(), makeView()
 	a, b := n.NewTester(aView.View, 1240, 820), n.NewTester(bView.View, 1240, 820)
 	// Align the two real native animation clocks before applying any turn data.
-	a.Advance(b.Now().Sub(a.Now()))
+	// Advance(d) advances by d + 16ms (trailing Frame), so advance b by 16ms and
+	// then advance a to b's exact timestamp.
+	b.Advance(0)
+	a.Advance(b.Now().Sub(a.Now()) - 16*time.Millisecond)
 	started := a.Now().Add(-35 * time.Second)
 	for _, v := range []*View{aView, bView} {
 		d := v.Model.Details["s"]
@@ -554,6 +573,8 @@ func TestToolToProseRetainsBreathingClock(t *testing.T) {
 		d.Items[0].TurnID = "clock"
 		v.Model.Details["s"] = d
 	}
+	aView.Sync()
+	bView.Sync()
 	a.Frame()
 	b.Frame()
 	a.Advance(time.Second)
@@ -562,14 +583,15 @@ func TestToolToProseRetainsBreathingClock(t *testing.T) {
 	d.Items[0].Final = true
 	d.Items = append(d.Items, domain.Item{ID: "prose", TurnID: "clock", Kind: "assistant", Text: "All checks passed."})
 	bView.Model.Details["s"] = d
-	b.Frame()
+	bView.Sync()
+	b.Render()
 	a.Advance(400 * time.Millisecond)
 	b.Advance(400 * time.Millisecond)
 	for i := 0; i < 5; i++ {
 		// Paint both surfaces at the same time. Their scheduled frames can fall
 		// at different times when the caption and prose reveal timers fire.
-		a.Frame()
-		b.Frame()
+		a.Render()
+		b.Render()
 		ra, _ := a.Find("进行中状态")
 		rb, ok := b.Find("进行中状态")
 		if !ok {
@@ -597,6 +619,7 @@ func TestToolToProseHandoffStopsForTerminalOrPendingState(t *testing.T) {
 			d.Items[0].Final = true
 			d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "t", Kind: "assistant", Text: "All checks passed."})
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(100 * time.Millisecond)
 			switch state {
@@ -611,6 +634,7 @@ func TestToolToProseHandoffStopsForTerminalOrPendingState(t *testing.T) {
 				v.Model.Preferences.ReduceMotion = true
 			}
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			if state == "reduced" {
 				r, _ := ui.Find("回复信息")

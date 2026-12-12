@@ -40,6 +40,7 @@ func TestArtideckReplyCardsHaveMoreRoomThanParagraphs(t *testing.T) {
 	tester := n.NewTester(v.View, 1160, 810)
 	tester.SetDark(true)
 	tester.SetScale(2)
+	v.Sync()
 	tester.Advance(time.Second)
 	if dir := os.Getenv("SHIOJI_CAPTURE_VERIFY_DIR"); dir != "" {
 		saveVerifyPNG(t, dir, "artideck-spacing.png", tester)
@@ -92,6 +93,7 @@ func TestDeviceDetailsArtideckTabInstalledAndUninstalledStates(t *testing.T) {
 	v.deviceTab = "artideck"
 
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	// Drain initial artideck.status job and respond with uninstalled state.
@@ -103,6 +105,7 @@ func TestDeviceDetailsArtideckTabInstalledAndUninstalledStates(t *testing.T) {
 		InstallTargets: []protocol.ArtideckInstallTarget{{ID: "agy", Name: "Antigravity"}},
 	})
 	stJob.Apply(m, uninstalledBody, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
@@ -141,6 +144,7 @@ func TestDeviceDetailsArtideckTabInstalledAndUninstalledStates(t *testing.T) {
 		Log:     "installed ok",
 	})
 	instJob.Apply(m, instBody, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
@@ -168,6 +172,7 @@ func TestWelcomeStep3ArtideckSkipAndInstallFlow(t *testing.T) {
 	v.welcomeStep(welcomeArtideck, 1)
 
 	ui := n.NewTester(v.View, 1100, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	stJob := welcomeJob(t, c, "artideck.status")
@@ -177,6 +182,7 @@ func TestWelcomeStep3ArtideckSkipAndInstallFlow(t *testing.T) {
 		NodeOK:      true,
 	})
 	stJob.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
@@ -244,6 +250,7 @@ func TestArtideckInlineCardAndInspectorStageMode(t *testing.T) {
 	m.Details[m.SessionID] = d
 
 	ui := n.NewTester(v.View, 1280, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	// Inline card automatically dispatches artideck.list to hydrate real title, summary, pages, and check state.
@@ -273,6 +280,7 @@ func TestArtideckInlineCardAndInspectorStageMode(t *testing.T) {
 		},
 	})
 	listJob.Apply(m, listBody, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(400 * time.Millisecond)
 
@@ -302,6 +310,7 @@ func TestArtideckInlineCardAndInspectorStageMode(t *testing.T) {
 		Path:         "/artboard/3VZr10mi5ZVmvEYYT4ABC",
 	})
 	openJob.Apply(m, resBody, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
@@ -327,6 +336,7 @@ func TestArtideckLibraryFiltersByTypeModuleAndOpensArtifact(t *testing.T) {
 	m.Inspectors[m.SessionID] = true
 
 	ui := n.NewTester(v.View, 1280, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	listJob := welcomeJob(t, c, "artideck.list")
@@ -344,6 +354,7 @@ func TestArtideckLibraryFiltersByTypeModuleAndOpensArtifact(t *testing.T) {
 		},
 	})
 	listJob.Apply(m, listBody, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
@@ -397,6 +408,7 @@ func TestCmdScrollInsideArtideckStageDoesNotZoomApp(t *testing.T) {
 	openJob.Apply(m, body, nil)
 
 	ui := n.NewTester(v.View, 1280, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	stage := v.artideckStageFor()
@@ -407,20 +419,20 @@ func TestCmdScrollInsideArtideckStageDoesNotZoomApp(t *testing.T) {
 	// Cmd+Scroll inside the Artideck stage must be consumed without changing Shioji's app InterfaceZoom.
 	cx := stage.stageBounds.X + stage.stageBounds.W/2
 	cy := stage.stageBounds.Y + stage.stageBounds.H/2
-	if !v.artideckOwnsScroll(n.InputEvent{X: cx, Y: cy, DY: -40, Mods: n.Cmd}) {
+	if !v.artideckOwnsScroll(n.ScrollEvent{X: cx, Y: cy, DY: -40, Mods: n.Cmd}) {
 		t.Fatal("expected artideckOwnsScroll=true for Cmd+Scroll inside Artideck stage")
 	}
-	ui.Scroll(cx, cy, 0, -40, n.Cmd)
+	ui.Wheel(n.Point{X: cx, Y: cy}, 0, -40, true, n.Cmd)
 	ui.Frame()
 	if m.Preferences.InterfaceZoom != 1 {
 		t.Fatalf("Cmd+Scroll inside Artideck stage zoomed Shioji app to %v, want 1", m.Preferences.InterfaceZoom)
 	}
 
 	// Cmd+Scroll outside the Artideck stage (in the conversation pane) still zooms Shioji normally.
-	if v.artideckOwnsScroll(n.InputEvent{X: 120, Y: 300, DY: -40, Mods: n.Cmd}) {
+	if v.artideckOwnsScroll(n.ScrollEvent{X: 120, Y: 300, DY: -40, Mods: n.Cmd}) {
 		t.Fatal("expected artideckOwnsScroll=false outside Artideck stage")
 	}
-	ui.Scroll(120, 300, 0, -40, n.Cmd)
+	ui.Wheel(n.Point{X: 120, Y: 300}, 0, -40, true, n.Cmd)
 	ui.Frame()
 	if m.Preferences.InterfaceZoom <= 1 {
 		t.Fatalf("expected Cmd+Scroll outside Artideck stage to zoom Shioji app, got %v", m.Preferences.InterfaceZoom)
@@ -530,8 +542,10 @@ func TestArtideckCardFixedHeightBoundedHydrationRetryAndV73Fallback(t *testing.T
 	ad.loaded = true
 	ad.status = protocol.ArtideckStatus{Installed: true, HubRunning: true, HubPort: 27319}
 
+	m.Preferences.Appearance = "dark"
 	ui := n.NewTester(v.View, 1160, 820)
 	ui.SetDark(true)
+	v.Sync()
 	ui.Frame()
 
 	// 1. Frame 1: artboard already has full Hero height (>= 180 DIP), document & cloud are compact (< 100 DIP),
@@ -579,6 +593,7 @@ func TestArtideckCardFixedHeightBoundedHydrationRetryAndV73Fallback(t *testing.T
 		},
 	})
 	docJob.Apply(m, docResp, nil)
+	v.Sync()
 	ui.Frame()
 
 	// Cloud card must never have queued a worker RPC.
@@ -601,6 +616,7 @@ func TestArtideckCardFixedHeightBoundedHydrationRetryAndV73Fallback(t *testing.T
 	// 3. Reconnect (epoch change) clears backoff and retries the previously failed artboard card
 	//    in two phases: fast metadata (IncludePreview=false) first, then async preview (IncludePreview=true).
 	m.DeviceStates["local"].ConnectionEpoch = "ep-2"
+	v.Sync()
 	ui.Frame()
 	retryMetaJob := welcomeJob(t, c, "artideck.card")
 	boardMetaQuery, ok := retryMetaJob.Input.(protocol.ArtideckCardQuery)
@@ -621,6 +637,7 @@ func TestArtideckCardFixedHeightBoundedHydrationRetryAndV73Fallback(t *testing.T
 		},
 	})
 	retryMetaJob.Apply(m, boardMetaResp, nil)
+	v.Sync()
 	ui.Frame()
 
 	// Title and badges hydrate immediately while preview is still loading asynchronously.
@@ -653,6 +670,7 @@ func TestArtideckCardFixedHeightBoundedHydrationRetryAndV73Fallback(t *testing.T
 		Theme:       "dark",
 	})
 	retryPreviewJob.Apply(m, boardResp, nil)
+	v.Sync()
 	ui.Advance(250 * time.Millisecond)
 
 	// Artboard card retains exact hero height through preview arrival.
@@ -731,6 +749,7 @@ func TestArtideckLiveStandalonePromotionKeepsProseStableAndZeroHeroShift(t *test
 
 	ui := n.NewTester(v.View, 1160, 820)
 	ui.SetPreferences(n.Preferences{ReduceMotion: true})
+	v.Sync()
 	ui.Frame()
 
 	proseBefore, ok := ui.Find("第一段正文")
@@ -741,6 +760,7 @@ func TestArtideckLiveStandalonePromotionKeepsProseStableAndZeroHeroShift(t *test
 	// Stream closes the standalone URL line and appends following prose.
 	d.Items[0].Text = "第一段正文\n\nhttp://127.0.0.1:27319/artboard/LIVE1?key=k\n\n后续正文"
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 
 	proseAfter, ok := ui.Find("第一段正文")
@@ -769,6 +789,7 @@ func TestArtideckLiveStandalonePromotionKeepsProseStableAndZeroHeroShift(t *test
 		},
 	})
 	cardJob.Apply(m, resp, nil)
+	v.Sync()
 	ui.Frame()
 
 	cardAfter, ok := ui.Find("打开 实时画板")
@@ -808,7 +829,8 @@ func TestArtideckCardContextMenuOpensInSystemBrowser(t *testing.T) {
 	ad.status = protocol.ArtideckStatus{Installed: true, HubRunning: true, HubPort: 27319}
 
 	ui := n.NewTester(v.View, 1160, 820)
-	ui.Frame()
+	v.Sync()
+	ui.Advance(time.Second)
 
 	// Drain initial card hydration job.
 	for len(c.Jobs) > 0 {
@@ -881,10 +903,12 @@ func TestArtideckStatusErrorDoesNotMarkUninstalledOrHideCapability(t *testing.T)
 	v.deviceTab = "artideck"
 
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	stJob := welcomeJob(t, c, "artideck.status")
 	stJob.Apply(m, nil, errors.New("status probe timed out"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
@@ -948,6 +972,7 @@ func TestArtideckStatusErrorDoesNotMarkUninstalledOrHideCapability(t *testing.T)
 		}},
 	})
 	listJob.Apply(m2, listBody, nil)
+	v.Sync()
 	ui2.Frame()
 	if !ui2.HasText("Alpha Board") || ui2.HasText("此设备尚未安装 Artideck") {
 		t.Fatalf("expected inspector library to show loaded artifact without status probe, got %v", ui2.Texts())
@@ -974,12 +999,14 @@ func TestArtideckStatusErrorDoesNotMarkUninstalledOrHideCapability(t *testing.T)
 	emptyListJob := welcomeJob(t, c3, "artideck.list")
 	emptyBody, _ := json.Marshal(protocol.ArtideckListResult{ProjectDir: "/repo", HubRunning: false})
 	emptyListJob.Apply(m3, emptyBody, nil)
+	v.Sync()
 	ui3.Frame()
 	quickJob := welcomeJob(t, c3, "artideck.status")
 	if q, ok := quickJob.Input.(protocol.ArtideckStatusQuery); !ok || !q.Quick {
 		t.Fatalf("expected lazy inspector artideck.status to use Quick mode, got %#v", quickJob.Input)
 	}
 	quickJob.Apply(m3, nil, errors.New("status probe timed out"))
+	v.Sync()
 	ui3.Frame()
 	if ui3.HasText("此设备尚未安装 Artideck") || !v3.hasArtideckCapability("s") {
 		t.Fatalf("failed lazy status check must not hide inspector or claim uninstalled: %v", ui3.Texts())
@@ -1010,11 +1037,13 @@ func TestArtideckStageDefaultMinWidthMaximizeAndRestore(t *testing.T) {
 
 	const winW = 1440
 	ui := n.NewTester(v.View, winW, 860)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	// 1. Opening the Artideck library (no artifact open) uses the normal inspectorMinWidth.
 	v.selectUnifiedInspectorTab("s", "artideck")
 	m.Inspectors["s"] = true
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
@@ -1229,6 +1258,7 @@ func TestArtideckStageAcceptanceCapture(t *testing.T) {
 			// 01: Artideck library at normal 312 DIP width
 			v.selectUnifiedInspectorTab("s", "artideck")
 			m.Inspectors["s"] = true
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			drainArtideckJobs(c, m)
@@ -1289,6 +1319,7 @@ func TestArtideckStageAcceptanceCapture(t *testing.T) {
 			ui := n.NewTester(macViewWithTrafficLights(v), 1440, 860)
 			ui.SetDark(dark)
 			ui.SetScale(1)
+			v.Sync()
 			ui.Frame()
 			drainArtideckJobs(c, m)
 			ui.Advance(500 * time.Millisecond)
@@ -1373,7 +1404,7 @@ func cropHeroPixels(img *image.RGBA, cardRect n.Rect, scale int) *image.RGBA {
 	x0 := int(cardRect.X)*scale + 2*scale
 	y0 := int(cardRect.Y)*scale + 2*scale
 	x1 := int(cardRect.X+cardRect.W)*scale - 2*scale
-	y1 := int(cardRect.Y+144)*scale
+	y1 := int(cardRect.Y+144) * scale
 	b := img.Bounds()
 	x0, y0 = max(b.Min.X, x0), max(b.Min.Y, y0)
 	x1, y1 = min(b.Max.X, x1), min(b.Max.Y, y1)
@@ -1465,6 +1496,7 @@ func TestArtideckHeroCardSpoilerAndUnspoiler(t *testing.T) {
 			ui := n.NewTester(v.View, 1160, 760)
 			ui.SetDark(dark)
 			ui.SetScale(scale)
+			v.Sync()
 			ui.Frame()
 
 			cardRect, ok := ui.Find("打开 画板")
@@ -1511,6 +1543,7 @@ func TestArtideckHeroCardSpoilerAndUnspoiler(t *testing.T) {
 				Meta: metaObj,
 			})
 			metaJob.Apply(m, metaResp, nil)
+			v.Sync()
 			ui.Frame()
 
 			if _, ok := ui.Find("打开 交互方案对比画板"); !ok {
@@ -1530,6 +1563,7 @@ func TestArtideckHeroCardSpoilerAndUnspoiler(t *testing.T) {
 				PreviewJPEG: makeArtideckDemoPreviewJPEG(t, dark),
 			})
 			previewJob.Apply(m, resp, nil)
+			v.Sync()
 			ui.Frame()
 
 			ui.Advance(140 * time.Millisecond)
@@ -1619,6 +1653,7 @@ func TestArtideckHeroCardSpoilerVideoCapture(t *testing.T) {
 			ui := n.NewTester(macViewWithTrafficLights(v), winW, winH)
 			ui.SetDark(dark)
 			ui.SetScale(scale)
+			v.Sync()
 			ui.Frame()
 
 			// Begin live streaming assistant reply with Card 1's URL having just passed '?':
@@ -1631,6 +1666,7 @@ func TestArtideckHeroCardSpoilerVideoCapture(t *testing.T) {
 				Text:   "已生成两份 Artideck 视觉产物，点击卡片即可在右侧画布展开：\n\nhttp://127.0.0.1:27319/artboard/BOARDV1?key=pre",
 			}}
 			m.Details[m.SessionID] = d
+			v.Sync()
 			ui.Frame()
 
 			boardB64 := loadShowcaseB64("artboard-" + mode + ".jpg")
@@ -1724,6 +1760,7 @@ func TestArtideckHeroCardSpoilerVideoCapture(t *testing.T) {
 					d := m.Details[m.SessionID]
 					d.Items[0].Text += "fix-secret\n\n"
 					m.Details[m.SessionID] = d
+					v.Sync()
 					ui.Frame()
 					drainPending()
 				case 48: // 0.80s: Card 2 arrives (after Card 1 settled) -> Card 1 stays rock-steady while Card 2 smoothly expands & fades in metadata!
@@ -1731,6 +1768,7 @@ func TestArtideckHeroCardSpoilerVideoCapture(t *testing.T) {
 					d.Items[0].Text += "http://127.0.0.1:27319/whiteboard/WBV1?key=secret"
 					d.Items[0].Final = true
 					m.Details[m.SessionID] = d
+					v.Sync()
 					ui.Frame()
 					drainPending()
 				case 51: // 0.85s (50ms after Card 2 appears): Card 2 fast metadata arrives -> direct fade-in without "白板" flash!
@@ -1799,7 +1837,8 @@ func TestArtideckStreamingPrefetchesMetadataBeforeCardPromotes(t *testing.T) {
 	m.Details["s"] = d
 
 	ui := n.NewTester(v.View, 1160, 820)
-	ui.Frame()
+	v.Sync()
+	ui.Advance(time.Second)
 
 	if _, ok := ui.Find("打开 画板"); ok {
 		t.Fatal("incomplete streaming URL line should not have promoted into a card yet")
@@ -1827,6 +1866,7 @@ func TestArtideckStreamingPrefetchesMetadataBeforeCardPromotes(t *testing.T) {
 	//    on the VERY FIRST frame the card appears, its real title & CLEAN badge are already shown!
 	d.Items[0].Text += "ial-secret\n"
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 
 	if !ui.HasText("预热完成的画板") || !ui.HasText("CLEAN") {

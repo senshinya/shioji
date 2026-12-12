@@ -63,9 +63,11 @@ func (s *Settings) notifications(t *n.Theme) {
 	settingsGroup(t, func() {
 		s.row("系统通知", func() {
 			enabledSig := n.NewSignal(p.Enabled || s.notificationPending)
-			n.Effect(func() {
+			n.Watch(func() bool {
 				s.rev.Get()
-				enabledSig.Set(p.Enabled || s.notificationPending)
+				return p.Enabled || s.notificationPending
+			}, func(on, _ bool) {
+				enabledSig.Set(on)
 			})
 			configurationSwitch(enabledSig).Label("启用系统通知").Disabled(func() bool {
 				s.rev.Get()
@@ -91,9 +93,11 @@ func (s *Settings) notifications(t *n.Theme) {
 				item := item
 				s.row(item.label, func() {
 					sig := n.NewSignal(*item.value)
-					n.Effect(func() {
+					n.Watch(func() bool {
 						s.rev.Get()
-						sig.Set(*item.value)
+						return *item.value
+					}, func(on, _ bool) {
+						sig.Set(on)
 					})
 					configurationSwitch(sig).Disabled(notEnabled).Label("通知：" + item.label).OnChange(func() {
 						*item.value = sig.Peek()
@@ -108,9 +112,11 @@ func (s *Settings) notifications(t *n.Theme) {
 		settingsGroup(t, func() {
 			s.row("前台也通知", func() {
 				sig := n.NewSignal(p.Foreground)
-				n.Effect(func() {
+				n.Watch(func() bool {
 					s.rev.Get()
-					sig.Set(p.Foreground)
+					return p.Foreground
+				}, func(on, _ bool) {
+					sig.Set(on)
 				})
 				configurationSwitch(sig).Disabled(notEnabled).Label("通知：前台也通知").Tooltip("包含正在前台查看的会话").OnChange(func() {
 					p.Foreground = sig.Peek()
@@ -119,9 +125,11 @@ func (s *Settings) notifications(t *n.Theme) {
 			})
 			s.row("提示音", func() {
 				sig := n.NewSignal(p.Sound)
-				n.Effect(func() {
+				n.Watch(func() bool {
 					s.rev.Get()
-					sig.Set(p.Sound)
+					return p.Sound
+				}, func(on, _ bool) {
+					sig.Set(on)
 				})
 				configurationSwitch(sig).Disabled(notEnabled).Label("通知提示音").OnChange(func() {
 					p.Sound = sig.Peek()

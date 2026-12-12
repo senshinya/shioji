@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -46,7 +47,7 @@ func TestArchiveSidebarDeselectsAndReturnsToOriginalSession(t *testing.T) {
 			x, y := int(row.X+row.W/2), int(row.Y+row.H/2)
 			selected := ui.Image().RGBAAt(x, y)
 			enterArchiveFromMenu(t, ui)
-			ui.Move(1000, 60)
+			ui.MoveTo(n.Point{X: 1000, Y: 60})
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("archive-navigation-dark-%v.png", dark))
 			if image := ui.Image(); image.RGBAAt(x, y) == selected || image.RGBAAt(x, y) != image.RGBAAt(12, y) {
@@ -58,7 +59,7 @@ func TestArchiveSidebarDeselectsAndReturnsToOriginalSession(t *testing.T) {
 			if err := ui.Click("Layout"); err != nil {
 				t.Fatal("archive source cannot be selected from the sidebar", err)
 			}
-			ui.Move(1000, 60)
+			ui.MoveTo(n.Point{X: 1000, Y: 60})
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("archive-return-dark-%v.png", dark))
 			if v.archive.open || v.Model.SessionID != "s" || !ui.HasText("Aligned reply") || ui.Image().RGBAAt(x, y) != selected ||
@@ -175,6 +176,7 @@ func TestArchiveReturnShortcutUsesSourceInsteadOfPreviousSession(t *testing.T) {
 	v.previousSession, v.previousWorkspace = older.ID, older.WorkspaceID
 	enterArchiveFromMenu(t, ui)
 	ui.Key(n.Cmd|n.Shift, n.KeyH)
+	v.Sync()
 	ui.Advance(time.Second)
 	if v.archive.open || v.Model.SessionID != "s" || !ui.HasText("Aligned reply") {
 		t.Fatal("return shortcut skipped the archive source for an older conversation", v.Model.SessionID)
@@ -183,7 +185,7 @@ func TestArchiveReturnShortcutUsesSourceInsteadOfPreviousSession(t *testing.T) {
 
 func TestArchiveDirectReturnKeepsConversationReadingPosition(t *testing.T) {
 	v, ui := progressFollowFixture()
-	v.lists["s"].ScrollTo(8, n.Start)
+	v.lists["s"].ScrollTo(8, s.Start)
 	ui.Frame()
 	ui.Advance(time.Second)
 	before, present := ui.Find("进度 8")
@@ -230,7 +232,7 @@ func TestArchiveNavigationNativeRecording(t *testing.T) {
 					click("归档")
 				case 60:
 					bounds, _ := ui.Find("Layout")
-					ui.Move(bounds.X+bounds.W/2, bounds.Y+bounds.H/2)
+					ui.MoveTo(n.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2})
 				case 80, 210:
 					click("Layout")
 				case 150:

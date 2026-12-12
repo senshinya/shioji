@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -27,7 +28,7 @@ func TestInteractiveControlsFadeTheirHoverFeedback(t *testing.T) {
 				}
 				x, y := int(r.X+r.W/2), int(r.Y+3)
 				rest := ui.Image().RGBAAt(x, y)
-				ui.Move(r.X+r.W/2, r.Y+r.H/2)
+				ui.MoveTo(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 				ui.Advance(30 * time.Millisecond)
 				entering := ui.Image().RGBAAt(x, y)
 				ui.Advance(150 * time.Millisecond)
@@ -38,7 +39,7 @@ func TestInteractiveControlsFadeTheirHoverFeedback(t *testing.T) {
 				if entering == rest || entering == hover {
 					t.Fatal("hover feedback jumps instead of fading")
 				}
-				ui.Move(1400, 700)
+				ui.MoveTo(n.Point{X: 1400, Y: 700})
 				ui.Advance(180 * time.Millisecond)
 				if got := ui.Image().RGBAAt(x, y); got != rest {
 					t.Fatalf("hover exit did not restore the original surface: %v != %v", got, rest)
@@ -54,18 +55,18 @@ func TestPressAndReducedMotionFeedback(t *testing.T) {
 		ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
 		r, _ := ui.Find("Layout")
 		x, y := int(r.X+r.W/2), int(r.Y+3)
-		ui.Move(r.X+r.W/2, r.Y+r.H/2)
+		ui.MoveTo(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		ui.Advance(180 * time.Millisecond)
 		hover := ui.Image().RGBAAt(x, y)
-		ui.Press(r.X+r.W/2, r.Y+r.H/2)
+		ui.Press(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0)
 		ui.Advance(180 * time.Millisecond)
 		if pressed := ui.Image().RGBAAt(x, y); pressed == hover {
 			t.Fatal("press is indistinguishable from hover")
 		}
-		ui.Move(1400, 700)
-		ui.Release(1400, 700)
+		ui.MoveTo(n.Point{X: 1400, Y: 700})
+		ui.Release(n.Point{X: 1400, Y: 700})
 		ui.Advance(180 * time.Millisecond)
-		ui.Move(r.X+r.W/2, r.Y+r.H/2)
+		ui.MoveTo(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		ui.Advance(80 * time.Millisecond)
 		if reduced && ui.Image().RGBAAt(x, y) != hover {
 			t.Fatal("Reduce Motion feedback lasts longer than 80ms")
@@ -85,7 +86,7 @@ func TestComposerHoverAndFocusKeepItsBorder(t *testing.T) {
 			r, _ := ui.Find("消息编辑器")
 			x, y := int(r.X), int(r.Y+r.H/2)
 			rest := ui.Image().RGBAAt(x, y)
-			ui.Move(r.X+r.W/2, r.Y+8)
+			ui.MoveTo(n.Point{X: r.X + r.W/2, Y: r.Y + 8})
 			ui.Advance(180 * time.Millisecond)
 			if hover := ui.Image().RGBAAt(x, y); hover != rest {
 				t.Fatal("composer hover changes border", dark, home, rest, hover)
@@ -165,7 +166,7 @@ func TestDisabledControlDoesNotReactToHover(t *testing.T) {
 	}
 	x, y := int(r.X+r.W/2), int(r.Y+3)
 	rest := ui.Image().RGBAAt(x, y)
-	ui.Move(r.X+r.W/2, r.Y+r.H/2)
+	ui.MoveTo(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	ui.Advance(200 * time.Millisecond)
 	if got := ui.Image().RGBAAt(x, y); got != rest {
 		t.Fatal("disabled control shows an enabled hover affordance")
@@ -185,7 +186,7 @@ func TestInspectorOpensContinuouslyAndRespectsReducedMotion(t *testing.T) {
 			m := layoutModel()
 			m.InspectorWidth = inspectorMinWidth
 			m.Preferences.InterfaceZoom = layout.zoom
-			ui := n.NewTester(New(m, nil, "").View, layout.width, 900)
+			ui := n.NewTester(New(m, nil, "").View, float32(layout.width), 900)
 			checkInspectorOpening(t, ui, layout.width, inspectorMinWidth*layout.zoom, reduced)
 		}
 	}
@@ -209,11 +210,12 @@ func checkInspectorOpening(t *testing.T, ui *n.Tester, windowWidth int, panelWid
 	if math.Abs(float64(history.X+history.W-moving.X)) > .5 {
 		t.Fatalf("at window width %d conversation crosses the animated inspector divider: history=%+v inspector=%+v", windowWidth, history, moving)
 	}
-	if !reduced && (moving.W <= 0 || moving.W >= panelWidth) {
-		t.Fatalf("inspector jumped to its final width: %+v", moving)
+	visW := float32(windowWidth) - moving.X
+	if !reduced && (visW <= 0 || visW >= panelWidth) {
+		t.Fatalf("inspector jumped to its final width: %+v (visW=%v panelWidth=%v)", moving, visW, panelWidth)
 	}
-	if reduced && math.Abs(float64(moving.W-panelWidth)) > .5 {
-		t.Fatalf("Reduce Motion still interpolates pane size: %+v", moving)
+	if reduced && math.Abs(float64(visW-panelWidth)) > .5 {
+		t.Fatalf("Reduce Motion still interpolates pane size: %+v (visW=%v panelWidth=%v)", moving, visW, panelWidth)
 	}
 	ui.Advance(200 * time.Millisecond)
 	settled, _ := ui.Find("更改侧栏")
@@ -224,7 +226,8 @@ func checkInspectorOpening(t *testing.T, ui *n.Tester, windowWidth int, panelWid
 
 func TestInspectorReversesFromItsCurrentPosition(t *testing.T) {
 	m := layoutModel()
-	ui := n.NewTester(New(m, nil, "").View, 1440, 900)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1440, 900)
 	if err := ui.Click("更改"); err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +237,8 @@ func TestInspectorReversesFromItsCurrentPosition(t *testing.T) {
 		ui.Frame()
 		before, _ := ui.Find("当前设备")
 		m.Inspectors["s"] = open
-		ui.Frame()
+		v.Sync()
+		ui.Render()
 		after, _ := ui.Find("当前设备")
 		if math.Abs(float64(before.X-after.X)) > 1 {
 			t.Fatalf("reversal jumped the conversation toolbar: %+v -> %+v", before, after)
@@ -251,14 +255,16 @@ func TestNarrowInspectorSlidesFromWindowEdge(t *testing.T) {
 	for _, reduced := range []bool{false, true} {
 		m := layoutModel()
 		m.InspectorWidth = inspectorMinWidth
-		ui := n.NewTester(New(m, nil, "").View, 850, 900)
+		v := New(m, nil, "")
+		ui := n.NewTester(v.View, 850, 900)
 		ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
 		m.Inspectors["s"] = true
+		v.Sync()
 		ui.Frame()
 		ui.Advance(70 * time.Millisecond)
 		moving, _ := ui.Find("更改侧栏")
-		// Find reports the visible box, clipped where the drawer enters.
-		if math.Abs(float64(moving.W+moving.X-850)) > .5 || moving.H != 900 || moving.Y != 0 {
+		// In MyGo 1.0 Find returns the unclipped drawer box: width stays frozen while X slides in.
+		if math.Abs(float64(moving.W-inspectorMinWidth)) > .5 || moving.H != 900 || moving.Y != 0 {
 			t.Fatalf("drawer resized its contents during entrance: %+v", moving)
 		}
 		settledX := float32(850 - inspectorMinWidth)
@@ -281,6 +287,7 @@ func TestFileDiffNavigationKeepsInspectorWidthAndConversationStable(t *testing.T
 	before, _ := ui.Find("更改侧栏")
 	history, _ := ui.Find("对话记录")
 	v.changesFor("s").Path = "file.go"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(70 * time.Millisecond)
 	panel, _ := ui.Find("更改侧栏")
@@ -305,14 +312,18 @@ func TestWorkspaceDirectoryPopupRevealsDownWithoutFading(t *testing.T) {
 	m := layoutModel()
 	m.Snapshot.Workspaces[0].Folders = []string{"/project/src", "/project/notes"}
 	v := New(m, nil, "")
-	ui := n.NewTester(func(c *n.Context) {
-		n.Overlay(c, func() {})
-		n.Column(c).Fill().Background(n.Hex("#aa0000")).Padding(20).Children(func() { v.toolbarWorkspace(c, c.Theme()) })
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Overlay(func() {})
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#aa0000")), s.Padding(20)).Children(func() { v.toolbarWorkspace(c.Theme()) })
 	}, 500, 400)
+	v.Sync()
+	ui.Frame()
 	if err := ui.Click("工作区目录"); err != nil {
 		t.Fatal(err)
 	}
-	ui.Advance(50 * time.Millisecond)
+	v.Sync()
+	ui.Advance(34 * time.Millisecond)
 	early := ui.Image()
 	ui.Advance(time.Second)
 	last, ok := ui.Find("工作区设置")

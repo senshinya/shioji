@@ -120,7 +120,13 @@ func (v *View) cancelQueuedEdit() {
 
 func (v *View) rememberQueuedSource(item domain.QueueItem, bounds n.Rect) {
 	source := v.queueSources[item.ID]
-	source.item, source.bounds = item, bounds
+	if source.delivered {
+		return
+	}
+	if item.Input.OperationID != "" || source.item.Input.OperationID == "" {
+		source.item = item
+	}
+	source.bounds = bounds
 	v.queueSources[item.ID] = source
 }
 func (v *View) syncQueuedMotions() {
@@ -150,7 +156,7 @@ func (v *View) syncQueuedMotions() {
 				return true
 			}
 		}
-		if v.reduceMotion {
+		if v.reduceMotion || m.Preferences.ReduceMotion {
 			a.started = v.frameTime.Add(-queueArrivalDuration)
 		} else if a.started.IsZero() {
 			// Input callbacks can run after a long idle. Start on the first drawn frame.
@@ -247,8 +253,12 @@ func (v *View) projectQueuedSends(items []domain.Item) []domain.Item {
 func (v *View) latestQueuedSendPreview(turn string) (string, *homeSendPresentation) {
 	var id string
 	var latest *homeSendPresentation
+	detail := v.Model.Details[v.Model.SessionID]
 	for key, source := range v.queueSources {
 		if h := source.preview; h != nil && h.turn == turn && (latest == nil || h.sentAt.After(latest.sentAt)) {
+			if turn != "" && queueInputObserved(detail, source) {
+				continue
+			}
 			id, latest = key, h
 		}
 	}
@@ -341,9 +351,18 @@ func (v *View) queueSnapshot(sid string, now time.Time) queueViewSnapshot {
 	}
 	arriving := false
 	for _, item := range q.Items {
-		if v.queueArrival(item.ID).animating(now) {
-			arriving = true
-			break
+		if a := v.queueArrival(item.ID); a != nil {
+			if a.started.IsZero() {
+				if v.reduceMotion || m.Preferences.ReduceMotion {
+					a.started = now.Add(-queueArrivalDuration)
+				} else {
+					a.started = now
+					v.composerHeightUntil = now.Add(queueArrivalDuration)
+				}
+			}
+			if a.animating(now) {
+				arriving = true
+			}
 		}
 	}
 	var departure *sentMessageMotion
@@ -387,6 +406,7 @@ func (v *View) queueDisclosure(t *n.Theme) {
 		snap := n.NewMemoFunc(func() queueViewSnapshot {
 			_ = sig.queueRev.Get()
 			_ = sig.composerRev.Get()
+			_ = v.transcriptRev(sid).Get()
 			return v.queueSnapshot(sid, c.Now())
 		}, func(_, _ queueViewSnapshot) bool { return false })
 
@@ -399,33 +419,128 @@ func (v *View) queueDisclosure(t *n.Theme) {
 		if initSnap.present {
 			initPresence = 1
 		}
-		calcFull := func(sn queueViewSnapshot) float32 {
+		maxBodyH := func() float32 {
 			wh := c.Size().Get().Height
 			if wh <= 0 {
 				wh = 600
 			}
-			rowH := float32(len(sn.q.Items)) * 32
-			return min(rowH, min(float32(96), wh*.22)) + 4
+			return min(float32(96), wh*.22) + 4
 		}
-		initFull := calcFull(initSnap)
+		maxBodyHPeek := func() float32 {
+			wh := c.Size().Peek().Height
+			if wh <= 0 {
+				wh = 600
+			}
+			return min(float32(96), wh*.22) + 4
+		}
+		arrivalProgress := func(a *queuedArrivalMotion, now time.Time) float32 {
+			if a == nil {
+				return 1
+			}
+			if v.reduceMotion || v.Model.Preferences.ReduceMotion || n.Untrack(c.Preferences).ReduceMotion {
+				return 1
+			}
+			if a.started.IsZero() {
+				a.started = now
+			}
+			if !a.animating(now) {
+				return 1
+			}
+			p := max(float32(now.Sub(a.started))/float32(queueArrivalDuration), 0)
+			return composerDescentEase(p)
+		}
+		slotHeightFor := func(itemID string, now time.Time) float32 {
+			return 32 * arrivalProgress(v.queueArrival(itemID), now)
+		}
+		rawRowsHeight := func(sn queueViewSnapshot, now time.Time) float32 {
+			total := float32(4)
+			for _, item := range sn.q.Items {
+				total += slotHeightFor(item.ID, now)
+			}
+			return total
+		}
+		arrivalExtent := func(sn queueViewSnapshot, now time.Time) float32 {
+			return min(rawRowsHeight(sn, now), maxBodyHPeek())
+		}
+		initFull := arrivalExtent(initSnap, c.Now())
+		queueIsExpanded := func() bool {
+			exp, saved := v.Model.QueueExpanded[sid]
+			return !saved || exp
+		}
 		initExpanded := float32(0)
-		if v.Model.QueueExpanded[sid] {
+		if queueIsExpanded() {
 			initExpanded = 1
 		}
 
 		contentOpacity := n.NewAnimated(initOpacity, motionAnimation(180*time.Millisecond))
 		presenceAnim := n.NewAnimated(initPresence, motionAnimation(160*time.Millisecond))
-		extentAnim := n.NewAnimated(initFull, motionAnimation(160*time.Millisecond))
 		expandedAnim := n.NewAnimated(initExpanded, motionAnimation(160*time.Millisecond))
 		dragPreview := n.NewSignal(-1)
+		arrivalNow := n.NewSignal(c.Now())
+		queueScroll := n.NewScrollState()
 
-		lastExtent := initFull
+		frozenBodyH := initFull
+		lastMeasuredBodyH := initFull
+		followArrivalScroll := false
+
+		arrivalLoop := n.OnFrame(func(f n.Frame) bool {
+			arrivalNow.Set(f.Now)
+			still := false
+			for _, a := range v.queueArrivals {
+				if a.animating(f.Now) {
+					still = true
+					break
+				}
+			}
+			if !still {
+				followArrivalScroll = false
+			}
+			return still
+		})
+		if !initSnap.arriving {
+			arrivalLoop.Stop()
+		}
+		departureLoop := n.OnFrame(func(_ n.Frame) bool {
+			sn := snap.Peek()
+			if sn.departure != nil {
+				if sn.departure.phase == sentAnimating {
+					presenceAnim.Jump(1 - sn.departure.progress())
+					return true
+				}
+				if sn.departure.phase == sentAwaitingRow {
+					presenceAnim.Jump(1)
+					return true
+				}
+			}
+			return false
+		})
+		if initSnap.departure == nil {
+			departureLoop.Stop()
+		}
+
+		n.Watch(arrivalNow.Get, func(now, _ time.Time) {
+			if !followArrivalScroll || !v.Model.QueueExpanded[sid] {
+				return
+			}
+			sn := snap.Peek()
+			if !sn.present {
+				return
+			}
+			wantY := max(0, rawRowsHeight(sn, now)-maxBodyHPeek())
+			if wantY > 0 {
+				queueScroll.ScrollTo(queueScroll.X(), wantY)
+			}
+		})
+
+		wasArriving := initSnap.arriving
 		n.Watch(func() uint64 {
 			_ = sig.queueRev.Get()
 			_ = sig.composerRev.Get()
+			_ = v.transcriptRev(sid).Get()
 			_ = c.Size().Get()
-			return sig.queueRev.Peek() + sig.composerRev.Peek()
+			return sig.queueRev.Peek() + sig.composerRev.Peek() + v.transcriptRev(sid).Peek()
 		}, func(_, _ uint64) {
+			now := c.Now()
 			sn := snap.Peek()
 			targetOp := float32(1)
 			if sn.edit.ID != "" {
@@ -443,23 +558,34 @@ func (v *View) queueDisclosure(t *n.Theme) {
 			}
 			if sn.departure != nil {
 				presenceAnim.Jump(1 - sn.departure.progress())
+				departureLoop.Start()
 			} else {
 				presenceAnim.Animate(targetPresence, presenceMotion)
 			}
 
-			full := calcFull(sn)
-			if !sn.present {
-				extentAnim.Jump(lastExtent)
-			} else if sn.arriving {
-				extentAnim.Jump(full)
-				lastExtent = full
-			} else {
-				extentAnim.Animate(full, motionAnimation(160*time.Millisecond))
-				lastExtent = full
+			if sn.present {
+				if sn.arriving {
+					frozenBodyH = arrivalExtent(sn, now)
+				} else if lastMeasuredBodyH > 0 {
+					frozenBodyH = lastMeasuredBodyH
+				} else {
+					frozenBodyH = arrivalExtent(sn, now)
+				}
 			}
 
+			if sn.arriving {
+				if !wasArriving {
+					if v.Model.QueueExpanded[sid] && (queueScroll.MaxY() <= 0 || queueScroll.MaxY()-queueScroll.Y() <= 8) {
+						followArrivalScroll = true
+					}
+					arrivalNow.Set(now)
+				}
+				arrivalLoop.Start()
+			}
+			wasArriving = sn.arriving
+
 			targetExp := float32(0)
-			if v.Model.QueueExpanded[sid] {
+			if queueIsExpanded() {
 				targetExp = 1
 			}
 			expandedAnim.Animate(targetExp, motionAnimation(160*time.Millisecond))
@@ -473,14 +599,25 @@ func (v *View) queueDisclosure(t *n.Theme) {
 			}
 		})
 
+		currentBodyExtent := func() float32 {
+			sn := snap.Get()
+			if !sn.present {
+				return frozenBodyH
+			}
+			return arrivalExtent(sn, arrivalNow.Get())
+		}
+		bodyHeight := func() float32 { return currentBodyExtent() * expandedAnim.Get() }
 		surfaceHeightOf := func() float32 {
 			sn := snap.Get()
 			p := presenceAnim.Get()
-			h := extentAnim.Get() * expandedAnim.Get()
+			h := bodyHeight()
 			if sn.arriving {
 				return 32*p + h
 			}
 			return (32 + h) * p
+		}
+		naturalRootFlow := func() bool {
+			return snap.Get().present && presenceAnim.Get() >= .999 && expandedAnim.Get() >= .999
 		}
 
 		n.Watch(func() float32 {
@@ -545,7 +682,16 @@ func (v *View) queueDisclosure(t *n.Theme) {
 					if !visible() {
 						return s.Px(0)
 					}
+					if naturalRootFlow() {
+						return s.Auto
+					}
 					return s.Px(surfaceHeightOf() + backplateOverlap)
+				}),
+				s.Dynamic(func() s.Attr {
+					if naturalRootFlow() {
+						return s.Padding(0, 0, backplateOverlap-2, 0)
+					}
+					return s.Padding(0)
 				}),
 				s.Y(func() float32 {
 					if !visible() {
@@ -556,6 +702,15 @@ func (v *View) queueDisclosure(t *n.Theme) {
 				s.Overflow(s.Clip),
 				s.Radius(16, 16, 0, 0),
 			)
+
+		n.Show(func() bool { return dragPreview.Get() >= 0 }, func() {
+			n.Shortcut(0, n.KeyEscape, func() {
+				if d := v.queueDrag; d != nil && d.phase == queueDragging {
+					v.queueDrag = nil
+					dragPreview.Set(-1)
+				}
+			})
+		})
 
 		root.Children(func() {
 			n.Show(visible, func() {
@@ -588,7 +743,7 @@ func (v *View) queueDisclosure(t *n.Theme) {
 								}
 							})
 						trigger.Children(func() {
-							font := n.Font{Family: c.Theme().Font, Size: 12, Weight: 500}
+							font := n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 500}
 							n.Row().Style(s.Gap(3), s.Align(s.Baseline), s.Y(inlineCenterOffset("待发送", font))).Children(func() {
 								inlineSymbolRotated(chevron, "待发送", font, 14, subtle(t), motionAnimation(160*time.Millisecond), func() float32 {
 									_ = sig.queueRev.Get()
@@ -614,23 +769,24 @@ func (v *View) queueDisclosure(t *n.Theme) {
 							})
 					})
 					n.Show(func() bool { return snap.Get().q.Paused }, func() {
-						font := n.Font{Family: c.Theme().Font, Size: 11, Weight: 400}
-						n.Row().Style(s.Height(26), s.Gap(8), s.Align(s.Baseline), s.Y(inlineCenterOffset("已暂停", font))).Children(func() {
+						font := n.Font{Family: n.Untrack(c.Theme).Font, Size: 11, Weight: 400}
+						n.Row().Style(s.Height(18), s.Gap(8), s.Align(s.Baseline), s.Y(inlineCenterOffset("已暂停", font))).Children(func() {
 							n.Text("已暂停").Style(s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted)).Tooltip(func() string { return snap.Get().q.Reason })
 							controlFeedback(n.Button(func() string {
 								if p := snap.Get().pending; p != nil && p.method == "queue.continue" {
 									return "正在恢复队列"
 								}
 								return "继续队列"
-							}), c.Theme().Radius).Style(
+							}), n.Untrack(c.Theme).Radius).Style(
 								s.FontWeight(400),
 								s.Justify(s.Start),
 								s.Background(s.Transparent),
 								s.BorderWidth(0),
 								s.BorderColor(s.Transparent),
+								s.Padding(0),
 								s.FontSize(11),
 								s.FixedLineHeight(18),
-								s.Height(26),
+								s.Height(18),
 							).
 								Disabled(func() bool {
 									sn := snap.Get()
@@ -647,134 +803,178 @@ func (v *View) queueDisclosure(t *n.Theme) {
 					})
 				})
 
-				bodyHeight := func() float32 { return extentAnim.Get() * expandedAnim.Get() }
 				body := n.Column().Key("queue-body").Style(
 					s.Width(s.Fill),
 					s.Gap(0),
 					s.NoShrink(true),
 					s.Overflow(s.Clip),
 					s.Opacity(contentOpacity.Get),
-					s.Height(func() s.Length { return s.Px(bodyHeight()) }),
+					s.Height(func() s.Length {
+						if naturalRootFlow() {
+							return s.Auto
+						}
+						return s.Px(bodyHeight())
+					}),
 				)
 				body.Children(func() {
-					n.Show(func() bool { return bodyHeight() > .1 }, func() {
-						n.Column().Style(
-							s.Position(s.Absolute),
-							s.Left(0), s.Right(0), s.Top(0),
-							s.Height(func() s.Length { return s.Px(extentAnim.Get()) }),
-							s.Gap(0),
-						).Children(func() {
-							scroll := n.ScrollView().Key("queue-scroll").Style(
-								s.Width(s.Fill),
-								s.Height(func() s.Length { return s.Px(extentAnim.Get()) }),
-								s.Padding(0, 4),
-							).Label("待发送消息列表")
-							scroll.Children(func() {
-								n.Column().Key("queue-rows").Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
-									itemsMemo := n.NewMemoFunc(func() []domain.QueueItem {
-										sn := snap.Get()
-										if sn.provisional {
-											return sn.q.Items
-										}
-										return v.previewQueueRows(sn.q)
-									}, func(_, _ []domain.QueueItem) bool { return false })
-									itemIDs := func() []string {
-										list := itemsMemo.Get()
-										ids := make([]string, len(list))
-										for i, it := range list {
-											ids[i] = it.ID
-										}
-										return ids
+					n.Show(func() bool { return expandedAnim.Get() > .001 }, func() {
+						scroll := n.ScrollView().Key("queue-scroll").TrackScroll(queueScroll).Style(
+							s.Width(s.Fill),
+							s.NoShrink(true),
+							s.MaxHeight(func() s.Length { return s.Px(maxBodyH()) }),
+							s.Padding(0, 4),
+						).Label("待发送消息列表")
+						scroll.DrawOver(func(_ *n.Painter, r n.Rect) {
+							if snap.Peek().present && expandedAnim.Peek() >= .999 && r.H > 0 {
+								lastMeasuredBodyH = r.H
+								frozenBodyH = r.H
+							}
+						})
+						scroll.Children(func() {
+							n.Column().Key("queue-rows").Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+								itemsMemo := n.NewMemoFunc(func() []domain.QueueItem {
+									return snap.Get().q.Items
+								}, func(_, _ []domain.QueueItem) bool { return false })
+								itemIDs := func() []string {
+									list := itemsMemo.Get()
+									ids := make([]string, len(list))
+									for i, it := range list {
+										ids[i] = it.ID
 									}
-									type queueRowInfo struct {
-										text    string
-										preview string
-										status  string
-										local   bool
+									return ids
+								}
+								type queueRowInfo struct {
+									text    string
+									preview string
+									status  string
+									local   bool
+								}
+								reorderAnims := map[string]*n.Animated{}
+								prevOrder := map[string]int{}
+								for i, it := range itemsMemo.Peek() {
+									prevOrder[it.ID] = i
+								}
+								n.WatchFunc(itemIDs, func(next, prev []string) {
+									if len(next) == len(prev) && v.queueDrag == nil && !v.reduceMotion && !c.Preferences().ReduceMotion {
+										for newIdx, id := range next {
+											if oldIdx, ok := prevOrder[id]; ok && oldIdx != newIdx {
+												if anim := reorderAnims[id]; anim != nil {
+													anim.Jump(float32(oldIdx-newIdx) * 32)
+													anim.Animate(0, motionAnimation(160*time.Millisecond))
+												}
+											}
+										}
 									}
-									n.For(itemIDs, func(id string) string { return id }, func(itemID string) {
-										idx := func() int {
-											for i, it := range itemsMemo.Get() {
-												if it.ID == itemID {
-													return i
-												}
-											}
-											return -1
-										}
-										itemVal := func() domain.QueueItem {
-											for _, it := range itemsMemo.Get() {
-												if it.ID == itemID {
-													return it
-												}
-											}
-											return domain.QueueItem{ID: itemID}
-										}
-										isArriving := v.queueArrival(itemID) != nil
-										var slotAnim n.Transition
-										if isArriving {
-											slotAnim = n.Transition{
-												Animation: n.Animation{Duration: queueArrivalDuration, Ease: composerDescentEase},
-												Size:      true,
-												Position:  !c.Preferences().ReduceMotion,
-												Pose:      true,
-												Opacity:   true,
-												Colors:    true,
-												Lift:      true,
-											}
-										} else {
-											slotAnim = n.Transition{
-												Animation: motionAnimation(160 * time.Millisecond),
-												Position:  !c.Preferences().ReduceMotion,
-												Size:      true,
-												Pose:      true,
-												Opacity:   true,
-												Colors:    true,
+									clear(prevOrder)
+									for i, id := range next {
+										prevOrder[id] = i
+									}
+								}, func(_, _ []string) bool { return false })
+								n.For(itemIDs, func(id string) string { return id }, func(itemID string) {
+									idx := func() int {
+										for i, it := range itemsMemo.Get() {
+											if it.ID == itemID {
+												return i
 											}
 										}
-										slot := n.Column().Key("queue-slot:"+itemID).Style(
-											s.Width(s.Fill),
-											s.Height(32),
-											s.NoShrink(true),
-											s.Enter(s.Collapse(true), s.Opacity(0)),
-											s.Exit(s.Collapse(true), s.Opacity(0)),
-											s.Invisible(func() bool {
-												sn := snap.Get()
-												return sn.departure != nil && sn.departure.phase == sentAnimating
-											}),
-											s.Y(func() float32 {
-												to := dragPreview.Get()
-												d := v.queueDrag
-												if to < 0 || d == nil || d.phase != queueDragging || d.id == itemID {
-													return 0
-												}
+										return -1
+									}
+									itemVal := func() domain.QueueItem {
+										for _, it := range itemsMemo.Get() {
+											if it.ID == itemID {
+												return it
+											}
+										}
+										return domain.QueueItem{ID: itemID}
+									}
+									reorderY := n.NewAnimated(0, motionAnimation(160*time.Millisecond))
+									reorderAnims[itemID] = reorderY
+									n.OnCleanup(func() { delete(reorderAnims, itemID) })
+									isArriving := v.queueArrival(itemID) != nil
+									slotAnim := n.Transition{
+										Animation: motionAnimation(160 * time.Millisecond),
+										Pose:      true,
+										Opacity:   true,
+										Colors:    true,
+									}
+									slot := n.Column().Key("queue-slot:"+itemID).Style(
+										s.Width(s.Fill),
+										s.NoShrink(true),
+										s.Overflow(s.Clip),
+										s.Height(func() s.Length {
+											if isArriving {
+												return s.Px(slotHeightFor(itemID, arrivalNow.Get()))
+											}
+											return s.Px(32)
+										}),
+										s.Exit(s.Collapse(true), s.Opacity(0)),
+										s.Invisible(func() bool {
+											sn := snap.Get()
+											return sn.departure != nil && sn.departure.phase == sentAnimating
+										}),
+										s.Y(func() float32 {
+											_ = snap.Get()
+											to := dragPreview.Get()
+											d := v.queueDrag
+											if d == nil {
+												return 0
+											}
+											if d.phase == queueDragSaving {
 												i := idx()
-												if d.from < to && i > d.from && i <= to {
+												if d.id == itemID {
+													return float32(d.to-d.from) * 32
+												}
+												if d.from < d.to && i > d.from && i <= d.to {
 													return -32
 												}
-												if d.from > to && i >= to && i < d.from {
+												if d.from > d.to && i >= d.to && i < d.from {
 													return 32
 												}
 												return 0
-											}),
-											n.Animate(&slotAnim),
+											}
+											if to < 0 || d.phase != queueDragging || d.id == itemID {
+												return 0
+											}
+											i := idx()
+											if d.from < to && i > d.from && i <= to {
+												return -32
+											}
+											if d.from > to && i >= to && i < d.from {
+												return 32
+											}
+											return 0
+										}),
+										n.Animate(&slotAnim),
+									)
+									slot.Children(func() {
+										row := n.Row().Key(itemID).Group().Style(
+											s.Position(s.Absolute),
+											s.Left(0), s.Right(0), s.Top(0),
+											s.Y(reorderY.Get),
+											s.Width(s.Fill),
+											s.Height(32),
+											s.Padding(0, 10, 0, 10),
+											s.Gap(3),
+											s.Radius(5),
+											s.Align(s.Center),
+											s.Background(s.Transparent),
+											s.Hover(s.Background(colorControlHover)),
+											s.FocusWithin(s.Background(colorControlHover)),
+											n.Animate(&n.Transition{Animation: motionAnimation(120 * time.Millisecond), Colors: true, Shadow: true}),
 										)
-										slot.Children(func() {
-											row := n.Row().Key(itemID).Group().Style(
-												s.Position(s.Absolute),
-												s.Left(0), s.Right(0), s.Top(0),
-												s.Width(s.Fill),
-												s.Height(32),
-												s.Padding(0, 10, 0, 10),
-												s.Gap(3),
-												s.Radius(5),
-												s.Align(s.Center),
-												s.Background(s.Transparent),
-												s.Hover(s.Background(colorControlHover)),
-												s.FocusWithin(s.Background(colorControlHover)),
-												n.Animate(&n.Transition{Animation: motionAnimation(120 * time.Millisecond), Colors: true, Shadow: true}),
-											)
-											draggingSig := v.queueRowGestures(row, itemID, func() domain.QueueState { return snap.Peek().q }, idx, dragPreview)
-											row.Style(
+										draggingSig := v.queueRowGestures(row, itemID, func() domain.QueueState { return snap.Peek().q }, idx, dragPreview)
+										row.OnPointer(func(ev n.PointerEvent) {
+											if ev.Kind == n.PointerRelease {
+												if d := v.queueDrag; d != nil && d.id == itemID && d.phase == queueDragging {
+													b := root.Bounds()
+													if ev.Window.X < b.X || ev.Window.X > b.X+b.W || ev.Window.Y < b.Y || ev.Window.Y > b.Y+b.H {
+														v.queueDrag = nil
+														dragPreview.Set(-1)
+													}
+												}
+											}
+										})
+										row.Style(
 												s.Dynamic(func() s.Attr {
 													if draggingSig.Get() {
 														return s.Of(
@@ -850,9 +1050,9 @@ func (v *View) queueDisclosure(t *n.Theme) {
 												})
 												queuedText.DrawOver(func(_ *n.Painter, r n.Rect) {
 													sn := snap.Peek()
-													item := itemVal()
-													a := v.queueArrival(item.ID)
-													if sn.present && (a == nil || !a.provisional) {
+													item, found := queueItem(sn.q, itemID)
+													a := v.queueArrival(itemID)
+													if sn.present && found && (a == nil || !a.provisional) {
 														v.rememberQueuedSource(item, r)
 													}
 												})
@@ -950,15 +1150,7 @@ func (v *View) queueDisclosure(t *n.Theme) {
 											})
 										})
 									})
-									end := n.Column().Key("queue-end").Style(s.Height(4), s.NoShrink(true))
-									n.Watch(func() bool {
-										sn := snap.Get()
-										return v.Model.QueueExpanded[sid] && sn.arriving
-									}, func(arriving, _ bool) {
-										if arriving {
-											end.ScrollIntoView(n.ScrollIntoViewOptions{})
-										}
-									})
+									n.Column().Key("queue-end").Style(s.Height(4), s.NoShrink(true))
 								})
 							})
 						})
@@ -966,7 +1158,6 @@ func (v *View) queueDisclosure(t *n.Theme) {
 				})
 			})
 		})
-	})
 }
 
 func (v *View) queueEditBar(t *n.Theme) {

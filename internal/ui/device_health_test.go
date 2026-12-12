@@ -96,6 +96,7 @@ func TestKeepAwakeWaitsForReceiptAndDoesNotReplayOnFailure(t *testing.T) {
 	result.KeepAwake.Revision = 5
 	b, _ := json.Marshal(result)
 	change.Apply(m, b, nil)
+	v.Sync()
 	ui.Frame()
 	if !m.DeviceHealth.KeepAwake.Enabled {
 		t.Fatal("receipt not applied")
@@ -110,6 +111,7 @@ func TestKeepAwakeWaitsForReceiptAndDoesNotReplayOnFailure(t *testing.T) {
 		}
 	}
 	change.Apply(m, nil, contextDeadlineError{})
+	v.Sync()
 	ui.Frame()
 	if len(controller.Jobs) != 0 {
 		t.Fatal("unknown command was replayed")
@@ -200,6 +202,7 @@ func TestRemoteDeviceRowsShareOneVerticalRhythm(t *testing.T) {
 	m.RefreshDevices()
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1000, 700)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("当前设备")
 	ui.Advance(time.Second)

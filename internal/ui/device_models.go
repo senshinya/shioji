@@ -43,7 +43,12 @@ func modelName(m domain.Model) string {
 }
 
 func (v *View) deviceModels(t *n.Theme, key string, info domain.HarnessInfo, setupDevice ...string) {
+	v.deviceModelsDyn(t, key, func() domain.HarnessInfo { return info }, setupDevice...)
+}
+
+func (v *View) deviceModelsDyn(t *n.Theme, key string, infoFn func() domain.HarnessInfo, setupDevice ...string) {
 	c := n.Current()
+	info := n.Untrack(infoFn)
 	device := v.Model.ConnectionDeviceID(key)
 	if len(setupDevice) > 0 {
 		device = setupDevice[0]
@@ -82,14 +87,15 @@ func (v *View) deviceModels(t *n.Theme, key string, info domain.HarnessInfo, set
 	preview := n.NewSignalFunc([]string(nil), slices.Equal)
 	modelRev := n.NewSignal(uint64(0))
 	orderedModels := func() []domain.Model {
-		pref := v.Model.ModelPreference(device, info.ID)
+		cur := infoFn()
+		pref := v.Model.ModelPreference(device, cur.ID)
 		if order := preview.Peek(); len(order) > 0 {
-			return (app.ModelMenuPreferences{Order: order}).Ordered(info.Models, false)
+			return (app.ModelMenuPreferences{Order: order}).Ordered(cur.Models, false)
 		}
-		return pref.Ordered(info.Models, false)
+		return pref.Ordered(cur.Models, false)
 	}
 	targetHeight := func() float32 {
-		h := float32(len(info.Models)) * configurationRowHeight
+		h := float32(len(infoFn().Models)) * configurationRowHeight
 		if len(setupDevice) > 0 {
 			h = min(float32(configurationListHeight), h)
 		}

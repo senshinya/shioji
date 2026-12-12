@@ -48,6 +48,7 @@ func TestWorkspaceCreationMenuWorksWhileSelectedDeviceOffline(t *testing.T) {
 	if err := ui.Click("返回工作区列表"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	if ui.HasText("新建工作区到") || !ui.HasText("新建工作区") || !ui.HasText("添加设备") {
 		t.Fatal("back button did not return to home workspace main menu")
@@ -74,6 +75,7 @@ func TestWorkspaceCreationSelectsAnotherDeviceWithoutNavigating(t *testing.T) {
 	if err := ui.Click("在 MacBook Air 新建工作区"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("新建工作区") || !ui.HasText("MacBook Air") {
 		t.Fatal("target not identified in creation form")
@@ -107,6 +109,7 @@ func TestWorkspaceCreationKeyboardStartsOnCurrentDevice(t *testing.T) {
 		t.Fatal("current device is not initially focused")
 	}
 	ui.Key(0, n.KeyEnter)
+	v.Sync()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("远程主目录"); !ok {
 		t.Fatal("Enter did not choose current device")
@@ -158,6 +161,7 @@ func TestWorkspaceCreationCanceledReconnectCannotOpenLater(t *testing.T) {
 		t.Fatal("reconnected selected conversation instead of target")
 	}
 	ui.Key(0, n.KeyEscape)
+	v.Sync()
 	ui.Advance(time.Second)
 	m.ApplyDeviceUpdate("air", func(p *app.Model) { p.Connected = true; p.ConnectionEpoch = "new" })
 	ui.Frame()
@@ -180,6 +184,7 @@ func TestWorkspaceCreationReconnectRetriesInPlace(t *testing.T) {
 	}
 	welcomeJob(t, c, "$reconnect")
 	m.DeviceStates["air"].Error = "connection refused"
+	v.Sync()
 	ui.Advance(11 * time.Second)
 	if !ui.HasText("connection refused") {
 		t.Fatal("target error not shown in menu")
@@ -269,6 +274,7 @@ func TestWorkspaceCreationAddDeviceWaitsForItsWorker(t *testing.T) {
 	if err := ui.Click("选择工作区"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("添加设备"); err != nil {
 		t.Fatal(err)
@@ -279,6 +285,7 @@ func TestWorkspaceCreationAddDeviceWaitsForItsWorker(t *testing.T) {
 	}
 	v.sshRequest = "validated-device"
 	v.saveDeviceConnection(app.DeviceConnection{ID: "studio", DeviceID: "C", Name: "Studio", SSH: transport.SSH{Target: "user@studio"}}, false)
+	v.Sync()
 	ui.Frame()
 	if v.remoteWorkspaceOpen {
 		t.Fatal("connection persistence was mistaken for worker readiness")
@@ -303,6 +310,7 @@ func TestWorkspaceCreationCancelAddDoesNotContinueAfterSave(t *testing.T) {
 	if err := ui.Click("选择工作区"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("添加设备"); err != nil {
 		t.Fatal(err)
@@ -313,6 +321,7 @@ func TestWorkspaceCreationCancelAddDoesNotContinueAfterSave(t *testing.T) {
 	v.deviceConnectionSave = &deviceConnectionSave{connection: app.DeviceConnection{ID: "air", DeviceID: "B", Name: "MacBook Air"}, request: "saving", result: result}
 	v.dismissDeviceSetup()
 	result <- nil
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if v.remoteWorkspaceOpen || ui.HasText("新建工作区到") {
@@ -430,6 +439,7 @@ func TestHomeWorkspaceMenuSingleDeviceOpensLocalPickerDirectly(t *testing.T) {
 	if err := ui.Click("选择工作区"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("新建工作区") || !ui.HasText("添加设备") {
 		t.Fatal("home workspace menu missing bottom actions")
@@ -462,6 +472,7 @@ func TestHomeEmptyStateHostsWorkspaceCreationMenuAndAddDevice(t *testing.T) {
 	if err := ui.Click("创建工作区"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("新建工作区到") {
 		t.Fatal("empty-state primary button did not open device-selection popover")
@@ -485,6 +496,7 @@ func TestHomeWorkspaceMenuNativeLayout(t *testing.T) {
 		ui := n.NewTester(v.View, 1280, 800)
 		ui.SetDark(dark)
 		ui.SetScale(2)
+		v.Sync()
 		ui.Advance(time.Second)
 
 		if _, ok := ui.Find("创建工作区"); ok {

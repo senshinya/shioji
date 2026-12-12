@@ -59,6 +59,7 @@ func TestHomeSendUsesClickTimeUntilAuthoritativeMessageArrives(t *testing.T) {
 	id := acceptSend(t, v, job, false)
 	confirmed := time.Date(2026, 11, 16, 11, 23, 0, 0, time.Local)
 	v.Model.Details[id] = domain.SessionDetail{Session: domain.Session{ID: id}, Items: []domain.Item{{ID: "input:" + in.OperationID, Kind: "user", Text: in.Text, Status: "sent", TurnID: "turn", SentAt: &confirmed, Final: true}}}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("发送时间：11:23") {
@@ -107,6 +108,7 @@ func TestHomeSendReceiptKeepsMessageActionSlots(t *testing.T) {
 			in := job.Input.(domain.Submission)
 			sent := time.Date(2026, 11, 16, 11, 23, 0, 0, time.Local)
 			v.Model.Details[id] = domain.SessionDetail{Session: domain.Session{ID: id}, Items: []domain.Item{{ID: "input:" + in.OperationID, Kind: "user", Text: in.Text, Status: "sent", TurnID: "turn", SentAt: &sent, Final: true}}}
+			v.Sync()
 			for range 30 {
 				ui.Advance(time.Second / 60)
 				check("authoritative history", "发送时间：11:23")
@@ -125,6 +127,7 @@ func TestWorkerAcceptanceStartsRealConversationBeforeHarnessConfirmation(t *test
 	body, _ := json.Marshal(domain.Operation{ID: in.OperationID, SessionID: "accepted", State: "accepted"})
 	v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, domain.Session{ID: "accepted", WorkspaceID: in.WorkspaceID, Status: domain.ExecutionStarting})
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(200 * time.Millisecond)
 	if v.Model.SessionID != "accepted" || !ui.HasText(in.Text) || !ui.HasText("正在准备会话") {
@@ -152,6 +155,7 @@ func TestHomeSendRejectionRestoresDraftAndDoesNotReplay(t *testing.T) {
 	in := job.Input.(domain.Submission)
 	ui.Advance(200 * time.Millisecond)
 	job.Apply(v.Model, nil, &protocol.RemoteError{Message: "not sent"})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if v.Model.Drafts["home"] != in.Text {
@@ -170,6 +174,7 @@ func TestPendingHomeSendSurvivesReconnectWithoutReplayingInput(t *testing.T) {
 	ui.Advance(100 * time.Millisecond)
 	v.Model.Connected = false
 	v.Model.ConnectionEpoch = ""
+	v.Sync()
 	ui.Frame()
 	ui.Advance(600 * time.Millisecond)
 	if !ui.HasText(in.Text) || !ui.HasText("等待重新连接") {
@@ -177,6 +182,7 @@ func TestPendingHomeSendSurvivesReconnectWithoutReplayingInput(t *testing.T) {
 	}
 	v.Model.Connected = true
 	v.Model.ConnectionEpoch = "reconnected"
+	v.Sync()
 	ui.Frame()
 	v.submit()
 	for len(v.Controller.Jobs) > 0 {
@@ -197,12 +203,14 @@ func TestLateWorkerReceiptDoesNotRestartCompletedHomeAnimation(t *testing.T) {
 	ack, _ := json.Marshal(domain.Operation{ID: input.OperationID, SessionID: "late", State: "accepted"})
 	v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, domain.Session{ID: "late", WorkspaceID: input.WorkspaceID, Status: domain.ExecutionStarting})
 	job.Apply(v.Model, ack, nil)
+	v.Sync()
 	ui.Frame()
 	after, _ := ui.Find("用户消息气泡")
 	if before != after {
 		t.Fatal("late acceptance moved a settled input", before, after)
 	}
 	v.Model.Details["late"] = domain.SessionDetail{Session: domain.Session{ID: "late"}, Items: []domain.Item{{ID: "input:" + input.OperationID, Kind: "user", Text: input.Text, Status: "dispatching", Final: true}}}
+	v.Sync()
 	ui.Frame()
 	hydrated, _ := ui.Find("用户消息气泡")
 	if hydrated != after {
@@ -215,6 +223,7 @@ func TestWorkerReceiptBeforeCatalogKeepsPreviewWithoutSelectingUnknownSession(t 
 	in := job.Input.(domain.Submission)
 	ack, _ := json.Marshal(domain.Operation{ID: in.OperationID, SessionID: "not-cataloged", State: "accepted"})
 	job.Apply(v.Model, ack, nil)
+	v.Sync()
 	ui.Frame()
 	if v.Model.SessionID != "" {
 		t.Fatal("receipt selected a session before its owning-device catalog arrived")
@@ -223,6 +232,7 @@ func TestWorkerReceiptBeforeCatalogKeepsPreviewWithoutSelectingUnknownSession(t 
 		t.Fatal("waiting for catalog removed immediate feedback")
 	}
 	v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, domain.Session{ID: "not-cataloged", WorkspaceID: in.WorkspaceID, HarnessID: in.HarnessID, Status: domain.ExecutionStarting})
+	v.Sync()
 	ui.Frame()
 	if v.Model.SessionID != "not-cataloged" {
 		t.Fatal("authoritative catalog did not hand off the preview")
@@ -236,6 +246,7 @@ func TestPreparingFooterHandsOffAtTheSamePosition(t *testing.T) {
 	v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, session)
 	ack, _ := json.Marshal(domain.Operation{ID: in.OperationID, SessionID: session.ID, State: domain.OperationAccepted})
 	job.Apply(v.Model, ack, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	before, ok := ui.Find("正在准备会话")
@@ -246,6 +257,7 @@ func TestPreparingFooterHandsOffAtTheSamePosition(t *testing.T) {
 	session.Status = domain.ExecutionRunning
 	v.Model.Details[session.ID] = domain.SessionDetail{Session: session, Items: []domain.Item{item}, Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}}
 	v.Model.ApplyOperation(domain.Operation{ID: in.OperationID, SessionID: session.ID, State: domain.OperationConfirmed})
+	v.Sync()
 	ui.Frame()
 	after, ok := ui.Find("进行中")
 	if !ok {
@@ -264,15 +276,17 @@ func TestAcceptedHomeConversationKeepsManualReadingPosition(t *testing.T) {
 		d.Items = append(d.Items, domain.Item{ID: fmt.Sprintf("reply-%d", i), Kind: "assistant", Text: strings.Repeat("Earlier answer. ", 12), Final: true})
 	}
 	v.Model.Details[id] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
-	ui.Scroll(800, 350, 0, -300)
+	ui.Scroll(n.Point{X: 800, Y: 350}, 0, -300)
 	ui.Advance(300 * time.Millisecond)
 	if v.lists[id].AtEnd() {
 		t.Fatal("newly accepted conversation discards the reader's scroll state")
 	}
 	d.Items = append(d.Items, domain.Item{ID: "more", Kind: "assistant", Text: "Later answer.", Final: true})
 	v.Model.Details[id] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	if v.lists[id].AtEnd() {
@@ -301,6 +315,7 @@ func TestNewSessionReentryKeepsRunningIndicatorBeforeReply(t *testing.T) {
 		}
 		ack, _ := json.Marshal(op)
 		job.Apply(v.Model, ack, nil)
+		v.Sync()
 		ui.Frame()
 		ui.Advance(200 * time.Millisecond)
 		if v.Model.SessionID != session.ID || !ui.HasText("进行中") {
@@ -309,11 +324,13 @@ func TestNewSessionReentryKeepsRunningIndicatorBeforeReply(t *testing.T) {
 
 		// Switch away to an existing session, clearing ephemeral homeSend state, then return.
 		v.Model.SessionID = "s"
+		v.Sync()
 		ui.Frame()
 		if v.homeSend != nil {
 			t.Fatal("expected switching away to clear homeSend")
 		}
 		v.Model.SessionID = session.ID
+		v.Sync()
 		ui.Frame()
 		ui.Advance(200 * time.Millisecond)
 		saveNativeSkillImage(t, ui, "new-session-reentry-running-turn.png")
@@ -341,6 +358,7 @@ func TestNewSessionReentryKeepsRunningIndicatorBeforeReply(t *testing.T) {
 		}
 		ack, _ := json.Marshal(op)
 		job.Apply(v.Model, ack, nil)
+		v.Sync()
 		ui.Frame()
 		ui.Advance(200 * time.Millisecond)
 		if v.Model.SessionID != session.ID || !ui.HasText("正在准备会话") {
@@ -349,8 +367,10 @@ func TestNewSessionReentryKeepsRunningIndicatorBeforeReply(t *testing.T) {
 
 		// Switch away and back while runtime is still starting and no Turn exists yet.
 		v.Model.SessionID = "s"
+		v.Sync()
 		ui.Frame()
 		v.Model.SessionID = session.ID
+		v.Sync()
 		ui.Frame()
 		ui.Advance(200 * time.Millisecond)
 		saveNativeSkillImage(t, ui, "new-session-reentry-starting.png")
@@ -366,6 +386,7 @@ func TestNewSessionReentryKeepsRunningIndicatorBeforeReply(t *testing.T) {
 		d.Session.Status = domain.ExecutionRunning
 		d.Turns = []domain.Turn{{ID: "t1", Status: domain.ExecutionRunning, StartedAt: &started}}
 		v.Model.Details[session.ID] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(200 * time.Millisecond)
 		after, ok := ui.Find("进行中")

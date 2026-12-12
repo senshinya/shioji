@@ -207,7 +207,7 @@ func (v *View) devicePathFeedback(t *n.Theme) {
 				}
 			})
 			n.OnCleanup(cancel)
-			theme := c.Theme()
+			theme := n.Untrack(c.Theme)
 			n.Row().Key("device-path-feedback").Style(
 				style.Position(style.Absolute),
 				style.Right(func() style.Length {

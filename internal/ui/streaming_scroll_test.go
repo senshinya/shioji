@@ -39,14 +39,15 @@ func TestOverflowingStreamingReplyKeepsListFollowAnimationAndSmoothVelocity(t *t
 	v := New(m, nil, "")
 	var followClearedDuringStream bool
 	streamingActive := false
-	ui := n.NewTester(func(c *n.Context) {
-		v.View(c)
+	ui := n.NewTester(func() {
+		v.View()
 		if streamingActive {
-			if list := v.lists["s"]; list != nil && list.FollowAnimation == nil {
+			if list := v.lists["s"]; list != nil && list.followAnim == nil {
 				followClearedDuringStream = true
 			}
 		}
 	}, 1200, 760)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	list := v.lists["s"]
@@ -72,6 +73,7 @@ func TestOverflowingStreamingReplyKeepsListFollowAnimationAndSmoothVelocity(t *t
 		d = v.Model.Details["s"]
 		d.Items[len(d.Items)-1].Text += fmt.Sprintf("\n\n第 %02d 段流式输出内容：持续追加大段文字用于验证阻尼弹簧在连续换行间的速度连续性与无锯齿滚动表现。", chunk)
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 
 		chunkMoving := 0
@@ -117,6 +119,7 @@ func TestOverflowingStreamingReplyKeepsListFollowAnimationAndSmoothVelocity(t *t
 	d.Session.Status, d.Turns[0].Status = "completed", "completed"
 	v.Model.Snapshot.Sessions[0].Status = "completed"
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(2 * time.Second)
 
@@ -156,6 +159,7 @@ func TestStreamingReplyTransitionsSmoothlyFromNonOverflowToOverflow(t *testing.T
 		d = v.Model.Details["s"]
 		d.Items[1].Text += fmt.Sprintf("\n\n第 %02d 段回复内容：不断延伸正文直至自然跨过首屏底部并交由列表弹簧平滑跟随。", chunk)
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 
 		for frame := 0; frame < 6; frame++ {
@@ -223,14 +227,15 @@ func TestOverflowingStreamingReasoningKeepsListFollowAnimation(t *testing.T) {
 	v := New(m, nil, "")
 	var followCleared bool
 	checking := false
-	ui := n.NewTester(func(c *n.Context) {
-		v.View(c)
+	ui := n.NewTester(func() {
+		v.View()
 		if checking {
-			if list := v.lists["s"]; list != nil && list.FollowAnimation == nil {
+			if list := v.lists["s"]; list != nil && list.followAnim == nil {
 				followCleared = true
 			}
 		}
 	}, 1200, 760)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	checking = true
@@ -238,6 +243,7 @@ func TestOverflowingStreamingReasoningKeepsListFollowAnimation(t *testing.T) {
 		d = v.Model.Details["s"]
 		d.Items[len(d.Items)-1].Text += "\n\n" + strings.Repeat("继续推演上下文与滚动约束细节。", 3)
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(100 * time.Millisecond)
 	}

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -13,9 +14,10 @@ import (
 func TestModelHoverKeepsControlsAwayFromItsEdges(t *testing.T) {
 	v := New(deviceUIModel(), nil, "")
 	info := domain.HarnessInfo{ID: "custom", State: domain.RuntimeReady, Models: []domain.Model{{ID: "sol", Name: "GPT Sol"}}}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Padding(32).Children(func() {
-			n.Column(c).FillWidth().PaddingX(configurationHoverInset).Clip().Label("配置列表容器").Children(func() { v.deviceModels(c, c.Theme(), "local", info) })
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(32)).Children(func() {
+			n.Column().Style(style.Width(style.Fill), style.Padding(0, configurationHoverInset, 0, configurationHoverInset), style.Overflow(style.Clip)).Label("配置列表容器").Children(func() { v.deviceModels(c.Theme(), "local", info) })
 		})
 	}, 624, 240)
 	const scale = 2
@@ -34,7 +36,7 @@ func TestModelHoverKeepsControlsAwayFromItsEdges(t *testing.T) {
 	toggle := find("在模型菜单显示 GPT Sol")
 	viewport := find("模型列表区域")
 	clip := find("配置列表容器")
-	ui.Move(row.X+row.W/2, row.Y+row.H/2)
+	ui.MoveTo(n.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 	ui.Advance(time.Second)
 	frame := ui.Image()
 	background := frame.RGBAAt(int((row.X+2)*scale), int((row.Y+row.H/2)*scale))
@@ -52,6 +54,7 @@ func TestSkillAndMCPRowHoverKeepsReadingInset(t *testing.T) {
 	job := welcomeJob(t, v.Controller, "runtime.skills.list")
 	body, _ := json.Marshal(domain.SkillInventory{Revision: "one", Entries: []domain.ManagedSkill{{SkillReference: domain.SkillReference{ID: "check", Name: "check"}, Description: "Review code", Scope: domain.SkillUser, Directory: "/skills", Enabled: true, CanEnable: true}}})
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	hit, ok := ui.Find("查看 Skill：check")
@@ -65,6 +68,7 @@ func TestSkillAndMCPRowHoverKeepsReadingInset(t *testing.T) {
 	job = welcomeJob(t, v.Controller, "runtime.tools.inspect")
 	body, _ = json.Marshal(workspaceToolCatalog())
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	hit, ok = ui.Find("查看 MCP：filesystem")
@@ -129,6 +133,7 @@ func TestRemoteWorkspaceDirectoryActionsShareRightEdge(t *testing.T) {
 	v.remoteWorkspaceConnection = "air"
 	v.remoteWorkspaceExtra = "/Users/remote/extra"
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	choose, a := ui.Find("选择主目录")
 	add, b := ui.Find("添加文件夹")

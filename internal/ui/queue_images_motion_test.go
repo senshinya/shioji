@@ -43,7 +43,9 @@ func TestQueuedImageDepartureKeepsPixelsAndSettlesWithoutHeightSnap(t *testing.T
 			}
 			v.Model.SetQueue(q)
 			v.Model.QueueExpanded["s"] = true
-			ui.Frame()
+			v.Sync()
+			v.Sync()
+			ui.Render()
 			ui.Advance(time.Second)
 			if scenario == "save-edit" {
 				if err := ui.Click("编辑待发消息 1"); err != nil {
@@ -88,7 +90,8 @@ func TestQueuedImageDepartureKeepsPixelsAndSettlesWithoutHeightSnap(t *testing.T
 				body, _ := json.Marshal(domain.Operation{ID: in.OperationID, SessionID: "s", State: "confirmed"})
 				job.Apply(v.Model, body, nil)
 			}
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 			if len(v.Model.Attachments["session:s"]) != 0 {
 				t.Fatal("accepted image was not cleared from the actual draft")
 			}
@@ -97,7 +100,9 @@ func TestQueuedImageDepartureKeepsPixelsAndSettlesWithoutHeightSnap(t *testing.T
 			for frame := 0; frame <= 26; frame++ {
 				if frame == 7 && delayedQueue != nil {
 					v.Model.SetQueue(*delayedQueue)
-					ui.Frame()
+					v.Sync()
+					v.Sync()
+			ui.Render()
 				}
 				box, _ := ui.Find("消息编辑器")
 				heights = append(heights, box.H)

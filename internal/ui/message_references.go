@@ -102,7 +102,7 @@ func (v *View) messageReferenceBody(t *n.Theme, item domain.Item) n.Element {
 					})
 				}
 			}
-		}).Style(s.FontSize(14), s.FixedLineHeight(24)).Selectable().Label("用户消息正文")
+		}).Style(s.FontSize(14), s.FixedLineHeight(24)).Label("用户消息正文")
 		for _, dh := range diffHovers {
 			dh := dh
 			n.Show(dh.hov.Get, func() {

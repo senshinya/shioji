@@ -110,7 +110,7 @@ func (v *View) markActionCopied(key string, now time.Time) {
 		s.copiedCancel()
 		s.copiedCancel = nil
 	}
-	if c := n.Current(); c != nil {
+	if c := n.TryCurrent(); c != nil {
 		s.copiedCancel = c.After(1800*time.Millisecond, func() {
 			s.copiedCancel = nil
 			if s.copiedActionKey == key {
@@ -515,7 +515,7 @@ func (v *View) conversationStatuses() []conversationStatus {
 			break
 		}
 	}
-	if title := v.connectionBlocker(); title != "" && !v.loadingBlocksComposer() {
+	if title := v.connectionBlocker(); title != "" && !n.Untrack(v.loadingBlocksComposer) {
 		phase := v.currentConnectionPhase()
 		action := v.connectionRecoveryAction()
 		body := ""
@@ -774,18 +774,20 @@ func (v *View) conversationStatusPanel(t *n.Theme) {
 	sig := v.signals()
 	state := v.feedbackState()
 
-	var retained conversationStatus
-	activeSig := n.NewSignal(false)
-	dockGapSig := n.NewSignal(float32(0))
-	renderSeq := n.NewSignal(uint64(0))
-	countSig := n.NewSignal(0)
-	indexSig := n.NewSignal(0)
-	gapAnim := n.NewAnimated(float32(0), motionAnimation(240*time.Millisecond))
+	type statusPanelState struct {
+		scope    feedbackSource
+		selected conversationStatus
+		active   bool
+		count    int
+		index    int
+		dockGap  float32
+		gap      float32
+	}
 
-	evaluate := func() (scope feedbackSource, selected conversationStatus, active bool) {
+	compute := func() statusPanelState {
 		v.syncConversationFeedback()
 		statuses := v.conversationStatuses()
-		scope = v.feedbackSource()
+		scope := v.feedbackSource()
 		if scope != v.feedbackScope {
 			v.feedbackScope = scope
 			v.feedbackSelection = 0
@@ -809,6 +811,7 @@ func (v *View) conversationStatusPanel(t *n.Theme) {
 			}
 		}
 		v.feedbackSelection = min(max(0, v.feedbackSelection), max(0, len(statuses)-1))
+		var selected conversationStatus
 		if len(statuses) > 0 {
 			selected = statuses[v.feedbackSelection]
 		}
@@ -819,36 +822,40 @@ func (v *View) conversationStatusPanel(t *n.Theme) {
 			}
 			v.feedbackStatusID = selected.id
 		}
-		active = selected.id != "" && selected.id != "recovery"
-		if active {
-			retained = selected
-		}
-		activeSig.Set(active)
-		countSig.Set(len(statuses))
-		indexSig.Set(v.feedbackSelection)
+		active := selected.id != "" && selected.id != "recovery"
+		dockGap := float32(0)
 		if scope.session != "" {
-			dockGapSig.Set(8)
-		} else {
-			dockGapSig.Set(0)
+			dockGap = 8
 		}
+		gap := float32(0)
 		if active {
-			gapAnim.Set(8)
-		} else {
-			gapAnim.Set(0)
+			gap = 8
 		}
-		renderSeq.Set(renderSeq.Peek() + 1)
-		return scope, selected, active
+		return statusPanelState{
+			scope:    scope,
+			selected: selected,
+			active:   active,
+			count:    len(statuses),
+			index:    v.feedbackSelection,
+			dockGap:  dockGap,
+			gap:      gap,
+		}
 	}
 
-	// Prime initial state so initial frame reflects active status immediately.
-	_, _, initActive := evaluate()
-	if initActive {
-		gapAnim.Jump(8)
-	} else {
-		gapAnim.Jump(0)
+	init := compute()
+	var retained conversationStatus
+	if init.active {
+		retained = init.selected
 	}
+	activeSig := n.NewSignal(init.active)
+	dockGapSig := n.NewSignal(init.dockGap)
+	renderSeq := n.NewSignal(uint64(1))
+	countSig := n.NewSignal(init.count)
+	indexSig := n.NewSignal(init.index)
+	gapAnim := n.NewAnimated(init.gap, motionAnimation(240*time.Millisecond))
 
-	n.Effect(func() {
+	first := true
+	n.WatchFunc(func() struct{} {
 		_ = state.revSignal().Get()
 		_ = sig.feedbackRev.Get()
 		_ = sig.bannerRev.Get()
@@ -857,8 +864,23 @@ func (v *View) conversationStatusPanel(t *n.Theme) {
 		_ = sig.activeSessionID.Get()
 		_ = sig.activeWorkspaceID.Get()
 		_ = sig.activeDeviceID.Get()
-		evaluate()
-	})
+		return struct{}{}
+	}, func(_, _ struct{}) {
+		if first {
+			first = false
+			return
+		}
+		next := compute()
+		if next.active {
+			retained = next.selected
+		}
+		activeSig.Set(next.active)
+		countSig.Set(next.count)
+		indexSig.Set(next.index)
+		dockGapSig.Set(next.dockGap)
+		gapAnim.Set(next.gap)
+		renderSeq.Set(renderSeq.Peek() + 1)
+	}, nil)
 
 	frame := n.Column().Key("conversation-status").Style(
 		style.Width(style.Fill),
@@ -875,16 +897,16 @@ func (v *View) conversationStatusPanel(t *n.Theme) {
 		})
 	})
 
-	n.DynamicOn(func() uint64 { return renderSeq.Get() }, func(_ uint64) {
+	n.DynamicOn(func() [2]string {
+		sig.activeSessionID.Get()
+		sig.feedbackRev.Get()
 		scope := v.feedbackSource()
-		if scope.session == "" {
+		return [2]string{scope.connection, scope.session}
+	}, func(scope [2]string) {
+		if scope[1] == "" {
 			return
 		}
-		d := v.Model.Details[v.Model.SessionID]
-		if v.feedbackStatusID != "recovery" {
-			d.Session.Status = "completed"
-			d.Session.Recovery = nil
-		}
+		d := v.Model.Details[scope[1]]
 		v.recovery(t, d)
 	})
 }
@@ -1311,6 +1333,8 @@ func (v *View) renderMessageOverlay(t *n.Theme, state *conversationFeedback, win
 					})
 					iconButton(closeIcon, "关闭消息").Style(style.Width(24), style.Height(24)).OnClick(func() {
 						message.dismissed = true
+						state.toastPaused = false
+						state.toastHovered = false
 						cancelToastTimer()
 						state.bump()
 						v.bump(sig.feedbackRev)

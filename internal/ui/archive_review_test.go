@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -16,7 +17,7 @@ func TestArchiveMetadataOpensSameHistoryAsTitle(t *testing.T) {
 	if !ok {
 		t.Fatal("metadata missing")
 	}
-	ui.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	ui.ClickAt(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	ui.Advance(time.Second)
 	if v.archive.open || v.archive.viewing != "s" || !ui.HasText("Aligned reply") {
 		t.Fatal("metadata is a dead region instead of opening the row")
@@ -26,6 +27,7 @@ func TestArchiveMetadataOpensSameHistoryAsTitle(t *testing.T) {
 func TestArchiveWorkspaceReturnRestoresItsSearch(t *testing.T) {
 	v, ui := archiveViewFixture()
 	v.Model.Snapshot.Workspaces = append(v.Model.Snapshot.Workspaces, domain.Workspace{ID: "old", Name: "旧版项目", Archived: true})
+	v.Sync()
 	ui.Frame()
 	ui.Click("会话")
 	ui.Key(0, n.KeyRight)
@@ -128,6 +130,7 @@ func TestArchiveLongWorkspaceHeadingKeepsRetentionInsideWindow(t *testing.T) {
 	v.Model.Snapshot.Workspaces[0].Name = strings.Repeat("很长的工作区名", 25)
 	v.archive.scope = "w"
 	ui := n.NewTester(v.View, 820, 600)
+	v.Sync()
 	ui.Advance(time.Second)
 	r, ok := ui.Find("归档保留设置")
 	if !ok || r.X < 224 || r.X+r.W > 820 || r.W < 70 {
@@ -141,6 +144,7 @@ func TestArchiveWorkspaceHeadingUsesOneTextBaseline(t *testing.T) {
 	w.Name = "Archived workspace"
 	w.Archived = true
 	v.archive.scope = w.ID
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	title, ok := ui.Find(w.Name)
@@ -153,7 +157,7 @@ func TestArchiveWorkspaceHeadingUsesOneTextBaseline(t *testing.T) {
 		t.Fatal("device missing")
 	}
 	baseline := func(r n.Rect, text string, size float32) float32 {
-		l := n.ShapeText(text, n.Font{Family: "system-ui", Size: size}, 0).Lines()[0]
+		l := n.ShapeText(text, style.Of(style.Font("system-ui"), style.FontSize(size)), 0).Lines[0]
 		return r.Y + (r.H-l.Ascent-l.Descent)/2 + l.Ascent
 	}
 	if d := baseline(title, w.Name, 20) - baseline(device, deviceName, 12); math.Abs(float64(d)) > 1 {
@@ -166,10 +170,12 @@ func TestArchiveSettingsEntryRevealsRetentionWhenScrolled(t *testing.T) {
 	s := NewSettings(v)
 	v.OpenSettings = func() {}
 	ui := n.NewTester(s.View, 760, 600)
+	v.Sync()
 	ui.Advance(time.Second)
-	ui.Scroll(650, 400, 0, -1800)
+	ui.Scroll(n.Point{X: 650, Y: 400}, 0, -1800)
 	ui.Advance(time.Second)
 	v.archiveSettings()
+	s.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	r, ok := ui.Find("设置归档保留期 · 这台 Mac")

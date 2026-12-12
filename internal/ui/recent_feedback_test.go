@@ -20,12 +20,14 @@ func recentFeedbackFixture(t *testing.T, dark bool, width int) (*View, *n.Tester
 	m := parallelModel()
 	m.SessionID = "other"
 	v := New(m, nil, "")
-	ui := n.NewTester(v.View, width, 820)
+	ui := n.NewTester(v.View, float32(width), 820)
 	ui.SetDark(dark)
+	v.Sync()
 	ui.Advance(time.Second)
 	body := "工作目录仍有改动。当前分支与草稿已保留。"
 	m.ReportFeedback(app.Feedback{ID: "older", ConnectionID: "local", WorkspaceID: "w", SessionID: "s", Title: recentOldTitle, Body: body, Details: "本次分支切换未执行。请先检查工作区状态。\n" + strings.Repeat(" M internal/example.go\n", 12) + "诊断结束"})
 	m.ReportFeedback(app.Feedback{ID: "newer", ConnectionID: "local", WorkspaceID: "w", SessionID: "other", Title: recentNewTitle, Body: "原设备上的会话已重新连接，草稿没有自动发送。", Kind: app.FeedbackInformation})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	if err := ui.Click("最近消息"); err != nil {
@@ -42,6 +44,7 @@ func TestRecentFeedbackListOnlyShowsBriefRows(t *testing.T) {
 		f := v.feedbackState().messages[0].Feedback
 		f.Body = body
 		v.Model.ReportFeedback(f)
+		v.Sync()
 		ui.Frame()
 		ui.Advance(300 * time.Millisecond)
 		r, ok := ui.Find("本次分支切换未执行。请先检查工作区状态。… " + body)
@@ -61,7 +64,7 @@ func TestRecentFeedbackListReplaysSelectedMessageWithoutNavigationOrDuplication(
 	if err := ui.Click(recentOldTitle); err != nil {
 		t.Fatal(err)
 	}
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(400 * time.Millisecond)
 	if v.feedbackState().open || !ui.HasText(recentOldTitle) || ui.HasText(recentNewTitle) {
 		t.Fatal("selection did not reopen the selected older message")
@@ -82,7 +85,7 @@ func TestRecentFeedbackKeyboardReplaysSelectedRow(t *testing.T) {
 	v, ui, _ := recentFeedbackFixture(t, false, 1100)
 	ui.Key(0, n.KeyDown)
 	ui.Key(0, n.KeyEnter)
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(400 * time.Millisecond)
 	if v.feedbackState().open || !ui.HasText(recentOldTitle) || ui.HasText(recentNewTitle) {
 		t.Fatal("keyboard selection did not replay the selected older row")
@@ -110,6 +113,7 @@ func TestRecentFeedbackClearAllKeepsDraftAndAcceptsNewMessages(t *testing.T) {
 			t.Fatal("cleared messages returned after reopening")
 		}
 		v.Model.ReportFeedback(app.Feedback{ID: "after-clear", Title: "清空后新消息", Kind: app.FeedbackSuccess})
+		v.Sync()
 		ui.Frame()
 		ui.Advance(300 * time.Millisecond)
 		if !ui.HasText("清空后新消息") || ui.HasText("暂无消息") || len(v.feedbackState().messages) != 1 {
@@ -123,6 +127,7 @@ func TestRecentFeedbackClearPreservesActiveWait(t *testing.T) {
 	s := v.feedbackState()
 	s.put(app.Feedback{ID: "active-wait", Title: "仍在准备"}, ui.Now(), true)
 	s.replaying = feedbackKey(s.messages[0].Feedback)
+	v.Sync()
 	ui.Frame()
 	if err := ui.Click("清空所有消息"); err != nil {
 		t.Fatal(err)
@@ -140,7 +145,7 @@ func TestRecentFeedbackClearFadesBeforeCollapsing(t *testing.T) {
 		if err := ui.Click("清空所有消息"); err != nil {
 			t.Fatal(err)
 		}
-		ui.Move(0, 0)
+		ui.MoveTo(n.Point{X: 0, Y: 0})
 		ui.Advance(40 * time.Millisecond)
 		fading := contextPixels(ui, row)
 		first, _ := ui.Find("最近消息列表")
@@ -163,6 +168,7 @@ func TestRecentFeedbackClearMotionKeepsNewMessageAndDoesNotReplayOnReopen(t *tes
 	ui.Click("清空所有消息")
 	ui.Advance(40 * time.Millisecond)
 	v.Model.ReportFeedback(app.Feedback{ID: "older", ConnectionID: "local", WorkspaceID: "w", SessionID: "s", Title: "同来源的新结果", Kind: app.FeedbackSuccess})
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("同来源的新结果") {
 		t.Fatal("new feedback is hidden by an in-flight clear")
@@ -194,13 +200,14 @@ func TestRecentFeedbackClearLongScrolledList(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		v.Model.ReportFeedback(app.Feedback{ID: fmt.Sprint("long-", i), Title: fmt.Sprint("历史消息 ", i)})
 	}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	list, _ := ui.Find("最近消息列表")
 	if list.H != 400 {
 		t.Fatal("recent history is not bounded", list)
 	}
-	ui.Scroll(list.X+list.W/2, list.Y+list.H/2, 0, 10000)
+	ui.Scroll(n.Point{X: list.X + list.W/2, Y: list.Y + list.H/2}, 0, 10000)
 	ui.Advance(300 * time.Millisecond)
 	ui.Click("清空所有消息")
 	ui.Advance(400 * time.Millisecond)
@@ -216,13 +223,15 @@ func TestRecentFeedbackReplayRestartsExpiredSuccess(t *testing.T) {
 	ui := n.NewTester(v.View, 1100, 820)
 	ui.Advance(time.Second)
 	m.ReportFeedback(app.Feedback{ID: "copied", Title: "修改稿已复制", Kind: app.FeedbackSuccess})
+	v.Sync()
 	ui.Frame()
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(5 * time.Second)
 	if ui.HasText("修改稿已复制") {
 		t.Fatal("initial success did not expire")
 	}
 	m.ReportFeedback(app.Feedback{ID: "failure", Title: "操作暂未完成"})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	if err := ui.Click("最近消息"); err != nil {
@@ -232,7 +241,7 @@ func TestRecentFeedbackReplayRestartsExpiredSuccess(t *testing.T) {
 	if err := ui.Click("修改稿已复制"); err != nil {
 		t.Fatal(err)
 	}
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(2 * time.Second)
 	if !ui.HasText("修改稿已复制") || v.feedbackState().open {
 		t.Fatal("expired success was not replayed with a new lifetime")
@@ -295,6 +304,7 @@ func TestRecentFeedbackNativeRecording(t *testing.T) {
 			saveNativeSkillImage(t, ui, "empty.png")
 		case 265:
 			v.Model.ReportFeedback(app.Feedback{ID: "after-clear", Title: "清空后新消息", Body: "新操作结果仍会正常显示。", Kind: app.FeedbackSuccess})
+			v.Sync()
 			ui.Frame()
 		}
 		ui.Advance(time.Second / 30)

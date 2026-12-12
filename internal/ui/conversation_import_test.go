@@ -66,6 +66,7 @@ func testReadOnlyImportRecovery(t *testing.T, partial bool, action string) {
 	d := m.Details[s.ID]
 	d.Session = s
 	m.Details[s.ID] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click(action); err != nil {
@@ -85,6 +86,7 @@ func testReadOnlyImportRecovery(t *testing.T, partial bool, action string) {
 		t.Fatal("completion lost its accepted source, workspace or session revision", string(b))
 	}
 	j.Apply(m, nil, errors.New("source unavailable"))
+	v.Sync()
 	ui.Frame()
 	if m.Drafts["session:s"] != "ordinary unsent draft" || m.SessionID != s.ID || m.Snapshot.Sessions[0].Origin.ResumeRef != "" {
 		t.Fatal("failed completion changed the session or draft")
@@ -116,6 +118,7 @@ func TestReadOnlyImportedSessionShowsEyeAndReasonInsideConversation(t *testing.T
 			d := v.Model.Details[s.ID]
 			d.Session = s
 			v.Model.Details[s.ID] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if _, ok := ui.Find("只读会话：" + s.ID); !ok {
@@ -145,10 +148,12 @@ func showImport(t *testing.T) (*View, *app.Controller, *n.Tester) {
 	m.RefreshDevices()
 	v.openConversationImport("local", w, false)
 	ui := n.NewTester(v.View, 1120, 840)
+	v.Sync()
 	ui.Advance(time.Second)
 	job := welcomeJob(t, c, "conversation.list")
 	b, _ := json.Marshal(importCatalog())
 	job.Apply(m, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	return v, c, ui
@@ -255,6 +260,7 @@ func TestWelcomeImportSkipInvalidatesInFlightDiscovery(t *testing.T) {
 	w := m.DeviceStates["local"].Snapshot.Workspaces[0]
 	v.openConversationImport("local", w, true)
 	ui := n.NewTester(v.View, 1120, 840)
+	v.Sync()
 	ui.Advance(time.Second)
 	job := welcomeJob(t, c, "conversation.list")
 	if err := ui.Click("跳过导入"); err != nil {
@@ -263,6 +269,7 @@ func TestWelcomeImportSkipInvalidatesInFlightDiscovery(t *testing.T) {
 	ui.Advance(time.Second)
 	b, _ := json.Marshal(importCatalog())
 	job.Apply(m, b, nil)
+	v.Sync()
 	ui.Frame()
 	if m.FirstRun || m.SessionID != "" || v.conversationImport != nil || m.Drafts["home"] != "保留首页草稿" {
 		t.Fatal("skip lost state or late discovery reopened", m.SessionID)
@@ -285,6 +292,7 @@ func TestWelcomeImportBackReusesAdmittedWorkspace(t *testing.T) {
 	f.directory = w.Folders[0]
 	v.openConversationImport("local", w, true)
 	ui := n.NewTester(v.View, 1120, 840)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("取消导入")
 	ui.Advance(configurationTabDuration)
@@ -309,6 +317,7 @@ func TestDisconnectDuringImportStillAllowsCancelAndDropsLateReply(t *testing.T) 
 	ui.Frame()
 	j := welcomeJob(t, c, "conversation.import")
 	v.Model.DeviceStates["local"].Connected = false
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("取消导入"); err != nil {
@@ -333,6 +342,7 @@ func TestWelcomeImportBackMovesItsContentTopContinuously(t *testing.T) {
 	f.workspace = u.workspace
 	f.name = u.workspace.Name
 	f.directory = u.workspace.Folders[0]
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	before, _ := ui.Find("欢迎内容")
@@ -432,6 +442,7 @@ func TestWelcomeWorkspaceConflictReloadIsExplicitAndKeepsHomeDraft(t *testing.T)
 		t.Fatal("conflict silently replaced draft")
 	}
 	ui := n.NewTester(v.View, 1120, 840)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("重新载入工作区"); err != nil {
 		t.Fatal(err, ui.Texts())

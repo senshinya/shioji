@@ -10,45 +10,51 @@ import (
 )
 
 func (v *View) turnUsageSummary(t *n.Theme, turn domain.Turn, animateNumeric, grow bool) {
-	summary := conversationui.TurnUsageSummary(turn)
+	v.turnUsageSummaryReactive(t, func() domain.Turn { return turn }, animateNumeric, grow)
+}
+
+func (v *View) turnUsageSummaryReactive(t *n.Theme, turnFn func() domain.Turn, animateNumeric, grow bool) {
+	initTurn := n.Untrack(turnFn)
 	slot := n.Column().Style(s.MinHeight(24), s.Justify(s.Center), s.Align(s.Start)).Label("本轮用量")
 	if grow {
 		// Late usage reports must not add a line above established messages.
 		slot.Style(s.Basis(0), s.Grow(1), s.MinWidth(0))
 	}
-	hasUsage := conversationui.HasTurnUsage(turn)
 	slot.Children(func() {
 		// Keep one stable tree shape across missing -> reported usage transitions so
 		// ContentTransition can crossfade late usage reports in place.
-		trigger := n.Row().Key("usage-trigger:"+turn.ID).Style(s.MinWidth(0), s.Height(22), s.Padding(0, 5, 0, 5), s.MarginStart(-5), s.Radius(5), s.Align(s.Center))
-		if hasUsage {
-			trigger.Style(
-				s.Hover(s.Background(s.Palette.SurfaceHover)),
-				s.FocusVisible(s.Background(s.Palette.SurfaceHover)),
-				n.Animate(&n.Transition{Animation: motionAnimation(120 * time.Millisecond), Colors: true}),
-			)
-		}
+		trigger := n.Row().Key("usage-trigger:"+initTurn.ID).Style(
+			s.MinWidth(0), s.Height(22), s.Padding(0, 5, 0, 5), s.MarginStart(-5), s.Radius(5), s.Align(s.Center),
+			s.Dynamic(func() s.Attr {
+				if !conversationui.HasTurnUsage(turnFn()) {
+					return s.Of()
+				}
+				return s.Of(
+					s.Hover(s.Background(s.Palette.SurfaceHover)),
+					s.FocusVisible(s.Background(s.Palette.SurfaceHover)),
+					n.Animate(&n.Transition{Animation: motionAnimation(120 * time.Millisecond), Colors: true}),
+				)
+			}),
+		)
 		trigger.Children(func() {
-			fieldStyle := s.Of(s.FontFeatures("tnum"), s.FontSize(11), s.FixedLineHeight(20), s.SingleLine(true), s.Ellipsis("…"))
-			if hasUsage {
-				fieldStyle = s.Of(fieldStyle, textHoverStyle(s.Palette.TextMuted))
-			} else {
-				fieldStyle = s.Of(fieldStyle, s.TextColor(s.Palette.TextMuted))
-			}
-			field := n.Text(summary).Style(fieldStyle)
+			field := n.Text(func() string { return conversationui.TurnUsageSummary(turnFn()) }).Style(
+				s.FontFeatures("tnum"), s.FontSize(11), s.FixedLineHeight(20), s.SingleLine(true), s.Ellipsis("…"),
+				s.TextColor(s.Palette.TextMuted),
+			)
 			if animateNumeric {
-				field.ContentTransition(n.ContentTransition{Numeric: true, Animation: motionAnimation(180 * time.Millisecond)})
+				field.ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
 			}
 		})
-		if hasUsage {
-			details := conversationui.BuildTurnUsageDetails(turn)
+		n.Show(func() bool { return conversationui.HasTurnUsage(turnFn()) }, func() {
+			cur := n.Untrack(turnFn)
+			details := conversationui.BuildTurnUsageDetails(cur)
 			hoverCard(trigger, 400*time.Millisecond, func(panel n.Element) {
 				informationPopoverSurface(panel, t).
 					Style(s.Margin(6, 0, 6, 0), s.Width(248)).Label("本轮用量详情").Children(func() {
 					turnUsagePopoverBody(t, details)
 				})
 			})
-		}
+		})
 	})
 }
 

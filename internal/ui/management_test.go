@@ -18,7 +18,7 @@ func TestSessionContextRenameTargetsSessionAndKeepsMessageDraft(t *testing.T) {
 	if err := ui.RightClick("Layout"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ui.ChooseMenuItem("重命名"); err != nil {
+	if err := ui.Click("重命名"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Frame()
@@ -52,9 +52,9 @@ func TestSidebarDoubleClickOpensSessionRename(t *testing.T) {
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1440, 900)
 	row, _ := ui.Find("Layout")
-	ui.ClickAt(row.X+70, row.Y+row.H/2)
-	ui.Advance(80 * time.Millisecond)
-	ui.ClickAt(row.X+70, row.Y+row.H/2)
+	p := n.Point{X: row.X + 70, Y: row.Y + row.H/2}
+	ui.ClickCount(p, 1)
+	ui.ClickCount(p, 2)
 	if _, ok := ui.Find("新的会话名称"); !ok {
 		t.Fatal("double click did not open rename")
 	}
@@ -118,9 +118,11 @@ func TestWorkspaceEditorPromotesReplacementOnPrimaryRemoval(t *testing.T) {
 func TestArchivingSidebarRowClosesItsActualHeight(t *testing.T) {
 	m := layoutModel()
 	m.Snapshot.Sessions = append(m.Snapshot.Sessions, domain.Session{ID: "other", WorkspaceID: "w", Title: "Another", Status: "completed"})
-	ui := n.NewTester(New(m, nil, "").View, 1440, 900)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1440, 900)
 	before, _ := ui.Find("Another")
 	m.Snapshot.Sessions[0].Archived = true
+	v.Sync()
 	ui.Frame()
 	ui.Advance(70 * time.Millisecond)
 	middle, _ := ui.Find("Another")

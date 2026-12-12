@@ -24,12 +24,13 @@ func TestMarkdownFileLinksResolveAgainstTheDisplayedSession(t *testing.T) {
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	link, ok := ui.Find("亮色验收视频")
 	if !ok {
 		t.Fatal("missing file link")
 	}
-	ui.ClickAt(link.X+10, link.Y+link.H/2)
+	ui.ClickAt(n.Point{X: link.X + 10, Y: link.Y + link.H/2})
 	if v.fileLink == nil || v.fileLink.path != "/device/review.mp4" || v.fileLink.session != "s" || v.fileLink.error == "" {
 		t.Fatalf("file link silently ignored: state=%+v session=%s error=%s texts=%v", v.fileLink, v.Model.SessionID, v.Model.Error, ui.Texts())
 	}
@@ -39,7 +40,7 @@ func TestMarkdownFileLinksResolveAgainstTheDisplayedSession(t *testing.T) {
 	if !ok {
 		t.Fatal("missing web link")
 	}
-	ui.ClickAt(external.X+10, external.Y+external.H/2)
+	ui.ClickAt(n.Point{X: external.X + 10, Y: external.Y + external.H/2})
 	if urls := ui.OpenedURLs(); len(urls) != 1 || urls[0] != "https://example.com/review" {
 		t.Fatal("external link handling changed", urls)
 	}
@@ -69,6 +70,7 @@ func TestFileLinkCancelAndNavigationDiscardLateResults(t *testing.T) {
 	s := &fileLinkState{session: "s", workspace: v.Model.Details["s"].Session.WorkspaceID, epoch: v.Model.ConnectionEpoch, path: "report.mp4", loading: true, cancel: cancel}
 	v.fileLink = s
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("report.mp4") || !ui.HasText("正在连接所属设备…") {
 		t.Fatal("missing download state")
@@ -83,6 +85,8 @@ func TestFileLinkCancelAndNavigationDiscardLateResults(t *testing.T) {
 	s = &fileLinkState{session: "s", workspace: v.Model.Details["s"].Session.WorkspaceID, epoch: v.Model.ConnectionEpoch, path: "report.mp4", loading: true, cancel: cancel}
 	v.fileLink = s
 	v.Model.SessionID = "other"
+	v.Sync()
+	v.bump(v.signals().overlayRev)
 	ui.Frame()
 	if ctx.Err() == nil || v.fileLink != nil {
 		t.Fatal("navigation kept stale download active")
@@ -91,12 +95,12 @@ func TestFileLinkCancelAndNavigationDiscardLateResults(t *testing.T) {
 
 func TestFileLinkUsesCachedFileAndReportsSystemOpenFailure(t *testing.T) {
 	v := New(layoutModel(), nil, "")
-	var services n.Services
-	ui := n.NewTester(func(c *n.Context) { services = c.Services(); v.View(c) }, 1240, 820)
-	s := &fileLinkState{session: "s", workspace: v.Model.Details["s"].Session.WorkspaceID, epoch: v.Model.ConnectionEpoch, path: "/device/review.mp4", services: services, result: &app.LinkedFile{Path: "/private/cache/review file.mp4", Resource: domain.FileResource{Name: "review file.mp4", MIME: "video/mp4"}}}
+	ui := n.NewTester(v.View, 1240, 820)
+	s := &fileLinkState{session: "s", workspace: v.Model.Details["s"].Session.WorkspaceID, epoch: v.Model.ConnectionEpoch, path: "/device/review.mp4", result: &app.LinkedFile{Path: "/private/cache/review file.mp4", Resource: domain.FileResource{Name: "review file.mp4", MIME: "video/mp4"}}}
 	v.fileLink = s
 	ui.FailOpenURL(errors.New("没有可用的播放器"))
 	v.openLinkedFile(s)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !strings.Contains(s.error, "没有可用的播放器") || v.fileLink != s {
@@ -151,6 +155,7 @@ func TestLinkedPreviewKeepsDocumentsExternalAndOwnsItsSession(t *testing.T) {
 			v.attachmentPreview = preview
 			v.Model.ConnectionEpoch = "other-epoch"
 			ui := n.NewTester(v.View, 1240, 820)
+			v.Sync()
 			ui.Advance(time.Second)
 			if _, ok := ui.Find("附件预览"); ok {
 				t.Fatal("previous connection's preview survived handoff")
@@ -182,11 +187,11 @@ func TestLinkedFileCannotOpenExecutableThroughSpoofedMIME(t *testing.T) {
 	for _, name := range []string{"payload.jar", "payload.command", "payload.app", "payload.workflow", "payload.scpt", "payload.webloc"} {
 		t.Run(name, func(t *testing.T) {
 			v := New(layoutModel(), nil, "")
-			var services n.Services
-			ui := n.NewTester(func(c *n.Context) { services = c.Services(); v.View(c) }, 1240, 820)
-			s := &fileLinkState{session: "s", workspace: v.Model.Details["s"].Session.WorkspaceID, epoch: v.Model.ConnectionEpoch, path: name, services: services, result: &app.LinkedFile{Path: filepath.Join("/private/cache", name), Resource: domain.FileResource{Name: name, MIME: "video/mp4"}}}
+			ui := n.NewTester(v.View, 1240, 820)
+			s := &fileLinkState{session: "s", workspace: v.Model.Details["s"].Session.WorkspaceID, epoch: v.Model.ConnectionEpoch, path: name, result: &app.LinkedFile{Path: filepath.Join("/private/cache", name), Resource: domain.FileResource{Name: name, MIME: "video/mp4"}}}
 			v.fileLink = s
 			v.openLinkedFile(s)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if len(ui.OpenedURLs()) != 0 || ui.HasText("用默认应用打开") {

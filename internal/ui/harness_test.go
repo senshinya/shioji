@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
@@ -55,6 +56,7 @@ func TestSystemProfileBadgeAppearsInDeviceAndSetupLists(t *testing.T) {
 				v.devices, v.deviceSelected, v.deviceTab = true, "local", "agents"
 			}
 			ui := n.NewTester(v.View, 1100, 680)
+			v.Sync()
 			ui.Advance(time.Second)
 			if scenario.firstRun {
 				if err := ui.Click("这台 Mac"); err != nil {
@@ -111,6 +113,7 @@ func TestRunMenuUsesSelectedHarnessCatalogAndHidesUnsupportedControls(t *testing
 	}}
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("运行配置"); err != nil {
 		t.Fatal(err)
@@ -153,8 +156,8 @@ func TestSessionRunMenuAllowsMidSessionHarnessSwitch(t *testing.T) {
 	m.WorkerMinor = protocol.SessionHarnessSwitchMinor
 	m.Readiness = domain.Readiness{HarnessID: "alpha", Harnesses: []domain.HarnessInfo{
 		{ID: "alpha", Name: "Alpha Agent", State: domain.RuntimeReady,
-			Models:      []domain.Model{{ID: "a", Name: "A model", Default: true}},
-			Permissions: []string{"limited"},
+			Models:       []domain.Model{{ID: "a", Name: "A model", Default: true}},
+			Permissions:  []string{"limited"},
 			Capabilities: domain.HarnessCapabilities{AcceptsHandoff: true}},
 		{ID: "beta", Name: "Beta Agent", State: domain.RuntimeReady,
 			Models:            []domain.Model{{ID: "b", Name: "B model", Default: true}},
@@ -184,6 +187,7 @@ func TestSessionRunMenuAllowsMidSessionHarnessSwitch(t *testing.T) {
 
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	if err := ui.Click("运行配置"); err != nil {
@@ -253,6 +257,7 @@ func TestSessionRunMenuCarriesRecentTargetProviderConfigAndPermission(t *testing
 
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	if err := ui.Click("运行配置"); err != nil {
@@ -327,23 +332,24 @@ func TestHarnessColoredAndMonochromeIconSilhouettesMatch(t *testing.T) {
 	renderGlyph := func(slotSize, scale, iconW, iconH float32, token string, colored bool) *image.RGBA {
 		left := (slotSize - iconW) / 2
 		top := (slotSize - iconH) / 2
-		tester := n.NewTester(func(c *n.Context) {
+		tester := n.NewTester(func() {
+			c := n.Current()
 			t := c.Theme()
-			n.Box(c).Size(slotSize, slotSize).Background(n.Hex("#FFFFFF")).Children(func() {
+			n.Box().Style(s.Width(slotSize), s.Height(slotSize), s.Background(s.Hex("#FFFFFF"))).Children(func() {
 				if token == "antigravity" && colored {
-					n.Image(c, assets.AntigravityColor).Absolute().Left(left).Top(top).Size(iconW, iconH).Role(n.RoleNone)
+					n.Image(assets.AntigravityColor).Style(s.Position(s.Absolute), s.Left(left), s.Top(top), s.Width(iconW), s.Height(iconH)).Role(n.RoleNone)
 					return
 				}
 				icon := harnessIcon(domain.HarnessDescriptor{Icon: token})
-				ink := n.Hex("#71717A")
+				ink := s.Hex("#71717A")
 				if colored {
 					if brand, ok := assets.HarnessBrandColor(token, t.Dark); ok {
 						ink = brand
 					}
 				}
-				n.Icon(c, icon).Absolute().Left(left).Top(top).Size(iconW, iconH).TextColor(ink).Role(n.RoleNone)
+				n.Icon(icon).Style(s.Position(s.Absolute), s.Left(left), s.Top(top), s.Width(iconW), s.Height(iconH), s.TextColor(ink)).Role(n.RoleNone)
 			})
-		}, int(slotSize), int(slotSize))
+		}, slotSize, slotSize)
 		tester.SetScale(scale)
 		tester.Frame()
 		return tester.Image()

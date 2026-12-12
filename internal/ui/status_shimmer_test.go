@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -50,14 +51,15 @@ func TestAttachedRuntimeMetadataSweepsWithItsStatus(t *testing.T) {
 			d.Items = append(d.Items, item)
 			d.Turns[0].StartedAt = nil
 			var elapsedStart *time.Time
-			ui := n.NewTester(func(c *n.Context) {
+			ui := n.NewTester(func() {
+				c := n.Current()
 				if elapsedStart == nil {
 					elapsedStart = new(c.Now().Add(-34 * time.Second))
 					d.Turns[0].StartedAt = elapsedStart
 					v.Model.Details["s"] = d
 				}
-				n.Column(c).Fill().Padding(12).Background(c.Theme().Background).Children(func() {
-					v.contextCompactionItem(c, c.Theme(), item)
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Background(s.Palette.Background)).Children(func() {
+					v.contextCompactionItem(c.Theme(), item)
 				})
 			}, 480, 54)
 			ui.SetDark(dark)
@@ -67,7 +69,7 @@ func TestAttachedRuntimeMetadataSweepsWithItsStatus(t *testing.T) {
 				t.Fatal("missing compaction timer")
 			}
 			font := n.Font{Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
-			width, _ := n.ShapeText("35 秒", font, 0).Size()
+			width := n.ShapeText("35 秒", fontStyleAttr(font), 0).Width
 			clock.X, clock.W = clock.X+width-11, 11
 			probe(t, ui, glyph(t, ui, item.Name, false), clock)
 		})
@@ -85,6 +87,7 @@ func TestAttachedRuntimeMetadataSweepsWithItsStatus(t *testing.T) {
 			d.Works[0].StartedAt = new(ui.Now().Add(-35 * time.Second))
 			d.Works[1].StartedAt = new(ui.Now().Add(-46 * time.Second))
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.SetDark(dark)
 			ui.Advance(time.Second)
 			ui.Frame()

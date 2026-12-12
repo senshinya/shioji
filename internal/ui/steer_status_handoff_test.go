@@ -22,6 +22,7 @@ func TestSteerConfirmationRetainsThePaintedStatusRow(t *testing.T) {
 			started := ui.Now().Add(-time.Minute)
 			detail.Turns[0].StartedAt = &started
 			v.Model.Details["s"] = detail
+			v.Sync()
 			ui.Frame()
 			feedbackClick(t, ui, "消息输入")
 			ui.Type("追加一项检查")
@@ -71,7 +72,8 @@ func TestSteerConfirmationRetainsThePaintedStatusRow(t *testing.T) {
 				first, second = event, receipt
 			}
 			first()
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 			snapshot("first-confirmation")
 			if firstInk := homeStatusInk(ui.Image(), area); firstInk < inkBefore*8/10 {
 				t.Errorf("caption flashed on confirmation: ink before=%d after=%d", inkBefore, firstInk)

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/app"
@@ -78,6 +79,7 @@ func TestTailnetValuesAlignWithControlOuterEdgeAndCompactHeading(t *testing.T) {
 			v.welcome = nil
 		}
 		ui := n.NewTester(v.View, 1280, 800)
+		v.Sync()
 		ui.Advance(time.Second)
 		input, _ := ui.Find("Tailnet 节点名称")
 		for _, name := range []string{"Tailscale", "浏览器授权"} {
@@ -119,15 +121,16 @@ func TestTailnetAuthorizationSharesLabelBaseline(t *testing.T) {
 					m.Tailnet = tailnet.Snapshot{State: "NeedsLogin", Authorizing: true, OperationID: "join", AuthURL: "https://login.tailscale.com/a/invalid-fixture"}
 				}
 				family := ""
-				ui := n.NewTester(func(c *n.Context) { family = c.Theme().Font; v.View(c) }, 1280, 800)
+				ui := n.NewTester(func() { c := n.Current(); family = c.Theme().Font; v.View() }, 1280, 800)
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Advance(time.Second)
 				baseline := func(text string, size float32) float32 {
 					r, ok := ui.Find(text)
 					if !ok {
 						t.Fatal(text)
 					}
-					line := n.ShapeRichTextWith([]n.Span{{Text: text}}, n.Font{Family: family, Size: size, Weight: 400}, n.TextShape{LineHeight: 20}).Lines()[0]
+					line := n.ShapeText(text, s.Of(s.Font(family), s.FontSize(size), s.FontWeight(400), s.FixedLineHeight(20)), 0).Lines[0]
 					return r.Y + (r.H-20)/2 + line.Baseline
 				}
 				left, right := baseline("授权方式", 13), baseline(caption, 12)
@@ -147,6 +150,7 @@ func TestTailnetAddressAndInboundRowsShareRhythm(t *testing.T) {
 		v.devices = true
 		v.deviceSelected = "tailnet"
 		ui := n.NewTester(v.View, 1280, 800)
+		v.Sync()
 		ui.Advance(time.Second)
 		network, ok := ui.Find("Tailnet 地址")
 		if !ok {

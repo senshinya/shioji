@@ -22,7 +22,7 @@ func TestHomeStatusShowsGitPreparationInTheSameRow(t *testing.T) {
 			v, ui := readySendFixture(t, true)
 			ui.SetDark(stage.phase == "switchBranch")
 			if stage.phase == "switchBranch" {
-				ui.SetSize(900, 740)
+				ui.Resize(900, 740)
 				ui.SetPreferences(n.Preferences{ReduceMotion: true})
 			}
 			job := sendFromFixture(t, v, ui)
@@ -34,6 +34,7 @@ func TestHomeStatusShowsGitPreparationInTheSameRow(t *testing.T) {
 			in := job.Input.(domain.Submission)
 			initial := domain.Operation{ID: in.OperationID, State: domain.OperationPreparing}
 			v.Model.ApplyOperation(initial)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(500 * time.Millisecond)
 			if !ui.HasText("正在准备环境") {
@@ -47,6 +48,7 @@ func TestHomeStatusShowsGitPreparationInTheSameRow(t *testing.T) {
 			// A delayed initial receipt must not erase a more specific journal event.
 			ack, _ := json.Marshal(initial)
 			job.Apply(v.Model, ack, nil)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(500 * time.Millisecond)
 			after, ok := ui.Find(stage.caption)
@@ -61,6 +63,7 @@ func TestHomeStatusShowsGitPreparationInTheSameRow(t *testing.T) {
 			v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, session)
 			accepted, _ := json.Marshal(domain.Operation{ID: in.OperationID, SessionID: session.ID, State: domain.OperationAccepted})
 			job.Apply(v.Model, accepted, nil)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(500 * time.Millisecond)
 			if !ui.HasText("正在准备会话") || ui.HasText(stage.caption) {
@@ -126,7 +129,8 @@ func TestHomeStatusHandoffKeepsPaintedStatus(t *testing.T) {
 						Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning, StartedAt: &started}}}
 					v.Model.ApplyOperation(domain.Operation{ID: in.OperationID, SessionID: session.ID, State: domain.OperationConfirmed})
 				}
-				ui.Frame()
+				v.Sync()
+				ui.Render()
 				after, ok := ui.Find(stage.after)
 				if !ok || before.X != after.X || before.Y != after.Y {
 					t.Errorf("%s → %s moved its anchor: before=%+v after=%+v", stage.before, stage.after, before, after)
@@ -163,7 +167,7 @@ func TestHomeStatusHandoffKeepsPaintedStatus(t *testing.T) {
 					// in; changing the shader box must not slice it off midway.
 					for i := 0; i < 2; i++ {
 						capture()
-						ui.Advance(time.Second / 60)
+						ui.Frame()
 					}
 					if tailInk := homeStatusInk(ui.Image(), tail); tailInk < oldTail/3 {
 						t.Errorf("outgoing preparation label clipped before fading: old=%d at33ms=%d", oldTail, tailInk)

@@ -11,6 +11,7 @@ import (
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -468,25 +469,49 @@ func (v *View) inspector(t *n.Theme, drawer bool, width, limit float32) {
 		return 0
 	}, motionAnimation(200*time.Millisecond))
 
-	n.Effect(func() {
+	type closingState struct {
+		set  bool
+		kind string
+	}
+	n.Watch(func() closingState {
 		v.signals().inspectorRev.Get()
 		_, _, _, split, first, _, _, _, _, _ := computeLayout()
 		if split {
-			closingKind.Set(otherInspectorView(first))
-		} else if extent.Get() <= .01 {
-			closingKind.Set("")
+			return closingState{set: true, kind: otherInspectorView(first)}
+		}
+		if extent.Get() <= .01 {
+			return closingState{set: true, kind: ""}
+		}
+		return closingState{}
+	}, func(st, _ closingState) {
+		if st.set {
+			closingKind.Set(st.kind)
 		}
 	})
 
 	panel.Children(func() {
-		n.Dynamic(func() {
+		type topPaneKey struct {
+			kind      string
+			tabs      string
+			draggable bool
+			width     float32
+		}
+		n.DynamicOn(func() topPaneKey {
 			v.signals().inspectorRev.Get()
-			plan, hasTasks, _, _, _, topKind, tabs, _, _, _ := computeLayout()
+			_, hasTasks, _, _, _, topKind, tabs, _, _, _ := computeLayout()
 			curWidth := width
 			if v.Model.InspectorWidth > 0 {
 				curWidth = min(max(v.Model.InspectorWidth, inspectorMinWidth), min(limit, inspectorMaxWidth))
 			}
-			v.inspectorPane(c.Theme(), state, plan, "top", topKind, tabs, hasTasks || len(tabs) > 1, mainToolbarHeight, curWidth, applyDrop)
+			return topPaneKey{
+				kind:      topKind,
+				tabs:      strings.Join(tabs, ","),
+				draggable: hasTasks || len(tabs) > 1,
+				width:     curWidth,
+			}
+		}, func(k topPaneKey) {
+			plan, _, _, _, _, _, tabs, _, _, _ := computeLayout()
+			v.inspectorPane(n.Untrack(c.Theme), state, plan, "top", k.kind, tabs, k.draggable, mainToolbarHeight, k.width, applyDrop)
 		})
 
 		bottom := n.Column().Key("inspector-bottom").Style(
@@ -503,9 +528,15 @@ func (v *View) inspector(t *n.Theme, drawer bool, width, limit float32) {
 			return !split
 		})
 		bottom.Children(func() {
-			n.Dynamic(func() {
+			type bottomPaneKey struct {
+				show  bool
+				split bool
+				kind  string
+				width float32
+			}
+			n.DynamicOn(func() bottomPaneKey {
 				v.signals().inspectorRev.Get()
-				plan, _, _, split, first, topKind, _, _, _, _ := computeLayout()
+				_, _, _, split, first, topKind, _, _, _, _ := computeLayout()
 				curWidth := width
 				if v.Model.InspectorWidth > 0 {
 					curWidth = min(max(v.Model.InspectorWidth, inspectorMinWidth), min(limit, inspectorMaxWidth))
@@ -513,15 +544,28 @@ func (v *View) inspector(t *n.Theme, drawer bool, width, limit float32) {
 				if !split {
 					ck := closingKind.Get()
 					if extent.Get() > .01 && ck != "" {
-						if ck != topKind {
-							v.inspectorPane(c.Theme(), state, plan, "bottom", ck, []string{ck}, true, 36, curWidth, nil)
+						k := ck
+						if ck == topKind {
+							k = ""
 						}
-						n.Column().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Height(1), style.Background(style.Palette.Border)).PassThrough(true)
+						return bottomPaneKey{show: true, split: false, kind: k, width: curWidth}
 					}
+					return bottomPaneKey{}
+				}
+				return bottomPaneKey{show: true, split: true, kind: otherInspectorView(first), width: curWidth}
+			}, func(k bottomPaneKey) {
+				if !k.show {
 					return
 				}
-				kind := otherInspectorView(first)
-				v.inspectorPane(c.Theme(), state, plan, "bottom", kind, []string{kind}, true, 36, curWidth, applyDrop)
+				plan, _, _, _, _, _, _, _, _, _ := computeLayout()
+				if !k.split {
+					if k.kind != "" {
+						v.inspectorPane(n.Untrack(c.Theme), state, plan, "bottom", k.kind, []string{k.kind}, true, 36, k.width, nil)
+					}
+					n.Column().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Height(1), style.Background(style.Palette.Border)).PassThrough(true)
+					return
+				}
+				v.inspectorPane(n.Untrack(c.Theme), state, plan, "bottom", k.kind, []string{k.kind}, true, 36, k.width, applyDrop)
 				n.Column().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Height(1), style.Background(style.Palette.Border)).PassThrough(true)
 
 				grip := n.Column().Key("task-panel-resize").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Height(6), style.Cursor(style.CursorResizeNS)).Focusable().Role(n.RoleSplitter).Label("调整侧栏分区高度")
@@ -845,6 +889,7 @@ func (v *View) inspectorPane(t *n.Theme, state *changesState, plan *domain.Plan,
 							n.Animate(&n.Transition{
 								Animation: motionAnimation(260 * time.Millisecond),
 								Position:  true,
+								Pose:      true,
 								Colors:    true,
 							}),
 						)
@@ -925,7 +970,7 @@ func (v *View) inspectorTaskList(t *n.Theme, state *changesState, plan *domain.P
 		case "running", "in_progress":
 			status, color = "进行中", style.Palette.Text
 		}
-		font := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400}
+		font := n.Font{Family: n.Untrack(c.Theme).Font, Size: transcriptCaptionSize, Weight: 400}
 		n.Row().Style(style.Width(style.Fill), style.Padding(8, 12), style.Gap(8), style.Align(style.Baseline)).Label(status + "：" + step.Text).Children(func() {
 			switch step.Status {
 			case "running", "in_progress":

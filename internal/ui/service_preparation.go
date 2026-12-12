@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,7 +24,7 @@ func serviceSpinner(label string, font n.Font, color s.Color) n.Element {
 	c := n.Current()
 	m := inlineFontMetrics(label, font)
 	started := c.Now()
-	reduced := c.Preferences().ReduceMotion
+	reduced := n.Untrack(c.Preferences).ReduceMotion
 	return n.RichText(func() {
 		n.Box().Style(
 			s.Width(14),
@@ -94,15 +95,17 @@ func (v *View) acceptServicePreparation(p *app.ServicePreparation) {
 	v.sshCheck = sshPreparing
 	v.retireSSHSetupTerminal()
 	now := v.frameTime
-	if c := n.Current(); c != nil {
+	if c := n.TryCurrent(); c != nil {
 		now = c.Now()
 	}
 	v.preparationUI(p).next = now
 	if v.Saver != nil {
 		v.queueState()
 	}
-	v.Sync()
-	v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+	v.post(func() {
+		v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+		v.Sync()
+	})
 }
 
 func servicePreparationCaption(p *app.ServicePreparation) string {
@@ -157,15 +160,17 @@ func (v *View) retryServicePreparation() {
 	}
 	p.Message = ""
 	now := v.frameTime
-	if c := n.Current(); c != nil {
+	if c := n.TryCurrent(); c != nil {
 		now = c.Now()
 	}
 	v.preparationUI(p).next = now
 	if v.Saver != nil {
 		v.queueState()
 	}
-	v.Sync()
-	v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+	v.post(func() {
+		v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+		v.Sync()
+	})
 }
 
 func (v *View) requestServicePreparation(p *app.ServicePreparation, action string) {
@@ -189,7 +194,7 @@ func (v *View) requestServicePreparation(p *app.ServicePreparation, action strin
 	job := app.Job{Method: "$device.prepare-service", Input: app.PrepareService{Action: action, Preparation: in}, Prepare: prepare, Apply: func(m *app.Model, b json.RawMessage, err error) {
 		u.pending = false
 		now := v.frameTime
-		if c := n.Current(); c != nil {
+		if c := n.TryCurrent(); c != nil {
 			now = c.Now()
 		}
 		u.next = now.Add(time.Second)
@@ -275,7 +280,22 @@ func (v *View) syncServicePreparation() {
 			v.sshCheck = sshPreparing
 		}
 	}
-	for _, p := range v.Model.ServicePreparations {
+	ordered := make([]*app.ServicePreparation, 0, len(v.Model.ServicePreparations))
+	current := v.currentServicePreparation()
+	if current != nil {
+		ordered = append(ordered, current)
+	}
+	keys := make([]string, 0, len(v.Model.ServicePreparations))
+	for id, p := range v.Model.ServicePreparations {
+		if p != nil && p != current {
+			keys = append(keys, id)
+		}
+	}
+	slices.Sort(keys)
+	for _, id := range keys {
+		ordered = append(ordered, v.Model.ServicePreparations[id])
+	}
+	for _, p := range ordered {
 		u := v.preparationUI(p)
 		if u.pending {
 			continue
@@ -338,8 +358,7 @@ func (v *View) sshServiceContent(t *n.Theme) {
 	loadingSig := n.NewSignal(initState.loading)
 	visibleSig := n.NewSignal(initState.caption != "")
 
-	n.Effect(func() {
-		st := compute()
+	n.Watch(compute, func(st, _ sshServiceState) {
 		loadingSig.Set(st.loading)
 		visibleSig.Set(st.caption != "")
 		if st.caption != "" {

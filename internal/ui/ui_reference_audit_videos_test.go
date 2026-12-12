@@ -48,6 +48,7 @@ func TestUIReferenceAuditMotionVideos(t *testing.T) {
 		tester := n.NewTester(macViewWithTrafficLights(v), 1280, 800)
 		tester.SetDark(true)
 		tester.SetScale(1)
+		v.Sync()
 		tester.Advance(500 * time.Millisecond)
 
 		const fps = 60
@@ -64,15 +65,19 @@ func TestUIReferenceAuditMotionVideos(t *testing.T) {
 			case 118: // 1.97s: morph Floating Capsule Rail -> Expanded Unified Right Inspector
 				v.selectUnifiedInspectorTab("s-unread-claude", "changes")
 				m.Inspectors["s-unread-claude"] = true
+				v.Sync()
 				tester.Frame()
 			case 150: // 2.50s: widen right inspector (⤢)
 				v.inspectorWide = true
+				v.Sync()
 				tester.Frame()
 			case 182: // 3.03s: restore default width (⤢)
 				v.inspectorWide = false
+				v.Sync()
 				tester.Frame()
 			case 248: // 4.13s: close right inspector -> morph back to Floating Capsule Rail
 				m.Inspectors["s-unread-claude"] = false
+				v.Sync()
 				tester.Frame()
 			}
 
@@ -81,6 +86,7 @@ func TestUIReferenceAuditMotionVideos(t *testing.T) {
 				v.resizingSidebar = frame < 108
 				p := float64(frame-76) / 32.0
 				m.SidebarWidth = float32(256 + 84*math.Sin(2*math.Pi*p))
+				v.Sync()
 				tester.Frame()
 			}
 			// Smooth live drag-resize on right inspector: frames 208..238 (340 -> 470 -> 340)
@@ -88,6 +94,7 @@ func TestUIReferenceAuditMotionVideos(t *testing.T) {
 				v.resizingInspector = frame < 238
 				p := float64(frame-208) / 30.0
 				m.InspectorWidth = float32(340 + 130*math.Sin(math.Pi*p))
+				v.Sync()
 				tester.Frame()
 			}
 
@@ -108,6 +115,7 @@ func TestUIReferenceAuditMotionVideos(t *testing.T) {
 		tester := n.NewTester(macViewWithTrafficLights(v), 1280, 800)
 		tester.SetDark(true)
 		tester.SetScale(1)
+		v.Sync()
 		tester.Advance(500 * time.Millisecond)
 
 		setSessionStatus := func(id string, status domain.ExecutionState, updated time.Time) {
@@ -128,14 +136,17 @@ func TestUIReferenceAuditMotionVideos(t *testing.T) {
 			switch frame {
 			case 20: // 0.33s: expand "展开其余 1 项" in 待我处理
 				v.sidebarNeedsExpanded = true
+				v.Sync()
 				tester.Frame()
 			case 52: // 0.87s: resolve pending request on DeepSeek 成本压测 (待我处理 -> 进行中)
 				delete(m.Details, "s-needs-2")
 				setSessionStatus("s-needs-2", domain.ExecutionRunning, now.Add(-5*time.Second))
+				v.Sync()
 				tester.Frame()
 			case 90: // 1.50s: complete MyGo 列表虚拟化回归 (进行中 -> 今天 unread colored Claude)
 				setSessionStatus("s-work-1", domain.ExecutionCompleted, now.Add(-2*time.Second))
 				m.CompletedReplies["s-work-1"] = app.CompletedReply{TurnID: "tw1", Unread: true}
+				v.Sync()
 				tester.Frame()
 			case 128: // 2.13s: click unread MyGo 列表虚拟化回归 & AGY 附件同步校验 -> smooth fade to gray
 				v.readCompletedReply("s-work-1")
@@ -147,6 +158,7 @@ func TestUIReferenceAuditMotionVideos(t *testing.T) {
 					Session:  domain.Session{ID: "s-read-codex", WorkspaceID: "ws-mobile", Title: "历史修改散沙退场优化", HarnessID: "codex", Status: domain.ExecutionRunning},
 					Requests: []domain.PendingRequest{{ID: "req-codex-new", SessionID: "s-read-codex", State: "pending"}},
 				}
+				v.Sync()
 				tester.Frame()
 			}
 			tester.Advance(step)

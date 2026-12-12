@@ -34,7 +34,7 @@ type workerMigrationUI struct {
 }
 
 func migrationNow() time.Time {
-	if c := n.Current(); c != nil {
+	if c := n.TryCurrent(); c != nil {
 		return c.Now()
 	}
 	return time.Now()

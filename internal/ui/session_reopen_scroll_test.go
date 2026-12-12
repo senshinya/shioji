@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	n "github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 	"shioji/internal/app"
 	"shioji/internal/domain"
 )
@@ -29,8 +29,9 @@ func TestSessionReopenPositionsCachedHistoryBeforeHydration(t *testing.T) {
 				m.Details["s"] = d
 				m.Snapshot.Sessions[0] = d.Session
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Frame()
-				v.lists["s"].ScrollTo(8, n.Start)
+				v.lists["s"].ScrollTo(8, s.Start)
 				ui.Frame()
 				ui.Advance(time.Second)
 				if v.lists["s"].AtEnd() {
@@ -53,6 +54,7 @@ func TestSessionReopenPositionsCachedHistoryBeforeHydration(t *testing.T) {
 				} else {
 					v.navigateSession("s", "w")
 				}
+				v.Sync()
 				ui.Frame()
 				firstAtEnd := v.lists["s"].AtEnd()
 				latest, present := ui.Find("进度 35")
@@ -64,6 +66,7 @@ func TestSessionReopenPositionsCachedHistoryBeforeHydration(t *testing.T) {
 						if frame == 30 {
 							delete(m.HistoryReads, "s")
 							m.HistoryOpenings["s"] = true
+							v.Sync()
 							ui.Frame()
 						}
 						ui.Advance(time.Second / 30)
@@ -86,11 +89,12 @@ func TestParallelReopenPositionsCachedHistoryBeforeHydration(t *testing.T) {
 	m.Snapshot.Sessions = append(m.Snapshot.Sessions, other)
 	m.Details[other.ID] = domain.SessionDetail{Session: other}
 	v.navigateSession(other.ID, "w")
+	v.Sync()
 	ui.Frame()
 	v.openParallel("s")
 	ui.Frame()
 	ui.Advance(time.Second)
-	v.secondary.lists["s"].ScrollTo(8, n.Start)
+	v.secondary.lists["s"].ScrollTo(8, s.Start)
 	ui.Frame()
 	ui.Advance(time.Second)
 	if v.secondary.lists["s"].AtEnd() {
@@ -103,7 +107,7 @@ func TestParallelReopenPositionsCachedHistoryBeforeHydration(t *testing.T) {
 	if !v.secondary.lists["s"].AtEnd() {
 		t.Fatal("reopened secondary pane restored its old reading position")
 	}
-	v.secondary.lists["s"].ScrollTo(8, n.Start)
+	v.secondary.lists["s"].ScrollTo(8, s.Start)
 	ui.Frame()
 	ui.Advance(time.Second)
 	before, _ := v.secondary.lists["s"].Visible()
@@ -118,13 +122,14 @@ func TestParallelReopenPositionsCachedHistoryBeforeHydration(t *testing.T) {
 
 func TestCurrentSessionRefreshKeepsReadingPosition(t *testing.T) {
 	v, ui := progressFollowFixture()
-	v.lists["s"].ScrollTo(8, n.Start)
+	v.lists["s"].ScrollTo(8, s.Start)
 	ui.Frame()
 	ui.Advance(time.Second)
 	before := v.historyRowBounds["progress-9"]
 	v.navigateSession("s", "w")
 	ui.Frame()
 	v.Model.ConnectionEpoch = "reconnected"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	after := v.historyRowBounds["progress-9"]

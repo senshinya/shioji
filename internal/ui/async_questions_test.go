@@ -26,7 +26,8 @@ func TestAsyncQuestionUsesNativeChoicesAndAnIndependentSubmission(t *testing.T) 
 	m.Details["s"] = d
 	m.Drafts["session:s"] = "While awake"
 	c := app.NewController("")
-	ui := n.NewTester(New(m, c, "").View, 980, 790)
+	v := New(m, c, "")
+	ui := n.NewTester(v.View, 980, 790)
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "async-question.png")
 	if err := ui.Click("While awake"); err != nil {
@@ -47,6 +48,7 @@ func TestAsyncQuestionUsesNativeChoicesAndAnIndependentSubmission(t *testing.T) 
 	}
 	d.Items = append(d.Items, domain.Item{ID: "input:" + reply.OperationID, Kind: "user", Text: reply.Text, ReplyTo: "question", Status: "sent", Final: true})
 	m.Details["s"] = d
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("已回答") || ui.HasText("提交答案") {
 		t.Fatal("confirmed answer did not settle the original card")

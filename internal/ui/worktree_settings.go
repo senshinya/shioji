@@ -195,6 +195,18 @@ func (v *View) workspaceWorktreeTab(t *n.Theme, e *workspaceEditor) {
 	warnColor := style.LightDark(style.Hex("#b45309"), style.Hex("#fbbf24"))
 
 	pathsSig := v.stringSignal("wt-prewarm-paths:"+e.Workspace.ID, &st.PrewarmPathsText)
+	if parsed := parsePrewarmPathsText(st.PrewarmPathsText); len(parsed) > 0 || policy.PrewarmEnabled {
+		policy.PrewarmPaths = parsed
+		policy.PrewarmEnabled = len(parsed) > 0
+	}
+	n.Watch(v.signals().workspaceEditorRev.Get, func(_, _ uint64) {
+		parsed := parsePrewarmPathsText(st.PrewarmPathsText)
+		policy.PrewarmPaths = parsed
+		policy.PrewarmEnabled = len(parsed) > 0
+		if pathsSig.Peek() != st.PrewarmPathsText {
+			pathsSig.Set(st.PrewarmPathsText)
+		}
+	})
 	autoCleanSig := v.boolSignal("wt-auto-cleanup:"+e.Workspace.ID, &policy.AutoCleanup)
 	idleDaysSig := n.NewSignal(policy.IdleDays)
 	busyFn := func() bool {

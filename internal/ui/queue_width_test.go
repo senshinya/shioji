@@ -21,6 +21,7 @@ func TestQueuePreviewUsesHiddenActionsSpaceAndRestoresHoveredControls(t *testing
 			q.Items[0].Input.Text = text
 			v.Model.SetQueue(q)
 			v.Model.QueueExpanded["s"] = true
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			viewport, _ := ui.Find("待发送消息列表")
@@ -35,7 +36,7 @@ func TestQueuePreviewUsesHiddenActionsSpaceAndRestoresHoveredControls(t *testing
 			if math.Abs(float64(left-right)) > .5 {
 				t.Error("hidden actions still reserve space instead of matching row insets", left, right, rest)
 			}
-			ui.Move(rest.X+40, rest.Y+rest.H/2)
+			ui.MoveTo(n.Point{X: rest.X + 40, Y: rest.Y + rest.H/2})
 			ui.Advance(180 * time.Millisecond)
 			hovered, _ := ui.Find(text)
 			send, _ := ui.Find("立即发送待发消息 1")
@@ -44,19 +45,19 @@ func TestQueuePreviewUsesHiddenActionsSpaceAndRestoresHoveredControls(t *testing
 			if hovered.X != rest.X || hovered.Y != rest.Y || hovered.W >= rest.W-60 || hovered.X+hovered.W > send.X-2.5 || math.Abs(float64(remove.X+remove.W-rest.X-rest.W)) > .5 {
 				t.Error("hover does not restore the original controls without shifting the row", rest, hovered, send, remove)
 			}
-			ui.Move(0, 0)
+			ui.MoveTo(n.Point{X: 0, Y: 0})
 			ui.Advance(50 * time.Millisecond)
 			partial, _ := ui.Find(text)
 			if partial.W <= hovered.W || partial.W >= rest.W {
 				t.Error("pointer exit jumps instead of returning the text width", hovered, partial, rest)
 			}
-			ui.Move(rest.X+40, rest.Y+rest.H/2)
+			ui.MoveTo(n.Point{X: rest.X + 40, Y: rest.Y + rest.H/2})
 			ui.Advance(180 * time.Millisecond)
 			reversed, _ := ui.Find(text)
 			if math.Abs(float64(reversed.W-hovered.W)) > .5 {
 				t.Error("reversing hover does not settle at the control layout", reversed, hovered)
 			}
-			ui.Move(0, 0)
+			ui.MoveTo(n.Point{X: 0, Y: 0})
 			ui.Advance(180 * time.Millisecond)
 			back, _ := ui.Find(text)
 			if math.Abs(float64(back.W-rest.W)) > .5 {

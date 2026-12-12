@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -32,6 +33,7 @@ func TestAutomaticCompactionOwnsLiveProgressAndElapsed(t *testing.T) {
 	d.Items[1].Final, d.Items[1].Status, d.Items[1].Name = true, "completed", "上下文已压缩"
 	d.Items = append(d.Items, domain.Item{ID: "reply", Kind: "assistant", TurnID: "t", Text: "继续回复"})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("正在回复") || !ui.HasText("上下文已压缩") {
@@ -63,7 +65,7 @@ func TestInactiveCompactionDoesNotHideCurrentProgress(t *testing.T) {
 				d.Items = append(d.Items, domain.Item{ID: "reply", Kind: "assistant", TurnID: "t", Text: "继续回复"})
 			}
 			v.Model.Details["s"] = d
-			ui := n.NewTester(func(c *n.Context) { v.turnFooter(c, c.Theme(), d.Turns[0]) }, 620, 100)
+			ui := n.NewTester(func() { c := n.Current(); v.turnFooter(c.Theme(), d.Turns[0]) }, 620, 100)
 			if !ui.HasText("进行中") && !ui.HasText("正在回复") {
 				t.Fatal("inactive compression hides current-turn activity", ui.Texts())
 			}
@@ -87,18 +89,26 @@ func TestNativeCompactionClockAndSingleStatus(t *testing.T) {
 					d.Items = nil // Accepted turn, source item has not arrived yet.
 				}
 				v.Model.Details["s"] = d
-				ui := n.NewTester(func(c *n.Context) {
-					n.Column(c).Fill().Padding(20).Background(c.Theme().Background).Children(func() {
-						for _, row := range v.contextRows(v.transcriptRows(d.Items)) {
-							v.item(c.Key(row.key), c.Theme(), row.item)
-						}
-						if !manual {
-							v.turnFooter(c, c.Theme(), d.Turns[0])
-						}
+				ui := n.NewTester(func() {
+					v.capturePost()
+					c := n.Current()
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Background(s.Palette.Background)).Children(func() {
+						n.Dynamic(func() {
+							v.transcriptRev("s").Get()
+							th := c.Theme()
+							cur := v.Model.Details["s"]
+							for _, row := range v.contextRows(v.transcriptRows(cur.Items)) {
+								v.item(th, row.item)
+							}
+							if !manual && len(cur.Turns) > 0 {
+								v.turnFooter(th, cur.Turns[0])
+							}
+						})
 					})
 				}, 620, 130)
 				ui.SetDark(dark)
 				start = ui.Now().Add(-13*time.Minute - 51*time.Second)
+				v.Sync()
 				ui.Frame()
 				ui.Advance(250 * time.Millisecond)
 				saveNativeSkillImage(t, ui, fmt.Sprintf("compaction-manual-%v-dark-%v.png", manual, dark))
@@ -119,6 +129,7 @@ func TestNativeCompactionClockAndSingleStatus(t *testing.T) {
 					// Adopt the actual source item without replacing the elapsed origin.
 					d.Items = []domain.Item{{ID: "source-item", Kind: "activity", Presentation: "compaction", TurnID: "t", Name: "正在压缩上下文", Status: "running"}}
 					v.Model.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 					adopted, ok := ui.Find("运行时长")
 					if !ok || adopted != clock {
@@ -128,6 +139,7 @@ func TestNativeCompactionClockAndSingleStatus(t *testing.T) {
 				clock, _ = ui.Find("运行时长")
 				before = contextPixels(ui, clock)
 				v.Model.ConnectionEpoch = "reconnected"
+				v.Sync()
 				ui.Frame()
 				if !bytes.Equal(before, contextPixels(ui, clock)) {
 					t.Error("reconnecting resets the existing compression clock")
@@ -136,6 +148,7 @@ func TestNativeCompactionClockAndSingleStatus(t *testing.T) {
 					accepted := ui.Now()
 					d.Items = append(d.Items, domain.Item{ID: "inserted", Kind: "user", TurnID: "t", Text: "继续插入", SentAt: &accepted, Final: true})
 					v.Model.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 					if bytes.Equal(before, contextPixels(ui, clock)) {
 						t.Error("compression bypasses the accepted insertion's elapsed reset")
@@ -146,6 +159,7 @@ func TestNativeCompactionClockAndSingleStatus(t *testing.T) {
 					d.Items[i].SentAt = nil
 				}
 				v.Model.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 				if _, ok := ui.Find("运行时长"); ok {
 					t.Error("unknown worker time is fabricated from UI mount time")

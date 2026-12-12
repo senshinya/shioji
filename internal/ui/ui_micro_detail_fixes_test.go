@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -57,13 +58,14 @@ func TestDeviceTabActionLabelIsHorizontallyCentered(t *testing.T) {
 	v.deviceSelected = "air"
 	ui := n.NewTester(v.View, 1100, 760)
 	ui.SetScale(2)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	btn, ok := ui.Find("重新连接设备")
 	if !ok {
 		t.Fatal("missing 重新连接设备 button")
 	}
-	ui.Move(btn.X+btn.W/2, btn.Y+btn.H/2)
+	ui.MoveTo(n.Point{X: btn.X + btn.W/2, Y: btn.Y + btn.H/2})
 	ui.Advance(200 * time.Millisecond)
 
 	left, right, found := testInkHorizontalMargins(ui.Image(), btn, 2)
@@ -107,10 +109,10 @@ func TestWorkspaceFileTreeNonDirectoryAlignedWithDirectory(t *testing.T) {
 		{Name: "internal", Path: "internal", IsDir: true},
 		{Name: "main.go", Path: "main.go", IsDir: false, GitStatus: "M"},
 	}
-	ui := n.NewTester(func(c *n.Context) {
-		th := applyAppearance(c, m.Preferences)
-		n.Column(c).Fill().Children(func() {
-			v.workspaceFilesView(c, th, st, 320)
+	ui := n.NewTester(func() {
+		th := applyAppearance(m.Preferences)
+		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			v.workspaceFilesView(th, st, 320)
 		})
 	}, 320, 400)
 	ui.SetScale(2)
@@ -142,13 +144,14 @@ func TestWorktreeDaySegmentKeepsActiveLabelVisible(t *testing.T) {
 		Workspace: ws,
 		Worktree:  &workspaceWorktreeState{Loaded: true, Status: protocol.WorktreeStatusResult{}},
 	}
-	ui := n.NewTester(func(c *n.Context) {
-		th := applyAppearance(c, m.Preferences)
-		n.Column(c).Fill().Padding(24).Children(func() {
-			v.workspaceWorktreeTab(c, th, v.workspaceEditor)
+	ui := n.NewTester(func() {
+		th := applyAppearance(m.Preferences)
+		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(24)).Children(func() {
+			v.workspaceWorktreeTab(th, v.workspaceEditor)
 		})
 	}, 700, 320)
 	ui.SetScale(2)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	b30, ok := ui.Find("30 天")
@@ -176,6 +179,7 @@ func TestWorkerWaitingButtonsKeepGap(t *testing.T) {
 	v.deviceSelected = "local"
 	v.deviceTab = "settings"
 	ui := n.NewTester(v.View, 1100, 760)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	b1, ok1 := ui.Find("取消执行服务更新")
@@ -194,6 +198,7 @@ func TestArchiveSearchClearButtonFitsInsideInputBorder(t *testing.T) {
 	v.openArchive()
 	v.archive.query = "test"
 	ui := n.NewTester(v.View, 1100, 760)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	clearBtn, ok := ui.Find("清除归档搜索")
@@ -223,6 +228,7 @@ func TestGitComposerTopAndBottomTextIncludingIconsMatch(t *testing.T) {
 
 	ui := n.NewTester(v.View, 1140, 720)
 	ui.SetScale(2)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	frame, ok := ui.Find("消息编辑器")
@@ -270,6 +276,7 @@ func TestComposerTabBadgeAlignsWithFirstLine(t *testing.T) {
 	m.PromptSuggestions = map[string]string{"s": "检查 Tab 徽章与首行文本居中对齐"}
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1140, 720)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	frame, ok1 := ui.Find("消息编辑器")
@@ -300,6 +307,7 @@ func TestHistoryEditorConfirmButtonHasSymmetricCornerInset(t *testing.T) {
 
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1140, 720)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	panel, ok1 := ui.Find("历史消息编辑器")

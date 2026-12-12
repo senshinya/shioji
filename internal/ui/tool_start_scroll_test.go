@@ -20,6 +20,7 @@ func TestToolPhaseChangeAtBottomKeepsReadingPosition(t *testing.T) {
 		d := v.Model.Details["s"]
 		d.Items = append(d.Items, domain.Item{ID: "tool", TurnID: "turn", Kind: "tool", Presentation: "mcp", Name: "检查执行设备", Status: "completed", Final: true})
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		before, ok := ui.Find("进度 35")
@@ -28,6 +29,7 @@ func TestToolPhaseChangeAtBottomKeepsReadingPosition(t *testing.T) {
 		}
 		d.Items[len(d.Items)-1].Status, d.Items[len(d.Items)-1].Final = "running", false
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		for frame := 0; frame < 60; frame++ {
 			current, visible := ui.Find("进度 35")
@@ -51,8 +53,9 @@ func TestProgressReplacementAtBottomKeepsReadingPosition(t *testing.T) {
 					ui.SetDark(dark)
 					v.Model.Preferences.CollapseLatestTools = true
 					ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+					v.Sync()
 					ui.Advance(time.Second)
-					ui.Scroll(800, 350, 0, 10000)
+					ui.Scroll(n.Point{X: 800, Y: 350}, 0, 10000)
 					ui.Frame()
 					ui.Advance(time.Second)
 					before, ok := ui.Find("进度 35")
@@ -72,6 +75,7 @@ func TestProgressReplacementAtBottomKeepsReadingPosition(t *testing.T) {
 					}
 					d.Items = append(d.Items, item)
 					v.Model.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 					worst := float32(0)
 					for frame := 0; frame < 60; frame++ {

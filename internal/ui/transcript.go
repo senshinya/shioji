@@ -73,7 +73,7 @@ type toolArrivalState struct {
 
 type toolGroupLiveState struct {
 	live     reasoningLiveState
-	exitAnim *n.Animated
+	exitAnim persistentAnim
 }
 
 type standaloneReasoningSnapshot struct {
@@ -92,6 +92,7 @@ type standaloneReasoningSnapshot struct {
 	started          *time.Time
 	turnID           string
 	settledIcon      *n.SVG
+	bodyCH           *conversationui.ContentHeight
 }
 
 type toolGroupMorph struct {
@@ -736,7 +737,7 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 					label = "思考摘要"
 				}
 				hasBody := activityHasBody(display)
-				wasLive := liveEmptyReasoning
+				wasLive := liveEmptyReasoning && !hasBody
 				if wasLive {
 					label = "正在思考"
 				}
@@ -756,12 +757,23 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 				if prev, ok := arrivals.standalone[item.ID]; ok {
 					snap.phase = prev.phase
 					snap.started = prev.started
-					snap.openFraction = prev.openFraction
-					snap.bodyReported = prev.bodyReported
-					snap.bodyNatural = prev.bodyNatural
-					snap.collapseStarted = prev.collapseStarted
-					snap.collapseDuration = prev.collapseDuration
-					snap.capturedAt = prev.capturedAt
+					snap.bodyCH = prev.bodyCH
+					if prev.bodyCH != nil {
+						snap.bodyReported, snap.bodyNatural, snap.collapseStarted, snap.collapseDuration = prev.bodyCH.CollapseState()
+						if snap.bodyNatural > 0 {
+							snap.openFraction = min(1, max(0, snap.bodyReported/snap.bodyNatural))
+						} else if snap.wasOpen {
+							snap.openFraction = 1
+						}
+						snap.capturedAt = v.frameTime
+					} else {
+						snap.openFraction = prev.openFraction
+						snap.bodyReported = prev.bodyReported
+						snap.bodyNatural = prev.bodyNatural
+						snap.collapseStarted = prev.collapseStarted
+						snap.collapseDuration = prev.collapseDuration
+						snap.capturedAt = prev.capturedAt
+					}
 					if prev.wasOpen && snap.bodyReported > 0.5 {
 						snap.wasOpen = true
 					}
@@ -883,6 +895,16 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 				}
 			}
 			if foundOrigin {
+				if origin.bodyCH != nil {
+					origin.bodyReported, origin.bodyNatural, origin.collapseStarted, origin.collapseDuration = origin.bodyCH.CollapseState()
+					if origin.bodyNatural > 0 {
+						origin.openFraction = min(1, max(0, origin.bodyReported/origin.bodyNatural))
+					} else if origin.wasOpen {
+						origin.openFraction = 1
+					}
+					origin.wasOpen = origin.wasOpen || origin.bodyReported > 0.5
+					origin.capturedAt = v.frameTime
+				}
 				if arrivals.groupKeys == nil {
 					arrivals.groupKeys = map[string]string{}
 				}
@@ -1209,10 +1231,10 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 		}
 	}
 	var fh *indicatorHandoff
-	var fhU float32 = 1
 	if live && !opened && morph == nil && !disclosing {
-		fh, fhU = v.activeIndicatorHandoff(row.group)
+		fh, _ = v.activeIndicatorHandoff(row.group)
 	}
+	fhLabelU, fhGlideU := v.handoffProgressSignals(fh)
 	statusHandoff := morph != nil && !originLive && !opened && morph.keepStatus && morphProgress > 0
 	originLiveFoldedMorph := originLive && !opened && morphProgress > 0 && morph.origin.label != ""
 	inlineFactor := 1 - morphProgress
@@ -1295,25 +1317,25 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 	if liveFolded {
 		liveTarget = 1
 	}
-	if liveState.exitAnim == nil {
-		liveState.exitAnim = n.NewAnimated(liveTarget, motionAnimation(180*time.Millisecond))
+	now := c.Now()
+	reduceMotion := n.Untrack(c.Preferences).ReduceMotion
+	if !liveState.exitAnim.inited {
+		liveState.exitAnim = newPersistentAnim(liveTarget)
 	}
-	if opened || disclosing || hasExternalExit || c.Preferences().ReduceMotion {
-		if liveState.exitAnim.Peek() != liveTarget || !liveState.exitAnim.Settled() {
-			liveState.exitAnim.Jump(liveTarget)
-		}
+	if opened || disclosing || hasExternalExit || reduceMotion {
+		liveState.exitAnim.jump(liveTarget, now)
 	} else {
-		if liveState.exitAnim.Target() != liveTarget {
-			liveState.exitAnim.Animate(liveTarget, motionAnimation(180*time.Millisecond))
-		}
+		liveState.exitAnim.animate(liveTarget, now, motionAnimation(180*time.Millisecond), reduceMotion)
 	}
-	exitWeight := liveState.exitAnim.Get()
+	exitAnim := liveState.exitAnim.bind(c, reduceMotion)
+	exitWeight := exitAnim.Peek()
 	exitingFoldedLive := !live && !opened && !disclosing && !hasExternalExit && morph == nil && exitWeight > 0 && lastLive.caption != ""
+	handoffToProse := false
 	if exitingFoldedLive {
 		inline = exitWeight
 		phase, elapsed, shimmerAt = lastLive.caption, lastLive.started, lastLive.phase
 		titleShimmerAt = lastLive.phase
-		handoffToProse := progress != nil && progress.handoff != nil && progress.handoff.Group == row.group
+		handoffToProse = progress != nil && progress.handoff != nil && progress.handoff.Group == row.group
 		if handoffToProse {
 			// The footer glides the single green dot smoothly down from this
 			// heading's icon slot; fade the settled cube icon in behind it.
@@ -1324,6 +1346,26 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 			dotWeight = exitWeight
 			terminalWeight = 1 - exitWeight
 		}
+	}
+	terminalWeightFn := func() float32 {
+		if exitingFoldedLive {
+			w := exitAnim.Get()
+			if handoffToProse {
+				u := max(0, min(1, 1-w))
+				return n.EaseOut(max(0, min(1, (u-0.10)/0.45)))
+			}
+			return 1 - w
+		}
+		return terminalWeight
+	}
+	dotWeightFn := func() float32 {
+		if exitingFoldedLive {
+			if handoffToProse {
+				return 0
+			}
+			return exitAnim.Get()
+		}
+		return dotWeight
 	}
 	iconColor := s.Palette.TextMuted
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
@@ -1336,11 +1378,25 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 		if shimmerWeight > 0 && inline > 0 {
 			line.Label("工具组运行状态")
 		}
-		fhGlideU := fh.GlideFraction(v.frameTime, c.Preferences().ReduceMotion)
-		glidingIntoFold := fh != nil && fh.Glide != nil && fh.Glide.OriginY > 0 && fhGlideU < 1 && !c.Preferences().ReduceMotion
+		glidingIntoFold := fh != nil && fh.Glide != nil && fh.Glide.OriginY > 0 && n.Untrack(fhGlideU) < 1 && !reduceMotion
 		var foldGlideFn func(n.Rect) s.Transform
 		if glidingIntoFold {
-			foldGlideFn = v.indicatorGlideTransformFunc(fh.Glide.OriginY, fh.Glide.OriginScrollY, 0, fhGlideU, false)
+			originY, originScrollY := fh.Glide.OriginY, fh.Glide.OriginScrollY
+			foldGlideFn = func(r n.Rect) s.Transform {
+				gu := n.Untrack(fhGlideU)
+				if gu >= 1 {
+					return s.Transform{}
+				}
+				if fn := v.indicatorGlideTransformFunc(originY, originScrollY, 0, gu, false); fn != nil {
+					return fn(r)
+				}
+				return s.Transform{}
+			}
+			n.Watch(fhGlideU, func(_, _ float32) {
+				if line.Valid() {
+					line.Repaint()
+				}
+			})
 		}
 		v.smoothedIndicatorShimmer(line, titleShimmerAt, s.Palette.Text, shimmerWeight, disclosing || statusHandoff || glidingIntoFold)
 		line.Children(func() {
@@ -1348,9 +1404,9 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 				transcriptGlyphSlot,
 				20,
 				toolSummaryGap,
-				func() float32 { return terminalWeight },
+				terminalWeightFn,
 				func() float32 { return thinkingWeight },
-				func() float32 { return dotWeight },
+				dotWeightFn,
 				func(a func() float32) {
 					transcriptSymbol(transcriptToolGroupIcon, label, font, iconColor).Style(s.Opacity(a))
 				},
@@ -1367,7 +1423,23 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 				foldGlideFn,
 			)
 			if originLiveFoldedMorph {
-				u := morph.elapsedFraction(v.frameTime)
+				m := morph
+				uInit := m.elapsedFraction(c.Now())
+				if reduceMotion {
+					uInit = 1
+				}
+				uSig := n.NewSignal(uInit)
+				if uInit < 1 && !reduceMotion {
+					n.OnFrame(func(f n.Frame) bool {
+						if n.Untrack(c.Preferences).ReduceMotion {
+							uSig.Set(1)
+							return false
+						}
+						u := m.elapsedFraction(f.Now)
+						uSig.Set(u)
+						return u < 1
+					})
+				}
 				if phase == "" && progress != nil {
 					phase, elapsed = progress.toolCaption(), v.toolElapsed(row.item.TurnID)
 				}
@@ -1381,19 +1453,21 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 				labelW := v.singleLineTextWidth(label, font)
 				phaseW := v.singleLineTextWidth(phase, font)
 				inW := labelW + toolSummaryGap + phaseW
-				v.renderIndicatorHandoffBox(t, morph.origin.label, outW, inW, u, func() {
+				v.renderIndicatorHandoffBox(t, morph.origin.label, outW, inW, uSig.Get, func() {
 					n.Text(label).Key("heading-label").Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.SingleLine(true), s.NoShrink(true))
 					n.Text(phase).Key("phase").Style(s.MarginStart(toolSummaryGap), s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
 				})
 				runningElapsed(elapsed, s.Palette.TextMuted, true)
-				chevronOpacity := n.EaseOut(max(0, min(1, (u-0.25)/0.75)))
-				inlineSymbolWithAnimation(transcriptChevron, label, font, 14, iconColor, n.Animation{}, -90).Style(s.MarginStart(toolSummaryGap), s.Opacity(chevronOpacity))
+				inlineSymbolWithAnimation(transcriptChevron, label, font, 14, iconColor, n.Animation{}, -90).Style(
+					s.MarginStart(toolSummaryGap),
+					s.Opacity(func() float32 { return n.EaseOut(max(0, min(1, (uSig.Get()-0.25)/0.75))) }),
+				)
 				return
 			}
 			countAnimation := motionAnimation(180 * time.Millisecond)
 			if fh != nil {
 				targetW := v.singleLineTextWidth(label, font)
-				conversationui.IndicatorPrefixRevealBox("heading-label-box", 20, targetW, toolSummaryGap, func() float32 { return fhU }, func(alpha, offsetX func() float32) {
+				conversationui.IndicatorPrefixRevealBox("heading-label-box", 20, targetW, toolSummaryGap, fhLabelU, func(alpha, offsetX func() float32) {
 					n.Text(label).Key("heading-label").Style(
 						s.FontSize(transcriptCaptionSize),
 						s.FixedLineHeight(20),
@@ -1436,7 +1510,7 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 				n.Column().Key("heading-label-box").Style(s.MinHeight(20), s.MinWidth(0), s.NoShrink(true)).Children(func() {
 					if morphProgress > 0 {
 						morphAnim := motionAnimation(morph.duration)
-						if !c.Preferences().ReduceMotion {
+						if !reduceMotion {
 							if morph.ease != nil {
 								morphAnim.Ease = morph.ease
 							} else {
@@ -1459,10 +1533,9 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 			if exitingFoldedLive {
 				// Crossfade the outgoing inline phase+clock cleanly into the
 				// settled outcome ("已完成") via the unified IndicatorExitTailBox.
-				u := max(0, min(1, 1-exitWeight))
 				outW := v.singleLineTextWidth(phase, font) + toolSummaryGap
 				if elapsed != nil && !elapsed.IsZero() {
-					clockFont := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
+					clockFont := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
 					cw := v.singleLineTextWidth(elapsedActivityLabel(*elapsed, c.Now()), clockFont)
 					outW += 6 + cw
 				}
@@ -1470,13 +1543,12 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 				if outcome != "" {
 					inW = toolSummaryGap + v.singleLineTextWidth(outcome, font)
 				}
-				handoffToProse := progress != nil && progress.handoff != nil && progress.handoff.Group == row.group
 				conversationui.IndicatorExitTailBox(
 					"exit-tail-box",
 					20,
 					outW,
 					inW,
-					func() float32 { return u },
+					func() float32 { return max(0, min(1, 1-exitAnim.Get())) },
 					handoffToProse,
 					func(_ func() float32) {
 						n.Text(phase).Key("out-phase").Style(s.MarginStart(toolSummaryGap), s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
@@ -1496,15 +1568,15 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 					// inserting a non-text Box child (which would shift AlignItems(Baseline)).
 					tailW := v.singleLineTextWidth(phase, font) + toolSummaryGap
 					if elapsed != nil && !elapsed.IsZero() {
-						clockFont := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
+						clockFont := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
 						tailW += 6 + v.singleLineTextWidth(elapsedActivityLabel(*elapsed, c.Now()), clockFont)
 					}
 					discloseTailSpacer = tailW * (1 - row.toolReveal)
 				} else if inlineExtent > 0 {
 					if fh != nil {
-						v.toolProgressCaptionHandoff(t, phase, elapsed, fh, fhU, foldGlideFn)
+						v.toolProgressCaptionHandoff(t, phase, elapsed, fh, fhLabelU, foldGlideFn)
 					} else {
-						v.toolProgressCaption(t, phase, elapsed, inlineExtent, true)
+						v.toolProgressCaptionReactive(t, phase, progress, elapsed, inlineExtent, true)
 					}
 				}
 			}
@@ -1518,35 +1590,36 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 			if originLive && inlineExtent == 0 && morphProgress > 0 && morph.origin.started != nil && !morph.origin.started.IsZero() {
 				clockOpacity = max(0, (morphProgress-.45)/.55)
 			}
-			chevronOpacity := float32(1)
+			chevronOpacityFn := func() float32 { return 1 }
 			if fh != nil {
-				chevronOpacity = n.EaseOut(max(0, min(1, (fhU-0.25)/0.75)))
+				chevronOpacityFn = func() float32 { return n.EaseOut(max(0, min(1, (fhLabelU()-0.25)/0.75))) }
 			} else if originLive && morphProgress > 0 {
-				chevronOpacity = max(0, min(1, (.75-morphProgress)/.75))
+				v := max(0, min(1, (.75-morphProgress)/.75))
+				chevronOpacityFn = func() float32 { return v }
 			}
 			angle := -90 * (1 - row.toolReveal)
 			if statusHandoff {
 				angle = morph.closingChevronAngle(v.frameTime)
 			}
-			if c.Preferences().ReduceMotion {
+			if reduceMotion {
 				angle = -90
 				if opened {
 					angle = 0
 				}
 			}
 			if clockOpacity > 0 {
-				clockFont := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
+				clockFont := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
 				clockW := v.singleLineTextWidth(elapsedActivityLabel(*morph.origin.started, c.Now()), clockFont)
 				trailing := n.Row().Key("trailing-slot").Style(s.Height(20), s.NoShrink(true), s.Align(s.Baseline), s.MinWidth(clockW+toolSummaryGap))
 				trailing.Children(func() {
-					inlineSymbolWithAnimation(transcriptChevron, label, font, 14, iconColor, n.Animation{}, angle).Style(s.MarginStart(toolSummaryGap), s.Opacity(chevronOpacity))
+					inlineSymbolWithAnimation(transcriptChevron, label, font, 14, iconColor, n.Animation{}, angle).Style(s.MarginStart(toolSummaryGap), s.Opacity(chevronOpacityFn))
 					clockSlot := n.Row().Key("elapsed-slot").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Height(20), s.Align(s.Baseline), s.Opacity(clockOpacity))
 					clockSlot.Children(func() {
 						runningElapsed(morph.origin.started, s.Palette.TextMuted, true)
 					})
 				})
 			} else {
-				inlineSymbolWithAnimation(transcriptChevron, label, font, 14, iconColor, n.Animation{}, angle).Style(s.MarginStart(toolSummaryGap+discloseTailSpacer), s.Opacity(chevronOpacity))
+				inlineSymbolWithAnimation(transcriptChevron, label, font, 14, iconColor, n.Animation{}, angle).Style(s.MarginStart(toolSummaryGap+discloseTailSpacer), s.Opacity(chevronOpacityFn))
 			}
 		})
 	})
@@ -1558,11 +1631,22 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 func (v *View) toolGroupProgress(t *n.Theme, row transcriptRow) {
 	c := n.Current()
 	if h := v.outgoingSteerTool(row.toolParent); h != nil && row.toolParent != v.runningGroup {
-		remaining := 1 - h.fraction(c.Now())
+		pSig := n.NewSignal(h.fraction(c.Now()))
+		if pSig.Peek() < 1 {
+			n.OnFrame(func(f n.Frame) bool {
+				p := h.fraction(f.Now)
+				pSig.Set(p)
+				return p < 1
+			})
+		}
 		// Reply footer glides the single live indicator across the steer bubble
 		// from frame 0; preserve only the shrinking layout clearance so the
 		// steered bubble destination Y stays stationary.
-		n.Column().Style(s.Height(24*remaining), s.Width(s.Fill), s.Overflow(s.Clip))
+		n.Column().Style(
+			s.Height(func() s.Length { return s.Px(24 * (1 - pSig.Get())) }),
+			s.Width(s.Fill),
+			s.Overflow(s.Clip),
+		)
 		return
 	}
 	progress := v.runningProgress
@@ -1570,13 +1654,28 @@ func (v *View) toolGroupProgress(t *n.Theme, row transcriptRow) {
 		return
 	}
 	if h := v.steerFooterTransition(); h != nil && h.toolOnly && h.turn == row.item.TurnID {
-		p := h.fraction(c.Now())
-		glideFn := v.indicatorGlideTransformFunc(h.originY, h.originScrollY, h.originX, h.glideFraction(c.Now()), false)
-		n.Column().Style(s.Height(24*p), s.Width(s.Fill)).Children(func() {
+		pSig := n.NewSignal(h.fraction(c.Now()))
+		glideSig := n.NewSignal(h.glideFraction(c.Now()))
+		if pSig.Peek() < 1 || glideSig.Peek() < 1 {
+			n.OnFrame(func(f n.Frame) bool {
+				p := h.fraction(f.Now)
+				g := h.glideFraction(f.Now)
+				pSig.Set(p)
+				glideSig.Set(g)
+				return p < 1 || g < 1
+			})
+		}
+		n.Column().Style(
+			s.Height(func() s.Length { return s.Px(24 * pSig.Get()) }),
+			s.Width(s.Fill),
+		).Children(func() {
 			wrap := n.Column().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0))
-			if glideFn != nil {
-				wrap.TransformFunc(glideFn)
-			}
+			wrap.TransformFunc(func(r n.Rect) s.Transform {
+				if fn := v.indicatorGlideTransformFunc(h.originY, h.originScrollY, h.originX, glideSig.Get(), false); fn != nil {
+					return fn(r)
+				}
+				return s.Transform{}
+			})
 			wrap.Children(func() {
 				v.toolProgressLineWithShimmer(t, progress.toolCaption(), v.toolElapsed(row.item.TurnID), progress.started, 1, false)
 			})
@@ -1696,9 +1795,15 @@ func (p *runningProgress) toolCaption() string {
 
 // toolProgressCaptionHandoff glides the unchanged phase + elapsed clock smoothly
 // to the right as "N 次工具调用" slides out on its left, keeping the clock opaque.
-func (v *View) toolProgressCaptionHandoff(t *n.Theme, phase string, started *time.Time, fh *indicatorHandoff, u float32, glideFn ...func(n.Rect) s.Transform) {
-	_, leadGap, _, _ := conversationui.IndicatorPrefixRevealCurves(0, toolSummaryGap, u)
-	line := n.Row().Style(s.Align(s.Baseline), s.Height(20), s.Padding(0, 0, 0, leadGap))
+func (v *View) toolProgressCaptionHandoff(t *n.Theme, phase string, started *time.Time, fh *indicatorHandoff, u func() float32, glideFn ...func(n.Rect) s.Transform) {
+	line := n.Row().Style(
+		s.Align(s.Baseline),
+		s.Height(20),
+		s.MarginStart(func() float32 {
+			_, leadGap, _, _ := conversationui.IndicatorPrefixRevealCurves(0, toolSummaryGap, u())
+			return leadGap
+		}),
+	)
 	if len(glideFn) > 0 && glideFn[0] != nil {
 		line.TransformFunc(glideFn[0])
 	}
@@ -1716,14 +1821,24 @@ func (v *View) toolProgressCaptionHandoff(t *n.Theme, phase string, started *tim
 }
 
 func (v *View) toolProgressCaption(t *n.Theme, phase string, started *time.Time, extent float32, clipped bool) {
+	v.toolProgressCaptionReactive(t, phase, nil, started, extent, clipped)
+}
+
+func (v *View) toolProgressCaptionReactive(t *n.Theme, phase string, progress *runningProgress, started *time.Time, extent float32, clipped bool) {
+	v.capturePost()
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 	line := n.Row().Style(s.Align(s.Baseline), s.Height(20))
 	line.Children(func() {
-		phaseWidth := v.singleLineTextWidth(phase, font)
+		readPhase := func() (string, float32) {
+			lbl := phase
+			if progress != nil {
+				_ = progress.ensureCaptionRev().Get()
+				lbl = progress.toolCaption()
+			}
+			return lbl, v.singleLineTextWidth(lbl, font) + 6
+		}
 		var shownWidthFn func() float32
-		slot, _ := conversationui.IndicatorAnimatedLabelSlot(20, func() (string, float32) {
-			return phase, phaseWidth + 6
-		}, progressReclaimDuration, false, func(r conversationui.IndicatorLabelSlotRender) {
+		slot, _ := conversationui.IndicatorAnimatedLabelSlot(20, readPhase, progressReclaimDuration, false, func(r conversationui.IndicatorLabelSlotRender) {
 			shownWidthFn = r.ShownWidth
 			n.Text(r.Label).Key("phase").Style(
 				s.FontSize(transcriptCaptionSize),
@@ -1732,14 +1847,19 @@ func (v *View) toolProgressCaption(t *n.Theme, phase string, started *time.Time,
 				s.SingleLine(true),
 				s.NoShrink(true),
 				s.Padding(0, 0, 0, 6),
-				s.MinWidth(phaseWidth+7),
-			).ContentTransition(n.ContentTransition{Animation: motionAnimation(progressReclaimDuration)})
+				s.MinWidth(r.NaturalWidth+1),
+				r.Transition,
+			)
 		})
 		slot.Key("phase-slot")
 		_, clockWidth := runningElapsed(started, s.Palette.TextMuted, true)
 		if clipped && extent < 1 {
 			fade := max(0, (extent-.15)/.85)
-			shown := phaseWidth + 6
+			phaseWidth := n.Untrack(func() float32 {
+				_, w := readPhase()
+				return w
+			})
+			shown := phaseWidth
 			if shownWidthFn != nil {
 				shown = shownWidthFn()
 			}
@@ -1836,7 +1956,9 @@ func (v *View) toggleToolGroup(key string, index int, button n.Element, live boo
 		}
 	}
 	v.Model.SetToolDisclosure(key, v.Model.ToolDisclosure(key).Toggle())
+	v.bump(v.transcriptRev(v.Model.SessionID))
 	v.Sync()
+	v.queueStateFrame()
 }
 
 func (v *View) applyPendingToolReveal(state *transcriptList, rows []transcriptRow) {

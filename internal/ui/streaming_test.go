@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/app"
@@ -21,12 +22,15 @@ import (
 const replyBurst = "First words. " + "这是一段逐步出现的中文回复。" + " The answer continues with more detail instead of appearing all at once. Stream tail."
 
 func TestAdaptiveMarkdownResetsWhenUnrevealedTailIsReplaced(t *testing.T) {
-	text := strings.Repeat("A", 1000)
+	text := n.NewSignal(strings.Repeat("A", 1000))
 	options := markdown.Options{Reveal: &markdown.Reveal{Smooth: true, Fade: -1}}
-	ui := n.NewTester(func(c *n.Context) { markdown.Stream(c.Key("reply"), text, &options).FillWidth() }, 1100, 800)
-	text = strings.Repeat("A", 100) + " changed tail"
+	ui := n.NewTester(func() {
+		markdown.Stream(text, false, &options).Key("reply").Style(s.Width(s.Fill))
+	}, 1100, 800)
+	replaced := strings.Repeat("A", 100) + " changed tail"
+	text.Set(replaced)
 	ui.Frame()
-	if !ui.HasText(text) || ui.FramePending() {
+	if !ui.HasText(replaced) || ui.FrameRequested() {
 		t.Fatal("replacing an unrevealed suffix retains the old stream backlog")
 	}
 }
@@ -39,7 +43,8 @@ func TestLiveReplyAbsorbsRegularInputBatches(t *testing.T) {
 	d := m.Details["s"]
 	d.Items = nil
 	m.Details["s"] = d
-	ui := n.NewTester(New(m, nil, "").View, 1440, 900)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1440, 900)
 	source := []rune(strings.Repeat("甲乙丙丁戊己庚辛壬癸", 10))
 	lastLength, lastGrowth := 0, time.Duration(0)
 	var maxGap time.Duration
@@ -48,9 +53,10 @@ func TestLiveReplyAbsorbsRegularInputBatches(t *testing.T) {
 		if frame%6 == 0 {
 			d.Items = []domain.Item{{ID: "live", Kind: "assistant", Text: string(source[:4*(frame/6+1)])}}
 			m.Details["s"] = d
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 		}
-		ui.Advance(time.Second / 60)
+		ui.Frame()
 		length := 0
 		for _, text := range ui.Texts() {
 			if strings.HasPrefix(text, "甲") {
@@ -74,9 +80,10 @@ func TestLiveReplyAbsorbsRegularInputBatches(t *testing.T) {
 	}
 	d.Items[0].Final = true
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(700 * time.Millisecond)
-	if !ui.HasText(string(source[:80])) || ui.FramePending() {
+	if !ui.HasText(string(source[:80])) || ui.FrameRequested() {
 		t.Fatal("completion leaves a delayed or animating tail")
 	}
 }
@@ -87,9 +94,11 @@ func TestLiveReplyRevealsBurstAndDrainsAfterCompletion(t *testing.T) {
 	d.Session.Status = "running"
 	d.Items = nil
 	m.Details["s"] = d
-	ui := n.NewTester(New(m, nil, "").View, 1440, 900)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1440, 900)
 	d.Items = []domain.Item{{ID: "live", Kind: "assistant", Text: replyBurst}}
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("Stream tail.") {
 		t.Fatal("a newly arrived reply appears in full instead of progressively")
@@ -100,12 +109,13 @@ func TestLiveReplyRevealsBurstAndDrainsAfterCompletion(t *testing.T) {
 	}
 	d.Items[0].Final = true
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("Stream tail.") {
 		t.Fatal("completion skips the buffered tail")
 	}
 	ui.Advance(2 * time.Second)
-	if !ui.HasText("Stream tail.") || ui.FramePending() {
+	if !ui.HasText("Stream tail.") || ui.FrameRequested() {
 		t.Fatal("completed reply did not finish revealing and stop animating")
 	}
 }
@@ -116,12 +126,14 @@ func TestOpenedLiveHistoryShowsExistingTextThenAnimatesOnlyAdditions(t *testing.
 	d.Session.Status = "running"
 	d.Items = []domain.Item{{ID: "live", Kind: "assistant", Text: "Already visible history."}}
 	m.Details["s"] = d
-	ui := n.NewTester(New(m, nil, "").View, 1440, 900)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1440, 900)
 	if !ui.HasText("Already visible history.") {
 		t.Fatal("opening a running session replays its old text")
 	}
 	d.Items[0].Text += " " + replyBurst
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("Already visible history.") || ui.HasText("Stream tail.") {
 		t.Fatal("new text is not revealed separately from existing history")
@@ -137,10 +149,12 @@ func TestFinalPayloadAdditionStillReveals(t *testing.T) {
 	d := m.Details["s"]
 	d.Items = []domain.Item{{ID: "live", Kind: "assistant", Text: "Prefix."}}
 	m.Details["s"] = d
-	ui := n.NewTester(New(m, nil, "").View, 1440, 900)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1440, 900)
 	d.Items[0].Text += " " + replyBurst
 	d.Items[0].Final = true
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("Stream tail.") {
 		t.Fatal("text added by the final payload bypasses progressive reveal")
@@ -159,13 +173,16 @@ func TestReplyDoesNotReplayWhenNavigatingOrReconnecting(t *testing.T) {
 			d := m.Details["s"]
 			d.Items = nil
 			m.Details["s"] = d
-			ui := n.NewTester(New(m, nil, "").View, 1440, 900)
+			v := New(m, nil, "")
+			ui := n.NewTester(v.View, 1440, 900)
 			d.Items = []domain.Item{{ID: "live", Kind: "assistant", Text: replyBurst}}
 			m.Details["s"] = d
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 			ui.Advance(2 * time.Second)
 			if action == "navigate" {
 				m.SessionID = ""
+				v.Sync()
 				ui.Frame()
 				m.SessionID = "s"
 			} else {
@@ -173,7 +190,8 @@ func TestReplyDoesNotReplayWhenNavigatingOrReconnecting(t *testing.T) {
 				d.Items[0].Text += " Reconnected history."
 				m.Details["s"] = d
 			}
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 			if !ui.HasText("Stream tail.") || action == "reconnect" && !ui.HasText("Reconnected history.") {
 				t.Fatal("existing text replays after navigation or history recovery")
 			}
@@ -186,12 +204,14 @@ func TestReducedMotionShowsLiveReplyImmediately(t *testing.T) {
 	d := m.Details["s"]
 	d.Items = nil
 	m.Details["s"] = d
-	ui := n.NewTester(New(m, nil, "").View, 1440, 900)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1440, 900)
 	ui.SetPreferences(n.Preferences{ReduceMotion: true})
 	d.Items = []domain.Item{{ID: "live", Kind: "assistant", Text: replyBurst}}
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
-	if !ui.HasText("Stream tail.") || ui.FramePending() {
+	if !ui.HasText("Stream tail.") || ui.FrameRequested() {
 		t.Fatal("reduced motion still delays or animates live text")
 	}
 }
@@ -205,17 +225,19 @@ func TestReplyRemountAfterVirtualizationDoesNotReplay(t *testing.T) {
 	ui := n.NewTester(v.View, 1440, 700)
 	d.Items = []domain.Item{{ID: "live", Kind: "assistant", Text: replyBurst}}
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(2 * time.Second)
 	for i := 0; i < 60; i++ {
 		d.Items = append(d.Items, domain.Item{ID: strings.Repeat("x", i+1), Kind: "user", Text: "Later message"})
 	}
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("Stream tail.") {
 		t.Fatal("test did not unmount the old reply")
 	}
-	v.lists["s"].ScrollTo(0, n.Start)
+	v.lists["s"].ScrollTo(0, s.Start)
 	ui.Frame()
 	if !ui.HasText("Stream tail.") {
 		t.Fatal("virtualized history replays an already revealed reply")
@@ -228,12 +250,14 @@ func TestNewReplyInkFadesInWithoutFadingExistingText(t *testing.T) {
 		d := m.Details["s"]
 		d.Items = []domain.Item{{ID: "old", Kind: "assistant", Text: "Stable preceding text.", Final: true}}
 		m.Details["s"] = d
-		ui := n.NewTester(New(m, nil, "").View, 1440, 900)
+		v := New(m, nil, "")
+		ui := n.NewTester(v.View, 1440, 900)
 		ui.SetDark(dark)
 		old, _ := ui.Find("Stable preceding text.")
 		before := copyFrame(ui)
 		d.Items = append(d.Items, domain.Item{ID: "live", Kind: "assistant", Text: "F"})
 		m.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		r, ok := ui.Find("F")
 		if !ok {
@@ -279,7 +303,8 @@ func TestStreamingKeepsHistoryReadingPositionAndComposerFocus(t *testing.T) {
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1440, 700)
-	v.lists["s"].ScrollTo(21, n.Start)
+	v.lists["s"].ScrollTo(21, s.Start)
+	v.Sync()
 	ui.Frame()
 	if err := ui.Click("消息输入"); err != nil {
 		t.Fatal(err)
@@ -291,6 +316,7 @@ func TestStreamingKeepsHistoryReadingPositionAndComposerFocus(t *testing.T) {
 	}
 	d.Items = append(d.Items, domain.Item{ID: "live", Kind: "assistant", Text: replyBurst})
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(500 * time.Millisecond)
 	after, ok := ui.Find("History paragraph 20.")
@@ -307,11 +333,12 @@ func TestSelectionSurvivesLiveSuffixReveal(t *testing.T) {
 	d := m.Details["s"]
 	d.Items = []domain.Item{{ID: "live", Kind: "assistant", Text: "Selected prefix."}}
 	m.Details["s"] = d
-	ui := n.NewTester(New(m, nil, "").View, 1440, 900)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1440, 900)
 	r, _ := ui.Find("Selected prefix.")
-	ui.Press(r.X+1, r.Y+r.H/2)
-	ui.Move(r.X+r.W-1, r.Y+r.H/2)
-	ui.Release(r.X+r.W-1, r.Y+r.H/2)
+	ui.Press(n.Point{X: r.X + 1, Y: r.Y + r.H/2}, 0)
+	ui.MoveTo(n.Point{X: r.X + r.W - 1, Y: r.Y + r.H/2})
+	ui.Release(n.Point{X: r.X + r.W - 1, Y: r.Y + r.H/2})
 	ui.Key(n.Cmd, n.KeyC)
 	selected := ui.Clipboard()
 	if selected == "" {
@@ -319,6 +346,7 @@ func TestSelectionSurvivesLiveSuffixReveal(t *testing.T) {
 	}
 	d.Items[0].Text += " " + replyBurst
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(100 * time.Millisecond)
 	ui.SetClipboard("")
@@ -334,14 +362,17 @@ func TestRecoveredSnapshotFinishesAnOldRevealImmediately(t *testing.T) {
 	d := m.Details["s"]
 	d.Items = nil
 	m.Details["s"] = d
-	ui := n.NewTester(New(m, nil, "").View, 1440, 900)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1440, 900)
 	d.Items = []domain.Item{{ID: "live", Kind: "assistant", Text: replyBurst}}
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(40 * time.Millisecond)
 	m.ConnectionEpoch = "reconnected"
+	v.Sync()
 	ui.Frame()
-	if !ui.HasText("Stream tail.") || ui.FramePending() {
+	if !ui.HasText("Stream tail.") || ui.FrameRequested() {
 		t.Fatal("recovered history keeps replaying the old live buffer")
 	}
 }
@@ -357,7 +388,8 @@ func TestReconnectedHistoryFadesOnlyNewCompletedReplies(t *testing.T) {
 			cached.History = &domain.HistoryWindow{First: 1, Last: 1}
 			cached.Items = []domain.Item{{ID: "old", Order: 1, Kind: "assistant", Text: retained, Final: true}}
 			m.Details["s"] = cached
-			ui := n.NewTester(New(m, nil, "").View, 1200, 720)
+			v := New(m, nil, "")
+			ui := n.NewTester(v.View, 1200, 720)
 			ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
 			ink := func(message string) (n.Rect, uint8) {
 				t.Helper()
@@ -377,13 +409,15 @@ func TestReconnectedHistoryFadesOnlyNewCompletedReplies(t *testing.T) {
 			anchor, oldInk := ink(retained)
 
 			m.ConnectionEpoch, m.Connected, m.ConnectionPhase = "", false, app.ConnectionReconnecting
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 			m.ConnectionEpoch, m.Connected, m.ConnectionPhase = "after", true, app.ConnectionIdle
 			snapshot := m.Snapshot
 			snapshot.Sequence = 2
 			m.ApplySnapshot(snapshot)
 			read := m.BeginHistoryRead("s")
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 			fresh := cached
 			fresh.Sequence = 2
 			fresh.History = &domain.HistoryWindow{First: 1, Last: 2}
@@ -391,7 +425,8 @@ func TestReconnectedHistoryFadesOnlyNewCompletedReplies(t *testing.T) {
 			if err := m.MergeHistoryPage(fresh, read, true, domain.HistoryQuery{SessionID: "s"}); err != nil {
 				t.Fatal(err)
 			}
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 			if !reduced {
 				saveNativeSkillImage(t, ui, "mac-recovered-reply-first.png")
 			}
@@ -421,7 +456,8 @@ func TestRecordedConversationCompletesItsVisibleTail(t *testing.T) {
 	d := m.Details["s"]
 	d.Items = nil
 	m.Details["s"] = d
-	ui := n.NewTester(New(m, nil, "").View, 1440, 900)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1440, 900)
 	normalizer := codex.NewNormalizer()
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
@@ -448,16 +484,18 @@ func TestRecordedConversationCompletesItsVisibleTail(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		v.Sync()
 		ui.Frame()
 	}
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if !ui.FramePending() {
+	if !ui.FrameRequested() {
 		t.Fatal("recorded burst has no visual reveal after runtime completion")
 	}
+	v.Sync()
 	ui.Advance(2 * time.Second)
-	if !ui.HasText("SHIOJI_RECORDING_READY") || !ui.HasText("SHIOJI_RECORDING_DONE") || ui.FramePending() {
+	if !ui.HasText("SHIOJI_RECORDING_READY") || !ui.HasText("SHIOJI_RECORDING_DONE") || ui.FrameRequested() {
 		t.Fatal("recorded turns did not finish their visible tails and settle")
 	}
 }
@@ -468,11 +506,14 @@ func TestCodeAddedToAnOpenFenceFadesWithoutReplayingPreviousLines(t *testing.T) 
 		d := m.Details["s"]
 		d.Items = []domain.Item{{ID: "code", Kind: "assistant", Text: "```go\n// Stable\n"}}
 		m.Details["s"] = d
-		ui := n.NewTester(New(m, nil, "").View, 1440, 900)
+		v := New(m, nil, "")
+		ui := n.NewTester(v.View, 1440, 900)
 		ui.SetDark(dark)
+		v.Sync()
 		ui.Advance(300 * time.Millisecond)
 		d.Items[0].Text += "r"
 		m.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		// Wait for the first buffered code character, then measure its ink
 		// independently of the content-release delay.
@@ -510,6 +551,7 @@ func TestCodeAddedToAnOpenFenceFadesWithoutReplayingPreviousLines(t *testing.T) 
 		d.Items[0].Text += "eturn\n```"
 		d.Items[0].Final = true
 		m.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(500 * time.Millisecond)
 		if err := ui.Click("Copy code"); err != nil {

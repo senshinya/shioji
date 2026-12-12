@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"image"
 	"image/color"
@@ -26,12 +27,15 @@ func TestToolResultBlocksRevealWithoutReplayingExistingContent(t *testing.T) {
 				v.attachmentImages = map[string]*attachmentImage{a.ID: {phase: attachmentImageLoading}}
 			}
 			item := domain.Item{ID: "tool", Kind: "tool", Presentation: "mcp", Name: "Result", Text: "Existing stable content."}
-			ui := n.NewTester(func(c *n.Context) {
-				n.Column(c).Fill().Background(c.Theme().Background).Children(func() {
-					n.Column(c).FillWidth().Gap(8).Children(func() { v.item(c, c.Theme(), item) })
-					n.Text(c, "Following content")
+			itemSig := n.NewSignalFunc(item, nil)
+			ui := n.NewTester(func() {
+				c := n.Current()
+				n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background)).Children(func() {
+					n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() { v.itemReactive(c.Theme(), itemSig.Get) })
+					n.Text("Following content")
 				})
 			}, 600, 700)
+			v.Sync()
 			ui.Advance(time.Second)
 			before, _ := ui.Find("Following content")
 			fixed, _ := ui.Find("Existing stable content.")
@@ -54,7 +58,8 @@ func TestToolResultBlocksRevealWithoutReplayingExistingContent(t *testing.T) {
 			default:
 				item.Parts = []domain.ContentPart{{Kind: kind, Text: label}}
 			}
-			ui.Frame()
+			itemSig.Set(item)
+			ui.Render()
 			first, _ := ui.Find("Following content")
 			ui.Advance(50 * time.Millisecond)
 			middle, _ := ui.Find("Following content")
@@ -62,7 +67,13 @@ func TestToolResultBlocksRevealWithoutReplayingExistingContent(t *testing.T) {
 			if !ok {
 				t.Fatal("new block missing", ui.Texts())
 			}
-			midInk := toolLabelContrast(ui.Image(), block, false)
+			// Measure only the unclipped portion above "Following content" while
+			// the enclosing ContentHeight is still opening.
+			visibleBlock := block
+			if visibleBlock.Y+visibleBlock.H > middle.Y {
+				visibleBlock.H = max(0, middle.Y-visibleBlock.Y)
+			}
+			midInk := toolLabelContrast(ui.Image(), visibleBlock, false)
 			ui.Advance(time.Second)
 			end, _ := ui.Find("Following content")
 			block, _ = ui.Find(label)
@@ -90,16 +101,20 @@ func TestRemovingFirstFileKeepsSurvivorAndCollapsesHeight(t *testing.T) {
 	b.ID = "b"
 	b.Name = "second.go"
 	item := domain.Item{ID: "tool", Kind: "tool", Presentation: "mcp", Name: "Result", Parts: []domain.ContentPart{{Kind: "file", Attachment: &a}, {Kind: "file", Attachment: &b}}}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Children(func() {
-			n.Column(c).FillWidth().Gap(8).Children(func() { v.item(c, c.Theme(), item) })
-			n.Text(c, "After")
+	itemSig := n.NewSignalFunc(item, nil)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() { v.itemReactive(c.Theme(), itemSig.Get) })
+			n.Text("After")
 		})
 	}, 600, 500)
+	v.Sync()
 	ui.Advance(time.Second)
 	before, _ := ui.Find("After")
 	item.Parts = item.Parts[1:]
-	ui.Frame()
+	itemSig.Set(item)
+	ui.Render()
 	first, _ := ui.Find("After")
 	ui.Advance(60 * time.Millisecond)
 	middle, _ := ui.Find("After")
@@ -121,13 +136,16 @@ func TestReplyFooterCrossfadesStatusAndLateUsage(t *testing.T) {
 		t.Run(fmt.Sprint(dark), func(t *testing.T) {
 			v := New(layoutModel(), nil, "")
 			turn := domain.Turn{ID: "t", Status: "running"}
-			ui := n.NewTester(func(c *n.Context) {
-				n.Column(c).Fill().Background(c.Theme().Background).Children(func() { v.turnFooter(c, c.Theme(), turn) })
+			turnSig := n.NewSignalFunc(turn, nil)
+			ui := n.NewTester(func() {
+				c := n.Current()
+				n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background)).Children(func() { v.turnFooterReactive(c.Theme(), turnSig.Get) })
 			}, 700, 120)
 			ui.SetDark(dark)
 			ui.Advance(time.Second)
 			turn.Status = "completed"
-			ui.Frame()
+			turnSig.Set(turn)
+			ui.Render()
 			ui.Advance(50 * time.Millisecond)
 			r, ok := ui.Find("结束时间：—")
 			if !ok {
@@ -143,7 +161,8 @@ func TestReplyFooterCrossfadesStatusAndLateUsage(t *testing.T) {
 			old := copyFrame(ui)
 			used := int64(125)
 			turn.InputTokens = &used
-			ui.Frame()
+			turnSig.Set(turn)
+			ui.Render()
 			// The first update frame must preserve the old text before blending digits.
 			if !samePixels(old, ui.Image()) {
 				t.Fatal("late usage immediately replaces the visible text")
@@ -171,16 +190,20 @@ func TestFirstToolResultExpandsFromAnEmptyBody(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	v.Model.Collapsed["activity:s/tool"] = false
 	item := domain.Item{ID: "tool", Kind: "tool", Presentation: "mcp", Name: "Waiting"}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Children(func() {
-			n.Column(c).FillWidth().Gap(8).Children(func() { v.item(c, c.Theme(), item) })
-			n.Text(c, "After")
+	itemSig := n.NewSignalFunc(item, nil)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() { v.itemReactive(c.Theme(), itemSig.Get) })
+			n.Text("After")
 		})
 	}, 600, 500)
+	v.Sync()
 	ui.Advance(time.Second)
 	before, _ := ui.Find("After")
 	item.Text = "First result"
-	ui.Frame()
+	itemSig.Set(item)
+	ui.Render()
 	first, _ := ui.Find("After")
 	ui.Advance(60 * time.Millisecond)
 	middle, _ := ui.Find("After")
@@ -190,7 +213,8 @@ func TestFirstToolResultExpandsFromAnEmptyBody(t *testing.T) {
 		t.Fatal("empty tool body pops open", before, first, middle, end)
 	}
 	item.Text = ""
-	ui.Frame()
+	itemSig.Set(item)
+	ui.Render()
 	first, _ = ui.Find("After")
 	ui.Advance(60 * time.Millisecond)
 	middle, _ = ui.Find("After")
@@ -205,12 +229,15 @@ func TestImageFailureAndRetryFadeTheirOwnContents(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	a := domain.Attachment{ID: "image", Name: "image.png", MIME: "image/png"}
 	v.attachmentImages = map[string]*attachmentImage{a.ID: {phase: attachmentImageLoading}}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Background(c.Theme().Background).Children(func() { v.outputImage(c, c.Theme(), a) })
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background)).Children(func() { v.outputImage(c.Theme(), a) })
 	}, 400, 300)
+	v.Sync()
 	ui.Advance(time.Second)
 	v.attachmentImages[a.ID].phase = attachmentImageFailed
 	v.attachmentImages[a.ID].Error = "Cannot load"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(50 * time.Millisecond)
 	retry, ok := ui.Find("重试图片")
@@ -236,6 +263,7 @@ func TestNewActivityAndTurnFooterRevealTheirTranscriptHeight(t *testing.T) {
 			m.Details["s"] = d
 			v := New(m, nil, "")
 			ui := n.NewTester(v.View, 1200, 820)
+			v.Sync()
 			ui.Advance(time.Second)
 			switch kind {
 			case "footer":
@@ -244,6 +272,7 @@ func TestNewActivityAndTurnFooterRevealTheirTranscriptHeight(t *testing.T) {
 				d.Items = append(d.Items, domain.Item{ID: "added", Kind: kind, Name: "New activity", Text: "New event", Presentation: "context", TurnID: "t"})
 			}
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(60 * time.Millisecond)
 			label := "New event"
@@ -282,12 +311,15 @@ func TestNestedToolMetadataDoesNotPopIntoExistingBlock(t *testing.T) {
 			default:
 				item.Files = []domain.FileChange{{Path: "main.go", Kind: "update"}}
 			}
-			ui := n.NewTester(func(c *n.Context) {
-				n.Column(c).Fill().Background(c.Theme().Background).Children(func() {
-					n.Column(c).FillWidth().Gap(8).Children(func() { v.item(c, c.Theme(), item) })
-					n.Text(c, "After")
+			itemSig := n.NewSignalFunc(item, nil)
+			ui := n.NewTester(func() {
+				c := n.Current()
+				n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background)).Children(func() {
+					n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() { v.itemReactive(c.Theme(), itemSig.Get) })
+					n.Text("After")
 				})
 			}, 600, 500)
+			v.Sync()
 			ui.Advance(time.Second)
 			before, _ := ui.Find("After")
 			label := "Additional metadata"
@@ -303,14 +335,20 @@ func TestNestedToolMetadataDoesNotPopIntoExistingBlock(t *testing.T) {
 				item.Files[0].Patch = "@@ -1 +1 @@\n-old\n+new"
 				label = "文件补丁：main.go"
 			}
-			ui.Frame()
+			itemSig.Set(item)
+			ui.Render()
 			first, _ := ui.Find("After")
 			ui.Advance(60 * time.Millisecond)
+			afterMid, _ := ui.Find("After")
 			r, ok := ui.Find(label)
 			if !ok {
 				t.Fatal("missing content", ui.Texts())
 			}
-			mid := toolLabelContrast(ui.Image(), r, false)
+			visibleR := r
+			if visibleR.Y+visibleR.H > afterMid.Y {
+				visibleR.H = max(0, afterMid.Y-visibleR.Y)
+			}
+			mid := toolLabelContrast(ui.Image(), visibleR, false)
 			ui.Advance(time.Second)
 			r, _ = ui.Find(label)
 			end := toolLabelContrast(ui.Image(), r, false)
@@ -323,17 +361,19 @@ func TestNestedToolMetadataDoesNotPopIntoExistingBlock(t *testing.T) {
 
 func TestConversationNoticeRetainsItsHeightWhileClosing(t *testing.T) {
 	v := New(layoutModel(), nil, "")
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Children(func() {
-			n.Column(c).FillWidth().Gap(8).Children(func() { v.notice(c, c.Theme()); n.Text(c, "After notice") })
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() { v.notice(c.Theme()); n.Text("After notice") })
 		})
 	}, 800, 300)
 	ui.Advance(time.Second)
 	before, _ := ui.Find("After notice")
 	v.draftSaveError = "Temporary save error"
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 	first, _ := ui.Find("After notice")
-	ui.Advance(60 * time.Millisecond)
+	ui.Advance(44 * time.Millisecond)
 	middle, _ := ui.Find("After notice")
 	ui.Advance(time.Second)
 	end, _ := ui.Find("After notice")
@@ -341,9 +381,10 @@ func TestConversationNoticeRetainsItsHeightWhileClosing(t *testing.T) {
 		t.Fatal("notice pops in", before, first, middle, end)
 	}
 	v.draftSaveError = ""
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 	first, _ = ui.Find("After notice")
-	ui.Advance(60 * time.Millisecond)
+	ui.Advance(44 * time.Millisecond)
 	middle, _ = ui.Find("After notice")
 	ui.Advance(time.Second)
 	end, _ = ui.Find("After notice")
@@ -359,14 +400,19 @@ func TestRecoveryModeChangesFadeInsideItsResizingCard(t *testing.T) {
 	d := m.Details["s"]
 	d.Session.Status = "unknown"
 	d.Session.Recovery = &domain.SessionRecovery{Phase: "checking"}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Background(c.Theme().Background).Children(func() { v.recovery(c, c.Theme(), d) })
+	m.Details["s"] = d
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background)).Children(func() { v.recovery(c.Theme(), d) })
 	}, 800, 400)
+	v.Sync()
 	ui.Advance(time.Second)
 	d.Session.Status = "interrupted"
 	d.Session.Recovery = &domain.SessionRecovery{Phase: "ready", CanContinue: true}
-	ui.Frame()
-	ui.Advance(60 * time.Millisecond)
+	m.Details["s"] = d
+	v.Sync()
+	ui.Render()
+	ui.Advance(44 * time.Millisecond)
 	r, ok := ui.Find("上次回复已中断")
 	if !ok {
 		t.Fatal("missing recovery prompt", ui.Texts())
@@ -397,6 +443,7 @@ func TestNewMessageMetadataAnimationsRespectHistoryAndReduceMotion(t *testing.T)
 			if reduce {
 				d.Items = append(d.Items, domain.Item{ID: "next", Kind: "activity", Name: "Next activity", Presentation: "context", Text: "New content"})
 				m.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 				r, ok = ui.Find("Next activity")
 				if !ok || r.H < 19 {
@@ -411,14 +458,20 @@ func TestToolTextAppendFadesOnlyTheNewBytes(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	v.Model.Collapsed["activity:s/tool"] = false
 	item := domain.Item{ID: "tool", Kind: "tool", Presentation: "mcp", Name: "Result", Parts: []domain.ContentPart{{Kind: "text", Label: "Details", Text: "Existing."}}}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Background(c.Theme().Background).Children(func() { n.Column(c).FillWidth().Gap(8).Children(func() { v.item(c, c.Theme(), item) }) })
+	itemSig := n.NewSignalFunc(item, nil)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background)).Children(func() {
+			n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() { v.itemReactive(c.Theme(), itemSig.Get) })
+		})
 	}, 600, 300)
+	v.Sync()
 	ui.Advance(time.Second)
 	r, _ := ui.Find("Existing.")
 	ink := toolLabelContrast(ui.Image(), r, false)
 	item.Parts[0].Text = "Existing. Added result."
-	ui.Frame()
+	itemSig.Set(item)
+	ui.Render()
 	ui.Advance(50 * time.Millisecond)
 	r, _ = ui.Find(item.Parts[0].Text)
 	oldBounds := r
@@ -448,10 +501,12 @@ func TestAnimatedToolSummaryKeepsQuoteHighlight(t *testing.T) {
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1200, 820)
+	v.Sync()
 	ui.Frame()
 	m.SetToolDisclosure("tool-group:s/tool", app.ToolOpenedAfterProse)
 	m.Collapsed["activity:s/tool"] = false
 	v.quoteHighlight = &quoteHighlightState{SessionID: "s", ItemID: "tool", Start: 7, End: 13, Until: time.Now().Add(time.Hour)}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	r, ok := ui.Find("Target marker")
@@ -480,17 +535,20 @@ func TestImageLoadHeightAndFollowingTextUseOneLayoutClock(t *testing.T) {
 	a := domain.Attachment{ID: "image", Name: "picture.png", MIME: "image/png"}
 	v.attachmentImages = map[string]*attachmentImage{a.ID: {phase: attachmentImageLoading}}
 	item := domain.Item{ID: "tool", Kind: "tool", Presentation: "mcp", Name: "Result", Parts: []domain.ContentPart{{Kind: "image", Attachment: &a}}}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Children(func() {
-			n.Column(c).FillWidth().Gap(8).Children(func() { v.item(c, c.Theme(), item) })
-			n.Text(c, "After")
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() { v.item(c.Theme(), item) })
+			n.Text("After")
 		})
 	}, 600, 500)
+	v.Sync()
 	ui.Advance(time.Second)
 	img, _ := ui.Find("预览图片：picture.png")
 	after, _ := ui.Find("After")
 	gap := after.Y - img.Y - img.H
 	v.attachmentImages[a.ID] = &attachmentImage{phase: attachmentImageReady, Image: n.NewBitmap(image.NewRGBA(image.Rect(0, 0, 200, 160)))}
+	v.Sync()
 	ui.Frame()
 	for i := 0; i < 20; i++ {
 		ui.Advance(time.Second / 60)
@@ -507,7 +565,12 @@ func TestRepeatedResourceResultsRemainIndependentRows(t *testing.T) {
 	v.Model.Collapsed["activity:s/tool"] = false
 	a := domain.Attachment{ID: "same", Name: "shared.go", MIME: "text/plain", Size: 301}
 	item := domain.Item{ID: "tool", Kind: "tool", Presentation: "mcp", Name: "Result", Parts: []domain.ContentPart{{Kind: "file", Attachment: &a}, {Kind: "file", Attachment: &a}}}
-	ui := n.NewTester(func(c *n.Context) { n.Column(c).Fill().Gap(8).Children(func() { v.item(c, c.Theme(), item) }) }, 600, 300)
+	itemSig := n.NewSignalFunc(item, nil)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(8)).Children(func() { v.itemReactive(c.Theme(), itemSig.Get) })
+	}, 600, 300)
+	v.Sync()
 	ui.Advance(time.Second)
 	count := 0
 	for _, s := range ui.Texts() {
@@ -519,7 +582,8 @@ func TestRepeatedResourceResultsRemainIndependentRows(t *testing.T) {
 		t.Fatal("repeated resource results are not independently represented", count, ui.Texts())
 	}
 	item.Parts = item.Parts[:1]
-	ui.Frame()
+	itemSig.Set(item)
+	ui.Render()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("预览文件：shared.go"); !ok {
 		t.Fatal("remaining occurrence disappears")
@@ -531,12 +595,14 @@ func TestReconnectedMetadataStartsAsHistoryInsteadOfReplaying(t *testing.T) {
 	m.ConnectionEpoch = "before"
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1200, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	m.ConnectionEpoch = "after"
 	d := m.Details["s"]
 	d.Items = append(d.Items, domain.Item{ID: "recovered", Kind: "activity", Name: "Recovered summary", Presentation: "context", Text: "Previously completed", Final: true, TurnID: "old"})
 	d.Turns = []domain.Turn{{ID: "old", Status: "completed"}}
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	if v.toolArrivals.motions["recovered"] != nil || v.toolArrivals.motions["turn-footer:old"] != nil {
 		t.Fatal("reconnect hydration replays previously completed metadata")
@@ -546,20 +612,41 @@ func TestReconnectedMetadataStartsAsHistoryInsteadOfReplaying(t *testing.T) {
 func TestToolHeadingChangesRetainTheOldInkBeforeBlending(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	item := domain.Item{ID: "tool", Kind: "tool", Presentation: "mcp", Name: "Old tool", Text: "Stable result"}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Background(c.Theme().Background).Children(func() { n.Column(c).FillWidth().Gap(8).Children(func() { v.item(c, c.Theme(), item) }) })
+	itemSig := n.NewSignalFunc(item, nil)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background)).Children(func() {
+			n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() { v.itemReactive(c.Theme(), itemSig.Get) })
+		})
 	}, 600, 300)
 	ui.Advance(time.Second)
 	before := copyFrame(ui)
+	oldHeading, _ := ui.Find("Old tool")
+	// Exclude the trailing chevron slot (14px + 6px gap) which glides smoothly
+	// with Position:true and can differ only by sub-pixel AA on frame 0.
+	textRect := image.Rect(int(oldHeading.X), int(oldHeading.Y), int(oldHeading.X+max(0, oldHeading.W-20)), int(oldHeading.Y+oldHeading.H))
 	item.Name = "New tool"
-	ui.Frame()
-	if !samePixels(before, ui.Image()) {
+	itemSig.Set(item)
+	ui.Render()
+	if !samePixelsIn(before, ui.Image(), textRect) {
 		t.Fatal("tool heading replaces its ink instantly")
 	}
 	ui.Advance(time.Second)
-	if samePixels(before, ui.Image()) {
+	if samePixelsIn(before, ui.Image(), textRect) {
 		t.Fatal("updated heading never appears")
 	}
+}
+
+func samePixelsIn(a, b *image.RGBA, r image.Rectangle) bool {
+	r = r.Intersect(a.Bounds()).Intersect(b.Bounds())
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			if a.RGBAAt(x, y) != b.RGBAAt(x, y) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func TestMovingAnImageResultDoesNotClipItsExistingPixels(t *testing.T) {
@@ -575,12 +662,18 @@ func TestMovingAnImageResultDoesNotClipItsExistingPixels(t *testing.T) {
 	}
 	v.attachmentImages = map[string]*attachmentImage{b.ID: {phase: attachmentImageReady, Image: n.NewBitmap(im)}}
 	item := domain.Item{ID: "tool", Kind: "tool", Presentation: "mcp", Name: "Result", Parts: []domain.ContentPart{{Kind: "file", Attachment: &a}, {Kind: "image", Attachment: &b}}}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Children(func() { n.Column(c).FillWidth().Gap(8).Children(func() { v.item(c, c.Theme(), item) }) })
+	itemSig := n.NewSignalFunc(item, nil)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() { v.itemReactive(c.Theme(), itemSig.Get) })
+		})
 	}, 600, 500)
+	v.Sync()
 	ui.Advance(time.Second)
 	item.Parts = item.Parts[1:]
-	ui.Frame()
+	itemSig.Set(item)
+	ui.Render()
 	for i := 0; i < 20; i++ {
 		ui.Advance(time.Second / 60)
 		r, ok := ui.Find("预览图片：image.png")

@@ -5,9 +5,12 @@ import (
 	"hash/fnv"
 	"math"
 	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
@@ -38,6 +41,8 @@ type sessionRowSignals struct {
 	muted     *n.Signal[bool]
 	badge     *n.Signal[string]
 	sublabel  *n.Signal[string]
+	stopLabel *n.Signal[string]
+	animating *n.Signal[bool]
 }
 
 // streamItemSignals feeds markdown.Stream(sig.text, sig.done, &opts) directly.
@@ -116,21 +121,28 @@ type viewSignals struct {
 	orchestrationRev   *n.Signal[uint64]
 
 	// Appearance & zoom
-	appearanceSig *n.Signal[appearanceSnap]
-	zoomToastSig  *n.Signal[string]
+	appearanceSig  *n.Signal[appearanceSnap]
+	zoomToastSig   *n.Signal[string]
+	sessionLoadRev *n.Signal[uint64]
+
+	// Window context captured on mount so Sync/bump run batched inside the window context.
+	postMu sync.Mutex
+	uiCtx  *n.Context
 
 	// Window-level scroll capture delegates (MyGo 1.0 ScrollEvent)
 	imagePreviewScroll  func(n.ScrollEvent) bool
 	artideckScrollOwner func(n.ScrollEvent) bool
 
 	// Popups, dialogs, and pointer-backed form fields
-	menuOpenSigs    map[string]*n.Signal[bool]
-	dialogOpenSigs  map[string]*n.Signal[bool]
-	stringFieldSigs map[string]*boundStringField
-	boolFieldSigs   map[string]*boundBoolField
+	menuOpenSigs       map[string]*n.Signal[bool]
+	dialogOpenSigs     map[string]*n.Signal[bool]
+	disclosureOpenSigs map[string]*n.Signal[bool]
+	stringFieldSigs    map[string]*boundStringField
+	boolFieldSigs      map[string]*boundBoolField
 
 	// Previous fingerprints for selective invalidation in View.Sync
 	initialized         bool
+	inSync              bool
 	lastSidebarHash     uint64
 	lastTranscriptHash  map[string]uint64
 	lastComposerHash    uint64
@@ -220,10 +232,12 @@ func newViewSignals() *viewSignals {
 			InterfaceZoom:       1,
 			CollapseLatestTools: true,
 		}),
-		zoomToastSig: n.NewSignal(""),
+		zoomToastSig:   n.NewSignal(""),
+		sessionLoadRev: n.NewSignal(uint64(0)),
 
 		menuOpenSigs:       map[string]*n.Signal[bool]{},
 		dialogOpenSigs:     map[string]*n.Signal[bool]{},
+		disclosureOpenSigs: map[string]*n.Signal[bool]{},
 		stringFieldSigs:    map[string]*boundStringField{},
 		boolFieldSigs:      map[string]*boundBoolField{},
 		lastTranscriptHash: map[string]uint64{},
@@ -255,6 +269,8 @@ func (v *View) sessionRowSig(id string) *sessionRowSignals {
 			muted:     n.NewSignal(false),
 			badge:     n.NewSignal(""),
 			sublabel:  n.NewSignal(""),
+			stopLabel: n.NewSignal("已停止"),
+			animating: n.NewSignal(false),
 		}
 		s.sessionRows[id] = row
 	}
@@ -312,6 +328,315 @@ func (v *View) dialogOpenSignal(key string) *n.Signal[bool] {
 		s.dialogOpenSigs[key] = sig
 	}
 	return sig
+}
+
+func (v *View) disclosureOpenSig(key string, open bool) *n.Signal[bool] {
+	s := v.signals()
+	sig := s.disclosureOpenSigs[key]
+	if sig == nil || sig.Peek() != open {
+		sig = n.NewSignal(open)
+		s.disclosureOpenSigs[key] = sig
+	}
+	return sig
+}
+
+func (v *View) setDisclosureOpen(key string, open bool) {
+	s := v.signals()
+	sig := s.disclosureOpenSigs[key]
+	if sig == nil {
+		sig = n.NewSignal(open)
+		s.disclosureOpenSigs[key] = sig
+		return
+	}
+	if sig.Peek() != open {
+		if ctx := v.uiContext(); ctx != nil {
+			ctx.Batch(func() { sig.Set(open) })
+		} else {
+			sig.Set(open)
+		}
+	}
+}
+
+func (v *View) hasActiveTranscriptMotion() bool {
+	if v == nil {
+		return false
+	}
+	if len(v.toolMotions) > 0 || len(v.previousSends) > 0 || len(v.queueArrivals) > 0 || v.homeSend != nil {
+		return true
+	}
+	if a := v.toolArrivals; a != nil && (len(a.motions) > 0 || len(a.morphs) > 0 || len(a.footerHandoffs) > 0 || a.steerFooter != nil || a.toolStop != nil) {
+		return true
+	}
+	if v.runningProgress != nil && v.runningProgress.handoff != nil {
+		return true
+	}
+	if v.sent != nil && v.sent.phase == sentAnimating {
+		return true
+	}
+	if v.historyExit != nil && v.historyExit.phase < historyDispatched {
+		return true
+	}
+	return false
+}
+
+// hashTranscriptRow produces a per-row structural fingerprint so n.List rows
+// only re-render when their own state changes (never on unrelated rows or
+// streaming prose deltas handled by streamItemSignals).
+func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, detail domain.SessionDetail, turns map[string]domain.Turn, hasNewer bool, historyEndRow int) uint64 {
+	h := fnv.New64a()
+	writeInt(h, row)
+	if row == 0 {
+		writeBool(h, v.hasHistoryPageControl())
+		if v.historyPage != nil {
+			writeBool(h, v.historyPage.read != nil)
+			writeStr(h, v.historyPage.error)
+		}
+		return h.Sum64()
+	}
+	if row == historyEndRow {
+		return h.Sum64()
+	}
+	if hasNewer && row == len(rows)+1 {
+		writeBool(h, hasNewer)
+		if v.historyPage != nil {
+			writeBool(h, v.historyPage.read != nil)
+			writeStr(h, v.historyPage.error)
+			writeBool(h, v.historyPage.readNewer)
+		}
+		return h.Sum64()
+	}
+	if row-1 < 0 || row-1 >= len(rows) {
+		return h.Sum64()
+	}
+	entry := rows[row-1]
+	item := entry.item
+	if v.isLiveOrdinaryFooter(entry, turns) {
+		writeStr(h, "live-ordinary-footer")
+		op := entry.opacity
+		if entry.restarting {
+			op = 1
+		}
+		writeFloat32(h, op)
+		writeBool(h, row < len(rows) && rows[row].toolGap)
+		return h.Sum64()
+	}
+	writeStr(h, entry.key)
+	writeInt(h, entry.end)
+	writeFloat32(h, entry.opacity)
+	writeFloat32(h, entry.toolReveal)
+	writeBool(h, entry.toolTitle)
+	writeStr(h, entry.toolResult)
+	writeStr(h, entry.toolParent)
+	writeBool(h, entry.toolStatus)
+	writeBool(h, entry.toolGap)
+	writeStr(h, entry.group)
+	writeStr(h, entry.footer)
+	writeStr(h, entry.footerAfter)
+	writeBool(h, entry.restarting)
+	writeStr(h, entry.preparing)
+	writeBool(h, entry.replyBefore != nil)
+	if entry.replyBefore != nil {
+		writeStr(h, entry.replyBefore.inputID)
+		writeStr(h, entry.replyBefore.after)
+		if sf := v.steerFooterTransition(); sf != nil && sf.input == entry.replyBefore.inputID && sf.tool != nil {
+			writeFloat32(h, sf.fraction(v.frameTime))
+		}
+	}
+	writeStr(h, item.ID)
+	writeStr(h, item.Kind)
+	writeStr(h, item.Presentation)
+	writeStr(h, item.Name)
+	if item.Kind == "user" {
+		// Keep user bubbles mounted across receipt/authoritative hydration and
+		// later row appends so sent-message flight transitions never restart.
+		// Status/time/editability in the action row update reactively via transcriptRev.
+		writeBool(h, item.Status == "failed")
+		writeBool(h, row < len(rows) && rows[row].toolGap)
+		writeStr(h, item.Text)
+		writeInt(h, len(item.Attachments))
+		writeInt(h, len(item.Skills))
+		writeInt(h, len(item.Parts))
+		if edit, ok := v.Model.HistoryEdits[sid]; ok {
+			writeBool(h, edit.ItemID == item.ID)
+		}
+		if v.historyExit != nil {
+			isPreview := v.historyExit.in.Restart && v.historyExit.in.SessionID == sid && v.historyExit.in.ItemID == item.ID
+			writeBool(h, isPreview)
+			if isPreview {
+				writeInt(h, int(v.historyExit.phase))
+				writeStr(h, v.historyExit.in.Text)
+			}
+		}
+		return h.Sum64()
+	}
+	if row < len(rows) {
+		next := rows[row]
+		writeStr(h, next.item.Kind)
+		writeStr(h, next.item.Presentation)
+		writeStr(h, next.toolParent)
+		writeBool(h, next.toolStatus)
+		writeBool(h, next.toolGap)
+		writeStr(h, next.footer)
+		writeBool(h, next.restarting)
+		writeStr(h, next.preparing)
+		writeFloat32(h, next.opacity)
+	}
+	writeStr(h, item.TurnID)
+	writeStr(h, item.Status)
+	writeInt(h, len(item.Parts))
+	writeInt(h, len(item.Files))
+	writeInt(h, len(item.Attachments))
+	writeInt(h, len(item.Questions))
+	writeBool(h, item.PlanProposal != nil)
+	writeBool(h, item.Truncated)
+	// For assistant items rendered by live markdown.Stream, streamItemSignals owns
+	// text and completion updates without remounting the Markdown view (preserving
+	// progressive reveal state across Final=true).
+	stream := v.replyStreams[item.ID]
+	liveAssistantStream := item.Kind == "assistant" && item.PlanProposal == nil &&
+		len(item.Attachments) == 0 && len(item.Questions) == 0 &&
+		stream != nil
+	liveReasoningStream := domain.ReasoningSummary(item) && v.runningReasoning == item.ID && item.WorkID == "" && !item.Final && conversationui.ReasoningSummaryText(item) != ""
+	if item.Kind == "assistant" {
+		writeStr(h, v.replyEpoch)
+		if stream != nil {
+			writeBool(h, stream.stopping)
+		}
+	}
+	if liveAssistantStream {
+		for _, p := range item.Parts {
+			writeStr(h, p.Kind)
+			writeStr(h, p.Label)
+			writeStr(h, p.Text)
+		}
+		_, trailingLinks, hasInPlace := v.splitArtideckReplyBlocks(sid, item.Text, item.Final)
+		writeBool(h, hasInPlace)
+		writeInt(h, len(trailingLinks))
+		if hasInPlace {
+			writeStr(h, item.Text)
+			writeBool(h, item.Final)
+		}
+	} else if liveReasoningStream {
+		writeBool(h, true)
+		writeBool(h, item.Final)
+	} else {
+		writeBool(h, item.Final)
+		if item.Kind != "assistant" || item.Final {
+			writeStr(h, item.Text)
+			for _, p := range item.Parts {
+				writeStr(h, p.Kind)
+				writeStr(h, p.Label)
+				writeStr(h, p.Text)
+			}
+		}
+	}
+	if f := v.findState(); f.mode != findClosed && f.target.id == item.ID && item.ID != "" {
+		writeBool(h, true)
+		writeInt(h, int(f.mode))
+		writeInt(h, f.target.start)
+		writeInt(h, f.target.end)
+		writeUint64(h, f.version)
+	}
+	if entry.footer != "" {
+		turn := turns[entry.footer]
+		writeStr(h, turn.ID)
+		writeStr(h, string(turn.Status))
+		writeStr(h, turn.StopReason)
+		writeBool(h, turn.StartedAt != nil)
+		if turn.StartedAt != nil {
+			writeInt64(h, turn.StartedAt.UnixNano())
+		}
+		writeBool(h, turn.InputTokens != nil)
+		writeBool(h, turn.OutputTokens != nil)
+		writeBool(h, turn.DurationMS != nil)
+		writeBool(h, turn.CompletedAt != nil)
+		writeBool(h, turn.Retry != nil)
+		writeBool(h, turn.Failure != nil)
+		writeBool(h, v.stoppingTurn(turn.ID))
+		writeBool(h, v.currentPresentationConnected())
+		writeStr(h, v.runningGroup)
+		writeStr(h, v.runningReasoning)
+		writeStr(h, v.activityTurn)
+		if turn.Status.Active() {
+			act := v.runningActivity(turn)
+			writeStr(h, act.label)
+			writeStr(h, act.sending)
+			writeStr(h, act.item)
+			writeBool(h, act.waiting)
+			writeStr(h, act.compaction)
+			writeStr(h, act.reasoning)
+			writeBool(h, act.hiddenReasoning)
+			writeBool(h, act.started != nil)
+		}
+		if v.runningProgress != nil {
+			writeStr(h, v.runningProgress.turn)
+			writeStr(h, v.runningProgress.label)
+			writeStr(h, v.runningProgress.captionFilter.Current)
+			writeUint64(h, v.runningProgress.ensureCaptionRev().Peek())
+		}
+	}
+	if entry.group != "" {
+		writeInt(h, int(v.Model.ToolDisclosure(entry.group)))
+		writeBool(h, entry.group == v.runningGroup)
+		writeStr(h, v.activityTurn)
+		if morph, mp := v.activeToolGroupMorph(entry.group); morph != nil && mp > 0 {
+			writeFloat32(h, mp)
+			if morph.keepStatus {
+				writeFloat32(h, morph.closingY(v.frameTime))
+			}
+		}
+		if v.runningProgress != nil && entry.group == v.runningGroup {
+			writeStr(h, v.runningProgress.label)
+			writeStr(h, v.runningProgress.captionFilter.Current)
+			writeUint64(h, v.runningProgress.ensureCaptionRev().Peek())
+		}
+		if motion := v.toolStopTransition(); motion != nil && motion.folded && motion.stop.toolGroup == entry.group {
+			writeBool(h, true)
+			writeBool(h, v.pendingToolStop(sid) == nil)
+			writeFloat32(h, motion.fraction(v.frameTime))
+		} else {
+			writeBool(h, false)
+		}
+	}
+	if entry.toolParent != "" {
+		writeInt(h, int(v.Model.ToolDisclosure(entry.toolParent)))
+		writeBool(h, entry.toolParent == v.runningGroup)
+		if morph, mp := v.activeToolGroupMorph(entry.toolParent); morph != nil && mp > 0 {
+			writeFloat32(h, mp)
+			if morph.keepStatus {
+				writeFloat32(h, morph.closingY(v.frameTime))
+			}
+		}
+		if entry.toolStatus && v.runningProgress != nil && entry.toolParent == v.runningGroup {
+			writeStr(h, v.runningProgress.label)
+			writeStr(h, v.runningProgress.captionFilter.Current)
+			writeUint64(h, v.runningProgress.ensureCaptionRev().Peek())
+		}
+	}
+	if item.Kind == "command" {
+		if edit, ok := v.Model.HistoryEdits[sid]; ok {
+			writeStr(h, edit.ItemID)
+			writeStr(h, edit.OperationID)
+		}
+		writeBool(h, v.historyBusy[sid])
+		writeBool(h, v.Model.Connected)
+		if v.historyExit != nil {
+			writeInt(h, int(v.historyExit.phase))
+			writeStr(h, v.historyExit.in.ItemID)
+		}
+		if sm := v.motionForInput(item.ID); sm != nil {
+			writeInt(h, int(sm.phase))
+		}
+	}
+	if item.Kind == "activity" || item.Kind == "reasoning" {
+		writeBool(h, item.ID == v.runningReasoning)
+		writeStr(h, v.activityTurn)
+		writeBool(h, v.currentPresentationConnected())
+	}
+	if v.historyExit != nil {
+		writeInt(h, int(v.historyExit.phase))
+	}
+	return h.Sum64()
 }
 
 // stringSignal returns a signal synced two-way with ptr without recreating the
@@ -395,8 +720,19 @@ func (v *View) capturePost() {
 	if v == nil {
 		return
 	}
-	if c := n.Current(); c != nil {
+	if c := n.TryCurrent(); c != nil {
+		s := v.signals()
+		s.postMu.Lock()
+		s.uiCtx = c
 		v.postFn = c.Post
+		s.postMu.Unlock()
+		if v.secondary != nil {
+			ss := v.secondary.signals()
+			ss.postMu.Lock()
+			ss.uiCtx = c
+			v.secondary.postFn = c.Post
+			ss.postMu.Unlock()
+		}
 	}
 }
 
@@ -414,8 +750,12 @@ func (v *View) post(fn func()) {
 		}
 		v.Sync()
 	}
-	if v.postFn != nil {
-		v.postFn(run)
+	s := v.signals()
+	s.postMu.Lock()
+	postFn := v.postFn
+	s.postMu.Unlock()
+	if postFn != nil {
+		postFn(run)
 		return
 	}
 	if v.nativeWindow != nil && !v.nativeWindow.IsDestroyed() {
@@ -426,7 +766,13 @@ func (v *View) post(fn func()) {
 		})
 		return
 	}
-	run()
+	if v.settings != nil && v.settings.postFn != nil {
+		v.settings.postFn(run)
+		return
+	}
+	if n.TryCurrent() != nil {
+		run()
+	}
 }
 
 // postSync schedules a View.Sync on the UI thread.
@@ -445,12 +791,35 @@ func (v *View) notify() {
 // bump increments the given revision signals. When called inside an event
 // handler, c.Post, c.After, or window.Update, MyGo 1.0 automatically batches
 // all signal updates before flushing reactive effects.
+func (v *View) uiContext() *n.Context {
+	if v == nil {
+		return nil
+	}
+	if v.sig != nil && v.sig.uiCtx != nil {
+		return v.sig.uiCtx
+	}
+	if root := v.splitRoot(); root != nil && root != v && root.sig != nil {
+		return root.sig.uiCtx
+	}
+	return nil
+}
+
 func (v *View) bump(sigs ...*n.Signal[uint64]) {
-	for _, sig := range sigs {
-		if sig != nil {
-			sig.Set(sig.Peek() + 1)
+	run := func() {
+		for _, sig := range sigs {
+			if sig != nil {
+				if v != nil && v.sig != nil && sig == v.sig.composerRev {
+					v.sig.lastComposerHash = 0
+				}
+				sig.Set(sig.Peek() + 1)
+			}
 		}
 	}
+	if ctx := v.uiContext(); ctx != nil {
+		ctx.Batch(run)
+		return
+	}
+	run()
 }
 
 func (v *View) syncSettings() {
@@ -496,7 +865,7 @@ func (v *View) currentRoute() string {
 	if v.archive != nil && v.archive.open {
 		return "archives"
 	}
-	if v.Model != nil && v.Model.SessionID != "" {
+	if v.homeSend != nil || (v.Model != nil && v.Model.SessionID != "") {
 		return "session"
 	}
 	return "home"
@@ -574,9 +943,68 @@ func (v *View) Sync() {
 		return
 	}
 	s := v.signals()
+	if ctx := v.uiContext(); ctx != nil {
+		ctx.Batch(func() { v.syncBody(s) })
+		return
+	}
+	v.syncBody(s)
+}
+
+func (v *View) syncBody(s *viewSignals) {
+	if s.inSync {
+		return
+	}
+	s.inSync = true
+	defer func() { s.inSync = false }()
 	var wakeSettings, wakeTerminal bool
 
 	{
+		if v.Model != nil {
+			if v.parent == nil && v.Controller != nil {
+				for {
+					select {
+					case update := <-v.Controller.Updates:
+						if update != nil {
+							update(v.Model)
+						}
+					default:
+						goto drainedUpdates
+					}
+				}
+			}
+		drainedUpdates:
+			v.syncSessionStops()
+			if v.parent == nil {
+				v.readVisibleCompletedReplies()
+			}
+			v.syncQueuedMotions()
+			v.syncHomeSend()
+			v.syncSendMotion()
+			v.syncSessionEntry()
+			m := v.Model
+			if s.uiCtx != nil && (v.selected != m.SessionID || v.selectedDevice != m.ConnectionID()) {
+				v.closeConversationFindFor(v.selected)
+				v.selected = m.SessionID
+				v.selectedDevice = m.ConnectionID()
+				if v.homeSend == nil || v.homeSend.session != m.SessionID {
+					if state := v.lists[m.SessionID]; state != nil {
+						state.ScrollToEnd()
+					}
+				}
+				m.FoldToolHistory[m.SessionID] = true
+				if v.Controller != nil {
+					v.Controller.SelectDevice(m.ConnectionID(), m.SessionID)
+				}
+			}
+			menuContext := fmt.Sprintf("%s/%s/%t", m.DraftKey(), m.WorkspaceID, v.devices)
+			if menuContext != v.menuContext {
+				clear(v.menuOpen)
+				for _, ms := range s.menuOpenSigs {
+					ms.Set(false)
+				}
+				v.menuContext = menuContext
+			}
+		}
 		v.syncBoundFieldsLocked(s)
 
 		// 1. Appearance & zoom toast
@@ -587,7 +1015,14 @@ func (v *View) Sync() {
 			s.zoomToastSig.Set(fmt.Sprintf("缩放 %.0f%%", appSnap.InterfaceZoom*100))
 		}
 
-		// 2. Route & navigation scalars
+		// 2. Motion & route scalars
+		if v.Model != nil {
+			if s.uiCtx != nil && v.Model.SessionID != "" && !v.devices {
+				v.frameTime = s.uiCtx.Now()
+				v.reduceMotion = s.uiCtx.Preferences().ReduceMotion || v.Model.Preferences.ReduceMotion
+				v.syncReplyStreams(v.Model.Details[v.Model.SessionID])
+			}
+		}
 		s.route.Set(v.currentRoute())
 		if v.Model != nil {
 			m := v.Model
@@ -601,10 +1036,20 @@ func (v *View) Sync() {
 			s.inspectorTab.Set(m.InspectorLayout.Selected)
 		}
 		s.searchOpen.Set(v.searchOpen)
+		if v.searchOpen && v.Controller != nil {
+			if query := strings.TrimSpace(v.searchText); query != "" && v.searchSent != query {
+				v.requestSearch(query)
+			}
+		}
 		s.branchOpen.Set(v.branchOpen)
 
 		// 3. Per-session row signals (NEVER bumps sidebarRev on streaming/status change)
 		if v.Model != nil {
+			if p := v.runningProgress; p != nil && p.label != p.lastSyncedLabel {
+				p.lastSyncedLabel = p.label
+				rev := p.ensureCaptionRev()
+				rev.Set(rev.Peek() + 1)
+			}
 			v.syncSessionRowsLocked(s)
 		}
 
@@ -631,7 +1076,13 @@ func (v *View) Sync() {
 		bumpIfChanged(&s.lastQueueHash, v.hashQueue(), s.queueRev)
 		bumpIfChanged(&s.lastHeaderHash, v.hashHeader(), s.headerRev)
 		bumpIfChanged(&s.lastBannerHash, v.hashBanner(), s.bannerRev)
+		inspectorPrev := s.lastInspectorHash
 		bumpIfChanged(&s.lastInspectorHash, v.hashInspector(), s.inspectorRev)
+		if s.initialized && inspectorPrev != s.lastInspectorHash && v.Model != nil {
+			if ch := v.changes[v.Model.SessionID]; ch != nil {
+				ch.bump()
+			}
+		}
 		bumpIfChanged(&s.lastArtideckHash, v.hashArtideck(), s.artideckRev)
 		bumpIfChanged(&s.lastFindHash, v.hashFind(), s.findRev)
 		bumpIfChanged(&s.lastSearchHash, v.hashSearch(), s.searchRev)
@@ -703,14 +1154,14 @@ func (v *View) syncSessionRowsLocked(s *viewSignals) {
 		if title == "" {
 			title = "未命名会话"
 		}
-		unread := sess.Completion != nil && sess.Completion.Unread && !sess.Completion.Pending
-		if !unread {
-			if c, ok := m.CompletedReplies[sess.ID]; ok && c.Unread {
-				unread = true
-			}
-		}
+		unread := m.SessionHasUnreadCompletion(sess)
 		att := reqCounts[sess.ID] > 0 || sess.Status.NeedsRecovery()
-		running := sess.Status.Active()
+		stopping := v.sessionStopInFlight(sess.ID)
+		running := sess.Status.Active() && !stopping
+		stopLabel := "已停止"
+		if stopping && v.pendingToolStop(sess.ID) != nil {
+			stopLabel = "正在停止"
+		}
 		muted := m.SessionMuted(sess.ID)
 		badge := ""
 		if nReq := reqCounts[sess.ID]; nReq > 0 {
@@ -726,34 +1177,75 @@ func (v *View) syncSessionRowsLocked(s *viewSignals) {
 		row.muted.Set(muted)
 		row.badge.Set(badge)
 		row.sublabel.Set(sublabel)
+		row.stopLabel.Set(stopLabel)
+		row.animating.Set(v.sessionOutputAnimating(sess.ID))
 	}
 }
 
 func isStreamingTextKind(kind string) bool {
-	return kind == "assistant" || kind == "reasoning"
+	return kind == "assistant"
 }
 
 func (v *View) syncTranscriptsLocked(s *viewSignals) {
 	m := v.Model
 	now := time.Now()
-	for sid, detail := range m.Details {
-		// 1. Update per-item streaming signals directly for assistant/reasoning items.
-		for i := range detail.Items {
-			it := &detail.Items[i]
-			if !isStreamingTextKind(it.Kind) {
-				continue
+	syncOne := func(sid string, detail *domain.SessionDetail) {
+		if detail != nil {
+			frozen := v.stoppingReplyDetail(*detail)
+			detail = &frozen
+			// 1. Update per-item streaming signals directly for assistant and reasoning items.
+			for i := range detail.Items {
+				it := &detail.Items[i]
+				if isStreamingTextKind(it.Kind) {
+					key := streamItemKey(sid, it.ID)
+					sig := v.streamItemSig(key)
+					prevText := sig.text.Peek()
+					grew := prevText != "" && it.Text != prevText && len(it.Text) > len(prevText) && strings.HasPrefix(it.Text, prevText)
+					if prevText != it.Text {
+						sig.text.Set(it.Text)
+						sig.updatedAt.Set(now)
+						if p := v.transcriptCache; p != nil && p.stamp.sessionID == sid && !it.Final &&
+							i == len(detail.Items)-1 && len(p.items) == len(detail.Items) && p.items[i].id == it.ID {
+							p.items[i].text = it.Text
+							if n := len(p.orderedItems); n > 0 && p.orderedItems[n-1].ID == it.ID {
+								p.orderedItems[n-1] = *it
+							}
+							for ri := len(p.rows) - 1; ri >= 0 && ri >= len(p.rows)-4; ri-- {
+								if p.rows[ri].item.ID == it.ID && p.rows[ri].footer == "" && len(p.rows[ri].group) == 0 {
+									p.rows[ri].item = *it
+									break
+								}
+							}
+							p.baseOutline = nil
+							p.mergedOutlineOK = false
+							p.mergedOutline = nil
+						}
+					}
+					rs := v.replyStreams[it.ID]
+					if it.Final && grew && !sig.done.Peek() && !v.reduceMotion && s.uiCtx != nil && rs != nil && rs.live() && !rs.stopping {
+						sig.done.Set(false)
+						itemSig := sig
+						s.uiCtx.After(20*time.Millisecond, func() {
+							itemSig.done.Set(true)
+						})
+					} else {
+						sig.done.Set(it.Final)
+					}
+				} else if domain.ReasoningSummary(*it) {
+					key := streamItemKey(sid, it.ID)
+					sig := v.streamItemSig(key)
+					rt := conversationui.ReasoningSummaryText(*it)
+					if sig.text.Peek() != rt {
+						sig.text.Set(rt)
+						sig.updatedAt.Set(now)
+					}
+					sig.done.Set(it.Final)
+				}
 			}
-			key := streamItemKey(sid, it.ID)
-			sig := v.streamItemSig(key)
-			if sig.text.Peek() != it.Text {
-				sig.text.Set(it.Text)
-				sig.updatedAt.Set(now)
-			}
-			sig.done.Set(it.Final)
 		}
 
-		// 2. Structural fingerprint excludes streaming Text of assistant/reasoning items.
-		h := v.hashTranscriptStructure(sid, &detail)
+		// 2. Structural fingerprint excludes plain streaming Text growth on assistant items.
+		h := v.hashTranscriptStructure(sid, detail)
 		prev, existed := s.lastTranscriptHash[sid]
 		s.lastTranscriptHash[sid] = h
 		if s.initialized && (!existed || prev != h) {
@@ -761,84 +1253,146 @@ func (v *View) syncTranscriptsLocked(s *viewSignals) {
 			rev.Set(rev.Peek() + 1)
 		}
 	}
+	seenActive := false
+	for sid, detail := range m.Details {
+		if sid == m.SessionID {
+			seenActive = true
+		}
+		d := detail
+		syncOne(sid, &d)
+	}
+	if !seenActive {
+		syncOne(m.SessionID, nil)
+	}
 }
 
 func (v *View) hashTranscriptStructure(sid string, d *domain.SessionDetail) uint64 {
 	h := fnv.New64a()
-	writeBool(h, d.HasLoadedHistory())
-	writeBool(h, d.HasMore)
-	writeInt64(h, d.CompactedThrough)
-	writeInt(h, len(d.Items))
-	for i := range d.Items {
-		it := &d.Items[i]
-		writeStr(h, it.ID)
-		writeStr(h, it.Kind)
-		writeStr(h, it.TurnID)
-		writeStr(h, it.Status)
-		writeStr(h, it.Name)
-		writeStr(h, it.Phase)
-		writeStr(h, it.Presentation)
-		writeBool(h, it.Final)
-		writeBool(h, it.Truncated)
-		writeInt64(h, it.Order)
-		writeInt(h, len(it.Files))
-		writeInt(h, len(it.Agents))
-		writeInt(h, len(it.Questions))
-		writeInt(h, len(it.Attachments))
-		writeInt(h, len(it.Parts))
-		writeInt(h, len(it.CommandActions))
-		writeInt(h, len(it.SearchResults))
-		writeInt(h, len(it.Locations))
-		writeBool(h, it.ExitCode != nil)
-		if it.ExitCode != nil {
-			writeInt(h, *it.ExitCode)
-		}
-		writeBool(h, it.PlanProposal != nil)
-		writeBool(h, it.SystemNotice != nil)
-		writeBool(h, it.DelegationGroup != nil)
-		writeBool(h, it.DelegationReport != nil)
-		writeBool(h, it.McpApp != nil)
-		writeBool(h, it.AutoApprovalReview != nil)
-		if it.AutoApprovalReview != nil {
-			writeStr(h, it.AutoApprovalReview.Status)
-		}
-		// Non-streaming items hash their text so edits/tool outputs still refresh the row.
-		if !isStreamingTextKind(it.Kind) {
-			writeStr(h, it.Text)
-		}
-	}
-	writeInt(h, len(d.Turns))
-	for i := range d.Turns {
-		t := &d.Turns[i]
-		writeStr(h, t.ID)
-		writeStr(h, string(t.Status))
-		writeStr(h, t.Error)
-		writeStr(h, t.StopReason)
-		writeBool(h, t.Retry != nil)
-		writeBool(h, t.Failure != nil)
-		writeBool(h, t.UsageLimit != nil)
-		writeBool(h, t.DurationMS != nil)
-	}
-	writeInt(h, len(d.Requests))
-	for i := range d.Requests {
-		r := &d.Requests[i]
-		writeStr(h, r.ID)
-		writeStr(h, string(r.State))
-		writeInt64(h, r.Revision)
-	}
-	writeBool(h, d.Plan != nil)
-	if d.Plan != nil {
-		writeStr(h, d.Plan.TurnID)
-		writeStr(h, d.Plan.Explanation)
-		writeInt(h, len(d.Plan.Steps))
-		for _, st := range d.Plan.Steps {
-			writeStr(h, st.Text)
-			writeStr(h, st.Status)
-		}
-	}
-	writeInt(h, len(d.Works))
-	writeInt(h, len(d.DelegatedChildren))
 	if v.Model != nil {
+		writeStr(h, v.Model.ConnectionEpoch)
+	}
+	if d != nil {
+		writeBool(h, d.HasLoadedHistory())
+		writeBool(h, d.HasMore)
+		writeInt64(h, d.CompactedThrough)
+		writeBool(h, d.History != nil)
+		if d.History != nil {
+			writeInt64(h, d.History.First)
+			writeInt64(h, d.History.Last)
+			writeBool(h, d.History.Newer)
+			writeBool(h, d.History.Older)
+			writeBool(h, d.History.Invalidated)
+			writeInt64(h, d.History.SummaryDirty)
+		}
+		writeInt(h, len(d.Items))
+		for i := range d.Items {
+			it := &d.Items[i]
+			writeStr(h, it.ID)
+			writeStr(h, it.Kind)
+			writeStr(h, it.TurnID)
+			writeStr(h, it.Status)
+			writeStr(h, it.Name)
+			writeStr(h, it.Phase)
+			writeStr(h, it.Presentation)
+			writeBool(h, it.Final)
+			writeBool(h, it.Truncated)
+			writeInt64(h, it.Order)
+			writeInt64(h, it.ActivityOrder)
+			writeBool(h, it.SentAt != nil)
+			if it.SentAt != nil {
+				writeInt64(h, it.SentAt.UnixNano())
+			}
+			writeInt(h, len(it.Files))
+			writeInt(h, len(it.Agents))
+			writeInt(h, len(it.Questions))
+			writeInt(h, len(it.Attachments))
+			writeInt(h, len(it.Parts))
+			writeInt(h, len(it.CommandActions))
+			writeInt(h, len(it.SearchResults))
+			writeInt(h, len(it.Locations))
+			writeBool(h, it.ExitCode != nil)
+			if it.ExitCode != nil {
+				writeInt(h, *it.ExitCode)
+			}
+			writeBool(h, it.PlanProposal != nil)
+			writeBool(h, it.SystemNotice != nil)
+			writeBool(h, it.DelegationGroup != nil)
+			writeBool(h, it.DelegationReport != nil)
+			writeBool(h, it.McpApp != nil)
+			writeBool(h, it.AutoApprovalReview != nil)
+			if it.AutoApprovalReview != nil {
+				writeStr(h, it.AutoApprovalReview.Status)
+			}
+			// Non-streaming items hash their text & parts so edits/reasoning/tool outputs refresh.
+			// Streaming assistant items exclude plain prose growth (handled by streamItemSignals),
+			// but still detect empty->non-empty transition and in-place Artideck card promotion.
+			if !isStreamingTextKind(it.Kind) {
+				writeStr(h, it.Text)
+				for _, p := range it.Parts {
+					writeStr(h, p.Kind)
+					writeStr(h, p.Label)
+					writeStr(h, p.Text)
+				}
+			} else {
+				writeBool(h, it.Text != "")
+				if strings.Contains(it.Text, "/artboard/") || strings.Contains(it.Text, "/a/") {
+					blocks, links, inPlace := v.splitArtideckReplyBlocks(sid, it.Text, it.Final)
+					writeBool(h, inPlace)
+					writeInt(h, len(blocks))
+					writeInt(h, len(links))
+				}
+			}
+		}
+		writeInt(h, len(d.Turns))
+		for i := range d.Turns {
+			t := &d.Turns[i]
+			writeStr(h, t.ID)
+			writeStr(h, string(t.Status))
+			writeStr(h, t.Error)
+			writeStr(h, t.StopReason)
+			writeBool(h, t.StartedAt != nil)
+			if t.StartedAt != nil {
+				writeInt64(h, t.StartedAt.UnixNano())
+			}
+			writeBool(h, t.CompletedAt != nil)
+			writeBool(h, t.InputTokens != nil)
+			writeBool(h, t.OutputTokens != nil)
+			writeBool(h, t.Retry != nil)
+			writeBool(h, t.Failure != nil)
+			writeBool(h, t.UsageLimit != nil)
+			writeBool(h, t.DurationMS != nil)
+		}
+		writeInt(h, len(d.Requests))
+		for i := range d.Requests {
+			r := &d.Requests[i]
+			writeStr(h, r.ID)
+			writeStr(h, string(r.State))
+			writeInt64(h, r.Revision)
+		}
+		writeBool(h, d.Plan != nil)
+		if d.Plan != nil {
+			writeStr(h, d.Plan.TurnID)
+			writeStr(h, d.Plan.Explanation)
+			writeInt(h, len(d.Plan.Steps))
+			for _, st := range d.Plan.Steps {
+				writeStr(h, st.Text)
+				writeStr(h, st.Status)
+			}
+		}
+		writeInt(h, len(d.Works))
+		writeInt(h, len(d.DelegatedChildren))
+	}
+	if v.Model != nil {
+		writeBool(h, v.Model.Connected)
+		writeStr(h, string(v.Model.ConnectionPhase))
+		writeStr(h, v.Model.ConnectionEpoch)
+		if ds := v.Model.DeviceStates[v.Model.ConnectionID()]; ds != nil {
+			writeStr(h, ds.ConnectionEpoch)
+		}
+		if hr := v.Model.HistoryReads[sid]; hr != nil {
+			writeBool(h, hr.Pending)
+			writeStr(h, hr.Error)
+		}
 		if edit, ok := v.Model.HistoryEdits[sid]; ok {
 			writeStr(h, edit.ItemID)
 			writeStr(h, edit.OperationID)
@@ -850,12 +1404,51 @@ func (v *View) hashTranscriptStructure(sid string, d *domain.SessionDetail) uint
 			writeBool(h, act.Restart)
 		}
 		writeBool(h, v.Model.FoldToolHistory[sid])
-		writeBool(h, v.Model.Collapsed[sid])
+		for _, k := range sortedMapKeys(v.Model.Collapsed) {
+			writeStr(h, k)
+			writeBool(h, v.Model.Collapsed[k])
+		}
+	}
+	writeBool(h, v.homeSend != nil)
+	if v.homeSend != nil {
+		writeStr(h, v.homeSend.in.OperationID)
+		writeStr(h, v.homeSend.in.SessionID)
+		writeStr(h, string(v.homeSend.state))
+		writeStr(h, v.homeSend.turn)
+		if v.Model != nil {
+			writeStr(h, v.Model.FirstSubmissionProgressLabel(v.homeSend.in.OperationID))
+		}
+	}
+	writeBool(h, v.sent != nil)
+	if v.sent != nil {
+		writeStr(h, v.sent.input)
+		writeInt(h, int(v.sent.phase))
+	}
+	for _, id := range sortedMapKeys(v.queueSources) {
+		src := v.queueSources[id]
+		writeStr(h, id)
+		writeBool(h, src.delivered)
+		writeBool(h, src.preview != nil)
+		if src.preview != nil {
+			writeStr(h, string(src.preview.state))
+			writeStr(h, src.preview.turn)
+		}
 	}
 	writeBool(h, v.historyExit != nil)
+	if v.historyExit != nil {
+		writeInt(h, int(v.historyExit.phase))
+		writeStr(h, v.historyExit.in.OperationID)
+		writeStr(h, v.historyExit.targetSession)
+	}
 	writeBool(h, v.historyBusy[sid])
 	writeBool(h, v.historyInFlight[sid])
 	writeBool(h, v.sessionReloads[sid] != nil)
+	writeBool(h, v.sessionStops[sid] != nil)
+	if st := v.sessionStops[sid]; st != nil {
+		writeStr(h, st.turn)
+		writeStr(h, st.problem)
+		writeStr(h, st.toolGroup)
+	}
 	writeBool(h, v.quoteHighlight != nil)
 	return h.Sum64()
 }
@@ -882,12 +1475,19 @@ func (v *View) hashSidebar() uint64 {
 			writeBool(h, w.Archived)
 			writeInt64(h, w.Revision)
 		}
-		// Only session structural membership/order/archived state — NOT streaming status!
+		// Session structural membership, sort keys, and activity buckets.
 		writeInt(h, len(m.Snapshot.Sessions))
 		for _, s := range m.Snapshot.Sessions {
 			writeStr(h, s.ID)
 			writeStr(h, s.WorkspaceID)
 			writeBool(h, s.Archived)
+			writeBool(h, v.sessionStops[s.ID] != nil)
+			writeBool(h, s.Status.Active())
+			writeBool(h, v.sessionOutputAnimating(s.ID))
+			writeBool(h, m.SessionHasUnreadCompletion(s))
+			if ts, ok := m.Snapshot.SessionInputTimes[s.ID]; ok {
+				writeInt64(h, ts.UnixNano())
+			}
 		}
 		writeStr(h, string(m.Navigation.Grouping))
 		writeInt(h, len(m.Navigation.Pinned))
@@ -898,6 +1498,9 @@ func (v *View) hashSidebar() uint64 {
 		for _, wn := range m.Navigation.Workspaces {
 			writeStr(h, wn.WorkspaceID)
 			writeInt(h, len(wn.Sessions))
+			for _, sid := range wn.Sessions {
+				writeStr(h, sid)
+			}
 		}
 		writeInt(h, len(m.Connections))
 		for _, c := range m.Connections {
@@ -915,14 +1518,37 @@ func (v *View) hashComposer() uint64 {
 	writeStr(h, v.draftSaveError)
 	writeStr(h, v.composerEditID)
 	writeInt(h, len(v.attachmentUploading))
-	writeInt(h, len(v.attachmentPreparing))
+	var prepTotal int
+	for _, cnt := range v.attachmentPreparing {
+		if cnt > 0 {
+			prepTotal += cnt
+		}
+	}
+	writeInt(h, prepTotal)
 	writeInt(h, len(v.submissionCheckError))
 	writeBool(h, v.quoteSelection != nil)
+	if v.Model != nil {
+		if ci := v.contextInput(); ci != nil {
+			writeBool(h, ci.command)
+			writeInt(h, int(ci.phase))
+			writeStr(h, ci.error)
+		}
+	}
 	if m := v.Model; m != nil {
+		writeBool(h, v.sessionStops[m.SessionID] != nil)
+		writeInt(h, len(v.sessionStops))
 		key := m.DraftKey()
 		writeStr(h, key)
+		writeStr(h, v.mentionContext(key))
 		writeStr(h, m.Drafts[key])
 		writeInt(h, len(m.Attachments[key]))
+		for _, att := range m.Attachments[key] {
+			writeStr(h, att.Attachment.ID)
+			writeBool(h, att.Ready)
+			writeBool(h, att.UploadApproved)
+			writeInt(h, att.InlinePosition)
+			writeStr(h, att.Error)
+		}
 		writeInt(h, len(m.DraftSkills[key]))
 		writeStr(h, m.PromptSuggestions[m.SessionID])
 		cfg := m.Config()
@@ -936,6 +1562,10 @@ func (v *View) hashComposer() uint64 {
 		writeInt(h, len(m.Readiness.Models))
 		writeInt(h, len(m.Pending))
 		writeInt(h, len(m.UncertainSubmissions))
+		writeStr(h, m.ConnectionEpoch)
+		if root := v.splitRoot(); root != nil {
+			writeInt(h, len(root.goalActions))
+		}
 		if m.SessionID != "" {
 			for _, s := range m.Snapshot.Sessions {
 				if s.ID == m.SessionID {
@@ -943,6 +1573,32 @@ func (v *View) hashComposer() uint64 {
 					writeBool(h, s.Archived)
 					writeBool(h, s.ContextChanged)
 					writeStr(h, s.HarnessID)
+					writeStr(h, s.ThreadID)
+					writeStr(h, s.ExecutionGuard)
+					writeBool(h, s.Goal != nil)
+					if s.Goal != nil {
+						writeStr(h, string(s.Goal.State))
+						writeStr(h, s.Goal.Objective)
+						writeInt64(h, s.Goal.ElapsedSeconds)
+					}
+					writeBool(h, s.ContextUsage != nil)
+					if s.ContextUsage != nil {
+						writeBool(h, s.ContextUsage.UsedTokens != nil)
+						if s.ContextUsage.UsedTokens != nil {
+							writeInt64(h, *s.ContextUsage.UsedTokens)
+						}
+						writeBool(h, s.ContextUsage.LimitTokens != nil)
+						if s.ContextUsage.LimitTokens != nil {
+							writeInt64(h, *s.ContextUsage.LimitTokens)
+						}
+						writeInt64(h, s.ContextUsage.UpdatedAt.UnixNano())
+					}
+					writeBool(h, s.ContextAction != nil)
+					if s.ContextAction != nil {
+						writeStr(h, s.ContextAction.OperationID)
+						writeStr(h, string(s.ContextAction.State))
+						writeStr(h, s.ContextAction.TurnID)
+					}
 					break
 				}
 			}
@@ -970,7 +1626,9 @@ func (v *View) hashQueue() uint64 {
 	writeBool(h, v.queueDrag != nil)
 	writeInt(h, len(v.queueCommands))
 	if m := v.Model; m != nil && m.SessionID != "" {
-		writeBool(h, m.QueueExpanded[m.SessionID])
+		exp, saved := m.QueueExpanded[m.SessionID]
+		writeBool(h, saved)
+		writeBool(h, exp)
 		if d, ok := m.Details[m.SessionID]; ok {
 			writeInt64(h, d.Queue.Revision)
 			writeBool(h, d.Queue.Paused)
@@ -1004,11 +1662,16 @@ func (v *View) hashHeader() uint64 {
 		writeBool(h, m.FocusSecondary)
 		writeBool(h, m.SidebarCollapsed)
 		writeBool(h, m.Inspectors[m.SessionID])
+		writeBool(h, m.Connected)
+		writeStr(h, string(m.ConnectionPhase))
+		writeInt(h, len(m.DevicePaths))
+		for _, dp := range m.DevicePaths {
+			writeStr(h, dp.ID)
+			writeStr(h, string(dp.Phase))
+		}
 		for _, s := range m.Snapshot.Sessions {
 			if s.ID == m.SessionID {
-				writeStr(h, s.Title)
 				writeBool(h, s.TitleGenerating)
-				writeInt64(h, s.TitleRevision)
 				writeStr(h, string(s.Status))
 				writeStr(h, s.GitBranch)
 				writeBool(h, s.Archived)
@@ -1020,6 +1683,23 @@ func (v *View) hashHeader() uint64 {
 				writeStr(h, w.Name)
 				break
 			}
+		}
+		writeBool(h, m.DeviceHealth != nil)
+		if dh := m.DeviceHealth; dh != nil {
+			writeBool(h, dh.KeepAwake.Available)
+			writeBool(h, dh.KeepAwake.Enabled)
+			writeInt64(h, dh.KeepAwake.Revision)
+			writeStr(h, dh.KeepAwake.Error)
+			writeInt64(h, dh.ObservedAt.UnixNano())
+		}
+		if u := v.powerUI(); u != nil {
+			writeBool(h, u.pending != nil)
+			if u.pending != nil {
+				writeBool(h, u.pending.Enabled)
+				writeInt64(h, u.pending.Revision)
+			}
+			writeBool(h, u.checking)
+			writeStr(h, u.error)
 		}
 	}
 	return h.Sum64()
@@ -1037,6 +1717,47 @@ func (v *View) hashBanner() uint64 {
 		writeStr(h, m.Error)
 		writeStr(h, string(m.Readiness.State))
 		writeStr(h, m.Readiness.Error)
+		writeInt(h, len(m.DevicePaths))
+		for _, dp := range m.DevicePaths {
+			writeStr(h, dp.ID)
+			writeStr(h, string(dp.Phase))
+		}
+		if root := v.splitRoot(); root != nil {
+			if stop := root.sessionStops[m.SessionID]; stop != nil {
+				writeBool(h, true)
+				writeStr(h, stop.problem)
+				writeStr(h, stop.details)
+			} else {
+				writeBool(h, false)
+			}
+		}
+		if d, ok := m.Details[m.SessionID]; ok {
+			writeStr(h, string(d.Session.Status))
+			writeBool(h, d.Session.Recovery != nil)
+			if r := d.Session.Recovery; r != nil {
+				writeStr(h, string(r.Phase))
+				writeStr(h, r.Message)
+				writeBool(h, r.CanContinue)
+				writeBool(h, r.CanEnd)
+				writeBool(h, r.NeedsStop)
+				writeBool(h, r.CanStopTasks)
+				writeInt(h, len(r.Tasks))
+				for i := range r.Tasks {
+					writeStr(h, r.Tasks[i].ID)
+					writeStr(h, r.Tasks[i].State)
+				}
+			}
+		}
+		if st := v.recoveries[m.ConnectionID()+"/"+m.SessionID]; st != nil {
+			writeBool(h, st.Busy)
+			writeStr(h, st.Confirm)
+			writeBool(h, st.Details)
+			writeBool(h, st.Advanced)
+			writeStr(h, st.Result.Status)
+			writeStr(h, st.Result.Message)
+			writeInt(h, len(st.Result.Tasks))
+			writeInt(h, len(st.Selected))
+		}
 	}
 	return h.Sum64()
 }
@@ -1050,12 +1771,26 @@ func (v *View) hashInspector() uint64 {
 	writeUint64(h, v.diffLocateSequence)
 	if m := v.Model; m != nil {
 		writeBool(h, m.Inspectors[m.SessionID])
+		if ch := v.changes[m.SessionID]; ch != nil {
+			writeStr(h, ch.Path)
+			writeBool(h, ch.loading())
+			writeStr(h, ch.Error)
+			writeInt(h, len(ch.Files))
+		}
 		writeStr(h, m.InspectorLayout.Selected)
 		writeStr(h, m.InspectorLayout.First)
 		writeBool(h, m.InspectorLayout.Joined)
 		writeFloat32(h, m.InspectorWidth)
 		writeFloat32(h, m.InspectorSplitHeight)
 		writeBool(h, m.InspectorRailHidden)
+		if d, ok := m.Details[m.SessionID]; ok {
+			writeBool(h, d.Plan != nil)
+			if d.Plan != nil {
+				writeStr(h, d.Plan.TurnID)
+				writeInt(h, len(d.Plan.Steps))
+				writeStr(h, d.Plan.Narrative)
+			}
+		}
 		writeInt(h, len(m.InspectorLayout.Groups))
 		for _, g := range m.InspectorLayout.Groups {
 			writeStr(h, g.Selected)
@@ -1098,6 +1833,13 @@ func (v *View) hashSearch() uint64 {
 	writeInt(h, v.searchFailed)
 	writeStr(h, v.searchProblem)
 	writeInt(h, len(v.searchResults))
+	for _, r := range v.searchResults {
+		writeStr(h, r.SessionID)
+		writeStr(h, r.ItemID)
+		writeInt(h, r.MatchStart)
+		writeInt(h, r.MatchEnd)
+		writeStr(h, r.Snippet)
+	}
 	return h.Sum64()
 }
 
@@ -1105,9 +1847,27 @@ func (v *View) hashBranch() uint64 {
 	h := fnv.New64a()
 	writeBool(h, v.branchOpen)
 	writeStr(h, v.branchSearch)
+	writeStr(h, v.feedbackGitWait)
 	writeInt(h, len(v.branchCheckouts))
 	writeInt(h, len(v.gitLoads))
+	for _, key := range sortedMapKeys(v.gitLoads) {
+		gl := v.gitLoads[key]
+		writeStr(h, key)
+		if gl != nil {
+			writeInt(h, int(gl.phase))
+			writeBool(h, gl.active != nil)
+			writeStr(h, gl.problem)
+			writeStr(h, gl.details)
+			writeBool(h, gl.showProblem)
+		}
+	}
 	if m := v.Model; m != nil {
+		writeBool(h, m.Connected)
+		writeStr(h, m.ConnectionEpoch)
+		for _, key := range sortedMapKeys(m.GitEpochs) {
+			writeStr(h, key)
+			writeStr(h, m.GitEpochs[key])
+		}
 		for _, key := range sortedMapKeys(m.GitStatuses) {
 			st := m.GitStatuses[key]
 			writeStr(h, key)
@@ -1123,7 +1883,31 @@ func (v *View) hashBranch() uint64 {
 func (v *View) hashOverlay() uint64 {
 	h := fnv.New64a()
 	writeBool(h, v.directoryPicker != nil)
+	if v.directoryPicker != nil {
+		writeStr(h, v.directoryPicker.title)
+	}
+	writeBool(h, v.rename != nil)
+	if v.rename != nil {
+		writeBool(h, v.rename.Open)
+		writeBool(h, v.rename.Busy)
+		writeStr(h, v.rename.Error)
+		writeStr(h, v.rename.Session.ID)
+		writeStr(h, v.rename.Title)
+	}
 	writeBool(h, v.attachmentPreview != nil)
+	if v.attachmentPreview != nil {
+		p := v.attachmentPreview
+		writeInt(h, int(p.presence))
+		writeStr(h, p.Attachment.ID)
+		writeBool(h, p.Loading)
+		writeBool(h, p.Saving)
+		writeStr(h, p.Error)
+		writeStr(h, p.SaveError)
+		writeInt(h, len(p.Text))
+		writeStr(h, p.Text)
+		writeBool(h, p.Image != nil)
+		writeBool(h, p.LoadedImage != nil)
+	}
 	writeBool(h, v.imageMarkupModal != nil)
 	writeBool(h, v.migrationModal != nil)
 	writeBool(h, v.workerUpdateConfirm != nil)
@@ -1131,11 +1915,37 @@ func (v *View) hashOverlay() uint64 {
 	writeBool(h, v.workspaceCreation != nil)
 	writeBool(h, v.importCompletion != nil)
 	writeBool(h, v.portForward != nil)
+	if v.portForward != nil {
+		writeBool(h, v.portForward.open)
+		writeBool(h, v.portForward.busy)
+		writeStr(h, v.portForward.error)
+	}
 	writeBool(h, v.sshHostKey != nil)
 	writeBool(h, v.sshTerminal != nil)
+	if v.sshTerminal != nil {
+		_, phase, _, _ := v.sshTerminal.snapshot()
+		writeInt(h, int(phase))
+	}
 	writeBool(h, v.globalSidebar != nil)
 	writeFloat32(h, v.dockHeight)
 	writeBool(h, v.returnToLatestVisible)
+	if len(v.attachmentImages) > 0 {
+		keys := make([]string, 0, len(v.attachmentImages))
+		for k := range v.attachmentImages {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		writeInt(h, len(keys))
+		for _, k := range keys {
+			img := v.attachmentImages[k]
+			writeStr(h, k)
+			if img != nil {
+				writeInt(h, int(img.phase))
+				writeBool(h, img.Image != nil)
+				writeStr(h, img.Error)
+			}
+		}
+	}
 	return h.Sum64()
 }
 
@@ -1147,12 +1957,57 @@ func (v *View) hashDevices() uint64 {
 	writeStr(h, v.deviceTab)
 	writeStr(h, v.deviceSearch)
 	writeBool(h, v.deviceProfile != nil)
+	if p := v.deviceProfile; p != nil {
+		writeBool(h, p.systemProbing)
+		writeBool(h, p.systemProbe != nil)
+		writeStr(h, p.systemProbeID)
+		writeStr(h, p.systemProbeError)
+		writeStr(h, p.agentChoice)
+		writeStr(h, string(p.draft.Mode))
+		writeBool(h, p.working)
+		writeStr(h, p.error)
+	}
 	writeBool(h, v.sshAgents != nil)
 	writeInt(h, int(v.sshCheck))
+	if root := v.splitRoot(); root != nil && len(root.backgroundChanges) > 0 {
+		keys := make([]string, 0, len(root.backgroundChanges))
+		for k := range root.backgroundChanges {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		writeInt(h, len(keys))
+		for _, k := range keys {
+			bc := root.backgroundChanges[k]
+			writeStr(h, k)
+			writeStr(h, bc.epoch)
+			writeStr(h, bc.previous)
+			writeBool(h, bc.enable)
+		}
+	}
 	writeStr(h, v.sshError)
 	writeStr(h, v.sshRequest)
 	writeInt(h, len(v.devicePower))
 	writeInt(h, len(v.agentSignIns))
+	if len(v.agentSignIns) > 0 {
+		keys := make([]string, 0, len(v.agentSignIns))
+		for k := range v.agentSignIns {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			entry := v.agentSignIns[k]
+			writeStr(h, k)
+			if entry != nil {
+				writeStr(h, entry.status.ID)
+				writeStr(h, string(entry.status.Phase))
+				writeStr(h, entry.status.Challenge.Code)
+				writeStr(h, entry.status.Challenge.URL)
+				writeStr(h, entry.status.Message)
+				writeBool(h, entry.pending)
+				writeStr(h, entry.manualCode)
+			}
+		}
+	}
 	writeInt(h, len(v.servicePreparations))
 	writeInt(h, len(v.workerMigrations))
 	writeInt(h, len(v.deviceStorageStates))
@@ -1160,6 +2015,7 @@ func (v *View) hashDevices() uint64 {
 	if m := v.Model; m != nil {
 		writeStr(h, m.ActiveConnection)
 		writeStr(h, m.LocalDeviceName)
+		writeStr(h, string(m.LocalDeviceIcon))
 		writeBool(h, m.Connected)
 		writeStr(h, string(m.ConnectionPhase))
 		writeStr(h, m.ConnectionError)
@@ -1168,9 +2024,71 @@ func (v *View) hashDevices() uint64 {
 			writeStr(h, c.ID)
 			writeStr(h, c.Name)
 			writeStr(h, c.DeviceID)
+			writeStr(h, string(c.Icon))
 			writeStr(h, c.SSH.Target)
+			writeInt(h, len(c.Routes))
 		}
 		writeInt(h, len(m.DeviceStates))
+		if len(m.DeviceStates) > 0 {
+			keys := make([]string, 0, len(m.DeviceStates))
+			for k := range m.DeviceStates {
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
+			for _, k := range keys {
+				st := m.DeviceStates[k]
+				writeStr(h, k)
+				if st == nil {
+					continue
+				}
+				writeBool(h, st.Connected)
+				writeStr(h, st.ConnectionEpoch)
+				writeStr(h, st.Snapshot.DeviceID)
+				writeStr(h, string(st.ConnectionPhase))
+				writeStr(h, st.ConnectionError)
+				writeStr(h, st.Error)
+				writeInt(h, st.WorkerMinor)
+				writeStr(h, string(st.Readiness.State))
+				writeInt(h, len(st.Readiness.Harnesses))
+				for _, hInfo := range st.Readiness.Harnesses {
+					writeStr(h, hInfo.ID)
+					writeStr(h, string(hInfo.State))
+					writeBool(h, hInfo.Configured)
+					writeBool(h, hInfo.Capabilities.ToolServices)
+					writeInt(h, len(hInfo.Models))
+					for _, md := range hInfo.Models {
+						writeStr(h, md.ID)
+						writeStr(h, md.Name)
+					}
+				}
+				writeInt(h, len(st.Paths))
+				for _, p := range st.Paths {
+					writeStr(h, p.ID)
+					writeStr(h, string(p.Phase))
+					writeStr(h, p.Error)
+					writeBool(h, p.Timing != nil)
+				}
+				writeBool(h, st.WorkerService != nil)
+				if ws := st.WorkerService; ws != nil {
+					writeStr(h, ws.OperationID)
+					writeStr(h, ws.OperationPhase)
+					writeStr(h, string(ws.Phase))
+					writeStr(h, ws.Message)
+					writeBool(h, ws.Build != nil)
+					if ws.Build != nil {
+						writeStr(h, ws.Build.BuildID)
+					}
+					writeBool(h, ws.Available != nil)
+					if ws.Available != nil {
+						writeStr(h, ws.Available.BuildID)
+					}
+					if ws.Background != nil {
+						writeStr(h, ws.Background.State)
+						writeStr(h, ws.Background.Message)
+					}
+				}
+			}
+		}
 		writeInt(h, len(m.DevicePaths))
 		writeBool(h, m.DeviceHealth != nil)
 		writeInt(h, len(m.PortForwards))
@@ -1182,6 +2100,7 @@ func (v *View) hashTailnet() uint64 {
 	h := fnv.New64a()
 	writeBool(h, v.tailnet != nil)
 	writeStr(h, v.sshTailnetPeer)
+	writeStr(h, v.sshError)
 	if m := v.Model; m != nil {
 		tn := m.Tailnet
 		writeStr(h, tn.State)
@@ -1189,7 +2108,11 @@ func (v *View) hashTailnet() uint64 {
 		writeStr(h, tn.Network)
 		writeStr(h, tn.Address)
 		writeStr(h, tn.Error)
+		writeStr(h, tn.OperationID)
+		writeStr(h, tn.AuthURL)
 		writeBool(h, tn.Authorizing)
+		writeBool(h, tn.InboundEnabled)
+		writeBool(h, tn.HostMigrationRequired)
 		writeInt(h, len(tn.Peers))
 		for _, p := range tn.Peers {
 			writeStr(h, p.ID)
@@ -1218,8 +2141,22 @@ func (v *View) hashHooks() uint64 {
 func (v *View) hashSchedules() uint64 {
 	h := fnv.New64a()
 	writeBool(h, v.schedules != nil)
-	if v.schedules != nil {
-		writeBool(h, v.schedules.open)
+	if g := v.schedules; g != nil {
+		writeBool(h, g.open)
+		writeStr(h, g.workspace)
+		writeStr(h, g.filter)
+		writeStr(h, g.selected.device)
+		writeStr(h, g.selected.id)
+		writeStr(h, g.detail.Schedule.ID)
+		writeInt64(h, g.detail.Schedule.Revision)
+		writeInt(h, len(g.detail.Runs))
+		writeStr(h, g.message)
+		writeBool(h, g.draft != nil)
+		if g.draft != nil {
+			writeStr(h, g.draft.task.Zone)
+			writeBool(h, g.draft.git.Applicable)
+			writeInt(h, len(g.draft.git.Branches))
+		}
 	}
 	return h.Sum64()
 }
@@ -1229,6 +2166,15 @@ func (v *View) hashArchives() uint64 {
 	writeBool(h, v.archive != nil)
 	if v.archive != nil {
 		writeBool(h, v.archive.open)
+		writeStr(h, v.archive.viewing)
+		writeBool(h, v.archive.deletion != nil)
+		if del := v.archive.deletion; del != nil {
+			writeBool(h, del.open)
+			writeBool(h, del.busy)
+			writeStr(h, del.error)
+			writeInt(h, del.next)
+			writeInt(h, len(del.failed))
+		}
 	}
 	writeInt(h, len(v.archiveChanges))
 	writeInt(h, len(v.archivePolicyPending))
@@ -1245,13 +2191,33 @@ func (v *View) hashWorkspaceEditor() uint64 {
 		writeStr(h, v.workspaceEditor.Error)
 		writeBool(h, v.workspaceEditor.Busy)
 		writeInt(h, len(v.workspaceEditor.Workspace.Folders))
+		if wt := v.workspaceEditor.Worktree; wt != nil {
+			writeStr(h, wt.PrewarmPathsText)
+		}
 	}
 	return h.Sum64()
 }
 
 func (v *View) hashWelcome() uint64 {
 	h := fnv.New64a()
+	writeStr(h, v.sshError)
 	writeBool(h, v.welcome != nil)
+	if f := v.welcome; f != nil {
+		writeInt(h, int(f.step))
+		writeStr(h, f.key)
+		writeStr(h, f.error)
+		writeBool(h, f.busy)
+		writeInt(h, len(f.directories))
+		writeBool(h, f.agents != nil)
+		if f.agents != nil {
+			writeBool(h, f.agents.loading)
+			writeBool(h, f.agents.busy)
+			writeStr(h, f.agents.error)
+			writeStr(h, f.agents.openID)
+			writeStr(h, f.agents.tab)
+			writeInt(h, len(f.agents.catalog))
+		}
+	}
 	if m := v.Model; m != nil {
 		writeBool(h, m.FirstRun)
 	}
@@ -1304,6 +2270,26 @@ func (v *View) hashImport() uint64 {
 func (v *View) hashTools() uint64 {
 	h := fnv.New64a()
 	writeInt(h, len(v.workspaceTools))
+	for _, k := range sortedMapKeys(v.workspaceTools) {
+		u := v.workspaceTools[k]
+		writeStr(h, k)
+		if u == nil {
+			continue
+		}
+		writeStr(h, u.detailID)
+		writeStr(h, u.message)
+		writeStr(h, u.sourceContext)
+		writeInt(h, int(u.phase))
+		writeInt(h, len(u.catalog.Entries))
+		for _, e := range u.catalog.Entries {
+			writeStr(h, e.EntryID)
+			writeStr(h, e.ConfigurationPath)
+			writeBool(h, e.Configuration != nil)
+			if e.Configuration != nil {
+				writeBool(h, e.Configuration.Enabled)
+			}
+		}
+	}
 	writeInt(h, len(v.toolServices))
 	return h.Sum64()
 }
@@ -1337,8 +2323,69 @@ func (v *View) hashOrchestration() uint64 {
 	writeUint64(h, v.delegatedHighlightSeq)
 	if m := v.Model; m != nil {
 		writeInt(h, len(m.WorkDetails))
+		if len(m.WorkDetails) > 0 {
+			type workHashEntry struct {
+				key string
+				wd  domain.WorkDetail
+			}
+			entries := make([]workHashEntry, 0, len(m.WorkDetails))
+			for k, wd := range m.WorkDetails {
+				entries = append(entries, workHashEntry{key: k.DeviceID + "\x00" + k.SessionID + "\x00" + k.ID, wd: wd})
+			}
+			slices.SortFunc(entries, func(a, b workHashEntry) int { return strings.Compare(a.key, b.key) })
+			for _, e := range entries {
+				writeStr(h, e.key)
+				writeStr(h, string(e.wd.Work.State))
+				writeBool(h, e.wd.Work.Retired)
+				writeInt(h, len(e.wd.Items))
+				for i := range e.wd.Items {
+					it := &e.wd.Items[i].Item
+					writeStr(h, it.ID)
+					writeStr(h, it.Kind)
+					writeStr(h, it.Status)
+					writeBool(h, it.Final)
+					writeInt(h, len(it.Text))
+				}
+			}
+		}
 		writeBool(h, m.OrchestrationPolicy != nil)
 		writeInt(h, len(m.OrchestrationPolicies))
+		if d, ok := m.Details[m.SessionID]; ok {
+			writeInt(h, len(d.Works))
+			for i := range d.Works {
+				w := &d.Works[i]
+				writeStr(h, w.ID)
+				writeStr(h, string(w.State))
+				writeBool(h, w.Retired)
+				writeStr(h, w.Title)
+				writeStr(h, w.Latest)
+				writeStr(h, w.TurnID)
+				writeStr(h, w.SourceItemID)
+				writeBool(h, w.CanSteer)
+				writeBool(h, w.CanContinue)
+				writeInt64(h, w.Revision)
+				if w.StartedAt != nil {
+					writeInt64(h, w.StartedAt.UnixNano())
+				}
+				if w.CompletedAt != nil {
+					writeInt64(h, w.CompletedAt.UnixNano())
+				}
+				if w.DurationMS != nil {
+					writeInt64(h, *w.DurationMS)
+				}
+			}
+			writeInt(h, len(d.DelegatedChildren))
+			for i := range d.DelegatedChildren {
+				ch := &d.DelegatedChildren[i]
+				writeStr(h, ch.ID)
+				writeStr(h, ch.SessionID)
+				writeStr(h, ch.State)
+				writeStr(h, ch.Phase)
+				writeStr(h, ch.Latest)
+				writeStr(h, ch.Title)
+				writeBool(h, ch.Cleared)
+			}
+		}
 	}
 	return h.Sum64()
 }

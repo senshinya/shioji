@@ -31,12 +31,13 @@ func TestIndividualToolCollapseKeepsConversationWithinScrollRange(t *testing.T) 
 				v := New(m, nil, "")
 				ui := n.NewTester(v.View, 1440, 700)
 				ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+				v.Sync()
 				ui.Advance(time.Second)
 				if err := ui.Click("2 次工具调用"); err != nil {
 					t.Fatal(err)
 				}
 				ui.Advance(time.Second)
-				ui.Scroll(1300, 390, 0, 2000)
+				ui.Scroll(n.Point{X: 1300, Y: 390}, 0, 2000)
 				position := func() float32 {
 					ui.Frame()
 					r, ok := ui.Find("Final reply")
@@ -52,20 +53,20 @@ func TestIndividualToolCollapseKeepsConversationWithinScrollRange(t *testing.T) 
 					ui.Advance(time.Second)
 				}
 				end := position()
-				ui.Scroll(1300, 390, 0, -40)
+				ui.Scroll(n.Point{X: 1300, Y: 390}, 0, -40)
 				ui.Frame()
 				clickTool()
 				if !ui.HasText("One result line") {
 					t.Fatal("individual tool output did not open")
 				}
-				ui.Scroll(1300, 390, 0, 2000)
+				ui.Scroll(n.Point{X: 1300, Y: 390}, 0, 2000)
 				if openedEnd := position(); math.Abs(float64(openedEnd-end)) > 1 {
 					t.Fatalf("did not reach the bottom with output open: %.1f, want %.1f", openedEnd, end)
 				}
 				clickTool()
 				collapsed := position()
 				saveNativeSkillImage(t, ui, name+"-collapsed.png")
-				ui.Scroll(1300, 390, 0, -6)
+				ui.Scroll(n.Point{X: 1300, Y: 390}, 0, -6)
 				after := position()
 				saveNativeSkillImage(t, ui, name+"-after-wheel.png")
 				if math.Abs(float64(collapsed-end)) > 1 || math.Abs(float64(after-collapsed-6)) > 1 {
@@ -86,6 +87,7 @@ func TestExpandedToolGroupStartsWithCollapsedTools(t *testing.T) {
 			v.Model.Details["s"] = d
 			ui := n.NewTester(v.View, 1240, 820)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			if err := ui.Click("2 次工具调用"); err != nil {
 				t.Fatal(err)
@@ -116,6 +118,7 @@ func TestExpandedToolGroupStartsWithCollapsedTools(t *testing.T) {
 			}
 			d.Items = append(d.Items, domain.Item{ID: "next", TurnID: "t", Kind: "tool", Presentation: "command", Name: "next command", Text: "new command output", Status: "running"})
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if !ui.HasText("next command") || ui.HasText("new command output") {
@@ -142,6 +145,7 @@ func TestToolItemDisclosureNativeRecording(t *testing.T) {
 			v.Model.Details["s"] = d
 			ui := n.NewTester(v.View, 1240, 820)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			click := func(label string) {
 				t.Helper()
@@ -160,6 +164,7 @@ func TestToolItemDisclosureNativeRecording(t *testing.T) {
 				case 135:
 					d.Items = append(d.Items, domain.Item{ID: "next", TurnID: "t", Kind: "tool", Presentation: "command", Name: "go vet ./internal/ui", Text: "新增工具默认保持折叠。", Status: "running"})
 					v.Model.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 				case 165:
 					click("go vet ./internal/ui")
@@ -170,6 +175,7 @@ func TestToolItemDisclosureNativeRecording(t *testing.T) {
 				case 255:
 					d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "t", Kind: "assistant", Text: "检查完成，工具详情可按需展开。", Final: true})
 					v.Model.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 				}
 				ui.Advance(time.Second / 30)

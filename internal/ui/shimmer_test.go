@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/domain"
@@ -18,19 +19,20 @@ func TestRunningFooterSweepsFromCaptionThroughElapsedTime(t *testing.T) {
 				v := liveCompletionModel()
 				d := v.Model.Details["s"]
 				d.Items = []domain.Item{{ID: "command", TurnID: "t", Kind: "tool", Presentation: "command"}}
-				ui := n.NewTester(func(c *n.Context) {
+				ui := n.NewTester(func() {
+					c := n.Current()
 					if d.Turns[0].StartedAt == nil {
 						d.Turns[0].StartedAt = new(c.Now().Add(-33 * time.Second))
 						v.Model.Details["s"] = d
 					}
-					n.Column(c).Fill().Padding(16).Background(c.Theme().Background).Children(func() {
-						v.turnFooter(c, c.Theme(), d.Turns[0])
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Background(s.Palette.Background)).Children(func() {
+						v.turnFooter(c.Theme(), d.Turns[0])
 					})
 				}, 320, 64)
 				ui.SetDark(dark)
 				ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
 				ui.Advance(2200 * time.Millisecond)
-				ui.Frame()
+				ui.Render()
 				caption, hasCaption := ui.Find("正在执行命令")
 				clock, hasClock := ui.Find("运行时长")
 				if !hasCaption || !hasClock {
@@ -38,14 +40,14 @@ func TestRunningFooterSweepsFromCaptionThroughElapsedTime(t *testing.T) {
 				}
 				caption.W = 11 // The first glyph of the phase.
 				font := n.Font{Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
-				width, _ := n.ShapeText("35 秒", font, 0).Size()
+				width := n.ShapeText("35 秒", fontStyleAttr(font), 0).Width
 				clock.X, clock.W = clock.X+width-11, 11 // The 秒 glyph never ticks.
 				regions := []n.Rect{caption, clock}
 				rest := [][]byte{contextPixels(ui, caption), contextPixels(ui, clock)}
 				peak, peakFrame := [2]int{}, [2]int{}
 				for frame := 1; frame <= 44; frame++ {
 					ui.Advance(50 * time.Millisecond)
-					ui.Frame()
+					ui.Render()
 					if frame == 10 || frame == 28 {
 						saveNativeSkillImage(t, ui, fmt.Sprintf("footer-dark-%v-reduced-%v-%02d.png", dark, reduced, frame))
 					}
@@ -84,21 +86,23 @@ func TestToolSummaryShimmerCoversMetadataWithoutRestarting(t *testing.T) {
 						v.Model.SetToolDisclosure(row.group, v.Model.ToolDisclosure(row.group).Toggle())
 					}
 					v.runningGroup = row.group
-					ui := n.NewTester(func(c *n.Context) {
+					ui := n.NewTester(func() {
+						c := n.Current()
 						if v.runningProgress == nil {
 							v.runningProgress = &runningProgress{started: c.Now(), label: "进行中"}
 						}
-						n.Column(c).Fill().Padding(16).Children(func() {
+						n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16)).Children(func() {
 							if folded {
-								v.toolGroupTitle(c, c.Theme(), row, 0)
+								v.toolGroupTitle(c.Theme(), row, 0)
 							} else {
 								row.toolParent, row.opacity = row.group, 1
-								v.toolGroupProgress(c, c.Theme(), row)
+								v.toolGroupProgress(c.Theme(), row)
 							}
 						})
 					}, 640, 56)
 					ui.SetDark(dark)
 					ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+					v.Sync()
 					ui.Advance(500 * time.Millisecond)
 					labels := []string{"进行中", "运行时长"}
 					regions := make([]n.Rect, len(labels))
@@ -137,13 +141,16 @@ func TestToolSummaryShimmerCoversMetadataWithoutRestarting(t *testing.T) {
 						return
 					}
 					ui.Advance(420 * time.Millisecond)
-					ui.Frame()
+					ui.Render()
 					phase, _ := ui.Find("进行中")
 					header, _ := ui.Find("9 次工具调用")
 					header.W = phase.X - header.X
 					pixels := contextPixels(ui, header)
 					v.runningProgress.label = "思考中"
-					ui.Frame()
+					capRev := v.runningProgress.ensureCaptionRev()
+					capRev.Set(capRev.Peek() + 1)
+					v.Sync()
+					ui.Render()
 					if !bytes.Equal(pixels, contextPixels(ui, header)) {
 						t.Error("phase update restarted the count sweep")
 					}
@@ -218,14 +225,15 @@ func TestShimmerMovesOnlyActiveTextAndHonorsReducedMotion(t *testing.T) {
 			d.Turns = []domain.Turn{{ID: "t", Status: "running"}}
 			m.Details["s"] = d
 			v := New(m, nil, "")
-			ui := n.NewTester(func(c *n.Context) {
-				v.View(c)
+			ui := n.NewTester(func() {
+				v.View()
 				// Coexist with a tracked native drawing: its partial repaint
 				// must not freeze the separate text effects.
-				n.Column(c).Absolute().Left(0).Top(0).Size(1, 1).Draw(func(p *n.Painter, r n.Rect) { p.Fill(r, n.RGB(0, 128, 0), 0); p.AnimationFrameRate(30) })
+				n.Column().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(1), s.Height(1)).Draw(func(p *n.Painter, r n.Rect) { p.Fill(r, s.RGB(0, 128, 0), 0); p.AnimationFrameRate(30) })
 			}, 1440, 900)
 			ui.SetDark(dark)
 			ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+			v.Sync()
 			ui.Advance(300 * time.Millisecond)
 			capture := func(label string) []byte {
 				r, ok := ui.Find(label)

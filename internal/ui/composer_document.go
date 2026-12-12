@@ -142,7 +142,7 @@ func (v *View) composerDocument(key string) *composerDocument {
 	}
 	if restore || b.version == 0 || !content.equal(b.last) {
 		b.doc.SetText(v.referenceText(content))
-		b.last, b.version = content, b.doc.Version()
+		b.last, b.version = content, n.Untrack(b.doc.Version)
 		if b.departed != "" {
 			b.departedEdited = true
 		}
@@ -157,7 +157,7 @@ func (v *View) composerDocument(key string) *composerDocument {
 				// The message already has a visible destination. Keep the
 				// durable draft until delivery resolves.
 				b.doc.SetText(richtext.NewText(""))
-				b.version, b.departed, b.departedToQueue = b.doc.Version(), id, queued
+				b.version, b.departed, b.departedToQueue = n.Untrack(b.doc.Version), id, queued
 				break
 			}
 		}
@@ -168,10 +168,10 @@ func (v *View) composerDocument(key string) *composerDocument {
 // Publish only edits, so an external acceptance/scope change cannot be undone by
 // an idle document. Ordinary pasted attachments retain their existing strip.
 func (v *View) publishComposer(key string, b *composerDocument) {
-	if b.doc.Version() == b.version || !b.last.equal(v.composerContent(key)) {
+	if n.Untrack(b.doc.Version) == b.version || !b.last.equal(v.composerContent(key)) {
 		return
 	}
-	text := b.doc.Text()
+	text := n.Untrack(b.doc.Text)
 	var plain strings.Builder
 	files := []app.DraftAttachment{}
 	for _, file := range v.composerAttachments(key, b) {
@@ -224,7 +224,7 @@ func (v *View) publishComposer(key string, b *composerDocument) {
 	if !b.last.equal(content) {
 		formatTypedGoal(b)
 	}
-	b.last, b.version = content, b.doc.Version()
+	b.last, b.version = content, n.Untrack(b.doc.Version)
 	b.departedEdited = b.departed != ""
 }
 
@@ -232,7 +232,7 @@ func formatTypedGoal(b *composerDocument) {
 	if b.goalTag.Attachment == nil || b.doc.Composing() {
 		return
 	}
-	text := b.doc.Text()
+	text := n.Untrack(b.doc.Text)
 	for at, run := range text.Runs(0, text.Len()) {
 		if a := run.Attributes.Attachment; a != nil && a.Data == slashGoal {
 			runes := []rune(text.String())
@@ -265,11 +265,11 @@ func (v *View) insertUploadedReferences(b *composerDocument, content composerCon
 		}
 		return fresh
 	})
-	if len(added) == 0 || !base.equal(b.last) || b.doc.Version() != b.version {
+	if len(added) == 0 || !base.equal(b.last) || n.Untrack(b.doc.Version) != b.version {
 		return
 	}
-	end := b.doc.Text().Len()
-	text := b.doc.Text().String()
+	end := n.Untrack(b.doc.Text).Len()
+	text := n.Untrack(b.doc.Text).String()
 	space := end > 0 && !unicode.IsSpace([]rune(text)[end-1])
 	b.last = content
 	b.doc.Edit(func(e *richtext.Edit) {
@@ -372,7 +372,8 @@ func inlineTagAttachment(name string, icon *n.SVG, iconSize float32, entry ...ti
 }
 func inlineTagAttachmentDisplay(name, display string, icon *n.SVG, iconSize float32, entry ...time.Time) *richtext.Attachment {
 	c := n.Current()
-	font := n.Font{Family: c.Theme().Font, Size: 12, Weight: 400}
+	fontFamily := n.Untrack(c.Theme).Font
+	font := n.Font{Family: fontFamily, Size: 12, Weight: 400}
 	layout := n.ShapeText(display, fontStyleAttr(font), 0)
 	width := min(layout.Width, 180)
 	height := float32(20)
@@ -391,10 +392,10 @@ func inlineTagAttachmentDisplay(name, display string, icon *n.SVG, iconSize floa
 		ascent = layout.Lines[0].Ascent
 	}
 	textTop := height/2 - (body.Y + body.H/2) - ascent
-	outer := inlineFontMetrics(name, n.Font{Family: c.Theme().Font, Size: 14, Weight: 400})
+	outer := inlineFontMetrics(name, n.Font{Family: fontFamily, Size: 14, Weight: 400})
 	a := &richtext.Attachment{Name: name, Width: width + 33, Height: height, Descent: height/2 - outer.center}
 
-	animate := len(entry) > 0 && !c.Preferences().ReduceMotion
+	animate := len(entry) > 0 && !n.Untrack(c.Preferences).ReduceMotion
 	a.Draw = func(p *n.Painter, r n.Rect) {
 		progress := float32(1)
 		if animate {

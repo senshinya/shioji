@@ -22,6 +22,7 @@ func TestDevicePathDetailsBelongToEachRoute(t *testing.T) {
 	v.Model.Connections[0] = c
 	v.Model.Tailnet = tailnet.Snapshot{State: "Running", Peers: []tailnet.Peer{{ID: "peer", Online: true, Measurement: &tailnet.Measurement{Path: "direct", ObservedAt: time.Now()}}}}
 	ui := n.NewTester(v.View, 1240, 1100)
+	v.Sync()
 	ui.Advance(time.Second)
 	for _, route := range c.Routes {
 		if err := ui.Click("展开连接路径:" + route.ID); err != nil {
@@ -53,12 +54,13 @@ func TestDevicePathDetailsBelongToEachRoute(t *testing.T) {
 	// A new active route cannot replace either row's expanded details.
 	c.ActiveRouteID = c.Routes[1].ID
 	v.Model.Connections[0] = c
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	if !ui.HasText("alice") || !ui.HasText("bob") {
 		t.Fatal("handoff replaced per-route details")
 	}
-	ui.Move(10, 10)
+	ui.MoveTo(n.Point{X: 10, Y: 10})
 	ui.Advance(250 * time.Millisecond)
 	saveNativeSkillImage(t, ui, "device-path-details-light.png")
 	ui.SetDark(true)
@@ -73,6 +75,7 @@ func TestDevicePathUsesResolvedSSHLoginWithoutChangingSavedTarget(t *testing.T) 
 	v.Model.Connections[0] = c
 	v.Model.DeviceStates["air"].Paths[1].Endpoint = &transport.SSHEndpoint{User: "tailnet-user", Host: "100.88.0.105", Port: 2223}
 	ui := n.NewTester(v.View, 850, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if got := devicePathAddress(c.Routes[1].SSH, v.Model.DeviceStates["air"].Paths[1].Endpoint); got != "tailnet-user@100.88.0.105 · 2223" {
 		t.Fatal("effective SSH login missing from Tailnet row", got)
@@ -87,7 +90,7 @@ func TestDevicePathUsesResolvedSSHLoginWithoutChangingSavedTarget(t *testing.T) 
 	if v.Model.Connections[0].Routes[1].SSH.Target != "100.88.0.105" {
 		t.Fatal("display metadata rewrote the connection target")
 	}
-	ui.Move(10, 10)
+	ui.MoveTo(n.Point{X: 10, Y: 10})
 	ui.Advance(250 * time.Millisecond)
 	saveNativeSkillImage(t, ui, "device-path-details-narrow.png")
 }
@@ -212,7 +215,7 @@ func TestDevicePathRowsAlign(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, width := range []float32{1240, 850} {
 			v := devicePathsView()
-			ui := n.NewTester(v.View, int(width), 820)
+			ui := n.NewTester(v.View, width, 820)
 			ui.SetDark(dark)
 			ui.Advance(time.Second)
 			scene, ok := ui.Find("设备连接图")
@@ -312,6 +315,7 @@ func TestDeviceSceneShowsPersistentIdentityExplicitRemoveAndLocalOnlyDisplayCach
 		t.Fatal("expanded route details should expose explicit remove button")
 	}
 	v.deviceSelected = "local"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("本机显示缓存") {
@@ -335,6 +339,7 @@ func TestCreatingWorkspaceFromDevicesPageKeepsUserOnDevicesWithOpenAction(t *tes
 		t.Fatal("creating workspace from Devices page should keep user on Devices page", v.devices, v.remoteWorkspaceOpen)
 	}
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("已创建工作区「Demo」") {
 		t.Fatal("missing created workspace confirmation banner", ui.Texts())

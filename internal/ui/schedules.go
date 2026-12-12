@@ -163,7 +163,7 @@ func scheduleRoute(m *app.Model, device string) scheduleConnection {
 
 func (v *View) loadSchedules(g *schedulePageState) {
 	now := time.Now()
-	if c := n.Current(); c != nil {
+	if c := n.TryCurrent(); c != nil {
 		now = c.Now()
 	}
 	connections := scheduleConnections(v.Model)
@@ -430,12 +430,11 @@ func scheduleTitle(heading string, navigation, trailing func()) {
 }
 
 func (v *View) scheduleCatalog(t *n.Theme, g *schedulePageState, inset float32) n.Element {
-	rowsSig := n.NewSignalFunc(v.scheduleRows(g), nil)
-	n.Effect(func() {
+	rowsSig := n.NewMemoFunc(func() []domain.Schedule {
 		v.signals().schedulesRev.Get()
 		v.signals().devicesRev.Get()
-		rowsSig.Set(v.scheduleRows(g))
-	})
+		return v.scheduleRows(g)
+	}, nil)
 
 	return n.Column().Key("schedule-catalog").Style(s.Height(s.Fill), s.Grow(1), s.MinWidth(0), s.Align(s.Center)).Children(func() {
 		n.Column().Style(s.Width(s.Fill), s.MaxWidth(912), s.Grow(1), s.MinHeight(0), s.Padding(0, inset, 24, inset)).Children(func() {
@@ -453,8 +452,6 @@ func (v *View) scheduleCatalog(t *n.Theme, g *schedulePageState, inset float32) 
 					}
 					return "全部工作区"
 				}, nil).Style(s.Width(128)), func() []menuChoice {
-					v.signals().schedulesRev.Get()
-					v.signals().devicesRev.Get()
 					workspaces := []menuChoice{{id: "all", name: "全部工作区", checked: g.workspace == "", choose: func() {
 						g.workspace = ""
 						v.bump(v.signals().schedulesRev)
@@ -481,7 +478,6 @@ func (v *View) scheduleCatalog(t *n.Theme, g *schedulePageState, inset float32) 
 					}
 					return states[0].label
 				}, nil).Style(s.Width(102)), func() []menuChoice {
-					v.signals().schedulesRev.Get()
 					choices := make([]menuChoice, 0, len(states))
 					for _, state := range states {
 						state := state
@@ -772,9 +768,11 @@ func scheduleStatus(t *n.Theme, state domain.ScheduleRunState) {
 
 func (v *View) scheduleDeleteDialog(t *n.Theme, g *schedulePageState) {
 	openSig := v.dialogOpenSignal("schedule-delete")
-	n.Effect(func() {
+	n.Watch(func() bool {
 		v.signals().schedulesRev.Get()
-		openSig.Set(g.confirmDelete)
+		return g.confirmDelete
+	}, func(on, _ bool) {
+		openSig.Set(on)
 	})
 	n.Watch(openSig.Get, func(on, _ bool) {
 		if !on && g.confirmDelete {

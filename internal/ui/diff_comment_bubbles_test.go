@@ -29,7 +29,8 @@ func TestDiffCommentBubbleKeepsReferenceAndBodyThroughEditAndCancel(t *testing.T
 	s.installDiff(domain.FileVersions{Path: s.Path, New: "next.Left\n", Snapshot: domain.Attachment{ID: "snapshot", SHA256: "sha"}, Comparison: s.Comparison})
 	ref, _ := bubbleFixtureReference(v, s, "comment", "原评论", []domain.CodeSelection{{Side: "target", Start: 0, End: 9, StartLine: 1, EndLine: 1, Text: "next.Left"}})
 	m.Attachments[m.DraftKey()] = []app.DraftAttachment{ref}
-	tester := n.NewTester(func(c *n.Context) { v.diffBody(c, c.Theme(), s) }, 420, 300)
+	tester := n.NewTester(func() { c := n.Current(); v.diffBody(c.Theme(), s) }, 420, 300)
+	v.Sync()
 	tester.Advance(time.Second)
 	before, ok := tester.Find("代码评论内容")
 	if !ok {
@@ -104,13 +105,15 @@ func TestDiffCommentFailureMovesActionsWithItsHeightAndKeepsDraft(t *testing.T) 
 	s := v.changesFor("s")
 	s.Path = "rotation.go"
 	d := &diffCommentDraft{UIKey: "failure", Open: true, Text: "保留草稿", Selection: editor.DiffTextSelection{Fragments: []editor.DiffTextFragment{{Side: editor.DiffNew, StartLine: 1, EndLine: 1}}}}
-	tester := n.NewTester(func(c *n.Context) {
-		diffCommentBubbleHeight(c, c.Theme(), d, true, 420)
-		v.diffCommentEditor(c, c.Theme(), s, d)
+	tester := n.NewTester(func() {
+		c := n.Current()
+		diffCommentBubbleHeight(c.Theme(), d, true, 420)
+		v.diffCommentEditor(c.Theme(), s, d)
 	}, 420, 260)
 	tester.Advance(time.Second)
 	before, _ := tester.Find("取消评论")
 	d.Error = "保存失败，请重试"
+	d.bump()
 	tester.Frame()
 	tester.Advance(80 * time.Millisecond)
 	mid, _ := tester.Find("取消评论")
@@ -157,9 +160,10 @@ func TestDiffCommentEscapeUsesLiveKeyboardStateWithoutExpiredElement(t *testing.
 	s := v.changesFor("s")
 	s.Path = "file.go"
 	d := &diffCommentDraft{UIKey: "keyboard", Original: "原评论", Text: "修改草稿", Open: true, Focus: true, Editing: domain.Attachment{ID: "saved"}}
-	tester := n.NewTester(func(c *n.Context) {
-		diffCommentBubbleHeight(c, c.Theme(), d, true, 420)
-		v.diffCommentEditor(c, c.Theme(), s, d)
+	tester := n.NewTester(func() {
+		c := n.Current()
+		diffCommentBubbleHeight(c.Theme(), d, true, 420)
+		v.diffCommentEditor(c.Theme(), s, d)
 	}, 420, 260)
 	tester.Advance(time.Second)
 	tester.Compose("国", 1)
@@ -177,13 +181,14 @@ func TestDiffCommentEscapeUsesLiveKeyboardStateWithoutExpiredElement(t *testing.
 
 func TestDiffCommentInlineTagElidesFilenameAndPreservesLocationAndCopyName(t *testing.T) {
 	name := "a-very-long-rotation-file-name-for-review.go:14:3–16:4"
-	tester := n.NewTester(func(c *n.Context) {
+	tester := n.NewTester(func() {
+		c := n.Current()
 		display := compactDiffCommentTag(name, n.Font{Family: c.Theme().Font, Size: 12, Weight: 400})
 		if !strings.Contains(display, "…") || !strings.HasSuffix(display, ":14:3–16:4") {
 			t.Fatal("tag truncated exact location", display)
 		}
 		v := New(layoutModel(), nil, "")
-		a := v.referenceAttachment(c, composerReference{file: app.DraftAttachment{Attachment: domain.Attachment{Kind: domain.DiffCommentResource, Name: name}}})
+		a := v.referenceAttachment(composerReference{file: app.DraftAttachment{Attachment: domain.Attachment{Kind: domain.DiffCommentResource, Name: name}}})
 		if a.Name != name || a.Width > 213 {
 			t.Fatal("tag lost full copy label or exceeded compact width", a)
 		}
@@ -200,7 +205,8 @@ func TestDiffCommentEditingKeepsAllWrappedGlyphs(t *testing.T) {
 	s.installDiff(domain.FileVersions{Path: s.Path, New: "next.Left\n", Snapshot: domain.Attachment{ID: "snapshot", SHA256: "sha"}, Comparison: s.Comparison})
 	ref, _ := bubbleFixtureReference(v, s, "wrapped", "先判断 next 是否为空，避免读取 next.Left 时崩溃。旋转后还应检查父子指针能否双向对应。", []domain.CodeSelection{{Side: "target", Start: 0, End: 9, StartLine: 1, EndLine: 1, Text: "next.Left"}})
 	m.Attachments[m.DraftKey()] = []app.DraftAttachment{ref}
-	tester := n.NewTester(func(c *n.Context) { v.diffBody(c, c.Theme(), s) }, 472, 300)
+	tester := n.NewTester(func() { c := n.Current(); v.diffBody(c.Theme(), s) }, 472, 300)
+	v.Sync()
 	tester.Advance(time.Second)
 	ink := func() int {
 		r, _ := tester.Find("代码评论内容")
@@ -239,7 +245,7 @@ func TestDiffCommentHighlightDoesNotReplaceSelectionOrMapStaleSnapshots(t *testi
 	ref, record := bubbleFixtureReference(v, s, "comment", "检查引用", []domain.CodeSelection{{Side: "target", Start: 2, End: 11, Text: "next.Left", StartLine: 1, EndLine: 1}})
 	m.Attachments[m.DraftKey()] = append(m.Attachments[m.DraftKey()], ref)
 	s.Diff.SetTextSelection(editor.DiffTextPoint{Side: editor.DiffNew, Offset: 2}, editor.DiffTextPoint{Side: editor.DiffNew, Offset: 6})
-	tester := n.NewTester(func(c *n.Context) { v.diffBody(c, c.Theme(), s) }, 420, 300)
+	tester := n.NewTester(func() { c := n.Current(); v.diffBody(c.Theme(), s) }, 420, 300)
 	if len(s.Diff.TextHighlights) != 1 {
 		t.Fatal("missing persistent quote highlight", s.Diff.TextHighlights)
 	}
@@ -248,11 +254,15 @@ func TestDiffCommentHighlightDoesNotReplaceSelectionOrMapStaleSnapshots(t *testi
 		t.Fatal("comment replaced ordinary selection", selected)
 	}
 	v.commentResources[v.commentResourceKey(ref)].Record.Snapshot.SHA256 = "stale"
+	s.bump()
+	v.Sync()
 	tester.Frame()
 	if len(s.Diff.TextHighlights) != 0 {
 		t.Fatal("stale comment mapped onto different code")
 	}
 	v.commentResources[v.commentResourceKey(ref)].Record = record
+	s.bump()
+	v.Sync()
 	tester.Frame()
 	if len(s.Diff.TextHighlights) != 1 {
 		t.Fatal("matching snapshot did not restore highlight")

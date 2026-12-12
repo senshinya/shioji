@@ -175,10 +175,16 @@ func (v *View) navigationDragSource(row n.Element, r navigationRow) {
 		}
 		if d := v.navigationDrag; d != nil && d.source == payload {
 			d.active = false
-			if d.phase == navigationMoving {
-				d.phase = navigationCanceled
-			}
-			v.clearNavigationDrag()
+			// MyGo runs source.OnDragging(false) inside dragger.end() right before
+			// target.OnDrop(). Defer cleanup via v.post so OnDrop still sees the
+			// active drag state, while Escape/outside cancels clean up next tick.
+			ended := d
+			v.post(func() {
+				if v.navigationDrag == ended && !ended.active {
+					ended.phase = navigationCanceled
+					v.clearNavigationDrag()
+				}
+			})
 		}
 	})
 }
@@ -205,7 +211,15 @@ func (v *View) clearNavigationDrag() {
 func (v *View) navigationDropAt(rows []navigationRow, d *navigationDragState, y float32) navigationDrop {
 	at := -1
 	var box n.Rect
-	for i, r := range rows {
+	startIdx, endIdx := 0, len(rows)
+	if v.navList != nil {
+		first, last := v.navList.Visible()
+		if first >= 0 && last > first && last <= len(rows) {
+			startIdx, endIdx = first, last
+		}
+	}
+	for i := startIdx; i < endIdx; i++ {
+		r := rows[i]
 		b := v.navigationGeometry.bounds[r.key()]
 		if b.H > 0 && y >= b.Y && y < b.Y+navigationRowHeight(r) {
 			at, box = i, b
@@ -304,7 +318,7 @@ func (v *View) navigationListGestures(list n.Element, rowsFn func() []navigation
 		}
 		d.overlay = overlaySig
 		d.x, d.y = at.X, at.Y
-		rows := n.Untrack(rowsFn)
+		rows := v.navigationRows()
 		box := list.Bounds()
 		if d.phase == navigationMoving {
 			target := navigationDrop{}
@@ -371,6 +385,7 @@ func (v *View) navigationListGestures(list n.Element, rowsFn func() []navigation
 		}
 		overlaySig.Set(navigationDragOverlaySnap{})
 		v.navigationDrag = nil
+		v.bump(v.signals().sidebarRev)
 		v.Sync()
 	})
 
@@ -400,7 +415,7 @@ func (v *View) navigationListGestures(list n.Element, rowsFn func() []navigation
 				s.BorderColor(s.Palette.Border),
 				fadeStyle(120*time.Millisecond),
 			).PassThrough(true).Label("拖到这里置顶").Children(func() {
-				inlineIconText(navigationPinIcon, "拖到这里置顶", n.Font{Family: c.Theme().Font, Size: 11}, 12, 6, s.Palette.TextMuted)
+				inlineIconText(navigationPinIcon, "拖到这里置顶", n.Font{Family: n.Untrack(c.Theme).Font, Size: 11}, 12, 6, s.Palette.TextMuted)
 			})
 		})
 	})
@@ -412,7 +427,7 @@ func (v *View) navigationListGestures(list n.Element, rowsFn func() []navigation
 	}, func() {
 		n.Overlay(func() {
 			scale := float32(1.02)
-			if c.Preferences().ReduceMotion {
+			if n.Untrack(c.Preferences).ReduceMotion {
 				scale = 1
 			}
 			ghostW := func() float32 {

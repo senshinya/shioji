@@ -31,6 +31,7 @@ func TestSessionStopShowsStoppedBeforeWorkerReceipt(t *testing.T) {
 			m.Snapshot.Sessions[0] = detail.Session
 			v := New(m, app.NewController(""), "")
 			ui := n.NewTester(v.View, 1280, 800)
+			v.Sync()
 			ui.Advance(time.Second)
 
 			button, _ := ui.Find("停止当前轮")
@@ -73,7 +74,7 @@ func TestSessionStopShowsStoppedBeforeWorkerReceipt(t *testing.T) {
 			if _, running := ui.Find("会话运行状态：s"); running || !m.Active() {
 				t.Fatal("Stop should end the running indicator without changing execution state")
 			}
-			ui.ClickAt(button.X+button.W/2, button.Y+button.H/2)
+			ui.ClickAt(n.Point{X: button.X + button.W/2, Y: button.Y + button.H/2})
 			for len(v.Controller.Jobs) > 0 {
 				if next := <-v.Controller.Jobs; next.Method == "turn.interrupt" {
 					t.Fatal("repeated click dispatched a second interrupt")
@@ -81,6 +82,7 @@ func TestSessionStopShowsStoppedBeforeWorkerReceipt(t *testing.T) {
 			}
 			detail.Items[1].Text = "Partial reply with a late delta"
 			m.Details["s"] = detail
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if !ui.HasText("Partial reply") || ui.HasText("Partial reply with a late delta") {
@@ -90,6 +92,7 @@ func TestSessionStopShowsStoppedBeforeWorkerReceipt(t *testing.T) {
 				job.Apply(m, nil, errors.New("stop rejected"))
 			} else {
 				job.Apply(m, nil, nil)
+				v.Sync()
 				ui.Frame()
 				if _, shown := ui.Find("回复状态：已停止"); !shown || !m.Active() {
 					t.Fatal("request acceptance changed the stopped presentation or execution state", ui.Texts())
@@ -100,6 +103,7 @@ func TestSessionStopShowsStoppedBeforeWorkerReceipt(t *testing.T) {
 				detail.Items[1].Final = true
 				m.Snapshot.Sessions[0] = detail.Session
 				m.Details["s"] = detail
+				v.Sync()
 			}
 			ui.Frame()
 			if ui.HasText("正在停止") || !ui.HasText("Partial reply with a late delta") {
@@ -161,6 +165,7 @@ func TestStopReceiptsDoNotRepaintStoppedTurn(t *testing.T) {
 				if err := m.ApplyEvent(e); err != nil {
 					t.Fatal(err)
 				}
+				v.Sync()
 			}
 			turn := detail.Turns[1]
 			turn.Status = domain.ExecutionInterrupted

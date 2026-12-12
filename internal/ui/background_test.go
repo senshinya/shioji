@@ -18,6 +18,7 @@ func TestBackgroundRegistrationIsExplicitAndDeviceScoped(t *testing.T) {
 	v.deviceTab = "settings"
 	v.deviceSelected = "air"
 	ui := n.NewTester(v.View, 1240, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	for len(controller.Jobs) > 0 {
 		if j := <-controller.Jobs; j.Method == "$background.enable" {
@@ -50,9 +51,11 @@ func TestBackgroundDetailsResizeContinuouslyWhenManagementStateChanges(t *testin
 	v.deviceTab = "settings"
 	v.deviceSelected = "local"
 	ui := n.NewTester(v.View, 1240, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	before, _ := ui.Find("服务详情")
 	state.WorkerService.Background = &domain.BackgroundService{Format: 1, State: "enabled", Message: "保留原 worker，空闲后由系统服务接管"}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(70 * time.Millisecond)
 	moving, _ := ui.Find("服务详情")
@@ -72,6 +75,7 @@ func TestBackgroundSwitchCanDisableOnlyItsSelectedDevice(t *testing.T) {
 	v.deviceTab = "settings"
 	v.deviceSelected = "air"
 	ui := n.NewTester(v.View, 1240, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("登录后启动服务开关"); err != nil {
 		t.Fatal(err)

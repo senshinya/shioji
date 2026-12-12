@@ -79,7 +79,9 @@ func configurationFormRow(label string, formStyle configurationFormStyle, build 
 			s.FontSize(configurationLabelSize),
 			s.FixedLineHeight(configurationTextLine),
 			s.Grow(1),
-			s.Y(inlineCenterOffset(label, n.Font{Family: c.Theme().Font, Size: configurationLabelSize, Weight: 400})),
+			s.Y(func() float32 {
+				return inlineCenterOffset(label, n.Font{Family: c.Theme().Font, Size: configurationLabelSize, Weight: 400})
+			}),
 		}
 		if alignTop {
 			labelAttrs = append(labelAttrs, s.Padding(4, 0))
@@ -178,7 +180,7 @@ func configurationTextArea(value *n.Signal[string]) *n.TextAreaElement {
 
 func configurationChoiceField(label, value string, disabled bool) n.Element {
 	c := n.Current()
-	font := n.Font{Family: c.Theme().Font, Size: configurationValueSize, Weight: 400}
+	font := n.Font{Family: n.Untrack(c.Theme).Font, Size: configurationValueSize, Weight: 400}
 	return control(configurationFieldRadius).Style(configurationChoiceStyle).Label(label).Disabled(disabled).Children(func() {
 		n.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Baseline), s.Y(inlineCenterOffset(value, font))).Children(func() {
 			n.Text(value).Style(s.SingleLine(true), s.FontSize(configurationValueSize), s.FixedLineHeight(configurationTextLine), s.Grow(1), s.MinWidth(0)).TooltipTruncated().ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
@@ -217,7 +219,7 @@ func configurationAction(label string) n.Element {
 
 func configurationBackAction(destination, label string) n.Element {
 	c := n.Current()
-	t := c.Theme()
+	t := n.Untrack(c.Theme)
 	return control(5).Style(s.Height(configurationControlHeight), s.AlignSelf(s.Start), s.Padding(0, 4), s.MarginStart(-4)).Label(label).Children(func() {
 		inlineIconText(deviceBackIcon, destination, n.Font{Family: t.Font, Size: configurationValueSize}, 12, 4, s.Palette.TextMuted)
 	})

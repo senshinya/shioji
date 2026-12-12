@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -29,7 +30,7 @@ func TestInterruptedFooterKeepsStatusAndReplyActions(t *testing.T) {
 					m.Details["s"] = d
 					m.Snapshot.Sessions[0] = d.Session
 					m.Drafts["session:s"] = "keep draft"
-					ui := n.NewTester(New(m, nil, "").View, width, 900)
+					ui := n.NewTester(New(m, nil, "").View, float32(width), 900)
 					ui.SetDark(dark)
 					ui.Advance(time.Second)
 					saveNativeSkillImage(t, ui, fmt.Sprintf("footer-%s-%v-%d.png", status, dark, width))
@@ -71,8 +72,9 @@ func TestInterruptedFooterKeepsMissingMetricsUnknown(t *testing.T) {
 	for _, status := range []domain.ExecutionState{domain.ExecutionInterrupted, domain.ExecutionAbandoned} {
 		t.Run(string(status), func(t *testing.T) {
 			v := New(layoutModel(), nil, "")
-			ui := n.NewTester(func(c *n.Context) {
-				n.Column(c).Fill().Children(func() { v.turnFooter(c, c.Theme(), domain.Turn{ID: "t", Status: status}) })
+			ui := n.NewTester(func() {
+				c := n.Current()
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { v.turnFooter(c.Theme(), domain.Turn{ID: "t", Status: status}) })
 			}, 700, 120)
 			if _, ok := ui.Find("结束时间：—"); !ok || !ui.HasText("用时 —") || !ui.HasText("输入 — · 输出 —") {
 				t.Fatal("interrupted reply hides or fabricates missing metrics", ui.Texts())

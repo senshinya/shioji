@@ -18,9 +18,10 @@ func TestArchivedWorkspaceBackArrowAlignsToTitleInk(t *testing.T) {
 					w := &v.Model.Snapshot.Workspaces[0]
 					w.Archived, w.Name = true, title
 					v.archive.scope = w.ID
-					ui := n.NewTester(v.View, width, 720)
+					ui := n.NewTester(v.View, float32(width), 720)
 					ui.SetDark(dark)
 					ui.SetScale(2)
+					v.Sync()
 					ui.Advance(time.Second)
 					button, buttonOK := ui.Find("返回已归档工作区")
 					heading, headingOK := ui.Find(title)

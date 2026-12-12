@@ -13,6 +13,7 @@ func TestWorkspaceToolDetailShowsSourceAndActualConnectionWithoutFormDefaults(t 
 	catalog.Entries[0].EnabledConfigured = false
 	b, _ := json.Marshal(catalog)
 	welcomeJob(t, v.Controller, "runtime.tools.inspect").Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("查看 MCP：filesystem"); err != nil {
@@ -48,6 +49,7 @@ func TestWorkspaceToolDetailOmitsFieldsAbsentFromPartialSource(t *testing.T) {
 	catalog.Entries[0].EnabledConfigured = true
 	b, _ := json.Marshal(catalog)
 	welcomeJob(t, v.Controller, "runtime.tools.inspect").Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("查看 MCP：filesystem"); err != nil {
@@ -70,6 +72,7 @@ func TestWorkspaceToolDetailRetainsSourceWarnings(t *testing.T) {
 	catalog.Warnings = []string{warning}
 	b, _ := json.Marshal(catalog)
 	welcomeJob(t, v.Controller, "runtime.tools.inspect").Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("查看 MCP：Context7"); err != nil {
 		t.Fatal(err)

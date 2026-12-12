@@ -18,6 +18,7 @@ func TestConnectionFeedbackUsesCurrentPhase(t *testing.T) {
 		v, _ := sessionLoadingFixture()
 		v.Model.Connected, v.Model.ConnectionEpoch = false, ""
 		ui := n.NewTester(New(v.Model, v.Controller, "").View, 1100, 680)
+		v.Sync()
 		ui.Advance(time.Second)
 		if dir := os.Getenv("SHIOJI_CONNECTION_CAPTURE"); dir != "" {
 			t.Setenv("SHIOJI_SKILL_SNAPSHOTS", dir)
@@ -34,6 +35,7 @@ func TestConnectionFeedbackUsesCurrentPhase(t *testing.T) {
 		ui.Advance(time.Second)
 		m.Connected = false
 		m.DevicePaths = []app.DevicePathStatus{{ID: "ssh", Phase: app.PathUnavailable}, {ID: "tailnet", Phase: app.PathSwitching}}
+		v.Sync()
 		ui.Frame()
 		ui.Advance(6 * time.Second)
 		if dir := os.Getenv("SHIOJI_CONNECTION_CAPTURE"); dir != "" {
@@ -45,6 +47,7 @@ func TestConnectionFeedbackUsesCurrentPhase(t *testing.T) {
 		}
 		m.Connected = true
 		m.DevicePaths = []app.DevicePathStatus{{ID: "tailnet", Phase: app.PathActive}}
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		if ui.HasText("已重新连接") || ui.HasText("正在切换线路") || len(v.feedbackState().messages) != 0 {
@@ -75,7 +78,7 @@ func TestToolbarAgentCheckStaysOnOneLineBesideLongDeviceName(t *testing.T) {
 				m := layoutModel()
 				m.LocalDeviceName = "MacBook Air at Home"
 				m.Readiness = domain.Readiness{State: domain.RuntimeRefreshing}
-				ui := n.NewTester(New(m, nil, "").View, width, 680)
+				ui := n.NewTester(New(m, nil, "").View, float32(width), 680)
 				ui.SetDark(dark)
 				ui.Advance(time.Second)
 				if dir := os.Getenv("SHIOJI_CONNECTION_CAPTURE"); dir != "" {
@@ -114,6 +117,7 @@ func TestStopFeedbackDoesNotClaimTheRequestFailed(t *testing.T) {
 		job := <-c.Jobs
 		if job.Method == "turn.interrupt" {
 			job.Apply(m, json.RawMessage(nil), errors.New("EOF"))
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if !ui.HasText("停止结果待确认") || ui.HasText("弹出消息") {

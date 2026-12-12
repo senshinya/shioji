@@ -357,7 +357,7 @@ func (v *View) remoteAttachmentsPanel(t *n.Theme, key string) {
 									progress = n.Box().Ref(&progress).Key("progress").Style(s.Width(s.Fill), s.Height(2), s.Margin(0, 0, 5, 22)).Draw(func(p *n.Painter, r n.Rect) {
 										th := p.Theme()
 										p.Fill(r, th.Border, 1)
-										r.W *= progAnim.Get()
+										r.W *= progAnim.Peek()
 										p.Fill(r, th.TextMuted, 1)
 									})
 									n.Watch(progAnim.Get, func(_, _ float32) { progress.Repaint() })
@@ -368,16 +368,26 @@ func (v *View) remoteAttachmentsPanel(t *n.Theme, key string) {
 				})
 
 				n.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(messageFooterGap), s.Align(s.Center)).Children(func() {
-					rememberKey := v.remoteRememberKey(key)
+					rememberKeyFn := func() string {
+						_ = sig.composerRev.Get()
+						_ = sig.activeWorkspaceID.Get()
+						return v.remoteRememberKey(key)
+					}
 					if v.remoteUploadRemember == nil {
 						v.remoteUploadRemember = map[string]bool{}
 					}
-					rememberSig := n.NewSignal(v.remoteUploadRemember[rememberKey])
+					rememberSig := n.NewSignal(v.remoteUploadRemember[n.Untrack(rememberKeyFn)])
+					n.Watch(rememberKeyFn, func(rk, _ string) {
+						if v.remoteUploadRemember == nil {
+							v.remoteUploadRemember = map[string]bool{}
+						}
+						rememberSig.Set(v.remoteUploadRemember[rk])
+					})
 					n.Watch(rememberSig.Get, func(val, _ bool) {
 						if v.remoteUploadRemember == nil {
 							v.remoteUploadRemember = map[string]bool{}
 						}
-						v.remoteUploadRemember[rememberKey] = val
+						v.remoteUploadRemember[n.Untrack(rememberKeyFn)] = val
 					})
 					n.Show(func() bool {
 						sm := summary.Get()
@@ -392,7 +402,7 @@ func (v *View) remoteAttachmentsPanel(t *n.Theme, key string) {
 							return "取消"
 						}
 						return "取消上传"
-					}), c.Theme().Radius).Style(
+					}), n.Untrack(c.Theme).Radius).Style(
 						s.FontWeight(400),
 						s.Justify(s.Start),
 						s.Background(s.Transparent),

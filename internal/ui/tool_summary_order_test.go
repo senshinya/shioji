@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -27,15 +28,16 @@ func TestActivityStatusStaysBesideItsTitle(t *testing.T) {
 						item.Final = true
 						wantStatus = "已中断"
 					}
-					ui := n.NewTester(func(c *n.Context) {
-						n.Column(c).Fill().Padding(24).Background(c.Theme().Background).Children(func() { v.activityItem(c, c.Theme(), item) })
-					}, width, 200)
+					ui := n.NewTester(func() {
+						c := n.Current()
+						n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Background(s.Palette.Background)).Children(func() { v.activityItem(c.Theme(), item) })
+					}, float32(width), 200)
 					ui.SetDark(dark)
 					ui.Advance(time.Second)
 					title, _ := ui.Find(item.Name)
 					status, ok := ui.Find(wantStatus)
 					font := n.Font{Family: v.Model.Preferences.InterfaceFont, Size: 11}
-					textWidth, _ := n.ShapeText(item.Name, font, 0).Size()
+					textWidth := n.ShapeText(item.Name, fontStyleAttr(font), 0).Width
 					iconWidth := float32(0)
 					if item.Kind == "activity" {
 						iconWidth = 22
@@ -69,13 +71,14 @@ func TestCommandDisclosureCueRequiresExpandableOutput(t *testing.T) {
 					d.Items = []domain.WorkItem{{Item: item}}
 					v.Model.WorkDetails[key] = d
 				}
-				ui := n.NewTester(func(c *n.Context) {
-					n.Column(c).Fill().Background(c.Theme().Background).Padding(24).Children(func() {
+				ui := n.NewTester(func() {
+					c := n.Current()
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.Padding(24)).Children(func() {
 						if child {
 							w := v.Model.Details["s"].Works[0]
-							v.sessionWorkDetail(c, c.Theme(), "agents", v.workPanel("agents"), w, 572)
+							v.sessionWorkDetail(c.Theme(), "agents", v.workPanel("agents"), w, 572)
 						} else {
-							v.item(c, c.Theme(), item)
+							v.item(c.Theme(), item)
 						}
 					})
 				}, 620, 400)
@@ -91,7 +94,7 @@ func TestCommandDisclosureCueRequiresExpandableOutput(t *testing.T) {
 					t.Fatal("command heading missing")
 				}
 				font := n.Font{Family: v.Model.Preferences.InterfaceFont, Size: transcriptCaptionSize}
-				width, _ := n.ShapeText(item.Name, font, 0).Size()
+				width := n.ShapeText(item.Name, fontStyleAttr(font), 0).Width
 				im := ui.Image()
 				background := im.RGBAAt(0, 0)
 				ink := false
@@ -129,18 +132,20 @@ func TestToolSummaryKeepsStatusNextToCount(t *testing.T) {
 					row.toolResult = "ended"
 				}
 				v.Model.SetToolDisclosure(row.group, v.Model.ToolDisclosure(row.group).Toggle())
-				ui := n.NewTester(func(c *n.Context) {
-					n.Column(c).Fill().Background(c.Theme().Background).Padding(16).Children(func() {
+				ui := n.NewTester(func() {
+					c := n.Current()
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.Padding(16)).Children(func() {
 						if !ended {
 							v.runningGroup = row.group
 							if v.runningProgress == nil {
 								v.runningProgress = &runningProgress{started: c.Now(), label: "进行中"}
 							}
 						}
-						v.toolGroupTitle(c, c.Theme(), row, 0)
+						v.toolGroupTitle(c.Theme(), row, 0)
 					})
 				}, 440, 56)
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Advance(time.Second)
 				saveNativeSkillImage(t, ui, fmt.Sprintf("dark-%v-ended-%v.png", dark, ended))
 				heading, ok := ui.Find("13 次工具调用")
@@ -155,7 +160,7 @@ func TestToolSummaryKeepsStatusNextToCount(t *testing.T) {
 				}
 				status, exists := ui.Find("调用结束")
 				font := n.Font{Family: v.Model.Preferences.InterfaceFont, Size: 11, Weight: 400}
-				width, _ := n.ShapeText("13 次工具调用", font, 0).Size()
+				width := n.ShapeText("13 次工具调用", fontStyleAttr(font), 0).Width
 				if gap := status.X - heading.X - width - toolGlyphSlot - toolSummaryGap; !exists || math.Abs(float64(gap-toolSummaryGap)) > 1 {
 					t.Fatalf("ended status must immediately follow the tool count; gap=%.1f", gap)
 				}
@@ -182,6 +187,7 @@ func TestToolSummaryOrderNativeRecording(t *testing.T) {
 			v.Model.Details["s"] = d
 			ui := n.NewTester(v.View, 1240, 820)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			click := func(label string) {
 				t.Helper()
@@ -199,6 +205,7 @@ func TestToolSummaryOrderNativeRecording(t *testing.T) {
 					d.Session.Status = "completed"
 					v.Model.Details["s"] = d
 					v.Model.Snapshot.Sessions[0] = d.Session
+					v.Sync()
 					ui.Frame()
 				}
 				ui.Advance(time.Second / 30)
@@ -232,14 +239,16 @@ func TestMessageDisclosureAuditNativeEvidence(t *testing.T) {
 				v.Model.Collapsed["activity:"+v.Model.SessionID+"/"+item.ID] = true
 			}
 			v.Model.Collapsed[v.commandOutputKey("cmd", "")] = true
-			ui := n.NewTester(func(c *n.Context) {
-				n.Column(c).Fill().Background(c.Theme().Background).Padding(24).Gap(20).Children(func() {
+			ui := n.NewTester(func() {
+				c := n.Current()
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.Padding(24), s.Gap(20)).Children(func() {
 					for _, item := range items {
-						n.Column(c.Key(item.ID)).FillWidth().Children(func() { v.item(c, c.Theme(), item) })
+						n.Column().Key(item.ID).Style(s.Width(s.Fill)).Children(func() { v.item(c.Theme(), item) })
 					}
 				})
-			}, width, 430)
+			}, float32(width), 430)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("audit-%d-dark-%v.png", width, dark))
 			if root := os.Getenv("SHIOJI_DISCLOSURE_RECORDING"); root != "" {

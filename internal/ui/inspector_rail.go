@@ -147,7 +147,11 @@ func renderTabStatusDot(key string, color s.Color, breathing bool) {
 	c := n.Current()
 	dot := n.Box().Key(key).Style(s.Position(s.Absolute), s.Top(4), s.Right(4), s.Width(5), s.Height(5)).PassThrough(true).Role(n.RoleNone)
 	started := c.Now()
-	reduce := c.Preferences().ReduceMotion
+	reduce := n.Untrack(c.Preferences).ReduceMotion
+	n.Effect(func() {
+		reduce = c.Preferences().ReduceMotion
+		dot.Repaint()
+	})
 	dot.Draw(func(p *n.Painter, r n.Rect) {
 		fill := color
 		if breathing && !reduce {
@@ -392,7 +396,7 @@ func (v *View) selectUnifiedInspectorTab(id, kind string) {
 // unifiedInspector renders the single-group right sidebar (no upper/lower split),
 // preserving smooth drag-to-reorder icon tabs, active dots, temporary widen toggle,
 // and embedded workspace/remote terminal.
-func (v *View) unifiedInspector(t *n.Theme, drawer bool, width, limit, available float32, openProgress float32) {
+func (v *View) unifiedInspector(t *n.Theme, drawer bool, widthFn, limitFn, availableFn, openProgressFn func() float32) {
 	c := n.Current()
 	id := v.Model.SessionID
 	state := v.changesFor(id)
@@ -405,22 +409,33 @@ func (v *View) unifiedInspector(t *n.Theme, drawer bool, width, limit, available
 	v.scheduleInspectorChangesPoll(c)
 
 	panel := n.Column().Key("unified-inspector:"+id).Style(
-		s.Width(width), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip), s.Background(s.Palette.Background),
+		s.Width(func() s.Length { return s.Px(widthFn()) }), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip), s.Background(s.Palette.Background),
 	).Label("更改侧栏")
 	if drawer {
-		panel.Style(s.Position(s.Absolute), s.Right(0), s.Top(0), s.Bottom(0))
-		if width < available-1 {
-			panel.Style(s.Shadow(s.BoxShadow{X: -4, Y: 0, Blur: 14, Spread: 0, Color: s.RGBA(0, 0, 0, .12)}))
-		}
+		panel.Style(
+			s.Position(s.Absolute), s.Right(0), s.Top(0), s.Bottom(0),
+			s.Dynamic(func() s.Attr {
+				if widthFn() < availableFn()-1 {
+					return s.Shadow(s.BoxShadow{X: -4, Y: 0, Blur: 14, Spread: 0, Color: s.RGBA(0, 0, 0, .12)})
+				}
+				return s.Of()
+			}),
+		)
 		if !v.splitRoot().resizingInspector {
 			panel.Style(drawerMotionStyle())
 		}
 	}
 
-	morphing := !drawer && !c.Preferences().ReduceMotion && !v.Model.InspectorRailHidden && openProgress > 0.01 && openProgress < 0.99
-	contentOpacity := float32(1)
-	if !drawer && openProgress < 1 && !c.Preferences().ReduceMotion {
-		contentOpacity = min(1, max(0, (openProgress-0.25)/0.75))
+	morphingFn := func() bool {
+		openProgress := openProgressFn()
+		return !drawer && !c.Preferences().ReduceMotion && !v.Model.InspectorRailHidden && openProgress > 0.01 && openProgress < 0.99
+	}
+	contentOpacityFn := func() float32 {
+		openProgress := openProgressFn()
+		if !drawer && openProgress < 1 && !c.Preferences().ReduceMotion {
+			return min(1, max(0, (openProgress-0.25)/0.75))
+		}
+		return 1
 	}
 
 	dragState := n.NewSignal(inspectorTabDragState{})
@@ -440,7 +455,7 @@ func (v *View) unifiedInspector(t *n.Theme, drawer bool, width, limit, available
 			s.Dynamic(func() s.Attr {
 				v.signals().inspectorRev.Get()
 				views, _ := v.unifiedInspectorViews(id)
-				leftPad, _, _ := unifiedInspectorHeaderMetrics(width, len(views))
+				leftPad, _, _ := unifiedInspectorHeaderMetrics(widthFn(), len(views))
 				return s.Padding(mainWindowTopInset, 12, 4, leftPad)
 			}),
 			s.Gap(0), s.Align(s.Center),
@@ -474,7 +489,7 @@ func (v *View) unifiedInspector(t *n.Theme, drawer bool, width, limit, available
 			if !slices.Contains(views, d.kind) || len(views) <= 1 {
 				return
 			}
-			leftPad, _, _ := unifiedInspectorHeaderMetrics(width, len(views))
+			leftPad, _, _ := unifiedInspectorHeaderMetrics(n.Untrack(widthFn), len(views))
 			b := header.Bounds()
 			idx := inspectorTabInsertIndex(at.X-b.X-leftPad, len(views), true)
 			before := inspectorTabBefore(views, d.kind, idx)
@@ -488,7 +503,7 @@ func (v *View) unifiedInspector(t *n.Theme, drawer bool, width, limit, available
 				curTheme := c.Theme()
 				views, selectedKind := v.unifiedInspectorViews(id)
 				stageOpen := v.artideckStageOpen(id)
-				leftPad, tabGap, _ := unifiedInspectorHeaderMetrics(width, len(views))
+				leftPad, tabGap, _ := unifiedInspectorHeaderMetrics(widthFn(), len(views))
 
 				st := dragState.Get()
 				displayViews := views
@@ -517,10 +532,15 @@ func (v *View) unifiedInspector(t *n.Theme, drawer bool, width, limit, available
 				})
 
 				tabs := n.TabsBase(selectedIdxSig)
-				tabs.List.Key("unified-tabs").Style(s.Gap(tabGap), s.Shrink(0), s.Align(s.Center)).Label("检查器标签").Children(func() {
-					if morphing {
-						tabs.List.Style(s.Opacity(0))
-					}
+				tabs.List.Key("unified-tabs").Style(
+					s.Gap(tabGap), s.Shrink(0), s.Align(s.Center),
+					s.Opacity(func() float32 {
+						if morphingFn() {
+							return 0
+						}
+						return 1
+					}),
+				).Label("检查器标签").Children(func() {
 					for _, kind := range displayViews {
 						kind := kind
 						label := unifiedInspectorName(kind)
@@ -575,7 +595,7 @@ func (v *View) unifiedInspector(t *n.Theme, drawer bool, width, limit, available
 					return
 				}
 				scale := float32(1.05)
-				if c.Preferences().ReduceMotion {
+				if n.Untrack(c.Preferences).ReduceMotion {
 					scale = 1
 				}
 				n.Overlay(func() {
@@ -600,10 +620,10 @@ func (v *View) unifiedInspector(t *n.Theme, drawer bool, width, limit, available
 				s.Dynamic(func() s.Attr {
 					v.signals().inspectorRev.Get()
 					views, _ := v.unifiedInspectorViews(id)
-					_, _, actionGap := unifiedInspectorHeaderMetrics(width, len(views))
+					_, _, actionGap := unifiedInspectorHeaderMetrics(widthFn(), len(views))
 					return s.Gap(actionGap)
 				}),
-				s.NoShrink(true), s.Align(s.Center), s.Opacity(contentOpacity),
+				s.NoShrink(true), s.Align(s.Center), s.Opacity(contentOpacityFn),
 			).Children(func() {
 				n.Show(func() bool {
 					v.signals().inspectorTab.Get()
@@ -670,7 +690,7 @@ func (v *View) unifiedInspector(t *n.Theme, drawer bool, width, limit, available
 		})
 
 		// Unified single-group body with smooth horizontal slide between views.
-		bodyWrap := n.Column().Key("unified-insp-body").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Opacity(contentOpacity))
+		bodyWrap := n.Column().Key("unified-insp-body").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Opacity(contentOpacityFn))
 		bodyWrap.Children(func() {
 			n.Show(func() bool {
 				v.signals().inspectorOpen.Get()
@@ -683,19 +703,24 @@ func (v *View) unifiedInspector(t *n.Theme, drawer bool, width, limit, available
 					views, selectedKind := v.unifiedInspectorViews(id)
 					return selectedKind, max(0, slices.Index(views, selectedKind))
 				}, configurationPanelFill, func(selectedKind string) {
-					curTheme := c.Theme()
-					detail := v.Model.Details[id]
-					plan := detail.Plan
-					works := visibleSessionWorks(detail, domain.SessionWorks(detail))
 					switch selectedKind {
 					case "agents", "background":
-						v.sessionWorkBody(curTheme, selectedKind, works, width)
+						n.DynamicOn(c.Theme, func(curTheme *n.Theme) {
+							v.sessionWorkBody(curTheme, selectedKind, nil, n.Untrack(widthFn))
+						})
 					case "terminal":
-						v.embeddedTerminalBody(curTheme, id)
+						n.DynamicOn(c.Theme, func(curTheme *n.Theme) {
+							v.embeddedTerminalBody(curTheme, id)
+						})
 					case "artideck":
-						v.artideckInspectorBody(curTheme, id)
+						n.DynamicOn(c.Theme, func(curTheme *n.Theme) {
+							v.artideckInspectorBody(curTheme, id)
+						})
 					default:
-						v.inspectorPane(curTheme, state, plan, "body-unified", selectedKind, nil, false, 0, width, nil)
+						n.DynamicOn(c.Theme, func(curTheme *n.Theme) {
+							detail := v.Model.Details[id]
+							v.inspectorPane(curTheme, state, detail.Plan, "body-unified", selectedKind, nil, false, 0, n.Untrack(widthFn), nil)
+						})
 					}
 				}, false)
 			})
@@ -707,6 +732,8 @@ func (v *View) unifiedInspector(t *n.Theme, drawer bool, width, limit, available
 		var dragStartX, dragStartW float32
 		applyResize := func(newW float32) {
 			v.splitRoot().inspectorWide = false
+			limit := n.Untrack(limitFn)
+			available := n.Untrack(availableFn)
 			if v.artideckStageOpen(id) {
 				stageMinW := artideckStageMinWidth(available, limit)
 				v.artideckStageFor().stageWidth = min(max(newW, stageMinW), limit)
@@ -723,7 +750,7 @@ func (v *View) unifiedInspector(t *n.Theme, drawer bool, width, limit, available
 				if ev.Button == 0 {
 					v.splitRoot().resizingInspector = true
 					dragStartX = ev.Window.X
-					dragStartW = width
+					dragStartW = n.Untrack(widthFn)
 					v.bump(v.signals().inspectorRev)
 				}
 			case n.PointerMove:
@@ -737,9 +764,9 @@ func (v *View) unifiedInspector(t *n.Theme, drawer bool, width, limit, available
 				}
 			}
 		}).OnShortcut(0, n.KeyLeft, func() {
-			applyResize(width + 10)
+			applyResize(n.Untrack(widthFn) + 10)
 		}).OnShortcut(0, n.KeyRight, func() {
-			applyResize(width - 10)
+			applyResize(n.Untrack(widthFn) - 10)
 		})
 	})
 }

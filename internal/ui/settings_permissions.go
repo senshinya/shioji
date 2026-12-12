@@ -11,6 +11,7 @@ const fullDiskAccessSettingsURL = "x-apple.systempreferences:com.apple.preferenc
 
 func (s *Settings) refreshSystemPermissions() {
 	s.fullDiskAccessGranted = s.FullDiskAccessGranted != nil && s.FullDiskAccessGranted()
+	s.Sync()
 }
 
 func (s *Settings) fullDiskAccessSetting(t *n.Theme) {

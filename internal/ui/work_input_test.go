@@ -21,6 +21,7 @@ func TestChildInputStartsCollapsedAndRetainsDraftThroughDisclosure(t *testing.T)
 	d.Works[0].CanSteer = true
 	v.Model.Details["s"] = d
 	ui.Click("查看子 Agent：检查边界条件")
+	v.Sync()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("子 Agent 消息输入"); ok {
 		t.Fatal("infrequent input occupies detail by default")
@@ -75,6 +76,7 @@ func TestChildInputKeepsDraftUntilExactReceiptAndHonorsNewlineShortcut(t *testin
 	v.Model.Preferences.Shortcuts.Newline = "Enter"
 	v.Model.Preferences.Shortcuts.Steer = "Shift+Enter"
 	ui.Click("查看子 Agent：检查边界条件")
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("发送消息")
 	ui.Advance(time.Second)
@@ -93,6 +95,7 @@ func TestChildInputConnectionLossUnlocksReceiptQueryWithoutResending(t *testing.
 	u.input = workInputUI{open: true, draft: "keep", phase: workInputSending, operation: domain.WorkInput{OperationID: "op", SessionID: "s", WorkID: "agent-a", Text: "keep"}}
 	v.Model.ConnectionEpoch = "new-connection"
 	ui.Click("查看子 Agent：检查边界条件")
+	v.Sync()
 	ui.Advance(time.Second)
 	if u.input.phase != workInputUnknown || u.input.draft != "keep" {
 		t.Fatal("connection change strands the input without a receipt query", u.input)
@@ -107,6 +110,7 @@ func TestChildInputRestoresUnknownOperationFromOwningDetail(t *testing.T) {
 	d.PendingInput = &domain.WorkInputOperation{Input: in, State: "indeterminate"}
 	v.Model.WorkDetails[key] = d
 	ui.Click("查看子 Agent：检查边界条件")
+	v.Sync()
 	ui.Advance(time.Second)
 	u := v.workPanel("agents").detail("agent-a")
 	if u.input.operation != in || u.input.phase != workInputUnknown || u.input.draft != in.Text {
@@ -131,6 +135,7 @@ func TestChildInputNativeSendLocksOnlyItsDraftAndCorrelatesRetry(t *testing.T) {
 	d.Works[0].CanSteer = true
 	v.Model.Details["s"] = d
 	ui.Click("查看子 Agent：检查边界条件")
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("发送消息")
 	ui.Advance(time.Second)
@@ -155,6 +160,7 @@ func TestChildInputNativeSendLocksOnlyItsDraftAndCorrelatesRetry(t *testing.T) {
 		t.Fatal("wrong child target", in)
 	}
 	job.Apply(v.Model, nil, &protocol.RemoteError{Code: "notSent", Message: "not accepted"})
+	v.Sync()
 	ui.Frame()
 	u := v.workPanel("agents").detail("agent-a")
 	if u.input.draft != "only child" || u.input.locked() {
@@ -174,6 +180,7 @@ func TestChildInputNativeSendLocksOnlyItsDraftAndCorrelatesRetry(t *testing.T) {
 	}
 	body, _ := json.Marshal(domain.WorkInputOperation{Input: in2, State: "confirmed"})
 	retry.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	if u.input.draft != "" || u.input.locked() || v.Model.Drafts["session:s"] != "keep draft" {
 		t.Fatal("receipt changed unrelated draft", u.input)
@@ -194,6 +201,7 @@ func TestChildInputNativeEvidence(t *testing.T) {
 		d.Works[0].CanSteer = true
 		v.Model.Details["s"] = d
 		ui.Click("查看子 Agent：检查边界条件")
+		v.Sync()
 		ui.Advance(time.Second)
 		name := "light"
 		if dark {

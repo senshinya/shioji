@@ -35,14 +35,14 @@ func TestToolGroupOutcomeAndLiveStateInBothDisclosureStates(t *testing.T) {
 				if dark {
 					width = 950
 				}
-				ui := n.NewTester(v.View, width, 820)
+				ui := n.NewTester(v.View, float32(width), 820)
 				ui.SetDark(dark)
 				ui.Advance(time.Second)
 				if !live {
 					if err := ui.Click("2 次工具调用"); err != nil {
 						t.Fatal(err)
 					}
-					ui.Move(float32(width-40), 790)
+					ui.MoveTo(n.Point{X: float32(width - 40), Y: 790})
 					ui.Advance(time.Second)
 				}
 				const disclosure = "2 次工具调用"
@@ -77,7 +77,7 @@ func TestToolGroupOutcomeAndLiveStateInBothDisclosureStates(t *testing.T) {
 						if err := ui.Click(disclosure); err != nil {
 							t.Fatal(err)
 						}
-						ui.Move(float32(width-40), 790)
+						ui.MoveTo(n.Point{X: float32(width - 40), Y: 790})
 						ui.Advance(time.Second)
 					}
 				}
@@ -95,6 +95,7 @@ func TestToolGroupOnlyTitleControlsDisclosure(t *testing.T) {
 			v.Model.Details["s"] = detail
 			ui := n.NewTester(v.View, 1240, 820)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			key := "tool-group:s/call-0"
 			const title = "2 次工具调用"
@@ -107,7 +108,7 @@ func TestToolGroupOnlyTitleControlsDisclosure(t *testing.T) {
 				if !ok {
 					t.Fatalf("lost status %s", label)
 				}
-				ui.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+				ui.ClickAt(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 				ui.Advance(200 * time.Millisecond)
 				if v.Model.ToolDisclosure(key).Closed() {
 					t.Fatalf("expanded bottom status %s folded the tools", label)
@@ -143,7 +144,7 @@ func TestCompletedToolGroupKeepsVisibleDisclosureCue(t *testing.T) {
 		t.Run(fmt.Sprint("dark=", dark), func(t *testing.T) {
 			v, ui := timelineFixture(t, dark)
 			for _, closed := range []bool{false, true} {
-				ui.Move(1200, 790)
+				ui.MoveTo(n.Point{X: 1200, Y: 790})
 				ui.Advance(time.Second)
 				summary, ok := ui.Find("2 次工具调用")
 				if !ok {

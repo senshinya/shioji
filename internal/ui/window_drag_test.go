@@ -9,10 +9,10 @@ import (
 
 func checkWindowDrag(t *testing.T, ui *n.Tester, x, y float32, want int) {
 	t.Helper()
-	before := ui.WindowDragCount()
-	ui.Press(x, y)
-	ui.Release(x, y)
-	if got := ui.WindowDragCount() - before; got != want {
+	before := ui.WindowDrags()
+	ui.Press(n.Point{X: x, Y: y}, 0)
+	ui.Release(n.Point{X: x, Y: y})
+	if got := ui.WindowDrags() - before; got != want {
 		t.Errorf("window drag requests at (%g, %g) = %d, want %d", x, y, got, want)
 	}
 }
@@ -37,12 +37,12 @@ func TestMainWindowDragFromRightHeader(t *testing.T) {
 	saveNativeSkillImage(t, ui, "device-drag.png")
 	checkWindowDrag(t, ui, 750, 30, 1)
 	for _, label := range []string{"修改设备名称", "取消修改设备名称", "Agent", "配置 Custom Agent 路径"} {
-		before := ui.WindowDragCount()
+		before := ui.WindowDrags()
 		if err := ui.Click(label); err != nil {
 			t.Fatal(err)
 		}
 		ui.Advance(time.Second)
-		if ui.WindowDragCount() != before {
+		if ui.WindowDrags() != before {
 			t.Errorf("clicking %q started a window drag", label)
 		}
 	}
@@ -53,6 +53,7 @@ func TestMainWindowDragFromRightHeader(t *testing.T) {
 	if err := ui.Click("Tailnet"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	if v.deviceSelected != "tailnet" {
 		t.Fatal("Tailnet did not open")
@@ -98,7 +99,7 @@ func TestSettingsWindowDragFromRightHeader(t *testing.T) {
 		t.Fatal("search result did not return to appearance settings")
 	}
 	theme, _ := ui.Find("主题")
-	ui.Scroll(750, 500, 0, 500)
+	ui.Scroll(n.Point{X: 750, Y: 500}, 0, 500)
 	ui.Advance(time.Second)
 	if after, visible := ui.Find("主题"); visible && after.Y == theme.Y {
 		t.Fatal("appearance content did not scroll")

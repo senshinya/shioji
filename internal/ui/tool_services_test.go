@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -24,11 +25,13 @@ func serviceUI(t *testing.T) (*View, *deviceAgentEditor, *n.Tester) {
 	v.deviceSelected = "local"
 	v.toolServicesFor("local", info.ID, e).open = true
 	e.workerMinor = 22
-	ui := n.NewTester(func(c *n.Context) {
+	ui := n.NewTester(func() {
+		c := n.Current()
 		v.frameTime = c.Now()
-		v.syncToolServiceAuthorizations(c)
-		n.Column(c).Width(560).Height(560).Children(func() { v.agentToolServices(c, c.Theme(), "local", e, e.catalog[0], false) })
+		v.syncToolServiceAuthorizations()
+		n.Column().Style(s.Width(560), s.Height(560)).Children(func() { v.agentToolServices(c.Theme(), "local", e, e.catalog[0], false) })
 	}, 850, 700)
+	v.Sync()
 	ui.Advance(time.Second)
 	return v, e, ui
 }
@@ -38,6 +41,7 @@ func TestToolServiceRefreshKeepsRowsAndRejectsOtherConnectionEpoch(t *testing.T)
 	catalog := domain.ToolServiceCatalog{Services: []domain.ToolService{{ID: "docs", Name: "Documentation", State: domain.ToolServiceReady, Tools: 2}}, CanRefresh: true}
 	body, _ := json.Marshal(catalog)
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("Documentation") {
@@ -55,6 +59,7 @@ func TestToolServiceRefreshKeepsRowsAndRejectsOtherConnectionEpoch(t *testing.T)
 	catalog.Services[0].Name = "Late stale result"
 	body, _ = json.Marshal(catalog)
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("Late stale result") {
 		t.Fatal("late query leaked into new connection")
@@ -66,6 +71,7 @@ func TestToolServiceAuthorizationStartsOnceAndQueriesLostReply(t *testing.T) {
 	catalog := domain.ToolServiceCatalog{Services: []domain.ToolService{{ID: "private", Name: "Private", State: domain.ToolServiceAuthorizationRequired, CanAuthorize: true}}, CanRefresh: true}
 	body, _ := json.Marshal(catalog)
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("授权 Private"); err != nil {
@@ -73,6 +79,7 @@ func TestToolServiceAuthorizationStartsOnceAndQueriesLostReply(t *testing.T) {
 	}
 	job = welcomeJob(t, v.Controller, "runtime.tools.auth.start")
 	job.Apply(v.Model, nil, assertConnectionLost{})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(2 * time.Second)
 	query := welcomeJob(t, v.Controller, "runtime.tools.auth.status")
@@ -96,6 +103,7 @@ func TestToolServiceRowsKeepBaselineWhenActionsAppear(t *testing.T) {
 	catalog := domain.ToolServiceCatalog{Services: []domain.ToolService{{ID: "docs", Name: "Documentation", State: domain.ToolServiceReady, Tools: 2}, {ID: "private", Name: "Private", State: domain.ToolServiceAuthorizationRequired, CanAuthorize: true}}}
 	b, _ := json.Marshal(catalog)
 	job.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	first, _ := ui.Find("Documentation")
@@ -110,12 +118,14 @@ func TestToolAuthorizationCompletionListsWithoutOptionalReload(t *testing.T) {
 	job := welcomeJob(t, v.Controller, "runtime.tools.list")
 	body, _ := json.Marshal(domain.ToolServiceCatalog{Services: []domain.ToolService{{ID: "private", Name: "Private", State: domain.ToolServiceAuthorizationRequired, CanAuthorize: true}}})
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	u := v.toolServicesFor("local", e.openID, e)
 	u.authorization = &domain.ToolServiceAuthorization{ID: "flow", HarnessID: e.openID, ServiceID: "private", Phase: domain.SignInWaiting}
 	v.devices = true
 	v.deviceSelected = "local"
 	v.applyToolAuthorization(u, domain.ToolServiceAuthorization{ID: "flow", HarnessID: e.openID, ServiceID: "private", Phase: domain.SignInCompleted})
+	v.Sync()
 	ui.Frame()
 	select {
 	case got := <-v.Controller.Jobs:
@@ -143,6 +153,7 @@ func TestToolServicesUseAcceptedConfigurationAndInvalidateOldResults(t *testing.
 	}
 	b, _ := json.Marshal(domain.ToolServiceCatalog{Services: []domain.ToolService{{ID: "stale", Name: "Stale server"}}})
 	job.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("Stale server") {
 		t.Fatal("previous runtime populated new configuration")
@@ -156,9 +167,11 @@ func TestToolServicesAbsentFromWelcomeAndAddDeviceConfiguration(t *testing.T) {
 		e.tab = "常规"
 		f := &welcomeFlow{key: "local", agents: e, width: 560, step: welcomeAgentOptions}
 		v.welcome = f
-		ui := n.NewTester(func(c *n.Context) {
-			n.Column(c).Width(560).Children(func() { v.welcomeAgentOptions(c, c.Theme(), f, add) })
+		ui := n.NewTester(func() {
+			c := n.Current()
+			n.Column().Style(s.Width(560)).Children(func() { v.welcomeAgentOptions(c.Theme(), f, add) })
 		}, 1000, 820)
+		v.Sync()
 		ui.Advance(time.Second)
 		if ui.HasText("MCP") {
 			t.Fatal("MCP exposed during device onboarding", add, ui.Texts())
@@ -176,13 +189,14 @@ func TestManyToolServicesStayInBoundedScrollableList(t *testing.T) {
 	}
 	body, _ := json.Marshal(catalog)
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	viewport, ok := ui.Find("MCP 服务列表")
 	if !ok || viewport.H < 300 || viewport.H > 560 {
 		t.Fatal("MCP list does not use its available tab height", viewport)
 	}
-	ui.Scroll(viewport.X+30, viewport.Y+30, 0, 2000)
+	ui.Scroll(n.Point{X: viewport.X + 30, Y: viewport.Y + 30}, 0, 2000)
 	ui.Advance(time.Second)
 	last, ok := ui.Find("Server 23")
 	if !ok || last.Y >= viewport.Y+viewport.H || last.Y < viewport.Y-1 {

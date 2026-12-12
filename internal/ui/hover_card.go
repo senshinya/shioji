@@ -20,13 +20,35 @@ func informationPopoverSurface(panel n.Element, _ *n.Theme) n.Element {
 	return panel.Style(informationPopoverSurfaceStyle)
 }
 
-var openInteractivePopups = n.NewSignal(0)
+var contextPopupCounts = map[*n.Context]*n.Signal[int]{}
 
-// trackPopupOpen keeps openInteractivePopups synchronized with an interactive
-// popover or dialog's open signal so hover cards suppress themselves while any
-// interactive popup is open.
+func popupCountSignal() *n.Signal[int] {
+	c := n.TryCurrent()
+	if c == nil {
+		return nil
+	}
+	sig := contextPopupCounts[c]
+	if sig == nil {
+		sig = n.NewSignal(0)
+		contextPopupCounts[c] = sig
+		n.OnCleanup(func() {
+			if contextPopupCounts[c] == sig {
+				delete(contextPopupCounts, c)
+			}
+		})
+	}
+	return sig
+}
+
+// trackPopupOpen keeps the current window's open popup counter synchronized
+// with an interactive popover or dialog's open signal so hover cards suppress
+// themselves while any interactive popup is open in that window.
 func trackPopupOpen(open *n.Signal[bool]) {
 	if open == nil {
+		return
+	}
+	counter := popupCountSignal()
+	if counter == nil {
 		return
 	}
 	counted := false
@@ -36,9 +58,9 @@ func trackPopupOpen(open *n.Signal[bool]) {
 		}
 		counted = on
 		if on {
-			openInteractivePopups.Set(openInteractivePopups.Peek() + 1)
+			counter.Set(counter.Peek() + 1)
 		} else {
-			openInteractivePopups.Set(max(0, openInteractivePopups.Peek()-1))
+			counter.Set(max(0, counter.Peek()-1))
 		}
 	}
 	setCounted(open.Peek())
@@ -55,10 +77,17 @@ func beginPopupFrame() {}
 func notePopupOpen() {}
 
 func anyPopupOpen() bool {
-	if c := n.Current(); c != nil && c.MenuOpen() {
+	c := n.TryCurrent()
+	if c == nil {
+		return false
+	}
+	if c.MenuOpen() {
 		return true
 	}
-	return openInteractivePopups.Get() > 0
+	if counter := contextPopupCounts[c]; counter != nil {
+		return counter.Get() > 0
+	}
+	return false
 }
 
 type hoverCardInput struct {
@@ -71,7 +100,7 @@ type hoverCardInput struct {
 
 // hoverCard is interactive information, unlike a pass-through text hint.
 // Hover never moves keyboard focus; crossing the gap keeps the card alive.
-func hoverCard(trigger n.Element, hoverDelay time.Duration, build func(n.Element)) {
+func hoverCard(trigger n.Element, hoverDelay time.Duration, build func(n.Element), placement ...n.Placement) {
 	c := n.Current()
 	open := n.NewSignal(false)
 	triggerHovered := n.NewSignal(false)
@@ -133,20 +162,27 @@ func hoverCard(trigger n.Element, hoverDelay time.Duration, build func(n.Element
 				open.Set(true)
 			} else if openCancel == nil {
 				bounds := trigger.Bounds()
-				openCancel = c.After(hoverDelay, func() {
-					openCancel = nil
-					if dismissed || anyPopupOpen() {
-						return
-					}
-					if !triggerHovered.Peek() && !trigger.FocusVisible() {
-						return
-					}
-					// Scrolling can move the trigger while it is still under the pointer.
-					if trigger.Bounds() != bounds {
-						return
-					}
-					open.Set(true)
-				})
+				var scheduleOpen func()
+				scheduleOpen = func() {
+					openCancel = c.After(hoverDelay, func() {
+						openCancel = nil
+						if dismissed || anyPopupOpen() {
+							return
+						}
+						if !triggerHovered.Peek() && !trigger.FocusVisible() {
+							return
+						}
+						// Scrolling can move the trigger while it is still under the pointer.
+						// Wait another hoverDelay from the settled position before opening.
+						if next := trigger.Bounds(); next != bounds {
+							bounds = next
+							scheduleOpen()
+							return
+						}
+						open.Set(true)
+					})
+				}
+				scheduleOpen()
 			}
 			return
 		}
@@ -177,5 +213,5 @@ func hoverCard(trigger n.Element, hoverDelay time.Duration, build func(n.Element
 			panelFocusWithin.Set(false)
 		})
 		build(panel)
-	})
+	}, placement...)
 }

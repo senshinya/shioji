@@ -51,6 +51,8 @@ type workDetailUI struct {
 	markdownTheme     markdown.Theme
 	toolMotions       map[string]*toolDisclosureMotion
 	toolSeen          map[string]bool
+	savedAnchorRow    int
+	savedAnchorSet    bool
 }
 
 func (u *workDetailUI) ensureList() *transcriptList {
@@ -80,11 +82,20 @@ func (u *workDetailUI) streamSig(id, text string, done bool) *streamItemSignals 
 		u.streamSigs[id] = sig
 		return sig
 	}
-	if sig.text.Peek() != text {
-		sig.text.Set(text)
-	}
-	if sig.done.Peek() != done {
-		sig.done.Set(done)
+	if sig.text.Peek() != text || sig.done.Peek() != done {
+		type streamState struct {
+			text string
+			done bool
+		}
+		target := streamState{text: text, done: done}
+		n.Watch(func() streamState { return target }, func(next, _ streamState) {
+			if sig.text.Peek() != next.text {
+				sig.text.Set(next.text)
+			}
+			if sig.done.Peek() != next.done {
+				sig.done.Set(next.done)
+			}
+		})
 	}
 	return sig
 }
@@ -315,7 +326,10 @@ type workDurationAnchor struct {
 }
 
 func (p *workPanelUI) workLiveOrigin(w domain.WorkActivity) (time.Time, bool) {
-	c := n.Current()
+	return p.workLiveOriginAt(w, n.Current().Now())
+}
+
+func (p *workPanelUI) workLiveOriginAt(w domain.WorkActivity, now time.Time) (time.Time, bool) {
 	if !w.Active() {
 		return time.Time{}, false
 	}
@@ -332,7 +346,7 @@ func (p *workPanelUI) workLiveOrigin(w domain.WorkActivity) (time.Time, bool) {
 			p.durationAnchors[w.ID] = anchor
 		}
 		if anchor.observedAt.IsZero() || anchor.id != w.ID || anchor.durationMS != *w.DurationMS {
-			*anchor = workDurationAnchor{id: w.ID, durationMS: *w.DurationMS, observedAt: c.Now()}
+			*anchor = workDurationAnchor{id: w.ID, durationMS: *w.DurationMS, observedAt: now}
 		}
 		return anchor.observedAt.Add(-time.Duration(max(anchor.durationMS, int64(0))) * time.Millisecond), true
 	}
@@ -341,192 +355,309 @@ func (p *workPanelUI) workLiveOrigin(w domain.WorkActivity) (time.Time, bool) {
 func (v *View) sessionWorkBody(t *n.Theme, kind string, all []domain.WorkActivity, width float32) {
 	c := n.Current()
 	p := v.workPanel(kind)
-	works := []domain.WorkActivity{}
 	sourceKind := "agent"
 	if kind == "background" {
 		sourceKind = "background"
 	}
-	var selected domain.WorkActivity
-	for _, w := range all {
-		if w.Kind == sourceKind {
-			w = v.displayedWork(w)
-			works = append(works, w)
-			if w.ID == p.selected {
-				selected = w
+	type bodySnap struct {
+		works    []domain.WorkActivity
+		selected domain.WorkActivity
+		tabKey   string
+		tabIdx   int
+	}
+	readSnap := func() bodySnap {
+		_ = v.signals().orchestrationRev.Get()
+		_ = v.signals().inspectorRev.Get()
+		_ = v.signals().requestsRev.Get()
+		_ = v.signals().devicesRev.Get()
+		_ = v.signals().composerRev.Get()
+		_ = v.transcriptRev(v.Model.SessionID).Get()
+		p = v.workPanel(kind)
+		source := all
+		if detail := v.Model.Details[v.Model.SessionID]; source == nil || (len(detail.Works) > 0 && (currentWorkScope(detail).turn != "" || currentWorkScope(detail).position >= 0)) {
+			source = visibleSessionWorks(detail, domain.SessionWorks(detail))
+		}
+		works := make([]domain.WorkActivity, 0, len(source))
+		var selected domain.WorkActivity
+		for _, w := range source {
+			if w.Kind == sourceKind {
+				w = v.displayedWork(w)
+				works = append(works, w)
+				if w.ID == p.selected {
+					selected = w
+				}
 			}
 		}
-	}
-	if p.selected != "" && selected.ID == "" {
-		// An explicit request-origin click can still inspect its source. A
-		// stale selection alone must not restore work cleared by a new input.
-		for _, r := range v.Model.Details[v.Model.SessionID].Requests {
-			if p.requested == p.selected && r.WorkID == p.selected && r.State.AwaitingResolution() {
-				selected = v.displayedWork(v.requestWork(p.selected))
-				break
+		if p.selected != "" && selected.ID == "" {
+			// An explicit request-origin click can still inspect its source. A
+			// stale selection alone must not restore work cleared by a new input.
+			for _, r := range v.Model.Details[v.Model.SessionID].Requests {
+				if p.requested == p.selected && r.WorkID == p.selected && r.State.AwaitingResolution() {
+					selected = v.displayedWork(v.requestWork(p.selected))
+					break
+				}
+			}
+			if selected.ID == "" {
+				p.selected = ""
 			}
 		}
-		if selected.ID == "" {
-			p.selected = ""
+		if p.selected != "" {
+			return bodySnap{works: works, selected: selected, tabKey: "detail:" + p.selected, tabIdx: 1}
 		}
+		return bodySnap{works: works, tabKey: "list", tabIdx: 0}
 	}
-	index := 0
-	if p.selected != "" {
-		index = 1
-	}
-	configurationTabPanel(func() (string, int) { return fmt.Sprint(index), index }, configurationPanelFill, func(_ string) {
-		if index == 1 {
-			v.sessionWorkDetail(t, kind, p, selected, width)
+	snapMemo := n.NewMemoFunc(readSnap, func(_, _ bodySnap) bool { return false })
+	configurationTabPanel(func() (string, int) {
+		snap := snapMemo.Get()
+		return snap.tabKey, snap.tabIdx
+	}, configurationPanelFill, func(tabKey string) {
+		if strings.HasPrefix(tabKey, "detail:") {
+			snap := n.Untrack(snapMemo.Get)
+			v.sessionWorkDetail(t, kind, p, snap.selected, width)
 			return
 		}
 		if kind == "agents" {
-			orchestratedVisible := false
-			scroll := n.ScrollView().Key("orch-scroll").Style(style.Width(style.Fill), style.MinHeight(0)).Label("受管编排子会话列表")
-			if len(works) == 0 {
-				scroll.Style(style.Height(style.Fill), style.Grow(1))
-			} else {
-				scroll.Style(style.MaxHeight(280))
-			}
+			scroll := n.ScrollView().Key("orch-scroll").Style(
+				style.Width(style.Fill),
+				style.MinHeight(0),
+				style.MaxHeight(func() style.Length {
+					if len(snapMemo.Get().works) == 0 {
+						return style.Auto
+					}
+					return style.Px(280)
+				}),
+				style.Grow(func() float32 {
+					if len(snapMemo.Get().works) == 0 {
+						return 1
+					}
+					return 0
+				}),
+			).Label("受管编排子会话列表")
 			scroll.Children(func() {
-				orchestratedVisible = v.orchestratedChildrenSection(t, v.Model.DelegatedChildren(v.Model.SessionID))
-				if len(works) == 0 && !orchestratedVisible {
+				orchestratedVisible := v.orchestratedChildrenSection(t, v.Model.DelegatedChildren(v.Model.SessionID))
+				n.Show(func() bool {
+					return len(snapMemo.Get().works) == 0 && !orchestratedVisible && len(v.Model.DelegatedChildren(v.Model.SessionID)) == 0
+				}, func() {
 					n.Text("暂无子 Agent").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Padding(12))
-				}
+				})
 			})
-			if len(works) == 0 {
-				return
-			}
 		}
-		if len(works) > 0 && v.Model.Details[v.Model.SessionID].WorksTruncated {
+		n.Show(func() bool {
+			return len(snapMemo.Get().works) > 0 && v.Model.Details[v.Model.SessionID].WorksTruncated
+		}, func() {
 			n.Text("仅显示最近的工作记录").Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.Padding(4, 12))
-		}
-		if len(works) == 0 {
+		})
+		n.Show(func() bool { return kind != "agents" && len(snapMemo.Get().works) == 0 }, func() {
 			label := "暂无子 Agent"
 			if kind == "background" {
 				label = "暂无后台任务"
 			}
 			n.Text(label).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Padding(12))
-			return
-		}
-		if p.arrivals == nil {
-			p.arrivals = map[string]time.Time{}
-			for _, w := range works {
-				p.arrivals[w.ID] = time.Time{}
-			}
-		} else {
-			for _, w := range works {
-				if _, seen := p.arrivals[w.ID]; !seen {
-					p.arrivals[w.ID] = c.Now()
+		})
+		n.Show(func() bool { return len(snapMemo.Get().works) > 0 }, func() {
+			initWorks := n.Untrack(snapMemo.Get).works
+			if p.arrivals == nil {
+				p.arrivals = map[string]time.Time{}
+				for _, w := range initWorks {
+					p.arrivals[w.ID] = time.Time{}
+				}
+			} else {
+				for _, w := range initWorks {
+					if _, seen := p.arrivals[w.ID]; !seen {
+						p.arrivals[w.ID] = c.Now()
+					}
 				}
 			}
-		}
-		if p.rowHeights == nil {
-			p.rowHeights = map[string]*n.Animated{}
-		}
-		n.List(works, func(w domain.WorkActivity) string { return w.ID }, func(w domain.WorkActivity, _ n.ListRow) {
-			name := "查看" + inspectorWorkName(kind) + "：" + w.Title
-			initialProgress := float32(1)
-			at := p.arrivals[w.ID]
-			animatingArrival := !at.IsZero() && !c.Preferences().ReduceMotion
-			if animatingArrival {
-				initialProgress = n.EaseOut(min(1, float32(c.Now().Sub(at))/float32(180*time.Millisecond)))
+			if p.rowHeights == nil {
+				p.rowHeights = map[string]*n.Animated{}
 			}
-			progressSig := n.NewSignal(initialProgress)
-			if animatingArrival && initialProgress < 1 {
-				n.OnFrame(func(f n.Frame) bool {
-					next := n.EaseOut(min(1, float32(f.Now.Sub(at))/float32(180*time.Millisecond)))
-					progressSig.Set(next)
-					return next < 1
-				})
-			}
-			pending := v.pendingWorkRequest(w)
-			preview := w.Latest
-			if pending != nil {
-				preview = pending.Text
-				if len(pending.Questions) > 0 {
-					preview = pending.Questions[0].Text
+			workIDsFn := func() []string {
+				ws := snapMemo.Get().works
+				if p.arrivals == nil {
+					p.arrivals = map[string]time.Time{}
 				}
-			} else if w.Kind == "background" {
-				preview = ""
+				ids := make([]string, len(ws))
+				for i, w := range ws {
+					ids[i] = w.ID
+					if _, seen := p.arrivals[w.ID]; !seen {
+						p.arrivals[w.ID] = c.Now()
+					}
+				}
+				return ids
 			}
-			telemetry := workTelemetrySummary(w)
-			preview = strings.TrimSpace(preview)
-			if preview == "" {
-				preview = telemetry
-			} else if telemetry != "" && pending == nil {
-				preview = telemetry + " · " + preview
-			}
-			height := float32(36)
-			if preview != "" {
-				height = 56
-			}
-			heightAnim := p.rowHeights[w.ID]
-			if heightAnim == nil {
-				heightAnim = n.NewAnimated(height, motionAnimation(180*time.Millisecond))
-				p.rowHeights[w.ID] = heightAnim
-			} else if heightAnim.Target() != height {
-				heightAnim.Animate(height, motionAnimation(180*time.Millisecond))
-			}
-			row := control(5).Style(
-				style.Width(style.Fill),
-				style.Align(style.Start),
-				style.Opacity(progressSig.Get),
-				style.Overflow(style.Clip),
-				style.Padding(8, 6),
-				style.Height(func() style.Length { return style.Px(heightAnim.Get() * progressSig.Get()) }),
-			).Label(name)
-			row.Children(func() {
-				n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Start)).Children(func() {
-					v.workStatus(t, w, w.Title, n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400})
-					n.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						metadata := n.Row().Key("metadata").Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline))
-						if (w.State == "running" || w.State == "starting") && pending == nil {
-							shimmer(metadata, style.Palette.TextMuted, style.Palette.Text)
+			n.List(workIDsFn, func(id string) string { return id }, func(wID string, _ n.ListRow) {
+				currentWork := func() domain.WorkActivity {
+					for _, item := range snapMemo.Get().works {
+						if item.ID == wID {
+							return item
 						}
-						metadata.Children(func() {
-							n.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(6), style.Align(style.Baseline)).Children(func() {
-								n.Text(w.Title).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(20)).ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
-								v.workRequestLink(t, w)
-							})
-							if origin, live := p.workLiveOrigin(w); live {
-								liveClockText(n.Font{Family: "Menlo", Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}, 20, style.Palette.TextMuted, true, "秒", func(now time.Time) (string, time.Duration) {
-									d := max(time.Duration(0), now.Sub(origin))
-									return formatWorkDurationMS(d.Milliseconds()), nextSecondTick(d)
-								})
-							} else if duration := workDuration(w, c.Now()); duration != "" {
-								n.Text(duration).Style(style.Font("Menlo"), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).ContentTransition(n.ContentTransition{Numeric: true, Animation: motionAnimation(180 * time.Millisecond)})
-							}
-						})
-						if preview != "" {
-							n.Text(preview).Style(
-								style.Width(style.Fill),
-								style.SingleLine(true),
-								style.FontSize(transcriptCaptionSize),
-								style.FixedLineHeight(18),
-								style.TextColor(style.Palette.TextMuted),
-								fadeStyle(180*time.Millisecond),
-							).ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
-						}
+					}
+					return domain.WorkActivity{ID: wID, Kind: sourceKind}
+				}
+				w := n.Untrack(currentWork)
+				initialProgress := float32(1)
+				at := p.arrivals[wID]
+				animatingArrival := !at.IsZero() && !n.Untrack(c.Preferences).ReduceMotion
+				if animatingArrival {
+					initialProgress = n.EaseOut(min(1, float32(c.Now().Sub(at))/float32(180*time.Millisecond)))
+				}
+				progressSig := n.NewSignal(initialProgress)
+				if animatingArrival && initialProgress < 1 {
+					n.OnFrame(func(f n.Frame) bool {
+						next := n.EaseOut(min(1, float32(f.Now.Sub(at))/float32(180*time.Millisecond)))
+						progressSig.Set(next)
+						return next < 1
 					})
-					inlineSymbol(transcriptChevron, w.Title, n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}, 14, style.Palette.TextMuted, -90).Style(style.NoShrink(true))
+				}
+				previewMemo := n.NewMemo(func() string {
+					cur := currentWork()
+					pending := v.pendingWorkRequest(cur)
+					preview := cur.Latest
+					if pending != nil {
+						preview = pending.Text
+						if len(pending.Questions) > 0 {
+							preview = pending.Questions[0].Text
+						}
+					} else if cur.Kind == "background" {
+						preview = ""
+					}
+					telemetry := workTelemetrySummary(cur)
+					preview = strings.TrimSpace(preview)
+					if preview == "" {
+						preview = telemetry
+					} else if telemetry != "" && pending == nil {
+						preview = telemetry + " · " + preview
+					}
+					return preview
 				})
-			})
-			row.OnClick(func() {
-				p.selected = w.ID
-				p.requested = ""
-				if w.Kind == "agent" && v.Model.WorkerMinor >= 41 {
-					u := p.detail(w.ID)
-					u.cancelHistoryRead()
-					u.phase, u.hydrated, u.streams, u.streamSigs, u.mountedStreams = workUnread, false, nil, nil, nil
-					u.ensureList().ScrollToEnd()
+				targetHeightFor := func(preview string) float32 {
+					if preview != "" {
+						return 56
+					}
+					return 36
 				}
-				v.readSessionWork(w, p.detail(w.ID), false)
-				if h := p.detail(w.ID).history; h != nil {
-					h.visible = true
-				}
-				v.bump(v.signals().orchestrationRev)
-			})
-		}).Key("work-list:"+kind).
-			Style(style.Width(style.Fill), style.Height(style.Fill), style.Grow(1), style.Padding(0, 6, 0, 6))
+				initPreview := n.Untrack(previewMemo.Get)
+				height := targetHeightFor(initPreview)
+				heightAnim := n.NewAnimated(height, motionAnimation(180*time.Millisecond))
+				n.Watch(previewMemo.Get, func(next, _ string) {
+					target := targetHeightFor(next)
+					if heightAnim.Target() != target {
+						heightAnim.Animate(target, motionAnimation(180*time.Millisecond))
+					}
+				})
+				row := control(5).Style(
+					style.Width(style.Fill),
+					style.Align(style.Start),
+					style.Opacity(progressSig.Get),
+					style.Overflow(style.Clip),
+					style.Padding(8, 6),
+					style.Height(func() style.Length { return style.Px(heightAnim.Get() * progressSig.Get()) }),
+				).Label(func() string {
+					return "查看" + inspectorWorkName(kind) + "：" + currentWork().Title
+				})
+				row.Children(func() {
+					n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Start)).Children(func() {
+						type workStatusKey struct {
+							state       string
+							pendingID   string
+							pendingKind string
+							title       string
+						}
+						n.DynamicOn(func() workStatusKey {
+							cur := currentWork()
+							pending := v.pendingWorkRequest(cur)
+							k := workStatusKey{state: cur.State, title: cur.Title}
+							if pending != nil {
+								k.pendingID, k.pendingKind = pending.ID, pending.Kind
+							}
+							return k
+						}, func(_ workStatusKey) {
+							cur := n.Untrack(currentWork)
+							v.workStatus(t, cur, cur.Title, n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400})
+						})
+						n.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							metadata := n.Row().Key("metadata").Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline))
+							pending := v.pendingWorkRequest(w)
+							if (w.State == "running" || w.State == "starting") && pending == nil {
+								shimmer(metadata, style.Palette.TextMuted, style.Palette.Text)
+							}
+							metadata.Children(func() {
+								n.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(6), style.Align(style.Baseline)).Children(func() {
+									n.Text(func() string { return currentWork().Title }).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(20)).ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
+									type workLinkKey struct {
+										pendingID   string
+										pendingKind string
+										title       string
+									}
+									n.DynamicOn(func() workLinkKey {
+										cur := currentWork()
+										pending := v.pendingWorkRequest(cur)
+										k := workLinkKey{title: cur.Title}
+										if pending != nil {
+											k.pendingID, k.pendingKind = pending.ID, pending.Kind
+										}
+										return k
+									}, func(_ workLinkKey) {
+										v.workRequestLink(t, n.Untrack(currentWork))
+									})
+								})
+								type workDurationKey struct {
+									live     bool
+									originNS int64
+									text     string
+								}
+								n.DynamicOn(func() workDurationKey {
+									cur := currentWork()
+									if origin, live := p.workLiveOriginAt(cur, c.Now()); live {
+										return workDurationKey{live: true, originNS: origin.UnixNano()}
+									}
+									return workDurationKey{text: workDuration(cur, c.Now())}
+								}, func(k workDurationKey) {
+									if k.live {
+										origin := time.Unix(0, k.originNS)
+										liveClockText(n.Font{Family: "Menlo", Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}, 20, style.Palette.TextMuted, true, "秒", func(now time.Time) (string, time.Duration) {
+											d := max(time.Duration(0), now.Sub(origin))
+											return formatWorkDurationMS(d.Milliseconds()), nextSecondTick(d)
+										})
+									} else if k.text != "" {
+										n.Text(k.text).Style(style.Font("Menlo"), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).ContentTransition(n.ContentTransition{Numeric: true, Animation: motionAnimation(180 * time.Millisecond)})
+									}
+								})
+							})
+							n.Show(func() bool { return previewMemo.Get() != "" }, func() {
+								n.Text(previewMemo.Get).Style(
+									style.Width(style.Fill),
+									style.SingleLine(true),
+									style.FontSize(transcriptCaptionSize),
+									style.FixedLineHeight(18),
+									style.TextColor(style.Palette.TextMuted),
+									fadeStyle(180*time.Millisecond),
+								).ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
+							})
+						})
+						inlineSymbol(transcriptChevron, w.Title, n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}, 14, style.Palette.TextMuted, -90).Style(style.NoShrink(true))
+					})
+				})
+				row.OnClick(func() {
+					p = v.workPanel(kind)
+					curW := n.Untrack(currentWork)
+					p.selected = curW.ID
+					p.requested = ""
+					if curW.Kind == "agent" && v.Model.WorkerMinor >= 41 {
+						u := p.detail(curW.ID)
+						u.cancelHistoryRead()
+						u.phase, u.hydrated, u.streams, u.streamSigs, u.mountedStreams = workUnread, false, nil, nil, nil
+						u.ensureList().ScrollToEnd()
+					}
+					v.readSessionWork(curW, p.detail(curW.ID), false)
+					if h := p.detail(curW.ID).history; h != nil {
+						h.visible = true
+					}
+					v.bump(v.signals().orchestrationRev)
+				})
+			}).Key("work-list:"+kind).
+				Style(style.Width(style.Fill), style.Height(style.Fill), style.Grow(1), style.Padding(0, 6, 0, 6))
+		})
 	}, false)
 }
 func (v *View) readSessionWork(w domain.WorkActivity, u *workDetailUI, force bool) {
@@ -625,12 +756,43 @@ func (v *View) refreshSelectedWork() {
 }
 func (v *View) sessionWorkDetail(t *n.Theme, kind string, p *workPanelUI, w domain.WorkActivity, width float32) {
 	c := n.Current()
+	sid := v.Model.SessionID
+	wID := w.ID
+	workKey := v.Model.WorkKey(sid, wID)
 	u := p.detail(w.ID)
 	v.readSessionWork(w, u, false)
 	if u.history != nil {
 		u.history.visible = true
 	}
-	detail, exists := v.Model.WorkDetails[v.Model.WorkKey(v.Model.SessionID, w.ID)]
+	n.OnCleanup(func() {
+		if u.history == nil {
+			return
+		}
+		if !v.Model.Inspectors[sid] || (v.parent != nil && v.parent.Model.SecondarySessionID != sid) || p.selected != wID {
+			u.cancelHistoryRead()
+			v.splitRoot().Model.ReleaseWorkHistory(workKey)
+			u.history, u.streams = nil, nil
+			u.phase, u.hydrated, u.list = workUnread, false, nil
+		}
+	})
+	currentDetailWork := func() domain.WorkActivity {
+		cur := w
+		for _, item := range visibleSessionWorks(v.Model.Details[sid], domain.SessionWorks(v.Model.Details[sid])) {
+			if item.ID == wID {
+				cur = item
+				break
+			}
+		}
+		if d, ok := v.Model.WorkDetails[workKey]; ok && d.Work.Brief != "" {
+			cur.Brief = d.Work.Brief
+		}
+		cur = v.displayedWork(cur)
+		if !cur.Active() {
+			u.stopping = false
+		}
+		return cur
+	}
+	detail, exists := v.Model.WorkDetails[workKey]
 	if kind == "agents" {
 		detail = u.input.project(detail, c.Now())
 	}
@@ -647,9 +809,17 @@ func (v *View) sessionWorkDetail(t *n.Theme, kind string, p *workPanelUI, w doma
 			style.MinWidth(0),
 			style.Justify(style.Start),
 			textHoverStyle(style.Palette.TextMuted),
-		).Label("返回" + inspectorWorkName(kind) + "列表").Description(w.Title)
+		).Label("返回" + inspectorWorkName(kind) + "列表").Description(func() string {
+			_ = v.signals().orchestrationRev.Get()
+			return currentDetailWork().Title
+		})
 		back.Children(func() {
-			inlineIconText(workBackIcon, w.Title, n.Font{Family: t.Font, Size: 12, Weight: 400}, 16, 0, style.Palette.TextMuted).Style(style.TextColor(style.Palette.Text), style.MinWidth(0), style.Grow(1)).Tooltip(w.Title).TooltipTruncated()
+			n.DynamicOn(func() string {
+				_ = v.signals().orchestrationRev.Get()
+				return currentDetailWork().Title
+			}, func(title string) {
+				inlineIconText(workBackIcon, title, n.Font{Family: t.Font, Size: 12, Weight: 400}, 16, 0, style.Palette.TextMuted).Style(style.TextColor(style.Palette.Text), style.MinWidth(0), style.Grow(1)).Tooltip(title).TooltipTruncated()
+			})
 		})
 		back.OnClick(func() {
 			u.cancelHistoryRead()
@@ -657,19 +827,24 @@ func (v *View) sessionWorkDetail(t *n.Theme, kind string, p *workPanelUI, w doma
 			v.bump(v.signals().orchestrationRev)
 		})
 		n.Row().Key("work-detail-state").Style(style.Height(20), style.Gap(6), style.Align(style.Baseline)).Children(func() {
-			text := v.workLabel(w)
-			font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-			v.workStatus(t, w, text, font)
-			label := n.Text(text).Style(style.FontSize(font.Size), style.FontWeight(style.Weight(font.Weight)), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
-			if w.Active() && v.pendingWorkRequest(w) == nil {
-				shimmer(label, style.Palette.TextMuted, style.Palette.Text)
-			}
+			n.Dynamic(func() {
+				_ = v.signals().orchestrationRev.Get()
+				_ = v.signals().devicesRev.Get()
+				_ = v.signals().composerRev.Get()
+				_ = v.signals().requestsRev.Get()
+				curW := currentDetailWork()
+				text := v.workLabel(curW)
+				font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
+				v.workStatus(t, curW, text, font)
+				label := n.Text(text).Style(style.FontSize(font.Size), style.FontWeight(style.Weight(font.Weight)), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
+				if curW.Active() && v.pendingWorkRequest(curW) == nil {
+					shimmer(label, style.Palette.TextMuted, style.Palette.Text)
+				}
+			})
 		})
 	})
 	scroll := u.ensureScroll()
-	if kind == "background" && u.placed && !scroll.Scrolling() && scroll.Y() != u.lastY {
-		u.following = scroll.MaxY()-scroll.Y() < 24
-	}
+	followSig := n.NewSignal(u.following)
 	var port n.Element
 	terminalBg := style.LightDark(sshTerminalLight.Background, sshTerminalDark.Background)
 	terminalFg := style.LightDark(sshTerminalLight.Foreground, sshTerminalDark.Foreground)
@@ -685,7 +860,16 @@ func (v *View) sessionWorkDetail(t *n.Theme, kind string, p *workPanelUI, w doma
 			style.Background(terminalBg),
 			style.BorderWidth(1),
 			style.BorderColor(style.Palette.Border),
-		).TrackScroll(scroll).Label(inspectorWorkName(kind) + "内容")
+		).TrackScroll(scroll).Label(inspectorWorkName(kind) + "内容").OnScroll(func(ev n.ScrollEvent) bool {
+			if ev.DY < 0 {
+				u.following = false
+				followSig.Set(false)
+			} else if ev.DY > 0 && scroll.MaxY()-scroll.Y() < 24 {
+				u.following = true
+				followSig.Set(true)
+			}
+			return false
+		})
 		outputColor = terminalFg
 		outputFont += ", monospace"
 	}
@@ -722,22 +906,37 @@ func (v *View) sessionWorkDetail(t *n.Theme, kind string, p *workPanelUI, w doma
 	u.markdown.WrapCode = true
 	var failure func()
 	header := func() {
+		curW := currentDetailWork()
+		curDetail, curExists := v.Model.WorkDetails[workKey]
+		if kind == "agents" {
+			curDetail = u.input.project(curDetail, c.Now())
+		}
+		curItems := curDetail.Items
+		if kind != "background" {
+			filtered := make([]domain.WorkItem, 0, len(curItems))
+			for _, entry := range curItems {
+				if domain.InlineRequestResultAnchor(entry.Item) == "" {
+					filtered = append(filtered, entry)
+				}
+			}
+			curItems = filtered
+		}
 		metadata := []string{}
-		if w.Model != "" {
-			metadata = append(metadata, w.Model)
+		if curW.Model != "" {
+			metadata = append(metadata, curW.Model)
 		}
-		if w.Effort != "" {
-			metadata = append(metadata, w.Effort)
+		if curW.Effort != "" {
+			metadata = append(metadata, curW.Effort)
 		}
-		if w.ToolUses != nil && *w.ToolUses > 0 {
-			metadata = append(metadata, fmt.Sprintf("%d 次工具", *w.ToolUses))
+		if curW.ToolUses != nil && *curW.ToolUses > 0 {
+			metadata = append(metadata, fmt.Sprintf("%d 次工具", *curW.ToolUses))
 		}
-		if w.TotalTokens != nil && *w.TotalTokens > 0 {
-			metadata = append(metadata, count(w.TotalTokens)+" tokens")
+		if curW.TotalTokens != nil && *curW.TotalTokens > 0 {
+			metadata = append(metadata, count(curW.TotalTokens)+" tokens")
 		}
-		if w.Active() && (w.StartedAt != nil && !w.StartedAt.IsZero() || w.DurationMS != nil) {
-			metaRow := n.Row().Key("work-detail-meta:"+w.ID).Style(style.Width(style.Fill), style.Align(style.Baseline), style.Wrap(true))
-			origin, _ := p.workLiveOrigin(w)
+		if curW.Active() && (curW.StartedAt != nil && !curW.StartedAt.IsZero() || curW.DurationMS != nil) {
+			metaRow := n.Row().Key("work-detail-meta:"+curW.ID).Style(style.Width(style.Fill), style.Align(style.Baseline), style.Wrap(true))
+			origin, _ := p.workLiveOriginAt(curW, c.Now())
 			metaRow.Children(func() {
 				if len(metadata) > 0 {
 					n.Text(strings.Join(metadata, " · ")+" · ").Style(style.FontSize(11), style.FontFeatures("tnum"), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted))
@@ -748,28 +947,28 @@ func (v *View) sessionWorkDetail(t *n.Theme, kind string, p *workPanelUI, w doma
 				})
 			})
 		} else {
-			if duration := workDuration(w, c.Now()); duration != "" {
+			if duration := workDuration(curW, c.Now()); duration != "" {
 				metadata = append(metadata, duration)
 			}
 			if len(metadata) > 0 {
 				n.Text(strings.Join(metadata, " · ")).Style(style.FontSize(11), style.FontFeatures("tnum"), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted))
 			}
 		}
-		prompt := w.Brief
+		prompt := curW.Brief
 		if prompt == "" && kind == "agents" {
-			prompt = w.Title
+			prompt = curW.Title
 		}
 		if prompt != "" {
 			if kind == "background" {
 				n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline)).Children(func() {
-					transcriptSymbol(commandActivityIcon(w.Brief), w.Brief, n.Font{Family: outputFont, Size: transcriptCaptionSize}, outputColor)
-					n.Text(commandPreview(w.Brief)).Label(w.Brief).Tooltip(w.Brief).ContextMenu(commandCopyMenu(w.Brief)).Style(style.Grow(1), style.MinWidth(0), style.MaxLines(2), style.Ellipsis("…"), style.Font(outputFont), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(outputColor)).Selectable()
+					transcriptSymbol(commandActivityIcon(curW.Brief), curW.Brief, n.Font{Family: outputFont, Size: transcriptCaptionSize}, outputColor)
+					n.Text(commandPreview(curW.Brief)).Label(curW.Brief).Tooltip(curW.Brief).ContextMenu(commandCopyMenu(curW.Brief)).Style(style.Grow(1), style.MinWidth(0), style.MaxLines(2), style.Ellipsis("…"), style.Font(outputFont), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(outputColor)).Selectable()
 				})
-			} else if len(items) == 0 || items[0].Item.Kind != "user" || items[0].Item.Text != prompt {
-				v.childUserMessage(t, domain.Item{ID: "brief:" + w.ID, Kind: "user", Text: prompt, Status: "sent", Final: true}, width, nil, false)
+			} else if len(curItems) == 0 || curItems[0].Item.Kind != "user" || curItems[0].Item.Text != prompt {
+				v.childUserMessage(t, domain.Item{ID: "brief:" + curW.ID, Kind: "user", Text: prompt, Status: "sent", Final: true}, width, nil, false)
 			}
 		}
-		if detail.History == nil && (detail.Truncated || kind == "background" && slices.ContainsFunc(detail.Items, func(entry domain.WorkItem) bool {
+		if curDetail.History == nil && (curDetail.Truncated || kind == "background" && slices.ContainsFunc(curDetail.Items, func(entry domain.WorkItem) bool {
 			return entry.Item.Truncated
 		})) {
 			n.Text("仅显示最近的输出").Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted))
@@ -777,9 +976,9 @@ func (v *View) sessionWorkDetail(t *n.Theme, kind string, p *workPanelUI, w doma
 		if u.history != nil && u.history.before > 0 && failure != nil {
 			failure()
 		}
-		if !exists || len(detail.Items) == 0 {
+		if !curExists || len(curDetail.Items) == 0 {
 			label := "暂无输出"
-			if w.Revision == 0 {
+			if curW.Revision == 0 {
 				label = "此历史记录仅包含摘要"
 			} else if u.phase == workReading {
 				label = "读取中…"
@@ -865,122 +1064,348 @@ func (v *View) sessionWorkDetail(t *n.Theme, kind string, p *workPanelUI, w doma
 	if kind == "background" {
 		port.Children(func() {
 			n.Column().Style(style.Width(style.Fill), style.Padding(8, 12, 12, 12), style.Gap(12)).Children(func() {
-				header()
-				for _, item := range detail.Items {
-					backgroundEntry(item)
-				}
-				failure()
+				n.Dynamic(func() {
+					_ = v.signals().orchestrationRev.Get()
+					curDetail := v.Model.WorkDetails[v.Model.WorkKey(sid, wID)]
+					header()
+					for _, item := range curDetail.Items {
+						backgroundEntry(item)
+					}
+					failure()
+				})
 			})
 		})
-		port.DrawOver(func(_ *n.Painter, _ n.Rect) {
-			u.lastY = scroll.Y()
+		followTo := func(target float32) bool {
 			if !u.following {
-				return
+				return false
 			}
-			target := scroll.MaxY()
 			if !u.placed {
 				u.placed = true
 				u.target = target
 				if target > 0 {
 					scroll.ScrollTo(0, target)
+					return true
 				}
-			} else if target != u.target {
+				return false
+			}
+			if target != u.target {
 				u.target = target
 				scroll.ScrollTo(0, target, animation)
+				return true
+			}
+			return false
+		}
+		n.Watch(func() float32 { return scroll.MaxY() }, func(target, _ float32) {
+			followTo(target)
+		})
+		port.DrawOver(func(p *n.Painter, _ n.Rect) {
+			u.lastY = scroll.Y()
+			if followTo(scroll.MaxY()) {
+				p.RepaintNext()
 			}
 		})
 	} else {
-		liveWork := w.Active() && v.Model.Connected && v.pendingWorkRequest(w) == nil
-		childRows, replyFooters, lastReplyID := v.projectChildWorkRows(w, u, items, detail.History, receipts, liveWork)
-		if len(u.toolMotions) > 0 {
-			n.OnFrame(func(_ n.Frame) bool {
-				v.bump(v.signals().orchestrationRev)
-				return len(u.toolMotions) > 0
-			})
-		}
-		showFailure := u.error != "" && (u.history == nil || u.history.before == 0)
-		// Keep offscreen history out of width reflow, and preserve a reader's
-		// item anchor instead of retargeting an animated pixel offset each frame.
-		rowCount := len(childRows) + 1
-		if showFailure {
-			rowCount++
-		}
-		listItems := make([]transcriptListItem, rowCount)
-		listItems[0] = transcriptListItem{key: "header", idx: 0}
-		for i, cr := range childRows {
-			listItems[i+1] = transcriptListItem{key: cr.key, idx: i + 1}
-		}
-		if showFailure {
-			listItems[rowCount-1] = transcriptListItem{key: "failure", idx: rowCount - 1}
-		}
 		listHandle := u.ensureList()
 		stage := n.Column().Key("work-transcript-stage:"+w.ID).Style(style.Width(style.Fill), style.Height(style.Fill), style.Grow(1), style.MinHeight(0))
 		stage.Children(func() {
-			listEl := n.List(listItems, func(it transcriptListItem) string { return it.key }, func(it transcriptListItem, _ n.ListRow) {
-				row := it.idx
-				if row == 0 {
+			type childTranscriptSnap struct {
+				rows         []childTranscriptRow
+				rowByKey     map[string]childTranscriptRow
+				listItems    []transcriptListItem
+				replyFooters map[string]string
+				lastReplyID  string
+				receipts     requestReceiptIndex
+				liveWork     bool
+				showFailure  bool
+				itemsLen     int
+				firstIsUser  bool
+			}
+			toolMotionLoop := n.OnFrame(func(_ n.Frame) bool {
+				v.bump(v.signals().orchestrationRev)
+				return len(u.toolMotions) > 0
+			})
+			toolMotionLoop.Stop()
+
+			snapMemo := n.NewMemoFunc(func() childTranscriptSnap {
+				_ = v.signals().orchestrationRev.Get()
+				_ = v.signals().devicesRev.Get()
+				_ = v.signals().composerRev.Get()
+				_ = v.signals().requestsRev.Get()
+				curW := currentDetailWork()
+				curDetail, _ := v.Model.WorkDetails[workKey]
+				if kind == "agents" {
+					curDetail = u.input.project(curDetail, c.Now())
+				}
+				commands := []string{}
+				for _, entry := range curDetail.Items {
+					if commandItem(entry.Item) {
+						commands = append(commands, entry.Item.ID)
+					}
+				}
+				v.syncCommandOutputs(commands, &u.latestCommand, wID)
+				u.syncStreams(curDetail, v.Model.ConnectionEpoch)
+				curReceipts := requestReceipts(v.Model.Details[sid].Requests)
+				curItems := make([]domain.WorkItem, 0, len(curDetail.Items))
+				for _, entry := range curDetail.Items {
+					curReceipts.recordResult(entry.Item)
+					if domain.InlineRequestResultAnchor(entry.Item) == "" {
+						curItems = append(curItems, entry)
+					}
+				}
+				liveWork := curW.Active() && v.Model.Connected && v.pendingWorkRequest(curW) == nil
+				childRows, replyFooters, lastReplyID := v.projectChildWorkRows(curW, u, curItems, curDetail.History, curReceipts, liveWork)
+				if len(u.toolMotions) > 0 {
+					toolMotionLoop.Start()
+				} else {
+					toolMotionLoop.Stop()
+				}
+				showFailure := u.error != "" && (u.history == nil || u.history.before == 0)
+				rowCount := len(childRows) + 1
+				if showFailure {
+					rowCount++
+				}
+				listItems := make([]transcriptListItem, rowCount)
+				listItems[0] = transcriptListItem{key: "header", idx: 0}
+				rowByKey := make(map[string]childTranscriptRow, len(childRows))
+				for i, cr := range childRows {
+					listItems[i+1] = transcriptListItem{key: cr.key, idx: i + 1}
+					rowByKey[cr.key] = cr
+				}
+				if showFailure {
+					listItems[rowCount-1] = transcriptListItem{key: "failure", idx: rowCount - 1}
+				}
+				return childTranscriptSnap{
+					rows:         childRows,
+					rowByKey:     rowByKey,
+					listItems:    listItems,
+					replyFooters: replyFooters,
+					lastReplyID:  lastReplyID,
+					receipts:     curReceipts,
+					liveWork:     liveWork,
+					showFailure:  showFailure,
+					itemsLen:     len(curItems),
+					firstIsUser:  len(curItems) > 0 && curItems[0].Item.Kind == "user",
+				}
+			}, func(_, _ childTranscriptSnap) bool { return false })
+
+			listEl := n.List(func() []transcriptListItem { return snapMemo.Get().listItems }, func(it transcriptListItem) string { return it.key }, func(it transcriptListItem, lr n.ListRow) {
+				if it.key == "header" {
+					n.Dynamic(func() {
+						snap := snapMemo.Get()
+						curW := currentDetailWork()
+						bottom := float32(8)
+						if len(snap.rows) > 0 && (curW.Brief != "" || curW.Title != "") && !snap.firstIsUser {
+							bottom = 16
+						}
+						n.Column().Style(style.Width(style.Fill), style.Padding(8, 12, bottom, 12), style.Gap(8), style.Overflow(style.ClipX)).Children(header)
+					})
+					return
+				}
+				if it.key == "failure" {
+					n.Dynamic(func() {
+						_ = snapMemo.Get()
+						n.Column().Style(style.Width(style.Fill), style.Padding(0, 12, 12, 12), style.Gap(8), style.Overflow(style.ClipX)).Children(failure)
+					})
+					return
+				}
+				initSnap := n.Untrack(snapMemo.Get)
+				initEntry, ok := initSnap.rowByKey[it.key]
+				if !ok {
+					return
+				}
+				currentEntry := func() (childTranscriptSnap, childTranscriptRow, bool) {
+					snap := snapMemo.Get()
+					e, exists := snap.rowByKey[it.key]
+					return snap, e, exists
+				}
+				bottomPad := func() float32 {
+					snap, entry, exists := currentEntry()
+					if !exists {
+						return 0
+					}
+					row := lr.Index()
 					bottom := float32(8)
-					if len(childRows) > 0 && (w.Brief != "" || w.Title != "") && (len(items) == 0 || items[0].Item.Kind != "user") {
-						bottom = 16
+					if entry.item.Kind == "user" || entry.item.Kind == "command" {
+						bottom = 20
 					}
-					n.Column().Style(style.Width(style.Fill), style.Padding(8, 12, bottom, 12), style.Gap(8), style.Overflow(style.ClipX)).Children(header)
-					return
-				}
-				if row > len(childRows) {
-					n.Column().Style(style.Width(style.Fill), style.Padding(0, 12, 12, 12), style.Gap(8), style.Overflow(style.ClipX)).Children(failure)
-					return
-				}
-				entry := childRows[row-1]
-				bottom := float32(8)
-				if entry.item.Kind == "user" || entry.item.Kind == "command" {
-					bottom = 20
-				}
-				if entry.toolStatus || entry.liveStatus {
-					bottom = 4
-				} else if entry.toolTitle && entry.liveGroup {
-					bottom = 4 + 4*entry.toolReveal
-				}
-				if entry.item.Kind == "assistant" && row < len(childRows) {
-					next := childRows[row]
-					if next.group != "" || next.liveStatus || next.item.Kind == "request" || next.item.Presentation == "compaction" || domain.ReasoningSummary(next.item) {
-						bottom = v.bodyMetadataGap()
+					if entry.toolStatus || entry.liveStatus {
+						bottom = 4
+					} else if entry.toolTitle && entry.liveGroup {
+						bottom = 4 + 4*entry.toolReveal
 					}
-				}
-				if row < len(childRows) && (childRows[row].item.Kind == "user" || childRows[row].item.Kind == "command") {
-					bottom = 20
-				}
-				if row == len(childRows) && !showFailure {
-					bottom = 12
+					if entry.item.Kind == "assistant" && row < len(snap.rows) {
+						next := snap.rows[row]
+						if next.group != "" || next.liveStatus || next.item.Kind == "request" || next.item.Presentation == "compaction" || domain.ReasoningSummary(next.item) {
+							bottom = v.bodyMetadataGap()
+						}
+					}
+					if row < len(snap.rows) && (snap.rows[row].item.Kind == "user" || snap.rows[row].item.Kind == "command") {
+						bottom = 20
+					}
+					if row == len(snap.rows) && !snap.showFailure {
+						bottom = 12
+					}
+					return bottom
 				}
 				n.Column().Style(style.Width(style.Fill), style.Padding(0, 12, 0, 12)).Children(func() {
-					content := n.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Padding(0, 0, bottom, 0), style.Overflow(style.ClipX)).Selectable()
-					if entry.toolParent != "" && !entry.toolStatus {
+					content := n.Column().Style(
+						style.Width(style.Fill),
+						style.MinWidth(0),
+						style.Gap(8),
+						style.PaddingBottom(bottomPad),
+						style.Overflow(style.ClipX),
+					).Selectable()
+					if initEntry.toolParent != "" && !initEntry.toolStatus {
 						railX := float32(toolTimelineInset+toolGlyphSlot/2) - .5
-						hasNext := row < len(childRows) && childRows[row].toolParent == entry.toolParent && !childRows[row].toolStatus
-						content.Style(style.Padding(0, 0, bottom, toolTimelineInset+toolGlyphSlot+toolTimelineGap)).Draw(func(p *n.Painter, r n.Rect) {
+						content.Style(
+							style.PaddingLeft(float32(toolTimelineInset+toolGlyphSlot+toolTimelineGap)),
+							style.Opacity(func() float32 {
+								_, e, exists := currentEntry()
+								if !exists {
+									return 1
+								}
+								return e.opacity
+							}),
+							style.Y(func() float32 {
+								if v.reduceMotion {
+									return 0
+								}
+								_, e, exists := currentEntry()
+								if !exists {
+									return 0
+								}
+								return -4 * (1 - e.opacity)
+							}),
+						).Draw(func(p *n.Painter, r n.Rect) {
+							snap := n.Untrack(snapMemo.Get)
+							e, exists := snap.rowByKey[it.key]
+							row := lr.Index()
+							hasNext := exists && row < len(snap.rows) && snap.rows[row].toolParent == e.toolParent && !snap.rows[row].toolStatus
 							if hasNext && r.H > 20 {
 								p.Fill(n.Rect{X: r.X + railX, Y: r.Y + 20, W: 1, H: r.H - 20}, style.Palette.Border, 0)
 							}
 						})
-						if entry.opacity < 1 {
-							content.Style(style.Opacity(entry.opacity))
-							if !v.reduceMotion {
-								content.Style(style.Y(-4 * (1 - entry.opacity)))
+					} else if !initEntry.toolStatus {
+						content.Style(style.Opacity(func() float32 {
+							_, e, exists := currentEntry()
+							if !exists {
+								return 1
 							}
-						}
-					} else if entry.opacity < 1 && !entry.toolStatus {
-						content.Style(style.Opacity(entry.opacity))
+							return e.opacity
+						}))
 					}
 					content.Children(func() {
 						switch {
-						case entry.toolTitle:
-							v.childToolGroupTitle(t, w, u, entry, row)
-						case entry.toolStatus || entry.liveStatus:
-							v.childLiveProgressLine(t, w, entry)
-						case entry.toolParent != "":
-							v.childToolTimelineItem(t, w, entry)
+						case initEntry.toolTitle:
+							n.Dynamic(func() {
+								_, e, exists := currentEntry()
+								if !exists {
+									return
+								}
+								v.childToolGroupTitle(t, currentDetailWork(), u, e, lr.Index())
+							})
+						case initEntry.toolStatus || initEntry.liveStatus:
+							n.Dynamic(func() {
+								_, e, exists := currentEntry()
+								if !exists {
+									return
+								}
+								v.childLiveProgressLine(t, currentDetailWork(), e)
+							})
+						case initEntry.toolParent != "":
+							type childToolKey struct {
+								id           string
+								kind         string
+								status       string
+								final        bool
+								presentation string
+								name         string
+								textLen      int
+								partsCount   int
+							}
+							n.DynamicOn(func() childToolKey {
+								_, e, exists := currentEntry()
+								if !exists {
+									return childToolKey{}
+								}
+								return childToolKey{
+									id:           e.item.ID,
+									kind:         e.item.Kind,
+									status:       e.item.Status,
+									final:        e.item.Final,
+									presentation: e.item.Presentation,
+									name:         e.item.Name,
+									textLen:      len(e.item.Text),
+									partsCount:   len(e.item.Parts),
+								}
+							}, func(k childToolKey) {
+								if k.id == "" {
+									return
+								}
+								snap := n.Untrack(snapMemo.Get)
+								e, exists := snap.rowByKey[it.key]
+								if !exists {
+									return
+								}
+								v.childToolTimelineItem(t, currentDetailWork(), e)
+							})
 						default:
-							v.childWorkEntry(t, w, u, entry.item, width, receipts, replyFooters, lastReplyID)
+							type childEntryKey struct {
+								id               string
+								kind             string
+								status           string
+								final            bool
+								presentation     string
+								partsCount       int
+								firstPart        string
+								questionsCount   int
+								attachmentsCount int
+								truncated        bool
+								hasFooter        bool
+								revealed         bool
+								textLen          int
+							}
+							n.DynamicOn(func() childEntryKey {
+								snap, e, exists := currentEntry()
+								if !exists {
+									return childEntryKey{}
+								}
+								curW := currentDetailWork()
+								attached := snap.receipts.attach(e.item)
+								stream := u.streams[attached.ID]
+								liveStream := attached.Kind == "assistant" && (u.streamSigs[attached.ID] != nil || (stream != nil && stream.live()))
+								revealed := !(attached.Kind == "assistant" && stream != nil && stream.live() && !n.Untrack(c.Preferences).ReduceMotion && c.Now().Before(stream.revealAfter))
+								k := childEntryKey{
+									id:               attached.ID,
+									kind:             attached.Kind,
+									status:           attached.Status,
+									presentation:     attached.Presentation,
+									partsCount:       len(attached.Parts),
+									questionsCount:   len(attached.Questions),
+									attachmentsCount: len(attached.Attachments),
+									truncated:        attached.Truncated,
+									hasFooter:        snap.replyFooters[attached.ID] != "" && (attached.ID != snap.lastReplyID || !curW.Active()),
+									revealed:         revealed,
+								}
+								if len(attached.Parts) > 0 {
+									k.firstPart = attached.Parts[0].Text
+								}
+								if !liveStream {
+									k.final = attached.Final
+									k.textLen = len(attached.Text)
+								}
+								return k
+							}, func(k childEntryKey) {
+								if k.id == "" {
+									return
+								}
+								snap := n.Untrack(snapMemo.Get)
+								e, exists := snap.rowByKey[it.key]
+								if !exists {
+									return
+								}
+								v.childWorkEntry(t, currentDetailWork(), u, e.item, width, snap.receipts, snap.replyFooters, snap.lastReplyID)
+							})
 						}
 					})
 				})
@@ -988,15 +1413,30 @@ func (v *View) sessionWorkDetail(t *n.Theme, kind string, p *workPanelUI, w doma
 			listEl.Key("work-detail-output:" + w.ID)
 			listEl.FollowEnd()
 			listEl.SkipAnchor(func(row int) bool {
-				if row == 0 || row > len(childRows) {
+				snap := n.Untrack(snapMemo.Get)
+				if row == 0 || row > len(snap.rows) {
 					return true
 				}
-				r := childRows[row-1]
+				r := snap.rows[row-1]
 				return r.toolStatus || r.liveStatus
 			})
 			listEl.Style(style.Width(style.Fill), style.Height(style.Fill), style.Grow(1)).ScrollbarInsets(style.Pad(8, 0, 8, 0))
 			listEl.Label(inspectorWorkName(kind) + "内容")
 			listHandle.attach(listEl)
+			if u.savedAnchorSet {
+				listHandle.ScrollTo(u.savedAnchorRow, style.Start)
+			}
+			n.OnCleanup(func() {
+				if listHandle.el != nil {
+					if !listHandle.FollowingEnd() {
+						first, _ := listHandle.Visible()
+						u.savedAnchorRow = first
+						u.savedAnchorSet = true
+					} else {
+						u.savedAnchorSet = false
+					}
+				}
+			})
 			if !v.splitRoot().resizingInspector {
 				listHandle.SetFollowAnimation(&animation)
 			} else {
@@ -1004,42 +1444,58 @@ func (v *View) sessionWorkDetail(t *n.Theme, kind string, p *workPanelUI, w doma
 			}
 			port = listEl.Element
 			v.workHistoryScroll(port, w, u, detail)
-			u.following = listHandle.FollowingEnd()
-			if !u.following && !listHandle.AtEnd() {
-				v.childReturnToLatest(t, w, u, liveWork, animation)
-			}
+			n.Show(func() bool {
+				following := listHandle.FollowingEnd()
+				u.following = following
+				return !following && !listHandle.AtEnd()
+			}, func() {
+				v.childReturnToLatest(t, w, u, n.Untrack(snapMemo.Get).liveWork, animation)
+			})
 		})
 	}
-	showActions := kind == "background" || w.SourceItemID != "" || (w.CanStop && w.Active())
-	if showActions {
+	showActions := func() bool {
+		_ = v.signals().orchestrationRev.Get()
+		_ = v.signals().devicesRev.Get()
+		_ = v.signals().composerRev.Get()
+		curW := currentDetailWork()
+		return kind == "background" || curW.SourceItemID != "" || (curW.CanStop && curW.Active())
+	}
+	n.Show(showActions, func() {
 		actionHeight := float32(28)
 		actionPadBottom := float32(6)
 		if kind == "background" {
 			actionHeight, actionPadBottom = 36, 0
 		}
 		n.Row().Key("work-detail-actions").Style(style.Width(style.Fill), style.NoShrink(true), style.Height(actionHeight+actionPadBottom), style.Padding(0, 12, actionPadBottom, 12), style.Gap(8), style.Align(style.Center)).Children(func() {
-			if w.SourceItemID != "" {
+			n.Show(func() bool {
+				_ = v.signals().orchestrationRev.Get()
+				return currentDetailWork().SourceItemID != ""
+			}, func() {
 				control().Style(style.Padding(3, 5)).Children(func() {
 					inlineIconText(locateWorkIcon, "定位来源", n.Font{Family: t.Font, Size: 11}, 12, 5, style.Palette.TextMuted)
 				}).OnClick(func() {
-					v.locateWorkSource(w.SourceItemID)
+					v.locateWorkSource(currentDetailWork().SourceItemID)
 				})
-			}
+			})
 			n.Spacer().Style(style.Grow(1))
-			if kind == "background" && !u.following && scroll.MaxY() > 0 {
+			n.Show(func() bool {
+				return kind == "background" && !followSig.Get() && scroll.MaxY() > 0
+			}, func() {
 				control().Style(style.Padding(3, 5)).Label("跟随最新输出").Children(func() {
 					inlineIconText(workDownIcon, "最新输出", n.Font{Family: t.Font, Size: 11}, 12, 5, style.Palette.TextMuted)
 				}).OnClick(func() {
 					u.following = true
+					followSig.Set(true)
 					u.target = -1
 					scroll.ScrollTo(0, math.MaxFloat32, animation)
 					v.bump(v.signals().orchestrationRev)
 				})
-			}
+			})
 			if kind == "background" {
 				iconButton(copyReplyIcon, "复制后台输出").OnClick(func() {
+					curDetail := v.Model.WorkDetails[workKey]
 					parts := []string{}
-					for _, entry := range detail.Items {
+					for _, entry := range curDetail.Items {
 						if entry.Item.Text != "" {
 							parts = append(parts, entry.Item.Text)
 						}
@@ -1047,18 +1503,32 @@ func (v *View) sessionWorkDetail(t *n.Theme, kind string, p *workPanelUI, w doma
 					c.WriteClipboard(strings.Join(parts, "\n\n"))
 				})
 			}
-			if w.CanStop && w.Active() {
-				label := "停止"
-				if u.stopping {
-					label = "正在停止"
-				}
-				control().Key("stop-work").Style(style.Padding(3, 6)).Disabled(!v.Model.Connected || u.stopping).Label("停止" + inspectorWorkName(kind)).Children(func() {
-					n.Text(label).Key("caption").Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(120 * time.Millisecond)})
+			n.Show(func() bool {
+				_ = v.signals().orchestrationRev.Get()
+				_ = v.signals().devicesRev.Get()
+				_ = v.signals().composerRev.Get()
+				curW := currentDetailWork()
+				return curW.CanStop && curW.Active()
+			}, func() {
+				control().Key("stop-work").Style(style.Padding(3, 6)).Disabled(func() bool {
+					_ = v.signals().orchestrationRev.Get()
+					_ = v.signals().devicesRev.Get()
+					_ = currentDetailWork()
+					return !v.Model.Connected || u.stopping
+				}).Label("停止" + inspectorWorkName(kind)).Children(func() {
+					n.Text(func() string {
+						_ = v.signals().orchestrationRev.Get()
+						_ = currentDetailWork()
+						if u.stopping {
+							return "正在停止"
+						}
+						return "停止"
+					}).Key("caption").Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(120 * time.Millisecond)})
 				}).OnClick(func() {
 					u.stopping = true
 					v.bump(v.signals().orchestrationRev)
-					sid := v.Model.SessionID
-					if !v.do(app.Job{Method: "session.work.stop", Input: protocol.WorkQuery{SessionID: sid, ID: w.ID}, Apply: func(_ *app.Model, _ json.RawMessage, err error) {
+					curSid := v.Model.SessionID
+					if !v.do(app.Job{Method: "session.work.stop", Input: protocol.WorkQuery{SessionID: curSid, ID: wID}, Apply: func(_ *app.Model, _ json.RawMessage, err error) {
 						if err != nil && u.stopping {
 							u.stopping = false
 							u.error = err.Error()
@@ -1069,9 +1539,9 @@ func (v *View) sessionWorkDetail(t *n.Theme, kind string, p *workPanelUI, w doma
 						v.bump(v.signals().orchestrationRev)
 					}
 				})
-			}
+			})
 		})
-	}
+	})
 	if kind == "agents" {
 		v.workInput(t, w, u)
 	}

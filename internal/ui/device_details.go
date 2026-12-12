@@ -46,7 +46,7 @@ func deviceDisclosure(label string, open *bool, body func()) {
 	trigger := configurationRowControl(6).Style(s.Justify(s.Start), s.Height(configurationRowHeight)).Label(label).Children(func() {
 		n.Row().Style(s.Width(s.Fill), s.Height(20), s.Gap(8), s.Align(s.Baseline)).Children(func() {
 			n.Text(label).Style(s.FontSize(configurationLabelSize), s.FixedLineHeight(configurationTextLine), s.TextColor(s.Palette.TextMuted), s.Grow(1))
-			inlineSymbolRotated(chevron, label, n.Font{Family: c.Theme().Font, Size: configurationLabelSize, Weight: 400}, 12, s.Palette.TextMuted, nonMotionAnimation(180*time.Millisecond), func() float32 {
+			inlineSymbolRotated(chevron, label, n.Font{Family: n.Untrack(c.Theme).Font, Size: configurationLabelSize, Weight: 400}, 12, s.Palette.TextMuted, nonMotionAnimation(180*time.Millisecond), func() float32 {
 				if openSig.Get() {
 					return 0
 				}
@@ -182,7 +182,7 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 				name, address, deviceID, state = resolveDevice()
 				return true
 			})
-			theme := c.Theme()
+			theme := n.Untrack(c.Theme)
 			if page == "profile-setup" {
 				if profile := v.deviceProfile; profile != nil {
 					v.deviceProfilePage(theme, key, name, state, *agentStatePtr, profile)
@@ -242,7 +242,7 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 						rev  uint64
 						name string
 					}) {
-						curTheme := c.Theme()
+						curTheme := n.Untrack(c.Theme)
 						v.deviceIconPicker(curTheme, "detail:"+key, "设备图标", snap.name, n.Font{Family: curTheme.Font, Size: configurationTitleSize, Weight: 400}, m.DeviceIconChoice(key), v.deviceDefaultIcon(key), func(icon app.DeviceIcon) {
 							if err := m.SetDeviceIcon(key, icon); err != nil {
 								rename.error = err.Error()
@@ -335,7 +335,7 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 								if !reachable {
 									color = s.Palette.TextMuted
 								}
-								inlineIconText(terminalIcon, "打开 SSH 终端", n.Font{Family: c.Theme().Font, Size: 12, Weight: 400}, 14, 6, color)
+								inlineIconText(terminalIcon, "打开 SSH 终端", n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 400}, 14, 6, color)
 							})
 							openTerm.OnClick(func() {
 								v.openRemoteTerminal(key, "")
@@ -462,7 +462,7 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 			}, configurationPanelFill, func(tab string) {
 				if tab == "team-skills" {
 					n.Column().Key("device-body:team-skills").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.Padding(deviceTabContentInset+8, configurationInset, configurationSectionGap, configurationInset)).Children(func() {
-						v.deviceTeamSkills(c.Theme(), key)
+						v.deviceTeamSkills(n.Untrack(c.Theme), key)
 					})
 					return
 				}
@@ -519,29 +519,53 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 						})
 
 						n.Column().Style(s.Width(s.Fill), s.Gap(configurationSectionGap)).Children(func() {
-							n.DynamicOn(func() uint64 {
-								return v.signals().devicesRev.Get() + v.signals().tailnetRev.Get() + v.signals().artideckRev.Get()
-							}, func(uint64) {
-								curTheme := c.Theme()
-								_, _, curDeviceID, curState := reconcile()
-								switch tab {
-								case "agents":
+							switch tab {
+							case "agents":
+								n.DynamicOn(func() uint64 {
+									return v.signals().devicesRev.Get() + v.signals().tailnetRev.Get()
+								}, func(uint64) {
+									curTheme := n.Untrack(c.Theme)
+									_, _, _, curState := reconcile()
 									v.deviceAgents(curTheme, key, curState, agentStatePtr)
-								case "artideck":
+								})
+							case "artideck":
+								n.DynamicOn(func() uint64 {
+									return v.signals().devicesRev.Get() + v.signals().artideckRev.Get()
+								}, func(uint64) {
+									curTheme := n.Untrack(c.Theme)
+									_, _, _, curState := reconcile()
 									v.deviceArtideck(curTheme, key, curState)
-								case "workspaces":
+								})
+							case "workspaces":
+								n.DynamicOn(func() uint64 {
+									return v.signals().devicesRev.Get() + v.signals().sidebarRev.Get()
+								}, func(uint64) {
+									curTheme := n.Untrack(c.Theme)
+									_, _, curDeviceID, _ := reconcile()
 									v.deviceWorkspaces(curTheme, key, curDeviceID)
-								default:
-									n.Column().Style(s.Width(s.Fill), s.Gap(deviceSceneContentGap)).Children(func() {
-										v.deviceStatusScene(curTheme, key, curState, scene)
-										n.Column().Style(s.Width(s.Fill), s.Gap(0)).Label("设备执行服务区域").Children(func() {
-											deviceHeading("执行服务", nil)
-											v.deviceWorker(curTheme, key, curState)
-										})
+								})
+							default:
+								curTheme := n.Untrack(c.Theme)
+								_, _, _, curState := reconcile()
+								n.Column().Style(s.Width(s.Fill), s.Gap(deviceSceneContentGap)).Children(func() {
+									n.DynamicOn(func() uint64 {
+										return v.signals().devicesRev.Get() + v.signals().tailnetRev.Get()
+									}, func(uint64) {
+										_, _, _, liveState := reconcile()
+										v.deviceStatusScene(n.Untrack(c.Theme), key, liveState, scene)
 									})
-									v.deviceStorage(curTheme, key, curState)
-								}
-							})
+									n.Column().Style(s.Width(s.Fill), s.Gap(0)).Label("设备执行服务区域").Children(func() {
+										deviceHeading("执行服务", nil)
+										v.deviceWorker(curTheme, key, curState)
+									})
+								})
+								n.DynamicOn(func() uint64 {
+									return v.signals().devicesRev.Get()
+								}, func(uint64) {
+									_, _, _, liveState := reconcile()
+									v.deviceStorage(n.Untrack(c.Theme), key, liveState)
+								})
+							}
 						})
 					})
 				})
@@ -614,154 +638,184 @@ func (v *View) deviceWorkspaces(t *n.Theme, key, deviceID string) {
 }
 
 func (v *View) deviceWorker(t *n.Theme, key string, state *app.DeviceState) {
-	service := state.WorkerService
-	flow := v.migrationForConnection(key)
-	label := "服务未运行"
-	if key != "local" {
-		label = "未连接"
-	}
-	if state.WorkerUnavailable() {
-		label = "未运行"
-	}
-	if state.Connected {
-		label = "已就绪"
-	}
-	if service != nil && (state.Connected || service.Phase == app.WorkerUpdating || service.Phase == app.WorkerUpdateFailed || service.Phase == app.WorkerUpdateUnconfirmed) {
-		label = service.Label()
-	}
-	action := "检查更新"
-	method := "$worker.check"
-	disabled := v.Controller == nil || !state.Connected
-	if service != nil {
-		switch service.Phase {
-		case app.WorkerAvailable, app.WorkerUpdateFailed:
-			action = "更新"
-			method = "$worker.update"
-		case app.WorkerWaiting:
-			action = "等待空闲"
-			disabled = true
-			if service.OperationID != "" {
-				action = "取消更新"
-				method = "$worker.update.cancel"
-				disabled = v.Controller == nil || !state.Connected
-			}
-		case app.WorkerUpdating:
-			action = service.Label()
-			if service.OperationPhase == "migrating" {
-				action = "正在迁移数据库"
-			}
-			disabled = true
-		case app.WorkerLegacy:
-			disabled = true
+	resolveState := func() *app.DeviceState {
+		if live := v.Model.DeviceStates[key]; live != nil {
+			return live
 		}
+		return state
 	}
-	if !state.Connected && (service == nil || service.Phase != app.WorkerUpdating && service.Phase != app.WorkerWaiting) {
-		action, method, disabled = "检查服务", "$worker.migration.inspect", v.Controller == nil
-	}
-	if !state.Connected && service != nil && service.OperationID != "" && service.Phase == app.WorkerUpdateFailed {
-		action = "重试更新"
-		method = "$worker.update"
-		disabled = v.Controller == nil
-	}
-	if flow != nil {
-		label = migrationCaption(flow)
-		action, disabled = migrationAction(flow)
-		disabled = disabled || v.Controller == nil
-	} else if service != nil && service.Legacy != nil {
-		label = "需要更新设备服务"
-		action, disabled = "准备更新", v.Controller == nil
-		method = "$worker.migration.inspect"
-	}
-	if service != nil && service.Phase == app.WorkerUpdating && flow == nil {
-		label = ""
-	}
-	n.Row().Style(s.Width(s.Fill), s.Height(40), s.Gap(8), s.Align(s.Center)).Children(func() {
-		n.Row().Style(s.Gap(8), s.Align(s.Baseline)).Children(func() {
-			n.Text("Shioji worker").Style(s.FontSize(configurationLabelSize), s.FixedLineHeight(20), s.TextColor(s.Palette.Text), s.SingleLine(true))
-			n.Text(label).Style(s.FontSize(12), s.FixedLineHeight(20), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
-		})
-		n.Spacer().Style(s.Grow(1))
-		showImmediate := service != nil && service.Phase == app.WorkerWaiting && service.OperationID != "" && !service.RequiresSchemaMigration()
-		primaryBtn := configurationAction(action).Label(func() string {
-			if flow != nil {
-				return action
-			}
-			if method == "$worker.migration.inspect" {
-				if service != nil && service.Legacy != nil {
-					return "准备更新执行服务"
+	n.DynamicOn(func() uint64 {
+		return v.signals().devicesRev.Get()
+	}, func(uint64) {
+		curState := resolveState()
+		service := curState.WorkerService
+		flow := v.migrationForConnection(key)
+		label := "服务未运行"
+		if key != "local" {
+			label = "未连接"
+		}
+		if curState.WorkerUnavailable() {
+			label = "未运行"
+		}
+		if curState.Connected {
+			label = "已就绪"
+		}
+		if service != nil && (curState.Connected || service.Phase == app.WorkerUpdating || service.Phase == app.WorkerUpdateFailed || service.Phase == app.WorkerUpdateUnconfirmed) {
+			label = service.Label()
+		}
+		action := "检查更新"
+		method := "$worker.check"
+		disabled := v.Controller == nil || !curState.Connected
+		if service != nil {
+			switch service.Phase {
+			case app.WorkerAvailable, app.WorkerUpdateFailed:
+				action = "更新"
+				method = "$worker.update"
+			case app.WorkerWaiting:
+				action = "等待空闲"
+				disabled = true
+				if service.OperationID != "" {
+					action = "取消更新"
+					method = "$worker.update.cancel"
+					disabled = v.Controller == nil || !curState.Connected
 				}
-				return "检查设备服务"
+			case app.WorkerUpdating:
+				action = service.Label()
+				if service.OperationPhase == "migrating" {
+					action = "正在迁移数据库"
+				}
+				disabled = true
+			case app.WorkerLegacy:
+				disabled = true
 			}
-			if method == "$worker.update.cancel" {
-				return "取消执行服务更新"
-			}
-			if method == "$worker.update" {
-				return "更新执行服务"
-			}
-			return "检查执行服务更新"
-		}()).Disabled(disabled)
-		if !showImmediate {
-			primaryBtn.Style(s.MarginEnd(-8))
 		}
-		primaryBtn.OnClick(func() {
-			if flow != nil {
-				v.performMigrationAction(flow)
-			} else if method == "$worker.migration.inspect" {
-				v.beginNormalMigration(key)
-			} else if method == "$worker.update" {
-				v.requestWorkerUpdate(key, state)
-			} else {
-				v.do(app.Job{ConnectionID: key, Method: method})
+		if !curState.Connected && (service == nil || service.Phase != app.WorkerUpdating && service.Phase != app.WorkerWaiting) {
+			action, method, disabled = "检查服务", "$worker.migration.inspect", v.Controller == nil
+		}
+		if !curState.Connected && service != nil && service.OperationID != "" && service.Phase == app.WorkerUpdateFailed {
+			action = "重试更新"
+			method = "$worker.update"
+			disabled = v.Controller == nil
+		}
+		if flow != nil {
+			label = migrationCaption(flow)
+			action, disabled = migrationAction(flow)
+			disabled = disabled || v.Controller == nil
+		} else if service != nil && service.Legacy != nil {
+			label = "需要更新设备服务"
+			action, disabled = "准备更新", v.Controller == nil
+			method = "$worker.migration.inspect"
+		}
+		if service != nil && service.Phase == app.WorkerUpdating && flow == nil {
+			label = ""
+		}
+		n.Row().Style(s.Width(s.Fill), s.Height(40), s.Gap(8), s.Align(s.Center)).Children(func() {
+			n.Row().Style(s.Gap(8), s.Align(s.Baseline)).Children(func() {
+				n.Text("Shioji worker").Style(s.FontSize(configurationLabelSize), s.FixedLineHeight(20), s.TextColor(s.Palette.Text), s.SingleLine(true))
+				n.Text(label).Style(s.FontSize(12), s.FixedLineHeight(20), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+			})
+			n.Spacer().Style(s.Grow(1))
+			showImmediate := service != nil && service.Phase == app.WorkerWaiting && service.OperationID != "" && !service.RequiresSchemaMigration()
+			primaryBtn := configurationAction(action).Label(func() string {
+				if flow != nil {
+					return action
+				}
+				if method == "$worker.migration.inspect" {
+					if service != nil && service.Legacy != nil {
+						return "准备更新执行服务"
+					}
+					return "检查设备服务"
+				}
+				if method == "$worker.update.cancel" {
+					return "取消执行服务更新"
+				}
+				if method == "$worker.update" {
+					return "更新执行服务"
+				}
+				return "检查执行服务更新"
+			}()).Disabled(disabled)
+			if !showImmediate {
+				primaryBtn.Style(s.MarginEnd(-8))
+			}
+			primaryBtn.OnClick(func() {
+				if flow != nil {
+					v.performMigrationAction(flow)
+				} else if method == "$worker.migration.inspect" {
+					v.beginNormalMigration(key)
+				} else if method == "$worker.update" {
+					v.requestWorkerUpdate(key, curState)
+				} else {
+					v.do(app.Job{ConnectionID: key, Method: method})
+				}
+			})
+			if showImmediate {
+				configurationAction("立即更新…").Style(s.MarginEnd(-8)).Label("立即更新执行服务").Disabled(disabled).OnClick(func() {
+					v.beginWorkerUpdateConfirmation(key, curState, false)
+				})
 			}
 		})
-		if showImmediate {
-			configurationAction("立即更新…").Style(s.MarginEnd(-8)).Label("立即更新执行服务").Disabled(disabled).OnClick(func() {
-				v.beginWorkerUpdateConfirmation(key, state, false)
-			})
-		}
 	})
 
-	v.workerUpgradeConfirmation(t, key, state)
+	n.DynamicOn(func() [2]uint64 {
+		return [2]uint64{v.signals().overlayRev.Get(), v.signals().devicesRev.Get()}
+	}, func(_ [2]uint64) {
+		v.workerUpgradeConfirmation(t, key, resolveState())
+	})
 	v.backgroundSwitch(t, key, state)
 	detailsOpen := false
 	n.Column().Style(s.Width(s.Fill)).Children(func() {
 		deviceDisclosure("服务详情", &detailsOpen, func() {
-			if service != nil {
-				if state.Connected {
-					deviceMeta("构建", app.WorkerBuildLabel(service.Build))
-				} else if service.Build != nil {
-					deviceMeta("上次连接的构建", app.WorkerBuildLabel(service.Build))
-				}
-				if service.Available != nil && service.Phase != app.WorkerCurrent {
-					deviceMeta("可用构建", app.WorkerBuildLabel(service.Available))
-				}
-				if state.Connected && service.Build != nil {
-					managed := "独立运行"
-					if service.Build.Managed {
-						managed = "由系统托管"
+			n.DynamicOn(func() uint64 {
+				return v.signals().devicesRev.Get()
+			}, func(uint64) {
+				curState := resolveState()
+				service := curState.WorkerService
+				if service != nil {
+					if curState.Connected {
+						deviceMeta("构建", app.WorkerBuildLabel(service.Build))
+					} else if service.Build != nil {
+						deviceMeta("上次连接的构建", app.WorkerBuildLabel(service.Build))
 					}
-					deviceMeta("当前进程", managed)
-				}
-				if state.Connected && service.Background != nil && (service.Background.State == "unavailable" || service.Background.State == "unsupported") {
-					deviceMeta("后台服务", "不可用")
-					if service.Background.Message != "" {
-						n.Text(service.Background.Message).Style(s.Width(s.Fill), s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
+					if service.Available != nil && service.Phase != app.WorkerCurrent {
+						deviceMeta("可用构建", app.WorkerBuildLabel(service.Available))
+					}
+					if curState.Connected && service.Build != nil {
+						managed := "独立运行"
+						if service.Build.Managed {
+							managed = "由系统托管"
+						}
+						deviceMeta("当前进程", managed)
+					}
+					if curState.Connected && service.Background != nil && (service.Background.State == "unavailable" || service.Background.State == "unsupported") {
+						deviceMeta("后台服务", "不可用")
+						if service.Background.Message != "" {
+							n.Text(service.Background.Message).Style(s.Width(s.Fill), s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
+						}
 					}
 				}
-			}
+			})
 		})
 	})
-	message := ""
-	if service != nil {
-		message = service.Message
-	}
-	if flow != nil {
-		message = migrationMessage(flow)
-	}
-	frame := n.Column().Key("worker-message").Style(s.Width(s.Fill), s.Overflow(s.Clip)).Label("执行服务版本详情")
-	animatedContentHeight(frame, func() bool { return message != "" }, 180*time.Millisecond, func() {
-		if message != "" {
-			n.Text(message).Style(s.Width(s.Fill), s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+	readMessage := func() string {
+		v.signals().devicesRev.Get()
+		curState := resolveState()
+		message := ""
+		if curState.WorkerService != nil {
+			message = curState.WorkerService.Message
 		}
+		if flow := v.migrationForConnection(key); flow != nil {
+			message = migrationMessage(flow)
+		}
+		return message
+	}
+	retainedMsg := n.NewSignal(n.Untrack(readMessage))
+	n.Watch(readMessage, func(msg, _ string) {
+		if msg != "" {
+			retainedMsg.Set(msg)
+		}
+	})
+	frame := n.Column().Key("worker-message").Style(s.Width(s.Fill), s.Overflow(s.Clip)).Label("执行服务版本详情")
+	animatedContentHeight(frame, func() bool { return readMessage() != "" }, 180*time.Millisecond, func() {
+		n.Text(retainedMsg).Style(s.Width(s.Fill), s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 	})
 }

@@ -19,7 +19,7 @@ func TestThemeCardsEncloseTheirLabels(t *testing.T) {
 			m := layoutModel()
 			m.Preferences.Appearance = "system"
 			s := NewSettings(New(m, nil, ""))
-			ui := n.NewTester(s.View, window.width, window.height)
+			ui := n.NewTester(s.View, float32(window.width), float32(window.height))
 			ui.SetDark(window.dark)
 			saveNativeSkillImage(t, ui, "appearance-"+window.name+".png")
 			for _, label := range []string{"浅色", "深色", "跟随系统"} {

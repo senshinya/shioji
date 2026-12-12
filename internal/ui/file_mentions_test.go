@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -72,6 +73,7 @@ func referenceComposer(t *testing.T) (*View, *n.Tester) {
 	v := New(m, app.NewController(dir), filepath.Join(t.TempDir(), "client.json"))
 	t.Cleanup(func() { v.Saver.Close() })
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	return v, ui
 }
@@ -202,7 +204,7 @@ func TestFileMentionKeyboardSelectionPreviewAndUnicodeCaret(t *testing.T) {
 	if !ok {
 		t.Fatal("inline reference is missing")
 	}
-	ui.ClickAt(box.X+box.W/2, box.Y+box.H/2)
+	ui.ClickAt(n.Point{X: box.X + box.W/2, Y: box.Y + box.H/2})
 	waitNative(t, ui, func() bool {
 		return v.attachmentPreview != nil && v.attachmentPreview.Reader != nil && v.attachmentPreview.Reader.Buffer.String() == "package tree\n"
 	})
@@ -238,7 +240,12 @@ func TestSlashSkillMenuUsesStructuredReferenceAndKeepsOrdinaryText(t *testing.T)
 func TestMentionMenuWorksWithoutRootViewViewport(t *testing.T) {
 	v, _ := referenceComposer(t)
 	v.viewportWidth = 0 // Secondary panes render conversation/composer directly.
-	ui := n.NewTester(func(c *n.Context) { v.pumpUpdates(); v.composer(c, c.Theme(), true) }, 520, 700)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		v.pumpUpdates()
+		n.OnFrame(func(n.Frame) bool { v.pumpUpdates(); return true })
+		v.composer(c.Theme(), true)
+	}, 520, 700)
 	ui.Click("消息输入")
 	ui.Type("@rot")
 	waitNative(t, ui, func() bool { return ui.HasText("rotate.go") })
@@ -265,6 +272,7 @@ func TestRemoteReferenceCompletionDoesNotStealNewFocus(t *testing.T) {
 		t.Fatal("test did not move focus")
 	}
 	update(v.Model)
+	v.Sync()
 	ui.Frame()
 	if !ui.Focused("搜索会话") || ui.Focused("消息输入") {
 		t.Fatal("delayed snapshot stole newer focus")
@@ -285,6 +293,7 @@ func TestRemoteReferenceCompletionPreservesContinuedTypingCaret(t *testing.T) {
 	}
 	ui.Type(" 后面")
 	update(v.Model)
+	v.Sync()
 	ui.Frame()
 	ui.Frame()
 	ui.Type("X")
@@ -300,6 +309,7 @@ func TestInlineReferencesWrapInsideComposer(t *testing.T) {
 	for _, name := range []string{"first-long-reference.go", "second-long-reference.go"} {
 		v.Model.Attachments["home"] = append(v.Model.Attachments["home"], app.DraftAttachment{Attachment: domain.Attachment{ID: domain.NewID(), Name: name, SourcePath: "/device/" + name}, DeviceID: w.DeviceID, WorkspaceID: w.ID, Ready: true})
 	}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	first, ok := nativeReferenceBox(v, "home", "first-long-reference.go")
@@ -324,7 +334,13 @@ func nativeReferenceBox(v *View, key, name string) (n.Rect, bool) {
 	}
 	text := b.doc.Text()
 	spans := []n.Span{}
-	indices := map[int]string{}
+	type refMeta struct {
+		name    string
+		width   float32
+		height  float32
+		descent float32
+	}
+	indices := map[int]refMeta{}
 	for at, run := range text.Runs(0, text.Len()) {
 		span := n.Span{Text: run.Text}
 		if a := run.Attributes.Attachment; a != nil {
@@ -333,19 +349,26 @@ func nativeReferenceBox(v *View, key, name string) (n.Rect, bool) {
 			span.ObjectDescent = a.Descent
 			ref, ok := a.Data.(composerReference)
 			if ok {
-				indices[at] = ref.name()
+				indices[at] = refMeta{name: ref.name(), width: a.Width, height: a.Height, descent: a.Descent}
 			}
 		}
 		spans = append(spans, span)
 	}
-	layout := n.ShapeRichTextWith(spans, n.Font{Size: 15, Weight: 400}, n.TextShape{Width: v.inputBounds.W, LineHeight: 26})
-	for _, object := range layout.Objects() {
-		// These fixtures use BMP text; object indices are UTF-16 offsets.
-		if indices[object.Index] == name {
-			r := object.Rect
-			r.X += v.inputBounds.X
-			r.Y += v.inputBounds.Y
-			return r, true
+	layout := n.ShapeRichTextWith(spans, s.Of(s.FontSize(15), s.FontWeight(400), s.FixedLineHeight(26)), n.TextShape{Width: v.inputBounds.W})
+	for i := range layout.Lines {
+		line := &layout.Lines[i]
+		for _, g := range line.Glyphs {
+			if !g.Object {
+				continue
+			}
+			if meta, ok := indices[g.Cluster]; ok && meta.name == name {
+				return n.Rect{
+					X: v.inputBounds.X + line.X + g.X,
+					Y: v.inputBounds.Y + line.Baseline - (meta.height - meta.descent),
+					W: meta.width,
+					H: meta.height,
+				}, true
+			}
 		}
 	}
 	return n.Rect{}, false
@@ -446,7 +469,7 @@ func TestInlineReferenceRestoresPositionAfterReload(t *testing.T) {
 	}
 	m.Snapshot = v.Model.Snapshot
 	fresh := New(m, nil, "")
-	restored := n.NewTester(func(c *n.Context) { fresh.composer(c, c.Theme(), true) }, 760, 500)
+	restored := n.NewTester(func() { c := n.Current(); fresh.composer(c.Theme(), true) }, 760, 500)
 	b := fresh.composerDocuments["home"]
 	if got := b.doc.Text().String(); got != "检查 \uFFFC 后续" {
 		t.Fatal("reload moved the inline token", got)
@@ -479,6 +502,7 @@ func TestCapturedReferenceRevalidatesCombinedAttachmentLimit(t *testing.T) {
 		v.Model.Attachments["home"] = append(v.Model.Attachments["home"], app.DraftAttachment{Attachment: domain.Attachment{ID: domain.NewID(), Name: "file.txt", MIME: "text/plain", Size: 1, SHA256: strings.Repeat("0", 64)}, WorkspaceID: w.ID, DeviceID: w.DeviceID, Ready: true})
 	}
 	update(v.Model)
+	v.Sync()
 	ui.Frame()
 	if len(v.Model.Attachments["home"]) != 8 || v.Model.Drafts["home"] != "@rot" {
 		t.Fatal("late reference bypassed attachment limit", len(v.Model.Attachments["home"]), v.Model.Drafts["home"])
@@ -516,6 +540,7 @@ func TestDismissedFileCaptureCannotReappearOrInsert(t *testing.T) {
 	ui.Key(0, n.KeyEscape)
 	ui.Advance(200 * time.Millisecond)
 	update(v.Model)
+	v.Sync()
 	ui.Frame()
 	if len(v.Model.Attachments["home"]) != 0 || v.Model.Drafts["home"] != "@rot" {
 		t.Fatal("dismissed capture inserted later", v.Model.Drafts["home"], v.Model.Attachments["home"])
@@ -531,9 +556,11 @@ func TestOrdinaryAttachmentUpdateKeepsNativeCaretAndUndo(t *testing.T) {
 	}
 	ui.Type("X")
 	v.Model.Attachments["session:s"] = []app.DraftAttachment{{Attachment: domain.Attachment{ID: "image", Name: "image.png", MIME: "image/png"}, Ready: true}}
+	v.Sync()
 	ui.Frame()
 	v.Model.Attachments["session:s"][0].Ready = false
 	v.Model.Attachments["session:s"][0].Error = "upload interrupted"
+	v.Sync()
 	ui.Frame()
 	ui.Type("Y")
 	if got := v.Model.Drafts["session:s"]; got != "beforeXY after" {
@@ -583,12 +610,14 @@ func TestQueuedReferencesReturnToOriginalInlinePositions(t *testing.T) {
 	if err = m.EditQueued("one"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Frame()
 	b := v.composerDocuments["session:"+sid+":edit:"+m.QueueEdits[sid].Token]
 	if b == nil || b.doc.Text().String() != want {
 		t.Fatal("queue editing moved inline references", want, b)
 	}
 	m.CancelQueueEdit(sid)
+	v.Sync()
 	ui.Frame()
 	if m.Drafts["session:"+sid] != "" || len(m.Attachments["session:"+sid]) != 0 || len(m.DraftSkills["session:"+sid]) != 0 {
 		t.Fatal("queue edit leaked references into displaced draft")
@@ -600,16 +629,19 @@ func TestReferencePopupChoosesItsSideBeforeSearchResultsArrive(t *testing.T) {
 		t.Run(string(trigger), func(t *testing.T) {
 			v := New(layoutModel(), nil, "")
 			binding := &composerDocument{key: "history:s"}
-			ui := n.NewTester(func(c *n.Context) {
-				n.Overlay(c, func() {})
-				n.Column(c.Key("root")).Fill().Children(func() {
-					n.Column(c).Height(80)
-					anchor := n.Column(c.Key("editor")).Height(100).Width(500).Label("inline editor")
-					v.mentionPopup(c, c.Theme(), anchor, composerInput{binding: binding})
+			ui := n.NewTester(func() {
+				c := n.Current()
+				n.Overlay(func() {})
+				n.Column().Key("root").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					n.Column().Style(s.Height(80))
+					anchor := n.Column().Key("editor").Style(s.Height(100), s.Width(500)).Label("inline editor")
+					v.mentionPopup(c.Theme(), anchor, composerInput{binding: binding})
 				})
 			}, 800, 600)
 			state := &fileMention{key: binding.key, trigger: trigger, phase: mentionSearching, present: true}
 			v.fileMention = state
+			v.bump(v.signals().mentionRev)
+			v.Sync()
 			ui.Frame()
 			assertBelow := func() {
 				t.Helper()
@@ -630,6 +662,7 @@ func TestReferencePopupChoosesItsSideBeforeSearchResultsArrive(t *testing.T) {
 				state.skills = append(state.skills, domain.Skill{SkillReference: domain.SkillReference{ID: string(rune('a' + i)), Name: "skill" + string(rune('a'+i))}})
 			}
 			state.phase = mentionShowing
+			v.bump(v.signals().mentionRev)
 			for frame := 0; frame < 20; frame++ {
 				ui.Advance(time.Second / 60)
 				assertBelow()
@@ -647,22 +680,25 @@ func TestReferenceCompletionAddsTypingSpaceAndKeepsSuffixAndUndo(t *testing.T) {
 				m.Drafts["home"] = original
 				v := New(m, nil, "")
 				var b *composerDocument
-				insert := false
+				insert := n.NewSignal(false)
 				ref := composerReference{skill: app.DraftSkill{Reference: domain.SkillReference{ID: "ref", Name: "check"}}}
 				if kind == "file" {
 					ref = composerReference{file: app.DraftAttachment{Attachment: domain.Attachment{ID: "ref", Name: "file.go", SourcePath: "/file.go"}}}
 				}
-				ui := n.NewTester(func(c *n.Context) {
-					b = v.composerDocument(c, "home")
-					if insert {
-						if !v.insertReference(c, b, &fileMention{start: 2, end: 6, text: original}, ref) {
-							t.Fatal("completion rejected")
+				ui := n.NewTester(func() {
+					b = v.composerDocument("home")
+					n.Effect(func() {
+						if insert.Get() {
+							if !v.insertReference(b, &fileMention{start: 2, end: 6, text: original}, ref) {
+								t.Fatal("completion rejected")
+							}
+							insert.Set(false)
 						}
-						insert = false
-					}
+					})
 				}, 500, 200)
 				b.doc.SetSelection(6, 6)
-				insert = true
+				insert.Set(true)
+				v.Sync()
 				ui.Frame()
 				want := "查 \uFFFC " + strings.TrimPrefix(suffix, " ")
 				if got := b.doc.Text().String(); got != want {

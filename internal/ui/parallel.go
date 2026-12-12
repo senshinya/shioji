@@ -110,6 +110,7 @@ func (v *View) navigateSession(id, workspace string) {
 		if r := m.HistoryReads[id]; r != nil && !r.Pending && r.Error != "" {
 			delete(m.HistoryReads, id)
 		}
+		root.prepareSecondary()
 	} else {
 		m.SessionID = id
 		m.WorkspaceID = workspace
@@ -183,6 +184,7 @@ func (v *View) prepareSecondary() {
 	pane.syncSessionEntry()
 	pane.syncReplyStreams(m.Details[session.ID])
 	pane.requestGit(false)
+	pane.Sync()
 }
 
 func (v *View) parallelConversation(t *n.Theme, availableWidth func() float32) {
@@ -235,85 +237,82 @@ func (v *View) parallelConversation(t *n.Theme, availableWidth func() float32) {
 		})
 
 		n.Show(showSecondary, func() {
-			n.DynamicOn(func() string {
-				return sig.secondarySessionID.Get()
-			}, func(secID string) {
-				if secID == "" {
-					return
+			wideNow := n.Untrack(isWide)
+			motionAttr := fadeStyle(200 * time.Millisecond)
+			if wideNow {
+				w := layout.Bounds().W / 2
+				if w <= 0 {
+					w = max(320, n.Untrack(availableWidth)/2)
 				}
-				v.prepareSecondary()
-				pane := v.secondary
-				available := pane != nil && pane.Model.SessionID == secID
-				wideNow := n.Untrack(isWide)
-				motionAttr := fadeStyle(200 * time.Millisecond)
-				if wideNow {
-					w := layout.Bounds().W / 2
-					if w <= 0 {
-						w = max(320, n.Untrack(availableWidth)/2)
-					}
-					motionAttr = columnMotionStyle(w)
-				}
-				col := n.Column().Key("secondary-conversation").
-					Style(
-						style.Height(style.Fill),
-						style.Grow(1),
-						style.MinWidth(0),
-						style.Overflow(style.Clip),
-						style.BorderWidth(func() style.Edges {
-							if isWide() {
-								return style.Pad(0, 0, 0, 1)
-							}
-							return style.Edges{}
-						}),
-						style.BorderColor(style.Palette.Border),
-						motionAttr,
-					).
-					Label("右侧会话")
+				motionAttr = columnMotionStyle(w)
+			}
+			col := n.Column().Key("secondary-conversation").
+				Style(
+					style.Height(style.Fill),
+					style.Grow(1),
+					style.MinWidth(0),
+					style.Overflow(style.Clip),
+					style.Dynamic(func() style.Attr {
+						if isWide() {
+							return style.BorderWidth(style.Pad(0, 0, 0, 1))
+						}
+						return style.BorderWidth(0)
+					}),
+					style.BorderColor(style.Palette.Border),
+					motionAttr,
+				).
+				Label("右侧会话")
 
-				focusSecondary := func() {
-					if v.Model.SecondarySessionID != "" && !v.Model.FocusSecondary {
-						v.Model.FocusSecondary = true
-						v.Sync()
-					}
+			focusSecondary := func() {
+				if v.Model.SecondarySessionID != "" && !v.Model.FocusSecondary {
+					v.Model.FocusSecondary = true
+					v.Sync()
 				}
-				col.OnPressInside(focusSecondary)
-				n.Watch(col.FocusWithin, func(in, _ bool) {
-					if in {
-						focusSecondary()
-					}
-				})
+			}
+			col.OnPressInside(focusSecondary)
+			n.Watch(col.FocusWithin, func(in, _ bool) {
+				if in {
+					focusSecondary()
+				}
+			})
 
-				col.Children(func() {
-					if available {
+			col.Children(func() {
+				n.DynamicOn(func() bool {
+					secID := sig.secondarySessionID.Get()
+					if secID == "" {
+						return false
+					}
+					v.prepareSecondary()
+					return v.secondary != nil && v.secondary.Model.SessionID == secID
+				}, func(available bool) {
+					if available && v.secondary != nil {
+						pane := v.secondary
 						pane.bindMarkdownLinks(&pane.md)
 						pane.conversation(t, func() bool { return !isWide() })
+						n.Dynamic(func() {
+							pane.signals().overlayRev.Get()
+							pane.signals().devicesRev.Get()
+							th := c.Theme()
+							pane.managementDialogs(th)
+							pane.fileLinkDialog(th)
+							pane.attachmentDialog(th)
+							if pane.devices {
+								v.deviceSelected = pane.deviceSelected
+								v.deviceList = pane.deviceList
+								v.devices = true
+								pane.devices = false
+								v.Sync()
+							}
+							if pane.workspaceEditor != nil {
+								v.workspaceEditor = pane.workspaceEditor
+								pane.workspaceEditor = nil
+								v.Sync()
+							}
+						})
 					} else {
 						v.secondaryPlaceholder(t, func() bool { return !isWide() })
 					}
 				})
-
-				if available {
-					n.Dynamic(func() {
-						pane.signals().overlayRev.Get()
-						pane.signals().devicesRev.Get()
-						th := c.Theme()
-						pane.managementDialogs(th)
-						pane.fileLinkDialog(th)
-						pane.attachmentDialog(th)
-						if pane.devices {
-							v.deviceSelected = pane.deviceSelected
-							v.deviceList = pane.deviceList
-							v.devices = true
-							pane.devices = false
-							v.Sync()
-						}
-						if pane.workspaceEditor != nil {
-							v.workspaceEditor = pane.workspaceEditor
-							pane.workspaceEditor = nil
-							v.Sync()
-						}
-					})
-				}
 			})
 		})
 	})

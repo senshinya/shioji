@@ -12,6 +12,7 @@ func TestQueueDefaultsExpandedAndPreservesManualCollapse(t *testing.T) {
 			v, ui := nativeQueueFixture()
 			delete(v.Model.QueueExpanded, "s")
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("queue-default-%v.png", dark))
@@ -30,6 +31,7 @@ func TestQueueDefaultsExpandedAndPreservesManualCollapse(t *testing.T) {
 			q.Items = append(q.Items, q.Items[0])
 			q.Items[2].ID = "three"
 			v.Model.SetQueue(q)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if _, visible := ui.Find("Review the rotation code"); visible {

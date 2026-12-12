@@ -24,6 +24,7 @@ func TestUnknownSessionOffersRecoveryAndKeepsDraftAndReadingPosition(t *testing.
 	m.Drafts["session:s"] = "不要丢掉这份草稿"
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("恢复会话"); ok {
 		t.Fatal("automatic recovery still requires an initial manual check")
@@ -55,6 +56,7 @@ func TestAutomaticRecoveryAlwaysUsesCompactProgressWithoutRetryActions(t *testin
 	m.Snapshot.Sessions[0] = d.Session
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("正在核对上次回复…") || ui.HasText("重新核对回复") || ui.HasText("查看详情") {
 		t.Fatal("automatic recovery asks the user to act while it is checking")
@@ -71,6 +73,7 @@ func TestRecoveryShowsOneNextStepAndExplainsUnownedTools(t *testing.T) {
 	m.Snapshot.Sessions[0] = d.Session
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("无法确认上次回复结果") || ui.HasText("手动结束旧轮") || ui.HasText("sleep 60") {
 		t.Fatal("recovery exposes technical decisions before a clear next step")
@@ -99,6 +102,7 @@ func TestRecoveryRetriesSourceHistoryWithoutProcessSelection(t *testing.T) {
 	m.Snapshot.Sessions[0] = d.Session
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("查看详情")
 	ui.Advance(400 * time.Millisecond)
@@ -131,12 +135,14 @@ func TestRecoveryDetailsAnimateWithoutMovingComposerOrLosingFocus(t *testing.T) 
 		m.Details["s"] = d
 		m.Snapshot.Sessions[0] = d.Session
 		v := New(m, nil, "")
-		ui := n.NewTester(v.View, width, 900)
+		ui := n.NewTester(v.View, float32(width), 900)
+		v.Sync()
 		ui.Advance(time.Second)
 		ui.Click("消息输入")
 		before, _ := ui.Find("会话底部面板")
 		inputBefore, _ := ui.Find("消息输入")
 		v.recoveries[m.ConnectionID()+"/s"].Details = true
+		v.Sync()
 		ui.Frame()
 		ui.Advance(70 * time.Millisecond)
 		middle, _ := ui.Find("会话底部面板")
@@ -153,6 +159,7 @@ func TestRecoveryDetailsAnimateWithoutMovingComposerOrLosingFocus(t *testing.T) 
 			t.Fatal("details stole composer focus")
 		}
 		v.recoveries[m.ConnectionID()+"/s"].Details = false
+		v.Sync()
 		ui.Frame()
 		ui.Advance(70 * time.Millisecond)
 		closing, _ := ui.Find("会话底部面板")
@@ -168,6 +175,7 @@ func TestRecoveryCardReservesItsAnimatedHeightWithoutMovingInputFocus(t *testing
 		v := New(m, nil, "")
 		ui := n.NewTester(v.View, 1440, 900)
 		ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+		v.Sync()
 		ui.Advance(time.Second)
 		ui.Click("消息输入")
 		before, _ := ui.Find("会话底部面板")
@@ -176,6 +184,7 @@ func TestRecoveryCardReservesItsAnimatedHeightWithoutMovingInputFocus(t *testing
 		d.Session.Recovery = &domain.SessionRecovery{Phase: "attention"}
 		m.Details["s"] = d
 		m.Snapshot.Sessions[0] = d.Session
+		v.Sync()
 		ui.Frame()
 		ui.Advance(70 * time.Millisecond)
 		middle, _ := ui.Find("会话底部面板")
@@ -193,6 +202,7 @@ func TestRecoveryCardReservesItsAnimatedHeightWithoutMovingInputFocus(t *testing
 		d.Session.Status = "completed"
 		m.Details["s"] = d
 		m.Snapshot.Sessions[0] = d.Session
+		v.Sync()
 		ui.Frame()
 		ui.Advance(70 * time.Millisecond)
 		closing, _ := ui.Find("会话底部面板")
@@ -215,6 +225,7 @@ func TestRecoveryContinuationCreatesOnlyADraftAndPreservesBothDraftsAndQueue(t *
 	m.Drafts["session:s"] = "还没发送的补充"
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("更多恢复操作"); ok {
 		ui.Click("更多恢复操作")
@@ -248,6 +259,7 @@ func TestRecoveryContinuationFromSecondaryPaneOpensTheSharedHomeDraft(t *testing
 	m.Snapshot.Sessions[1] = d.Session
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1700, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("更多恢复操作"); ok {
 		ui.Click("更多恢复操作")
@@ -303,6 +315,7 @@ func TestContinueOriginalSessionDoesNotConsumeComposerDraftOrResumeQueue(t *test
 	m.Drafts["session:s"] = domain.ContinuationPrompt
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("继续原会话"); err != nil {
 		t.Fatal(err)
@@ -336,6 +349,7 @@ func TestAutomaticCheckUsesSmallDelayedStatusAndDoesNotFlashACard(t *testing.T) 
 	m.WorkerMinor = 7
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("消息输入")
 	before, _ := ui.Find("会话底部面板")
@@ -344,6 +358,7 @@ func TestAutomaticCheckUsesSmallDelayedStatusAndDoesNotFlashACard(t *testing.T) 
 	d.Session.Recovery = &domain.SessionRecovery{Phase: "checking"}
 	m.Details["s"] = d
 	m.Snapshot.Sessions[0] = d.Session
+	v.Sync()
 	ui.Frame()
 	ui.Advance(100 * time.Millisecond)
 	short, _ := ui.Find("会话底部面板")
@@ -370,12 +385,14 @@ func TestRecoveryStatusCardAndReadyRowShareContinuousHeight(t *testing.T) {
 	m.Snapshot.Sessions[0] = d.Session
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("消息输入")
 	compact, _ := ui.Find("会话底部面板")
 	d.Session.Recovery = &domain.SessionRecovery{Phase: "attention", Message: strings.Repeat("待确认的旧执行。", 12), CanEnd: true}
 	m.Details["s"] = d
 	m.Snapshot.Sessions[0] = d.Session
+	v.Sync()
 	ui.Frame()
 	ui.Advance(70 * time.Millisecond)
 	middle, _ := ui.Find("会话底部面板")
@@ -388,6 +405,7 @@ func TestRecoveryStatusCardAndReadyRowShareContinuousHeight(t *testing.T) {
 	d.Session.Recovery = &domain.SessionRecovery{Phase: "ready", CanContinue: true}
 	m.Details["s"] = d
 	m.Snapshot.Sessions[0] = d.Session
+	v.Sync()
 	ui.Frame()
 	ui.Advance(70 * time.Millisecond)
 	ui.Frame() // Sample at the exact clock time before reversing the transition.
@@ -399,7 +417,8 @@ func TestRecoveryStatusCardAndReadyRowShareContinuousHeight(t *testing.T) {
 	d.Session.Recovery = &domain.SessionRecovery{Phase: "attention", Message: "旧工具尚待确认", CanEnd: true}
 	m.Details["s"] = d
 	m.Snapshot.Sessions[0] = d.Session
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 	reversed, _ := ui.Find("会话底部面板")
 	if math.Abs(float64(reversed.H-closing.H)) > 2 {
 		t.Fatal("reversing recovery transition jumps", closing, reversed)
@@ -423,6 +442,7 @@ func TestContinueFromSecondaryPaneUsesItsOwnThreadAndKeepsBothDrafts(t *testing.
 	controller := app.NewController("")
 	v := New(m, controller, "")
 	ui := n.NewTester(v.View, 1700, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("继续原会话"); err != nil {
 		t.Fatal(err)
@@ -450,6 +470,7 @@ func TestRecoveredFailedAndInterruptedSessionsCanPrepareNewSessionDrafts(t *test
 		m.Snapshot.Sessions[0] = d.Session
 		v := New(m, nil, "")
 		ui := n.NewTester(v.View, 1440, 900)
+		v.Sync()
 		ui.Advance(time.Second)
 		if _, ok := ui.Find("更多恢复操作"); ok {
 			ui.Click("更多恢复操作")
@@ -473,6 +494,7 @@ func TestUnavailableOriginalThreadCanBeCheckedAgainWithoutReconnecting(t *testin
 	m.Snapshot.Sessions[0] = d.Session
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("重新核对回复"); err != nil {
 		t.Fatal("temporarily unavailable source has no retry", err)
@@ -489,6 +511,7 @@ func TestRecoveredSessionHasOnePrimaryActionAndSecondaryMenu(t *testing.T) {
 	m.Snapshot.Sessions[0] = d.Session
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if ui.HasText("可继续原会话") || ui.HasText("在新会话接续") {
 		t.Fatal("recovery still has duplicate copy and equal-weight competing actions")

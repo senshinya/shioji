@@ -32,6 +32,7 @@ func steerScrollFixture(expanded, tools, reduced bool) (*View, *n.Tester) {
 	}
 	v.Model.Details["s"] = d
 	v.Model.QueueExpanded["s"] = expanded
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	return v, ui
@@ -74,9 +75,10 @@ func TestSteerSettlesAtNaturalEndBeforeAnyManualScroll(t *testing.T) {
 						op := domain.Operation{ID: in.OperationID, SessionID: "s", State: "confirmed"}
 						body, _ := json.Marshal(op)
 						item := domain.Item{ID: "input:" + in.OperationID, TurnID: "active", Kind: "user", Text: in.Text, Status: "sent", Final: true}
-						receipt := func() { job.Apply(v.Model, body, nil); ui.Frame() }
+						receipt := func() { job.Apply(v.Model, body, nil); v.Sync(); ui.Frame() }
 						event := func() {
 							v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "submission", SessionID: "s", Operation: &op, Item: &item})
+							v.Sync()
 							ui.Frame()
 						}
 						if eventFirst {
@@ -99,7 +101,8 @@ func TestSteerSettlesAtNaturalEndBeforeAnyManualScroll(t *testing.T) {
 						if expanded && tools && !eventFirst && !reduced {
 							saveNativeSkillImage(t, ui, "steer-settled.png")
 						}
-						ui.Scroll(800, 300, 0, -1)
+						ui.Scroll(n.Point{X: 800, Y: 300}, 0, -1)
+						v.Sync()
 						ui.Frame()
 						advance(24)
 						after, ok := ui.Find("回复信息")
@@ -145,13 +148,14 @@ func TestImmediateQueuedSteerSettlesAtNaturalEnd(t *testing.T) {
 		q.Revision++
 		body, _ := json.Marshal(q)
 		send.Apply(v.Model, body, nil)
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		footer, ok := ui.Find("回复信息")
 		if !ok {
 			t.Fatal("queued steer lost the live footer")
 		}
-		ui.Scroll(800, 300, 0, -1)
+		ui.Scroll(n.Point{X: 800, Y: 300}, 0, -1)
 		ui.Frame()
 		ui.Advance(400 * time.Millisecond)
 		after, ok := ui.Find("回复信息")
@@ -170,6 +174,7 @@ func TestLastQueuedSteerCollapsesWithItsInsertedMessage(t *testing.T) {
 			reply.TurnID = "active"
 			detail.Queue.Items = detail.Queue.Items[:1]
 			v.Model.Details["s"] = detail
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			before := v.historyRowBounds[reply.ID]
@@ -184,10 +189,11 @@ func TestLastQueuedSteerCollapsesWithItsInsertedMessage(t *testing.T) {
 			queue.Revision++
 			queue.Items = nil
 			body, _ := json.Marshal(queue)
-			receipt := func() { job.Apply(v.Model, body, nil) }
+			receipt := func() { job.Apply(v.Model, body, nil); v.Sync() }
 			arrival := func() {
 				item := domain.Item{ID: "input:" + input.OperationID, TurnID: "active", Kind: "user", Text: input.Text, Status: "sent", Final: true}
 				v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "submission", SessionID: "s", Item: &item})
+				v.Sync()
 			}
 			first, second, arrivalFrame := receipt, arrival, 12
 			if eventFirst {
@@ -295,6 +301,7 @@ func TestSteerKeepsExpandedToolGroupThroughSend(t *testing.T) {
 				if frame == 6 {
 					job.Apply(v.Model, body, nil)
 					v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "submission", SessionID: "s", Operation: &op, Item: &item})
+					v.Sync()
 				}
 				ui.Advance(time.Second / 60)
 				if frame == 0 && theme.reduced {
@@ -344,6 +351,7 @@ func checkMultilineSteerScroll(t *testing.T, dark bool) {
 	reply.TurnID = "active"
 	replyID := reply.ID
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
@@ -362,6 +370,7 @@ func checkMultilineSteerScroll(t *testing.T, dark bool) {
 	v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "submission", SessionID: "s", Operation: &op, Item: &item})
 
 	previous := start
+	v.Sync()
 	ui.Frame()
 	for frame := range 60 {
 		current := v.historyRowBounds[replyID]
@@ -373,7 +382,7 @@ func checkMultilineSteerScroll(t *testing.T, dark bool) {
 		}
 		saveNativeSkillImage(t, ui, fmt.Sprintf("steer-handoff-%v-%03d.png", dark, frame))
 		previous = current
-		ui.Advance(time.Second / 60)
+		ui.Frame()
 	}
 	dock, _ := ui.Find("会话底部面板")
 	message := v.historyRowBounds[item.ID]

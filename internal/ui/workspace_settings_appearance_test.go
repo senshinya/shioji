@@ -26,6 +26,7 @@ func TestWorkspaceDirectorySelectionSharesNativeTextInkCenter(t *testing.T) {
 					ui := n.NewTester(v.View, 1240, 820)
 					ui.SetDark(dark)
 					ui.SetScale(scale)
+					v.Sync()
 					ui.Advance(time.Second)
 					radio, _ := ui.Find("设为主目录：" + folder)
 					text, _ := ui.Find(folder)
@@ -51,9 +52,10 @@ func TestWorkspaceHeadingDeviceSharesNativeTextInkCenter(t *testing.T) {
 						v := New(m, nil, "")
 						v.editWorkspace(m.Snapshot.Workspaces[0])
 						v.workspaceEditor.Workspace.Name = title
-						ui := n.NewTester(func(c *n.Context) { v.workspaceSettingsHeader(c, c.Theme()) }, 1240, 140)
+						ui := n.NewTester(func() { c := n.Current(); v.workspaceSettingsHeader(c.Theme()) }, 1240, 140)
 						ui.SetDark(dark)
 						ui.SetScale(scale)
+						v.Sync()
 						ui.Advance(time.Second)
 						heading, _ := ui.Find(title)
 						heading.X += 32 // Existing 24-DIP icon slot and 8-DIP gap.
@@ -96,6 +98,7 @@ func TestWorkspaceSettingsNativeRecording(t *testing.T) {
 			v.workspaceEditor.Main = root
 			ui := n.NewTester(v.View, 1240, 820)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			click := func(label string) {
 				t.Helper()
@@ -125,6 +128,7 @@ func TestWorkspaceSettingsNativeRecording(t *testing.T) {
 					click("保存工作区")
 				case 225:
 					welcomeJob(t, v.Controller, "workspace.update").Apply(m, nil, errors.New("设备连接已断开"))
+					v.Sync()
 					ui.Frame()
 				}
 				ui.Advance(time.Second / 30)

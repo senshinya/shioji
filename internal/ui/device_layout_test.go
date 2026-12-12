@@ -16,7 +16,7 @@ func TestDeviceSidebarBackAlignsWithNewSession(t *testing.T) {
 			name := fmt.Sprintf("%d-dark-%t", width, dark)
 			t.Run(name, func(t *testing.T) {
 				v := New(layoutModel(), nil, "")
-				ui := n.NewTester(v.View, width, 720)
+				ui := n.NewTester(v.View, float32(width), 720)
 				ui.SetDark(dark)
 				ui.SetScale(2)
 				ui.Advance(time.Second)
@@ -63,10 +63,11 @@ func TestDeviceSidebarShowsLocalConnectionDot(t *testing.T) {
 			if dark {
 				width = 820
 			}
-			ui := n.NewTester(v.View, width, 720)
+			ui := n.NewTester(v.View, float32(width), 720)
 			ui.SetDark(dark)
 			const scale = 2
 			ui.SetScale(scale)
+			v.Sync()
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, name+".png")
 
@@ -87,6 +88,7 @@ func TestDeviceSidebarShowsLocalConnectionDot(t *testing.T) {
 					continue
 				}
 				m.ApplyDeviceUpdate("local", func(model *app.Model) { model.Connected = false })
+				v.Sync()
 				ui.Frame()
 				if px := ui.Image().RGBAAt(x, y); px.R != gray || px.G != gray || px.B != gray {
 					t.Fatalf("local worker disconnected but its dot did not turn gray: %v", px)
@@ -105,6 +107,7 @@ func TestDeviceManagementUsesContextualSidebarAndIndependentTabs(t *testing.T) {
 	v.devices = true
 	v.deviceSelected = "local"
 	ui := n.NewTester(v.View, 1100, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("返回会话"); !ok {
 		t.Fatal("missing contextual navigation")
@@ -178,6 +181,7 @@ func TestDeviceAgentConfigurationNeverAutomaticallyExpandsOnTabEntry(t *testing.
 	v.devices = true
 	v.deviceSelected = "local"
 	ui := n.NewTester(v.View, 1100, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("Custom Agent 可执行文件"); ok {
 		t.Fatal("configuration automatically expanded on entry")
@@ -207,6 +211,7 @@ func TestAgentPageReturnPreservesUnsavedConfiguration(t *testing.T) {
 	v.deviceSelected = "local"
 	v.deviceTab = "agents"
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("配置 Custom Agent 路径"); err != nil {
 		t.Fatal(err)

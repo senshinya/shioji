@@ -77,26 +77,29 @@ func (v *View) quoteExcerptText(a domain.Attachment, workspaceID string) string 
 	return name
 }
 
-// observeQuoteSelection passively observes pointer release on assistant
-// replies and plan cards to offer a floating "引用 | 复制" action without
-// intercepting native selection or Cmd+C copy behavior.
+// observeQuoteSelection passively observes completed text selection on
+// assistant replies and plan cards to offer a floating "引用 | 复制" action
+// without intercepting native selection or Cmd+C copy behavior.
 func (v *View) observeQuoteSelection(el n.Element, item domain.Item, source string) {
 	if item.ID == "" {
 		return
 	}
-	c := n.Current()
 	sessID := v.Model.SessionID
-	if v.quoteSelection != nil && v.quoteSelection.ItemID == item.ID && v.quoteSelection.SessionID == sessID {
-		selected := joinSelectedTexts(el.SelectedTexts())
-		if utf8.RuneCountInString(selected) >= 2 {
-			v.quoteSelection.Text = selected
-		} else if !v.quoteSelection.Pinned {
-			v.quoteSelection = nil
+	n.Effect(func() {
+		if !el.Valid() || v.Model.SessionID != sessID {
+			return
 		}
-	} else if selected := joinSelectedTexts(el.SelectedTexts()); utf8.RuneCountInString(selected) >= 2 {
-		if v.quoteSelection == nil || v.quoteSelection.ItemID != item.ID {
+		parts := el.SelectedTexts()
+		if el.Selecting() {
+			return
+		}
+		selected := joinSelectedTexts(parts)
+		if utf8.RuneCountInString(selected) >= 2 {
 			r := el.Bounds()
 			anchor := n.Rect{X: r.X + r.W/2, Y: r.Y + 4, W: 1, H: 1}
+			if v.quoteSelection != nil && v.quoteSelection.ItemID == item.ID && v.quoteSelection.SessionID == sessID && v.quoteSelection.Text == selected {
+				return
+			}
 			v.quoteSelection = &quoteSelectionState{
 				SessionID: sessID,
 				ItemID:    item.ID,
@@ -104,31 +107,11 @@ func (v *View) observeQuoteSelection(el n.Element, item domain.Item, source stri
 				Text:      selected,
 				Anchor:    anchor,
 			}
-		}
-	}
-	el.OnPointer(func(ev n.PointerEvent) {
-		if ev.Kind != n.PointerRelease {
-			return
-		}
-		anchor := n.Rect{X: ev.Window.X, Y: ev.Window.Y, W: 1, H: 1}
-		c.After(0, func() {
-			if !el.Valid() || v.Model.SessionID != sessID {
-				return
-			}
-			selected := joinSelectedTexts(el.SelectedTexts())
-			if utf8.RuneCountInString(selected) >= 2 {
-				v.quoteSelection = &quoteSelectionState{
-					SessionID: sessID,
-					ItemID:    item.ID,
-					Source:    source,
-					Text:      selected,
-					Anchor:    anchor,
-				}
-			} else if v.quoteSelection != nil && v.quoteSelection.ItemID == item.ID && !v.quoteSelection.Pinned {
-				v.quoteSelection = nil
-			}
 			v.bump(v.signals().overlayRev)
-		})
+		} else if v.quoteSelection != nil && v.quoteSelection.ItemID == item.ID && v.quoteSelection.SessionID == sessID && !v.quoteSelection.Pinned {
+			v.quoteSelection = nil
+			v.bump(v.signals().overlayRev)
+		}
 	})
 }
 

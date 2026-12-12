@@ -195,133 +195,135 @@ func (v *View) diffHasAnimatingBubbles(state *changesState) bool {
 func (v *View) diffSelectionAction(t *n.Theme, state *changesState, viewer n.Element) {
 	c := n.Current()
 
-	// Drive bubble open/close height animations cleanly via n.OnFrame only while animating.
-	var bubbleLoop *n.FrameLoop
-	n.Effect(func() {
-		state.signal().Get()
-		if v.diffHasAnimatingBubbles(state) {
-			if bubbleLoop == nil {
-				bubbleLoop = n.OnFrame(func(n.Frame) bool {
-					state.bump()
-					if !v.diffHasAnimatingBubbles(state) {
-						bubbleLoop = nil
-						return false
-					}
-					return true
-				})
-			}
-		}
+	// Drive bubble open/close height animations cleanly via a single component-owned FrameLoop.
+	bubbleLoop := n.OnFrame(func(n.Frame) bool {
+		state.bump()
+		return v.diffHasAnimatingBubbles(state)
 	})
-	n.OnCleanup(func() {
-		if bubbleLoop != nil {
-			bubbleLoop.Stop()
-			bubbleLoop = nil
+	if !v.diffHasAnimatingBubbles(state) {
+		bubbleLoop.Stop()
+	}
+	n.Watch(state.signal().Get, func(_, _ uint64) {
+		if v.diffHasAnimatingBubbles(state) {
+			bubbleLoop.Start()
 		}
 	})
 
-	// Smooth scroll-to-comment locator animation driven by n.OnFrame.
-	var locateLoop *n.FrameLoop
+	// Smooth scroll-to-comment locator animation driven by a single component-owned FrameLoop.
 	var lastLocateSeq uint64
-	n.Effect(func() {
-		state.signal().Get()
+	var locateStarted, animStart time.Time
+	var initialized bool
+	var startScroll, targetScroll, lastScroll float64
+	var attempts int
+	const (
+		maxMeasuredLocateAttempts   = 6
+		maxUnmeasuredLocateAttempts = 30
+		maxLocateWait               = 500 * time.Millisecond
+		locateDuration              = 220 * time.Millisecond
+	)
+	locateLoop := n.OnFrame(func(f n.Frame) bool {
+		if !state.Locating || state.LocateSequence != lastLocateSeq {
+			return false
+		}
+		target, ok := state.Diff.TextSelectionScrollTarget()
+		if state.LocateFragment != nil {
+			target, ok = state.Diff.TextFragmentScrollTarget(*state.LocateFragment)
+		}
+		if ok {
+			current := state.Diff.ScrollY()
+			if initialized && math.Abs(current-lastScroll) > 1 {
+				state.Locating = false
+				state.LocateFragment = nil
+				return false
+			}
+			if !initialized {
+				initialized = true
+				startScroll = current
+				targetScroll = target
+				animStart = f.Now
+				if c.Preferences().ReduceMotion {
+					state.Diff.SetScrollY(targetScroll)
+					state.Locating = false
+					state.LocateFragment = nil
+					return false
+				}
+			}
+			p := float64(f.Now.Sub(animStart)) / float64(locateDuration)
+			if p >= 1 {
+				state.Diff.SetScrollY(targetScroll)
+				state.Locating = false
+				state.LocateFragment = nil
+				return false
+			}
+			u := 1 - max(0, p)
+			eased := 1 - u*u*u
+			shown := startScroll + (targetScroll-startScroll)*eased
+			state.Diff.SetScrollY(shown)
+			lastScroll = state.Diff.ScrollY()
+			if math.Abs(shown-targetScroll) < .5 {
+				state.Diff.SetScrollY(targetScroll)
+				state.Locating = false
+				state.LocateFragment = nil
+				return false
+			}
+			return true
+		}
+		attempts++
+		if (viewer.Bounds().H > 0 && attempts >= maxMeasuredLocateAttempts) ||
+			attempts >= maxUnmeasuredLocateAttempts ||
+			f.Now.Sub(locateStarted) >= maxLocateWait {
+			state.Locating = false
+			state.LocateFragment = nil
+			return false
+		}
+		return true
+	})
+	startLocate := func() {
 		if !state.Locating || state.LocateSequence == lastLocateSeq {
 			return
 		}
 		lastLocateSeq = state.LocateSequence
-		if locateLoop != nil {
-			locateLoop.Stop()
-			locateLoop = nil
+		locateStarted = c.Now()
+		initialized = false
+		startScroll, targetScroll, lastScroll = 0, 0, 0
+		attempts = 0
+		locateLoop.Start()
+	}
+	if state.Locating {
+		startLocate()
+	} else {
+		locateLoop.Stop()
+	}
+	n.Watch(state.signal().Get, func(_, _ uint64) {
+		if state.Locating && state.LocateSequence != lastLocateSeq {
+			startLocate()
 		}
-		started := c.Now()
-		var initialized bool
-		var startScroll, targetScroll, lastScroll float64
-		var animStart time.Time
-		attempts := 0
-		const (
-			maxMeasuredLocateAttempts   = 6
-			maxUnmeasuredLocateAttempts = 30
-			maxLocateWait               = 500 * time.Millisecond
-			locateDuration              = 220 * time.Millisecond
-		)
-		locateLoop = n.OnFrame(func(f n.Frame) bool {
-			if !state.Locating || state.LocateSequence != lastLocateSeq {
-				locateLoop = nil
-				return false
-			}
-			target, ok := state.Diff.TextSelectionScrollTarget()
-			if state.LocateFragment != nil {
-				target, ok = state.Diff.TextFragmentScrollTarget(*state.LocateFragment)
-			}
-			if ok {
-				current := state.Diff.ScrollY()
-				if initialized && math.Abs(current-lastScroll) > 1 {
-					state.Locating = false
-					state.LocateFragment = nil
-					locateLoop = nil
-					return false
-				}
-				if !initialized {
-					initialized = true
-					startScroll = current
-					targetScroll = target
-					animStart = f.Now
-					if c.Preferences().ReduceMotion {
-						state.Diff.SetScrollY(targetScroll)
-						state.Locating = false
-						state.LocateFragment = nil
-						locateLoop = nil
-						return false
-					}
-				}
-				p := float64(f.Now.Sub(animStart)) / float64(locateDuration)
-				if p >= 1 {
-					state.Diff.SetScrollY(targetScroll)
-					state.Locating = false
-					state.LocateFragment = nil
-					locateLoop = nil
-					return false
-				}
-				u := 1 - max(0, p)
-				eased := 1 - u*u*u
-				shown := startScroll + (targetScroll-startScroll)*eased
-				state.Diff.SetScrollY(shown)
-				lastScroll = state.Diff.ScrollY()
-				if math.Abs(shown-targetScroll) < .5 {
-					state.Diff.SetScrollY(targetScroll)
-					state.Locating = false
-					state.LocateFragment = nil
-					locateLoop = nil
-					return false
-				}
-				return true
-			}
-			attempts++
-			if (viewer.Bounds().H > 0 && attempts >= maxMeasuredLocateAttempts) ||
-				attempts >= maxUnmeasuredLocateAttempts ||
-				f.Now.Sub(started) >= maxLocateWait {
-				state.Locating = false
-				state.LocateFragment = nil
-				locateLoop = nil
-				return false
-			}
-			return true
-		})
 	})
-	n.OnCleanup(func() {
-		if locateLoop != nil {
-			locateLoop.Stop()
-			locateLoop = nil
+
+	selBoundsSig := n.NewSignal(n.Rect{})
+	viewer.DrawOver(func(_ *n.Painter, _ n.Rect) {
+		var b n.Rect
+		if sel, ok := state.Diff.SelectedText(); ok {
+			b = sel.Bounds
+		}
+		if b != selBoundsSig.Peek() {
+			selBoundsSig.Set(b)
 		}
 	})
 
 	n.Dynamic(func() {
 		state.signal().Get()
+		selBounds := selBoundsSig.Get()
 		selection, ok := state.Diff.SelectedText()
 		draft := state.commentDraft()
 		if !ok || selection.Dragging || state.SuppressSelectionAction || draft != nil && draft.Open || state.Versions.Snapshot.ID == "" {
 			return
 		}
-		bounds, area := selection.Bounds, viewer.Bounds()
+		bounds := selection.Bounds
+		if bounds.H <= 0 {
+			bounds = selBounds
+		}
+		area := viewer.Bounds()
 		if bounds.H <= 0 || bounds.Y < area.Y || bounds.Y+bounds.H > area.Y+area.H {
 			return
 		}
@@ -761,7 +763,7 @@ func (v *View) locateDiffComment(ref app.DraftAttachment) {
 
 func (v *View) flushDiffCommentInsertions() {
 	now := time.Now()
-	if c := n.Current(); c != nil {
+	if c := n.TryCurrent(); c != nil {
 		now = c.Now()
 	}
 	pending := v.pendingCommentInsertions

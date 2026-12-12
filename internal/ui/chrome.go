@@ -82,7 +82,7 @@ func navButtonWithColors(icon *n.SVG, label string, textColor, iconColor s.Color
 	const size = 13
 	return control(8).Style(s.Width(s.Fill), s.Height(28), s.PaddingEnd(sidebarMetadataInset), s.Justify(s.Start), s.Radius(8)).Label(label).Children(func() {
 		n.Row().Style(s.Gap(sidebarIconLabelGap), s.Align(s.Baseline)).Children(func() {
-			font := n.Font{Family: c.Theme().Font, Size: size, Weight: 400}
+			font := n.Font{Family: n.Untrack(c.Theme).Font, Size: size, Weight: 400}
 			inlineSymbol(icon, label, font, 16, iconColor).Style(s.Width(sidebarIconColumnWidth), s.TextAlign(s.Center))
 			n.Text(label).Style(s.FontSize(size), s.FixedLineHeight(20), s.SingleLine(true), s.TextColor(textColor))
 		})

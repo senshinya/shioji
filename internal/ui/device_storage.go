@@ -281,7 +281,7 @@ func (v *View) storageGroup(t *n.Theme, title string, s *deviceStorageState, ava
 						captionColor = style.Palette.Text
 					}
 					text := n.Text(caption).Key("caption").Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(captionColor))
-					if !c.Preferences().ReduceMotion {
+					if !n.Untrack(c.Preferences).ReduceMotion {
 						text.ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
 					}
 				})
@@ -297,7 +297,7 @@ func (v *View) storageGroup(t *n.Theme, title string, s *deviceStorageState, ava
 func storageValue(t *n.Theme, value string) n.Element {
 	c := n.Current()
 	e := n.Text(value).Style(style.FontSize(12), style.FixedLineHeight(20), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
-	if !c.Preferences().ReduceMotion {
+	if !n.Untrack(c.Preferences).ReduceMotion {
 		e.ContentTransition(n.ContentTransition{Numeric: true, Animation: motionAnimation(260 * time.Millisecond)})
 	}
 	return e

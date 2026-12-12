@@ -29,8 +29,10 @@ func TestManualCompactionKeepsClearanceAboveComposer(t *testing.T) {
 			d.Session.Status = "running"
 			m.Snapshot.Sessions[0] = d.Session
 			m.Details["s"] = d
-			ui := n.NewTester(New(m, nil, "").View, 1240, 820)
+			v := New(m, nil, "")
+			ui := n.NewTester(v.View, 1240, 820)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			check := func(label, phase string) float32 {
 				saveNativeSkillImage(t, ui, fmt.Sprintf("manual-compaction-dark-%v-%s.png", dark, phase))
@@ -52,6 +54,7 @@ func TestManualCompactionKeepsClearanceAboveComposer(t *testing.T) {
 			d.Turns[0].Status, d.Session.Status = "completed", "completed"
 			m.Snapshot.Sessions[0] = d.Session
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			completed := check("上下文已压缩", "completed")
@@ -89,6 +92,7 @@ func TestCompactionContinuationTranscriptSpacing(t *testing.T) {
 					d.Items[0].Final, d.Items[0].Status, d.Items[0].Name = true, "completed", "上下文已压缩"
 					d.Items = append(d.Items, domain.Item{ID: "reply", Kind: "assistant", TurnID: "t", Text: "继续回复"})
 					v.Model.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 				}
 				if dir != "" {

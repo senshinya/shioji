@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -32,8 +33,9 @@ func workspaceToolFixture(t *testing.T) (*View, *n.Tester) {
 			v.editWorkspace(w)
 		}
 	}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Width(800).Height(650).Children(func() { v.workspaceSettingsView(c, c.Theme()) })
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(800), s.Height(650)).Children(func() { v.workspaceSettingsView(c.Theme()) })
 	}, 850, 700)
 	ui.Advance(time.Second)
 	if err := ui.Click("MCP"); err != nil {
@@ -57,6 +59,7 @@ func TestWorkspaceToolsNavigation(t *testing.T) {
 	}
 	body, _ := json.Marshal(workspaceToolCatalog())
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("已配置") || ui.HasText("已连接") {
@@ -79,6 +82,7 @@ func TestWorkspaceToolsNavigation(t *testing.T) {
 	u := v.workspaceToolsFor(v.workspaceEditor, "custom")
 	u.query = "Context7"
 	v.workspaceEditor.Workspace.Name = "unsaved"
+	v.Sync()
 	ui.Frame()
 	if err := ui.Click("在设备设置中管理 MCP"); err != nil {
 		t.Fatal(err)
@@ -142,6 +146,7 @@ func TestWorkspaceToolsHistoryContextChangeRejectsOldObservation(t *testing.T) {
 	v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, domain.Session{ID: "inspected", WorkspaceID: "w", HarnessID: "custom", ThreadID: "old-source", Context: domain.LaunchContext{CWD: "/owning/project"}})
 	u := v.workspaceToolsFor(v.workspaceEditor, "custom")
 	v.selectWorkspaceToolScope(u, "inspected", "")
+	v.Sync()
 	ui.Frame()
 	old := welcomeJob(t, v.Controller, "runtime.tools.inspect")
 	for i := range v.Model.Snapshot.Sessions {
@@ -149,6 +154,7 @@ func TestWorkspaceToolsHistoryContextChangeRejectsOldObservation(t *testing.T) {
 			v.Model.Snapshot.Sessions[i].ThreadID = "new-source"
 		}
 	}
+	v.Sync()
 	ui.Frame()
 	body, _ := json.Marshal(workspaceToolCatalog())
 	old.Apply(v.Model, body, nil)
@@ -172,6 +178,7 @@ func TestWorkspaceToolsManagementRequiresActualTargetCapability(t *testing.T) {
 	body, _ := json.Marshal(catalog)
 	job.Apply(v.Model, body, nil)
 	v.deviceState("local").Readiness.Harnesses[0].Capabilities.ToolServices = false
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("在设备设置中管理 MCP"); ok {

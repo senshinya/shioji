@@ -20,6 +20,7 @@ func TestLatestControlTextInkIsCenteredInCapsule(t *testing.T) {
 					}
 					ui.SetDark(dark)
 					latestMotionPhase(v, phase)
+					v.Sync()
 					ui.Frame()
 					ui.Advance(time.Second)
 					button, _ := ui.Find("回到最新")

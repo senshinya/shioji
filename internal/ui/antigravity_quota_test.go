@@ -27,6 +27,7 @@ func TestAntigravityHistoryQuotaUsesComposerNotice(t *testing.T) {
 	detail.Turns = []domain.Turn{{ID: "quota", Order: 1, Status: domain.ExecutionCompleted, CompletedAt: &completed}}
 	detail.Items = []domain.Item{{ID: "reply", Kind: "assistant", TurnID: "quota", Order: 1, Final: true, Text: "已保留的回复正文。\n" + warning + "\n"}}
 	m.Details[session.ID] = detail
+	v.Sync()
 	tester.Frame()
 	tester.Advance(100 * time.Millisecond)
 	opening, _ := tester.Find("消息编辑区")
@@ -81,6 +82,7 @@ func TestAntigravityHistoryQuotaUsesComposerNotice(t *testing.T) {
 	detail.Turns = append(detail.Turns, domain.Turn{ID: "retry", Order: 2, Status: domain.ExecutionRunning})
 	detail.Session.Status = domain.ExecutionRunning
 	m.Details[session.ID] = detail
+	v.Sync()
 	tester.Frame()
 	tester.Advance(100 * time.Millisecond)
 	closing, _ := tester.Find("消息编辑区")

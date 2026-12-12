@@ -99,10 +99,10 @@ func (v *View) customProfileFields(t *n.Theme, state *app.DeviceState, e *device
 					v.loadProfileModels(state, p)
 				}
 			})
-			n.Effect(func() {
-				ep := endpointSig.Get()
-				cr := credSig.Get()
-				if p.modelEndpoint != ep || p.modelCredential != cr {
+			n.Watch(func() [2]string {
+				return [2]string{endpointSig.Get(), credSig.Get()}
+			}, func(vals, _ [2]string) {
+				if p.modelEndpoint != vals[0] || p.modelCredential != vals[1] {
 					if openSig.Peek() {
 						openSig.Set(false)
 					}
@@ -256,8 +256,9 @@ func profileIconView(value string, size float32, color s.Color) n.Element {
 	if picture := app.AgentProfileIconImage(value); picture != nil {
 		return n.Image(n.NewBitmap(picture)).Fit(n.Contain).Style(s.Width(size), s.Height(size))
 	}
-	if _, branded := assets.HarnessBrandColor(value, c.Theme().Dark); branded || value == "antigravity" {
-		return renderColoredHarnessIcon(c.Theme(), value, size)
+	theme := n.Untrack(c.Theme)
+	if _, branded := assets.HarnessBrandColor(value, theme.Dark); branded || value == "antigravity" {
+		return renderColoredHarnessIcon(theme, value, size)
 	}
 	return n.Icon(harnessIcon(domain.HarnessDescriptor{Icon: value})).Style(s.Width(size), s.Height(size), s.TextColor(color))
 }

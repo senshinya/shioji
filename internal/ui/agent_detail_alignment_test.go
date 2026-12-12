@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -73,9 +74,10 @@ func TestAgentDetailPagesAlignmentForCodexAndAntigravity(t *testing.T) {
 			e := agentEditor(state.Readiness.Harnesses)
 			e.edit(tc.info)
 			e.draft.login = true
-			ui := n.NewTester(func(c *n.Context) {
-				n.Column(c).FillWidth().FillHeight().Background(c.Theme().Surface).Children(func() {
-					v.deviceAgentPage(c, c.Theme(), "local", "本机", state, e, tc.info)
+			ui := n.NewTester(func() {
+				c := n.Current()
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() {
+					v.deviceAgentPage(c.Theme(), "local", "本机", state, e, tc.info)
 				})
 			}, 950, 670)
 			ui.SetDark(tc.dark)
@@ -194,11 +196,13 @@ func TestAgentDetailAndProfileAlignmentForClaudeCode(t *testing.T) {
 		if openLogin {
 			e.draft.login = true
 		}
-		ui := n.NewTester(func(c *n.Context) {
-			n.Column(c).FillWidth().FillHeight().Background(c.Theme().Surface).Children(func() {
-				v.deviceAgentPage(c, c.Theme(), "local", "本机", state, e, info)
+		ui := n.NewTester(func() {
+			c := n.Current()
+			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() {
+				v.deviceAgentPage(c.Theme(), "local", "本机", state, e, info)
 			})
 		}, 950, 670)
+		v.Sync()
 		ui.Advance(time.Second)
 		return m, v, ui
 	}
@@ -248,6 +252,7 @@ func TestAgentDetailAndProfileAlignmentForClaudeCode(t *testing.T) {
 			},
 		},
 	}
+	vWait.Sync()
 	uiWait.Frame()
 	uiWait.Advance(time.Second)
 	openBtn, okBtn := uiWait.Find("打开授权页")
@@ -269,11 +274,13 @@ func TestAgentDetailAndProfileAlignmentForClaudeCode(t *testing.T) {
 	e := agentEditor([]domain.HarnessInfo{claudeUnauth})
 	p := &deviceProfileEditor{key: "local", device: v.signInDevice("local"), agentChoice: domain.AgentClaude}
 	p.selectAgent(claudeUnauth)
-	uiProfile := n.NewTester(func(c *n.Context) {
-		n.Column(c).FillWidth().FillHeight().Background(c.Theme().Surface).Children(func() {
-			v.deviceProfilePage(c, c.Theme(), "local", "本机", state, e, p)
+	uiProfile := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() {
+			v.deviceProfilePage(c.Theme(), "local", "本机", state, e, p)
 		})
 	}, 920, 640)
+	v.Sync()
 	uiProfile.Advance(time.Second)
 	methodVal, okMethod := uiProfile.Find("浏览器授权")
 	hintText, okHint := uiProfile.Find("将在浏览器中打开授权页。")
@@ -298,6 +305,7 @@ func TestAgentDetailAndProfileAlignmentForClaudeCode(t *testing.T) {
 			},
 		},
 	}
+	v.Sync()
 	uiProfile.Frame()
 	uiProfile.Advance(time.Second)
 	profileCode, okProfCode := uiProfile.Find("授权码")

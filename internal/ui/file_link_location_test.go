@@ -50,6 +50,7 @@ func TestFileLinksRevealSourceLine(t *testing.T) {
 			if tc.origin == "document" {
 				if tc.markdown {
 					v.attachmentPreview.Text = "[跳到实现](../notes.md" + tc.suffix + ")"
+					v.Sync()
 					ui.Frame()
 				}
 			} else {
@@ -64,6 +65,7 @@ func TestFileLinksRevealSourceLine(t *testing.T) {
 				}
 				d.Items[0].Final = true
 				v.Model.Details[v.Model.SessionID] = d
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 			}
@@ -77,6 +79,7 @@ func TestFileLinksRevealSourceLine(t *testing.T) {
 			}
 			if tc.name == "retry" {
 				v.Model.Connected = false
+				v.Sync()
 			}
 			record := os.Getenv("SHIOJI_FILE_LINE_EVIDENCE") != "" && tc.name == "colon"
 			if record {
@@ -85,7 +88,7 @@ func TestFileLinksRevealSourceLine(t *testing.T) {
 					saveFileLineEvidence(t, ui, fmt.Sprintf("frames/frame-%03d", frame))
 				}
 			}
-			ui.ClickAt(link.X+5, link.Y+link.H/2)
+			ui.ClickAt(n.Point{X: link.X + 5, Y: link.Y + link.H/2})
 			if record {
 				for frame := 15; frame < 75; frame++ {
 					ui.Advance(time.Second / 30)
@@ -94,6 +97,7 @@ func TestFileLinksRevealSourceLine(t *testing.T) {
 			}
 			if tc.name == "retry" {
 				v.Model.Connected = true
+				v.Sync()
 				if err := ui.Click("重试"); err != nil {
 					t.Fatal(err)
 				}
@@ -123,7 +127,7 @@ func TestFileLinksRevealSourceLine(t *testing.T) {
 			if y < 0 || y > float64(r.H-18) {
 				t.Fatal("target line is outside viewport", y, r)
 			}
-			ui.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, 180)
+			ui.Scroll(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, 180)
 			ui.Advance(time.Second)
 			scrolled := p.Reader.ScrollY()
 			ui.Advance(time.Second)

@@ -47,8 +47,9 @@ func TestWorkspaceToolsNativeAppearance(t *testing.T) {
 				if width == 850 {
 					height = 600
 				}
-				ui := n.NewTester(v.View, width, height)
+				ui := n.NewTester(v.View, float32(width), float32(height))
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Advance(time.Second)
 				if !ui.HasText("filesystem") {
 					t.Fatal("native page absent", ui.Texts())
@@ -89,6 +90,7 @@ func TestWorkspaceToolsNativeAppearance(t *testing.T) {
 						u.catalog.Entries[i].Configuration = &domain.ToolServiceConfiguration{Enabled: false}
 					}
 				}
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				if !ui.HasText("树笔记") || !ui.HasText("已停用") {
@@ -97,6 +99,7 @@ func TestWorkspaceToolsNativeAppearance(t *testing.T) {
 				saveNativeSkillImage(t, ui, name+"-partial-detail.png")
 				u.detailID = "source-project"
 				u.catalog.Entries[0].ConfigurationPath = "/Users/shinya/Projects/红黑树与边界条件/very-long-workspace-directory/another-long-nested-folder/project-configuration/.codex/config.toml"
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				if !ui.HasText(u.catalog.Entries[0].ConfigurationPath) {

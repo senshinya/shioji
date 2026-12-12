@@ -16,18 +16,27 @@ import (
 
 func (v *View) welcomeWorkspace(t *n.Theme, f *welcomeFlow) {
 	c := n.Current()
-	owner := v.Model.ConnectionDeviceID(f.key)
-	if owner != "" && f.workspaceOwner != owner {
-		if f.workspaceOwner != "" {
-			if f.workspaceDrafts == nil {
-				f.workspaceDrafts = map[string]welcomeWorkspaceInput{}
+	syncOwner := func() string {
+		owner := v.Model.ConnectionDeviceID(f.key)
+		if owner != "" && f.workspaceOwner != owner {
+			if f.workspaceOwner != "" {
+				if f.workspaceDrafts == nil {
+					f.workspaceDrafts = map[string]welcomeWorkspaceInput{}
+				}
+				f.workspaceDrafts[f.workspaceOwner] = welcomeWorkspaceInput{f.workspace, f.name, f.directory, append([]welcomeDirectory(nil), f.directories...), f.nextDirectory}
+				draft := f.workspaceDrafts[owner]
+				f.workspace, f.name, f.directory, f.directories, f.nextDirectory = draft.workspace, draft.name, draft.directory, draft.directories, draft.nextDirectory
 			}
-			f.workspaceDrafts[f.workspaceOwner] = welcomeWorkspaceInput{f.workspace, f.name, f.directory, append([]welcomeDirectory(nil), f.directories...), f.nextDirectory}
-			draft := f.workspaceDrafts[owner]
-			f.workspace, f.name, f.directory, f.directories, f.nextDirectory = draft.workspace, draft.name, draft.directory, draft.directories, draft.nextDirectory
+			f.workspaceOwner = owner
 		}
-		f.workspaceOwner = owner
+		return owner
 	}
+	owner := syncOwner()
+	n.Watch(func() [2]uint64 {
+		return [2]uint64{v.signals().welcomeRev.Get(), v.signals().devicesRev.Get()}
+	}, func(_, _ [2]uint64) {
+		syncOwner()
+	})
 	directoryDisabledFn := func() bool {
 		_ = v.signals().welcomeRev.Get()
 		_ = v.signals().devicesRev.Get()

@@ -13,6 +13,120 @@ const indicatorHandoffDuration = conversationui.IndicatorHandoffDuration
 // indicatorHandoff aliases the unified cross-platform conversationui.IndicatorHandoff.
 type indicatorHandoff = conversationui.IndicatorHandoff
 
+// persistentAnim stores an animation's trajectory in plain Go state so a
+// component that remounts across n.DynamicOn branches can bind a fresh live
+// *n.Animated owned by the current scope without losing progress or leaking a
+// disposed FrameLoop.
+type persistentAnim struct {
+	from, to float32
+	start    time.Time
+	dur      time.Duration
+	ease     n.Easing
+	inited   bool
+}
+
+func newPersistentAnim(initial float32) persistentAnim {
+	return persistentAnim{from: initial, to: initial, inited: true}
+}
+
+func (p *persistentAnim) value(now time.Time, reduce bool) float32 {
+	if !p.inited || reduce || p.dur <= 0 || p.from == p.to {
+		return p.to
+	}
+	elapsed := now.Sub(p.start)
+	if elapsed <= 0 {
+		return p.from
+	}
+	if elapsed >= p.dur {
+		return p.to
+	}
+	u := float32(elapsed) / float32(p.dur)
+	ease := p.ease
+	if ease == nil {
+		ease = n.EaseOut
+	}
+	return p.from + (p.to-p.from)*ease(u)
+}
+
+func (p *persistentAnim) jump(v float32, now time.Time) {
+	p.from, p.to, p.start, p.dur, p.inited = v, v, now, 0, true
+}
+
+func (p *persistentAnim) animate(target float32, now time.Time, anim n.Animation, reduce bool) {
+	if !p.inited {
+		p.jump(target, now)
+		return
+	}
+	if reduce || anim.Duration <= 0 {
+		p.jump(target, now)
+		return
+	}
+	if p.to == target && (p.dur == 0 || now.Sub(p.start) < p.dur) {
+		return
+	}
+	cur := p.value(now, false)
+	if cur == target {
+		p.jump(target, now)
+		return
+	}
+	p.from = cur
+	p.to = target
+	p.start = now
+	p.dur = anim.Duration
+	p.ease = anim.Ease
+}
+
+func (p *persistentAnim) bind(c *n.Context, reduce bool) *n.Animated {
+	now := c.Now()
+	cur := p.value(now, reduce)
+	ease := p.ease
+	if ease == nil {
+		ease = n.EaseOut
+	}
+	rem := time.Duration(0)
+	if !reduce && p.dur > 0 && p.from != p.to {
+		elapsed := now.Sub(p.start)
+		if elapsed < p.dur {
+			rem = p.dur - max(0, elapsed)
+		}
+	}
+	a := n.NewAnimated(cur, n.Animation{Duration: max(rem, time.Millisecond), Ease: ease})
+	if rem > 0 && cur != p.to {
+		a.Animate(p.to, n.Animation{Duration: rem, Ease: ease})
+	}
+	return a
+}
+
+// handoffProgressSignals returns reactive [0, 1] label and spatial glide
+// progress getters driven by n.OnFrame in the current component scope.
+func (v *View) handoffProgressSignals(fh *indicatorHandoff) (labelU func() float32, glideU func() float32) {
+	c := n.Current()
+	reduce := n.Untrack(c.Preferences).ReduceMotion
+	if fh == nil || reduce {
+		return func() float32 { return 1 }, func() float32 { return 1 }
+	}
+	now := c.Now()
+	lInit := fh.LabelFraction(now, false)
+	gInit := fh.GlideFraction(now, false)
+	lSig := n.NewSignal(lInit)
+	gSig := n.NewSignal(gInit)
+	if lInit < 1 || gInit < 1 {
+		n.OnFrame(func(f n.Frame) bool {
+			if n.Untrack(c.Preferences).ReduceMotion {
+				lSig.Set(1)
+				gSig.Set(1)
+				return false
+			}
+			lu := fh.LabelFraction(f.Now, false)
+			gu := fh.GlideFraction(f.Now, false)
+			lSig.Set(lu)
+			gSig.Set(gu)
+			return lu < 1 || gu < 1
+		})
+	}
+	return lSig.Get, gSig.Get
+}
+
 func (v *View) activeIndicatorHandoff(key string) (*indicatorHandoff, float32) {
 	if v.toolArrivals == nil || v.reduceMotion {
 		return nil, 1
@@ -37,7 +151,7 @@ func indicatorCrossfadeWidth(outW, inW, u float32) float32 {
 // renderIndicatorHandoffLabel crossfades an outgoing status label into the
 // incoming label inside a non-clipping animated width box so any adjacent
 // elapsed clock stays opaque and glides smoothly to its new x position.
-func (v *View) renderIndicatorHandoffLabel(t *n.Theme, outLabel string, u float32, incomingLabel string, incoming func()) {
+func (v *View) renderIndicatorHandoffLabel(t *n.Theme, outLabel string, u func() float32, incomingLabel string, incoming func()) {
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 	outW := v.singleLineTextWidth(outLabel, font)
 	inW := v.singleLineTextWidth(incomingLabel, font)
@@ -47,8 +161,8 @@ func (v *View) renderIndicatorHandoffLabel(t *n.Theme, outLabel string, u float3
 // renderIndicatorHandoffBox crossfades outLabel into an arbitrary incoming
 // single-line subtree of width inW using the unified cross-platform
 // conversationui.IndicatorCrossfadeBox component.
-func (v *View) renderIndicatorHandoffBox(_ *n.Theme, outLabel string, outW, inW, u float32, incoming func()) {
-	conversationui.IndicatorCrossfadeBox(20, outW, inW, func() float32 { return u }, incoming, func(outAlpha func() float32) {
+func (v *View) renderIndicatorHandoffBox(_ *n.Theme, outLabel string, outW, inW float32, u func() float32, incoming func()) {
+	conversationui.IndicatorCrossfadeBox(20, outW, inW, u, incoming, func(outAlpha func() float32) {
 		n.Text(outLabel).Key("handoff-out").Style(
 			s.FontSize(transcriptCaptionSize),
 			s.FixedLineHeight(20),
@@ -65,9 +179,13 @@ func (v *View) renderIndicatorHandoffBox(_ *n.Theme, outLabel string, outW, inW,
 
 // animatedStatusLabelSlot renders a single-line status caption using the
 // unified cross-platform conversationui.IndicatorAnimatedLabelSlot component.
-func (v *View) animatedStatusLabelSlot(t *n.Theme, boxKey, textKey, label string, textColor s.Color, animDuration time.Duration, handoffKey string, fh *indicatorHandoff, fhU float32) (settled bool) {
+func (v *View) animatedStatusLabelSlot(t *n.Theme, boxKey, textKey, label string, textColor s.Color, animDuration time.Duration, handoffKey string, fh *indicatorHandoff, fhU func() float32) (settled bool) {
 	fromLabel := fh.FromLabel()
-	hasLabelHandoff := fh != nil && fromLabel != "" && fromLabel != label && fhU < 1
+	initU := float32(1)
+	if fhU != nil {
+		initU = n.Untrack(fhU)
+	}
+	hasLabelHandoff := fh != nil && fromLabel != "" && fromLabel != label && initU < 1
 	if fh != nil && fromLabel == label {
 		// Clear only the label crossfade; preserve any active spatial glide!
 		fh.ClearLabel()
@@ -102,6 +220,10 @@ func (v *View) animatedStatusLabelSlot(t *n.Theme, boxKey, textKey, label string
 // indicatorIconCrossfade renders a settled icon and live green dot in the same
 // marker slot via the unified conversationui.IndicatorIconCrossfadeSlot.
 func indicatorIconCrossfade(settledIcon *n.SVG, label string, font n.Font, iconColor, dotColor s.Color, settledAlpha, liveWeight float32, pulse bool, phase time.Time, glideFn ...func(n.Rect) s.Transform) {
+	indicatorIconCrossfadeReactive(settledIcon, label, font, iconColor, dotColor, func() float32 { return settledAlpha }, func() float32 { return liveWeight }, pulse, phase, glideFn...)
+}
+
+func indicatorIconCrossfadeReactive(settledIcon *n.SVG, label string, font n.Font, iconColor, dotColor s.Color, settledAlpha, liveWeight func() float32, pulse bool, phase time.Time, glideFn ...func(n.Rect) s.Transform) {
 	var fn func(n.Rect) s.Transform
 	if len(glideFn) > 0 {
 		fn = glideFn[0]
@@ -110,9 +232,9 @@ func indicatorIconCrossfade(settledIcon *n.SVG, label string, font n.Font, iconC
 		transcriptGlyphSlot,
 		20,
 		6,
-		func() float32 { return settledAlpha },
+		settledAlpha,
 		nil,
-		func() float32 { return liveWeight },
+		liveWeight,
 		func(a func() float32) {
 			transcriptSymbol(settledIcon, label, font, iconColor).Style(s.Opacity(a))
 		},
@@ -129,11 +251,11 @@ func indicatorIconCrossfade(settledIcon *n.SVG, label string, font n.Font, iconC
 // via the turn-level IndicatorShimmerGate (immune to first-mount AnimateTo jumps).
 func (v *View) smoothedIndicatorShimmer(line n.Element, started time.Time, highlight s.Color, weight float32, suspend bool) {
 	c := n.Current()
-	if c.Preferences().ReduceMotion || weight <= 0 {
+	if n.Untrack(c.Preferences).ReduceMotion || weight <= 0 {
 		return
 	}
 	apply := func(now time.Time) bool {
-		gain, animating := v.indicatorState.Shimmer.Sample(now, suspend, c.Preferences().ReduceMotion)
+		gain, animating := v.indicatorState.Shimmer.Sample(now, suspend, n.Untrack(c.Preferences).ReduceMotion)
 		effective := weight * gain
 		if effective > 0.01 {
 			shimmerToolStatus(line, started, highlight, effective)

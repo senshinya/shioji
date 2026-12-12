@@ -359,7 +359,14 @@ func (v *View) agentHooks(t *n.Theme, key string, e *deviceAgentEditor, info dom
 		v.signals().hooksRev.Get()
 		return toolServiceDraftCurrent(e, info.ID)
 	}, func() {
-		v.managedHooksView(t, v.hookManagementFor(key, info.ID, "", ""))
+		n.DynamicOn(func() *hookManagementUI {
+			_ = v.signals().devicesRev.Get()
+			_ = v.signals().hooksRev.Get()
+			_ = v.signals().sidebarRev.Get()
+			return v.hookManagementFor(key, info.ID, "", "")
+		}, func(u *hookManagementUI) {
+			v.managedHooksView(t, u)
+		})
 	}, func() {
 		n.Text("保存配置后查看 Hooks").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 	})
@@ -408,7 +415,14 @@ func (v *View) workspaceHooks(t *n.Theme, e *workspaceEditor) {
 				v.choiceMenu(t, "workspace-hooks-agent", ghost(label).Style(style.Height(28), style.FontSize(12)), choices)
 			})
 		}
-		v.managedHooksView(t, v.hookManagementFor(e.Connection, e.Harness, e.Workspace.ID, ""))
+		n.DynamicOn(func() *hookManagementUI {
+			_ = v.signals().devicesRev.Get()
+			_ = v.signals().hooksRev.Get()
+			_ = v.signals().sidebarRev.Get()
+			return v.hookManagementFor(e.Connection, e.Harness, e.Workspace.ID, "")
+		}, func(u *hookManagementUI) {
+			v.managedHooksView(t, u)
+		})
 	})
 }
 
@@ -428,8 +442,8 @@ func (v *View) hookFeedback(_ *n.Theme, u *hookManagementUI) {
 		return message
 	}
 	retained := n.NewSignal(n.Untrack(currentMessage))
-	n.Effect(func() {
-		if msg := currentMessage(); msg != "" {
+	n.Watch(currentMessage, func(msg, _ string) {
+		if msg != "" {
 			retained.Set(msg)
 		}
 	})

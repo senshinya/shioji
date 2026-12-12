@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -24,12 +25,14 @@ func TestToolTitlesBashDescriptionFirstCopiesAndShowsCommand(t *testing.T) {
 			{Kind: "text", Text: "M internal/ui/content.go"},
 		},
 	}
-	ui := n.NewTester(func(c *n.Context) {
-		theme := applyAppearance(c, v.Model.Preferences.Normalized())
-		n.Column(c).Fill().Padding(20).Background(theme.Background).Children(func() {
-			v.item(c, theme, item)
+	ui := n.NewTester(func() {
+		theme := applyAppearance(v.Model.Preferences.Normalized())
+		// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Background(theme.Background)).Children(func() {
+			v.item(theme, item)
 		})
 	}, 640, 260)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	if !ui.HasText("检查当前仓库状态") {
@@ -42,7 +45,7 @@ func TestToolTitlesBashDescriptionFirstCopiesAndShowsCommand(t *testing.T) {
 	if err := ui.RightClick("检查当前仓库状态"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ui.ChooseMenuItem("复制命令"); err != nil {
+	if err := ui.Click("复制命令"); err != nil {
 		t.Fatal(err)
 	}
 	if got := ui.Clipboard(); got != "git status -sb" {
@@ -70,12 +73,13 @@ func TestToolTitlesSilenceCompletedAndPreserveNonCompletedStatuses(t *testing.T)
 		{ID: "failed-cmd", Kind: "tool", Presentation: "command", Name: "go test ./...", Status: "failed", ExitCode: &exitCode, Final: true},
 		{ID: "declined-mcp", Kind: "tool", Presentation: "mcp", Name: "mcp__github__list_prs", Text: `{"repo":"shioji"}`, Status: "declined", Final: true},
 	}
-	ui := n.NewTester(func(c *n.Context) {
-		theme := applyAppearance(c, v.Model.Preferences.Normalized())
-		n.Column(c).Fill().Padding(20).Gap(6).Background(theme.Background).Children(func() {
+	ui := n.NewTester(func() {
+		theme := applyAppearance(v.Model.Preferences.Normalized())
+		// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(6), s.Background(theme.Background)).Children(func() {
 			for _, it := range items {
-				n.Column(c.Key(it.ID)).FillWidth().Children(func() {
-					v.item(c, theme, it)
+				n.Column().Key(it.ID).Style(s.Width(s.Fill)).Children(func() {
+					v.item(theme, it)
 				})
 			}
 		})
@@ -114,6 +118,7 @@ func TestToolGroupDisambiguatesDuplicateFilenames(t *testing.T) {
 
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1100, 760)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	// Tool group header keeps its completion receipt.
@@ -146,12 +151,14 @@ func TestToolTitlesCodexCommandActionsRenderAndCopyCommand(t *testing.T) {
 			{Type: "read", Name: "registry.go", Path: "/fixture/shioji/device/registry.go"},
 		},
 	}
-	ui := n.NewTester(func(c *n.Context) {
-		theme := applyAppearance(c, v.Model.Preferences.Normalized())
-		n.Column(c).Fill().Padding(20).Background(theme.Background).Children(func() {
-			v.item(c, theme, item)
+	ui := n.NewTester(func() {
+		theme := applyAppearance(v.Model.Preferences.Normalized())
+		// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Background(theme.Background)).Children(func() {
+			v.item(theme, item)
 		})
 	}, 640, 260)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	if !ui.HasText("读取 registry.go") {
@@ -160,7 +167,7 @@ func TestToolTitlesCodexCommandActionsRenderAndCopyCommand(t *testing.T) {
 	if err := ui.RightClick("读取 registry.go"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ui.ChooseMenuItem("复制命令"); err != nil {
+	if err := ui.Click("复制命令"); err != nil {
 		t.Fatal(err)
 	}
 	if got := ui.Clipboard(); got != rawCmd {

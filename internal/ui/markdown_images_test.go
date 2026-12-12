@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/app"
@@ -58,6 +59,7 @@ func TestMarkdownImagesOpenOwningWorkerPreview(t *testing.T) {
 				d := v.Model.Details[v.Model.SessionID]
 				d.Items = []domain.Item{{ID: "image-reply", Kind: "assistant", Text: text, Final: true}}
 				v.Model.Details[v.Model.SessionID] = d
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				label := "预览图片：流程图亮暗对照"
@@ -77,7 +79,7 @@ func TestMarkdownImagesOpenOwningWorkerPreview(t *testing.T) {
 					t.Fatal("missing Markdown image description", ui.Texts())
 				}
 				saveNativeSkillImage(t, ui, fmt.Sprintf("image-entry-dark-%v-inline-%v.png", dark, inline))
-				ui.ClickAt(r.X+5, r.Y+r.H/2)
+				ui.ClickAt(n.Point{X: r.X + 5, Y: r.Y + r.H/2})
 				waitNative(t, ui, func() bool {
 					return v.attachmentPreview != nil && v.attachmentPreview.SourcePath == path || v.fileLink != nil && !v.fileLink.loading
 				})
@@ -110,6 +112,7 @@ func TestMarkdownImageRetryAndSessionLifetime(t *testing.T) {
 	d := v.Model.Details[v.Model.SessionID]
 	d.Items = []domain.Item{{ID: "missing-image", Kind: "assistant", Text: "![尚未写入的图片](docs/later.png)", Final: true}}
 	v.Model.Details[v.Model.SessionID] = d
+	v.Sync()
 	ui.Frame()
 	waitNative(t, ui, func() bool { return ui.HasText("图片加载失败") })
 	if !ui.HasText("重试图片") {
@@ -141,6 +144,7 @@ func TestMarkdownImageRetryAndSessionLifetime(t *testing.T) {
 	}
 	cache := v.markdownImages
 	v.Model.SessionID = ""
+	v.Sync()
 	ui.Frame()
 	if cache.ctx.Err() == nil || v.markdownImages == cache || len(cache.entries) != 0 {
 		t.Fatal("session switch retained the old image transfer scope")
@@ -157,31 +161,39 @@ func TestMarkdownImagePendingDestinationCannotOpen(t *testing.T) {
 		t.Run(prefix, func(t *testing.T) {
 			var opened []string
 			options := markdown.Options{OnLink: func(dest string) { opened = append(opened, dest) }, Reveal: &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}}
-			source := prefix + "![还未完成](/device/comparison"
-			ui := n.NewTester(func(c *n.Context) {
-				markdown.Stream(c, source, &options).FillWidth()
+			source := n.NewSignal(prefix + "![还未完成](/device/comparison")
+			ui := n.NewTester(func() {
+				markdown.Stream(source, false, &options).Style(s.Width(s.Fill))
 			}, 640, 240)
 			ui.Advance(time.Second)
 			label := "还未完成"
 			if prefix != "" {
-				label = "[还未完成]"
+				label = prefix + "[还未完成]"
 			}
 			r, ok := ui.Find(label)
 			if !ok {
 				t.Fatal("missing streamed image", ui.Texts())
 			}
-			ui.ClickAt(r.X+5, r.Y+r.H/2)
+			hit := n.Point{X: r.X + 5, Y: r.Y + r.H/2}
+			if prefix != "" {
+				hit.X = r.X + 55
+			}
+			ui.ClickAt(hit)
 			if len(opened) != 0 {
 				t.Fatal("incomplete streamed image opened a partial destination", opened)
 			}
-			source += ".png)"
+			source.Set(source.Peek() + ".png)")
 			ui.Frame()
 			ui.Advance(time.Second)
 			r, ok = ui.Find(label)
 			if !ok {
 				t.Fatal("completed image disappeared")
 			}
-			ui.ClickAt(r.X+5, r.Y+r.H/2)
+			hit = n.Point{X: r.X + 5, Y: r.Y + r.H/2}
+			if prefix != "" {
+				hit.X = r.X + 55
+			}
+			ui.ClickAt(hit)
 			if len(opened) != 1 || opened[0] != "/device/comparison.png" {
 				t.Fatal("completed streaming image did not become actionable", opened)
 			}
@@ -197,8 +209,8 @@ func TestMarkdownLoadedImageKeepsItsSizeAndOpens(t *testing.T) {
 		LoadImage: func(string) (n.ImageSource, error) { return bitmap, nil },
 		OnLink:    func(dest string) { opened = dest },
 	}
-	ui := n.NewTester(func(c *n.Context) {
-		markdown.View(c, "![已加载图片](comparison.png)", &options).FillWidth()
+	ui := n.NewTester(func() {
+		markdown.View("![已加载图片](comparison.png)", &options).Style(s.Width(s.Fill))
 	}, 320, 240)
 	waitNative(t, ui, func() bool {
 		r, ok := ui.Find("已加载图片")
@@ -208,7 +220,7 @@ func TestMarkdownLoadedImageKeepsItsSizeAndOpens(t *testing.T) {
 	if r.W > 320 || math.Abs(float64(r.W-2*r.H)) > 1 {
 		t.Fatal("interactive wrapper changed the loaded image aspect ratio or exceeded the view", r)
 	}
-	ui.ClickAt(r.X+5, r.Y+r.H/2)
+	ui.ClickAt(n.Point{X: r.X + 5, Y: r.Y + r.H/2})
 	if opened != "comparison.png" {
 		t.Fatal("loaded image lost its destination", opened)
 	}

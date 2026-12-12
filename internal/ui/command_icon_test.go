@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"os"
 	"testing"
@@ -12,11 +13,12 @@ func TestCommandChevronStaysCompactBesideItsUnderscore(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, scale := range []float32{1, 2} {
 			t.Run(fmt.Sprintf("dark=%v/scale=%g", dark, scale), func(t *testing.T) {
-				ui := n.NewTester(func(c *n.Context) {
-					n.Column(c).Fill().Padding(16).Background(c.Theme().Background).Children(func() {
-						n.Row(c).Gap(8).AlignItems(n.Baseline).Children(func() {
-							transcriptSymbol(c, commandActivityIcon("sleep 1"), "等待", n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize}, c.Theme().TextMuted).Label("命令图标")
-							n.Text(c, "等待").FontSize(transcriptCaptionSize).FixedLineHeight(20)
+				ui := n.NewTester(func() {
+					c := n.Current()
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Background(s.Palette.Background)).Children(func() {
+						n.Row().Style(s.Gap(8), s.Align(s.Baseline)).Children(func() {
+							transcriptSymbol(commandActivityIcon("sleep 1"), "等待", n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize}, s.Palette.TextMuted).Label("命令图标")
+							n.Text("等待").Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20))
 						})
 					})
 				}, 180, 60)
@@ -59,6 +61,7 @@ func commandIconFixture(command string) (*View, *n.Tester) {
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.SetDark(false)
+	v.Sync()
 	ui.Advance(time.Second)
 	return v, ui
 }

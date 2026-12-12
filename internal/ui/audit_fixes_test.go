@@ -97,6 +97,7 @@ func TestReviewWarningInkIsLegibleOnSidebar(t *testing.T) {
 	v.collapsedWorkspaces["w"] = true
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.SetDark(false)
+	v.Sync()
 	ui.Advance(time.Second)
 	auditCapture(t, ui, "attention-contrast")
 	pixels := ui.Image()
@@ -141,6 +142,7 @@ func TestReviewSearchArrowsAndReturnOpenSelectedResult(t *testing.T) {
 	ui.Type("candidate")
 	job := welcomeJob(t, v.Controller, "session.search")
 	job.Apply(m, []byte(`[{"sessionId":"s","workspaceId":"w","title":"First candidate"},{"sessionId":"other","workspaceId":"w","title":"Second candidate"}]`), nil)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Key(0, n.KeyDown)
 	ui.Key(0, n.KeyDown)
@@ -169,7 +171,7 @@ func TestReviewEmptyAttentionShortcutShowsFeedbackAndKeepsDraft(t *testing.T) {
 	if _, ok := ui.Find("弹出消息"); !ok {
 		t.Fatal("empty shortcut did not use the shared feedback overlay")
 	}
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(3 * time.Second)
 	if ui.HasText("无待处理会话") {
 		t.Fatal("ephemeral empty attention hint did not dismiss quickly")
@@ -212,11 +214,13 @@ func TestReviewCompareFailureUsesOriginalIndicatorAndRetriesFailedPair(t *testin
 	v.requestComparison(state, pair)
 	failed := welcomeJob(t, v.Controller, "git.compare")
 	failed.Apply(m, nil, errors.New("无法读取比较基准"))
-	ui := n.NewTester(func(c *n.Context) {
-		applyAppearance(c, m.Preferences)
-		v.inspector(c, c.Theme(), false, 360, 360)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		applyAppearance(m.Preferences)
+		v.inspector(c.Theme(), false, 360, 360)
 	}, 360, 560)
 	ui.SetDark(false)
+	v.Sync()
 	ui.Advance(time.Second)
 	auditCapture(t, ui, "diff-failure")
 	button, ok := ui.Find("重试比较")
@@ -241,6 +245,7 @@ func TestReviewFaultedPortForwardCanBeRetriedFromTheRow(t *testing.T) {
 	if err := ui.Click("端口转发"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	auditCapture(t, ui, "port-failure")
 	if err := ui.Click("重试转发：MacBook Air · 8080"); err != nil {
@@ -261,6 +266,7 @@ func TestReviewWideInspectorKeepsConversationTitleAndDrafts(t *testing.T) {
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.SetDark(false)
+	v.Sync()
 	ui.Advance(time.Second)
 	auditCapture(t, ui, "parallel-review")
 	title, ok := ui.Find("会话名称")

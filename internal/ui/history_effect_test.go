@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
@@ -13,15 +14,15 @@ func TestHistoryShatterPreservesStationaryCodeBlockColors(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		t.Run(fmt.Sprint(dark), func(t *testing.T) {
 			active, progress := false, float32(0)
-			ui := n.NewTester(func(c *n.Context) {
-				root := n.Column(c).Fill().Padding(30).Background(c.Theme().Background)
+			ui := n.NewTester(func() {
+				root := n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(30), s.Background(s.Palette.Background))
 				root.Children(func() {
-					row := n.Column(c).FillWidth()
+					row := n.Column().Style(s.Width(s.Fill))
 					if active {
 						row.Effect(historyShatter{progress: progress, seed: 1})
 					}
 					row.Children(func() {
-						markdown.View(c, "说明文字\n\n```go\nfunc rotate() {\n    return\n}\n```", nil).FillWidth()
+						markdown.View("说明文字\n\n```go\nfunc rotate() {\n    return\n}\n```", nil).Style(s.Width(s.Fill))
 					})
 				})
 			}, 600, 350)

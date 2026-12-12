@@ -505,7 +505,35 @@ func (v *View) mentionPopup(t *n.Theme, anchor n.Element, input composerInput) {
 		}
 	})
 
-	popover(anchor, openSig, func(panel n.Element) {
+	anchorRectSig := n.NewSignal(anchor.Bounds())
+	anchor.DrawOver(func(_ *n.Painter, r n.Rect) {
+		if anchorRectSig.Peek() != r {
+			anchorRectSig.Set(r)
+		}
+	})
+	computeSide := func(r n.Rect, winH float32) n.Side {
+		const maxPopupHeight = float32(8*compactMenuRowHeight + 2*compactMenuInset + 8)
+		if r.H > 0 && winH > 0 && r.Y < maxPopupHeight && winH-(r.Y+r.H) > r.Y {
+			return n.SideBottom
+		}
+		return n.SideTop
+	}
+	sideSig := n.NewSignal(computeSide(anchorRectSig.Peek(), n.Untrack(c.Size().Get).Height))
+	n.Watch(func() bool { return openSig.Get() }, func(on, was bool) {
+		if on && !was {
+			sideSig.Set(computeSide(anchorRectSig.Peek(), n.Untrack(c.Size().Get).Height))
+		}
+	})
+	n.Watch(anchorRectSig.Get, func(r, _ n.Rect) {
+		if !openSig.Peek() {
+			sideSig.Set(computeSide(r, n.Untrack(c.Size().Get).Height))
+		}
+	})
+
+	trackPopupOpen(openSig)
+	n.DynamicOn(sideSig.Get, func(side n.Side) {
+		n.PopoverBase(anchor, openSig, func(panel n.Element) {
+		panel.Style(popupMotionStyle())
 		targetHeight := n.NewMemo(func() float32 {
 			_ = sig.mentionRev.Get()
 			state := v.fileMention
@@ -541,6 +569,7 @@ func (v *View) mentionPopup(t *n.Theme, anchor n.Element, input composerInput) {
 			files    int
 			sessions int
 			skills   int
+			font     string
 		}
 		compactMenuSurface(panel, t).Style(
 			style.Width(func() style.Length { return style.Px(min(380, max(120, c.Size().Get().Width-40))) }),
@@ -568,8 +597,9 @@ func (v *View) mentionPopup(t *n.Theme, anchor n.Element, input composerInput) {
 					files:    len(state.results.Files),
 					sessions: len(state.sessions),
 					skills:   len(state.skills),
+					font:     c.Theme().Font,
 				}
-			}, func(_ listKey) {
+			}, func(key listKey) {
 				state := v.fileMention
 				if state == nil || state.key != bindingKey {
 					return
@@ -669,7 +699,7 @@ func (v *View) mentionPopup(t *n.Theme, anchor n.Element, input composerInput) {
 							).Label(accessible).Tooltip(detail).Disabled(disabled)
 							row.Children(func() {
 								n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline)).Children(func() {
-									referenceSymbol(icon, label, n.Font{Family: c.Theme().Font, Size: compactMenuFontSize, Weight: 400}, compactMenuIconSize, t.TextMuted)
+									referenceSymbol(icon, label, n.Font{Family: key.font, Size: compactMenuFontSize, Weight: 400}, compactMenuIconSize, style.Palette.TextMuted)
 									n.Text(label).Style(style.SingleLine(true), style.Ellipsis("…"), style.FontSize(compactMenuFontSize), style.FixedLineHeight(18), style.Grow(1), style.MinWidth(0))
 									if isTeamSkill {
 										n.Text("团队").Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.Padding(0, 5, 0, 5), style.Radius(4), style.Background(colorControlHover), style.NoShrink(true))
@@ -703,7 +733,8 @@ func (v *View) mentionPopup(t *n.Theme, anchor n.Element, input composerInput) {
 				})
 			})
 		})
-	}, n.Placement{Side: n.SideTop, Align: style.Start, Offset: 8})
+		}, n.Placement{Side: side, Align: style.Start, Offset: 8})
+	})
 }
 
 func (v *View) referenceDeviceID() string {

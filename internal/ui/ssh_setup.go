@@ -259,9 +259,8 @@ func (v *View) sshSetupContent(t *n.Theme) {
 		return v.sshTerminal != nil
 	}, 240*time.Millisecond, func() {
 		n.DynamicOn(func() struct {
-			term  *sshSetupTerminal
-			phase sshTerminalPhase
-			hasT  bool
+			term *sshSetupTerminal
+			hasT bool
 		} {
 			v.signals().devicesRev.Get()
 			v.signals().welcomeRev.Get()
@@ -269,31 +268,34 @@ func (v *View) sshSetupContent(t *n.Theme) {
 			st := retainedTerm.Get()
 			if st == nil {
 				return struct {
-					term  *sshSetupTerminal
-					phase sshTerminalPhase
-					hasT  bool
+					term *sshSetupTerminal
+					hasT bool
 				}{}
 			}
-			active, phase, _, _ := st.snapshot()
+			active, _, _, _ := st.snapshot()
 			return struct {
-				term  *sshSetupTerminal
-				phase sshTerminalPhase
-				hasT  bool
-			}{term: st, phase: phase, hasT: active != nil}
+				term *sshSetupTerminal
+				hasT bool
+			}{term: st, hasT: active != nil}
 		}, func(snap struct {
-			term  *sshSetupTerminal
-			phase sshTerminalPhase
-			hasT  bool
+			term *sshSetupTerminal
+			hasT bool
 		}) {
 			if snap.term == nil {
 				return
 			}
-			active, phase, _, _ := snap.term.snapshot()
-			n.Column().Style(style.Width(style.Fill), style.Padding(12, 0, 0, 0)).Children(func() {
-				caption := "ssh-copy-id"
+			active, _, _, _ := snap.term.snapshot()
+			captionFn := func() string {
+				v.signals().devicesRev.Get()
+				v.signals().welcomeRev.Get()
+				v.signals().overlayRev.Get()
+				_, phase, _, _ := snap.term.snapshot()
 				if phase == sshTerminalLoading {
-					caption = "正在准备终端"
+					return "正在准备终端"
 				}
+				return "ssh-copy-id"
+			}
+			n.Column().Style(style.Width(style.Fill), style.Padding(12, 0, 0, 0)).Children(func() {
 				box := n.Column().Style(
 					style.Width(style.Fill),
 					style.Height(func() style.Length { return style.Px(min(240, max(160, size.Get().Height-420))) }),
@@ -304,8 +306,9 @@ func (v *View) sshSetupContent(t *n.Theme) {
 					style.BorderColor(termBorder),
 				)
 				box.Children(func() {
-					n.Row().Key("terminal-caption").Style(style.Width(style.Fill), style.Height(30), style.Padding(0, 14), style.Align(style.Center), style.Background(termHeader)).Children(func() {
-						inlineIconText(terminalIcon, caption, n.Font{Family: "monospace", Size: 11, Weight: 400}, 14, 8, style.Palette.TextMuted).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+					n.Row().Key("terminal-caption").Style(style.Width(style.Fill), style.Height(30), style.Padding(0, 14), style.Gap(8), style.Align(style.Center), style.Background(termHeader)).Children(func() {
+						inlineSymbol(terminalIcon, "ssh-copy-id", n.Font{Family: "monospace", Size: 11, Weight: 400}, 14, style.Palette.TextMuted)
+						n.Text(captionFn).Style(style.Font("monospace"), style.FontSize(11), style.FontWeight(400), style.TextColor(style.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 					})
 					n.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(termBorder))
 					if active != nil {

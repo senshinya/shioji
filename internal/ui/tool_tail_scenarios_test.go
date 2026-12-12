@@ -40,12 +40,14 @@ func TestToolTailScenarioRecordings(t *testing.T) {
 				v.Model.Details["s"] = d
 				ui := n.NewTester(v.View, 1240, 820)
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Advance(time.Second)
 				edit := func(change func(*domain.SessionDetail)) {
 					d := v.Model.Details["s"]
 					change(&d)
 					v.Model.Details["s"] = d
 					v.Model.Snapshot.Sessions[0] = d.Session
+					v.Sync()
 					ui.Frame()
 				}
 				click := func(label string) {
@@ -188,7 +190,7 @@ func TestToolTailScenarioRecordings(t *testing.T) {
 						switch frame {
 						case 60, 600:
 							click("消息输入")
-							ui.Scroll(1000, 300, 0, -380)
+							ui.Scroll(n.Point{X: 1000, Y: 300}, 0, -380)
 							ui.Frame()
 						case 119:
 							box, ok := ui.Find("go test ./internal/ui -run Check50")
@@ -216,15 +218,19 @@ func TestToolTailScenarioRecordings(t *testing.T) {
 							click("78 次工具调用")
 						case 480:
 							v.home()
+							v.Sync()
 							ui.Frame()
 						case 540:
 							v.Model.SessionID = "s"
+							v.Sync()
 							ui.Frame()
 						case 660:
 							v.Model.Connected = false
+							v.Sync()
 							ui.Frame()
 						case 720:
 							v.Model.Connected, v.Model.ConnectionEpoch = true, "reconnected"
+							v.Sync()
 							ui.Frame()
 						case 840:
 							now := ui.Now()
@@ -253,7 +259,7 @@ func TestToolTailScenarioRecordings(t *testing.T) {
 					if scene.name == "large" && frame == 825 && (!ui.Focused("消息输入") || !v.lists["s"].FollowingEnd()) {
 						t.Fatal("return to latest lost typing focus or bottom following")
 					}
-					ui.Move(1200, 790)
+					ui.MoveTo(n.Point{X: 1200, Y: 790})
 					saveNativeSkillImage(t, ui, fmt.Sprintf("frame-%04d.png", frame))
 					ui.Advance(time.Second / 60)
 				}

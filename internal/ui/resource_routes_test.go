@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/tailnet"
@@ -70,7 +69,7 @@ func TestResourceViewsUseManagedRoutesWithoutTailnetPreflight(t *testing.T) {
 				if kind == "web" {
 					path = "http://owning-device.invalid/report.txt"
 				}
-				v.startLinkResource(session, path, n.Services{}, fileLinkPreview)
+				v.startLinkResource(session, path, fileLinkPreview)
 				if !v.fileLink.loading {
 					t.Fatalf("resource fixture was not connected: %s", v.fileLink.error)
 				}

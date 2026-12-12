@@ -28,6 +28,7 @@ func TestInsertedUserMessageUsesNormalTurnSpacing(t *testing.T) {
 					v.Model.Details["s"] = d
 					ui := n.NewTester(v.View, 1240, 820)
 					ui.SetDark(dark)
+					v.Sync()
 					ui.Advance(time.Second)
 					if expanded {
 						if err := ui.Click("2 次工具调用"); err != nil {

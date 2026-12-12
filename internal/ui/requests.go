@@ -171,10 +171,14 @@ func requestChoiceIndicator(label string, font n.Font, draw func(p *n.Painter, r
 	n.RichText(func() {
 		box = n.Box().Ref(&box).Style(
 			style.Width(requestChoiceIndicatorSize),
-			style.Height(requestChoiceIndicatorSize),
-			style.BaselineShift(m.center-requestChoiceIndicatorSize/2),
-		).Draw(draw)
-	}).Style(fontStyleAttr(font), style.FixedLineHeight(requestChoiceLineHeight), style.NoShrink(true)).Role(n.RoleNone)
+			style.Height(m.ascent+m.descent),
+			style.BaselineShift(-m.descent),
+		).Draw(func(p *n.Painter, r n.Rect) {
+			r.Y += m.ascent - (requestChoiceIndicatorSize/2 + m.center)
+			r.H = requestChoiceIndicatorSize
+			draw(p, r)
+		})
+	}).Style(fontStyleAttr(font), style.FixedLineHeight(requestChoiceLineHeight), style.SingleLine(true), style.NoShrink(true)).Role(n.RoleNone)
 	return box
 }
 
@@ -205,7 +209,7 @@ func requestRadio(t *n.Theme, selected *n.Signal[string], value, label string) n
 	e.Children(func() {
 		ind := requestChoiceIndicator(label, font, func(p *n.Painter, r n.Rect) {
 			th := p.Theme()
-			prog := onAnim.Get()
+			prog := onAnim.Peek()
 			radius := float32(requestChoiceIndicatorSize) / 2
 			fillColor := th.Background.Mix(th.Accent, prog)
 			borderColor := th.Border.Mix(th.Text, .25)
@@ -265,7 +269,7 @@ func requestCheckbox(t *n.Theme, checked *n.Signal[bool], label string) n.Elemen
 	e.Children(func() {
 		ind := requestChoiceIndicator(label, font, func(p *n.Painter, r n.Rect) {
 			th := p.Theme()
-			prog := onAnim.Get()
+			prog := onAnim.Peek()
 			const radius float32 = 3
 			fillColor := th.Background.Mix(th.Accent, prog)
 			borderColor := th.Border.Mix(th.Text, .25)
@@ -1112,7 +1116,7 @@ func (v *View) requestResultWithStream(t *n.Theme, item domain.Item, stream *rep
 	c := n.Current()
 	initProgress := float32(1)
 	if stream != nil {
-		if stream.live() && !c.Preferences().ReduceMotion {
+		if stream.live() && !n.Untrack(c.Preferences).ReduceMotion {
 			initProgress = n.EaseOut(min(1, max(0, float32(c.Now().Sub(stream.changedAt))/float32(receiptEntranceDuration))))
 		}
 		stream.mount()
@@ -1121,6 +1125,13 @@ func (v *View) requestResultWithStream(t *n.Theme, item domain.Item, stream *rep
 	progAnim := n.NewAnimated(initProgress, n.Animation{Duration: receiptEntranceDuration, Ease: n.EaseOut})
 	if initProgress < 1 {
 		progAnim.Animate(1, n.Animation{Duration: receiptEntranceDuration, Ease: n.EaseOut})
+		if stream != nil {
+			n.Watch(progAnim.Settled, func(done, _ bool) {
+				if done {
+					stream.revealing = false
+				}
+			})
+		}
 	}
 	n.Column().Key("request-result").Style(
 		style.Width(style.Fill),

@@ -187,7 +187,7 @@ func TestToolDisclosureLongTailClampsAtTopSafeInsetAndScrollCancels(t *testing.T
 		}
 		ui.Advance(40 * time.Millisecond)
 		ui.Frame()
-		ui.Scroll(1000, 300, 0, -40)
+		ui.Scroll(n.Point{X: 1000, Y: 300}, 0, -40)
 		ui.Frame()
 		afterScroll, ok := ui.Find("28 次工具调用")
 		if !ok {
@@ -216,6 +216,7 @@ func TestToolDisclosureLiveRunningPreservesFollowEndOnlyWhenFollowing(t *testing
 		v.Model.Preferences.CollapseLatestTools = true
 
 		ui := n.NewTester(v.View, 1240, 700)
+		v.Sync()
 		ui.Advance(time.Second)
 		if !v.lists["s"].FollowingEnd() {
 			t.Fatal("fixture did not start following end")
@@ -246,6 +247,7 @@ func TestToolDisclosureLiveRunningPreservesFollowEndOnlyWhenFollowing(t *testing
 			Status:       "running",
 		})
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(240 * time.Millisecond)
 		if !v.lists["s"].FollowingEnd() || !ui.HasText("go test ./internal/ui -run StreamNext") {
@@ -285,10 +287,11 @@ func TestToolDisclosureLiveRunningPreservesFollowEndOnlyWhenFollowing(t *testing
 		v.Model.Preferences.CollapseLatestTools = true
 
 		ui := n.NewTester(v.View, 1240, 700)
+		v.Sync()
 		ui.Advance(time.Second)
 		// Scroll up slightly so the user is reading history (FollowingEnd == false),
 		// while the collapsed live heading remains visible above the composer dock.
-		ui.Scroll(1000, 300, 0, -12)
+		ui.Scroll(n.Point{X: 1000, Y: 300}, 0, -12)
 		ui.Frame()
 		ui.Advance(200 * time.Millisecond)
 		if v.lists["s"].FollowingEnd() {
@@ -361,10 +364,10 @@ func TestToolRevealScrollNativeRecording(t *testing.T) {
 
 	hover := func(ui *n.Tester, label string) {
 		if r, ok := ui.Find(label); ok {
-			ui.Move(r.X+r.W/2, r.Y+r.H/2)
+			ui.MoveTo(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		}
 	}
-	park := func(ui *n.Tester) { ui.Move(1210, 720) }
+	park := func(ui *n.Tester) { ui.MoveTo(n.Point{X: 1210, Y: 720}) }
 
 	type clipSpec struct {
 		name   string
@@ -442,7 +445,7 @@ func TestToolRevealScrollNativeRecording(t *testing.T) {
 					}
 				case 283:
 					// 50ms into the 160ms glide, user manually scrolls up -> immediate cancel.
-					ui.Scroll(900, 320, 0, -45)
+					ui.Scroll(n.Point{X: 900, Y: 320}, 0, -45)
 					ui.Frame()
 				case 320:
 					park(ui)
@@ -515,6 +518,7 @@ func TestToolRevealScrollNativeRecording(t *testing.T) {
 						Status:       "running",
 					})
 					v.Model.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 				}
 				switch frame {
@@ -555,7 +559,7 @@ func TestToolRevealScrollNativeRecording(t *testing.T) {
 				switch frame {
 				case 25:
 					// Slight upward scroll leaves FollowEnd while keeping heading clickable.
-					ui.Scroll(900, 320, 0, -12)
+					ui.Scroll(n.Point{X: 900, Y: 320}, 0, -12)
 					ui.Frame()
 				case 55:
 					hover(ui, "28 次工具调用")
@@ -589,6 +593,7 @@ func TestToolRevealScrollNativeRecording(t *testing.T) {
 				for frame := 0; frame < clip.frames; frame++ {
 					clip.step(t, v, ui, frame)
 					saveNativeSkillImage(t, ui, fmt.Sprintf("frame-%04d.png", frame))
+					v.Sync()
 					ui.Advance(time.Second / 60)
 				}
 			})

@@ -258,7 +258,7 @@ func (v *View) contextMeter(_ *n.Theme, cfg domain.RunConfig) {
 							}).Label("压缩上下文")
 
 							button.Children(func() {
-								font := n.Font{Family: c.Theme().Font, Size: 12, Weight: 400}
+								font := n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 400}
 								n.Show(func() bool {
 									snap := readSnap()
 									return snap.compacting || v.contextInput().phase == contextChecking
@@ -286,7 +286,7 @@ func (v *View) contextMeter(_ *n.Theme, cfg domain.RunConfig) {
 					})
 				})
 			})
-		})
+		}, n.Placement{Side: n.SideTop, Align: style.End, Offset: 6})
 	})
 	_ = cfg
 }

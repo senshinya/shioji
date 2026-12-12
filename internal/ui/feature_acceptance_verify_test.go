@@ -544,6 +544,7 @@ func TestBtwSlashCommandAndMultiQuoteTray(t *testing.T) {
 	}
 	tester := n.NewTester(v.View, 1280, 800)
 	tester.SetPreferences(n.Preferences{ReduceMotion: true})
+	v.Sync()
 	tester.Frame()
 	if v.dockHeight <= 0 {
 		t.Fatalf("expected conversation-dock height measured with docked sidechat, got %v", v.dockHeight)
@@ -560,11 +561,13 @@ func TestBtwSlashCommandAndMultiQuoteTray(t *testing.T) {
 		Loaded:           true,
 		PrewarmPathsText: "node_modules",
 	}
+	v.Sync()
 	tester.Frame()
 	if !v.workspaceEditor.Workspace.Worktree.PrewarmEnabled {
 		t.Fatal("expected non-empty PrewarmPathsText to enable PrewarmEnabled")
 	}
 	v.workspaceEditor.Worktree.PrewarmPathsText = ""
+	v.Sync()
 	tester.Frame()
 	if v.workspaceEditor.Workspace.Worktree.PrewarmEnabled {
 		t.Fatal("expected empty PrewarmPathsText to disable PrewarmEnabled")

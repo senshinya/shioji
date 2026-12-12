@@ -27,6 +27,7 @@ const (
 
 type workInputUI struct {
 	draft       string
+	draftSig    *n.Signal[string]
 	retry       string
 	open, focus bool
 	phase       workInputPhase
@@ -43,10 +44,17 @@ type workInputUI struct {
 
 func (s *workInputUI) locked() bool { return s.phase != workInputReady }
 
+func (s *workInputUI) syncDraftSig() {
+	if s.draftSig != nil && s.draftSig.Peek() != s.draft {
+		s.draftSig.Set(s.draft)
+	}
+}
+
 func (s *workInputUI) confirm(in domain.WorkInput) {
 	s.settledID = in.OperationID
 	if !s.departed && s.draft == in.Text {
 		s.draft = ""
+		s.syncDraftSig()
 	}
 	s.phase, s.error, s.departed = workInputReady, "", false
 	s.operation = domain.WorkInput{}
@@ -57,6 +65,7 @@ func (s *workInputUI) reject(in domain.WorkInput, message string) {
 	if s.departed {
 		if s.draft == "" {
 			s.draft = in.Text
+			s.syncDraftSig()
 		} else {
 			s.retry = in.Text
 		}
@@ -98,7 +107,7 @@ func (s *workInputUI) observe(detail domain.WorkDetail) bool {
 
 func (s *workInputUI) messagePose(bubble n.Element, id string) {
 	c := n.Current()
-	if id != s.presentedID || s.started.IsZero() || c.Preferences().ReduceMotion {
+	if id != s.presentedID || s.started.IsZero() || n.Untrack(c.Preferences).ReduceMotion {
 		return
 	}
 	elapsed := c.Now().Sub(s.started)
@@ -178,6 +187,7 @@ func (v *View) sendChildInputText(w domain.WorkActivity, u *workDetailUI, text s
 			s.retry = ""
 		} else {
 			s.draft = ""
+			s.syncDraftSig()
 		}
 	}
 	method := "session.work.send"
@@ -219,6 +229,7 @@ func (v *View) syncWorkInputState(w domain.WorkActivity, u *workDetailUI) {
 		s.epoch = v.Model.ConnectionEpoch
 		if s.draft == "" {
 			s.draft = pending.Input.Text
+			s.syncDraftSig()
 		}
 		s.error = "尚未确认是否接收"
 		if pending.ExecutionStopped {
@@ -234,21 +245,37 @@ func (v *View) syncWorkInputState(w domain.WorkActivity, u *workDetailUI) {
 
 func (v *View) workInput(t *n.Theme, w domain.WorkActivity, u *workDetailUI) {
 	s := &u.input
-	v.syncWorkInputState(w, u)
+	sid := v.Model.SessionID
+	wID := w.ID
+	currentWork := func() domain.WorkActivity {
+		for _, item := range v.Model.Details[sid].Works {
+			if item.ID == wID {
+				return v.displayedWork(item)
+			}
+		}
+		return v.displayedWork(w)
+	}
+	v.syncWorkInputState(currentWork(), u)
 	n.Effect(func() {
 		v.signals().orchestrationRev.Get()
 		v.signals().devicesRev.Get()
-		v.syncWorkInputState(w, u)
+		v.syncWorkInputState(currentWork(), u)
 	})
 
-	available := workInputAllowed(w)
-	openSig := v.boolSignal("work-input-open:"+v.Model.SessionID+":"+w.ID, &s.open)
-	draftSig := v.stringSignal("work-input-draft:"+v.Model.SessionID+":"+w.ID, &s.draft)
+	available := func() bool { return workInputAllowed(currentWork()) }
+	openSig := v.boolSignal("work-input-open:"+sid+":"+wID, &s.open)
+	draftSig := v.stringSignal("work-input-draft:"+sid+":"+wID, &s.draft)
+	s.draftSig = draftSig
+	n.OnCleanup(func() {
+		if s.draftSig == draftSig {
+			s.draftSig = nil
+		}
+	})
 
 	isUnavailable := func() bool {
 		v.signals().orchestrationRev.Get()
 		v.signals().devicesRev.Get()
-		return !available && !openSig.Get() && draftSig.Get() == "" && s.retry == "" && s.operation.OperationID == ""
+		return !available() && !openSig.Get() && draftSig.Get() == "" && s.retry == "" && s.operation.OperationID == ""
 	}
 
 	n.Show(isUnavailable, func() {
@@ -284,16 +311,24 @@ func (v *View) workInput(t *n.Theme, w domain.WorkActivity, u *workDetailUI) {
 				style.Height(func() style.Length { return style.Px(heightAnim.Get()) }),
 			).Label("子 Agent 输入区")
 			frame.Children(func() {
-				label, placeholder := "发送消息", "补充指令…"
-				if !w.Active() {
-					placeholder = "继续执行"
-					if w.CanContinue {
-						label = placeholder
+				labelText := func() string {
+					v.signals().orchestrationRev.Get()
+					cur := currentWork()
+					if !cur.Active() && cur.CanContinue {
+						return "继续执行"
 					}
+					return "发送消息"
+				}
+				placeholderText := func() string {
+					v.signals().orchestrationRev.Get()
+					if !currentWork().Active() {
+						return "继续执行"
+					}
+					return "补充指令…"
 				}
 				var field *n.TextAreaElement
 				n.Show(func() bool { return !editing.Get() }, func() {
-					trigger := n.ButtonBase().Key("open-child-input").Style(style.Width(style.Fill), style.Height(26), style.Padding(0, 12, 0, 12), style.Radius(13), style.Justify(style.Start)).Label(label)
+					trigger := n.ButtonBase().Key("open-child-input").Style(style.Width(style.Fill), style.Height(26), style.Padding(0, 12, 0, 12), style.Radius(13), style.Justify(style.Start)).Label(labelText)
 					trigger.Children(func() {
 						n.Spacer().Style(style.Grow(1))
 						n.Icon(arrow).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.TextMuted))
@@ -302,26 +337,23 @@ func (v *View) workInput(t *n.Theme, w domain.WorkActivity, u *workDetailUI) {
 						s.open = true
 						s.focus = true
 						openSig.Set(true)
-						v.bump(v.signals().orchestrationRev)
 					})
 				}, func() {
 					content := n.Column().Key("child-editor-content").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Padding(10, 12, 8, 12), style.Gap(4)).IgnoreInput(func() bool {
 						return !openSig.Get()
 					})
 					contentSize := content.Size()
-					n.Effect(func() {
-						h := contentSize.Get().Height
+					n.Watch(func() float32 { return contentSize.Get().Height }, func(h, _ float32) {
 						if h > 0 && s.height != h {
 							s.height = h
 							heightSig.Set(h)
 						}
 					})
 					content.Children(func() {
-						field = n.TextAreaBase(draftSig).Lines(1, 3).Placeholder(placeholder).OnTextKey(func(k n.TextKey) bool {
+						field = n.TextAreaBase(draftSig).Lines(1, 3).Placeholder(n.Untrack(placeholderText)).OnTextKey(func(k n.TextKey) bool {
 							if k.Key == n.KeyEscape {
 								s.open = false
 								openSig.Set(false)
-								v.bump(v.signals().orchestrationRev)
 								return true
 							}
 							if k.Key == n.KeyEnter {
@@ -332,7 +364,7 @@ func (v *View) workInput(t *n.Theme, w domain.WorkActivity, u *workDetailUI) {
 								if bind == v.Model.Preferences.Shortcuts.Send || bind == v.Model.Preferences.Shortcuts.Steer {
 									s.draft = k.Text()
 									draftSig.Set(s.draft)
-									v.sendChildInput(w, u, false)
+									v.sendChildInput(currentWork(), u, false)
 									return true
 								}
 							}
@@ -348,7 +380,7 @@ func (v *View) workInput(t *n.Theme, w domain.WorkActivity, u *workDetailUI) {
 								v.signals().orchestrationRev.Get()
 								v.signals().devicesRev.Get()
 								lbl := "追加指令"
-								if !w.Active() {
+								if !currentWork().Active() {
 									lbl = ""
 								}
 								if s.phase == workInputSending {
@@ -381,12 +413,11 @@ func (v *View) workInput(t *n.Theme, w domain.WorkActivity, u *workDetailUI) {
 							}).OnClick(func() {
 								s.open = false
 								openSig.Set(false)
-								v.bump(v.signals().orchestrationRev)
 							})
 							isSendDisabled := func() bool {
 								v.signals().orchestrationRev.Get()
 								v.signals().devicesRev.Get()
-								return s.locked() || s.preview.OperationID != "" || !available || !v.Model.Connected || v.Controller == nil || strings.TrimSpace(draftSig.Get()) == ""
+								return s.locked() || s.preview.OperationID != "" || !available() || !v.Model.Connected || v.Controller == nil || strings.TrimSpace(draftSig.Get()) == ""
 							}
 							sendFill := n.AnimateColorTo(func() style.Color {
 								if isSendDisabled() {
@@ -405,7 +436,7 @@ func (v *View) workInput(t *n.Theme, w domain.WorkActivity, u *workDetailUI) {
 								n.Icon(arrow).Style(style.Width(28.0*14/24), style.Height(28.0*14/24))
 							})
 							send.OnClick(func() {
-								v.sendChildInput(w, u, false)
+								v.sendChildInput(currentWork(), u, false)
 							})
 						})
 					})
@@ -415,7 +446,7 @@ func (v *View) workInput(t *n.Theme, w domain.WorkActivity, u *workDetailUI) {
 				font := n.Font{Family: t.Font, Size: 12, Weight: 400}
 				// Center ink in the bordered 26-DIP interior; the open position
 				// matches the editor's 10-DIP top / 12-DIP horizontal inset and 2-DIP field padding.
-				closedY := (float32(28)-2-20)/2 + inlineCenterOffset(label, font)
+				closedY := (float32(28)-2-20)/2 + inlineCenterOffset(n.Untrack(labelText), font)
 				anim := motionAnimation(240 * time.Millisecond)
 				xAnim := n.AnimateTo(func() float32 {
 					if openSig.Get() {
@@ -437,9 +468,9 @@ func (v *View) workInput(t *n.Theme, w domain.WorkActivity, u *workDetailUI) {
 				}, anim)
 				n.Text(func() string {
 					if editing.Get() {
-						return placeholder
+						return placeholderText()
 					}
-					return label
+					return labelText()
 				}).Key("child-input-prompt").Style(
 					style.Position(style.Absolute),
 					style.Right(32),
@@ -482,7 +513,7 @@ func (v *View) workInput(t *n.Theme, w domain.WorkActivity, u *workDetailUI) {
 						}).Label("查询子 Agent 发送状态").Children(func() {
 							n.Text("查询状态").Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
 						}).OnClick(func() {
-							v.sendChildInput(w, u, true)
+							v.sendChildInput(currentWork(), u, true)
 						})
 					}, func() {
 						n.Show(func() bool {
@@ -492,9 +523,9 @@ func (v *View) workInput(t *n.Theme, w domain.WorkActivity, u *workDetailUI) {
 							ghost("重试上次消息").Key("retry-child-input").Style(style.Height(24), style.FontSize(11)).Disabled(func() bool {
 								v.signals().orchestrationRev.Get()
 								v.signals().devicesRev.Get()
-								return s.locked() || !available || !v.Model.Connected || v.Controller == nil
+								return s.locked() || !available() || !v.Model.Connected || v.Controller == nil
 							}).OnClick(func() {
-								v.sendChildInputText(w, u, s.retry, false, true)
+								v.sendChildInputText(currentWork(), u, s.retry, false, true)
 							})
 						})
 					})

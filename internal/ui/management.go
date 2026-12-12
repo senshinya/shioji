@@ -359,7 +359,8 @@ func (v *View) regenerateSessionTitle(s domain.Session) {
 		started:      migrationNow(),
 	}
 	root.titleRegen[s.ID] = st
-	v.bump(v.signals().sidebarRev)
+	v.bump(v.signals().sidebarRev, v.signals().headerRev)
+	v.Sync()
 	if !v.do(app.Job{
 		ConnectionID: conn,
 		Method:       "session.regenerate-title",
@@ -381,7 +382,8 @@ func (v *View) regenerateSessionTitle(s domain.Session) {
 					Title:        "重新生成标题失败",
 					Body:         err.Error(),
 				})
-				v.bump(v.signals().sidebarRev)
+				v.bump(v.signals().sidebarRev, v.signals().headerRev)
+				v.Sync()
 				return
 			}
 			st.submitted = true
@@ -389,11 +391,13 @@ func (v *View) regenerateSessionTitle(s domain.Session) {
 			if len(raw) > 0 && json.Unmarshal(raw, &updated) == nil && updated.ID == s.ID {
 				st.baseRevision = updated.TitleRevision
 			}
-			v.bump(v.signals().sidebarRev)
+			v.bump(v.signals().sidebarRev, v.signals().headerRev)
+			v.Sync()
 		},
 	}) {
 		delete(root.titleRegen, s.ID)
-		v.bump(v.signals().sidebarRev)
+		v.bump(v.signals().sidebarRev, v.signals().headerRev)
+		v.Sync()
 	}
 }
 
@@ -471,13 +475,23 @@ func (v *View) managementDialogs(t *n.Theme) {
 		openSig := v.boolSignal("session-rename-open:"+r.Session.ID, &r.Open)
 		titleSig := v.stringSignal("session-rename-title:"+r.Session.ID, &r.Title)
 		naturalHeight := n.NewSignal(r.NaturalHeight)
-		heightAnim := n.AnimateTo(func() float32 {
-			h := naturalHeight.Get()
+		initH := float32(0)
+		if r.NaturalHeight > 0 {
+			initH = r.NaturalHeight + compactDialogVerticalChrome
+		}
+		heightAnim := n.NewAnimated(initH, motionAnimation(180*time.Millisecond))
+		n.Watch(naturalHeight.Get, func(h, prev float32) {
 			if h <= 0 {
-				return 0
+				heightAnim.Jump(0)
+				return
 			}
-			return h + compactDialogVerticalChrome
-		}, motionAnimation(180*time.Millisecond))
+			target := h + compactDialogVerticalChrome
+			if prev <= 0 {
+				heightAnim.Jump(target)
+				return
+			}
+			heightAnim.Animate(target, motionAnimation(180*time.Millisecond))
+		})
 		n.Watch(openSig.Get, func(on, was bool) {
 			if was && !on {
 				r.Open = false
@@ -630,7 +644,14 @@ func (v *View) workspaceSettingsView(t *n.Theme) {
 		}
 		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Grow(1), style.Padding(0, configurationInset, 20, configurationInset)).Children(func() {
 			if s := e.HookSession; s.ID != "" {
-				v.managedHooksView(t, v.hookManagementFor(e.Connection, s.HarnessID, e.Workspace.ID, s.ID))
+				n.DynamicOn(func() *hookManagementUI {
+					_ = v.signals().devicesRev.Get()
+					_ = v.signals().hooksRev.Get()
+					_ = v.signals().sidebarRev.Get()
+					return v.hookManagementFor(e.Connection, s.HarnessID, e.Workspace.ID, s.ID)
+				}, func(u *hookManagementUI) {
+					v.managedHooksView(t, u)
+				})
 				return
 			}
 			n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Grow(1)).Children(func() {
@@ -693,47 +714,45 @@ func (v *View) workspaceSettingsForm(t *n.Theme) {
 				})
 				n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 					n.Text("目录").Style(style.FontSize(13))
-					n.DynamicOn(func() string {
+					n.For(func() []string {
 						_ = v.signals().workspaceEditorRev.Get()
-						return strings.Join(e.Workspace.Folders, "\x00")
-					}, func(_ string) {
-						folders := append([]string(nil), e.Workspace.Folders...)
-						for _, folder := range folders {
-							folder := folder
-							n.Row().Key(folder).Style(style.Width(style.Fill), style.MinHeight(32), style.Gap(8), style.Align(style.Center), rowAnim).Children(func() {
-								n.Radio(mainSig, folder, "").Style(style.Width(18), style.Height(20), style.MarginStart(workspaceDirectoryChoiceInset), style.MarginEnd(-workspaceDirectoryChoiceInset)).Label("设为主目录：" + folder).Disabled(busyFn)
-								n.Row().Style(
-									style.Grow(1),
-									style.MinWidth(0),
-									style.Gap(8),
-									style.Align(style.Baseline),
-									style.Y(inlineCenterOffset(folder, n.Font{Family: t.Font, Size: 12, Weight: 400})),
-								).Children(func() {
-									n.Text(folder).Style(style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Grow(1), style.FontSize(12)).TooltipTruncated()
-									n.Show(func() bool { return mainSig.Get() == folder }, func() {
-										n.Text("主目录").Key("main-folder").Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), fadeStyle(160*time.Millisecond))
-									})
-								})
-								iconButton(closeIcon, "移除目录："+folder).Style(style.MarginEnd(-workspaceDirectoryActionOutset)).
-									Disabled(func() bool {
-										_ = v.signals().workspaceEditorRev.Get()
-										return e.Busy || len(e.Workspace.Folders) == 1
-									}).OnClick(func() {
-									next := []string{}
-									for _, p := range e.Workspace.Folders {
-										if p != folder {
-											next = append(next, p)
-										}
-									}
-									e.Workspace.Folders = next
-									if e.Main == folder && len(next) > 0 {
-										e.Main = next[0]
-										mainSig.Set(next[0])
-									}
-									v.bump(v.signals().workspaceEditorRev)
+						return append([]string(nil), e.Workspace.Folders...)
+					}, func(folder string) string {
+						return folder
+					}, func(folder string) {
+						n.Row().Key(folder).Style(style.Width(style.Fill), style.MinHeight(32), style.Gap(8), style.Align(style.Center), rowAnim).Children(func() {
+							n.Radio(mainSig, folder, "").Style(style.Width(18), style.Height(20), style.MarginStart(workspaceDirectoryChoiceInset), style.MarginEnd(-workspaceDirectoryChoiceInset)).Label("设为主目录：" + folder).Disabled(busyFn)
+							n.Row().Style(
+								style.Grow(1),
+								style.MinWidth(0),
+								style.Gap(8),
+								style.Align(style.Baseline),
+								style.Y(inlineCenterOffset(folder, n.Font{Family: t.Font, Size: 12, Weight: 400})),
+							).Children(func() {
+								n.Text(folder).Style(style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Grow(1), style.FontSize(12)).TooltipTruncated()
+								n.Show(func() bool { return mainSig.Get() == folder }, func() {
+									n.Text("主目录").Key("main-folder").Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), fadeStyle(160*time.Millisecond))
 								})
 							})
-						}
+							iconButton(closeIcon, "移除目录："+folder).Style(style.MarginEnd(-workspaceDirectoryActionOutset)).
+								Disabled(func() bool {
+									_ = v.signals().workspaceEditorRev.Get()
+									return e.Busy || len(e.Workspace.Folders) == 1
+								}).OnClick(func() {
+								next := []string{}
+								for _, p := range e.Workspace.Folders {
+									if p != folder {
+										next = append(next, p)
+									}
+								}
+								e.Workspace.Folders = next
+								if e.Main == folder && len(next) > 0 {
+									e.Main = next[0]
+									mainSig.Set(next[0])
+								}
+								v.bump(v.signals().workspaceEditorRev)
+							})
+						})
 					})
 					n.Row().Key("add-directory").Style(style.Width(style.Fill), style.Justify(style.End), positionAnim).Children(func() {
 						iconButton(plus, "添加目录").Style(style.MarginEnd(-workspaceDirectoryActionOutset)).

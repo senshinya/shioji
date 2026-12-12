@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -37,16 +38,18 @@ func (r *orchStubRuntime) Readiness() domain.Readiness {
 		Permissions: []string{"read-only", "default", "auto-approve", "yolo"},
 	}
 }
-func (r *orchStubRuntime) Validate(domain.RunConfig) error                  { return nil }
-func (r *orchStubRuntime) Create(context.Context, domain.Session) (string, error) { return "thr-" + domain.NewID(), nil }
-func (r *orchStubRuntime) Resume(context.Context, domain.Session) error     { return nil }
+func (r *orchStubRuntime) Validate(domain.RunConfig) error { return nil }
+func (r *orchStubRuntime) Create(context.Context, domain.Session) (string, error) {
+	return "thr-" + domain.NewID(), nil
+}
+func (r *orchStubRuntime) Resume(context.Context, domain.Session) error { return nil }
 func (r *orchStubRuntime) Submit(context.Context, domain.Session, string, harness.TurnInput) (string, error) {
 	return "turn-" + domain.NewID(), nil
 }
 func (r *orchStubRuntime) Steer(context.Context, domain.Session, string, string, harness.TurnInput) error {
 	return nil
 }
-func (r *orchStubRuntime) Respond(domain.Answer) error                       { return nil }
+func (r *orchStubRuntime) Respond(domain.Answer) error                             { return nil }
 func (r *orchStubRuntime) Interrupt(context.Context, domain.Session, string) error { return nil }
 func (r *orchStubRuntime) Inspect(context.Context, domain.Session) (domain.RecoveryHistory, error) {
 	return domain.RecoveryHistory{}, nil
@@ -237,14 +240,14 @@ func TestOrderDelegatedChildrenFreezesOnHover(t *testing.T) {
 
 func TestDelegatedStateLabelHandlesInterimAndBlocked(t *testing.T) {
 	cases := map[string]string{
-		"interim":                         "进行中",
-		"progress":                        "进行中",
-		"blocked":                         "已阻塞",
-		domain.DelegatedStateRunning:      "运行中",
-		domain.DelegatedStateWaiting:      "等待中",
-		domain.DelegatedStateCompleted:    "已完成",
-		domain.DelegatedStateFailed:       "失败",
-		domain.DelegatedStateStopped:      "已停止",
+		"interim":                          "进行中",
+		"progress":                         "进行中",
+		"blocked":                          "已阻塞",
+		domain.DelegatedStateRunning:       "运行中",
+		domain.DelegatedStateWaiting:       "等待中",
+		domain.DelegatedStateCompleted:     "已完成",
+		domain.DelegatedStateFailed:        "失败",
+		domain.DelegatedStateStopped:       "已停止",
 		domain.DelegatedStateCircuitBroken: "已熔断",
 	}
 	for state, want := range cases {
@@ -334,11 +337,16 @@ func TestOrchestrationDelegateDoesNotRefreshParentSessionDetail(t *testing.T) {
 	tester := n.NewTester(v.View, 1280, 820)
 
 	drain := func() {
+		changed := false
 		for {
 			select {
 			case fn := <-ctrl.Updates:
 				fn(m)
+				changed = true
 			default:
+				if changed {
+					v.Sync()
+				}
 				return
 			}
 		}
@@ -360,6 +368,7 @@ func TestOrchestrationDelegateDoesNotRefreshParentSessionDetail(t *testing.T) {
 	// during an active turn) and verify delegation does NOT force-collapse it.
 	toolGroupKey := "tool-group:" + parentID + "/tool-orch-1"
 	m.SetToolDisclosure(toolGroupKey, app.ToolOpenedBeforeProse)
+	v.Sync()
 	tester.Advance(20 * time.Millisecond)
 
 	epochBefore := m.ConnectionEpoch
@@ -464,6 +473,7 @@ func TestOrchestrationDelegateDoesNotRefreshParentSessionDetail(t *testing.T) {
 	// Verify delegated children stay hidden from top-level sidebar across ALL grouping modes.
 	for _, grouping := range []app.NavigationGrouping{app.NavigationGroupWorkspace, app.NavigationGroupStatus, app.NavigationGroupTime} {
 		m.Navigation.Grouping = grouping
+		v.Sync()
 		tester.Advance(20 * time.Millisecond)
 		for _, s := range m.Snapshot.Sessions {
 			if s.Lineage.IsDelegated() && tester.HasText(s.Title) {
@@ -472,8 +482,8 @@ func TestOrchestrationDelegateDoesNotRefreshParentSessionDetail(t *testing.T) {
 			}
 		}
 		var navRows []navigationRow
-		probe := n.NewTester(func(ctx *n.Context) {
-			navRows = v.navigationRows(ctx)
+		probe := n.NewTester(func() {
+			navRows = v.navigationRows()
 		}, 1280, 820)
 		probe.Frame()
 		for _, r := range navRows {
@@ -519,38 +529,61 @@ func TestOrchestratedChildrenClearFinishedExitAnimation(t *testing.T) {
 		}
 		v := New(m, app.NewController(""), "")
 		var visible bool
-		tester := n.NewTester(func(c *n.Context) {
-			tTheme := applyAppearance(c, m.Preferences)
-			n.Column(c).FillWidth().Background(tTheme.Background).Children(func() {
-				visible = v.orchestratedChildrenSection(c, tTheme, m.DelegatedChildren("ses-parent"))
+		tester := n.NewTester(func() {
+			tTheme := applyAppearance(m.Preferences)
+			// TODO(mygo 1.0): .Background(tTheme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			n.Column().Style(style.Width(style.Fill), style.Background(tTheme.Background)).Children(func() {
+				visible = v.orchestratedChildrenSection(tTheme, m.DelegatedChildren("ses-parent"))
 			})
 		}, 360, 500)
 		tester.SetPreferences(n.Preferences{ReduceMotion: reduceMotion})
+		v.Sync()
 		tester.Advance(time.Second)
 
 		if !visible || !tester.HasText("已完成的子任务") || !tester.HasText("运行中的子任务") {
 			t.Fatalf("reduceMotion=%v: expected both children visible initially", reduceMotion)
+		}
+		doneRect, _ := tester.Find("已完成的子任务")
+		doneBand := n.Rect{X: 0, Y: doneRect.Y - 18, W: 360, H: doneRect.H + 46}
+		rectInk := func(r n.Rect) int {
+			im := tester.Image()
+			b := im.Bounds()
+			bg := im.RGBAAt(b.Max.X-2, b.Max.Y-2)
+			x0 := max(b.Min.X, int(r.X))
+			y0 := max(b.Min.Y, int(r.Y))
+			x1 := min(b.Max.X, int(r.X+r.W))
+			y1 := min(b.Max.Y, int(r.Y+r.H))
+			count := 0
+			for y := y0; y < y1; y++ {
+				for x := x0; x < x1; x++ {
+					if im.RGBAAt(x, y) != bg {
+						count++
+					}
+				}
+			}
+			return count
 		}
 
 		// Clear the completed child and advance halfway through the 180ms exit animation.
 		d := m.Details["ses-parent"]
 		d.DelegatedChildren = []domain.DelegatedChild{runningChild}
 		m.Details["ses-parent"] = d
-		tester.Frame()
-		tester.Advance(90 * time.Millisecond)
+		v.Sync()
+		tester.Advance(40 * time.Millisecond)
 
 		if reduceMotion {
-			if tester.HasText("已完成的子任务") {
+			if tester.HasText("已完成的子任务") || rectInk(doneBand) != 0 {
 				t.Fatal("reduceMotion=true: cleared child should disappear immediately without lingering exit")
 			}
 		} else {
-			if !tester.HasText("已完成的子任务") {
-				t.Fatal("reduceMotion=false: expected cleared child to remain visible mid-exit at 90ms")
+			midInk := rectInk(doneBand)
+			if midInk == 0 {
+				t.Fatal("reduceMotion=false: expected cleared child to remain visually exiting mid-exit at 90ms")
 			}
 			// Complete the 180ms exit animation.
-			tester.Advance(120 * time.Millisecond)
-			if tester.HasText("已完成的子任务") {
-				t.Fatal("reduceMotion=false: cleared child should be fully gone after 180ms exit completes")
+			tester.Advance(150 * time.Millisecond)
+			if tester.HasText("已完成的子任务") || rectInk(doneBand) != 0 {
+				t.Fatalf("reduceMotion=false: cleared child should be fully gone after 180ms exit completes (ink=%d)", rectInk(doneBand))
 			}
 		}
 		if !tester.HasText("运行中的子任务") {
@@ -558,18 +591,23 @@ func TestOrchestratedChildrenClearFinishedExitAnimation(t *testing.T) {
 		}
 
 		// Clear the last child and verify section collapses out cleanly.
+		nonBgPixels := func() int {
+			im := tester.Image()
+			b := im.Bounds()
+			return rectInk(n.Rect{X: float32(b.Min.X), Y: float32(b.Min.Y), W: float32(b.Dx()), H: float32(b.Dy())})
+		}
 		d.DelegatedChildren = nil
 		m.Details["ses-parent"] = d
-		tester.Frame()
+		v.Sync()
 		if !reduceMotion {
-			tester.Advance(90 * time.Millisecond)
-			if !visible {
-				t.Fatal("reduceMotion=false: section should stay mounted while final child exits")
+			tester.Advance(74 * time.Millisecond)
+			if nonBgPixels() == 0 {
+				t.Fatal("reduceMotion=false: section should remain visually animating out while final child exits")
 			}
 		}
 		tester.Advance(220 * time.Millisecond)
-		if visible {
-			t.Fatalf("reduceMotion=%v: section should report invisible once exit completes", reduceMotion)
+		if tester.HasText("运行中的子任务") || tester.HasText("受管编排子会话") || nonBgPixels() != 0 {
+			t.Fatalf("reduceMotion=%v: section should be fully gone once exit completes (pixels=%d)", reduceMotion, nonBgPixels())
 		}
 	}
 	runCase(false)
@@ -646,6 +684,7 @@ func TestDelegationGroupClickOpensFocusesAndHighlightsChild(t *testing.T) {
 			v := New(m, app.NewController(""), "")
 			tester := n.NewTester(v.View, 1280, 900)
 			tester.SetDark(dark)
+			v.Sync()
 			tester.Advance(time.Second)
 
 			// 1. Inspector is closed: clicking child Beta opens inspector directly to "agents"
@@ -816,6 +855,7 @@ func TestDelegationGroupClickExitsWorkDetailAndScrollsIntoView(t *testing.T) {
 
 	tester := n.NewTester(v.View, 1280, 560)
 	tester.SetPreferences(n.Preferences{ReduceMotion: true})
+	v.Sync()
 	tester.Advance(500 * time.Millisecond)
 
 	// Click the last child (#8) which is below the fold of the 560px viewport.
@@ -1008,6 +1048,7 @@ func TestDelegationChildHighlightRecording(t *testing.T) {
 			ui := n.NewTester(v.View, 1240, 740)
 			ui.SetScale(2)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 
 			hoverLabel := func(label string) {
@@ -1016,7 +1057,7 @@ func TestDelegationChildHighlightRecording(t *testing.T) {
 				if !ok {
 					t.Fatalf("missing hover target %q", label)
 				}
-				ui.Move(r.X+r.W/2, r.Y+r.H/2)
+				ui.MoveTo(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 			}
 			clickLabel := func(label string) {
 				t.Helper()
@@ -1065,4 +1106,3 @@ func TestDelegationChildHighlightRecording(t *testing.T) {
 		})
 	}
 }
-

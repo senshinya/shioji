@@ -122,7 +122,7 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 				infoID  string
 				confirm bool
 			}) {
-				curTheme := c.Theme()
+				curTheme := n.Untrack(c.Theme)
 				curState := v.deviceState(key)
 				op := v.agentSignIn(key, p.info.ID)
 				api := p.draft.Mode == domain.AgentProfileAPI

@@ -140,12 +140,12 @@ func (v *View) welcomeView(t *n.Theme) {
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.Background(s.Palette.Background),
-		s.Exit(s.X(func() float32 {
+		s.Dynamic(func() s.Attr {
 			if c.Preferences().ReduceMotion {
-				return 0
+				return s.Exit(s.X(float32(0)))
 			}
-			return -size.Get().Width
-		})),
+			return s.Exit(s.X(-size.Get().Width))
+		}),
 		n.Animate(&n.Transition{Pose: true, Animation: motionAnimation(260 * time.Millisecond)}),
 	).Children(func() {
 		n.Row().Style(s.Width(s.Fill), s.Height(56)).DragWindow()
@@ -315,23 +315,20 @@ func setupField(label string, value *n.Signal[string], placeholder string, disab
 }
 func (v *View) welcomeFooter(back, next string, disabled bool, onBack, onNext func()) {
 	f := v.setupFlow()
-	if f.footerSlot != nil {
-		f.footerSlot.Set(&welcomeFooterSpec{
-			back:     back,
-			next:     next,
-			disabled: disabled,
-			onBack:   onBack,
-			onNext:   onNext,
-		})
-		return
-	}
-	specSig := n.NewSignalFunc(&welcomeFooterSpec{
+	spec := &welcomeFooterSpec{
 		back:     back,
 		next:     next,
 		disabled: disabled,
 		onBack:   onBack,
 		onNext:   onNext,
-	}, func(a, b *welcomeFooterSpec) bool { return a == nil && b == nil })
+	}
+	if f.footerSlot != nil {
+		n.Watch(func() *welcomeFooterSpec { return spec }, func(nextSpec, _ *welcomeFooterSpec) {
+			f.footerSlot.Set(nextSpec)
+		})
+		return
+	}
+	specSig := n.NewSignalFunc(spec, func(a, b *welcomeFooterSpec) bool { return a == nil && b == nil })
 	v.renderWelcomeFooter(specSig)
 }
 func welcomeFooterHasArrow(next string) bool {
@@ -373,7 +370,6 @@ func (v *View) renderWelcomeFooter(specSig *n.Signal[*welcomeFooterSpec]) {
 			s.Padding(0, 14, 0, 14),
 			s.Radius(6),
 			n.Animate(&n.Transition{
-				Position:  true,
 				Size:      true,
 				Colors:    true,
 				Animation: motionAnimation(160 * time.Millisecond),
@@ -398,13 +394,13 @@ func (v *View) renderWelcomeFooter(specSig *n.Signal[*welcomeFooterSpec]) {
 					s.FontWeight(400),
 					s.FixedLineHeight(20),
 					s.SingleLine(true),
-				).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+				)
 				n.Show(func() bool {
 					spec := specSig.Get()
 					return spec != nil && welcomeFooterHasArrow(spec.next)
 				}, func() {
 					n.Box().Style(fadeStyle(140 * time.Millisecond)).Children(func() {
-						inlineSymbol(disclosureRight, "继续", n.Font{Family: c.Theme().Font, Size: 13, Weight: 400}, 14, s.Palette.AccentText)
+						inlineSymbol(disclosureRight, "继续", n.Font{Family: n.Untrack(c.Theme).Font, Size: 13, Weight: 400}, 14, s.Palette.AccentText)
 					})
 				})
 			})
@@ -815,26 +811,26 @@ func (v *View) welcomeSSHFields(t *n.Theme, f *welcomeFlow) {
 func (v *View) welcomeAgents(t *n.Theme, f *welcomeFlow, add bool) {
 	c := n.Current()
 	size := c.Size()
-	n.DynamicOn(func() any {
-		return [2]uint64{v.signals().welcomeRev.Get(), v.signals().devicesRev.Get()}
-	}, func(_ any) {
-		e := f.agents
-		if e == nil {
-			n.Text("正在检测").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-			return
-		}
-		state := v.deviceState(f.key)
-		phase := connectionPhase(state.Connected, state.ConnectionPhase, state.Paths)
-		connected := f.key != "" && state.Connected && phase == app.ConnectionIdle || v.sshCheck == sshSelecting || v.sshCheck == sshSaving
-		catalogFrame := n.Column().Key("agent-catalog").Style(
-			s.Width(func() float32 {
-				_ = size.Get()
-				return f.width + 16
-			}),
-			s.Margin(0, -8, 0, -8),
-			s.Overflow(s.Clip),
-		)
-		animatedContentHeight(catalogFrame, func() bool { return true }, 200*time.Millisecond, func() {
+	catalogFrame := n.Column().Key("agent-catalog").Style(
+		s.Width(func() float32 {
+			_ = size.Get()
+			return f.width + 16
+		}),
+		s.Margin(0, -8, 0, -8),
+		s.Overflow(s.Clip),
+	)
+	animatedContentHeight(catalogFrame, func() bool { return true }, 200*time.Millisecond, func() {
+		n.DynamicOn(func() any {
+			return [2]uint64{v.signals().welcomeRev.Get(), v.signals().devicesRev.Get()}
+		}, func(_ any) {
+			e := f.agents
+			if e == nil {
+				n.Text("正在检测").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				return
+			}
+			state := v.deviceState(f.key)
+			phase := connectionPhase(state.Connected, state.ConnectionPhase, state.Paths)
+			connected := f.key != "" && state.Connected && phase == app.ConnectionIdle || v.sshCheck == sshSelecting || v.sshCheck == sshSaving
 			n.Column().Style(s.Width(s.Fill), s.Padding(0, 8, 0, 8)).Children(func() {
 				shown := 0
 				for i := range e.catalog {
@@ -901,11 +897,28 @@ func (v *View) welcomeAgents(t *n.Theme, f *welcomeFlow, add bool) {
 				}
 			})
 		})
-		message := e.error
+	})
+	v.welcomeErrorDynamic(func() string {
+		_ = v.signals().welcomeRev.Get()
+		_ = v.signals().devicesRev.Get()
 		if f.key == "" && v.sshError != "" {
-			message = v.sshError
+			return v.sshError
 		}
-		v.welcomeError(message)
+		if f.agents != nil {
+			return f.agents.error
+		}
+		return ""
+	})
+	n.DynamicOn(func() any {
+		return [2]uint64{v.signals().welcomeRev.Get(), v.signals().devicesRev.Get()}
+	}, func(_ any) {
+		e := f.agents
+		if e == nil {
+			return
+		}
+		state := v.deviceState(f.key)
+		phase := connectionPhase(state.Connected, state.ConnectionPhase, state.Paths)
+		connected := f.key != "" && state.Connected && phase == app.ConnectionIdle || v.sshCheck == sshSelecting || v.sshCheck == sshSaving
 		back := "返回"
 		next := "继续"
 		if add {
@@ -1018,6 +1031,13 @@ func (v *View) welcomeStage(t *n.Theme, f *welcomeFlow, add bool) {
 			return 0
 		}
 	}
+	n.Watch(func() [2]uint64 {
+		return [2]uint64{v.signals().devicesRev.Get(), v.signals().welcomeRev.Get()}
+	}, func(_, _ [2]uint64) {
+		if f.key == "local" && f.localAgents != nil && f.agents == f.localAgents && (f.step == welcomeAgents || f.step == welcomeAgentOptions) {
+			v.syncWelcomeLocalAgents()
+		}
+	})
 	n.Column().Key("stage").Style(
 		s.Width(func() float32 {
 			_ = size.Get()

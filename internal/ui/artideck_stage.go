@@ -67,6 +67,7 @@ type artideckStageUI struct {
 	appliedDark    bool
 	themeApplied   bool
 	stageActive    bool
+	stageMountSeq  uint64
 	stageBounds    n.Rect
 	stageWidth     float32
 	snapSeq        atomic.Uint64
@@ -1572,10 +1573,10 @@ func (v *View) artideckInspectorBody(t *n.Theme, sessionID string) {
 				return stage.showingList
 			}, func(showingList bool) {
 				if !showingList {
-					v.artideckStageContent(c.Theme(), stage)
+					v.artideckStageContent(t, stage)
 					return
 				}
-				v.artideckLibraryContent(c.Theme(), sessionID, lib)
+				v.artideckLibraryContent(t, sessionID, lib)
 			})
 		})
 	})
@@ -1631,7 +1632,6 @@ func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
 			return
 		}
 
-		v.syncArtideckWebView(c.Theme(), stage)
 		n.Effect(func() {
 			v.signals().appearanceSig.Get()
 			v.syncArtideckWebView(c.Theme(), stage)
@@ -1658,8 +1658,18 @@ func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
 				n.Text("内嵌视图已就绪（通过 127.0.0.1 安全隧道连接）").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 			})
 		})
+		stage.stageMountSeq++
+		mountSeq := stage.stageMountSeq
 		stage.stageActive = true
-		stage.stageBounds = stageHost.Bounds()
+		if b := stageHost.Bounds(); b.W > 0 && b.H > 0 {
+			stage.stageBounds = b
+		}
+		stageHost.DrawOver(func(_ *n.Painter, r n.Rect) {
+			if r.W > 0 && r.H > 0 {
+				stage.stageBounds = r
+				stage.stageActive = true
+			}
+		})
 		v.setArtideckScrollOwner(func(ev n.ScrollEvent) bool {
 			if b := stageHost.Bounds(); b.W > 0 && b.H > 0 {
 				stage.stageBounds = b
@@ -1667,8 +1677,10 @@ func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
 			return v.artideckOwnsScroll(ev)
 		})
 		n.OnCleanup(func() {
-			stage.stageActive = false
-			v.setArtideckScrollOwner(nil)
+			if stage.stageMountSeq == mountSeq {
+				stage.stageActive = false
+				v.setArtideckScrollOwner(nil)
+			}
 		})
 	})
 }
@@ -1968,7 +1980,7 @@ func (v *View) artideckCardSlot(t *n.Theme, sessionID, slotKey string, lk app.Ar
 	c := n.Current()
 	root := v.splitRoot()
 	showsHero := app.ArtideckCardShowsHero(lk.Kind, lk.Cloud)
-	reduceMotion := c.Preferences().ReduceMotion
+	reduceMotion := n.Untrack(c.Preferences).ReduceMotion
 
 	initEnter := float32(1)
 	if liveEntrance && !reduceMotion {
@@ -1982,27 +1994,17 @@ func (v *View) artideckCardSlot(t *n.Theme, sessionID, slotKey string, lk app.Ar
 	spoiler := &conversationui.ArtideckSpoilerState{}
 	footerState := &conversationui.ArtideckFooterFadeState{}
 	frameTick := n.NewSignal(uint64(0))
-	var animLoop *n.FrameLoop
 	var needsFrame atomic.Bool
-	ensureLoop := func() {
-		if !needsFrame.Load() || animLoop != nil {
-			return
-		}
-		animLoop = n.OnFrame(func(n.Frame) bool {
-			frameTick.Set(frameTick.Peek() + 1)
-			if !needsFrame.Load() {
-				animLoop = nil
-				return false
-			}
-			return true
-		})
-	}
-	n.OnCleanup(func() {
-		if animLoop != nil {
-			animLoop.Stop()
-			animLoop = nil
-		}
+	animLoop := n.OnFrame(func(n.Frame) bool {
+		frameTick.Set(frameTick.Peek() + 1)
+		return needsFrame.Load()
 	})
+	animLoop.Stop()
+	ensureLoop := func() {
+		if needsFrame.Load() {
+			animLoop.Start()
+		}
+	}
 
 	host := n.Column().Key("artideck-slot:"+slotKey).Style(s.Width(s.Fill), s.Overflow(s.Clip))
 	host.Children(func() {

@@ -67,6 +67,7 @@ func TestLatestStartedActivityOwnsProgress(t *testing.T) {
 				}
 				d.Items = append(d.Items, next)
 				v.Model.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				if _, ok := ui.Find("工具组运行状态"); !ok || !ui.HasText("正在执行命令") {
@@ -112,6 +113,7 @@ func TestActivityOwnershipAcrossPhasesAndLifecycle(t *testing.T) {
 			ui := n.NewTester(v.View, 1240, 820)
 			check := func(dots int) {
 				t.Helper()
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				count := 0
@@ -219,12 +221,14 @@ func TestHiddenActivityKeepsProgressInTailToolSummary(t *testing.T) {
 			m.Details["s"] = d
 			ui := n.NewTester(v.View, 1240, 820)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(400 * time.Millisecond)
 			upsert := func(item domain.Item) {
 				t.Helper()
 				if err := m.ApplyEvent(domain.Event{Type: "item.upsert", SessionID: "s", Sequence: m.Sequence + 1, Item: &item}); err != nil {
 					t.Fatal(err)
 				}
+				v.Sync()
 				ui.Frame()
 			}
 			check := func(count, phase string) {
@@ -240,6 +244,7 @@ func TestHiddenActivityKeepsProgressInTailToolSummary(t *testing.T) {
 			check("10 次工具调用", "进行中")
 			reasoning := domain.Item{ID: "reason", TurnID: "t", Kind: "activity", Presentation: "reasoning", ActivityOrder: 11, Order: 12}
 			upsert(reasoning)
+			v.Sync()
 			ui.Advance(300 * time.Millisecond)
 			check("10 次工具调用", "正在思考")
 			reasoning.Final = true
@@ -284,6 +289,7 @@ func TestNewReplyImmediatelyMovesProgressBelowContent(t *testing.T) {
 			d := v.Model.Details["s"]
 			d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "t", Kind: "assistant", Text: "新的回复"})
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			for frame := 0; frame < 36; frame++ {
 				ui.Advance(time.Second / 60)

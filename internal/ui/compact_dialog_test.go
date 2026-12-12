@@ -25,8 +25,9 @@ func TestCompactDialogLeadingActionsAlignVisibleText(t *testing.T) {
 						v.Model.Preferences.InterfaceZoom = zoom
 						state := v.Model.DeviceStates["air"]
 						v.beginWorkerUpdateConfirmation("air", state, true)
-						ui = n.NewTester(func(c *n.Context) {
-							v.workerUpgradeConfirmation(c, c.Theme(), "air", state)
+						ui = n.NewTester(func() {
+							c := n.Current()
+							v.workerUpgradeConfirmation(c.Theme(), "air", state)
 						}, 850, 600)
 						ui.SetZoom(zoom)
 						title, action = "正在等待 MacBook Air 空闲", "取消执行服务更新"
@@ -57,10 +58,10 @@ func TestCompactDialogLeadingActionsAlignVisibleText(t *testing.T) {
 							}
 						}
 					}
-					ui.SetSize(850, 600)
+					ui.Resize(850, 600)
 					ui.SetDark(dark)
 					ui.SetScale(2)
-					ui.Move(0, 0)
+					ui.MoveTo(n.Point{X: 0, Y: 0})
 					ui.Advance(time.Second)
 					saveNativeSkillImage(t, ui, t.Name()[strings.LastIndex(t.Name(), "/")+1:]+".png")
 					heading, hasHeading := ui.Find(title)
@@ -88,7 +89,7 @@ func TestCompactDialogLeadingActionsAlignVisibleText(t *testing.T) {
 					if delta := (firstInk(button) - firstInk(heading)) / float64(zoom); math.Abs(delta) > 1 {
 						t.Errorf("leading action text is %.2f DIP from the title's left edge", delta)
 					}
-					ui.ClickAt(button.X+2, button.Y+button.H/2)
+					ui.ClickAt(n.Point{X: button.X + 2, Y: button.Y + button.H/2})
 					checkClick()
 				})
 			}
@@ -102,6 +103,7 @@ func TestRenameDialogKeepsCancelBesideSave(t *testing.T) {
 	v := New(m, app.NewController(""), "")
 	v.rename = &sessionRename{Session: m.Snapshot.Sessions[0], Title: "检查界面对齐", Connection: "local", Open: true}
 	ui := n.NewTester(v.View, 850, 600)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	cancel, hasCancel := ui.Find("取消重命名")
@@ -124,7 +126,8 @@ func TestArchiveConfirmationKeepsCancelReachableWithLongErrorAtMaximumZoom(t *te
 		session: v.Model.Snapshot.Sessions[0],
 		error:   longError,
 	}
-	ui.SetSize(850, 600)
+	ui.Resize(850, 600)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	cancel, ok := ui.Find("取消")
@@ -135,7 +138,7 @@ func TestArchiveConfirmationKeepsCancelReachableWithLongErrorAtMaximumZoom(t *te
 	if !ok {
 		t.Fatal("missing scrollable error details")
 	}
-	ui.Scroll(425, 300, 0, 300)
+	ui.Scroll(n.Point{X: 425, Y: 300}, 0, 300)
 	ui.Advance(time.Second)
 	after, _ := ui.Find(longError)
 	footer, _ := ui.Find("取消")

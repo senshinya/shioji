@@ -30,7 +30,7 @@ func TestRequestSourceKeepsStatusOnOneLine(t *testing.T) {
 			ui.SetDark(dark)
 			ui.SetScale(2)
 			for _, width := range []int{1240, 900} {
-				ui.SetSize(width, 650)
+				ui.Resize(float32(width), 650)
 				ui.Advance(time.Second)
 				saveNativeSkillImage(t, ui, fmt.Sprintf("dark-%v-width-%d.png", dark, width))
 
@@ -104,7 +104,7 @@ func TestLongApprovalCommandScrollsAboveActions(t *testing.T) {
 			body, allow := check("top")
 			firstLine := n.Rect{X: body.X * scale, Y: body.Y * scale, W: 320 * scale, H: 20 * scale}
 			before := contextPixels(ui, firstLine)
-			ui.Scroll(body.X+body.W/2, body.Y+body.H/2, 0, 2000)
+			ui.Scroll(n.Point{X: body.X + body.W/2, Y: body.Y + body.H/2}, 0, 2000)
 			ui.Advance(time.Second)
 			afterBody, afterAllow := check("scrolled")
 			if bytes.Equal(before, contextPixels(ui, firstLine)) || afterBody != body || afterAllow != allow {

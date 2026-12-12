@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -100,14 +101,18 @@ type mermaidCache struct {
 	cancel      context.CancelFunc
 	scope       string
 	entries     map[string]*mermaidEntry
-	bytes       int
-	closed      bool
-	heightDelta float32
+	bytes         int
+	closed        bool
+	heightDelta   float32
+	onHeightDelta func(float32)
 }
 
 func (m *mermaidCache) reset(scope string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.resetLocked(scope)
+}
+func (m *mermaidCache) resetLocked(scope string) {
 	if m.scope == scope && m.ctx != nil && !m.closed {
 		return
 	}
@@ -130,18 +135,20 @@ func (m *mermaidCache) close() {
 	m.bytes = 0
 	m.closed = true
 }
-func (m *mermaidCache) request(source string, dark bool) (*n.SVG, string, bool, *n.Signal[uint64]) {
-	c := n.Current()
+func (m *mermaidCache) request(c *n.Context, source string, dark bool, rev *n.Signal[uint64]) (*n.SVG, string, bool, *n.Signal[uint64]) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		return nil, "", false, nil
 	}
+	if base, ok := strings.CutSuffix(m.scope, fmt.Sprintf("|%t", !dark)); ok {
+		m.resetLocked(fmt.Sprintf("%s|%t", base, dark))
+	}
 	entry := m.entries[source]
 	if entry == nil {
 		if image, size, ok := lookupGlobalMermaid(source, dark); ok {
 			if len(m.entries) < 32 && m.bytes+size <= 16<<20 {
-				m.entries[source] = &mermaidEntry{image: image, done: true, rev: n.NewSignal(uint64(0))}
+				m.entries[source] = &mermaidEntry{image: image, done: true, rev: rev}
 				m.bytes += size
 			}
 			return image, "", true, nil
@@ -149,11 +156,11 @@ func (m *mermaidCache) request(source string, dark bool) (*n.SVG, string, bool, 
 		if len(m.entries) >= 32 {
 			return nil, "图表数量超出本次预览范围", true, nil
 		}
-		entry = &mermaidEntry{rev: n.NewSignal(uint64(0))}
+		entry = &mermaidEntry{rev: rev}
 		m.entries[source] = entry
 	}
 	if entry.rev == nil {
-		entry.rev = n.NewSignal(uint64(0))
+		entry.rev = rev
 	}
 	if entry.done {
 		return entry.image, entry.err, true, entry.rev
@@ -164,11 +171,13 @@ func (m *mermaidCache) request(source string, dark bool) (*n.SVG, string, bool, 
 	select {
 	case mermaidSlots <- struct{}{}:
 	default:
-		rev := entry.rev
-		cancel := c.After(50*time.Millisecond, func() {
-			rev.Update(func(x uint64) uint64 { return x + 1 })
-		})
-		n.OnCleanup(cancel)
+		entryRev := entry.rev
+		if entryRev != nil {
+			cancel := c.After(50*time.Millisecond, func() {
+				entryRev.Update(func(x uint64) uint64 { return x + 1 })
+			})
+			n.OnCleanup(cancel)
+		}
 		return nil, "", false, entry.rev
 	}
 	entry.running = true
@@ -199,11 +208,13 @@ func (m *mermaidCache) request(source string, dark bool) (*n.SVG, string, bool, 
 		if err != nil {
 			entry.err = err.Error()
 		}
-		rev := entry.rev
+		entryRev := entry.rev
 		m.mu.Unlock()
-		post(func() {
-			rev.Update(func(x uint64) uint64 { return x + 1 })
-		})
+		if entryRev != nil {
+			post(func() {
+				entryRev.Update(func(x uint64) uint64 { return x + 1 })
+			})
+		}
 	}()
 	return nil, "", false, entry.rev
 }
@@ -231,13 +242,14 @@ func mermaidCodeBlock(b *markdown.CodeBlockView, cache *mermaidCache, compact bo
 		}
 		c := n.Current()
 		showSource := n.NewSignal(false)
+		localRev := n.NewSignal(uint64(0))
 		state := n.NewMemo(func() struct {
 			image   *n.SVG
 			message string
 			done    bool
 		} {
 			source := b.Code()
-			image, message, done, rev := cache.request(source, c.Theme().Dark)
+			image, message, done, rev := cache.request(c, source, c.Theme().Dark, localRev)
 			if rev != nil {
 				_ = rev.Get()
 			}
@@ -252,7 +264,7 @@ func mermaidCodeBlock(b *markdown.CodeBlockView, cache *mermaidCache, compact bo
 			s.Background(colorRaised),
 			s.BorderWidth(1),
 			s.BorderColor(s.Palette.Border),
-			s.Radius(c.Theme().Radius+2),
+			s.Radius(func() float32 { return c.Theme().Radius + 2 }),
 			s.Overflow(s.Clip),
 		).Role(n.RoleGroup).Label("Mermaid")
 		if compact {
@@ -326,6 +338,9 @@ func mermaidCodeBlock(b *markdown.CodeBlockView, cache *mermaidCache, compact bo
 				})
 			}).OnDelta(func(delta float32) {
 				cache.heightDelta += delta
+				if delta != 0 && cache.onHeightDelta != nil {
+					cache.onHeightDelta(delta)
+				}
 			})
 		})
 	})

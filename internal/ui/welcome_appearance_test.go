@@ -28,12 +28,13 @@ func TestWelcomeRefactorNativeAppearance(t *testing.T) {
 				info.Models = []domain.Model{{ID: "gpt-6.1-sol", Name: "GPT-6.1 Sol"}, {ID: "gpt-6-luna", Name: "GPT-6 Luna"}, {ID: "gpt-6.1-terra", Name: "GPT-6.1 Terra"}, {ID: "gpt-6-astra", Name: "GPT-6 Astra"}}
 				m.DeviceStates["local"].Readiness.Harnesses = []domain.HarnessInfo{info}
 				v := New(m, app.NewController(""), "")
-				ui := n.NewTester(v.View, int(size.w), int(size.h))
+				ui := n.NewTester(v.View, size.w, size.h)
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Advance(time.Second)
 				save := func(phase string) {
 					if phase != "slide" {
-						ui.Move(24, 72)
+						ui.MoveTo(n.Point{X: 24, Y: 72})
 						ui.Advance(200 * time.Millisecond)
 					}
 					saveNativeSkillImage(t, ui, "welcome-"+size.name+"-"+phase+"-"+theme+".png")
@@ -44,10 +45,12 @@ func TestWelcomeRefactorNativeAppearance(t *testing.T) {
 				save("slide")
 				ui.Advance(time.Second)
 				v.sshTarget = "shinya@192.168.7.119"
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				save("ssh")
 				v.sshError = "无法连接 SSH，请检查设备地址与远程登录设置。"
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				save("failure")
@@ -63,6 +66,7 @@ func TestWelcomeRefactorNativeAppearance(t *testing.T) {
 				save("tailnet-ssh")
 				v.welcome.key, v.welcome.agents = "air", agentEditor([]domain.HarnessInfo{info})
 				v.welcomeStep(welcomeAgents, 1)
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				save("agent")
@@ -80,6 +84,7 @@ func TestWelcomeRefactorNativeAppearance(t *testing.T) {
 				f := v.setupFlow()
 				f.name, f.directory = "红黑树", "/Users/shinya/Projects/red-black-tree"
 				v.welcomeStep(welcomeWorkspace, 1)
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				save("workspace")

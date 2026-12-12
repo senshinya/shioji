@@ -72,6 +72,7 @@ func TestWelcomeTailnetSSHReturnsToSelectedPeer(t *testing.T) {
 	v.sshTailnetPeer, v.sshTarget, v.sshName, v.sshPort, v.sshCheck = "peer-air", "review@100.64.0.1", "Review Air", "8022", sshEditing
 	v.networkUI().selected = "peer-air"
 	ui := n.NewTester(v.View, 1280, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("返回")
 	ui.Advance(time.Second)
@@ -96,6 +97,7 @@ func TestWelcomeSSHAndTailnetKeepSeparateDrafts(t *testing.T) {
 	ui.Click("通过 SSH 连接")
 	ui.Advance(time.Second)
 	v.sshTarget, v.sshName, v.sshPort = "direct@192.168.7.119", "Direct Air", "2222"
+	v.Sync()
 	ui.Frame()
 	ui.Click("返回")
 	ui.Advance(time.Second)
@@ -112,6 +114,7 @@ func TestWelcomeSSHAndTailnetKeepSeparateDrafts(t *testing.T) {
 		}
 	}
 	v.sshTarget, v.sshName, v.sshPort = "tail@100.64.0.1", "Tail Air", "8022"
+	v.Sync()
 	ui.Frame()
 	ui.Click("返回")
 	ui.Advance(time.Second)
@@ -149,6 +152,7 @@ func TestWelcomeAdmittedRemoteAgentBackStillUsesSSH(t *testing.T) {
 	f.agents = agentEditor(setupCatalog())
 	v.sshTailnetPeer, v.sshTarget, v.sshName = "peer-air", "remote@100.64.0.1", "MacBook Air"
 	ui := n.NewTester(v.View, 1280, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("返回")
 	ui.Advance(time.Second)
@@ -193,6 +197,7 @@ func TestWelcomeWorkspaceDraftsStayOnOwningDevice(t *testing.T) {
 	ui := n.NewTester(v.View, 1280, 800)
 	ui.Advance(time.Second)
 	f.key = "air"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if f.directory != "" || len(f.directories) != 0 || f.workspace.ID != "" {
@@ -200,6 +205,7 @@ func TestWelcomeWorkspaceDraftsStayOnOwningDevice(t *testing.T) {
 	}
 	f.name, f.directory = "Remote project", "/Users/remote/project"
 	f.key = "local"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if f.name != "Local project" || f.directory != "/Users/local/project" || len(f.directories) != 1 || f.directories[0].path != "/Users/local/shared" {
@@ -212,6 +218,7 @@ func TestWelcomeAgentNameOpensConfigurationAndBackKeepsSavedDraft(t *testing.T) 
 	m.DeviceStates["local"].Readiness.Harnesses = setupCatalog()
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1280, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("这台 Mac"); err != nil {
 		t.Fatal(err)
@@ -276,6 +283,7 @@ func TestWelcomeOfflineAgentDoesNotQueueRuntimeChecks(t *testing.T) {
 	c := app.NewController("")
 	v := New(m, c, "")
 	ui := n.NewTester(v.View, 1280, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("这台 Mac")
 	ui.Advance(time.Second)
@@ -299,11 +307,13 @@ func TestWelcomeLocalConnectionArrivalRefreshesCurrentPage(t *testing.T) {
 	c := app.NewController("")
 	v := New(m, c, "")
 	ui := n.NewTester(v.View, 1280, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("这台 Mac")
 	ui.Advance(time.Second)
 	m.DeviceStates["local"].Connected, m.DeviceStates["local"].ConnectionEpoch = true, "connected"
 	m.DeviceStates["local"].Readiness.Harnesses = setupCatalog()
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	job := welcomeJob(t, c, "runtime.catalog")
@@ -312,6 +322,7 @@ func TestWelcomeLocalConnectionArrivalRefreshesCurrentPage(t *testing.T) {
 	}
 	body, _ := json.Marshal(domain.Readiness{Harnesses: setupCatalog()})
 	job.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if v.welcome.step != welcomeAgents || !ui.HasText("Custom Agent") || v.welcome.agents.epoch != "connected" {
@@ -328,6 +339,7 @@ func TestWelcomeRemoteDirectoryWaitsForAdmittedConnection(t *testing.T) {
 	f := v.setupFlow()
 	f.step, f.key = welcomeWorkspace, "air"
 	ui := n.NewTester(v.View, 1100, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("选择主目录")
 	ui.Frame()
@@ -342,6 +354,7 @@ func TestWelcomeRemoteDirectoryWaitsForAdmittedConnection(t *testing.T) {
 	m.DeviceStates["air"].Connected = true
 	m.DeviceStates["air"].ConnectionEpoch = "ready"
 	m.DeviceStates["air"].WorkerMinor = 30
+	v.Sync()
 	ui.Frame()
 	ui.Click("选择主目录")
 	ui.Frame()

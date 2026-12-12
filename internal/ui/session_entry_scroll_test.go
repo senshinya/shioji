@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
 )
@@ -31,16 +32,18 @@ func TestSessionEntryHydrationPreservesImmediateReaderScroll(t *testing.T) {
 				m.Details["s"] = d
 				m.Snapshot.Sessions[0] = d.Session
 				v.home()
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				ui.SetDark(dark)
 				read := m.BeginHistoryRead("s")
 				v.navigateSession("s", "w")
+				v.Sync()
 				ui.Frame()
 				if !v.lists["s"].AtEnd() {
 					t.Fatal("entry did not initially show the latest content")
 				}
-				ui.Scroll(800, 350, 0, -distance)
+				ui.Scroll(n.Point{X: 800, Y: 350}, 0, -distance)
 				ui.Frame()
 				before, ok := ui.Find("进度 30")
 				if !ok || v.lists["s"].FollowingEnd() {
@@ -60,6 +63,7 @@ func TestSessionEntryHydrationPreservesImmediateReaderScroll(t *testing.T) {
 						read.Pending = false
 						m.FoldToolHistory["s"] = true
 						m.HistoryOpenings["s"] = true
+						v.Sync()
 					}
 					ui.Frame()
 					ui.Advance(time.Second / 30)
@@ -87,6 +91,7 @@ func TestSessionEntryHydrationKeepsLatestWithoutReaderInterruption(t *testing.T)
 			}
 			d.History = &domain.HistoryWindow{First: 1, Last: 36}
 			v.home()
+			v.Sync()
 			ui.Frame()
 			if cached {
 				m.Details["s"] = d
@@ -98,6 +103,7 @@ func TestSessionEntryHydrationKeepsLatestWithoutReaderInterruption(t *testing.T)
 			}
 			read := m.BeginHistoryRead("s")
 			v.navigateSession("s", "w")
+			v.Sync()
 			ui.Frame()
 			ui.Advance(300 * time.Millisecond)
 			if err := m.MergeHistoryPage(d, read, true, domain.HistoryQuery{SessionID: "s"}); err != nil {
@@ -106,6 +112,7 @@ func TestSessionEntryHydrationKeepsLatestWithoutReaderInterruption(t *testing.T)
 			read.Pending = false
 			m.FoldToolHistory["s"] = true
 			m.HistoryOpenings["s"] = true
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if !v.lists["s"].AtEnd() || !v.lists["s"].FollowingEnd() || !ui.HasText("进度 35") {

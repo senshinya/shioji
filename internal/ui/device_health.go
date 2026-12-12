@@ -188,82 +188,108 @@ func (v *View) currentDeviceControl(t *n.Theme) {
 	n.PopoverBase(device, open, func(panel n.Element) {
 		informationPopoverSurface(panel, t).Key("device-panel:"+key).
 			Style(s.Width(292), popupMotionStyle()).Label("当前设备状态").Children(func() {
-			n.DynamicOn(func() uint64 {
-				return v.signals().devicesRev.Get() + v.signals().headerRev.Get() + v.signals().tailnetRev.Get()
-			}, func(uint64) {
-				theme := c.Theme()
-				curKey := m.ConnectionID()
-				curName := m.CurrentDeviceName()
-				curPhase := v.currentConnectionPhase()
-				if v.currentPresentationConnected() && !m.Connected {
-					curPhase = app.ConnectionIdle
-				}
-				curU := v.powerUI()
-				curH := m.DeviceHealth
-				curFresh := deviceHealthFresh(m, c.Now())
-				curKnown := curFresh && !curU.checking && curH.KeepAwake.Available
-				curOn := curKnown && curH.KeepAwake.Enabled
-				curPending := curU.pending != nil
-				if curPending {
-					curOn = !curU.pending.Enabled
-				}
-				curErr := curU.error
-				if curErr == "" && curH != nil {
-					curErr = curH.KeepAwake.Error
-				}
-				n.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-					n.Text(curName).Style(s.FontSize(13), s.FixedLineHeight(20), s.Width(s.Fill), s.SingleLine(true), s.Ellipsis("…"))
-
-					n.Row().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
-						v.deviceLoadChart(theme, "CPU", false, curFresh)
-						v.deviceLoadChart(theme, "内存", true, curFresh)
-					})
-					if !curFresh && curH != nil {
-						label := "历史数据"
-						if curPhase == app.ConnectionWorkerUnavailable {
-							label = "服务未就绪 · 历史数据"
-						} else if !m.Connected {
-							label = "离线 · 历史数据"
-						}
-						n.Text(label).Style(s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
+			n.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+				n.DynamicOn(func() uint64 {
+					return v.signals().devicesRev.Get() + v.signals().headerRev.Get() + v.signals().tailnetRev.Get()
+				}, func(uint64) {
+					theme := n.Untrack(c.Theme)
+					curKey := m.ConnectionID()
+					curName := m.CurrentDeviceName()
+					curPhase := v.currentConnectionPhase()
+					if v.currentPresentationConnected() && !m.Connected {
+						curPhase = app.ConnectionIdle
 					}
-					n.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
-						if curKey != "local" {
-							n.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
-								transportLive := m.Connected || curPhase == app.ConnectionWorkerUnavailable
-								if peer, ok := v.connectionPeer(curKey); ok {
-									peer.Online = peer.Online && transportLive
-									connection := "Tailnet"
-									if latency := tailnetLatency(peer, c.Now()); latency != "尚未测量" {
-										connection += " · " + latency
-									}
-									deviceHealthRow(theme, "连接", connection)
-									deviceHealthRow(theme, "连接方式", tailnetPathLabel(peer, c.Now()))
-								} else {
-									deviceHealthRow(theme, "连接", "直接 SSH")
-									deviceHealthRow(theme, "往返延迟", deviceLatency(&app.DeviceState{Connected: m.Connected, ConnectionPhase: curPhase, Timing: m.ConnectionTiming, Paths: m.DevicePaths}, c.Now()))
-								}
-							})
-						}
+					curU := v.powerUI()
+					curH := m.DeviceHealth
+					curFresh := deviceHealthFresh(m, c.Now())
+					curKnown := curFresh && !curU.checking && curH.KeepAwake.Available
+					curOn := curKnown && curH.KeepAwake.Enabled
+					curPending := curU.pending != nil
+					if curPending {
+						curOn = !curU.pending.Enabled
+					}
+					curErr := curU.error
+					if curErr == "" && curH != nil {
+						curErr = curH.KeepAwake.Error
+					}
+					n.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+						n.Text(curName).Style(s.FontSize(13), s.FixedLineHeight(20), s.Width(s.Fill), s.SingleLine(true), s.Ellipsis("…"))
 
-						n.Row().Style(s.Width(s.Fill), s.Height(28), s.Gap(6), s.Align(s.Center)).Children(func() {
-							font := n.Font{Family: theme.Font, Size: 12, Weight: 400}
-							inlineIconText(coffeeIcon, "保持唤醒", font, 14, 6, s.Palette.TextMuted).Style(s.Y(inlineCenterOffset("保持唤醒", font)))
-							n.Spacer().Style(s.Grow(1))
-							if curPending {
-								n.Text("正在更新").Key("power-pending").Style(s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
-							} else if !curKnown || curU.checking {
-								n.Text("未知").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-							}
-							swSig := n.NewSignal(curOn)
-							confirmedConfigurationSwitch(swSig, func() bool { return curOn }).Label("保持唤醒开关").Disabled(v.Controller == nil || !curKnown || curPending || curU.checking).OnChange(func() {
-								v.changeKeepAwake(swSig.Peek())
-							})
+						n.Row().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
+							v.deviceLoadChart(theme, "CPU", false, curFresh)
+							v.deviceLoadChart(theme, "内存", true, curFresh)
 						})
-						if curErr != "" {
-							n.Text(curErr).Style(s.FontSize(11), s.FixedLineHeight(18), s.Width(s.Fill), s.TextColor(s.Palette.Danger)).Label("保持唤醒错误")
+						if !curFresh && curH != nil {
+							label := "历史数据"
+							if curPhase == app.ConnectionWorkerUnavailable {
+								label = "服务未就绪 · 历史数据"
+							} else if !m.Connected {
+								label = "离线 · 历史数据"
+							}
+							n.Text(label).Style(s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
 						}
-						v.deviceWorkerUpdateAction(theme, curKey, open)
+						n.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+							if curKey != "local" {
+								n.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+									transportLive := m.Connected || curPhase == app.ConnectionWorkerUnavailable
+									if peer, ok := v.connectionPeer(curKey); ok {
+										peer.Online = peer.Online && transportLive
+										connection := "Tailnet"
+										if latency := tailnetLatency(peer, c.Now()); latency != "尚未测量" {
+											connection += " · " + latency
+										}
+										deviceHealthRow(theme, "连接", connection)
+										deviceHealthRow(theme, "连接方式", tailnetPathLabel(peer, c.Now()))
+									} else {
+										deviceHealthRow(theme, "连接", "直接 SSH")
+										deviceHealthRow(theme, "往返延迟", deviceLatency(&app.DeviceState{Connected: m.Connected, ConnectionPhase: curPhase, Timing: m.ConnectionTiming, Paths: m.DevicePaths}, c.Now()))
+									}
+								})
+							}
+
+							n.Row().Style(s.Width(s.Fill), s.Height(28), s.Gap(6), s.Align(s.Center)).Children(func() {
+								font := n.Font{Family: theme.Font, Size: 12, Weight: 400}
+								inlineIconText(coffeeIcon, "保持唤醒", font, 14, 6, s.Palette.TextMuted).Style(s.Y(inlineCenterOffset("保持唤醒", font)))
+								n.Spacer().Style(s.Grow(1))
+								if curPending {
+									n.Text("正在更新").Key("power-pending").Style(s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
+								} else if !curKnown || curU.checking {
+									n.Text("未知").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+								}
+								swSig := n.NewSignal(curOn)
+								confirmedConfigurationSwitch(swSig, func() bool { return curOn }).Label("保持唤醒开关").Disabled(v.Controller == nil || !curKnown || curPending || curU.checking).OnChange(func() {
+									v.changeKeepAwake(swSig.Peek())
+								})
+							})
+							if curErr != "" {
+								n.Text(curErr).Style(s.FontSize(11), s.FixedLineHeight(18), s.Width(s.Fill), s.TextColor(s.Palette.Danger)).Label("保持唤醒错误")
+							}
+						})
+					})
+				})
+				n.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+					v.deviceWorkerUpdateAction(n.Untrack(c.Theme), key, open)
+					n.DynamicOn(func() struct {
+						key       string
+						reachable bool
+					} {
+						_ = v.signals().devicesRev.Get()
+						_ = v.signals().headerRev.Get()
+						curKey := m.ConnectionID()
+						curPhase := v.currentConnectionPhase()
+						if v.currentPresentationConnected() && !m.Connected {
+							curPhase = app.ConnectionIdle
+						}
+						return struct {
+							key       string
+							reachable bool
+						}{key: curKey, reachable: m.Connected || curPhase == app.ConnectionWorkerUnavailable}
+					}, func(snap struct {
+						key       string
+						reachable bool
+					}) {
+						theme := n.Untrack(c.Theme)
+						curKey := snap.key
 						action := devicePopoverAction().Label("设备详情").Children(func() {
 							font := n.Font{Family: theme.Font, Size: 12, Weight: 400}
 							inlineIconText(v.deviceGlyph(curKey), "设备详情", font, 14, 6, s.Palette.TextMuted)
@@ -279,12 +305,11 @@ func (v *View) currentDeviceControl(t *n.Theme) {
 							v.Sync()
 						})
 						if curKey != "local" {
-							reachable := m.Connected || curPhase == app.ConnectionWorkerUnavailable
 							tip := "在独立窗口打开远程 SSH 终端"
-							if !reachable {
+							if !snap.reachable {
 								tip = "设备可达后可打开 SSH 终端"
 							}
-							termAction := devicePopoverAction().Label("打开 SSH 终端").Tooltip(tip).Disabled(!reachable).Children(func() {
+							termAction := devicePopoverAction().Label("打开 SSH 终端").Tooltip(tip).Disabled(!snap.reachable).Children(func() {
 								font := n.Font{Family: theme.Font, Size: 12, Weight: 400}
 								inlineIconText(terminalIcon, "打开 SSH 终端", font, 14, 6, s.Palette.TextMuted)
 								n.Spacer().Style(s.Grow(1))
@@ -301,7 +326,11 @@ func (v *View) currentDeviceControl(t *n.Theme) {
 		})
 	}, n.Placement{Side: n.SideBottom, Align: s.End, Offset: 6})
 
-	v.workerUpgradeConfirmation(t, key, v.deviceState(key))
+	n.DynamicOn(func() [2]uint64 {
+		return [2]uint64{v.signals().overlayRev.Get(), v.signals().devicesRev.Get()}
+	}, func(_ [2]uint64) {
+		v.workerUpgradeConfirmation(t, key, v.deviceState(key))
+	})
 }
 func deviceHealthRow(t *n.Theme, label, value string) {
 	font := n.Font{Family: t.Font, Size: 12, Weight: 400}

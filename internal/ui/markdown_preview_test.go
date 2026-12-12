@@ -30,6 +30,7 @@ func TestMarkdownPreviewRendersAndKeepsBothReadingPositions(t *testing.T) {
 	}
 	v.attachmentPreview = &attachmentPreview{Attachment: domain.Attachment{ID: "markdown", Name: "README.MD", MIME: "text/plain"}, presence: previewOpening, Text: text}
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("阅读设备上的文档") || ui.HasText("# 阅读设备上的文档") {
 		t.Fatal("Markdown opens as source instead of formatted native content", ui.Texts())
@@ -38,7 +39,7 @@ func TestMarkdownPreviewRendersAndKeepsBothReadingPositions(t *testing.T) {
 	if !ok {
 		t.Fatal("missing Markdown scrollport")
 	}
-	ui.Scroll(reader.X+reader.W/2, reader.Y+reader.H/2, 0, 180)
+	ui.Scroll(n.Point{X: reader.X + reader.W/2, Y: reader.Y + reader.H/2}, 0, 180)
 	ui.Advance(300 * time.Millisecond)
 	before, ok := ui.Find("段落 20：中文与 English 的阅读位置。")
 	if !ok {
@@ -55,7 +56,7 @@ func TestMarkdownPreviewRendersAndKeepsBothReadingPositions(t *testing.T) {
 	if !ok {
 		t.Fatal("missing source editor")
 	}
-	ui.Scroll(source.X+source.W/2, source.Y+source.H/2, 0, 240)
+	ui.Scroll(n.Point{X: source.X + source.W/2, Y: source.Y + source.H/2}, 0, 240)
 	ui.Advance(300 * time.Millisecond)
 	sourceY := v.attachmentPreview.Reader.ScrollY()
 	if sourceY < 50 {
@@ -146,10 +147,10 @@ func markdownWorkerPreview(t *testing.T, text string) (*View, *n.Tester, string)
 	m.Details[op.SessionID] = detail
 	v := New(m, app.NewController(dir), filepath.Join(dir, "client.json"))
 	t.Cleanup(func() { v.CloseTransient(); v.Saver.Close() })
-	var services n.Services
-	ui := n.NewTester(func(c *n.Context) { services = c.Services(); v.View(c) }, 1240, 820)
+	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
-	v.startFileLink(detail.Session, path, services)
+	v.startFileLink(detail.Session, path)
 	waitNative(t, ui, func() bool { return v.attachmentPreview != nil || v.fileLink != nil && !v.fileLink.loading })
 	if v.attachmentPreview == nil {
 		t.Fatalf("could not preview Markdown: %+v", v.fileLink)
@@ -164,7 +165,7 @@ func TestMarkdownPreviewResolvesLinksOnTheDocumentsOwningDevice(t *testing.T) {
 	if !ok {
 		t.Fatal("missing external link")
 	}
-	ui.ClickAt(link.X+5, link.Y+link.H/2)
+	ui.ClickAt(n.Point{X: link.X + 5, Y: link.Y + link.H/2})
 	if got := ui.OpenedURLs(); len(got) != 1 || got[0] != "https://example.com" {
 		t.Fatal("document link lost external handling", got)
 	}
@@ -172,7 +173,7 @@ func TestMarkdownPreviewResolvesLinksOnTheDocumentsOwningDevice(t *testing.T) {
 	if !ok {
 		t.Fatal("missing relative link")
 	}
-	ui.ClickAt(link.X+5, link.Y+link.H/2)
+	ui.ClickAt(n.Point{X: link.X + 5, Y: link.Y + link.H/2})
 	if v.fileLink == nil || v.fileLink.path != filepath.Join(root, "next.md") {
 		t.Fatal("relative link did not resolve against document path on its owner", v.fileLink)
 	}
@@ -242,24 +243,25 @@ func TestMarkdownPreviewRetainsManualPositionAfterAnchorNavigation(t *testing.T)
 	text := "# 起点\n\n[跳转](#目标)\n\n" + strings.Repeat("段落内容。\n\n", 45) + "## 目标\n\n" + strings.Repeat("结尾内容。\n\n", 30)
 	v.attachmentPreview = &attachmentPreview{Attachment: domain.Attachment{ID: "anchors", Name: "anchors.md", MIME: "text/plain"}, presence: previewOpening, Text: text}
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	m := v.attachmentPreview.Markdown
 	m.options.OnLink("#目标")
 	ui.Frame()
 	ui.Advance(time.Second)
-	if m.scroll.Y < 500 {
-		t.Fatal("anchor did not navigate within preview", m.scroll.Y)
+	if m.scroll.Y() < 500 {
+		t.Fatal("anchor did not navigate within preview", m.scroll.Y())
 	}
 	r, _ := ui.Find("Markdown 预览")
-	ui.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, 180)
+	ui.Scroll(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, 180)
 	ui.Advance(time.Second)
-	want := m.scroll.Y
+	want := m.scroll.Y()
 	ui.Click("源码")
 	ui.Advance(300 * time.Millisecond)
 	ui.Click("预览")
 	ui.Advance(time.Second)
-	if math.Abs(float64(m.scroll.Y-want)) > 1 {
-		t.Fatal("source switch jumped back to the old anchor", want, m.scroll.Y)
+	if math.Abs(float64(m.scroll.Y()-want)) > 1 {
+		t.Fatal("source switch jumped back to the old anchor", want, m.scroll.Y())
 	}
 }
 
@@ -270,6 +272,7 @@ func TestMarkdownPreviewCancelsResourcesOnConnectionHandoff(t *testing.T) {
 		t.Fatal("missing loader")
 	}
 	v.Model.ConnectionEpoch = "new-connection"
+	v.Sync()
 	ui.Frame()
 	if _, ok := ui.Find("附件预览"); ok {
 		t.Fatal("stale document remained visible")
@@ -288,6 +291,7 @@ func TestMarkdownPreviewReleasesImageStateAfterExitAndWindowClose(t *testing.T) 
 			p := &attachmentPreview{Attachment: domain.Attachment{ID: "lifecycle", Name: "images.md", MIME: "text/plain"}, SourceEpoch: "old", presence: previewOpening, Text: "![图](image.png)"}
 			v.attachmentPreview = p
 			ui := n.NewTester(v.View, 1240, 820)
+			v.Sync()
 			ui.Advance(time.Second)
 			if p.Markdown == nil {
 				t.Fatal("missing image renderer state")
@@ -301,6 +305,7 @@ func TestMarkdownPreviewReleasesImageStateAfterExitAndWindowClose(t *testing.T) 
 				ui.Advance(time.Second)
 			} else if action == "connection" {
 				v.Model.ConnectionEpoch = "new"
+				v.Sync()
 				ui.Frame()
 			} else {
 				v.CloseTransient()
@@ -326,6 +331,7 @@ func TestMarkdownPreviewEmptyAndOtherFiles(t *testing.T) {
 			v := New(layoutModel(), nil, "")
 			v.attachmentPreview = &attachmentPreview{Attachment: domain.Attachment{ID: "empty", Name: tc.name, MIME: "text/plain"}, presence: previewOpening, Text: tc.text}
 			ui := n.NewTester(v.View, 900, 720)
+			v.Sync()
 			ui.Advance(time.Second)
 			if tc.markdown {
 				if !ui.HasText("文件为空") {

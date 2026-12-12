@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"errors"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/app"
@@ -23,6 +24,7 @@ func TestServicePreparationLostUpdateRestoresAsObservation(t *testing.T) {
 	p.RequestedAt = time.Now()
 	v.Model.ServicePreparations = map[string]*app.ServicePreparation{p.Info.DeviceID: p}
 	v.Model.Drafts["home"] = "preserve draft"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(1200 * time.Millisecond)
 	job := welcomeJob(t, v.Controller, "$device.prepare-service")
@@ -31,6 +33,7 @@ func TestServicePreparationLostUpdateRestoresAsObservation(t *testing.T) {
 		t.Fatal("restored update was submitted again", in)
 	}
 	job.Apply(v.Model, nil, errors.New("connection lost"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	if !ui.HasText("重新连接") || v.currentServicePreparation().Phase != app.ServiceInterrupted {
@@ -56,6 +59,7 @@ func TestServicePreparationWaitsThenRechecksCatalogBeforeAdvancing(t *testing.T)
 	out.Preparation.Phase = app.ServiceReconnecting
 	b, _ := json.Marshal(out)
 	job.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(1200 * time.Millisecond)
 	job = welcomeJob(t, v.Controller, "$device.prepare-service")
@@ -68,6 +72,7 @@ func TestServicePreparationWaitsThenRechecksCatalogBeforeAdvancing(t *testing.T)
 	out.Check.Info.Build = &out.Preparation.Candidate
 	b, _ = json.Marshal(out)
 	job.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	if v.welcome.step != welcomeAgents || v.currentServicePreparation() != nil || !ui.HasText("选择 Agent") {
@@ -78,31 +83,36 @@ func TestServicePreparationWaitsThenRechecksCatalogBeforeAdvancing(t *testing.T)
 func TestServiceSpinnerKeepsClockAcrossStatusChangesAndAlignsInk(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, text := range []string{"国国国", "HHH", "国 H 国"} {
-			label := text
-			var clock time.Time
-			ui := n.NewTester(func(c *n.Context) {
-				font := n.Font{Family: c.Theme().Font, Size: 13, Weight: 400}
-				n.Column(c).Fill().Background(c.Theme().Background).Padding(20).Children(func() {
-					n.Row(c).Gap(8).AlignItems(n.Baseline).Children(func() {
-						e := serviceSpinner(c.Key("spinner"), label, font, c.Theme().Text)
-						clock = *n.Local(e, "service-spin-start", func() time.Time { return time.Time{} })
-						e.Label("旋转图标")
-						n.Text(c, label).FontSize(13).FixedLineHeight(20).Label("状态文字")
+			label := n.NewSignal(text)
+			remount := n.NewSignal(0)
+			mounts := 0
+			ui := n.NewTester(func() {
+				n.DynamicOn(remount.Get, func(_ int) {
+					c := n.Current()
+					font := n.Font{Family: c.Theme().Font, Size: 13, Weight: 400}
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.Padding(20)).Children(func() {
+						n.Row().Style(s.Gap(8), s.Align(s.Baseline)).Children(func() {
+							mounts++
+							serviceSpinner(text, font, s.Palette.Text).Key("spinner").Label("旋转图标")
+							n.Text(label).Style(s.FontSize(13), s.FixedLineHeight(20)).Label("状态文字")
+						})
 					})
 				})
 			}, 300, 90)
 			ui.SetDark(dark)
 			ui.Frame()
-			started := clock
+			started := mounts
 			ui.Advance(340 * time.Millisecond)
-			label = text + " 继续"
+			label.Set(text + " 继续")
 			ui.Frame()
 			ui.Advance(40 * time.Millisecond)
-			if clock != started || started.IsZero() {
-				t.Fatal("caption restarted spinner", started, clock)
+			if mounts != started || started == 0 {
+				t.Fatal("caption restarted spinner", started, mounts)
 			}
 			// A static angle has symmetric ink. Check visible pixels, not line boxes.
 			ui.SetPreferences(n.Preferences{ReduceMotion: true})
+			label.Set(text)
+			remount.Set(1)
 			ui.Frame()
 			center := func(r n.Rect) float64 {
 				im := ui.Image()
@@ -123,9 +133,6 @@ func TestServiceSpinnerKeepsClockAcrossStatusChangesAndAlignsInk(t *testing.T) {
 				}
 				return float64(top+bottom) / 2
 			}
-			// Keep the initial cap/CJK reference for the pixel comparison.
-			label = text
-			ui.Frame()
 			icon, _ := ui.Find("旋转图标")
 			word, _ := ui.Find("状态文字")
 			if d := center(icon) - center(word); math.Abs(d) > 1 {
@@ -153,6 +160,7 @@ func TestWaitingAdmissionPollKeepsCaptionAndCancelDoesNotNavigate(t *testing.T) 
 	out.Preparation.Phase = app.ServiceReconnecting
 	b, _ := json.Marshal(out)
 	job.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	if v.welcome.step != welcomeDevice || v.sshCheck.open() {
 		t.Fatal("late preparation stole navigation")
@@ -201,6 +209,7 @@ func TestPreparingSecondDeviceCannotEraseUncertainFirstDevice(t *testing.T) {
 	v.sshCheck = sshEditing
 	v.sshTarget = a.SSH.Target
 	v.checkSSHDevice()
+	v.Sync()
 	ui.Frame()
 	ui.Advance(1200 * time.Millisecond)
 	job := welcomeJob(t, v.Controller, "$device.prepare-service")

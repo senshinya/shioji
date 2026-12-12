@@ -90,6 +90,7 @@ func TestSessionNavigationInkAlignment(t *testing.T) {
 			ui := n.NewTester(v.View, 1280, 800)
 			ui.SetDark(dark)
 			ui.SetScale(2)
+			v.Sync()
 			ui.Advance(400 * time.Millisecond)
 
 			slot, ok := ui.Find("会话运行状态：s")

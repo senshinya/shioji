@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -23,6 +24,7 @@ func TestNewToolsRevealTheirHeightAndFadeTheirInk(t *testing.T) {
 			v := New(m, nil, "")
 			ui := n.NewTester(v.View, 1200, 820)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			progressPosition := func() n.Rect {
 				t.Helper()
@@ -37,7 +39,8 @@ func TestNewToolsRevealTheirHeightAndFadeTheirInk(t *testing.T) {
 				name := fmt.Sprint("stream command ", i)
 				d.Items = append(d.Items, domain.Item{ID: name, TurnID: "turn", Kind: "tool", Presentation: "command", Name: name, Status: "running"})
 				m.Details["s"] = d
-				ui.Frame()
+				v.Sync()
+				ui.Render()
 				first := progressPosition()
 				ui.Advance(60 * time.Millisecond)
 				middle := progressPosition()
@@ -81,9 +84,13 @@ func TestRunningCommandOutputAlwaysShowsItsLastLine(t *testing.T) {
 	v := New(m, nil, "")
 	item := domain.Item{ID: "command", Kind: "tool", Presentation: "command", Name: "streaming command", Status: "running"}
 	item.Text = strings.Repeat("\n", 30) + "tail 30"
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Background(c.Theme().Background).Children(func() {
-			n.Column(c).FillWidth().Gap(8).Label("命令输出检查").Children(func() { v.item(c, c.Theme(), item) })
+	itemSig := n.NewSignalFunc(item, nil)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+			n.Column().Style(s.Width(s.Fill), s.Gap(8)).Label("命令输出检查").Children(func() {
+				n.Dynamic(func() { v.item(c.Theme(), itemSig.Get()) })
+			})
 		})
 	}, 600, 350)
 	ui.Advance(time.Second)
@@ -104,17 +111,19 @@ func TestRunningCommandOutputAlwaysShowsItsLastLine(t *testing.T) {
 		}
 	}
 	assertTail()
-	ui.Scroll(300, 100, 0, -80)
+	ui.Scroll(n.Point{X: 300, Y: 100}, 0, -80)
 	ui.Frame()
 	for i := 30; i < 35; i++ {
 		item.Text = strings.Repeat("\n", i+1) + fmt.Sprint("tail ", i+1)
+		itemSig.Set(item)
 		ui.Frame()
 		ui.Advance(300 * time.Millisecond)
 		assertTail()
 	}
 	item.Final, item.Status = true, "completed"
+	itemSig.Set(item)
 	ui.Frame()
-	ui.Scroll(300, 100, 0, -80)
+	ui.Scroll(n.Point{X: 300, Y: 100}, 0, -80)
 	ui.Frame()
 	before := copyFrame(ui)
 	ui.Advance(time.Second)
@@ -134,9 +143,10 @@ func TestCompletedCommandBatchStillFollowsItsFinalOutput(t *testing.T) {
 		t.Run(fmt.Sprint(len(initial)), func(t *testing.T) {
 			v := New(layoutModel(), nil, "")
 			item := domain.Item{ID: "command", Kind: "tool", Presentation: "command", Name: "batch command", Text: initial, Status: "running"}
-			ui := n.NewTester(func(c *n.Context) {
-				n.Column(c).Fill().Background(c.Theme().Background).Children(func() {
-					n.Column(c).FillWidth().Gap(8).Label("batch output").Children(func() { v.item(c, c.Theme(), item) })
+			ui := n.NewTester(func() {
+				c := n.Current()
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+					n.Column().Style(s.Width(s.Fill), s.Gap(8)).Label("batch output").Children(func() { v.item(c.Theme(), item) })
 				})
 			}, 600, 350)
 			ui.Advance(time.Second)
@@ -157,6 +167,7 @@ func TestNewCompletedToolBatchStartsAtItsLastLine(t *testing.T) {
 	d := v.Model.Details["s"]
 	d.Items = append(d.Items, domain.Item{ID: "batch-command", TurnID: "turn", Kind: "tool", Name: "batch command", Presentation: "command", Status: "completed", Final: true, Text: strings.Repeat("\n", 30) + "new batch tail\n"})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	end, ok := v.historyRowBounds["batch-command"]
@@ -174,8 +185,9 @@ func TestNewCompletedToolBatchStartsAtItsLastLine(t *testing.T) {
 func TestCommandOutputTrailingNewlineDoesNotAddBottomPadding(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	item := domain.Item{ID: "command", Kind: "tool", Name: "command", Text: "last output line", Status: "completed", Final: true}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).FillWidth().Gap(8).Label("output container").Children(func() { v.item(c, c.Theme(), item) })
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(s.Fill), s.Gap(8)).Label("output container").Children(func() { v.item(c.Theme(), item) })
 	}, 600, 350)
 	ui.Advance(time.Second)
 	before, _ := ui.Find("output container")
@@ -191,14 +203,19 @@ func TestCommandOutputTrailingNewlineDoesNotAddBottomPadding(t *testing.T) {
 func TestCommandAppendKeepsExistingLinesStillWhileTheViewportGrows(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	item := domain.Item{ID: "command", Kind: "tool", Name: "command", Text: "existing output", Status: "running"}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Background(c.Theme().Background).Children(func() {
-			n.Column(c).FillWidth().Gap(8).Children(func() { v.item(c, c.Theme(), item) })
+	itemSig := n.NewSignalFunc(item, nil)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+			n.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				n.Dynamic(func() { v.item(c.Theme(), itemSig.Get()) })
+			})
 		})
 	}, 600, 350)
 	ui.Advance(time.Second)
 	before := copyFrame(ui)
 	item.Text += "\nappended output"
+	itemSig.Set(item)
 	ui.Frame()
 	middleInk := 0
 	for frame := 0; frame < 12; frame++ {
@@ -228,14 +245,19 @@ func TestCommandAppendAtHeightLimitGlidesInsteadOfJumping(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		item.Text += fmt.Sprintf("output %02d\n", i)
 	}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Background(c.Theme().Background).Children(func() {
-			n.Column(c).FillWidth().Gap(8).Children(func() { v.item(c, c.Theme(), item) })
+	itemSig := n.NewSignalFunc(item, nil)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+			n.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				n.Dynamic(func() { v.item(c.Theme(), itemSig.Get()) })
+			})
 		})
 	}, 600, 350)
 	ui.Advance(time.Second)
 	before := copyFrame(ui)
 	item.Text += "new final line\n"
+	itemSig.Set(item)
 	ui.Frame()
 	firstFrame := ui.Image()
 	for y := 40; y < 120; y++ {
@@ -266,7 +288,8 @@ func TestToolArrivalFollowsLatestWithoutMovingTheHistoryReader(t *testing.T) {
 	d := v.Model.Details["s"]
 	d.Items = append(d.Items, domain.Item{ID: "command", TurnID: "turn", Kind: "tool", Presentation: "command", Name: "streaming command", Status: "running"})
 	v.Model.Details["s"] = d
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 	first, _ := ui.Find("进度 35")
 	ui.Advance(80 * time.Millisecond)
 	middle, _ := ui.Find("进度 35")
@@ -278,6 +301,7 @@ func TestToolArrivalFollowsLatestWithoutMovingTheHistoryReader(t *testing.T) {
 	// First stdout arrives after the command header, then grows past its cap.
 	d.Items[len(d.Items)-1].Text = strings.Repeat("first output\n", 20)
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	for i := 0; i < 30; i++ {
 		ui.Advance(time.Second / 60)
@@ -285,7 +309,7 @@ func TestToolArrivalFollowsLatestWithoutMovingTheHistoryReader(t *testing.T) {
 	if !v.lists["s"].FollowingEnd() || !v.lists["s"].AtEnd() {
 		t.Fatal("command output growth loses following")
 	}
-	ui.Scroll(800, 350, 0, -180)
+	ui.Scroll(n.Point{X: 800, Y: 350}, 0, -180)
 	ui.Frame()
 	marker, ok := ui.Find("进度 30")
 	if !ok || v.lists["s"].FollowingEnd() {
@@ -293,6 +317,7 @@ func TestToolArrivalFollowsLatestWithoutMovingTheHistoryReader(t *testing.T) {
 	}
 	d.Items = append(d.Items, domain.Item{ID: "next-command", TurnID: "turn", Kind: "tool", Name: "next command", Status: "running"})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	after, ok := ui.Find("进度 30")
@@ -311,8 +336,9 @@ func TestToolArrivalDoesNotReplayOnHistoryOrReducedMotion(t *testing.T) {
 		if !reduced {
 			v.Model.FoldToolHistory["s"] = true
 		}
+		v.Sync()
 		ui.Frame()
-		if len(v.lists["s"].Reveals) != 0 {
+		if len(v.lists["s"].reveals.Get()) != 0 {
 			t.Fatal("history/reduced motion replays tool arrivals", reduced)
 		}
 	}
@@ -325,13 +351,14 @@ func TestConversationToolbarDoesNotCoverPartOfTheTopScrollbar(t *testing.T) {
 				v, ui := progressFollowFixture()
 				// Isolate the conversation toolbar's scrollbar gutter from the optional right-edge floating rail.
 				v.Model.InspectorRailHidden = true
+				v.Sync()
 				ui.SetDark(dark)
 				ui.Advance(time.Second)
-				ui.Scroll(1150, 300, 0, -10000)
+				ui.Scroll(n.Point{X: 1150, Y: 300}, 0, -10000)
 				ui.Frame()
 				// Newly measured virtual rows can correct the first estimated
 				// offset; scroll again so the fixture really reaches the top.
-				ui.Scroll(1150, 300, 0, -10000)
+				ui.Scroll(n.Point{X: 1150, Y: 300}, 0, -10000)
 				ui.Frame()
 				first, ok := ui.Find("进度 0")
 				if !ok || math.Abs(float64(first.Y-transcriptStartInset)) > 1 {
@@ -339,7 +366,7 @@ func TestConversationToolbarDoesNotCoverPartOfTheTopScrollbar(t *testing.T) {
 				}
 				left := 1191
 				if dragging {
-					ui.Press(1194, 20)
+					ui.Press(n.Point{X: 1194, Y: 20}, 0)
 					ui.Frame()
 					left = 1189
 				}
@@ -360,9 +387,9 @@ func TestConversationScrollbarAvoidsTheWindowCornersAtBothEnds(t *testing.T) {
 			_, ui := progressFollowFixture()
 			ui.SetDark(dark)
 			for _, direction := range []float32{-10000, 10000} {
-				ui.Scroll(1150, 300, 0, direction)
+				ui.Scroll(n.Point{X: 1150, Y: 300}, 0, direction)
 				ui.Frame()
-				ui.Scroll(1150, 300, 0, direction)
+				ui.Scroll(n.Point{X: 1150, Y: 300}, 0, direction)
 				ui.Frame()
 				checkCorners := func() {
 					t.Helper()
@@ -380,15 +407,15 @@ func TestConversationScrollbarAvoidsTheWindowCornersAtBothEnds(t *testing.T) {
 				if a, b := ui.Image().RGBAAt(1194, y), ui.Image().RGBAAt(1199, y); a == b {
 					t.Fatal("fixture did not show the scrollbar near its endpoint", direction, y)
 				}
-				ui.Press(1194, float32(y))
+				ui.Press(n.Point{X: 1194, Y: float32(y)}, 0)
 				endY := float32(-20)
 				if direction > 0 {
 					endY = 840
 				}
-				ui.Move(1194, endY)
+				ui.MoveTo(n.Point{X: 1194, Y: endY})
 				ui.Frame()
 				checkCorners()
-				ui.Release(1194, endY)
+				ui.Release(n.Point{X: 1194, Y: endY})
 			}
 		})
 	}

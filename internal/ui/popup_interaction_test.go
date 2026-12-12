@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"fmt"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"testing"
 	"time"
@@ -21,7 +22,8 @@ func TestSessionContextMenuUsesSharedNativeSurface(t *testing.T) {
 	if !ok {
 		t.Fatal("session missing")
 	}
-	ui.RightClickAt(row.X+12, row.Y+row.H/2)
+	ui.RightClickAt(n.Point{X: row.X + 12, Y: row.Y + row.H/2})
+	ui.Advance(200 * time.Millisecond)
 	item, ok := ui.Find("归档会话")
 	if !ok {
 		t.Fatal("context menu is not rendered by MyGo", ui.Menu())
@@ -48,7 +50,7 @@ func TestObjectMenuPreservesComposerIMEUntilCommitOrCancel(t *testing.T) {
 			ui.Click("消息输入")
 			ui.Compose("ni", 2)
 			row, _ := ui.Find(m.Snapshot.Sessions[0].Title)
-			ui.RightClickAt(row.X+6, row.Y+row.H/2)
+			ui.RightClickAt(n.Point{X: row.X + 6, Y: row.Y + row.H/2})
 			if !ui.HasText("归档会话") {
 				t.Fatal("menu did not open")
 			}
@@ -83,7 +85,7 @@ func TestLinkMenuCopyPreservesAnotherInputsComposition(t *testing.T) {
 	ui.Click("消息输入")
 	ui.Compose("ni", 2)
 	r, _ := ui.Find("文档")
-	ui.RightClickAt(r.X+3, r.Y+r.H/2)
+	ui.RightClickAt(n.Point{X: r.X + 3, Y: r.Y + r.H/2})
 	if err := ui.Click("复制链接"); err != nil {
 		t.Fatal(err)
 	}
@@ -98,15 +100,15 @@ func TestPinnedSessionOpenMenuShowsOnlyTheActionGlyph(t *testing.T) {
 	v := New(m, nil, "")
 	pinned := false
 	s := m.Snapshot.Sessions[0]
-	ui := n.NewTester(func(c *n.Context) {
-		t := applyAppearance(c, m.Preferences)
-		n.Column(c).Width(320).Height(140).Padding(40, 20).Children(func() { v.navigationSessionRow(c, t, navigationRow{session: s, presence: 1, pinned: pinned}) })
+	ui := n.NewTester(func() {
+		t := applyAppearance(m.Preferences)
+		n.Column().Style(style.Width(320), style.Height(140), style.Padding(40, 20)).Children(func() { v.navigationSessionRow(t, navigationRow{session: s, presence: 1, pinned: pinned}) })
 	}, 700, 300)
 	ui.Advance(time.Second)
 	row, _ := ui.Find(s.Title)
-	ui.RightClickAt(row.X+3, row.Y+1)
+	ui.RightClickAt(n.Point{X: row.X + 3, Y: row.Y + 1})
 	menu, _ := ui.Find("置顶会话")
-	ui.Move(menu.X+6, menu.Y+8)
+	ui.MoveTo(n.Point{X: menu.X + 6, Y: menu.Y + 8})
 	ui.Advance(time.Second)
 	more, ok := ui.Find("会话菜单：" + s.Title)
 	if !ok {
@@ -131,11 +133,11 @@ func TestComposerEditingContextMenuKeepsSelection(t *testing.T) {
 	ui.Type("selected 中文 draft")
 	ui.Key(n.Cmd, n.KeyA)
 	input, _ := ui.Find("消息输入")
-	ui.RightClickAt(input.X+12, input.Y+input.H/2)
+	ui.RightClickAt(n.Point{X: input.X + 12, Y: input.Y + input.H/2})
 	if !ui.HasText("Copy") && !ui.HasText("复制") {
 		t.Fatal("editing menu did not use the shared renderer", ui.Menu())
 	}
-	if err := ui.ChooseMenuItem("Copy"); err != nil {
+	if err := ui.Click("Copy"); err != nil {
 		t.Fatal(err)
 	}
 	if ui.Clipboard() != "selected 中文 draft" {

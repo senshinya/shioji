@@ -31,6 +31,7 @@ type sessionLoading struct {
 	rev                        *n.Signal[uint64]
 	frameLoop                  *n.FrameLoop
 	delayCancel                func()
+	pendingScrollEnd           bool
 }
 
 func (s *sessionLoading) ensureRev() *n.Signal[uint64] {
@@ -54,10 +55,16 @@ func (s *sessionLoading) stopTimers() {
 	}
 }
 
+func (v *View) bumpSessionLoad() {
+	sig := v.signals().sessionLoadRev
+	sig.Set(sig.Peek() + 1)
+}
+
 func (v *View) clearSessionLoading() {
 	if v.sessionLoad != nil {
 		v.sessionLoad.stopTimers()
 		v.sessionLoad = nil
+		v.bumpSessionLoad()
 	}
 }
 
@@ -147,6 +154,10 @@ func (v *View) syncSessionLoading() {
 		return // Paging and history replacement in this visit stay silent.
 	}
 	ensureFrameLoop := func() {
+		if v.sessionLoadLoop != nil {
+			v.sessionLoadLoop.Start()
+			return
+		}
 		if s.frameLoop != nil {
 			return
 		}
@@ -162,13 +173,18 @@ func (v *View) syncSessionLoading() {
 	if ready {
 		if s.ready.IsZero() {
 			pendingForkGlide := v.historyExit != nil && !v.historyExit.in.Restart && v.historyExit.targetSession == m.SessionID && !v.historyExit.targetAnchored()
-			if list := v.lists[m.SessionID]; list != nil && !pendingForkGlide && findTargetID == "" {
-				list.ScrollToEnd()
+			if !pendingForkGlide && findTargetID == "" {
+				s.pendingScrollEnd = true
+				if list := v.lists[m.SessionID]; list != nil {
+					list.ScrollToEnd()
+				}
 			}
 		}
 		if s.frame == 0 && s.progress == 0 || c.Preferences().ReduceMotion {
 			s.finish()
 			rev.Update(func(x uint64) uint64 { return x + 1 })
+			v.bumpSessionLoad()
+			v.bump(v.transcriptRev(m.SessionID), v.signals().composerRev)
 			return
 		}
 		if s.ready.IsZero() {
@@ -187,10 +203,12 @@ func (v *View) syncSessionLoading() {
 			s.history, s.content = exit, exit
 			if elapsed >= sessionLoadingFade {
 				s.finish()
+				v.bump(v.transcriptRev(m.SessionID), v.signals().composerRev)
 			} else {
 				ensureFrameLoop()
 			}
 			rev.Update(func(x uint64) uint64 { return x + 1 })
+			v.bumpSessionLoad()
 			return
 		}
 		s.skeleton = 1 - loadingFraction(elapsed-sessionLoadingFade, 180*time.Millisecond)
@@ -198,10 +216,12 @@ func (v *View) syncSessionLoading() {
 		s.content = loadingFraction(elapsed-sessionLoadingFade-20*time.Millisecond, 220*time.Millisecond)
 		if elapsed >= sessionLoadingFade+240*time.Millisecond {
 			s.finish()
+			v.bump(v.transcriptRev(m.SessionID), v.signals().composerRev)
 		} else {
 			ensureFrameLoop()
 		}
 		rev.Update(func(x uint64) uint64 { return x + 1 })
+		v.bumpSessionLoad()
 		return
 	}
 	s.ready = time.Time{}
@@ -240,6 +260,7 @@ func (v *View) syncSessionLoading() {
 			}
 		}
 		rev.Update(func(x uint64) uint64 { return x + 1 })
+		v.bumpSessionLoad()
 		return
 	}
 	s.progress = loadingFraction(elapsed-sessionLoadingDelay, sessionLoadingFade)
@@ -253,6 +274,7 @@ func (v *View) syncSessionLoading() {
 		s.frameLoop = nil
 	}
 	rev.Update(func(x uint64) uint64 { return x + 1 })
+	v.bumpSessionLoad()
 }
 
 func (s *sessionLoading) finish() {
@@ -263,52 +285,63 @@ func (s *sessionLoading) finish() {
 }
 
 func (v *View) loadingHistoryOpacity() float32 {
+	_ = v.signals().sessionLoadRev.Get()
 	if s := v.sessionLoad; s != nil {
-		_ = s.ensureRev().Get()
 		return s.history
 	}
 	return 1
 }
 
 func (v *View) loadingBlocksComposer() bool {
-	return v.sessionLoad != nil && v.sessionLoad.content == 0
+	_ = v.signals().sessionLoadRev.Get()
+	if s := v.sessionLoad; s != nil {
+		return s.content == 0
+	}
+	return false
 }
 
 func (v *View) loadingComposerFrame(frame n.Element) {
-	if s := v.sessionLoad; s != nil {
-		rev := s.ensureRev()
-		frame.Style(n.LiveOpacity(func() float32 {
-			_ = rev.Get()
+	rev := v.signals().sessionLoadRev
+	frame.Style(n.LiveOpacity(func() float32 {
+		_ = rev.Get()
+		if s := v.sessionLoad; s != nil {
 			return s.frame
-		}))
-	}
+		}
+		return 1
+	}))
 }
 
 func (v *View) loadingComposerContent(content n.Element, home bool) {
-	if s := v.sessionLoad; !home && s != nil {
-		rev := s.ensureRev()
-		content.Style(n.LiveOpacity(func() float32 {
-			_ = rev.Get()
-			return s.content
-		})).IgnoreInput(func() bool {
-			_ = rev.Get()
-			return s.content == 0
-		}).Disabled(func() bool {
-			_ = rev.Get()
-			return s.content == 0
-		})
+	if home {
+		return
 	}
+	rev := v.signals().sessionLoadRev
+	content.Style(n.LiveOpacity(func() float32 {
+		_ = rev.Get()
+		if s := v.sessionLoad; s != nil {
+			return s.content
+		}
+		return 1
+	})).IgnoreInput(func() bool {
+		_ = rev.Get()
+		if s := v.sessionLoad; s != nil {
+			return s.content == 0
+		}
+		return false
+	}).Disabled(func() bool {
+		_ = rev.Get()
+		if s := v.sessionLoad; s != nil {
+			return s.content == 0
+		}
+		return false
+	})
 }
 
 func (v *View) loadingComposerSkeleton(t *n.Theme) {
-	s := v.sessionLoad
-	if s == nil {
-		return
-	}
-	rev := s.ensureRev()
+	rev := v.signals().sessionLoadRev
 	n.Show(func() bool {
 		_ = rev.Get()
-		return s.skeleton > 0
+		return v.sessionLoad != nil && v.sessionLoad.skeleton > 0
 	}, func() {
 		n.Column().Key("opening-composer-skeleton").Style(
 			style.Position(style.Absolute),
@@ -318,7 +351,10 @@ func (v *View) loadingComposerSkeleton(t *n.Theme) {
 			style.Bottom(0),
 			style.Opacity(func() float32 {
 				_ = rev.Get()
-				return s.skeleton
+				if s := v.sessionLoad; s != nil {
+					return s.skeleton
+				}
+				return 0
 			}),
 		).IgnoreInput(true).Role(n.RoleNone).Label("发送框加载骨架").Draw(func(p *n.Painter, r n.Rect) {
 			ink := t.Border.Alpha(.65)
@@ -349,15 +385,16 @@ func (v *View) loadingComposerSkeleton(t *n.Theme) {
 }
 
 func (v *View) sessionLoadingOverlay(t *n.Theme) {
-	s := v.sessionLoad
-	if s == nil {
-		return
-	}
-	rev := s.ensureRev()
+	rev := v.signals().sessionLoadRev
 	n.Show(func() bool {
 		_ = rev.Get()
-		return s.body > 0 || s.progress > 0
+		s := v.sessionLoad
+		return s != nil && (s.body > 0 || s.progress > 0)
 	}, func() {
+		s := v.sessionLoad
+		if s == nil {
+			return
+		}
 		bottom := max(108, v.dockHeight) + 8
 		n.Column().Key("session-loading:"+s.session).Style(
 			style.Position(style.Absolute),
@@ -371,7 +408,10 @@ func (v *View) sessionLoadingOverlay(t *n.Theme) {
 		).Children(func() {
 			n.DynamicOn(func() string {
 				_ = rev.Get()
-				return s.error
+				if cur := v.sessionLoad; cur != nil {
+					return cur.error
+				}
+				return ""
 			}, func(errText string) {
 				if errText != "" {
 					n.Column().Style(
@@ -379,7 +419,10 @@ func (v *View) sessionLoadingOverlay(t *n.Theme) {
 						style.Gap(12),
 						style.Opacity(func() float32 {
 							_ = rev.Get()
-							return s.progress
+							if cur := v.sessionLoad; cur != nil {
+								return cur.progress
+							}
+							return 0
 						}),
 					).Children(func() {
 						label := "无法读取会话历史"
@@ -416,20 +459,27 @@ func (v *View) sessionLoadingOverlay(t *n.Theme) {
 						style.Gap(8),
 						style.Opacity(func() float32 {
 							_ = rev.Get()
-							return s.progress
+							if cur := v.sessionLoad; cur != nil {
+								return cur.progress
+							}
+							return 0
 						}),
 					).Children(func() {
 						n.Show(func() bool {
 							_ = rev.Get()
-							return s.progress > 0
+							return v.sessionLoad != nil && v.sessionLoad.progress > 0
 						}, func() {
-							v.sessionLoadingCurve(t, s)
+							cur := v.sessionLoad
+							if cur == nil {
+								return
+							}
+							v.sessionLoadingCurve(t, cur)
 							caption := "正在读取会话"
 							if !v.Model.Connected || v.currentConnectionPhase() == app.ConnectionSwitching {
 								caption = "等待设备连接后读取会话"
 							}
 							label := n.Text(caption).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
-							shimmer(label, t.TextMuted, t.Text, s.started.Add(sessionLoadingDelay))
+							shimmer(label, t.TextMuted, t.Text, cur.started.Add(sessionLoadingDelay))
 						})
 					})
 					n.Column().Style(
@@ -438,7 +488,10 @@ func (v *View) sessionLoadingOverlay(t *n.Theme) {
 						style.Gap(12),
 						style.Opacity(func() float32 {
 							_ = rev.Get()
-							return s.body
+							if cur := v.sessionLoad; cur != nil {
+								return cur.body
+							}
+							return 0
 						}),
 					).Role(n.RoleNone).Label("会话正文加载骨架").Children(func() {
 						ink := style.LightDark(style.Palette.Border.Alpha(.65), style.Palette.Border.Alpha(.5))
@@ -465,7 +518,7 @@ func (v *View) retrySessionLoading() {
 
 func (v *View) sessionLoadingCurve(t *n.Theme, s *sessionLoading) {
 	c := n.Current()
-	reduced := c.Preferences().ReduceMotion
+	reduced := n.Untrack(c.Preferences).ReduceMotion
 	n.Column().Key("opening-rose").Style(style.Width(168), style.Height(168)).Role(n.RoleNone).Label("会话加载曲线").Draw(func(p *n.Painter, box n.Rect) {
 		now := p.Now()
 		if !s.ready.IsZero() {

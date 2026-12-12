@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -27,20 +28,22 @@ func mcpRefreshUI(t *testing.T, dark bool) (*View, *n.Tester, domain.ToolService
 	e.setup, e.tab, e.workerMinor = false, "MCP", 24
 	v.devices, v.deviceSelected = true, "local"
 	v.toolServicesFor("local", info.ID, e).open = true
-	ui := n.NewTester(func(c *n.Context) {
-		theme := applyAppearance(c, v.Model.Preferences)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		theme := applyAppearance(v.Model.Preferences)
 		v.frameTime = c.Now()
-		v.syncToolServiceAuthorizations(c)
-		n.Column(c).Fill().Padding(24).Background(theme.Background).Children(func() {
-			v.agentConfiguration(c, theme, "local", true, e, info, false, func() {})
+		v.syncToolServiceAuthorizations()
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Background(s.Palette.Background)).Children(func() {
+			v.agentConfiguration(theme, "local", true, e, info, false, func() {})
 		})
 	}, 860, 500)
 	ui.SetDark(dark)
 	catalog := domain.ToolServiceCatalog{CanAdd: true, CanRefresh: true, Revision: "one", Services: []domain.ToolService{{ID: "docs", Name: "Documentation", State: domain.ToolServiceReady, Tools: 2}}}
 	body, _ := json.Marshal(catalog)
 	welcomeJob(t, v.Controller, "runtime.tools.list").Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
-	ui.Move(820, 460)
+	ui.MoveTo(n.Point{X: 820, Y: 460})
 	ui.Advance(time.Second)
 	return v, ui, catalog
 }
@@ -76,6 +79,7 @@ func TestMCPRefreshProgressReplacesTheButtonWithoutMovingActions(t *testing.T) {
 			}
 			body, _ := json.Marshal(catalog)
 			job.Apply(v.Model, body, nil)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if _, active := ui.Find("MCP 刷新进度"); active {
@@ -98,7 +102,7 @@ func TestMCPRefreshHeaderAlignsVisibleInk(t *testing.T) {
 				ui.Click("刷新 MCP")
 				welcomeJob(t, v.Controller, "runtime.tools.refresh")
 			}
-			ui.Move(820, 460)
+			ui.MoveTo(n.Point{X: 820, Y: 460})
 			ui.Frame()
 			center := func(label string) float64 {
 				r, ok := ui.Find(label)
@@ -171,7 +175,7 @@ func TestMCPRefreshNativeRecording(t *testing.T) {
 			case 360:
 				finish(true)
 			}
-			ui.Move(820, 460)
+			ui.MoveTo(n.Point{X: 820, Y: 460})
 			saveNativeSkillImage(t, ui, fmt.Sprintf("frame-%04d.png", frame))
 			ui.Advance(time.Second / 60)
 		}

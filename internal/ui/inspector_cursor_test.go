@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 )
@@ -37,30 +38,30 @@ func TestInspectorTabCursorOnlyGrabsDuringDrag(t *testing.T) {
 							t.Fatal("missing inspector tab", label)
 						}
 						x, y := tab.X+tab.W/2, tab.Y+tab.H/2
-						check := func(phase string, want n.Cursor) {
+						check := func(phase string, want s.CursorShape) {
 							t.Helper()
 							if got := ui.Cursor(); got != want {
 								t.Errorf("%s/%s cursor=%v, want=%v", label, phase, got, want)
 							}
 						}
-						ui.Move(x, y)
-						check("hover", n.CursorDefault)
-						ui.Press(x, y)
-						ui.Move(x+2, y)
-						check("below drag threshold", n.CursorDefault)
-						ui.Move(x+40, y+40)
-						check("dragging", n.CursorGrabbing)
-						ui.Move(500, 500)
-						check("drag outside tab", n.CursorGrabbing)
-						ui.Release(500, 500)
-						ui.Move(x, y)
-						check("released", n.CursorDefault)
-						ui.Press(x, y)
-						ui.Move(x+40, y+40)
+						ui.MoveTo(n.Point{X: x, Y: y})
+						check("hover", s.CursorDefault)
+						ui.Press(n.Point{X: x, Y: y}, 0)
+						ui.MoveTo(n.Point{X: x + 2, Y: y})
+						check("below drag threshold", s.CursorDefault)
+						ui.MoveTo(n.Point{X: x + 40, Y: y + 40})
+						check("dragging", s.CursorGrabbing)
+						ui.MoveTo(n.Point{X: 500, Y: 500})
+						check("drag outside tab", s.CursorGrabbing)
+						ui.Release(n.Point{X: 500, Y: 500})
+						ui.MoveTo(n.Point{X: x, Y: y})
+						check("released", s.CursorDefault)
+						ui.Press(n.Point{X: x, Y: y}, 0)
+						ui.MoveTo(n.Point{X: x + 40, Y: y + 40})
 						ui.Key(0, n.KeyEscape)
-						ui.Release(x+40, y+40)
-						ui.Move(x, y)
-						check("canceled", n.CursorDefault)
+						ui.Release(n.Point{X: x + 40, Y: y + 40})
+						ui.MoveTo(n.Point{X: x, Y: y})
+						check("canceled", s.CursorDefault)
 					}
 				})
 			}

@@ -19,6 +19,7 @@ func TestHookDisclosureArrowSharesChineseInkCenter(t *testing.T) {
 				if err := ui.Click("查看 Hook：PreToolUse"); err != nil {
 					t.Fatal(err)
 				}
+				v.Sync()
 				ui.Advance(time.Second)
 				for _, expanded := range []bool{false, true} {
 					if expanded {

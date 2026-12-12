@@ -64,13 +64,13 @@ func TestToolTailOffscreenStatusReturnsWithoutTakingFocus(t *testing.T) {
 		ui.SetDark(dark)
 		ui.Advance(time.Second)
 		ui.Click("消息输入")
-		ui.Scroll(1000, 300, 0, -8)
+		ui.Scroll(n.Point{X: 1000, Y: 300}, 0, -8)
 		ui.Frame()
 		ui.Advance(time.Second)
 		if _, proxy := ui.Find("最新运行状态"); !proxy {
 			t.Fatal("reading control omits current work while the original status is still visible")
 		}
-		ui.Scroll(1000, 300, 0, -280)
+		ui.Scroll(n.Point{X: 1000, Y: 300}, 0, -280)
 		ui.Frame()
 		ui.Advance(time.Second)
 		proxy, ok := ui.Find("最新运行状态")
@@ -123,8 +123,9 @@ func TestToolTailOffscreenProxyRespectsLifecycle(t *testing.T) {
 			}
 			v.Model.Details["s"] = d
 			ui := n.NewTester(v.View, 1240, 820)
+			v.Sync()
 			ui.Advance(time.Second)
-			ui.Scroll(1000, 300, 0, -450)
+			ui.Scroll(n.Point{X: 1000, Y: 300}, 0, -450)
 			ui.Frame()
 			ui.Advance(time.Second)
 			proxy, shown := ui.Find("最新运行状态")
@@ -212,6 +213,7 @@ func TestToolTailNativeEvidence(t *testing.T) {
 		d := v.Model.Details["s"]
 		d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "t", Kind: "assistant", Text: "工具摘要保留在过程末尾，当前回复承接运行状态。"})
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		saveNativeSkillImage(t, ui, fmt.Sprintf("tail-reply-%v.png", dark))
@@ -221,8 +223,8 @@ func TestToolTailNativeEvidence(t *testing.T) {
 		ui.SetDark(dark)
 		ui.Advance(time.Second)
 		saveNativeSkillImage(t, ui, fmt.Sprintf("tail-many-%v.png", dark))
-		ui.Scroll(1000, 300, 0, -380)
-		ui.Move(1200, 790)
+		ui.Scroll(n.Point{X: 1000, Y: 300}, 0, -380)
+		ui.MoveTo(n.Point{X: 1200, Y: 790})
 		ui.Frame()
 		ui.Advance(time.Second)
 		saveNativeSkillImage(t, ui, fmt.Sprintf("tail-away-%v.png", dark))
@@ -261,6 +263,7 @@ func TestToolTailNativeRecording(t *testing.T) {
 			d := v.Model.Details["s"]
 			d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "t", Kind: "assistant", Text: "工具摘要保留在过程末尾，当前回复承接运行状态。"})
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 		case 360:
 			v = toolTailFixture(76)
@@ -268,7 +271,7 @@ func TestToolTailNativeRecording(t *testing.T) {
 			ui.SetDark(true)
 			ui.Advance(time.Second)
 		case 390:
-			ui.Scroll(1000, 300, 0, -380)
+			ui.Scroll(n.Point{X: 1000, Y: 300}, 0, -380)
 			ui.Frame()
 		case 435:
 			if err := ui.Click("回到最新"); err != nil {
@@ -291,7 +294,7 @@ func TestToolTailNativeRecording(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		ui.Move(1200, 790)
+		ui.MoveTo(n.Point{X: 1200, Y: 790})
 		saveNativeSkillImage(t, ui, fmt.Sprintf("frame-%04d.png", frame))
 		ui.Advance(time.Second / 60)
 	}

@@ -61,9 +61,15 @@ func TestHomeCreationWaitsForSessionCatalogBeforeRevealingHeading(t *testing.T) 
 	id := acceptSend(t, v, job, false)
 	session := v.Model.Snapshot.Sessions[len(v.Model.Snapshot.Sessions)-1]
 	v.Model.Snapshot.Sessions = v.Model.Snapshot.Sessions[:len(v.Model.Snapshot.Sessions)-1]
+	if v.sessionEntry != nil {
+		v.sessionEntry.rowAt = time.Time{}
+		v.sessionEntry.headingAt = time.Time{}
+	}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(800 * time.Millisecond)
 	v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, session)
+	v.Sync()
 	ui.Frame()
 	first := headingInk(ui.Image())
 	ui.Advance(400 * time.Millisecond)
@@ -81,8 +87,10 @@ func TestSessionEntryDoesNotReplayOnHistoryNavigationOrExistingSend(t *testing.T
 		ui.Advance(120 * time.Millisecond)
 		if home {
 			v.Model.SessionID = ""
+			v.Sync()
 			ui.Frame()
 			v.Model.SessionID = id
+			v.Sync()
 			ui.Frame()
 		}
 		first := headingInk(ui.Image())
@@ -120,6 +128,7 @@ func TestHomeEntryFollowsAcceptedCatalogThenConfirmedEvent(t *testing.T) {
 	job.Apply(m, ack, nil)
 	session := domain.Session{ID: "created", WorkspaceID: "w", Status: "starting", Title: "New turn", Config: in.Config}
 	m.Snapshot.Sessions = append(m.Snapshot.Sessions, session)
+	v.Sync()
 	ui.Frame()
 	if m.SessionID != session.ID {
 		t.Fatal("accepted catalog did not select the new session")
@@ -135,6 +144,7 @@ func TestHomeEntryFollowsAcceptedCatalogThenConfirmedEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Details[session.ID] = domain.SessionDetail{Session: session, Items: []domain.Item{{ID: "input:" + in.OperationID, Kind: "user", Text: in.Text, Final: true}}}
+	v.Sync()
 	ui.Frame()
 	firstHeading := headingInk(ui.Image())
 	confirmedRow, _ := ui.Find("Layout")
@@ -156,6 +166,7 @@ func TestRejectedAcceptedSessionDoesNotReplayHeadingLater(t *testing.T) {
 	ack, _ := json.Marshal(op)
 	job.Apply(m, ack, nil)
 	m.Snapshot.Sessions = append(m.Snapshot.Sessions, domain.Session{ID: "created", WorkspaceID: "w", Status: "failed", Title: "New turn"})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(100 * time.Millisecond)
 	op.State = "rejected"
@@ -164,6 +175,7 @@ func TestRejectedAcceptedSessionDoesNotReplayHeadingLater(t *testing.T) {
 	v.home()
 	ui.Frame()
 	m.SessionID = "created"
+	v.Sync()
 	ui.Frame()
 	first := headingInk(ui.Image())
 	ui.Advance(400 * time.Millisecond)

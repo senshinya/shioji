@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/app"
@@ -12,15 +13,16 @@ import (
 
 func TestConfigurationRowsShareRhythmAndSwitchAlignment(t *testing.T) {
 	for _, dark := range []bool{false, true} {
-		ui := n.NewTester(func(c *n.Context) {
-			value := true
-			n.Column(c).Width(560).Children(func() {
-				settingsRow(c, c.Theme(), "系统通知", func() { configurationSwitch(c, &value).Label("设置开关") })
-				deviceConfigRow(c, "登录后启动服务", func() {
-					n.Row(c).FillWidth().Justify(n.End).Children(func() { configurationSwitch(c, &value).Label("设备开关") })
+		ui := n.NewTester(func() {
+			c := n.Current()
+			value := n.NewSignal(true)
+			n.Column().Style(s.Width(560)).Children(func() {
+				settingsRow(c.Theme(), "系统通知", func() { configurationSwitch(value).Label("设置开关") })
+				deviceConfigRow("登录后启动服务", func() {
+					n.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() { configurationSwitch(value).Label("设备开关") })
 				})
-				setupRow(c, "前台也通知", func() {
-					n.Row(c).FillWidth().Justify(n.End).Children(func() { configurationSwitch(c, &value).Label("配置开关") })
+				setupRow("前台也通知", func() {
+					n.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() { configurationSwitch(value).Label("配置开关") })
 				})
 			})
 		}, 560, 160)
@@ -46,6 +48,7 @@ func TestNarrowDeviceHeaderAndBodyShareLeftEdge(t *testing.T) {
 	v.deviceSelected = "local"
 	v.deviceTab = "settings"
 	ui := n.NewTester(v.View, 850, 600)
+	v.Sync()
 	ui.Advance(time.Second)
 	title, _ := ui.Find(v.Model.LocalName())
 	icon, iconOK := ui.Find("设备图标")
@@ -60,6 +63,7 @@ func TestNarrowDeviceBackActionClearsNativeWindowControls(t *testing.T) {
 	v.devices = true
 	v.deviceSelected = "local"
 	ui := n.NewTester(v.View, 850, 600)
+	v.Sync()
 	ui.Advance(time.Second)
 	back, ok := ui.Find("返回设备列表")
 	if !ok || back.X < 80 && back.Y < 32 {
@@ -79,8 +83,9 @@ func TestWideDevicePagesShareHeaderAndBodyEdges(t *testing.T) {
 				v.devices = true
 				v.deviceSelected = "air"
 				v.deviceTab = "agents"
-				ui := n.NewTester(v.View, int(width), 820)
+				ui := n.NewTester(v.View, width, 820)
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Advance(time.Second)
 				arrow, ok := ui.Find("打开 Custom Agent 配置")
 				if !ok || math.Abs(float64(width-configurationInset-8-arrow.X-arrow.W)) > 1 {
@@ -120,8 +125,9 @@ func TestWideWorkspaceSettingsUsesAvailableWidth(t *testing.T) {
 				v.workspaceEditor.Workspace.Name = "shioji"
 				v.workspaceEditor.Workspace.Folders = []string{"/Users/shinya/Downloads/tahuna", "/Users/shinya/Projects/红黑树与边界条件/very-long-workspace-directory/another-folder"}
 				v.workspaceEditor.Main = v.workspaceEditor.Workspace.Folders[0]
-				ui := n.NewTester(v.View, width, 820)
+				ui := n.NewTester(v.View, float32(width), 820)
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Advance(time.Second)
 				field, ok := ui.Find("工作区名称")
 				title, _ := ui.Find("shioji")
@@ -152,7 +158,7 @@ func TestWideWorkspaceSettingsUsesAvailableWidth(t *testing.T) {
 				saveNativeSkillImage(t, ui, fmt.Sprintf("workspace-fullwidth-%d-dark-%v.png", width, dark))
 				last := "移除目录：" + v.workspaceEditor.Workspace.Folders[1]
 				remove, _ := ui.Find(last)
-				ui.ClickAt(remove.X+remove.W-2, remove.Y+remove.H/2)
+				ui.ClickAt(n.Point{X: remove.X + remove.W - 2, Y: remove.Y + remove.H/2})
 				if len(v.workspaceEditor.Workspace.Folders) != 1 {
 					t.Error("the workspace tab clips the directory button's trailing hit area", remove)
 				}
@@ -167,6 +173,7 @@ func TestErrorPlacementAlignsWithContext(t *testing.T) {
 		v := New(m, app.NewController(""), "")
 		v.welcome = &welcomeFlow{key: "local", step: welcomeWorkspace, error: "请选择或填写工作区主目录"}
 		ui := n.NewTester(v.View, 1280, 800)
+		v.Sync()
 		ui.Advance(time.Second)
 		field, ok := ui.Find("工作区主目录")
 		if !ok {
@@ -205,6 +212,7 @@ func TestErrorPlacementAlignsWithContext(t *testing.T) {
 		v.deviceProfile.request = domain.AgentProfile{ID: "req-1", HarnessID: "claude", Name: "Staging", Mode: domain.AgentProfileAPI}
 		v.deviceProfile.error = "请填写服务地址或 API Key 后重试。"
 		ui := n.NewTester(v.View, 1240, 860)
+		v.Sync()
 		ui.Frame()
 		for len(ctrl.Jobs) > 0 {
 			job := <-ctrl.Jobs
@@ -212,6 +220,7 @@ func TestErrorPlacementAlignsWithContext(t *testing.T) {
 				job.Apply(m, []byte(`{"catalog":[{"id":"claude","name":"Claude Code","state":"ready","profileModes":["account","api"]}]}`), nil)
 			}
 		}
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		apiField, ok := ui.Find("API 地址")
@@ -232,6 +241,7 @@ func TestErrorPlacementAlignsWithContext(t *testing.T) {
 		v.Model.DeviceStates["air"].Connected = false
 		v.Model.DeviceStates["air"].Error = "连接超时：无法访问 192.168.7.119:22"
 		ui := n.NewTester(v.View, 1240, 960)
+		v.Sync()
 		ui.Advance(time.Second)
 		errBox, ok := ui.Find("连接超时：无法访问 192.168.7.119:22")
 		if !ok {

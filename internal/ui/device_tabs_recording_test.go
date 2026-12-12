@@ -27,6 +27,7 @@ func TestDeviceTabsNativeRecording(t *testing.T) {
 	v.devices, v.deviceSelected = true, "local"
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.SetDark(false)
+	v.Sync()
 	ui.Advance(time.Second)
 	for frame := 0; frame < 420; frame++ {
 		label := ""

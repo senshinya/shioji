@@ -1,6 +1,7 @@
 package ui
 
 import (
+	mygostyle "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/domain"
@@ -49,6 +50,7 @@ func TestDeviceTabsSlideAndVerticalSettingsStayInstant(t *testing.T) {
 		v.devices = true
 		v.deviceSelected = "local"
 		ui := n.NewTester(v.View, 1240, 820)
+		v.Sync()
 		ui.Advance(time.Second)
 		nav, _ := ui.Find("Agent")
 		ui.Click("Agent")
@@ -89,17 +91,20 @@ func TestDeviceTabsSlideAndVerticalSettingsStayInstant(t *testing.T) {
 
 func TestSharedTabsMoveSelectionAndKeepSlidingContentOpaque(t *testing.T) {
 	for _, style := range []configurationTabStyle{configurationUnderline, configurationSidebar, configurationSegmented} {
-		selected := "a"
+		selected := n.NewSignal("a")
 		items := []configurationTabItem{{ID: "a", Label: "常规"}, {ID: "b", Label: "其他设置"}}
-		ui := n.NewTester(func(c *n.Context) {
-			n.Column(c).Width(320).Children(func() {
-				selected = configurationTabs(c.Key("tabs"), selected, items, style, false)
-				configurationTabPanel(c.Key("panel"), selected, configurationTabIndex(items, selected), configurationPanelFit, func() {
-					color := n.Hex("#0000ff")
-					if selected == "b" {
-						color = n.Hex("#ff0000")
+		ui := n.NewTester(func() {
+			n.Column().Style(mygostyle.Width(320)).Children(func() {
+				configurationTabs(selected, items, style, false)
+				configurationTabPanel(func() (string, int) {
+					cur := selected.Get()
+					return cur, configurationTabIndex(items, cur)
+				}, configurationPanelFit, func(key string) {
+					color := mygostyle.Hex("#0000ff")
+					if key == "b" {
+						color = mygostyle.Hex("#ff0000")
 					}
-					n.Box(c).Size(40, 40).Background(color).Label("不透明内容")
+					n.Box().Style(mygostyle.Width(40), mygostyle.Height(40), mygostyle.Background(color)).Label("不透明内容")
 				})
 			})
 		}, 400, 240)
@@ -147,7 +152,7 @@ func TestSharedTabsMoveSelectionAndKeepSlidingContentOpaque(t *testing.T) {
 		}
 		before := marker()
 		ui.Click("其他设置")
-		ui.Move(-10, -10)
+		ui.MoveTo(n.Point{X: -10, Y: -10})
 		ui.Advance(60 * time.Millisecond)
 		mid := marker()
 		pane, _ := ui.Find("不透明内容")
@@ -167,19 +172,24 @@ func TestSharedTabsMoveSelectionAndKeepSlidingContentOpaque(t *testing.T) {
 		}
 		ui.Key(0, n.KeyHome)
 		ui.Advance(400 * time.Millisecond)
-		if selected != "a" {
-			t.Fatal("native tab keyboard navigation lost", style, selected)
+		if selected.Get() != "a" {
+			t.Fatal("native tab keyboard navigation lost", style, selected.Get())
 		}
 	}
 }
 
 func TestTabPanelsReduceMotionAndRapidReversal(t *testing.T) {
-	selected := "a"
+	selected := n.NewSignal("a")
 	items := []configurationTabItem{{ID: "a", Label: "常规"}, {ID: "b", Label: "高级"}}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Width(320).Children(func() {
-			selected = configurationTabs(c.Key("tabs"), selected, items, configurationUnderline, false)
-			configurationTabPanel(c.Key("body"), selected, configurationTabIndex(items, selected), configurationPanelFit, func() { n.Box(c).Size(40, 40).Label("当前内容-" + selected) })
+	ui := n.NewTester(func() {
+		n.Column().Style(mygostyle.Width(320)).Children(func() {
+			configurationTabs(selected, items, configurationUnderline, false)
+			configurationTabPanel(func() (string, int) {
+				cur := selected.Get()
+				return cur, configurationTabIndex(items, cur)
+			}, configurationPanelFit, func(key string) {
+				n.Box().Style(mygostyle.Width(40), mygostyle.Height(40)).Label("当前内容-" + key)
+			})
 		})
 	}, 400, 200)
 	ui.Advance(time.Second)
@@ -188,7 +198,7 @@ func TestTabPanelsReduceMotionAndRapidReversal(t *testing.T) {
 	ui.Click("常规")
 	ui.Advance(30 * time.Millisecond)
 	geometry, ok := ui.Find("当前内容-a")
-	if !ok || geometry.X > 1 || geometry.W >= 39 {
+	if !ok || geometry.X >= -1 || geometry.X <= -319 {
 		t.Fatal("reverse selection does not continue the visible motion", geometry)
 	}
 	ui.Advance(time.Second)
@@ -202,20 +212,28 @@ func TestTabPanelsReduceMotionAndRapidReversal(t *testing.T) {
 }
 
 func TestFittedTabHeightMovesFooterWithContent(t *testing.T) {
-	selected := "short"
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Width(320).Children(func() {
-			index, height := 0, float32(40)
-			if selected == "tall" {
-				index, height = 1, 160
-			}
-			configurationTabPanel(c.Key("panel"), selected, index, configurationPanelFit, func() { n.Box(c).Height(height).FillWidth() })
-			n.Text(c, "下方操作")
+	selected := n.NewSignal("short")
+	ui := n.NewTester(func() {
+		n.Column().Style(mygostyle.Width(320)).Children(func() {
+			configurationTabPanel(func() (string, int) {
+				cur := selected.Get()
+				if cur == "tall" {
+					return cur, 1
+				}
+				return cur, 0
+			}, configurationPanelFit, func(key string) {
+				height := float32(40)
+				if key == "tall" {
+					height = 160
+				}
+				n.Box().Style(mygostyle.Height(height), mygostyle.Width(mygostyle.Fill))
+			})
+			n.Text("下方操作")
 		})
 	}, 400, 300)
 	ui.Advance(time.Second)
 	before, _ := ui.Find("下方操作")
-	selected = "tall"
+	selected.Set("tall")
 	ui.Frame()
 	ui.Advance(60 * time.Millisecond)
 	mid, _ := ui.Find("下方操作")
@@ -227,15 +245,15 @@ func TestFittedTabHeightMovesFooterWithContent(t *testing.T) {
 }
 
 func TestSegmentedSelectionNeverCoversItsText(t *testing.T) {
-	selected := "account"
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Width(320).Children(func() {
-			selected = configurationTabs(c, selected, []configurationTabItem{{ID: "account", Label: "账号授权"}, {ID: "api", Label: "自定义 API"}}, configurationSegmented, false)
+	selected := n.NewSignal("account")
+	ui := n.NewTester(func() {
+		n.Column().Style(mygostyle.Width(320)).Children(func() {
+			configurationTabs(selected, []configurationTabItem{{ID: "account", Label: "账号授权"}, {ID: "api", Label: "自定义 API"}}, configurationSegmented, false)
 		})
 	}, 400, 100)
 	ui.Advance(time.Second)
 	ui.Click("自定义 API")
-	ui.Move(-10, -10)
+	ui.MoveTo(n.Point{X: -10, Y: -10})
 	ui.Advance(time.Second)
 	r, _ := ui.Find("自定义 API")
 	im := ui.Image()
@@ -276,16 +294,20 @@ func TestWelcomeTabMovesFormFeedbackAndKeepsSharedFooter(t *testing.T) {
 }
 
 func TestDialogTabPanelsMoveWholePage(t *testing.T) {
-	selected := "a"
-	open := true
-	ui := n.NewTester(func(c *n.Context) {
-		n.DialogBase(c, &open, func(_, panel n.Element) {
-			panel.Width(360).Padding(20).Children(func() {
-				selected = configurationTabs(c, selected, []configurationTabItem{{ID: "a", Label: "常规"}, {ID: "b", Label: "高级"}}, configurationUnderline, false)
-				configurationTabPanel(c.Key("body"), selected, configurationTabIndex([]configurationTabItem{{ID: "a"}, {ID: "b"}}, selected), configurationPanelFit, func() {
-					n.Column(c).Height(120).Children(func() {
-						n.Box(c).Size(32, 32).Background(n.Hex("#ff0000")).Label("页面首项")
-						n.Box(c).Size(32, 32).Background(n.Hex("#00ff00")).Label("页面末项")
+	selected := n.NewSignal("a")
+	open := n.NewSignal(true)
+	items := []configurationTabItem{{ID: "a", Label: "常规"}, {ID: "b", Label: "高级"}}
+	ui := n.NewTester(func() {
+		n.DialogBase(open, func(_, panel n.Element) {
+			panel.Style(mygostyle.Width(360), mygostyle.Padding(20)).Children(func() {
+				configurationTabs(selected, items, configurationUnderline, false)
+				configurationTabPanel(func() (string, int) {
+					cur := selected.Get()
+					return cur, configurationTabIndex(items, cur)
+				}, configurationPanelFit, func(_ string) {
+					n.Column().Style(mygostyle.Height(120)).Children(func() {
+						n.Box().Style(mygostyle.Width(32), mygostyle.Height(32), mygostyle.Background(mygostyle.Hex("#ff0000"))).Label("页面首项")
+						n.Box().Style(mygostyle.Width(32), mygostyle.Height(32), mygostyle.Background(mygostyle.Hex("#00ff00"))).Label("页面末项")
 					})
 				})
 			})
@@ -318,6 +340,7 @@ func TestAddDeviceTabsKeepSharedFooterOutsideSlide(t *testing.T) {
 	f.agents.edit(f.agents.catalog[0])
 	f.agents.tab = "常规"
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	for _, tab := range []string{"高级", "常规"} {
 		ui.Click(tab)
@@ -351,22 +374,37 @@ func TestAddDeviceTabsKeepSharedFooterOutsideSlide(t *testing.T) {
 }
 
 func TestPopoverFollowsAnimatedAnchorWithoutErasingPageMotion(t *testing.T) {
-	open, changed := true, false
-	ui := n.NewTester(func(c *n.Context) {
-		left := float32(20)
-		key, index := "a", 0
-		if changed {
-			left, key, index = 120, "b", 1
-		}
-		anchor := n.Box(c.Key("anchor")).Absolute().Left(left).Top(20).Size(28, 28).Label("移动锚点").Transition(n.ElementTransition{Position: true, Duration: configurationTabDuration, Ease: n.EaseOut})
-		n.PopoverBase(c, anchor, &open, func(panel n.Element) {
-			panel.Width(320).Label("跟随浮层").Children(func() {
-				configurationTabPanel(c.Key("page"), key, index, configurationPanelFit, func() { n.Box(c).Size(32, 32).Label("浮层内容") })
+	open := n.NewSignal(true)
+	changed := n.NewSignal(false)
+	ui := n.NewTester(func() {
+		anchor := n.Box().Key("anchor").Style(
+			mygostyle.Position(mygostyle.Absolute),
+			mygostyle.Left(func() mygostyle.Length {
+				if changed.Get() {
+					return mygostyle.Px(120)
+				}
+				return mygostyle.Px(20)
+			}),
+			mygostyle.Top(20),
+			mygostyle.Width(28),
+			mygostyle.Height(28),
+			n.Animate(&n.Transition{Animation: n.Animation{Duration: configurationTabDuration, Ease: n.EaseOut}, Position: true}),
+		).Label("移动锚点")
+		n.PopoverBase(anchor, open, func(panel n.Element) {
+			panel.Style(mygostyle.Width(320)).Label("跟随浮层").Children(func() {
+				configurationTabPanel(func() (string, int) {
+					if changed.Get() {
+						return "b", 1
+					}
+					return "a", 0
+				}, configurationPanelFit, func(_ string) {
+					n.Box().Style(mygostyle.Width(32), mygostyle.Height(32)).Label("浮层内容")
+				})
 			})
 		})
 	}, 640, 480)
 	ui.Advance(time.Second)
-	changed = true
+	changed.Set(true)
 	ui.Frame()
 	ui.Advance(60 * time.Millisecond)
 	anchor, _ := ui.Find("移动锚点")
@@ -416,27 +454,30 @@ func TestWelcomeAgentConfigurationExitsOppositeIncomingPage(t *testing.T) {
 	// time. The full-row entry no longer has a separate right-aligned label.
 	catalog[0].Name = "Custom Agent With A Long Configuration Name"
 	f.agents = agentEditor(catalog)
-	ui := n.NewTester(func(c *n.Context) {
+	ui := n.NewTester(func() {
+		c := n.Current()
 		v.frameTime = c.Now()
-		theme := *c.Theme()
-		theme.Text = n.Hex("#ff0000")
-		if f.step == welcomeAgentOptions {
-			theme.Text = n.Hex("#0000ff")
-		}
-		n.Themed(c, &theme).Children(func() { v.welcomeStage(c, &theme, f, false) })
+		n.Themed(func() *n.Theme {
+			theme := *c.Theme()
+			theme.Text = mygostyle.Hex("#ff0000")
+			return &theme
+		}).Children(func() { v.welcomeStage(c.Theme(), f, false) })
 	}, 900, 700)
 	ui.Advance(time.Second)
-	edge := func(red bool) float64 {
+	edgeInRange := func(rightEdge bool, minX, maxX, maxY int) float64 {
 		im := ui.Image()
-		edge, count := 900, 0
-		if red {
-			edge = 0
+		edge, count := maxX, 0
+		if rightEdge {
+			edge = minX
 		}
-		for y := 0; y < im.Bounds().Dy(); y++ {
-			for x := 0; x < im.Bounds().Dx(); x++ {
+		yEnd := min(maxY, im.Bounds().Dy())
+		xStart := max(0, minX)
+		xEnd := min(maxX, im.Bounds().Dx())
+		for y := 0; y < yEnd; y++ {
+			for x := xStart; x < xEnd; x++ {
 				p := im.RGBAAt(x, y)
-				if red && p.R > 180 && p.G < 80 && p.B < 80 || !red && p.B > 180 && p.R < 80 && p.G < 80 {
-					if red {
+				if p.R > 180 && p.G < 80 && p.B < 80 {
+					if rightEdge {
 						edge = max(edge, x)
 					} else {
 						edge = min(edge, x)
@@ -446,36 +487,55 @@ func TestWelcomeAgentConfigurationExitsOppositeIncomingPage(t *testing.T) {
 			}
 		}
 		if count == 0 {
-			t.Fatal("missing outgoing page pixels", red)
+			t.Fatal("missing outgoing page pixels", rightEdge, xStart, xEnd)
 		}
 		return float64(edge)
 	}
-	old := edge(true)
+	old := edgeInRange(true, 0, 900, 260)
 	ui.Click("配置 " + catalog[0].Name)
 	ui.Advance(60 * time.Millisecond)
-	if mid := edge(true); mid >= old-1 {
-		t.Fatal("forward navigation sends old page right", old, mid)
+	incoming, ok := ui.Find("常规")
+	if !ok {
+		t.Fatal("missing incoming options page")
+	}
+	if mid := edgeInRange(true, 0, int(incoming.X)-10, 260); mid >= old-1 {
+		t.Fatal("forward navigation sends old page right", old, mid, incoming)
 	}
 	ui.Advance(time.Second)
-	old = edge(false)
+	settledIn, _ := ui.Find("常规")
+	if incoming.X <= settledIn.X+1 {
+		t.Fatal("incoming options page did not enter from right", incoming, settledIn)
+	}
+	old = edgeInRange(false, 0, 900, 260)
 	ui.Click("取消")
 	ui.Advance(60 * time.Millisecond)
-	if mid := edge(false); mid <= old+1 {
-		t.Fatal("cancel sends old page left", old, mid)
+	backIn, ok := ui.Find("配置 " + catalog[0].Name)
+	if !ok {
+		t.Fatal("missing incoming agents page")
+	}
+	if mid := edgeInRange(false, int(backIn.X+backIn.W)+10, 900, 260); mid <= old+1 {
+		t.Fatal("cancel sends old page left", old, mid, backIn)
+	}
+	ui.Advance(time.Second)
+	settledBack, _ := ui.Find("配置 " + catalog[0].Name)
+	if backIn.X >= settledBack.X-1 {
+		t.Fatal("incoming agents page did not enter from left", backIn, settledBack)
 	}
 }
 
 func TestConfigurationPanelFirstMountStaysInPlace(t *testing.T) {
-	mounted := false
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Children(func() {
-			if mounted {
-				configurationTabPanel(c.Key("new-panel"), "first", 0, configurationPanelFit, func() { n.Text(c, "First mounted page") })
-			}
+	mounted := n.NewSignal(false)
+	ui := n.NewTester(func() {
+		n.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
+			n.Show(mounted.Get, func() {
+				configurationTabPanel(func() (string, int) { return "first", 0 }, configurationPanelFit, func(_ string) {
+					n.Text("First mounted page")
+				})
+			})
 		})
 	}, 400, 300)
 	ui.Advance(time.Second)
-	mounted = true
+	mounted.Set(true)
 	ui.Frame()
 	ui.Advance(50 * time.Millisecond)
 	first, ok := ui.Find("First mounted page")

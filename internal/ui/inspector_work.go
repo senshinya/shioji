@@ -218,14 +218,26 @@ func (v *View) workInspector(t *n.Theme, drawer bool, width, limit float32, stat
 		return 0
 	}, motionAnimation(200*time.Millisecond))
 
-	n.Effect(func() {
+	type closingWorkState struct {
+		set   bool
+		group visibleWorkGroup
+	}
+	n.WatchFunc(func() closingWorkState {
 		v.signals().inspectorRev.Get()
 		_, _, _, visible, split, _, _, _ := computeWork()
 		if split && len(visible) > 1 {
-			closingGroup.Set(visible[1])
-		} else if extent.Get() <= .01 {
-			closingGroup.Set(visibleWorkGroup{})
+			return closingWorkState{set: true, group: visible[1]}
 		}
+		if extent.Get() <= .01 {
+			return closingWorkState{set: true}
+		}
+		return closingWorkState{}
+	}, func(st, _ closingWorkState) {
+		if st.set {
+			closingGroup.Set(st.group)
+		}
+	}, func(a, b closingWorkState) bool {
+		return a.set == b.set && a.group.index == b.group.index && a.group.selected == b.group.selected && slices.Equal(a.group.views, b.group.views)
 	})
 
 	panel.Children(func() {
@@ -569,7 +581,7 @@ func (v *View) workInspectorPane(t *n.Theme, state *changesState, plan *domain.P
 				return
 			}
 			scale := float32(1.04)
-			if c.Preferences().ReduceMotion {
+			if n.Untrack(c.Preferences).ReduceMotion {
 				scale = 1
 			}
 			n.Overlay(func() {

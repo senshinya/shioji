@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -36,8 +37,9 @@ func TestSessionHoverDoesNotDescribeItsWorkspace(t *testing.T) {
 			s.Title = strings.Repeat("Long session title ", 8)
 		}
 		r := navigationRow{session: s, workspace: domain.Workspace{Name: "Unhelpful workspace"}, presence: 1}
-		ui := n.NewTester(func(c *n.Context) {
-			n.Column(c).Fill().Padding(40, 20).Background(c.Theme().Background).Children(func() { v.navigationSessionRow(c, c.Theme(), r) })
+		ui := n.NewTester(func() {
+			c := n.Current()
+			n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(40, 20), style.Background(style.Palette.Background)).Children(func() { v.navigationSessionRow(c.Theme(), r) })
 		}, 300, 140)
 		ui.Advance(time.Second)
 		countTitle := func() int {
@@ -51,7 +53,7 @@ func TestSessionHoverDoesNotDescribeItsWorkspace(t *testing.T) {
 		}
 		before := countTitle()
 		row, _ := ui.Find(s.Title)
-		ui.Move(row.X+55, row.Y+row.H/2)
+		ui.MoveTo(n.Point{X: row.X + 55, Y: row.Y + row.H/2})
 		ui.Advance(time.Second)
 		saveNativeSkillImage(t, ui, fmt.Sprintf("session-hover-long-%v.png", long))
 		for _, text := range ui.Texts() {
@@ -76,7 +78,7 @@ func TestGlobalPinMenuRetainsSelectionDraftAndWorkspaceFold(t *testing.T) {
 	if err := ui.RightClick("Remote running"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ui.ChooseMenuItem("置顶会话"); err != nil {
+	if err := ui.Click("置顶会话"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(time.Second)
@@ -104,7 +106,7 @@ func TestGlobalPinMenuRetainsSelectionDraftAndWorkspaceFold(t *testing.T) {
 	if err := ui.RightClick("Remote running"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ui.ChooseMenuItem("取消置顶"); err != nil {
+	if err := ui.Click("取消置顶"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(time.Second)
@@ -123,13 +125,13 @@ func TestNavigationMenuAndKeyboardUseGlobalPinOrderAcrossDevices(t *testing.T) {
 	ui.Advance(time.Second)
 	for _, title := range []string{"Layout", "Remote running"} {
 		ui.RightClick(title)
-		if err := ui.ChooseMenuItem("置顶会话"); err != nil {
+		if err := ui.Click("置顶会话"); err != nil {
 			t.Fatal(err)
 		}
 		ui.Advance(time.Second)
 	}
 	ui.RightClick("Remote running")
-	if err := ui.ChooseMenuItem("上移一位"); err != nil {
+	if err := ui.Click("上移一位"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(time.Second)
@@ -137,7 +139,7 @@ func TestNavigationMenuAndKeyboardUseGlobalPinOrderAcrossDevices(t *testing.T) {
 		t.Fatal("pin reorder remained workspace-scoped", got)
 	}
 	rowBox, _ := ui.Find("Remote running")
-	ui.Move(rowBox.X+rowBox.W/2, rowBox.Y+rowBox.H/2)
+	ui.MoveTo(n.Point{X: rowBox.X + rowBox.W/2, Y: rowBox.Y + rowBox.H/2})
 	if err := ui.Click("Remote running"); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +156,7 @@ func TestPinMovementHasIntermediatePositionWithoutReplayingText(t *testing.T) {
 	ui.Advance(time.Second)
 	before, _ := ui.Find("Remote running")
 	ui.RightClick("Remote running")
-	if err := ui.ChooseMenuItem("置顶会话"); err != nil {
+	if err := ui.Click("置顶会话"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(65 * time.Millisecond)
@@ -182,7 +184,7 @@ func TestNavigationWriteFailureRestoresLayoutAndKeepsDrafts(t *testing.T) {
 	ui := n.NewTester(v.View, 1280, 800)
 	ui.Advance(time.Second)
 	ui.RightClick("Remote running")
-	if err := ui.ChooseMenuItem("置顶会话"); err != nil {
+	if err := ui.Click("置顶会话"); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 100; i++ {
@@ -212,6 +214,7 @@ func TestNavigationMoveSkipsArchivedNeighbors(t *testing.T) {
 			}
 			v := New(m, nil, "")
 			ui := n.NewTester(v.View, 1280, 800)
+			v.Sync()
 			ui.Advance(time.Second)
 			if ui.HasText("Archived") {
 				t.Fatal("fixture archive should be hidden")
@@ -220,12 +223,12 @@ func TestNavigationMoveSkipsArchivedNeighbors(t *testing.T) {
 				if err := ui.RightClick("Other session"); err != nil {
 					t.Fatal(err)
 				}
-				if err := ui.ChooseMenuItem("上移一位"); err != nil {
+				if err := ui.Click("上移一位"); err != nil {
 					t.Fatal(err)
 				}
 			} else {
 				row, _ := ui.Find("Layout")
-				ui.Move(row.X+60, row.Y+14)
+				ui.MoveTo(n.Point{X: row.X + 60, Y: row.Y + 14})
 				if err := ui.Click("Layout"); err != nil {
 					t.Fatal(err)
 				}

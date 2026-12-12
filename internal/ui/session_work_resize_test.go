@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -24,6 +25,7 @@ func longChildConversation(t *testing.T) (*View, *n.Tester) {
 	if err := ui.Click("查看子 Agent：检查边界条件"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	return v, ui
 }
@@ -37,12 +39,12 @@ func TestChildDetailResizeBuildsOnlyVisibleHistory(t *testing.T) {
 		t.Fatal("missing width grip")
 	}
 	x, y := grip.X+3, grip.Y+90
-	ui.Press(x, y)
+	ui.Press(n.Point{X: x, Y: y}, 0)
 	for frame := 0; frame < 8; frame++ {
-		ui.Move(x-float32(frame*12), y)
+		ui.MoveTo(n.Point{X: x - float32(frame*12), Y: y})
 		ui.Advance(time.Second / 60)
 	}
-	ui.Release(x-84, y)
+	ui.Release(n.Point{X: x - 84, Y: y})
 	ui.Advance(time.Second)
 	mounted := 0
 	for _, text := range ui.Texts() {
@@ -69,12 +71,12 @@ func TestChildDetailResizePreservesReadingAndFollow(t *testing.T) {
 		t.Helper()
 		grip, _ := ui.Find("调整右侧栏宽度")
 		x, y := grip.X+3, grip.Y+90
-		ui.Press(x, y)
+		ui.Press(n.Point{X: x, Y: y}, 0)
 		for frame := 1; frame <= 12; frame++ {
-			ui.Move(x+delta*float32(frame)/12, y)
+			ui.MoveTo(n.Point{X: x + delta*float32(frame)/12, Y: y})
 			ui.Advance(time.Second / 60)
 		}
-		ui.Release(x+delta, y)
+		ui.Release(n.Point{X: x + delta, Y: y})
 		ui.Advance(time.Second)
 	}
 	resize(-150)
@@ -85,12 +87,12 @@ func TestChildDetailResizePreservesReadingAndFollow(t *testing.T) {
 	if !ok {
 		t.Fatal("missing child scroll port")
 	}
-	ui.Scroll(port.X+80, port.Y+100, 0, -180)
+	ui.Scroll(n.Point{X: port.X + 80, Y: port.Y + 100}, 0, -180)
 	ui.Advance(time.Second)
 	if state.list.FollowingEnd() {
 		t.Fatal("mouse wheel did not pause latest following")
 	}
-	state.list.ScrollTo(55, n.Start)
+	state.list.ScrollTo(55, s.Start)
 	ui.Frame()
 	ui.Advance(time.Second)
 	first, _ := state.list.Visible()
@@ -106,6 +108,7 @@ func TestChildDetailResizePreservesReadingAndFollow(t *testing.T) {
 	d := v.Model.WorkDetails[key]
 	d.Items = append(d.Items, domain.WorkItem{Item: domain.Item{ID: "new-output", Kind: "assistant", Text: "最新独立输出", Final: true, Order: 121}, Revision: 3})
 	v.Model.WorkDetails[key] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	after, _ = state.list.Visible()
@@ -134,6 +137,7 @@ func TestChildDetailResizePreservesReadingAndFollow(t *testing.T) {
 	resize(-60)
 	d.Items = append(d.Items, domain.WorkItem{Item: domain.Item{ID: "next-output", Kind: "assistant", Text: "继续实时输出", Final: true, Order: 122}, Revision: 4})
 	v.Model.WorkDetails[key] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !state.list.AtEnd() || !state.list.FollowingEnd() || !ui.HasText("继续实时输出") {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/transport"
@@ -24,6 +25,7 @@ func sshSetupUI(t *testing.T) (*View, *n.Tester) {
 	f.key = ""
 	f.step = welcomeSSH
 	ui := n.NewTester(v.View, 1100, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	return v, ui
 }
@@ -34,6 +36,7 @@ func TestSSHHostTrustRequiresExplicitActionBeforePreparingService(t *testing.T) 
 	key := &transport.SSHHostKey{Target: v.sshTarget, Name: "example.test", Fingerprints: "256 SHA256:reviewed example.test (ED25519)", File: "/tmp/known_hosts"}
 	body, _ := json.Marshal(app.DeviceSetupCheck{HostKey: key})
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(350 * time.Millisecond)
 	if !ui.HasText("信任并继续") || !ui.HasText(key.Fingerprints) {
@@ -57,6 +60,7 @@ func TestSSHAuthenticationFailureOffersTerminalWithoutStartingIt(t *testing.T) {
 	job := welcomeJob(t, v.Controller, "$device.check")
 	body, _ := json.Marshal(app.DeviceSetupCheck{NeedsKey: true})
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(350 * time.Millisecond)
 	if !ui.HasText("设置 SSH 密钥") || v.sshTerminal != nil {
@@ -106,6 +110,7 @@ func TestSSHTrustDisclosureMovesFooterContinuously(t *testing.T) {
 	before, _ := ui.Find("连接并准备服务")
 	v.sshHostKey = &transport.SSHHostKey{Target: v.sshTarget, Fingerprints: "256 SHA256:reviewed example.test (ED25519)"}
 	v.sshCheck = sshAwaitingTrust
+	v.Sync()
 	ui.Frame()
 	ui.Advance(60 * time.Millisecond)
 	middle, _ := ui.Find("信任并继续")
@@ -148,7 +153,7 @@ func TestSSHSetupTerminalKeepsMonospacedCellsWithAnUnavailablePreferredFont(t *t
 			t.Fatal(err)
 		}
 		if active != nil {
-			ui := n.NewTester(func(c *n.Context) { terminal.View(c, active).Size(480, 180) }, 500, 200)
+			ui := n.NewTester(func() { terminal.View(active).Style(style.Width(480), style.Height(180)) }, 500, 200)
 			ui.Advance(100 * time.Millisecond)
 			cols, _ := active.Size()
 			if cols < 50 {
@@ -167,6 +172,7 @@ func TestSSHSetupTerminalKeepsActionsVisibleAtMinimumWindowSize(t *testing.T) {
 	defer v.CloseTransient()
 	v.sshCheck = sshConfiguring
 	ui := n.NewTester(v.View, 850, 600)
+	v.Sync()
 	ui.Advance(350 * time.Millisecond)
 	button, ok := ui.Find("正在设置密钥")
 	if !ok || button.H < 31 || button.Y+button.H > 600 {
@@ -179,11 +185,13 @@ func TestSSHSetupTerminalCaptionChangesProgressively(t *testing.T) {
 		t.Run(fmt.Sprint(dark), func(t *testing.T) {
 			v, _ := sshSetupUI(t)
 			v.sshTerminal = &sshSetupTerminal{phase: sshTerminalLoading}
-			ui := n.NewTester(func(c *n.Context) { v.sshSetupContent(c, c.Theme()) }, 600, 400)
+			ui := n.NewTester(func() { c := n.Current(); v.sshSetupContent(c.Theme()) }, 600, 400)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			before := append([]byte(nil), ui.Image().Pix...)
 			v.sshTerminal.phase = sshTerminalRunning
+			v.Sync()
 			ui.Frame()
 			ui.Advance(50 * time.Millisecond)
 			middle := append([]byte(nil), ui.Image().Pix...)
@@ -201,6 +209,7 @@ func TestSSHTrustConfirmationOpensKeySetupWhenAuthenticationIsRequired(t *testin
 	defer v.CloseTransient()
 	v.sshHostKey = &transport.SSHHostKey{Target: v.sshTarget, Fingerprints: "reviewed"}
 	v.sshCheck = sshAwaitingTrust
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("信任并继续"); err != nil {
@@ -236,6 +245,7 @@ func TestSSHConnectionOptionsCollapseAfterAcceptedConnectWithHeightAnimation(t *
 			v.sshName = "MacBook Air"
 			v.sshPort = "2222"
 			ui.Click("连接选项")
+			v.Sync()
 			ui.Advance(time.Second)
 			before, _ := ui.Find("连接并准备服务")
 			ui.Click("连接并准备服务")
@@ -255,6 +265,7 @@ func TestSSHConnectionOptionsCollapseAfterAcceptedConnectWithHeightAnimation(t *
 				t.Fatal("connection options remained expanded")
 			}
 			job.Apply(v.Model, nil, fmt.Errorf("offline"))
+			v.Sync()
 			ui.Frame()
 			ui.Advance(350 * time.Millisecond)
 			ui.Click("连接选项")
@@ -270,6 +281,7 @@ func TestSSHConnectionOptionsStayOpenWhenPortValidationFails(t *testing.T) {
 	v, ui := sshSetupUI(t)
 	v.sshPort = "not-a-port"
 	ui.Click("连接选项")
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("连接并准备服务")
 	ui.Advance(350 * time.Millisecond)

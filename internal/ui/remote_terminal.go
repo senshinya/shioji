@@ -944,8 +944,7 @@ func (w *RemoteTerminalWindow) View() {
 
 	root := w.owner.splitRoot()
 	w.applyTerminalTheme(c)
-	n.Effect(func() {
-		rev.Get()
+	n.Watch(rev.Get, func(_, _ uint64) {
 		w.applyTerminalTheme(c)
 	})
 

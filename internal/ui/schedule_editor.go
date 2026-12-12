@@ -360,7 +360,7 @@ func (v *View) scheduleRuleEditor(t *n.Theme, g *schedulePageState, draft *sched
 					}
 					return "选择频率"
 				}, busyFn).Style(s.Width(96)), func() []menuChoice {
-					k := kindSig.Get()
+					k := kindSig.Peek()
 					choices := make([]menuChoice, 0, len(kinds))
 					for _, kind := range kinds {
 						kind := kind
@@ -385,7 +385,6 @@ func (v *View) scheduleRuleEditor(t *n.Theme, g *schedulePageState, draft *sched
 							}
 							return "分钟"
 						}, busyFn).Style(s.Width(76)), func() []menuChoice {
-							v.signals().schedulesRev.Get()
 							return []menuChoice{
 								{id: "hours", name: "小时", checked: draft.hours, choose: func() { draft.hours = true; v.bump(v.signals().schedulesRev) }},
 								{id: "minutes", name: "分钟", checked: !draft.hours, choose: func() { draft.hours = false; v.bump(v.signals().schedulesRev) }},
@@ -482,7 +481,6 @@ func (v *View) schedulePrompt(t *n.Theme, g *schedulePageState, draft *scheduleD
 						return draft.task.Git.Branch
 					}, branchIcon, busyFn).Style(s.MaxWidth(230))
 					v.choiceMenuDyn(t, "schedule-branch", trigger, func() []menuChoice {
-						v.signals().schedulesRev.Get()
 						choices := []menuChoice{{id: "current", name: "当前分支", checked: draft.task.Git.Branch == "", choose: func() {
 							draft.task.Git.Branch = ""
 							v.bump(v.signals().schedulesRev)
@@ -545,8 +543,6 @@ func (v *View) scheduleRunOptions(t *n.Theme, g *schedulePageState, draft *sched
 		return g.busy || len(ready.Permissions) == 0
 	}).Key("schedule-permission-trigger").Style(s.MaxWidth(156))
 	v.choiceMenuDyn(t, "schedule-permission", permTrigger, func() []menuChoice {
-		v.signals().schedulesRev.Get()
-		v.signals().devicesRev.Get()
 		ready := v.scheduleReadiness(draft.task)
 		var permissions []menuChoice
 		for _, id := range ready.Permissions {

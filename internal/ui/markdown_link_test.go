@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/app"
@@ -19,15 +20,17 @@ func TestMarkdownLinksAreRecognizableBeforeHover(t *testing.T) {
 		for _, streaming := range []bool{false, true} {
 			t.Run(fmt.Sprintf("dark=%v/stream=%v", dark, streaming), func(t *testing.T) {
 				prefs := (app.ClientPreferences{}).Normalized()
-				options := markdown.Options{Theme: replyTheme(prefs), Reveal: &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}}
+				decorateSig := n.NewSignal((*markdown.RangeDecoration)(nil))
+				doneSig := n.NewSignal(!streaming)
+				options := markdown.Options{Theme: replyTheme(prefs), Reveal: &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}, DecorateRange: decorateSig.Get}
 				const source = "普通正文\n\n[查看原生对比与录屏](https://example.com/preview)\n\nRead the [English report](https://example.com/report).\n\n[长链接文字会自然换行，换行后也应当清楚识别并保持可以点击](https://example.com/wrapped)\n\n[`content.go`](https://example.com/source)"
-				ui := n.NewTester(func(c *n.Context) {
-					theme := applyAppearance(c, prefs)
-					n.Column(c).Fill().Padding(20).Background(theme.Background).Children(func() {
+				ui := n.NewTester(func() {
+					applyAppearance(prefs)
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Background(s.Palette.Background)).Children(func() {
 						if streaming {
-							markdown.Stream(c, source, &options).FillWidth()
+							markdown.Stream(source, doneSig, &options).Style(s.Width(s.Fill))
 						} else {
-							markdown.View(c, source, &options).FillWidth()
+							markdown.View(source, &options).Style(s.Width(s.Fill))
 						}
 					})
 				}, 360, 300)
@@ -38,7 +41,7 @@ func TestMarkdownLinksAreRecognizableBeforeHover(t *testing.T) {
 				for _, label := range []string{"普通正文", "查看原生对比与录屏", "English report", "长链接文字会自然换行，换行后也应当清楚识别并保持可以点击", "content.go"} {
 					var boxes []n.Rect
 					start := strings.Index(source, label)
-					options.DecorateRange = &markdown.RangeDecoration{Start: start, End: start + len(label), Draw: func(_ *n.Painter, r n.Rect) { boxes = append(boxes, r) }}
+					decorateSig.Set(&markdown.RangeDecoration{Start: start, End: start + len(label), Draw: func(_ *n.Painter, r n.Rect) { boxes = append(boxes, r) }})
 					ui.Frame()
 					if len(boxes) == 0 {
 						t.Fatal("native glyph bounds missing", label)
@@ -52,19 +55,19 @@ func TestMarkdownLinksAreRecognizableBeforeHover(t *testing.T) {
 						hit = boxes[0]
 					}
 				}
-				options.DecorateRange = nil
+				decorateSig.Set(nil)
 				ui.Frame()
 				link, _ := ui.Find("查看原生对比与录屏")
-				ui.Move(hit.X+hit.W/2, hit.Y+hit.H/2)
+				ui.MoveTo(n.Point{X: hit.X + hit.W/2, Y: hit.Y + hit.H/2})
 				ui.Advance(200 * time.Millisecond)
 				if hovered, _ := ui.Find("查看原生对比与录屏"); hovered != link {
 					t.Error("hover changes link geometry", link, hovered)
 				}
-				ui.ClickAt(hit.X+hit.W/2, hit.Y+hit.H/2)
+				ui.ClickAt(n.Point{X: hit.X + hit.W/2, Y: hit.Y + hit.H/2})
 				if !slices.Equal(ui.OpenedURLs(), []string{"https://example.com/preview"}) {
 					t.Error("styled link no longer opens its actual destination", ui.OpenedURLs())
 				}
-				streaming = false
+				doneSig.Set(true)
 				ui.Frame()
 				if completed, _ := ui.Find("查看原生对比与录屏"); completed != link {
 					t.Error("stream completion changes link geometry", link, completed)

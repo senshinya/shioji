@@ -12,9 +12,9 @@ func TestAgentHeaderHoverIsOneSurfaceAcrossItsWidth(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		v := New(deviceUIModel(), nil, "")
 		e := agentEditor([]domain.HarnessInfo{{ID: "custom", Name: "Custom Agent", Configured: true, State: domain.RuntimeReady, Installation: &domain.RuntimeInstallation{Configurable: true}}})
-		ui := n.NewTester(func(c *n.Context) { v.agentRows(c, c.Theme(), "local", true, e, false, func() {}) }, 800, 220)
+		ui := n.NewTester(func() { c := n.Current(); v.agentRows(c.Theme(), "local", true, e, false, func() {}) }, 800, 220)
 		ui.SetDark(dark)
-		ui.Move(100, 10)
+		ui.MoveTo(n.Point{X: 100, Y: 10})
 		ui.Advance(time.Second)
 		image := ui.Image()
 		left, right := image.RGBAAt(100, 50), image.RGBAAt(750, 50)
@@ -30,6 +30,7 @@ func TestDeviceSettingsUseSameFortyPixelRowsAndLeftEdge(t *testing.T) {
 	v.deviceSelected = "local"
 	v.deviceTab = "settings"
 	ui := n.NewTester(v.View, 1100, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	worker, ok := ui.Find("Shioji worker")
 	if !ok {
@@ -52,6 +53,7 @@ func TestWorkerStatusStaysWithIdentityInsteadOfFloatingInControlColumn(t *testin
 	v.deviceSelected = "local"
 	v.deviceTab = "settings"
 	ui := n.NewTester(v.View, 1100, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	name, _ := ui.Find("Shioji worker")
 	status, ok := ui.Find("已就绪")

@@ -14,7 +14,8 @@ func TestComposerFollowsSharedSessionModel(t *testing.T) {
 		m.Readiness.Models = []domain.Model{{ID: "first-model", Default: true}, {ID: "next-model"}}
 		m.Snapshot.Sessions[0].Config.Model = "first-model"
 	}
-	openedUI := native.NewTester(New(opened, nil, "").View, 1000, 650)
+	openedView := New(opened, nil, "")
+	openedUI := native.NewTester(openedView.View, 1000, 650)
 	if _, ok := openedUI.Find("first-model"); !ok {
 		t.Fatal("initial composer did not show the session's first model")
 	}
@@ -29,6 +30,7 @@ func TestComposerFollowsSharedSessionModel(t *testing.T) {
 	snapshot.Sessions[0] = changed
 	fresh.ApplySnapshot(snapshot)
 	freshUI := native.NewTester(New(fresh, nil, "").View, 1000, 650)
+	openedView.Sync()
 	openedUI.Frame()
 	saveNativeSkillImage(t, openedUI, "already-open.png")
 	saveNativeSkillImage(t, freshUI, "freshly-opened.png")

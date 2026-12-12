@@ -166,7 +166,7 @@ func tailnetValue(label, text string) {
 				style.FixedLineHeight(20),
 				style.SingleLine(true),
 				style.Ellipsis("…"),
-				style.Y(inlineCenterOffset(text, n.Font{Family: c.Theme().Font, Size: 12, Weight: 400})),
+				style.Y(inlineCenterOffset(text, n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 400})),
 			).TooltipTruncated()
 		})
 	})
@@ -185,7 +185,7 @@ func (v *View) tailnetJoinBody(t *n.Theme) {
 	})
 	n.Row().Key("授权方式").Style(style.Width(style.Fill), style.MinHeight(configurationRowHeight), style.Padding(6, 0, 6, 0), style.Gap(configurationSectionGap), style.Align(style.Baseline)).Children(func() {
 		n.Text("授权方式").Style(style.FontSize(configurationLabelSize), style.FixedLineHeight(configurationTextLine), style.MinWidth(104), style.Grow(1))
-		n.Row().Key("authorization-status").Style(style.Width(320), style.MinWidth(0), style.Shrink(1), style.Height(configurationControlHeight), style.Padding(4, 0, 4, 0), style.Gap(8), style.Align(style.Baseline)).Children(func() {
+		n.Row().Key("authorization-status").Style(style.Width(320), style.MinWidth(0), style.Shrink(1), style.Gap(8), style.Align(style.Baseline)).Children(func() {
 			label := "浏览器授权"
 			if pending {
 				label = "正在连接网络"
@@ -200,11 +200,14 @@ func (v *View) tailnetJoinBody(t *n.Theme) {
 			n.Text(label).Key("caption").Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 		})
 	})
-	errText := s.Error
-	if errText == "" {
-		errText = v.sshError
-	}
-	v.welcomeError(errText)
+	v.welcomeErrorDynamic(func() string {
+		_ = v.signals().tailnetRev.Get()
+		_ = v.signals().welcomeRev.Get()
+		if errText := v.Model.Tailnet.Error; errText != "" {
+			return errText
+		}
+		return v.sshError
+	})
 }
 func (v *View) tailnetJoinPage(t *n.Theme) {
 	v.tailnetHeading(t, "连接 Tailnet", !v.Model.FirstRun)
@@ -310,7 +313,7 @@ func (v *View) tailnetPeerPage(t *n.Theme) {
 			sel string
 			rev uint64
 		}) {
-			theme := c.Theme()
+			theme := n.Untrack(c.Theme)
 			curS := v.Model.Tailnet
 			q := strings.ToLower(strings.TrimSpace(snap.q))
 			count := 0
@@ -360,11 +363,14 @@ func (v *View) tailnetPeerPage(t *n.Theme) {
 			}
 		})
 	})
-	errText := s.Error
-	if errText == "" {
-		errText = v.sshError
-	}
-	v.welcomeError(errText)
+	v.welcomeErrorDynamic(func() string {
+		_ = v.signals().tailnetRev.Get()
+		_ = v.signals().welcomeRev.Get()
+		if errText := v.Model.Tailnet.Error; errText != "" {
+			return errText
+		}
+		return v.sshError
+	})
 	back := "返回"
 	next := "连接设备"
 	if v.Model.FirstRun {
@@ -463,7 +469,7 @@ func (v *View) tailnetPage(t *n.Theme) {
 					joining := s.State == "NotStarted" || s.State == "NeedsLogin" || s.State == "" || u.joining
 					if !joining {
 						trigger := iconButton(moreActionsIcon, "Tailnet 网络操作")
-						v.choiceMenu(c.Theme(), "tailnet-actions", trigger.Disabled(u.toggle != nil), []menuChoice{{id: "logout", name: "退出网络…", choose: func() {
+						v.choiceMenu(n.Untrack(c.Theme), "tailnet-actions", trigger.Disabled(u.toggle != nil), []menuChoice{{id: "logout", name: "退出网络…", choose: func() {
 							u.logout = true
 							v.boolSignal("tailnet-logout", &u.logout).Set(true)
 							v.bump(v.signals().tailnetRev)
@@ -478,7 +484,7 @@ func (v *View) tailnetPage(t *n.Theme) {
 				n.DynamicOn(func() uint64 {
 					return v.signals().tailnetRev.Get() + v.signals().devicesRev.Get()
 				}, func(uint64) {
-					theme := c.Theme()
+					theme := n.Untrack(c.Theme)
 					s := v.Model.Tailnet
 					joining := s.State == "NotStarted" || s.State == "NeedsLogin" || s.State == "" || u.joining
 					if p := u.toggle; p != nil {
@@ -782,7 +788,7 @@ func (v *View) tailnetNetworkPeers(t *n.Theme, s tailnet.Snapshot) {
 							n.Text("· "+tailnetLatency(p, c.Now())).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
 						})
 						animation := motionAnimation(260 * time.Millisecond)
-						if c.Preferences().ReduceMotion {
+						if n.Untrack(c.Preferences).ReduceMotion {
 							animation.Duration = 0
 						}
 						inlineSymbolRotated(chevron, name, font, 14, style.Palette.TextMuted, animation, func() float32 {
@@ -856,7 +862,7 @@ func (v *View) tailnetPeerManaged(peerID string) bool {
 func tailnetPeerDetail(label string, value func()) {
 	c := n.Current()
 	n.Row().Key(label).Style(style.Width(style.Fill), style.MinHeight(28), style.Gap(16), style.Align(style.Center)).Children(func() {
-		n.Text(label).Style(style.Width(94), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted), style.Y(inlineCenterOffset(label, n.Font{Family: c.Theme().Font, Size: 12, Weight: 400})))
+		n.Text(label).Style(style.Width(94), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted), style.Y(inlineCenterOffset(label, n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 400})))
 		value()
 	})
 }

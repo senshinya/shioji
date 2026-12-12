@@ -12,6 +12,24 @@ type transcriptListItem struct {
 	idx int
 }
 
+type transcriptReveals struct {
+	items []n.ListReveal
+}
+
+func (r *transcriptReveals) Get() []n.ListReveal {
+	if r == nil {
+		return nil
+	}
+	return r.items
+}
+
+func (r *transcriptReveals) Peek() []n.ListReveal {
+	if r == nil {
+		return nil
+	}
+	return r.items
+}
+
 // transcriptList bridges a mounted virtualized transcript *n.ListElement and
 // its *n.ScrollState so streaming, history, queue, find, and content motion
 // modules share one retained handle.
@@ -20,16 +38,31 @@ type transcriptList struct {
 	scroll            *n.ScrollState
 	followAnim        *n.Animation
 	endOverlayRelease *n.Signal[float64]
-	reveals           *n.Signal[[]n.ListReveal]
+	reveals           *transcriptReveals
 	pendingScrollEnd  bool
 	pendingScrollAnim []n.Animation
+	pendingEndFrom    *pendingEndFromRow
+	pendingAnchor     *pendingRowAnchor
+}
+
+type pendingEndFromRow struct {
+	row  int
+	y    float32
+	anim n.Animation
+}
+
+type pendingRowAnchor struct {
+	kind   uint8 // 1=keep, 2=keepWithin, 3=anchor, 4=scrollToRow, 5=scrollToRowWithin
+	row    int
+	y      float32
+	anim   []n.Animation
 }
 
 func newTranscriptList() *transcriptList {
 	return &transcriptList{
 		scroll:            n.NewScrollState(),
 		endOverlayRelease: n.NewSignal(float64(0)),
-		reveals:           n.NewSignalFunc([]n.ListReveal(nil), nil),
+		reveals:           &transcriptReveals{},
 	}
 }
 
@@ -42,11 +75,11 @@ func (l *transcriptList) attach(el *n.ListElement[transcriptListItem, string]) {
 		l.endOverlayRelease = n.NewSignal(float64(0))
 	}
 	if l.reveals == nil {
-		l.reveals = n.NewSignalFunc([]n.ListReveal(nil), nil)
+		l.reveals = &transcriptReveals{}
 	}
 	el.TrackScroll(l.scroll)
 	el.EndOverlayRelease(l.endOverlayRelease)
-	el.Reveals(l.reveals)
+	el.Reveals(l.reveals.Peek())
 	if l.followAnim != nil {
 		el.FollowAnimation(*l.followAnim)
 	}
@@ -54,6 +87,29 @@ func (l *transcriptList) attach(el *n.ListElement[transcriptListItem, string]) {
 		el.ScrollToEnd(l.pendingScrollAnim...)
 		l.pendingScrollEnd = false
 		l.pendingScrollAnim = nil
+	}
+	if p := l.pendingEndFrom; p != nil {
+		el.ScrollToEndFromRow(p.row, p.y, p.anim)
+		l.pendingEndFrom = nil
+	}
+	if p := l.pendingAnchor; p != nil {
+		switch p.kind {
+		case 1:
+			el.KeepRow(p.row, p.y)
+		case 2:
+			el.KeepRowWithinContent(p.row, p.y)
+		case 3:
+			el.AnchorRow(p.row, p.y, p.anim...)
+		case 4:
+			if len(p.anim) > 0 {
+				el.ScrollToRow(p.row, p.y, p.anim[0])
+			}
+		case 5:
+			if len(p.anim) > 0 {
+				el.ScrollToRowWithinContent(p.row, p.y, p.anim[0])
+			}
+		}
+		l.pendingAnchor = nil
 	}
 }
 
@@ -95,6 +151,23 @@ func (l *transcriptList) ScrollIntoView(row int) {
 	}
 }
 
+func (l *transcriptList) ScrollTo(row int, align ...s.Alignment) {
+	if l != nil && l.el != nil {
+		var a s.Alignment
+		if len(align) > 0 {
+			a = align[0]
+		}
+		l.el.ScrollTo(row, a)
+	}
+}
+
+func (l *transcriptList) Visible() (int, int) {
+	if l == nil || l.el == nil {
+		return 0, 0
+	}
+	return l.el.Visible()
+}
+
 func (l *transcriptList) ScrollToStart(row int) {
 	if l != nil && l.el != nil {
 		l.el.ScrollTo(row, s.Start)
@@ -102,15 +175,27 @@ func (l *transcriptList) ScrollToStart(row int) {
 }
 
 func (l *transcriptList) KeepRow(row int, y float32) {
-	if l != nil && l.el != nil {
-		l.el.KeepRow(row, y)
+	if l == nil {
+		return
 	}
+	if l.el != nil {
+		l.el.KeepRow(row, y)
+		return
+	}
+	l.pendingAnchor = &pendingRowAnchor{kind: 1, row: row, y: y}
+	l.pendingEndFrom, l.pendingScrollEnd = nil, false
 }
 
 func (l *transcriptList) KeepRowWithinContent(row int, y float32) {
-	if l != nil && l.el != nil {
-		l.el.KeepRowWithinContent(row, y)
+	if l == nil {
+		return
 	}
+	if l.el != nil {
+		l.el.KeepRowWithinContent(row, y)
+		return
+	}
+	l.pendingAnchor = &pendingRowAnchor{kind: 2, row: row, y: y}
+	l.pendingEndFrom, l.pendingScrollEnd = nil, false
 }
 
 func (l *transcriptList) KeepRowRevealWithinContent(row int, y float32, first, end int, topInset, bottomInset float32, anim n.Animation) {
@@ -120,27 +205,50 @@ func (l *transcriptList) KeepRowRevealWithinContent(row int, y float32, first, e
 }
 
 func (l *transcriptList) AnchorRow(row int, y float32, anim ...n.Animation) {
-	if l != nil && l.el != nil {
-		l.el.AnchorRow(row, y, anim...)
+	if l == nil {
+		return
 	}
+	if l.el != nil {
+		l.el.AnchorRow(row, y, anim...)
+		return
+	}
+	l.pendingAnchor = &pendingRowAnchor{kind: 3, row: row, y: y, anim: append([]n.Animation(nil), anim...)}
+	l.pendingEndFrom, l.pendingScrollEnd = nil, false
 }
 
 func (l *transcriptList) ScrollToRow(row int, y float32, anim n.Animation) {
-	if l != nil && l.el != nil {
-		l.el.ScrollToRow(row, y, anim)
+	if l == nil {
+		return
 	}
+	if l.el != nil {
+		l.el.ScrollToRow(row, y, anim)
+		return
+	}
+	l.pendingAnchor = &pendingRowAnchor{kind: 4, row: row, y: y, anim: []n.Animation{anim}}
+	l.pendingEndFrom, l.pendingScrollEnd = nil, false
 }
 
 func (l *transcriptList) ScrollToRowWithinContent(row int, y float32, anim n.Animation) {
-	if l != nil && l.el != nil {
-		l.el.ScrollToRowWithinContent(row, y, anim)
+	if l == nil {
+		return
 	}
+	if l.el != nil {
+		l.el.ScrollToRowWithinContent(row, y, anim)
+		return
+	}
+	l.pendingAnchor = &pendingRowAnchor{kind: 5, row: row, y: y, anim: []n.Animation{anim}}
+	l.pendingEndFrom, l.pendingScrollEnd = nil, false
 }
 
 func (l *transcriptList) ReleaseRow() {
-	if l != nil && l.el != nil {
-		l.el.ReleaseRow()
+	if l == nil {
+		return
 	}
+	if l.el != nil {
+		l.el.ReleaseRow()
+		return
+	}
+	l.pendingAnchor = nil
 }
 
 func (l *transcriptList) ScrollToEnd(anim ...n.Animation) {
@@ -153,12 +261,19 @@ func (l *transcriptList) ScrollToEnd(anim ...n.Animation) {
 	}
 	l.pendingScrollEnd = true
 	l.pendingScrollAnim = append([]n.Animation(nil), anim...)
+	l.pendingEndFrom, l.pendingAnchor = nil, nil
 }
 
 func (l *transcriptList) ScrollToEndFromRow(row int, y float32, anim n.Animation) {
-	if l != nil && l.el != nil {
-		l.el.ScrollToEndFromRow(row, y, anim)
+	if l == nil {
+		return
 	}
+	if l.el != nil {
+		l.el.ScrollToEndFromRow(row, y, anim)
+		return
+	}
+	l.pendingEndFrom = &pendingEndFromRow{row: row, y: y, anim: anim}
+	l.pendingScrollEnd, l.pendingAnchor = false, nil
 }
 
 func (l *transcriptList) SetFollowAnimation(a *n.Animation) {
@@ -190,8 +305,8 @@ func (l *transcriptList) SetEndOverlayRelease(px float32) {
 		return
 	}
 	if l.endOverlayRelease == nil {
-		l.endOverlayRelease = n.NewSignal(float64(px))
-	} else {
+		l.endOverlayRelease = n.NewSignal(float64(px)).OwnedWrite()
+	} else if l.endOverlayRelease.Peek() != float64(px) {
 		l.endOverlayRelease.Set(float64(px))
 	}
 }
@@ -202,9 +317,11 @@ func (l *transcriptList) SetReveals(reveals []n.ListReveal) {
 	}
 	cp := append([]n.ListReveal(nil), reveals...)
 	if l.reveals == nil {
-		l.reveals = n.NewSignalFunc(cp, nil)
-	} else {
-		l.reveals.Set(cp)
+		l.reveals = &transcriptReveals{}
+	}
+	l.reveals.items = cp
+	if l.el != nil {
+		l.el.Reveals(cp)
 	}
 }
 

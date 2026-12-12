@@ -25,6 +25,7 @@ func TestToolGroupClosesOnFollowingNonToolContent(t *testing.T) {
 				ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
 				d.Items = []domain.Item{{ID: "tool", TurnID: "t", Kind: "tool", Presentation: "command", Name: "正在执行的命令", Text: "工具输出", Status: "running"}}
 				m.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				if !ui.HasText("正在执行的命令") {
@@ -44,6 +45,7 @@ func TestToolGroupClosesOnFollowingNonToolContent(t *testing.T) {
 				}
 				d.Items = append(d.Items, next)
 				m.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 				initial := v.historyRowBounds["next"]
 				if !reduced {
@@ -87,6 +89,7 @@ func TestToolGroupClosesOnFollowingNonToolContent(t *testing.T) {
 				d.Items[0].Status = "completed"
 				d.Items = append(d.Items, domain.Item{ID: "later", TurnID: "t", Kind: "assistant", Text: "之后的正文", Final: true})
 				m.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				if !ui.HasText("迟到的工具输出") {
@@ -113,9 +116,11 @@ func TestToolBoundaryNativeEvidence(t *testing.T) {
 		v := New(m, nil, "")
 		ui := n.NewTester(v.View, 1240, 820)
 		ui.SetDark(true)
+		v.Sync()
 		ui.Advance(time.Second)
 		d.Items = []domain.Item{{ID: "tool", TurnID: "t", Kind: "tool", Presentation: "command", Name: "go test ./internal/ui", Text: "正在检查工具组折叠和会话间距…", Status: "running"}}
 		m.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		for frame := 0; frame < 90; frame++ {
@@ -126,6 +131,7 @@ func TestToolBoundaryNativeEvidence(t *testing.T) {
 				}
 				d.Items = append(d.Items, item)
 				m.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 			}
 			saveNativeSkillImage(t, ui, fmt.Sprintf("%s-frame-%03d.png", kind, frame))
@@ -154,6 +160,7 @@ func TestEmptyRequestReceiptDoesNotInflateTranscriptSpacing(t *testing.T) {
 			ui := n.NewTester(v.View, 1240, 820)
 			ui.SetDark(dark)
 			ui.SetScale(2)
+			v.Sync()
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("spacing-dark-%v.png", dark))
 			labels := []string{"1 次工具调用", "来自工具的请求一 · 已处理", "2 次工具调用", "来自工具的请求二 · 已结束", "回复信息"}
@@ -172,6 +179,7 @@ func TestEmptyRequestReceiptDoesNotInflateTranscriptSpacing(t *testing.T) {
 			// visible answer. Real answer receipts must keep their ordered row.
 			d.Items[3].Parts = []domain.ContentPart{{Text: "保留真实答案"}}
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			answer, ok := ui.Find("保留真实答案")
@@ -199,6 +207,7 @@ func TestPersistedBrowserCompleteDirectiveHiddenAndKeepsToolGroupMerged(t *testi
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.SetPreferences(n.Preferences{ReduceMotion: true})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 

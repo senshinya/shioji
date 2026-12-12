@@ -44,6 +44,7 @@ func TestSessionReloadNativeRecording(t *testing.T) {
 		v := New(m, c, "")
 		ui := n.NewTester(v.View, 1240, 820)
 		ui.SetDark(dark)
+		v.Sync()
 		ui.Advance(time.Second)
 		var job app.Job
 		for frame := 0; frame < 210; frame++ {
@@ -55,7 +56,7 @@ func TestSessionReloadNativeRecording(t *testing.T) {
 			case 45:
 				saveNativeSkillImage(t, ui, "menu.png")
 			case 65:
-				if err := ui.ChooseMenuItem("重新加载"); err != nil {
+				if err := ui.Click("重新加载"); err != nil {
 					t.Fatal(err)
 				}
 				job = historyJob(t, v, "session.reload")

@@ -29,6 +29,35 @@ type conversationHistory struct {
 	summaryIDs                         []string
 	summaryBusy                        bool
 	summaryAt                          time.Time
+	scrollEndPending                   bool
+}
+
+var historyFeedbackKeys = map[*View]string{}
+
+func (v *View) historyFeedbackStatusKey(sid string) string {
+	m := v.Model
+	if m == nil {
+		return ""
+	}
+	var exitPhase uint8
+	exitActive := false
+	if v.historyExit != nil && v.historyExit.in.SessionID == sid {
+		exitActive = true
+		exitPhase = uint8(v.historyExit.phase)
+	}
+	act := m.HistoryActions[sid]
+	edit := m.HistoryEdits[sid]
+	return sid + "|" +
+		boolFlag(exitActive) + string(rune('0'+exitPhase)) + "|" +
+		boolFlag(v.historyInFlight[sid]) + boolFlag(v.historyBusy[sid]) + boolFlag(v.historyForked[sid]) + boolFlag(v.historyEditorVisible()) + "|" +
+		act.OperationID + "|" + edit.ItemID + "|" + edit.OperationID
+}
+
+func boolFlag(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
 }
 
 func (v *View) cancelPagedHistory() {
@@ -75,11 +104,29 @@ func historySessionSource(m *app.Model, id string, d domain.SessionDetail) strin
 }
 
 func (v *View) syncPagedHistory() {
-	c := n.Current()
+	c := n.TryCurrent()
+	if c == nil {
+		c = v.uiContext()
+	}
+	if c == nil {
+		return
+	}
 	m := v.Model
+	v.syncHistoryExit()
+	if len(historyFeedbackKeys) > 128 {
+		clear(historyFeedbackKeys)
+	}
+	statusKey := v.historyFeedbackStatusKey(m.SessionID)
+	if prev, ok := historyFeedbackKeys[v]; !ok || prev != statusKey {
+		historyFeedbackKeys[v] = statusKey
+		if ok {
+			c.After(0, func() { v.bumpFeedback() })
+		}
+	}
 	d := m.Details[m.SessionID]
 	source := historySessionSource(m, m.SessionID, d)
-	if p := v.historyPage; p != nil && (p.session != m.SessionID || p.epoch != m.ConnectionEpoch || p.source != source || v.devices) {
+	epoch := historyConnectionEpoch(m, m.ConnectionID())
+	if p := v.historyPage; p != nil && (p.session != m.SessionID || p.epoch != epoch || p.source != source || v.devices) {
 		v.cancelPagedHistory()
 	}
 	if d.History == nil || !m.Connected || m.WorkerMinor < 37 || v.Controller == nil {
@@ -89,9 +136,33 @@ func (v *View) syncPagedHistory() {
 		return
 	}
 	if v.historyPage == nil {
-		v.historyPage = &conversationHistory{session: m.SessionID, epoch: m.ConnectionEpoch, source: source, connection: m.ConnectionID()}
+		v.historyPage = &conversationHistory{session: m.SessionID, epoch: epoch, source: source, connection: m.ConnectionID()}
 	}
 	p := v.historyPage
+	if p.scrollEndPending {
+		p.scrollEndPending = false
+		sid := p.session
+		c.After(0, func() {
+			if v.historyPage == p && v.Model.SessionID == sid {
+				if state := v.lists[sid]; state != nil && state.el != nil {
+					state.ScrollToEnd()
+				}
+			}
+		})
+	}
+	if n.TryCurrent() != nil {
+		c.OnScroll(func(ev n.ScrollEvent) bool {
+			if v.historyPage != p || ev.DY == 0 {
+				return false
+			}
+			if state := v.lists[p.session]; state != nil && state.el != nil {
+				if b := state.el.Bounds(); b.W > 0 && b.H > 0 && !b.Contains(n.Point{X: ev.X, Y: ev.Y}) {
+					return false
+				}
+			}
+			return v.historyInput(ev)
+		})
+	}
 	if m.HistoryOpenings[m.SessionID] {
 		// Entry already positioned cached history before its first layout.
 		// The list follows newly hydrated rows unless the reader has scrolled;
@@ -227,6 +298,11 @@ func (v *View) requestHistory(q domain.HistoryQuery, replace bool) {
 				}
 			} else if state := v.lists[p.session]; state != nil && !pendingForkGlide {
 				state.ScrollToEnd()
+				p.scrollEndPending = true
+			}
+		} else if q.After > 0 {
+			if state := v.lists[p.session]; state != nil && state.el != nil {
+				state.el.HoldPlace()
 			}
 		}
 	}}) {
@@ -401,7 +477,9 @@ func (v *View) historyInput(ev n.ScrollEvent) bool {
 	}
 	if ev.DY != 0 {
 		p.direction = ev.DY
-		if c := n.Current(); c != nil {
+		if c := n.TryCurrent(); c != nil {
+			p.directionAt = c.Now()
+		} else if c := v.uiContext(); c != nil {
 			p.directionAt = c.Now()
 		} else {
 			p.directionAt = time.Now()
@@ -461,6 +539,11 @@ func (v *View) readHistorySummary() {
 			h.SummaryDirty = current.History.LiveSequence
 			current.History = &h
 			m.Details[p.session] = current
+			if ctx := v.uiContext(); ctx != nil {
+				p.summaryAt = ctx.Now()
+			} else {
+				p.summaryAt = v.frameTime
+			}
 			return
 		}
 		h := *current.History

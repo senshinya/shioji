@@ -29,13 +29,13 @@ func contextPixels(ui *n.Tester, r n.Rect) []byte {
 
 func hoverContextMeter(t *testing.T, ui *n.Tester) {
 	t.Helper()
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(400 * time.Millisecond)
 	meter, ok := ui.Find("上下文用量")
 	if !ok {
 		t.Fatal("context meter missing")
 	}
-	ui.Move(meter.X+meter.W/2, meter.Y+meter.H/2)
+	ui.MoveTo(n.Point{X: meter.X + meter.W/2, Y: meter.Y + meter.H/2})
 }
 
 func TestContextDetailsFollowHoverWithoutTakingComposerFocus(t *testing.T) {
@@ -49,7 +49,7 @@ func TestContextDetailsFollowHoverWithoutTakingComposerFocus(t *testing.T) {
 	if meter.X+meter.W > model.X || model.X-(meter.X+meter.W) != 6 {
 		t.Fatal("context ring must precede model with the shared gap", meter, model)
 	}
-	ui.Move(meter.X+meter.W/2, meter.Y+meter.H/2)
+	ui.MoveTo(n.Point{X: meter.X + meter.W/2, Y: meter.Y + meter.H/2})
 	ui.Advance(200 * time.Millisecond)
 	panel, ok := ui.Find("上下文详情")
 	if !ok {
@@ -58,14 +58,14 @@ func TestContextDetailsFollowHoverWithoutTakingComposerFocus(t *testing.T) {
 	if !ui.Focused("消息输入") {
 		t.Fatal("hover stole composer focus")
 	}
-	ui.Move(meter.X+meter.W/2, meter.Y-3)
+	ui.MoveTo(n.Point{X: meter.X + meter.W/2, Y: meter.Y - 3})
 	ui.Advance(40 * time.Millisecond)
-	ui.Move(panel.X+panel.W/2, panel.Y+panel.H/2)
+	ui.MoveTo(n.Point{X: panel.X + panel.W/2, Y: panel.Y + panel.H/2})
 	ui.Advance(300 * time.Millisecond)
 	if _, ok := ui.Find("上下文详情"); !ok {
 		t.Fatal("details closed while crossing the gap into the panel")
 	}
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(400 * time.Millisecond)
 	if _, ok := ui.Find("上下文详情"); ok {
 		t.Fatal("details remained pinned after pointer left")
@@ -80,8 +80,10 @@ func TestContextMeterUpdatesWithoutMovingComposerOrLosingDraft(t *testing.T) {
 		for _, dark := range []bool{false, true} {
 			m := layoutModel()
 			m.Snapshot.Sessions[0].ContextUsage = contextReport(25000, 100000)
-			ui := n.NewTester(New(m, nil, "").View, width, 820)
+			v := New(m, nil, "")
+			ui := n.NewTester(v.View, float32(width), 820)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			if _, ok := ui.Find("上下文用量"); !ok {
 				t.Fatal("context meter missing")
@@ -97,7 +99,8 @@ func TestContextMeterUpdatesWithoutMovingComposerOrLosingDraft(t *testing.T) {
 			}
 			before := contextPixels(ui, ring)
 			m.Snapshot.Sessions[0].ContextUsage = contextReport(75000, 100000)
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 			first := contextPixels(ui, ring)
 			ui.Advance(200 * time.Millisecond)
 			middle := contextPixels(ui, ring)
@@ -133,7 +136,8 @@ func TestContextMeterUpdatesWithoutMovingComposerOrLosingDraft(t *testing.T) {
 
 func TestContextMeterKeepsUnknownValuesAndStopsCompactingOnTurnEnd(t *testing.T) {
 	m := layoutModel()
-	ui := n.NewTester(New(m, nil, "").View, 1240, 820)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1240, 820)
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("上下文用量"); !ok {
 		t.Fatal("unknown context meter missing")
@@ -148,6 +152,7 @@ func TestContextMeterKeepsUnknownValuesAndStopsCompactingOnTurnEnd(t *testing.T)
 	d.Turns = []domain.Turn{{ID: "turn", Status: "running"}}
 	d.Items = append(d.Items, domain.Item{ID: "compact", TurnID: "turn", Kind: "activity", Presentation: "compaction", Status: "running"})
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("压缩中"); !ok {
@@ -157,6 +162,7 @@ func TestContextMeterKeepsUnknownValuesAndStopsCompactingOnTurnEnd(t *testing.T)
 	d.Turns[0].Status = "interrupted"
 	m.Details["s"] = d
 	m.Snapshot.Sessions[0].Status = "interrupted"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("压缩中"); ok {
@@ -168,6 +174,7 @@ func TestContextMeterKeepsUnknownValuesAndStopsCompactingOnTurnEnd(t *testing.T)
 	}
 	m.Snapshot.Sessions[0].ContextUsage = contextReport(25000, 100000)
 	m.Snapshot.Sessions[0].ContextUsage.LimitTokens = nil
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("上限未知"); !ok {
@@ -183,6 +190,7 @@ func TestOpenContextPopoverKeepsItsHeightDuringCompactionAndUnknownUpdates(t *te
 	ui.Advance(time.Second)
 	before, _ := ui.Find("上下文详情")
 	m.Snapshot.Sessions[0].ContextUsage = contextReport(25000, 100000)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	known, _ := ui.Find("上下文详情")
@@ -194,6 +202,7 @@ func TestOpenContextPopoverKeepsItsHeightDuringCompactionAndUnknownUpdates(t *te
 	d.Turns = []domain.Turn{{ID: "turn", Status: "running"}}
 	d.Items = append(d.Items, domain.Item{ID: "compact", TurnID: "turn", Kind: "activity", Presentation: "compaction", Status: "running"})
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	active, _ := ui.Find("上下文详情")
@@ -219,7 +228,8 @@ func TestWorkspaceContextActivityDoesNotStartCompactionSpinner(t *testing.T) {
 func TestContextRingStaysCompactAcrossStates(t *testing.T) {
 	for _, width := range []int{850, 1240} {
 		m := layoutModel()
-		ui := n.NewTester(New(m, nil, "").View, width, 820)
+		v := New(m, nil, "")
+		ui := n.NewTester(v.View, float32(width), 820)
 		var previousRing, previousSend n.Rect
 		for i, label := range []string{"—", "7%", "100%", "压缩中"} {
 			if i == 1 {
@@ -235,8 +245,9 @@ func TestContextRingStaysCompactAcrossStates(t *testing.T) {
 				d.Items = append(d.Items, domain.Item{ID: "compact", TurnID: "turn", Kind: "activity", Presentation: "compaction", Status: "running"})
 				m.Details["s"] = d
 			}
+			v.Sync()
 			ui.Frame()
-			ui.Move(0, 0)
+			ui.MoveTo(n.Point{X: 0, Y: 0})
 			ui.Advance(time.Second)
 			if _, ok := ui.Find(label); ok {
 				t.Fatal("context label is exposed outside details", label)
@@ -324,6 +335,7 @@ func TestContextHoverCardDoesNotOpenOrFlickerRunMenuWhileRunMenuIsOpen(t *testin
 	m.Snapshot.Sessions[0].ContextUsage = contextReport(12000, 128000)
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	if err := ui.Click("运行配置"); err != nil {
@@ -341,7 +353,7 @@ func TestContextHoverCardDoesNotOpenOrFlickerRunMenuWhileRunMenuIsOpen(t *testin
 	if !ok {
 		t.Fatal("missing context meter")
 	}
-	ui.Move(meter.X+meter.W/2, meter.Y+meter.H/2)
+	ui.MoveTo(n.Point{X: meter.X + meter.W/2, Y: meter.Y + meter.H/2})
 	ui.Advance(30 * time.Millisecond)
 	if _, found := ui.Find("上下文详情"); found {
 		t.Fatal("context hover card opened while run menu was open")
@@ -358,12 +370,11 @@ func TestContextHoverCardDoesNotOpenOrFlickerRunMenuWhileRunMenuIsOpen(t *testin
 	// Once the run menu closes and the pointer re-enters, context details work normally.
 	ui.Key(0, n.KeyEscape)
 	ui.Advance(300 * time.Millisecond)
-	ui.Move(10, 10)
+	ui.MoveTo(n.Point{X: 10, Y: 10})
 	ui.Advance(50 * time.Millisecond)
-	ui.Move(meter.X+meter.W/2, meter.Y+meter.H/2)
+	ui.MoveTo(n.Point{X: meter.X + meter.W/2, Y: meter.Y + meter.H/2})
 	ui.Advance(200 * time.Millisecond)
 	if _, found := ui.Find("上下文详情"); !found {
 		t.Fatal("context hover card did not reopen after run menu closed")
 	}
 }
-

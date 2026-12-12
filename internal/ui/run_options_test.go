@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"os"
@@ -19,6 +20,7 @@ func runOptionsFixture(t *testing.T, dark bool) (*View, *n.Tester) {
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.SetDark(dark)
+	v.Sync()
 	ui.Advance(time.Second)
 	if e := ui.Click("运行配置"); e != nil {
 		t.Fatal(e)
@@ -34,13 +36,13 @@ func TestRunOptionRowsUseTheFullMenuWidthAndKeepTheMenuOpen(t *testing.T) {
 			panel, _ := ui.Find("运行配置菜单")
 			plan, ok := ui.Find("Plan 开关")
 			fast, fastOK := ui.Find("Fast 开关")
-			ui.Move(plan.X+plan.W/2, plan.Y+plan.H/2)
+			ui.MoveTo(n.Point{X: plan.X + plan.W/2, Y: plan.Y + plan.H/2})
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("run-options-hover-%v.png", dark))
 			if !ok || !fastOK || plan.W < panel.W-10 || fast.W < panel.W-10 {
 				t.Fatal("Plan/Fast hover rows do not share the menu inset", panel, plan, fast)
 			}
-			ui.ClickAt(plan.X+plan.W-12, plan.Y+plan.H/2)
+			ui.ClickAt(n.Point{X: plan.X + plan.W - 12, Y: plan.Y + plan.H/2})
 			ui.Advance(time.Second)
 			if !v.Model.Config().Plan || v.runMenu == runMenuClosed {
 				t.Fatal("whole-row Plan interaction did not persist in place")
@@ -68,6 +70,7 @@ func TestHistoryPagingDoesNotAddNormalLoadingRowsOrSpacing(t *testing.T) {
 	d.Items = []domain.Item{{ID: "a", Order: 2, Kind: "assistant", Text: "One message", Final: true}, {ID: "b", Order: 3, Kind: "assistant", Text: "Another message", Final: true}}
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	for _, label := range []string{"加载更早消息", "加载后续消息", "正在加载历史…"} {
 		if ui.HasText(label) {
@@ -78,6 +81,7 @@ func TestHistoryPagingDoesNotAddNormalLoadingRowsOrSpacing(t *testing.T) {
 	two, _ := ui.Find("Another message")
 	d.History = nil
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	plainOne, _ := ui.Find("One message")
@@ -95,7 +99,8 @@ func TestRunOptionsKeyboardModelChangeAndNarrowLayout(t *testing.T) {
 			m.Readiness.Models = []domain.Model{{ID: "fast-model", Name: "Fast model", Default: true, Efforts: []string{"high"}, DefaultEffort: "high", Fast: true}, {ID: "standard-model", Name: "Standard model"}}
 			m.Drafts["session:s"] = "preserve draft"
 			v := New(m, nil, "")
-			ui := n.NewTester(v.View, width, 820)
+			ui := n.NewTester(v.View, float32(width), 820)
+			v.Sync()
 			ui.Advance(time.Second)
 			ui.Click("运行配置")
 			ui.Advance(time.Second)
@@ -104,7 +109,7 @@ func TestRunOptionsKeyboardModelChangeAndNarrowLayout(t *testing.T) {
 			if plan.X < 0 || fast.X+fast.W > float32(width) {
 				t.Fatal("run menu extends beyond narrow pane", plan, fast)
 			}
-			ui.ClickAt(plan.X+5, plan.Y+plan.H/2)
+			ui.ClickAt(n.Point{X: plan.X + 5, Y: plan.Y + plan.H/2})
 			ui.Advance(200 * time.Millisecond)
 			if !m.Config().Plan {
 				t.Fatal("leading padding is not part of Plan hit area")
@@ -136,11 +141,12 @@ func TestRunOptionsNativeRecording(t *testing.T) {
 	t.Setenv("SHIOJI_SKILL_SNAPSHOTS", dir)
 	v, ui := runOptionsFixture(t, false)
 	v.Model.Readiness.Models = append(v.Model.Readiness.Models, domain.Model{ID: "standard-model", Name: "Standard model"})
+	v.Sync()
 	for frame := 0; frame < 360; frame++ {
 		switch frame {
 		case 30:
 			r, _ := ui.Find("Plan 开关")
-			ui.Move(r.X+10, r.Y+r.H/2)
+			ui.MoveTo(n.Point{X: r.X + 10, Y: r.Y + r.H/2})
 		case 60:
 			if e := ui.Click("Plan 开关"); e != nil {
 				t.Fatal(e)
@@ -180,9 +186,10 @@ func TestPlanAndFastSymbolsShareTheSameNativeInkHeight(t *testing.T) {
 		icons := []*n.SVG{planModeIcon, fastModeIcon}
 		heights := []float32{}
 		for _, icon := range icons {
-			ui := n.NewTester(func(c *n.Context) {
-				n.Column(c).Fill().Padding(16).Background(c.Theme().Background).Children(func() {
-					inlineIconText(c, icon, "Plan", n.Font{Family: c.Theme().Font, Size: 13, Weight: 400}, 14, 8, c.Theme().Text)
+			ui := n.NewTester(func() {
+				c := n.Current()
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Background(s.Palette.Background)).Children(func() {
+					inlineIconText(icon, "Plan", n.Font{Family: c.Theme().Font, Size: 13, Weight: 400}, 14, 8, s.Palette.Text)
 				})
 			}, 130, 60)
 			ui.SetScale(scale)

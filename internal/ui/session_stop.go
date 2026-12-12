@@ -78,6 +78,7 @@ func (v *View) interrupt() {
 			stop.details = err.Error()
 			stop.items = nil
 		}
+		root.Sync()
 	}}) {
 		stop.problem = "停止请求未发送"
 		stop.items = nil

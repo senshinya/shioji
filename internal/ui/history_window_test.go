@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/app"
@@ -21,6 +22,7 @@ func TestPagedHistoryShowsCompleteToolCountAndKeepsManualExpansion(t *testing.T)
 	d.History = &domain.HistoryWindow{First: 100, Last: 101, Older: true, ContextID: d.Items[0].ID, Groups: []domain.HistoryToolGroup{{ID: "original-call", TurnID: "t", First: 2, Last: 101, Count: 100}}}
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("100 次工具调用") {
 		t.Fatal("partial window only counted loaded calls", ui.Texts())
@@ -36,6 +38,7 @@ func TestPagedHistoryShowsCompleteToolCountAndKeepsManualExpansion(t *testing.T)
 	d.Items = append(d.Items[:1], append([]domain.Item{{ID: "original-call", TurnID: "t", Kind: "tool", Order: 2, Name: "earlier command", Final: true}}, d.Items[1:]...)...)
 	v.Model.Details["s"] = d
 	v.historyBaseline = true
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("earlier command") || v.Model.ToolDisclosure("tool-group:s/original-call").Closed() {
@@ -52,8 +55,9 @@ func TestPagedHistoryLoadsOlderAndOutlineWithoutFullHydration(t *testing.T) {
 	d.Items = []domain.Item{{ID: "latest", Kind: "assistant", Text: "latest body", Order: 100, Final: true}}
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
-	ui.Scroll(900, 350, 0, -1)
+	ui.Scroll(n.Point{X: 900, Y: 350}, 0, -1)
 	ui.Advance(20 * time.Millisecond)
 	var seenOutline, seenPage bool
 	for len(v.Controller.Jobs) > 0 {
@@ -76,6 +80,7 @@ func TestPagedHistoryLoadsOlderAndOutlineWithoutFullHydration(t *testing.T) {
 			j.Apply(v.Model, b, nil)
 		}
 	}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !seenOutline || !seenPage || !ui.HasText("latest body") || !ui.HasText("older question") {
@@ -87,11 +92,13 @@ func TestPagedHistoryDoesNotDrainHiddenPagesWithoutAScrollGesture(t *testing.T) 
 	v := New(layoutModel(), app.NewController(""), "")
 	v.Model.WorkerMinor = 37
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Frame()
 	d := v.Model.Details["s"]
 	d.History = &domain.HistoryWindow{First: 100, Last: 100, Older: true, Newer: true}
 	d.Items = []domain.Item{{ID: "middle", Kind: "assistant", Text: "middle window", Order: 100, Final: true}}
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	for len(v.Controller.Jobs) > 0 {
@@ -100,7 +107,7 @@ func TestPagedHistoryDoesNotDrainHiddenPagesWithoutAScrollGesture(t *testing.T) 
 			t.Fatal("a short or folded window automatically drained unloaded history")
 		}
 	}
-	ui.Wheel(900, 350, 0, -1)
+	ui.Wheel(n.Point{X: 900, Y: 350}, 0, -1, false, 0)
 	ui.Advance(20 * time.Millisecond)
 	ui.Advance(time.Second)
 	seen := false
@@ -137,6 +144,7 @@ func TestPagedHistoryOutlineJumpsDirectlyAndReturnsToLatest(t *testing.T) {
 	v.Model.Details["s"] = d
 	v.Model.HistoryOutlines["s"] = domain.HistoryOutline{SessionID: "s", Prompts: []domain.HistoryPrompt{{ID: "old", Order: 1, Text: "first question"}, {ID: "u2", Order: 200, Text: "second question"}, {ID: "u3", Order: 400, Text: "third question"}, {ID: "latest", Order: 800, Text: "latest question"}}}
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if e := ui.Click("跳转到消息 1"); e != nil {
 		t.Fatal(e)
@@ -151,6 +159,7 @@ func TestPagedHistoryOutlineJumpsDirectlyAndReturnsToLatest(t *testing.T) {
 	old.Items = []domain.Item{{ID: "old", Kind: "user", Text: "first question", Order: 1, Final: true}, {ID: "old-answer", Kind: "assistant", Text: "earlier answer", Order: 2, Final: true}}
 	b, _ := json.Marshal(old)
 	j.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("first question") || !ui.HasText("earlier answer") {
@@ -166,6 +175,7 @@ func TestPagedHistoryOutlineJumpsDirectlyAndReturnsToLatest(t *testing.T) {
 	}
 	b, _ = json.Marshal(d)
 	j.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("latest question") || ui.HasText("earlier answer") {
@@ -182,6 +192,7 @@ func TestPagedHistorySearchResolvesOldBodiesAndRepeatedMatches(t *testing.T) {
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1440, 900)
 	v.openConversationFind()
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if e := ui.Click("在会话中查找"); e != nil {
@@ -192,6 +203,7 @@ func TestPagedHistorySearchResolvesOldBodiesAndRepeatedMatches(t *testing.T) {
 	j := historyJob(t, v, "session.matches")
 	b, _ := json.Marshal(domain.HistoryMatches{SessionID: "s", Query: "needle", Matches: []domain.HistoryMatch{{ID: "old", Order: 1, Count: 2, Start: 0, End: 6}}})
 	j.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	j = historyJob(t, v, "session.history")
@@ -203,6 +215,7 @@ func TestPagedHistorySearchResolvesOldBodiesAndRepeatedMatches(t *testing.T) {
 	old.Items = []domain.Item{{ID: "old", Kind: "assistant", Order: 1, Text: "needle needle", Final: true}}
 	b, _ = json.Marshal(old)
 	j.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	s := v.findState()
@@ -226,8 +239,9 @@ func TestPagedHistoryCanceledReplyCannotRepopulateTheSession(t *testing.T) {
 	d.Items = []domain.Item{{ID: "latest", Kind: "assistant", Text: "latest body", Order: 100, Final: true}}
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
-	ui.Scroll(900, 350, 0, -1)
+	ui.Scroll(n.Point{X: 900, Y: 350}, 0, -1)
 	ui.Advance(20 * time.Millisecond)
 	j := historyJob(t, v, "session.history")
 	v.home()
@@ -249,6 +263,7 @@ func TestHistoryOutlineRetainsPromptArrivingBeforeItsReply(t *testing.T) {
 	d.Items = []domain.Item{{ID: "latest", Kind: "assistant", Order: 100, Text: "latest"}}
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	j := historyJob(t, v, "session.outline")
 	if e := v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "item.upsert", SessionID: "s", Item: &domain.Item{ID: "new-question", Kind: "user", Order: 101, Text: "just arrived"}}); e != nil {
@@ -270,6 +285,7 @@ func TestHistoryCallbacksUseTheOwningDeviceEpoch(t *testing.T) {
 	d.Items = []domain.Item{{ID: "latest", Kind: "assistant", Order: 100, Text: "latest"}}
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	key := v.Model.ConnectionID()
 	v.Model.DeviceStates[key] = &app.DeviceState{ConnectionEpoch: "device-b"}
@@ -292,8 +308,10 @@ func TestPagedHistoryRefreshesOffWindowToolOutcomesWithoutLoadingBodies(t *testi
 	d.History = &domain.HistoryWindow{First: 100, Last: 101, Older: true, Groups: []domain.HistoryToolGroup{{ID: "original", TurnID: "t", First: 2, Last: 101, Count: 100}}}
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "item.upsert", SessionID: "s", Item: &domain.Item{ID: "off-window", Kind: "tool", TurnID: "t", Order: 20, Final: true, Status: "failed"}})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	j := historyJob(t, v, "session.history")
@@ -322,10 +340,11 @@ func TestPrependingHistoryKeepsTheVisibleMessageStationary(t *testing.T) {
 			}
 			v.Model.Details["s"] = d
 			ui := n.NewTester(v.View, 1440, 900)
+			v.Sync()
 			ui.Advance(time.Second)
 			marker := "Question 109"
 			if atTop {
-				v.lists["s"].ScrollTo(0, n.Start)
+				v.lists["s"].ScrollTo(0, style.Start)
 				marker = "Question 100"
 			} else {
 				v.lists["s"].ScrollToRow(10, 160, n.Animation{Duration: time.Millisecond})
@@ -347,6 +366,7 @@ func TestPrependingHistoryKeepsTheVisibleMessageStationary(t *testing.T) {
 			}
 			b, _ := json.Marshal(page)
 			j.Apply(v.Model, b, nil)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("prepend-top-%v-after.png", atTop))
@@ -369,8 +389,10 @@ func TestDelayedHistorySummaryCannotOverwriteALaterLoadedToolCompletion(t *testi
 	d.History = &domain.HistoryWindow{First: 100, Last: 101, Older: true, Groups: []domain.HistoryToolGroup{{ID: "original", TurnID: "t", First: 2, Last: 101, Count: 100}}}
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "item.upsert", SessionID: "s", Item: &domain.Item{ID: "old", Kind: "tool", TurnID: "t", Order: 20, Final: true, Status: "failed"}})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	j := historyJob(t, v, "session.history")
@@ -384,6 +406,7 @@ func TestDelayedHistorySummaryCannotOverwriteALaterLoadedToolCompletion(t *testi
 	if v.Model.Details["s"].History.SummaryDirty != 2 {
 		t.Fatal("stale summary was accepted without refreshing after a newer completion")
 	}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	j = historyJob(t, v, "session.history")
@@ -402,6 +425,7 @@ func TestPagedHistoryPrefetchesBeforeReachingTheEdge(t *testing.T) {
 			v := New(layoutModel(), app.NewController(""), "")
 			v.Model.WorkerMinor = 37
 			ui := n.NewTester(v.View, 1440, 900)
+			v.Sync()
 			ui.Frame()
 			d := v.Model.Details["s"]
 			d.History = &domain.HistoryWindow{First: 100, Last: 139, Older: true, Newer: true}
@@ -410,6 +434,7 @@ func TestPagedHistoryPrefetchesBeforeReachingTheEdge(t *testing.T) {
 				d.Items = append(d.Items, domain.Item{ID: fmt.Sprint(i), Order: int64(i), Kind: "user", Text: fmt.Sprint("Question ", i), Final: true})
 			}
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Advance(time.Second)
 			for _, label := range []string{"加载更早消息", "加载后续消息", "正在加载历史…"} {
 				if ui.HasText(label) {
@@ -423,11 +448,11 @@ func TestPagedHistoryPrefetchesBeforeReachingTheEdge(t *testing.T) {
 				// rather than relying on an unmeasured spacer's smaller estimate.
 				row, dy = 30, 1
 			}
-			v.lists["s"].ScrollTo(row, n.Start)
+			v.lists["s"].ScrollTo(row, style.Start)
 			ui.Frame()
 			ui.Advance(time.Second)
 			if !newer {
-				ui.Scroll(1000, 350, 0, 1400)
+				ui.Scroll(n.Point{X: 1000, Y: 350}, 0, 1400)
 				ui.Advance(time.Second)
 			}
 			first, last := v.lists["s"].Visible()
@@ -438,7 +463,7 @@ func TestPagedHistoryPrefetchesBeforeReachingTheEdge(t *testing.T) {
 			if !newer && (before < 1200 || before > 1600) || newer && after > 675 {
 				t.Fatal("fixture is outside the intended scroll range", before, after)
 			}
-			ui.Scroll(1000, 350, 0, dy)
+			ui.Scroll(n.Point{X: 1000, Y: 350}, 0, dy)
 			ui.Advance(20 * time.Millisecond)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("history-prefetch-newer-%v.png", newer))
 			j := historyJob(t, v, "session.history")
@@ -457,6 +482,7 @@ func TestAppendingNewerHistoryDoesNotFollowThePageEnd(t *testing.T) {
 	v := New(layoutModel(), app.NewController(""), "")
 	v.Model.WorkerMinor = 37
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Frame()
 	d := v.Model.Details["s"]
 	d.History = &domain.HistoryWindow{First: 100, Last: 119, Older: true, Newer: true}
@@ -465,6 +491,7 @@ func TestAppendingNewerHistoryDoesNotFollowThePageEnd(t *testing.T) {
 		d.Items = append(d.Items, domain.Item{ID: fmt.Sprint(i), Order: int64(i), Kind: "user", Text: fmt.Sprint("Question ", i), Final: true})
 	}
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	v.lists["s"].ScrollToEnd()
@@ -484,6 +511,7 @@ func TestAppendingNewerHistoryDoesNotFollowThePageEnd(t *testing.T) {
 	}
 	b, _ := json.Marshal(page)
 	j.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	after, ok := ui.Find("Question 119")
@@ -506,6 +534,7 @@ func TestPagedHistoryOutlineJumpIntoLargerWindowUsesUpdatedRowKeys(t *testing.T)
 		{ID: "latest", Order: 800, Text: "latest question"},
 	}}
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if e := ui.Click("跳转到消息 1"); e != nil {
 		t.Fatal(e)
@@ -525,6 +554,7 @@ func TestPagedHistoryOutlineJumpIntoLargerWindowUsesUpdatedRowKeys(t *testing.T)
 	}
 	b, _ := json.Marshal(page)
 	j.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if got, ok := ui.Find("target question"); !ok || got.Y < 48 || got.Y > 180 {
@@ -544,6 +574,7 @@ func TestPagedHistoryFindPrefersLoadedVisibleMatchAndSkipsCollapsedTools(t *test
 	v.Model.Details["s"] = d
 	v.Model.FoldToolHistory["s"] = true
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	v.openConversationFind()
 	ui.Frame()
@@ -573,6 +604,7 @@ func TestPagedHistoryFindPrefersLoadedVisibleMatchAndSkipsCollapsedTools(t *test
 		},
 	})
 	j.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	// Must keep the current visible match selected (2/2), filter out both collapsed tool matches,
@@ -600,6 +632,7 @@ func TestPagedHistoryFindSkipsLegacyUnmatchableToolWithoutStalling(t *testing.T)
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1440, 900)
 	v.openConversationFind()
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if e := ui.Click("在会话中查找"); e != nil {
@@ -618,6 +651,7 @@ func TestPagedHistoryFindSkipsLegacyUnmatchableToolWithoutStalling(t *testing.T)
 		},
 	})
 	j.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	j = historyJob(t, v, "session.history")
@@ -630,6 +664,7 @@ func TestPagedHistoryFindSkipsLegacyUnmatchableToolWithoutStalling(t *testing.T)
 	}
 	b, _ = json.Marshal(page)
 	j.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	s := v.findState()
@@ -637,8 +672,6 @@ func TestPagedHistoryFindSkipsLegacyUnmatchableToolWithoutStalling(t *testing.T)
 		t.Fatalf("legacy tool match stalled or polluted search: target=%+v total=%d placement=%v", s.target, s.total, s.placement)
 	}
 }
-
-
 
 func TestOpeningShortSessionDoesNotFlashAHistoryLoaderAtTheTop(t *testing.T) {
 	for _, cached := range []bool{false, true} {
@@ -681,6 +714,7 @@ func TestOpeningShortSessionDoesNotFlashAHistoryLoaderAtTheTop(t *testing.T) {
 			d.History = &domain.HistoryWindow{First: 1, Last: 2, WindowFirst: 1, WindowLast: 2}
 			m.Details["s"] = d
 			m.HistoryOpenings["s"] = true
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			assertSilent()
@@ -714,11 +748,13 @@ func TestFastSwitchSupersededHistoryReadDoesNotShowRetryOnShortSession(t *testin
 			m.Details["s"] = d
 			v := New(m, app.NewController(""), "")
 			ui := n.NewTester(v.View, 1240, 820)
+			v.Sync()
 			ui.Frame()
 			j := historyJob(t, v, "session.history")
 
 			// The controller's $select read arrives and supersedes the UI read.
 			ctrlRead := m.BeginHistoryRead("s")
+			v.Sync()
 			ui.Frame()
 			if ui.HasText("重试加载历史") || ui.HasText("重试加载提问目录") {
 				t.Fatal("superseded UI read flashed retry while controller read was pending", ui.Texts())
@@ -729,6 +765,7 @@ func TestFastSwitchSupersededHistoryReadDoesNotShowRetryOnShortSession(t *testin
 			page.History = &domain.HistoryWindow{First: 1, Last: 2, WindowFirst: 1, WindowLast: 2}
 			b, _ := json.Marshal(page)
 			j.Apply(m, b, uiReplyErr)
+			v.Sync()
 			ui.Frame()
 			if ui.HasText("重试加载历史") || ui.HasText("重试加载提问目录") {
 				t.Fatal("late superseded UI read exposed retry", ui.Texts())
@@ -739,6 +776,7 @@ func TestFastSwitchSupersededHistoryReadDoesNotShowRetryOnShortSession(t *testin
 				t.Fatal(err)
 			}
 			m.HistoryOpenings["s"] = true
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if ui.HasText("重试加载历史") || ui.HasText("重试加载提问目录") {
@@ -784,6 +822,7 @@ func TestFastSwitchAcrossDevicesClearsStaleHistoryErrorWithoutFlashingRetry(t *t
 	m.HistoryReads["remote-s"] = &app.HistoryRead{Error: "previous timeout"}
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Frame()
 	for len(v.Controller.Jobs) > 0 {
 		<-v.Controller.Jobs
@@ -817,10 +856,12 @@ func TestFastSwitchAcrossDevicesClearsStaleHistoryErrorWithoutFlashingRetry(t *t
 	// Controller processes $select and finishes loading the 1-screen session;
 	// any superseded UI read finishing late must not surface a retry control.
 	read := m.BeginHistoryRead("remote-s")
+	v.Sync()
 	ui.Frame()
 	for _, job := range pendingUI {
 		job.Apply(m, nil, fmt.Errorf("superseded read failed"))
 	}
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("重试加载历史") || ui.HasText("重试加载提问目录") {
 		t.Fatal("superseded remote history error flashed while controller read was pending", ui.Texts())
@@ -831,6 +872,7 @@ func TestFastSwitchAcrossDevicesClearsStaleHistoryErrorWithoutFlashingRetry(t *t
 		t.Fatal(err)
 	}
 	m.HistoryOpenings["remote-s"] = true
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("重试加载历史") || ui.HasText("重试加载提问目录") {
@@ -851,11 +893,13 @@ func TestControllerInitialReadClearsPreviousPagedHistoryError(t *testing.T) {
 	m.HistoryReads["s"] = &app.HistoryRead{Error: "temporary failure"}
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("重试加载历史") {
 		t.Fatal("expected initial error to show retry button")
 	}
 	read := m.BeginHistoryRead("s")
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("重试加载历史") {
 		t.Fatal("retry button stayed visible while controller read was pending")
@@ -866,6 +910,7 @@ func TestControllerInitialReadClearsPreviousPagedHistoryError(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.HistoryOpenings["s"] = true
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("重试加载历史") {
@@ -883,13 +928,14 @@ func TestScrollDuringPendingOpeningReadPreservesOpeningAndLoadsOlderAfterward(t 
 	opening := m.BeginHistoryRead("s")
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Frame()
 	for len(v.Controller.Jobs) > 0 {
 		<-v.Controller.Jobs
 	}
 	// Scrolling up while the controller's opening refresh is still pending must not
 	// overwrite m.HistoryReads["s"] or send a conflicting older-page RPC.
-	ui.Scroll(900, 350, 0, -1)
+	ui.Scroll(n.Point{X: 900, Y: 350}, 0, -1)
 	ui.Advance(20 * time.Millisecond)
 	for len(v.Controller.Jobs) > 0 {
 		job := <-v.Controller.Jobs
@@ -907,8 +953,9 @@ func TestScrollDuringPendingOpeningReadPreservesOpeningAndLoadsOlderAfterward(t 
 		t.Fatal(err)
 	}
 	m.HistoryOpenings["s"] = true
+	v.Sync()
 	ui.Frame()
-	ui.Scroll(900, 350, 0, -1)
+	ui.Scroll(n.Point{X: 900, Y: 350}, 0, -1)
 	ui.Advance(20 * time.Millisecond)
 	var seenOlder bool
 	for len(v.Controller.Jobs) > 0 {
@@ -927,6 +974,7 @@ func TestScrollDuringPendingOpeningReadPreservesOpeningAndLoadsOlderAfterward(t 
 		b, _ := json.Marshal(page)
 		job.Apply(m, b, nil)
 	}
+	v.Sync()
 	ui.Frame()
 	if !seenOlder || !ui.HasText("older prompt") || !ui.HasText("latest body") {
 		t.Fatalf("scrolling after opening read did not load older page: seenOlder=%v texts=%v", seenOlder, ui.Texts())
@@ -942,6 +990,7 @@ func TestOutlinePaginationFinishesAfterScrollingLoadsAllOlderPages(t *testing.T)
 	m.Details["s"] = d
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Frame()
 	var firstOutline app.Job
 	for len(v.Controller.Jobs) > 0 {
@@ -964,6 +1013,7 @@ func TestOutlinePaginationFinishesAfterScrollingLoadsAllOlderPages(t *testing.T)
 	loaded := m.Details["s"]
 	loaded.History = &domain.HistoryWindow{First: 1, Last: 100}
 	m.Details["s"] = loaded
+	v.Sync()
 	ui.Frame()
 	var secondOutline app.Job
 	for len(v.Controller.Jobs) > 0 {

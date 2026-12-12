@@ -53,6 +53,7 @@ func TestWorkspaceToolsNativeStates(t *testing.T) {
 				}
 				ui := n.NewTester(v.View, 1240, 820)
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Advance(time.Second)
 				if scenario == "session" && (!ui.HasText("已连接") || !ui.HasText("需要授权")) {
 					t.Fatal(ui.Texts())

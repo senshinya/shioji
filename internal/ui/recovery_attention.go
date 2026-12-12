@@ -37,7 +37,7 @@ func (v *View) recoveryAttention(_ *n.Theme, content n.Element, readSnap func() 
 
 	content.Children(func() {
 		n.Row().Style(s.Gap(processingPanelIconGap), s.Align(s.Baseline)).Children(func() {
-			inlineSymbol(recoveryIcon, "无法确认上次回复结果", n.Font{Family: c.Theme().Font, Size: 13, Weight: 500}, processingPanelIconSize, s.Palette.TextMuted)
+			inlineSymbol(recoveryIcon, "无法确认上次回复结果", n.Font{Family: n.Untrack(c.Theme).Font, Size: 13, Weight: 500}, processingPanelIconSize, s.Palette.TextMuted)
 			n.Text(titleFn).Style(s.FontSize(13), s.FontWeight(500), s.FixedLineHeight(processingPanelHeadingLine), s.Grow(1))
 			n.Dynamic(func() {
 				sig.feedbackRev.Get()
@@ -89,7 +89,7 @@ func (v *View) recoveryAttention(_ *n.Theme, content n.Element, readSnap func() 
 				}
 				return "重新核对回复"
 			}
-			controlFeedback(n.Button(primaryLabel).Style(s.Radius(c.Theme().Radius)), c.Theme().Radius).
+			controlFeedback(n.Button(primaryLabel).Style(s.Radius(func() float32 { return c.Theme().Radius })), n.Untrack(c.Theme).Radius).
 				Style(s.FontWeight(400), s.Justify(s.Start), s.BorderWidth(0), s.BorderColor(s.Transparent), s.Height(processingPanelActionHeight), s.FontSize(12), s.Padding(0, 10, 0, 10), s.Background(s.Palette.Border)).
 				Disabled(func() bool { return readSnap().disabled }).
 				OnClick(func() {

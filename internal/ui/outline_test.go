@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/domain"
@@ -21,6 +22,7 @@ func TestConversationOutlineJumpsWithoutChangingDraft(t *testing.T) {
 	m.Drafts["session:s"] = "keep draft"
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("跳转到消息 1"); !ok {
 		t.Fatal("outline missing")
@@ -29,7 +31,7 @@ func TestConversationOutlineJumpsWithoutChangingDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 	tick, _ := ui.Find("跳转到消息 1")
-	ui.Move(tick.X+3, tick.Y+tick.H/2)
+	ui.MoveTo(n.Point{X: tick.X + 3, Y: tick.Y + tick.H/2})
 	ui.Advance(400 * time.Millisecond)
 	if !ui.Focused("消息输入") || m.Drafts["session:s"] != "keep draft" {
 		t.Fatal("outline hover stole draft or focus")
@@ -83,6 +85,7 @@ func TestOutlineHighlightsLatestRoundAtEnd(t *testing.T) {
 			v := New(m, nil, "")
 			ui := n.NewTester(v.View, 1440, 900)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			state := v.lists["s"]
 			state.ScrollToEnd()
@@ -96,7 +99,7 @@ func TestOutlineHighlightsLatestRoundAtEnd(t *testing.T) {
 				t.Errorf("bottom highlights round %d, want latest round 8", v.outline.Current)
 			}
 			// Scrolling away must restore the ordinary top-based reading marker.
-			state.ScrollTo(0, n.Start)
+			state.ScrollTo(0, s.Start)
 			ui.Advance(time.Second)
 			if state.AtEnd() || v.outline.Current != 0 {
 				t.Fatal("scrolling away did not restore the first round", v.outline.Current)
@@ -118,6 +121,7 @@ func TestOutlineHighlightsLatestRoundAtEnd(t *testing.T) {
 				index.Prompts = append(index.Prompts, domain.HistoryPrompt{ID: fmt.Sprint("u", i), Order: int64(i*2 + 1), Text: "历史问题"})
 			}
 			m.HistoryOutlines["s"] = index
+			v.Sync()
 			ui.Advance(time.Second)
 			if v.outline.Current != 6 {
 				t.Fatal("page end did not retain its top-based reader position", v.outline.Current)
@@ -136,7 +140,8 @@ func TestLongConversationSelectionSurvivesVirtualRowUnmount(t *testing.T) {
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1440, 900)
-	v.lists["s"].ScrollTo(0, n.Start)
+	v.lists["s"].ScrollTo(0, s.Start)
+	v.Sync()
 	ui.Frame()
 	ui.Click("Prompt number 000")
 	ui.Key(n.Cmd, n.KeyA)
@@ -216,6 +221,7 @@ func TestFailedUserMessageMarkedUndeliveredAndExcludedFromOutline(t *testing.T) 
 		t.Fatalf("mergeHistoryOutline included failed prompt: %+v", merged)
 	}
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if _, visible := ui.Find("对话导航"); visible {
 		t.Fatal("failed user message counted toward conversation outline threshold")
@@ -235,10 +241,11 @@ func TestConversationOutlineHoverFansOutToDifferentLengths(t *testing.T) {
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("消息输入")
 	center, _ := ui.Find("跳转到消息 5")
-	ui.Move(center.X+3, center.Y+center.H/2)
+	ui.MoveTo(n.Point{X: center.X + 3, Y: center.Y + center.H/2})
 	ui.Advance(220 * time.Millisecond)
 	image := ui.Image()
 	want := []int{6, 10, 14, 20, 26, 20, 14, 10, 6}
@@ -282,7 +289,7 @@ func TestConversationOutlineLastTickUsesItsWholeHitArea(t *testing.T) {
 				}
 				for _, dx := range []float32{3, 18, 28, 33} {
 					for dy := float32(1); dy < tick.H; dy++ {
-						ui.Move(tick.X+dx, tick.Y+dy)
+						ui.MoveTo(n.Point{X: tick.X + dx, Y: tick.Y + dy})
 						ui.Advance(20 * time.Millisecond)
 						if v.outline.Hover != index-1 {
 							t.Errorf("tick %d cannot be hovered (%g,%g) DIP from its top-left: hover=%d, tick=%+v, track=%+v", index, dx, dy, v.outline.Hover, tick, track)
@@ -304,6 +311,7 @@ func outlineHitUI(count int) (*View, *n.Tester) {
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	v.lists["s"].ScrollToEnd()
 	ui.Frame()
@@ -319,7 +327,7 @@ func TestConversationOutlineEdgePaddingBelongsToEdgeTicks(t *testing.T) {
 		index int
 		y     float32
 	}{{0, track.Y + 1}, {8, track.Y + track.H - 1}} {
-		ui.Move(track.X+18, edge.y)
+		ui.MoveTo(n.Point{X: track.X + 18, Y: edge.y})
 		ui.Advance(400 * time.Millisecond)
 		if v.outline.Hover != edge.index {
 			t.Errorf("edge padding dropped hover: want %d, got %d", edge.index, v.outline.Hover)
@@ -328,7 +336,7 @@ func TestConversationOutlineEdgePaddingBelongsToEdgeTicks(t *testing.T) {
 			t.Fatal("edge hover took composer focus")
 		}
 	}
-	ui.ClickAt(track.X+18, track.Y+track.H-1)
+	ui.ClickAt(n.Point{X: track.X + 18, Y: track.Y + track.H - 1})
 	ui.Advance(time.Second)
 	message, ok := ui.Find("Prompt 8")
 	dock, _ := ui.Find("会话底部面板")
@@ -352,7 +360,7 @@ func TestLongConversationOutlineFollowsReader(t *testing.T) {
 		t.Fatal("latest reader marker is not rendered")
 	}
 	for _, target := range []int{0, 120, 220} {
-		v.lists["s"].ScrollTo(target, n.Start)
+		v.lists["s"].ScrollTo(target, s.Start)
 		ui.Frame()
 		ui.Advance(time.Second)
 		current = v.outline.Current
@@ -367,24 +375,24 @@ func TestOutlineResumesPendingFollowAfterHoverAndResize(t *testing.T) {
 	v, ui := outlineHitUI(120)
 	ui.Click("消息输入")
 	track, _ := ui.Find("对话导航")
-	ui.Move(track.X+18, track.Y+track.H/2)
+	ui.MoveTo(n.Point{X: track.X + 18, Y: track.Y + track.H/2})
 	ui.Advance(400 * time.Millisecond)
-	v.lists["s"].ScrollTo(0, n.Start)
+	v.lists["s"].ScrollTo(0, s.Start)
 	ui.Frame()
 	ui.Advance(time.Second)
 	// Main reading position changes while the user browses the rail. The
 	// rail must defer following, without losing that pending change.
-	ui.Move(900, 200)
+	ui.MoveTo(n.Point{X: 900, Y: 200})
 	ui.Advance(time.Second)
 	first, last := v.outline.List.Visible()
 	if v.outline.Current != 0 || first > 0 || last <= 0 {
 		t.Fatal("outline failed to catch up after pointer leave", v.outline.Current, first, last)
 	}
-	v.lists["s"].ScrollTo(120, n.Start)
+	v.lists["s"].ScrollTo(120, s.Start)
 	ui.Frame()
 	ui.Advance(time.Second)
 	current := v.outline.Current
-	ui.SetSize(1440, 600)
+	ui.Resize(1440, 600)
 	ui.Advance(time.Second)
 	first, last = v.outline.List.Visible()
 	if current < first || current > last {
@@ -400,15 +408,15 @@ func TestOutlineManualBrowsingDoesNotMoveConversation(t *testing.T) {
 	track, _ := ui.Find("对话导航")
 	mainBefore, _ := v.lists["s"].Visible()
 	before, _ := v.outline.List.Visible()
-	ui.Move(track.X+18, track.Y+track.H/2)
-	ui.Wheel(track.X+18, track.Y+track.H/2, 0, -180)
+	ui.MoveTo(n.Point{X: track.X + 18, Y: track.Y + track.H/2})
+	ui.Wheel(n.Point{X: track.X + 18, Y: track.Y + track.H/2}, 0, -180, false, 0)
 	ui.Advance(time.Second)
 	after, _ := v.outline.List.Visible()
 	mainAfter, _ := v.lists["s"].Visible()
 	if after >= before || mainAfter != mainBefore {
 		t.Fatal("rail wheel did not remain independent", before, after, mainBefore, mainAfter)
 	}
-	ui.Move(900, 200)
+	ui.MoveTo(n.Point{X: 900, Y: 200})
 	ui.Advance(time.Second)
 	settled, _ := v.outline.List.Visible()
 	if settled != after {
@@ -418,9 +426,9 @@ func TestOutlineManualBrowsingDoesNotMoveConversation(t *testing.T) {
 
 func TestOutlineReappearsAtReaderPosition(t *testing.T) {
 	v, ui := outlineHitUI(120)
-	ui.SetSize(900, 900)
+	ui.Resize(900, 900)
 	ui.Advance(time.Second)
-	ui.SetSize(1440, 900)
+	ui.Resize(1440, 900)
 	ui.Advance(time.Second)
 	first, last := v.outline.List.Visible()
 	if v.outline.Current < first || v.outline.Current > last {
@@ -435,7 +443,7 @@ func TestLatestOutlineTickIsNotCoveredByTheComposer(t *testing.T) {
 				t.Run(fmt.Sprintf("dark=%v/height=%d/queued=%v", dark, height, queued), func(t *testing.T) {
 					v, ui := outlineHitUI(93)
 					ui.SetDark(dark)
-					ui.SetSize(1277, height)
+					ui.Resize(1277, float32(height))
 					if queued {
 						q := domain.QueueState{SessionID: "s", Revision: 1}
 						for i := 0; i < 8; i++ {
@@ -444,6 +452,7 @@ func TestLatestOutlineTickIsNotCoveredByTheComposer(t *testing.T) {
 						v.Model.SetQueue(q)
 						v.Model.QueueExpanded["s"] = true
 					}
+					v.Sync()
 					ui.Frame()
 					ui.Advance(time.Second)
 					v.lists["s"].ScrollToEnd()
@@ -464,7 +473,7 @@ func TestLatestOutlineTickIsNotCoveredByTheComposer(t *testing.T) {
 					if rail.Y < toolbar.Y+toolbar.H || rail.Y+rail.H > dock.Y || tick.Y+tick.H > dock.Y {
 						t.Fatalf("latest marker is underneath a fixed surface: tick=%+v rail=%+v toolbar=%+v dock=%+v", tick, rail, toolbar, dock)
 					}
-					ui.Move(tick.X+18, tick.Y+tick.H/2)
+					ui.MoveTo(n.Point{X: tick.X + 18, Y: tick.Y + tick.H/2})
 					ui.Advance(400 * time.Millisecond)
 					if v.outline.Hover != 92 {
 						t.Fatal("latest marker exists but cannot be hovered", v.outline.Hover)
@@ -484,7 +493,7 @@ func TestConversationOutlineCentersInWindow(t *testing.T) {
 			t.Run(fmt.Sprintf("count=%d/height=%d", count, height), func(t *testing.T) {
 				_, ui := outlineHitUI(count)
 				ui.SetDark(false)
-				ui.SetSize(1440, height)
+				ui.Resize(1440, float32(height))
 				ui.Advance(time.Second)
 				rail, ok := ui.Find("对话导航")
 				history, _ := ui.Find("对话记录")
@@ -510,7 +519,8 @@ func TestOutlineLastPromptStaysWithinNaturalScrollRange(t *testing.T) {
 				d := v.Model.Details["s"]
 				d.Items[len(d.Items)-1].Text = reply
 				v.Model.Details["s"] = d
-				v.lists["s"].ScrollTo(0, n.Start)
+				v.Sync()
+				v.lists["s"].ScrollTo(0, s.Start)
 				ui.Frame()
 				ui.Advance(time.Second)
 				v.outline.List.ScrollToEnd()
@@ -538,7 +548,7 @@ func TestOutlineLastPromptStaysWithinNaturalScrollRange(t *testing.T) {
 					t.Fatal("last prompt was not revealed")
 				}
 				saveNativeSkillImage(t, ui, fmt.Sprintf("last-count-%d-reply-%d.png", count, len(reply)))
-				ui.Scroll(900, 350, 0, -1)
+				ui.Scroll(n.Point{X: 900, Y: 350}, 0, -1)
 				advance(time.Second)
 				after, ok := ui.Find(marker)
 				saveNativeSkillImage(t, ui, fmt.Sprintf("wheel-count-%d-reply-%d.png", count, len(reply)))

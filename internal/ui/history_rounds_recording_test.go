@@ -26,6 +26,7 @@ func TestRoundHistoryNativeRecording(t *testing.T) {
 	settings.selectPage("conversation")
 	ui := n.NewTester(settings.View, 1240, 820)
 	ui.SetDark(false)
+	v.Sync()
 	ui.Advance(time.Second)
 	click := func(label string) {
 		t.Helper()
@@ -81,12 +82,14 @@ func TestRoundHistoryNativeRecording(t *testing.T) {
 	}
 	ui = n.NewTester(v.View, 1240, 820)
 	ui.SetDark(false)
+	v.Sync()
 	ui.Advance(time.Second)
 	reply := func(method string, out any) {
 		t.Helper()
 		job := historyJob(t, v, method)
 		b, _ := json.Marshal(out)
 		job.Apply(m, b, nil)
+		v.Sync()
 		ui.Frame()
 	}
 	for frame := 0; frame < 390; frame++ {
@@ -98,6 +101,7 @@ func TestRoundHistoryNativeRecording(t *testing.T) {
 			}
 			b, _ := json.Marshal(page(21, 30))
 			job.Apply(m, b, nil)
+			v.Sync()
 			ui.Frame()
 		case 25:
 			reply("session.outline", outline)
@@ -110,10 +114,10 @@ func TestRoundHistoryNativeRecording(t *testing.T) {
 		case 160:
 			click("回到最新")
 		case 210:
-			ui.Scroll(1000, 300, 0, -20000)
+			ui.Scroll(n.Point{X: 1000, Y: 300}, 0, -20000)
 		case 240:
 			if v.historyPage.read == nil {
-				ui.Scroll(1000, 300, 0, -1)
+				ui.Scroll(n.Point{X: 1000, Y: 300}, 0, -1)
 				ui.Advance(time.Second / 30)
 			}
 			reply("session.history", page(11, 20))

@@ -31,6 +31,7 @@ func TestPagedHistoryNativeRecording(t *testing.T) {
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.SetDark(false)
+	v.Sync()
 	ui.Advance(time.Second)
 	group := domain.HistoryToolGroup{ID: "tool-7800", TurnID: "t", First: 7800, Last: 7999, Count: 200}
 	page := func(first, last int64) domain.SessionDetail {
@@ -50,6 +51,7 @@ func TestPagedHistoryNativeRecording(t *testing.T) {
 		j := historyJob(t, v, method)
 		b, _ := json.Marshal(out)
 		j.Apply(m, b, nil)
+		v.Sync()
 		ui.Frame()
 	}
 	index := domain.HistoryOutline{SessionID: "s", Prompts: []domain.HistoryPrompt{{ID: "question-1", Order: 1, Text: "早期方案：怎样减少远程长会话的加载时间？"}, {ID: "question-2", Order: 2001, Text: "保留会话中的完整提问索引"}, {ID: "question-3", Order: 5001, Text: "验证查找和远程连接"}, {ID: "question-4", Order: 7700, Text: "继续验证长会话"}}}
@@ -68,7 +70,7 @@ func TestPagedHistoryNativeRecording(t *testing.T) {
 				t.Fatal(e)
 			}
 		case 135:
-			ui.Wheel(800, 300, 0, -1)
+			ui.Wheel(n.Point{X: 800, Y: 300}, 0, -1, false, 0)
 		case 165:
 			reply("session.history", page(7800, 7899))
 		case 195:

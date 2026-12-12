@@ -58,9 +58,11 @@ func TestOpeningSessionExpandsOnlyItsLatestExecutingToolGroup(t *testing.T) {
 					v := New(m, nil, "")
 					ui := n.NewTester(v.View, 1240, 820)
 					ui.SetDark(dark)
+					v.Sync()
 					ui.Advance(time.Second)
 					if delayed {
 						m.Details["s"] = d
+						v.Sync()
 						ui.Frame()
 						ui.Advance(time.Second)
 					}
@@ -82,6 +84,7 @@ func TestOpeningSessionExpandsOnlyItsLatestExecutingToolGroup(t *testing.T) {
 					ui.Advance(200 * time.Millisecond)
 					d.Items[3].Text = "后续工具输出"
 					m.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 					ui.Advance(time.Second)
 					if ui.HasText("最新组的第二个调用") {
@@ -93,6 +96,7 @@ func TestOpeningSessionExpandsOnlyItsLatestExecutingToolGroup(t *testing.T) {
 						for frame := 0; frame < 90; frame++ {
 							if frame == 24 {
 								m.SessionID = "s"
+								v.Sync()
 								ui.Frame()
 							}
 							saveNativeSkillImage(t, ui, fmt.Sprintf("entry-frame-%03d.png", frame))
@@ -100,6 +104,7 @@ func TestOpeningSessionExpandsOnlyItsLatestExecutingToolGroup(t *testing.T) {
 						}
 					}
 					m.SessionID = "s"
+					v.Sync()
 					ui.Frame()
 					ui.Advance(time.Second)
 					if !ui.HasText("最新组的第二个调用") || ui.HasText("较早的工具调用") {
@@ -107,6 +112,7 @@ func TestOpeningSessionExpandsOnlyItsLatestExecutingToolGroup(t *testing.T) {
 					}
 					d.Items = append(d.Items, domain.Item{ID: "after-entry", TurnID: "next-turn", Kind: "user", Text: "切回后发起的新一轮", Status: "sent", Final: true})
 					m.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 					ui.Advance(200 * time.Millisecond)
 					if ui.HasText("最新组的第二个调用") {

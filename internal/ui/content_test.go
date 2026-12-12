@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/domain"
@@ -22,6 +23,7 @@ func TestFileActivityShowsPathsAndPatchWithoutReadingLocalFile(t *testing.T) {
 	if err := ui.Click("1 次工具调用"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(250 * time.Millisecond)
 	if err := ui.Click("编辑 registry.go"); err != nil {
 		t.Fatal(err)
@@ -202,6 +204,7 @@ func TestStandaloneReasoningShowsOnlyThinkingThenMorphsInPlace(t *testing.T) {
 			ui := n.NewTester(v.View, 1180, 740)
 			ui.SetScale(2)
 			ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+			v.Sync()
 			ui.Advance(time.Second)
 
 			if !ui.HasText("正在思考") || ui.HasText("思考摘要") || slices.Contains(ui.Texts(), "进行中") {
@@ -211,6 +214,7 @@ func TestStandaloneReasoningShowsOnlyThinkingThenMorphsInPlace(t *testing.T) {
 			// Streaming reasoning expands as 思考摘要 -> indented streamed body -> 正在思考 at bottom.
 			d.Items[1].Text = chunk1 + "\n\n\n"
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			if !reduced {
 				ui.Advance(32 * time.Millisecond)
@@ -241,6 +245,7 @@ func TestStandaloneReasoningShowsOnlyThinkingThenMorphsInPlace(t *testing.T) {
 			// the new content while continuing to withhold the new trailing newlines.
 			d.Items[1].Text = chunk1 + "\n\n\n" + chunk2 + "\n\n\n"
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			if !reduced {
 				for step := 0; step < 30; step++ {
@@ -273,6 +278,7 @@ func TestStandaloneReasoningShowsOnlyThinkingThenMorphsInPlace(t *testing.T) {
 			d.Items[1].Status = "completed"
 			d.Items[1].Final = true
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if !ui.HasText("思考摘要") || ui.HasText("正在思考") || ui.HasText("已完成") || ui.HasText(chunk1) || ui.HasText(chunk2) {
@@ -314,6 +320,7 @@ func TestEmptyRunningReasoningMorphsInPlaceWhenCompletedWithSummary(t *testing.T
 			v := New(m, nil, "")
 			ui := n.NewTester(v.View, 1180, 740)
 			ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+			v.Sync()
 			ui.Advance(time.Second)
 
 			if v.runningReasoning != "reason" {
@@ -329,7 +336,8 @@ func TestEmptyRunningReasoningMorphsInPlaceWhenCompletedWithSummary(t *testing.T
 			d.Items[1].Status = "completed"
 			d.Items[1].Final = true
 			m.Details["s"] = d
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 
 			if !reduced {
 				// Frame 0 must not immediately snap the next footer to full height
@@ -408,7 +416,8 @@ func TestStandaloneReasoningManualCollapseDuringStreamingRespected(t *testing.T)
 		{ID: "reason", TurnID: "t", Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Text: chunk1 + "\n\n", Status: "running", ActivityOrder: 1},
 	}
 	m.Details["s"] = d
-	ui := n.NewTester(New(m, nil, "").View, 1180, 740)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1180, 740)
 	ui.Advance(time.Second)
 	if !ui.HasText("思考摘要") || !ui.HasText(chunk1) || !ui.HasText("正在思考") {
 		t.Fatalf("live reasoning should start expanded above 正在思考: %v", ui.Texts())
@@ -422,6 +431,7 @@ func TestStandaloneReasoningManualCollapseDuringStreamingRespected(t *testing.T)
 	}
 	d.Items[1].Text = chunk1 + "\n\n" + chunk2 + "\n\n"
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText(chunk1) || ui.HasText(chunk2) {
@@ -429,6 +439,7 @@ func TestStandaloneReasoningManualCollapseDuringStreamingRespected(t *testing.T)
 	}
 	d.Items[1].Status, d.Items[1].Final = "completed", true
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("思考摘要") || ui.HasText(chunk1) {
@@ -452,7 +463,8 @@ func TestStandaloneReasoningWithoutSummaryLeavesNoRow(t *testing.T) {
 		{ID: "reason", TurnID: "t", Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Text: " \n\t ", Status: "running", ActivityOrder: 1},
 	}
 	m.Details["s"] = d
-	ui := n.NewTester(New(m, nil, "").View, 1180, 740)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1180, 740)
 	ui.Advance(time.Second)
 	if !ui.HasText("正在思考") || ui.HasText("思考摘要") {
 		t.Fatalf("whitespace-only running reasoning should show only 正在思考: %v", ui.Texts())
@@ -461,6 +473,7 @@ func TestStandaloneReasoningWithoutSummaryLeavesNoRow(t *testing.T) {
 	d.Turns[0].Status = domain.ExecutionCompleted
 	d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "t", Kind: "assistant", Text: "已完成。", Final: true})
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("思考摘要") || ui.HasText("正在思考") || !ui.HasText("已完成。") {
@@ -504,6 +517,7 @@ func TestToolGroupRespectsCollapsePreferenceAndStreamsWhenExpanded(t *testing.T)
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1180, 740)
+	v.Sync()
 	ui.Advance(200 * time.Millisecond)
 
 	// Tool call + streaming reasoning arrive while CollapseLatestTools is enabled.
@@ -512,6 +526,7 @@ func TestToolGroupRespectsCollapsePreferenceAndStreamsWhenExpanded(t *testing.T)
 		domain.Item{ID: "r1", TurnID: "t", Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Text: chunk1 + "\n\n\n", Status: "running", ActivityOrder: 2},
 	)
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(200 * time.Millisecond)
 
@@ -544,6 +559,7 @@ func TestToolGroupRespectsCollapsePreferenceAndStreamsWhenExpanded(t *testing.T)
 	// Next chunk streams into the open tool group with intermediate newlines restored.
 	d.Items[2].Text = chunk1 + "\n\n\n" + chunk2 + "\n\n\n"
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(32 * time.Millisecond)
 	if ui.HasText(chunk2) {
@@ -601,7 +617,8 @@ func TestReasoningSummaryRendersMarkdown(t *testing.T) {
 			{ID: "reason", TurnID: "t", Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Text: "正在核对 **未闭合加粗", Status: "running", ActivityOrder: 2},
 		}
 		m.Details["s"] = d
-		ui := n.NewTester(New(m, nil, "").View, 1100, 720)
+		v := New(m, nil, "")
+		ui := n.NewTester(v.View, 1100, 720)
 		ui.Advance(time.Second)
 		if !ui.HasText("正在核对 未闭合加粗") || ui.HasText("**未闭合加粗") {
 			t.Fatalf("streaming reasoning should heal unclosed markdown instead of showing raw syntax: %v", ui.Texts())
@@ -609,6 +626,7 @@ func TestReasoningSummaryRendersMarkdown(t *testing.T) {
 		d.Items[2].Text = "已完成 **关键路径** 与 `transcript.go` 检查。"
 		d.Items[2].Status, d.Items[2].Final = "completed", true
 		m.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		if !ui.HasText("已完成 关键路径 与 transcript.go 检查。") || ui.HasText("**关键路径**") || ui.HasText("`transcript.go`") {
@@ -629,16 +647,19 @@ func TestFileAndMCPToolsKeepTheExpandedRowsConcise(t *testing.T) {
 	}
 	m.Details["s"] = d
 	v := New(m, nil, "")
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Children(func() {
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, item := range d.Items {
-				n.Column(c.Key(item.ID)).FillWidth().Children(func() { v.item(c, c.Theme(), item) })
+				n.Column().Key(item.ID).Style(s.Width(s.Fill)).Children(func() { v.item(c.Theme(), item) })
 			}
 		})
 	}, 620, 540)
 	if err := ui.Click("编辑 main.go"); err != nil {
 		t.Fatal(err, ui.Texts())
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("文件补丁：/workspace/main.go"); !ok || slices.Contains(ui.Texts(), "/workspace/main.go") {
 		t.Fatal("file name remained an extra row", ui.Texts())
@@ -669,15 +690,17 @@ func TestCommandAndToolDisclosureShareTheSameHeadingGeometry(t *testing.T) {
 	} {
 		v := New(layoutModel(), nil, "")
 		v.Model.Collapsed[v.commandOutputKey(item.ID, "")] = true
-		ui := n.NewTester(func(c *n.Context) {
-			n.Column(c).Fill().Padding(12).Children(func() { v.item(c, c.Theme(), item) })
+		ui := n.NewTester(func() {
+			c := n.Current()
+			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12)).Children(func() { v.item(c.Theme(), item) })
 		}, 620, 300)
 		heading, ok := ui.Find("Read report")
 		if !ok || i > 0 && reference != heading {
 			t.Fatalf("tool and command heading differ: ordinary=%+v command=%+v", reference, heading)
 		}
 		reference = heading
-		ui.Move(heading.X+heading.W-2, heading.Y+heading.H/2)
+		ui.MoveTo(n.Point{X: heading.X + heading.W - 2, Y: heading.Y + heading.H/2})
+		v.Sync()
 		ui.Advance(200 * time.Millisecond)
 		if err := ui.Click("Read report"); err != nil {
 			t.Fatal(err)

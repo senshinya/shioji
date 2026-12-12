@@ -2,31 +2,43 @@ package ui
 
 import (
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/app"
 	"shioji/internal/domain"
-	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestMarkdownContextMenuHitsExactCompletedLink(t *testing.T) {
 	var chosen string
-	options := markdown.Options{ShareSelection: true, LinkContextMenu: func(menu *n.Menu, dest string) {
-		if menu.Item("Forward").Chosen() {
+	const source = "[First](http://localhost:3000/a) and [Second](http://192.168.1.2:8080/b?q=1#part)"
+	decorateSig := n.NewSignal((*markdown.RangeDecoration)(nil))
+	options := markdown.Options{ShareSelection: true, DecorateRange: decorateSig.Get, LinkMenu: func(menu *n.Menu, dest string) {
+		menu.Item("Forward").OnClick(func() {
 			chosen = dest
-		}
+		})
 	}}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Padding(20).Selectable().Children(func() {
-			markdown.View(c, "[First](http://localhost:3000/a) and [Second](http://192.168.1.2:8080/b?q=1#part)", &options).FillWidth()
+	ui := n.NewTester(func() {
+		n.Current().SetMenuPresentation(n.PopoverMenus)
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20)).Selectable().Children(func() {
+			markdown.View(source, &options).Style(s.Width(s.Fill))
 		})
 	}, 500, 160)
-	if err := ui.RightClick("Second"); err != nil {
-		t.Fatal(err)
+	var boxes []n.Rect
+	start := strings.Index(source, "Second")
+	decorateSig.Set(&markdown.RangeDecoration{Start: start, End: start + len("Second"), Draw: func(_ *n.Painter, r n.Rect) { boxes = append(boxes, r) }})
+	ui.Frame()
+	if len(boxes) == 0 {
+		t.Fatal("missing Second link glyph bounds")
 	}
-	if err := ui.ChooseMenuItem("Forward"); err != nil {
+	decorateSig.Set(nil)
+	ui.Frame()
+	hit := boxes[0]
+	ui.RightClickAt(n.Point{X: hit.X + hit.W/2, Y: hit.Y + hit.H/2})
+	if err := ui.Click("Forward"); err != nil {
 		t.Fatal(err)
 	}
 	if chosen != "http://192.168.1.2:8080/b?q=1#part" {
@@ -61,8 +73,9 @@ func TestForwardLinkContextUsesOwningSessionAcrossMessageKinds(t *testing.T) {
 			controller := app.NewController("")
 			v := New(m, controller, "")
 			ui := n.NewTester(v.View, 1240, 820)
+			v.Sync()
 			ui.Advance(time.Second)
-			if v.md.LinkContextMenu == nil {
+			if v.md.LinkMenu == nil {
 				t.Fatalf("source binding missing: session=%+v workspace=%s device=%s", m.Details[m.SessionID].Session, m.WorkspaceConnection("wb"), m.ConnectionDeviceID("air"))
 			}
 			if kind == "tool" {
@@ -81,13 +94,13 @@ func TestForwardLinkContextUsesOwningSessionAcrossMessageKinds(t *testing.T) {
 			if !ok {
 				t.Fatal("URL glyph missing", ui.Texts())
 			}
-			ui.RightClickAt(r.X+4, r.Y+r.H/2)
+			ui.RightClickAt(n.Point{X: r.X + 4, Y: r.Y + r.H/2})
 
-			if !slices.Contains(ui.Menu(), "端口转发并打开") {
+			if !ui.HasText("端口转发并打开") {
 				t.Fatal("missing forwarding context action", ui.Menu(), ui.Texts())
 			}
 			m.WorkspaceID = "w" // navigation intent cannot change the displayed session's owner.
-			if err := ui.ChooseMenuItem("端口转发并打开"); err != nil {
+			if err := ui.Click("端口转发并打开"); err != nil {
 				t.Fatal(err)
 			}
 			job := welcomeJob(t, controller, "$forward.create")
@@ -99,8 +112,8 @@ func TestForwardLinkContextUsesOwningSessionAcrossMessageKinds(t *testing.T) {
 				controller.Jobs <- app.Job{Method: "test-queued"}
 			}
 			m.Error = ""
-			ui.RightClickAt(r.X+4, r.Y+r.H/2)
-			if err := ui.ChooseMenuItem("端口转发并打开"); err != nil {
+			ui.RightClickAt(n.Point{X: r.X + 4, Y: r.Y + r.H/2})
+			if err := ui.Click("端口转发并打开"); err != nil {
 				t.Fatal(err)
 			}
 			if m.Error == "" {

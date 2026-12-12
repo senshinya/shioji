@@ -20,15 +20,16 @@ func TestConversationFileLinkHasDirectSaveAndOpenActions(t *testing.T) {
 			m.Details["s"] = d
 			v := New(m, app.NewController(t.TempDir()), "")
 			ui := n.NewTester(v.View, 1240, 820)
+			v.Sync()
 			ui.Advance(time.Second)
 			r, _ := ui.Find("项目文档")
-			ui.RightClickAt(r.X+4, r.Y+r.H/2)
+			ui.RightClickAt(n.Point{X: r.X + 4, Y: r.Y + r.H/2})
 			for _, label := range []string{"另存为…", "用默认应用打开", "复制链接"} {
-				if !slices.Contains(ui.Menu(), label) {
-					t.Fatal("missing link action", label, ui.Menu())
+				if _, ok := ui.Find(label); !ok && !slices.Contains(ui.Menu(), label) {
+					t.Fatal("missing link action", label, ui.Menu(), ui.Texts())
 				}
 			}
-			if err := ui.ChooseMenuItem(action); err != nil {
+			if err := ui.Click(action); err != nil {
 				t.Fatal(err)
 			}
 			if v.fileLink == nil || v.fileLink.path != "docs/review.md" || v.fileLink.session != "s" || v.fileLink.workspace != "w" {
@@ -42,11 +43,11 @@ func TestExplicitDefaultFileOpenUsesCachedTextAndNeverExecutableMIME(t *testing.
 	for _, name := range []string{"main.go", "notes.md", "payload.command", "payload.scpt", "payload.jar"} {
 		t.Run(name, func(t *testing.T) {
 			v := New(layoutModel(), nil, "")
-			var services n.Services
-			ui := n.NewTester(func(c *n.Context) { services = c.Services(); v.View(c) }, 1240, 820)
-			s := &fileLinkState{action: fileLinkOpen, session: "s", workspace: "w", epoch: v.Model.ConnectionEpoch, path: "/device/" + name, services: services, result: &app.LinkedFile{Path: "/private/cache/" + name, Resource: domain.FileResource{Name: name, MIME: "text/plain"}}}
+			ui := n.NewTester(v.View, 1240, 820)
+			s := &fileLinkState{action: fileLinkOpen, session: "s", workspace: "w", epoch: v.Model.ConnectionEpoch, path: "/device/" + name, result: &app.LinkedFile{Path: "/private/cache/" + name, Resource: domain.FileResource{Name: name, MIME: "text/plain"}}}
 			v.fileLink = s
 			v.openLinkedFile(s)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			urls := ui.OpenedURLs()
@@ -79,11 +80,11 @@ func TestLocalConversationWebLinksHaveContextActions(t *testing.T) {
 			if !ok {
 				t.Fatal("missing link")
 			}
-			ui.RightClickAt(r.X+4, r.Y+r.H/2)
-			if !slices.Contains(ui.Menu(), "另存为…") {
-				t.Fatal("web link has no save action", ui.Menu())
+			ui.RightClickAt(n.Point{X: r.X + 4, Y: r.Y + r.H/2})
+			if _, ok := ui.Find("另存为…"); !ok && !slices.Contains(ui.Menu(), "另存为…") {
+				t.Fatal("web link has no save action", ui.Menu(), ui.Texts())
 			}
-			if err := ui.ChooseMenuItem("用默认应用打开"); err != nil {
+			if err := ui.Click("用默认应用打开"); err != nil {
 				t.Fatal(err)
 			}
 			urls := ui.OpenedURLs()
@@ -101,6 +102,7 @@ func TestPlainFileURLNeverOpensRemotePathOnControllingMac(t *testing.T) {
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("file:///device/notes.md"); err != nil {
 		t.Fatal(err)

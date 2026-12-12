@@ -28,13 +28,15 @@ func TestLateCommandFailureDoesNotReplaceAnAcceptedSend(t *testing.T) {
 			if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "submission", SessionID: id, Session: &session, Operation: &op, Item: &item}); err != nil {
 				t.Fatal(err)
 			}
+			v.Sync()
 			ui.Frame()
 			before, visible := ui.Find("用户消息气泡")
 			composer, composerVisible := ui.Find("消息编辑器")
 			motion := v.sent
 			started := motion.started
 			job.Apply(v.Model, nil, errors.New("command receipt lost"))
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 			if v.Model.UncertainSubmissions[in.OperationID] || ui.HasText("消息是否送达仍待确认") || ui.HasText("发送结果待核实") {
 				t.Fatal("a late command error hid the owning worker's accepted receipt")
 			}
@@ -74,7 +76,8 @@ func TestSendReceiptHandoffKeepsNativeRows(t *testing.T) {
 									v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, session)
 								}
 								job.Apply(v.Model, ack, nil)
-								ui.Frame()
+								v.Sync()
+								ui.Render()
 							}
 							if !eventFirst {
 								accept()
@@ -100,7 +103,8 @@ func TestSendReceiptHandoffKeepsNativeRows(t *testing.T) {
 							if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "submission", SessionID: id, Session: &session, Item: &item, Turn: &turn, Operation: &op}); err != nil {
 								t.Fatal(err)
 							}
-							ui.Frame()
+							v.Sync()
+							ui.Render()
 							after, ok := ui.Find("用户消息气泡")
 							nextComposer, _ := ui.Find("消息编辑器")
 							copyAfter, _ := ui.Find("复制消息")
@@ -149,17 +153,19 @@ func TestHomeConfirmationBeforeHistoryKeepsTheMovingPreview(t *testing.T) {
 	if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "submission", SessionID: session.ID, Session: &session, Operation: &op}); err != nil {
 		t.Fatal(err)
 	}
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 	after, ok := ui.Find("用户消息气泡")
 	if !ok || after != before || !ui.HasText("进行中") {
 		t.Fatal("confirmation removed the preview before history arrived", before, after)
 	}
 	ui.Advance(200 * time.Millisecond)
-	ui.Frame() // Sample both sides of hydration at the same animation time.
+	ui.Render() // Sample both sides of hydration at the same animation time.
 	before, _ = ui.Find("用户消息气泡")
 	item := domain.Item{ID: "input:" + in.OperationID, TurnID: "next-turn", Kind: "user", Text: in.Text, Final: true}
 	v.Model.Details[session.ID] = domain.SessionDetail{Session: session, Items: []domain.Item{item}, Turns: []domain.Turn{{ID: "next-turn", Status: domain.ExecutionRunning}}}
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 	after, ok = ui.Find("用户消息气泡")
 	if !ok || after != before {
 		t.Fatal("history loading restarted the moving preview", before, after)
@@ -171,6 +177,7 @@ func TestSameJournalReconnectKeepsNativeSendUntilReceipt(t *testing.T) {
 	m := v.Model
 	m.Snapshot.DeviceID, m.Snapshot.Generation = "device", "journal"
 	job := sendFromFixture(t, v, ui)
+	v.Sync()
 	ui.Advance(100 * time.Millisecond)
 	motion := v.sent
 	if motion == nil {
@@ -179,9 +186,11 @@ func TestSameJournalReconnectKeepsNativeSendUntilReceipt(t *testing.T) {
 	started := motion.started
 	before, shown := ui.Find("用户消息气泡")
 	m.Connected, m.ConnectionEpoch = false, ""
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 	m.Connected, m.ConnectionEpoch = true, "second"
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 	in := job.Input.(domain.Submission)
 	items := m.Details[in.SessionID]
 	session := items.Session
@@ -191,7 +200,8 @@ func TestSameJournalReconnectKeepsNativeSendUntilReceipt(t *testing.T) {
 	if err := m.ApplyEvent(domain.Event{Sequence: m.Sequence + 1, Type: "submission", SessionID: in.SessionID, Session: &session, Item: &item, Turn: &turn, Operation: &receipt}); err != nil {
 		t.Fatal(err)
 	}
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 	after, stillShown := ui.Find("用户消息气泡")
 	if !shown || !stillShown || before != after || v.sent != motion || v.sent.started != started {
 		t.Fatal("same-journal reconnect moved the outgoing message or restarted the animation", before, after)

@@ -32,6 +32,10 @@ var (
 // height deltas without interrupting an in-flight parent ease.
 var activeContentHeight *ContentHeight
 
+// CurrentContentHeight returns the innermost enclosing ContentHeight while its
+// children are being mounted, or nil outside an AnimatedContentHeight builder.
+func CurrentContentHeight() *ContentHeight { return activeContentHeight }
+
 // ContentHeight owns an element's animated layout height, transitioning smoothly
 // between clipped animated height and synchronous natural flow without rebuilding
 // children during animation.
@@ -75,10 +79,10 @@ func (h *ContentHeight) OnDelta(fn func(float32)) *ContentHeight {
 // Pending reports reactively whether h is currently mid-transition and has not
 // yet caught up to its measured natural height.
 func (h *ContentHeight) Pending() bool {
-	if h == nil || h.isNaturalFlow == nil {
+	if h == nil || h.anim == nil {
 		return false
 	}
-	if h.isNaturalFlow.Get() {
+	if h.wasNaturalFlow {
 		return false
 	}
 	nat := h.natural.Get()

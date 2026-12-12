@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -15,18 +16,20 @@ import (
 func runningCaptionFixture(kind string) (*View, *n.Tester) {
 	v := toolTailFixture(1)
 	v.runningGroup = "tools"
-	ui := n.NewTester(func(c *n.Context) {
+	ui := n.NewTester(func() {
+		c := n.Current()
 		if v.runningProgress == nil {
 			v.runningProgress = &runningProgress{started: c.Now(), label: "进行中"}
 		}
-		n.Column(c).Fill().Padding(16).Background(c.Theme().Background).Children(func() {
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Background(s.Palette.Background)).Children(func() {
 			if kind == "tools" {
-				v.toolGroupTitle(c, c.Theme(), transcriptRow{group: "tools", count: 1, item: domain.Item{TurnID: "t"}}, 0)
+				v.toolGroupTitle(c.Theme(), transcriptRow{group: "tools", count: 1, item: domain.Item{TurnID: "t"}}, 0)
 			} else {
-				v.progressStatus(c, c.Theme(), runningActivity{label: v.runningProgress.label, started: v.Model.Details["s"].Turns[0].StartedAt}, v.runningProgress)
+				v.progressStatus(c.Theme(), runningActivity{label: v.runningProgress.label, started: v.Model.Details["s"].Turns[0].StartedAt}, v.runningProgress)
 			}
 		})
 	}, 600, 80)
+	v.Sync()
 	ui.Advance(time.Second)
 	return v, ui
 }
@@ -44,6 +47,7 @@ func TestConversationProgressMovesSmoothlyAsReplyGrows(t *testing.T) {
 	}
 	d.Items[0].Text += "\n\n" + strings.Repeat("新增回复内容。\n\n", 3)
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	first, _ := ui.Find("回复信息")
 	if math.Abs(float64(first.Y-before.Y)) > 1 {
@@ -69,7 +73,8 @@ func TestConversationProgressMovesSmoothlyWhenToolIsAdded(t *testing.T) {
 	d := v.Model.Details["s"]
 	d.Items = append(d.Items, domain.Item{ID: "second", TurnID: "t", Kind: "tool", Presentation: "command", Name: "go vet ./...", Text: "checking", Status: "running"})
 	v.Model.Details["s"] = d
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 	first, _ := ui.Find("工具组运行状态")
 	if math.Abs(float64(first.Y-before.Y)) > 1 {
 		t.Fatal("new tool immediately jumps the live summary", before, first)
@@ -96,6 +101,7 @@ func TestConversationProgressMovesSmoothlyWhenFirstToolArrives(t *testing.T) {
 	d.Items = d.Items[:1]
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1200, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	before, ok := ui.Find("进行中状态")
 	if !ok {
@@ -103,7 +109,8 @@ func TestConversationProgressMovesSmoothlyWhenFirstToolArrives(t *testing.T) {
 	}
 	d.Items = append(d.Items, domain.Item{ID: "first", TurnID: "t", Kind: "tool", Presentation: "command", Name: "go vet ./...", Text: "checking", Status: "running"})
 	v.Model.Details["s"] = d
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 	first, ok := ui.Find("进行中状态")
 	if !ok || first.H < before.H-1 {
 		t.Fatalf("running progress is missing or clipped when the first tool arrives: %v", first)
@@ -207,8 +214,12 @@ func TestConversationProgressCaptionCrossfadesAndMovesClockSmoothly(t *testing.T
 			v, ui := runningCaptionFixture(kind)
 			before, _ := ui.Find("运行时长")
 			v.runningProgress.label = "正在执行命令"
-			ui.Frame()
-			ui.Advance(180 * time.Millisecond)
+			capRev := v.runningProgress.ensureCaptionRev()
+			capRev.Set(capRev.Peek() + 1)
+			v.Sync()
+			ui.Render()
+			// Advance(d) adds a trailing 16ms Frame; 164ms reaches exact 180ms caption delay.
+			ui.Advance(164 * time.Millisecond)
 			first, _ := ui.Find("运行时长")
 			ui.Advance(60 * time.Millisecond)
 			middle, _ := ui.Find("运行时长")
@@ -220,6 +231,8 @@ func TestConversationProgressCaptionCrossfadesAndMovesClockSmoothly(t *testing.T
 			r, _ := ui.Find("正在执行命令")
 			firstPixels, middlePixels, endPixels, remaining := captionCrossfadeInk(ui, r, func() {
 				v.runningProgress.label = "正在执行工具"
+				capRev := v.runningProgress.ensureCaptionRev()
+				capRev.Set(capRev.Peek() + 1)
 			})
 			if endPixels < 500 || firstPixels > endPixels/10 || middlePixels < 100 || remaining < 100 {
 				t.Fatal("conversation phase text replaces immediately", firstPixels, endPixels)

@@ -28,7 +28,7 @@ func TestSidebarReloadKeepsSelectionAndDraftAndTargetsClickedSession(t *testing.
 	if err := ui.RightClick("Other conversation"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ui.ChooseMenuItem("重新加载"); err != nil {
+	if err := ui.Click("重新加载"); err != nil {
 		t.Fatal(err)
 	}
 	var found bool
@@ -89,7 +89,7 @@ func TestSidebarReloadDisabledForBusyOfflineAndOldWorkers(t *testing.T) {
 			if err := ui.RightClick("Layout"); err != nil {
 				t.Fatal(err)
 			}
-			_ = ui.ChooseMenuItem("重新加载")
+			_ = ui.Click("重新加载")
 			for len(c.Jobs) > 0 {
 				if job := <-c.Jobs; job.Method == "session.reload" {
 					t.Fatal("disabled reload executed")
@@ -112,7 +112,7 @@ func TestSidebarReloadUncertainDeliveryOnlyQueriesOriginalOperation(t *testing.T
 	v := New(m, c, "")
 	ui := n.NewTester(v.View, 1440, 900)
 	ui.RightClick("Layout")
-	ui.ChooseMenuItem("重新加载")
+	ui.Click("重新加载")
 	job := historyJob(t, v, "session.reload")
 	job.Apply(m, nil, errors.New("connection lost before receipt"))
 	pending := v.sessionReloads[s.ID]
@@ -161,7 +161,7 @@ func TestSidebarReloadUsesWorkspaceOwningDevice(t *testing.T) {
 	if err := ui.RightClick(s.Title); err != nil {
 		t.Fatal(err)
 	}
-	if err := ui.ChooseMenuItem("重新加载"); err != nil {
+	if err := ui.Click("重新加载"); err != nil {
 		t.Fatal(err)
 	}
 	job := historyJob(t, v, "session.reload")

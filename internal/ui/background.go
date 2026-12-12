@@ -170,7 +170,7 @@ func (v *View) backgroundSwitch(t *n.Theme, key string, state *app.DeviceState, 
 
 		frame := n.Column().Key("message").Style(s.Width(s.Fill), s.Overflow(s.Clip)).Label("后台服务详情")
 		animatedContentHeight(frame, func() bool { return readSnap().message != "" }, 180*time.Millisecond, func() {
-			n.Column().Style(s.Width(s.Fill), s.Gap(4), disclosureStyle(160*time.Millisecond)).Children(func() {
+			n.Column().Style(s.Width(s.Fill), s.Gap(4), fadeStyle(160*time.Millisecond)).Children(func() {
 				n.Text(retainedMsg).Style(s.Width(s.Fill), s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted)).
 					ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 				n.Show(func() bool {

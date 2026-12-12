@@ -21,6 +21,7 @@ func TestContextChangeRefreshesPreviouslyNonGitComposerAndExposesConfirmation(t 
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1100, 680)
 	feedbackJob(t, v, "git.status").Apply(m, json.RawMessage(`{}`), nil)
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("选择分支") {
 		t.Fatal("the initial non-Git session shows a branch")
@@ -32,13 +33,16 @@ func TestContextChangeRefreshesPreviouslyNonGitComposerAndExposesConfirmation(t 
 	if err := m.ApplyEvent(domain.Event{Sequence: 1, Type: "session", SessionID: "s", Session: &session}); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Frame()
 	status := json.RawMessage(`{"applicable":true,"branch":"main","head":"abcdef1234","branches":["main"]}`)
 	feedbackJob(t, v, "git.status").Apply(m, status, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	feedbackClick(t, ui, "选择分支")
 	feedbackJob(t, v, "git.status").Apply(m, status, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	feedbackClick(t, ui, "确认当前分支")
@@ -58,6 +62,7 @@ func TestBackgroundBranchReadDoesNotRepeatTheSameFailure(t *testing.T) {
 	ui := n.NewTester(v.View, 1100, 680)
 	failed := historyJob(t, v, "git.status")
 	failed.Apply(m, nil, errors.New("Git:  (exec: WaitDelay expired before I/O complete)"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("弹出消息") {
@@ -77,6 +82,7 @@ func TestFirstBranchReadFailureCanBeRetriedInPlace(t *testing.T) {
 	ui := n.NewTester(v.View, 1100, 680)
 	failed := historyJob(t, v, "git.status")
 	failed.Apply(m, nil, errors.New("context deadline exceeded"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if !ui.HasText("无法读取分支") || ui.HasText("弹出消息") {
@@ -94,6 +100,7 @@ func TestFirstBranchReadFailureCanBeRetriedInPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	retry.Apply(m, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if ui.HasText("无法读取分支") || !ui.HasText("选择分支") {
@@ -113,6 +120,7 @@ func TestHomeSendWithoutGitChoiceDoesNotStickOnCheckingBranch(t *testing.T) {
 	ui := n.NewTester(v.View, 1100, 680)
 	_ = historyJob(t, v, "git.status") // Keep git.status in flight.
 	v.sendMessage(false)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if ui.HasText("正在核对当前分支") {
@@ -140,6 +148,7 @@ func TestRemoteWorkspaceGitStatusClearsFeedbackWaitAndSurvivesDeviceSwitch(t *te
 		t.Fatalf("git.status routed to wrong device: %+v", remoteGit)
 	}
 	v.sendMessage(false)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if !ui.HasText("正在核对当前分支") {
@@ -149,6 +158,7 @@ func TestRemoteWorkspaceGitStatusClearsFeedbackWaitAndSurvivesDeviceSwitch(t *te
 	m.WorkspaceID = "w"
 	m.ActiveConnection = "local"
 	m.RefreshDevices()
+	v.Sync()
 	ui.Frame()
 	// Remote git.status completes while viewing local; its device epoch still matches.
 	body, err := json.Marshal(domain.GitStatus{Applicable: true, Repository: "/srv/repo", Branch: "main", Head: "abcdef1234", Branches: []string{"main"}})
@@ -166,6 +176,7 @@ func TestRemoteWorkspaceGitStatusClearsFeedbackWaitAndSurvivesDeviceSwitch(t *te
 	m.WorkspaceID = "wb"
 	m.ActiveConnection = "air"
 	m.RefreshDevices()
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if ui.HasText("正在核对当前分支") || !ui.HasText("选择分支") {
@@ -186,6 +197,7 @@ func TestGitStatusDisconnectAndReconnectDoesNotStickOnCheckingBranch(t *testing.
 	ui := n.NewTester(v.View, 1100, 680)
 	staleGit := historyJob(t, v, "git.status")
 	v.sendMessage(false)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if !ui.HasText("正在核对当前分支") {
@@ -197,6 +209,7 @@ func TestGitStatusDisconnectAndReconnectDoesNotStickOnCheckingBranch(t *testing.
 		p.ConnectionEpoch = ""
 		p.ConnectionPhase = app.ConnectionReconnecting
 	})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if ui.HasText("正在核对当前分支") {
@@ -207,6 +220,7 @@ func TestGitStatusDisconnectAndReconnectDoesNotStickOnCheckingBranch(t *testing.
 		p.ConnectionEpoch = "b2"
 		p.ConnectionPhase = app.ConnectionIdle
 	})
+	v.Sync()
 	ui.Frame()
 	freshGit := historyJob(t, v, "git.status")
 	if freshGit.ConnectionEpoch != "b2" {
@@ -222,6 +236,7 @@ func TestGitStatusDisconnectAndReconnectDoesNotStickOnCheckingBranch(t *testing.
 		t.Fatal(err)
 	}
 	freshGit.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if ui.HasText("正在核对当前分支") || !ui.HasText("选择分支") {
@@ -243,12 +258,14 @@ func TestGitStatusFailureAfterSendWaitShowsErrorAndClearsWait(t *testing.T) {
 	ui := n.NewTester(v.View, 1100, 680)
 	failed := historyJob(t, v, "git.status")
 	v.sendMessage(false)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if !ui.HasText("正在核对当前分支") {
 		t.Fatalf("expected checking branch caption while waiting: %v", ui.Texts())
 	}
 	failed.Apply(m, nil, errors.New("context deadline exceeded"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if ui.HasText("正在核对当前分支") || !ui.HasText("无法读取分支") || !ui.HasText("重新读取分支") {
@@ -276,6 +293,7 @@ func TestCachedHomeBranchReadFailureOffersRetryBeforeSending(t *testing.T) {
 	ui := n.NewTester(v.View, 1100, 680)
 	failed := feedbackJob(t, v, "git.status")
 	failed.Apply(m, nil, &protocol.RemoteError{Message: "open /Users/test/Downloads/repo: operation not permitted"})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if !ui.HasText("无法读取分支") || !ui.HasText("重新读取分支") {
@@ -287,6 +305,7 @@ func TestCachedHomeBranchReadFailureOffersRetryBeforeSending(t *testing.T) {
 		t.Fatalf("retry changed the owning workspace: %+v", retry)
 	}
 	retry.Apply(m, json.RawMessage(`{"applicable":true,"repository":"/Users/test/Downloads/repo","branch":"main","branches":["main"]}`), nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if ui.HasText("无法读取分支") || !ui.HasText("选择分支") || m.GitEpochs["workspace:w"] != "a" {
@@ -309,6 +328,7 @@ func TestHomeSendRetriesFailedBranchReadWithoutSubmittingStaleChoice(t *testing.
 	v := New(m, c, "")
 	ui := n.NewTester(v.View, 1100, 680)
 	feedbackJob(t, v, "git.status").Apply(m, nil, &protocol.RemoteError{Message: "operation not permitted"})
+	v.Sync()
 	ui.Frame()
 	v.sendMessage(false)
 	retry := feedbackJob(t, v, "git.status")
@@ -326,6 +346,7 @@ func TestHomeSendRetriesFailedBranchReadWithoutSubmittingStaleChoice(t *testing.
 		}
 	}
 	retry.Apply(m, json.RawMessage(`{"applicable":true,"repository":"/repo","branch":"main","branches":["main"]}`), nil)
+	v.Sync()
 	ui.Frame()
 	if len(m.Pending) != 0 || m.Drafts[m.DraftKey()] != "keep this draft" {
 		t.Fatal("branch check automatically replayed the user's submission")

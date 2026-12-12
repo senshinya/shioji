@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -66,20 +67,27 @@ func TestNativeElapsedResetsInFooterAndToolHeader(t *testing.T) {
 				d.Items = []domain.Item{{ID: "initial", TurnID: "t", Kind: "user", Text: "原问题", SentAt: &start, Final: true}}
 				v.Model.Details["s"] = d
 				var font string
-				ui := n.NewTester(func(c *n.Context) {
+				rev := n.NewSignal(uint64(0))
+				ui := n.NewTester(func() {
+					c := n.Current()
 					font = c.Theme().Font
-					n.Column(c).Fill().Padding(20).Background(c.Theme().Background).Children(func() {
-						if header {
-							v.runningGroup = "current-group"
-							v.runningProgress = v.progressFor(c, d.Turns[0])
-							v.toolGroupTitle(c, c.Theme(), transcriptRow{group: "current-group", count: 1, item: domain.Item{TurnID: "t"}}, 0)
-						} else {
-							v.turnFooter(c, c.Theme(), d.Turns[0])
-						}
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Background(s.Palette.Background)).Children(func() {
+						n.DynamicOn(func() uint64 { return rev.Get() + v.transcriptRev("s").Get() }, func(_ uint64) {
+							turn := v.Model.Details["s"].Turns[0]
+							if header {
+								v.runningGroup = "current-group"
+								v.runningProgress = v.progressFor(turn)
+								v.toolGroupTitle(c.Theme(), transcriptRow{group: "current-group", count: 1, item: domain.Item{TurnID: "t"}}, 0)
+							} else {
+								v.turnFooter(c.Theme(), turn)
+							}
+						})
 					})
 				}, 620, 110)
 				ui.SetDark(dark)
 				start = ui.Now().Add(-10 * time.Minute)
+				rev.Set(rev.Peek() + 1)
+				v.Sync()
 				ui.Frame()
 				clock, ok := ui.Find("运行时长")
 				if !ok {
@@ -90,12 +98,13 @@ func TestNativeElapsedResetsInFooterAndToolHeader(t *testing.T) {
 				accepted := ui.Now()
 				d.Items = append(d.Items, domain.Item{ID: "inserted", TurnID: "t", Kind: "user", Text: "继续插入", Status: "sent", SentAt: &accepted, Final: true})
 				v.Model.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 				ui.Advance(250 * time.Millisecond)
 				clock, _ = ui.Find("运行时长")
 				saveNativeSkillImage(t, ui, fmt.Sprintf("clock-header-%v-dark-%v-after.png", header, dark))
 				if header {
-					want, _ := n.ShapeText("0 秒", n.Font{Family: font, Size: 11, Weight: 400, Features: "tnum"}, 0).Size()
+					want := n.ShapeText("0 秒", s.Of(s.Font(font), s.FontSize(11), s.FontWeight(400), s.FontFeatures("tnum")), 0).Width
 					if diff := clock.W - want - 6; diff > .5 || diff < -.5 {
 						t.Error("compact header did not reset to zero seconds", clock.W, want+6)
 					}
@@ -104,6 +113,7 @@ func TestNativeElapsedResetsInFooterAndToolHeader(t *testing.T) {
 				}
 				ui.Advance(time.Second)
 				v.Model.ConnectionEpoch = "reconnected"
+				v.Sync()
 				ui.Frame()
 				if got := v.runningActivity(d.Turns[0]).started; got == nil || !got.Equal(accepted) {
 					t.Error("reconnect loses the accepted insertion's elapsed origin", got)
@@ -112,6 +122,7 @@ func TestNativeElapsedResetsInFooterAndToolHeader(t *testing.T) {
 					total := int64(600000)
 					d.Turns[0].Status, d.Turns[0].DurationMS = "completed", &total
 					v.Model.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 					ui.Advance(250 * time.Millisecond)
 					if !ui.HasText("用时 10分0秒") {

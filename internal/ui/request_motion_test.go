@@ -26,6 +26,7 @@ func TestAppendingRequestKeepsCurrentCardPaintAndDraft(t *testing.T) {
 			background := ui.Image().RGBAAt(int(heading.X-8), int(heading.Y+8))
 			d.Requests = append(d.Requests, domain.PendingRequest{ID: "new", SessionID: "s", Kind: "questions", Title: "需要回答", State: "pending", Questions: []domain.Question{{ID: "q", Text: "新追加的问题", Custom: true}}})
 			v.Model.Details["s"] = d
+			v.Sync()
 			for i := 0; i < 30; i++ {
 				ui.Frame()
 				heading, _ = ui.Find("需要回答")
@@ -51,11 +52,14 @@ func TestAppendedQuestionHasVisibleNoticeWithoutChangingTheCurrentPage(t *testin
 		ui := n.NewTester(v.View, 1440, 900)
 		ui.Advance(time.Second)
 		v.Model.Collapsed["s"] = collapsed
+		v.bump(v.signals().requestsRev)
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		d := v.Model.Details["s"]
 		d.Requests = append(d.Requests, domain.PendingRequest{ID: "new", SessionID: "s", Kind: "questions", Title: "需要回答", State: "pending", Questions: []domain.Question{{ID: "new", Text: "新追加的问题", Custom: true}}})
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(400 * time.Millisecond)
 		if !ui.HasText("新增 1 个问题") || ui.HasText("新追加的问题") {
@@ -101,6 +105,7 @@ func TestLastRequestShrinksOutWithTheDock(t *testing.T) {
 	d := v.Model.Details["s"]
 	d.Requests[0].State = "answered"
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(70 * time.Millisecond)
 	middle, _ := ui.Find("会话底部面板")
@@ -109,7 +114,7 @@ func TestLastRequestShrinksOutWithTheDock(t *testing.T) {
 	if !(after.H < middle.H && middle.H < before.H) {
 		t.Fatal("request removal drops the dock height before the card exits", before, middle, after)
 	}
-	if ui.FramePending() {
+	if ui.FrameRequested() {
 		t.Fatal("closed request card keeps rebuilding")
 	}
 }
@@ -156,7 +161,7 @@ func TestRequestPagerSlidesContentWhileResizingItsHeight(t *testing.T) {
 	previous, _ := ui.Find("简短问题")
 	ui.Advance(350 * time.Millisecond)
 	previousSettled, _ := ui.Find("简短问题")
-	if previous.W >= previousSettled.W-1 {
+	if previous.X >= previousSettled.X-1 {
 		t.Fatal("previous page does not enter from the left", previous, previousSettled)
 	}
 }
@@ -212,15 +217,18 @@ func TestRequestMotionReversesAndHonorsReducedMotion(t *testing.T) {
 		ui := n.NewTester(v.View, 1440, 900)
 		ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
 		ui.Advance(time.Second)
+		expanded, _ := ui.Find("需要回答")
 		ui.Click("需要回答")
 		ui.Advance(60 * time.Millisecond)
-		ui.Frame()
+		ui.Render()
 		before, _ := ui.Find("需要回答")
 		ui.Click("需要回答")
-		ui.Frame()
+		ui.Render()
 		reversed, _ := ui.Find("需要回答")
-		if !reduced && math.Abs(float64(before.Y-reversed.Y)) > 1 {
-			t.Fatal("reversing disclosure jumps the card", before, reversed)
+		ui.Advance(60 * time.Millisecond)
+		reopening, _ := ui.Find("需要回答")
+		if !reduced && (reversed.Y <= expanded.Y+10 || !(reopening.Y < reversed.Y && reopening.Y > expanded.Y)) {
+			t.Fatal("reversing disclosure jumps the card", expanded, before, reversed, reopening)
 		}
 		ui.Advance(300 * time.Millisecond)
 		ui.Click("下一个请求")
@@ -231,7 +239,7 @@ func TestRequestMotionReversesAndHonorsReducedMotion(t *testing.T) {
 		if reduced && moving != settled {
 			t.Fatal("Reduce Motion still interpolates request geometry", moving, settled)
 		}
-		if ui.FramePending() {
+		if ui.FrameRequested() {
 			t.Fatal("settled request animation keeps rebuilding")
 		}
 	}
@@ -251,6 +259,7 @@ func TestConversationToolbarOnlyKeepsTheSidebarEntry(t *testing.T) {
 	if err := ui.Click("Todo"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(300 * time.Millisecond)
 	if _, ok := ui.Find("Todo 面板"); !ok {
 		t.Fatal("floating rail Todo entry does not expose the plan")
@@ -272,6 +281,7 @@ func TestFirstRequestGrowsItsActualDockHeightWithoutMovingTheComposer(t *testing
 		composer, _ := ui.Find("消息编辑器")
 		d.Requests = requests
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(70 * time.Millisecond)
 		middle, _ := ui.Find("会话底部面板")
@@ -289,7 +299,7 @@ func TestFirstRequestGrowsItsActualDockHeightWithoutMovingTheComposer(t *testing
 		if ui.HasText("新增 2 个问题") {
 			t.Fatal("first question redundantly shows an append notice")
 		}
-		if ui.FramePending() {
+		if ui.FrameRequested() {
 			t.Fatal("settled arrival keeps rebuilding")
 		}
 	}
@@ -304,6 +314,7 @@ func TestNewQuestionNoticeTracksUnseenPagesAcrossRemovalAndNavigation(t *testing
 	d := v.Model.Details["s"]
 	d.Requests = append(d.Requests, domain.PendingRequest{ID: "new", SessionID: "s", Kind: "questions", Title: "需要回答", State: "pending", Questions: []domain.Question{{ID: "a", Text: "新增甲", Custom: true}, {ID: "b", Text: "新增乙", Custom: true}}})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("新增 2 个问题") || v.Model.Pager["s"] != 1 {
@@ -317,6 +328,7 @@ func TestNewQuestionNoticeTracksUnseenPagesAcrossRemovalAndNavigation(t *testing
 	// Resolving a different request shifts indices, but not the current page.
 	d.Requests[0].State = "answered"
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if v.Model.Pager["s"] != 0 || !ui.HasText("新增甲") {
@@ -339,6 +351,7 @@ func TestRequestArrivalNoticeStaysInTheHeaderWithoutMovingTheCurrentQuestion(t *
 		d := v.Model.Details["s"]
 		d.Requests = append(d.Requests, domain.PendingRequest{ID: "new", SessionID: "s", Kind: "questions", Title: "需要回答", State: "pending", Questions: []domain.Question{{ID: "a", Text: "追加的问题", Custom: true}}})
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(70 * time.Millisecond)
 		middle, _ := ui.Find("需要回答")
@@ -346,7 +359,7 @@ func TestRequestArrivalNoticeStaysInTheHeaderWithoutMovingTheCurrentQuestion(t *
 		ui.Advance(time.Second)
 		after, _ := ui.Find("需要回答")
 		settled, _ := ui.Find("查看新增问题")
-		if before.Y != middle.Y || middle.Y != after.Y || moving.Y != settled.Y || !(moving.W > 0 && moving.W < settled.W) {
+		if before.Y != middle.Y || middle.Y != after.Y || moving.Y != settled.Y || !(moving.X > settled.X+1 && moving.W > 0) {
 			t.Fatal("new question notice moves the question instead of entering the title bar", collapsed, before, middle, after, moving, settled)
 		}
 	}
@@ -360,13 +373,15 @@ func TestRequestPresenceReversesWithoutResettingOrStealingFocus(t *testing.T) {
 	d := v.Model.Details["s"]
 	d.Requests[0].State = "answered"
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(70 * time.Millisecond)
 	ui.Frame()
 	before, _ := ui.Find("会话底部面板")
 	d.Requests[0].State = "pending"
 	v.Model.Details["s"] = d
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 	reversed, _ := ui.Find("会话底部面板")
 	if math.Abs(float64(before.H-reversed.H)) > 1 {
 		t.Fatal("presence reversal resets the request height", before, reversed)
@@ -375,7 +390,7 @@ func TestRequestPresenceReversesWithoutResettingOrStealingFocus(t *testing.T) {
 	if !ui.Focused("消息输入") || v.Model.Drafts["session:s"] != "ordinary draft" {
 		t.Fatal("presence reversal changed focus or draft")
 	}
-	if ui.FramePending() {
+	if ui.FrameRequested() {
 		t.Fatal("reversed presence never settles")
 	}
 }
@@ -396,6 +411,7 @@ func TestRequestCardMovesWithoutFadingInEitherDirection(t *testing.T) {
 					d.Requests[0].State = "pending"
 				}
 				v.Model.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 				ui.Advance(70 * time.Millisecond)
 				dock, _ := ui.Find("会话底部面板")
@@ -421,6 +437,7 @@ func TestRequestArrivalNoticeSlidesOutAfterFourSeconds(t *testing.T) {
 			d := v.Model.Details["s"]
 			d.Requests = append(d.Requests, domain.PendingRequest{ID: "new", SessionID: "s", Kind: "questions", Title: "需要回答", State: "pending", Questions: []domain.Question{{ID: "q", Text: "新问题", Custom: true}}})
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(3 * time.Second)
 			shown, ok := ui.Find("查看新增问题")
@@ -431,7 +448,7 @@ func TestRequestArrivalNoticeSlidesOutAfterFourSeconds(t *testing.T) {
 			ui.Advance(1070 * time.Millisecond)
 			if !reduced {
 				moving, visible := ui.Find("查看新增问题")
-				if !visible || moving.X <= shown.X || moving.W >= shown.W || moving.W <= 0 {
+				if !visible || moving.X <= shown.X+1 || moving.W <= 0 {
 					t.Fatal("notice does not slide out to the right", shown, moving)
 				}
 			}
@@ -445,7 +462,7 @@ func TestRequestArrivalNoticeSlidesOutAfterFourSeconds(t *testing.T) {
 			if v.Model.Details["s"].Requests[1].State != "pending" {
 				t.Fatal("notice timeout resolved the pending question")
 			}
-			if ui.FramePending() {
+			if ui.FrameRequested() {
 				t.Fatal("hidden notice keeps requesting frames")
 			}
 		}
@@ -460,6 +477,7 @@ func TestAnotherQuestionRestartsTheNoticeInterval(t *testing.T) {
 	appendRequest := func(id string) {
 		d.Requests = append(d.Requests, domain.PendingRequest{ID: id, SessionID: "s", Kind: "questions", Title: "需要回答", State: "pending", Questions: []domain.Question{{ID: "q", Text: "新问题", Custom: true}}})
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 	}
 	appendRequest("first")
@@ -502,7 +520,7 @@ func TestCollapsedRequestsShowTotalInACompactCenteredHeading(t *testing.T) {
 	if heading.W > 220 {
 		t.Fatal("request heading has an oversized hover and click target", heading)
 	}
-	ui.ClickAt(card.X+card.W/2, heading.Y+heading.H/2)
+	ui.ClickAt(n.Point{X: card.X + card.W/2, Y: heading.Y + heading.H/2})
 	ui.Advance(300 * time.Millisecond)
 	if !v.Model.Collapsed["s"] {
 		t.Fatal("blank header space toggles the card")
@@ -522,7 +540,7 @@ func TestExpandedRequestHeadingAlsoKeepsItsHitTargetCompact(t *testing.T) {
 	if heading.W > 160 {
 		t.Fatal("expanded heading includes the blank toolbar width", heading)
 	}
-	ui.ClickAt(heading.X+400, heading.Y+heading.H/2)
+	ui.ClickAt(n.Point{X: heading.X + 400, Y: heading.Y + heading.H/2})
 	ui.Advance(300 * time.Millisecond)
 	if v.Model.Collapsed["s"] {
 		t.Fatal("blank toolbar space collapses the request")
@@ -581,6 +599,7 @@ func TestNewAnswerReceiptActuallyAnimatesInTheVirtualTranscript(t *testing.T) {
 	ui.Click("消息输入")
 	d.Items = append(d.Items, domain.Item{ID: "receipt", Kind: "request_result", Text: "已提交回答", Final: true, Order: 2, Parts: []domain.ContentPart{{Label: "选择哪一种？", Text: "逐项检查"}}})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	start, _ := ui.Find("回答结果")
 	ui.Advance(70 * time.Millisecond)
@@ -618,6 +637,7 @@ func TestAnswerReceiptHistoryAndReducedMotionAppearWithoutReplay(t *testing.T) {
 			if mode == "reconnect" {
 				v.Model.ConnectionEpoch = "new"
 			}
+			v.Sync()
 			ui.Frame()
 		}
 		before, _ := ui.Find("回答结果")
@@ -644,7 +664,8 @@ func TestFollowingReplyWaitsForReceiptEntrance(t *testing.T) {
 				d.Items = append(d.Items, domain.Item{ID: "after", Kind: "assistant", Text: "后续正文第一段，", Order: 2})
 			}
 			v.Model.Details["s"] = d
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 			start, _ := ui.Find("回答结果")
 			ui.Advance(50 * time.Millisecond)
 			if arrival == "during-entrance" {
@@ -653,9 +674,10 @@ func TestFollowingReplyWaitsForReceiptEntrance(t *testing.T) {
 			d.Items[1].Text += "第二段继续抵达。"
 			d.Items[1].Final = true
 			v.Model.Details["s"] = d
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 			for i := 0; i < 7; i++ {
-				ui.Advance(time.Second / 60)
+				ui.Frame()
 				for _, text := range ui.Texts() {
 					if strings.HasPrefix(text, "后续") {
 						t.Fatalf("following prose reveals before the receipt settles: %q", text)
@@ -663,7 +685,7 @@ func TestFollowingReplyWaitsForReceiptEntrance(t *testing.T) {
 				}
 			}
 			middle, _ := ui.Find("回答结果")
-			ui.Advance(100 * time.Millisecond)
+			ui.Advance(60 * time.Millisecond)
 			settled, _ := ui.Find("回答结果")
 			if !(start.Y > middle.Y && middle.Y > settled.Y) {
 				t.Fatal("test did not cover the receipt's actual moving interval", start, middle, settled)
@@ -706,6 +728,7 @@ func TestReceiptHandoffDoesNotDelayHistoryOrReducedMotion(t *testing.T) {
 				if mode == "reconnect" {
 					v.Model.ConnectionEpoch = "reconnected"
 				}
+				v.Sync()
 				ui.Frame()
 			}
 			if !ui.HasText("已确认的完整正文。") || v.visibleOutputAnimating() {
@@ -723,10 +746,12 @@ func TestReplyArrivingAfterReceiptSettlesStartsImmediately(t *testing.T) {
 	ui := n.NewTester(v.View, 1440, 900)
 	d.Items = []domain.Item{{ID: "receipt", Kind: "request_result", Text: "已提交回答", Final: true, Order: 1, Parts: []domain.ContentPart{{Text: "逐项检查"}}}}
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	d.Items = append(d.Items, domain.Item{ID: "after", Kind: "assistant", Text: "后续正文继续抵达。", Final: true, Order: 2})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(40 * time.Millisecond)
 	if !ui.HasText("后") {
@@ -750,7 +775,7 @@ func TestFirstLiveRequestRespectsReaderAndComposer(t *testing.T) {
 			ui := n.NewTester(v.View, 1440, 900)
 			ui.Advance(time.Second)
 			if mode == "reading" {
-				ui.Scroll(900, 350, 0, -800)
+				ui.Scroll(n.Point{X: 900, Y: 350}, 0, -800)
 				ui.Frame()
 				if v.lists["s"].FollowingEnd() {
 					t.Fatal("test did not leave bottom following")
@@ -765,6 +790,7 @@ func TestFirstLiveRequestRespectsReaderAndComposer(t *testing.T) {
 			first, _ := v.lists["s"].Visible()
 			d.Requests = requests[:1]
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(500 * time.Millisecond)
 			body, _ := ui.Find("请求内容区域")

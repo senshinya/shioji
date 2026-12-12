@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -24,46 +25,47 @@ func TestTranscriptStatusGlyphsAlignWithToolHeadingDot(t *testing.T) {
 			type sample struct {
 				name  string
 				green bool
-				draw  func(*n.Context, *n.Theme)
+				draw  func(*n.Theme)
 			}
 			samples := []sample{
-				{"折叠标题", true, func(c *n.Context, theme *n.Theme) { v.toolGroupTitle(c, theme, group, 0) }},
-				{"展开标题", false, func(c *n.Context, theme *n.Theme) {
+				{"折叠标题", true, func(theme *n.Theme) { v.toolGroupTitle(theme, group, 0) }},
+				{"展开标题", false, func(theme *n.Theme) {
 					open := group
 					open.toolReveal = 1
-					v.toolGroupTitle(c, theme, open, 0)
+					v.toolGroupTitle(theme, open, 0)
 				}},
-				{"组末状态", true, func(c *n.Context, theme *n.Theme) {
-					v.toolProgressLine(c, theme, "正在执行命令", nil, c.Now(), 1)
+				{"组末状态", true, func(theme *n.Theme) {
+					c := n.Current()
+					v.toolProgressLine(theme, "正在执行命令", nil, c.Now(), 1)
 				}},
-				{"独立状态", true, func(c *n.Context, theme *n.Theme) {
-					v.progressStatus(c, theme, runningActivity{label: "进行中"}, v.runningProgress)
+				{"独立状态", true, func(theme *n.Theme) {
+					v.progressStatus(theme, runningActivity{label: "进行中"}, v.runningProgress)
 				}},
-				{"正在压缩", true, func(c *n.Context, theme *n.Theme) { v.contextCompactionItem(c, theme, compaction) }},
-				{"压缩完成", false, func(c *n.Context, theme *n.Theme) {
+				{"正在压缩", true, func(theme *n.Theme) { v.contextCompactionItem(theme, compaction) }},
+				{"压缩完成", false, func(theme *n.Theme) {
 					done := compaction
 					done.Final, done.Status, done.Name = true, "completed", "上下文已压缩"
-					v.contextCompactionItem(c, theme, done)
+					v.contextCompactionItem(theme, done)
 				}},
-				{"压缩待确认", false, func(c *n.Context, theme *n.Theme) {
+				{"压缩待确认", false, func(theme *n.Theme) {
 					unknown := compaction
 					unknown.ID = "old-compact"
-					v.contextCompactionItem(c, theme, unknown)
+					v.contextCompactionItem(theme, unknown)
 				}},
-				{"Agent 活动", false, func(c *n.Context, theme *n.Theme) {
-					v.activityItem(c, theme, domain.Item{Kind: "activity", Presentation: "agents", Name: "启动 Agent"})
+				{"Agent 活动", false, func(theme *n.Theme) {
+					v.activityItem(theme, domain.Item{Kind: "activity", Presentation: "agents", Name: "启动 Agent"})
 				}},
-				{"等待工具", false, func(c *n.Context, theme *n.Theme) {
-					v.activityItem(c, theme, domain.Item{Kind: "activity", Presentation: "wait", Name: "等待 Tools"})
+				{"等待工具", false, func(theme *n.Theme) {
+					v.activityItem(theme, domain.Item{Kind: "activity", Presentation: "wait", Name: "等待 Tools"})
 				}},
-				{"搜索活动", false, func(c *n.Context, theme *n.Theme) {
-					v.activityItem(c, theme, domain.Item{Kind: "activity", Presentation: "search", Name: "Search files"})
+				{"搜索活动", false, func(theme *n.Theme) {
+					v.activityItem(theme, domain.Item{Kind: "activity", Presentation: "search", Name: "Search files"})
 				}},
-				{"目标续跑", false, func(c *n.Context, theme *n.Theme) {
-					v.activityItem(c, theme, domain.Item{Kind: "activity", Presentation: domain.GoalContinuationPresentation, Name: "目标自动续跑"})
+				{"目标续跑", false, func(theme *n.Theme) {
+					v.activityItem(theme, domain.Item{Kind: "activity", Presentation: domain.GoalContinuationPresentation, Name: "目标自动续跑"})
 				}},
-				{"请求来源", false, func(c *n.Context, theme *n.Theme) {
-					v.requestSource(c, theme, domain.Item{Kind: "request", Presentation: "approval", Status: "pending", Text: "需要授权"}, false, nil)
+				{"请求来源", false, func(theme *n.Theme) {
+					v.requestSource(theme, domain.Item{Kind: "request", Presentation: "approval", Status: "pending", Text: "需要授权"}, false, nil)
 				}},
 			}
 			for _, work := range []domain.WorkActivity{
@@ -73,37 +75,38 @@ func TestTranscriptStatusGlyphsAlignWithToolHeadingDot(t *testing.T) {
 				{ID: "child-approval", State: "waiting"},
 				{ID: "child-unknown", State: "unknown"},
 			} {
-				samples = append(samples, sample{work.ID, work.State == "running", func(c *n.Context, theme *n.Theme) {
-					n.Row(c).Gap(6).AlignItems(n.Baseline).Children(func() {
+				samples = append(samples, sample{work.ID, work.State == "running", func(theme *n.Theme) {
+					n.Row().Style(style.Gap(6), style.Align(style.Baseline)).Children(func() {
 						label := v.workLabel(work)
-						v.workStatus(c, theme, work, label, n.Font{Family: theme.Font, Size: 11, Weight: 400})
-						n.Text(c, label).FontSize(11).FixedLineHeight(20)
+						v.workStatus(theme, work, label, n.Font{Family: theme.Font, Size: 11, Weight: 400})
+						n.Text(label).Style(style.FontSize(11), style.FixedLineHeight(20))
 					})
 				}})
 			}
 			const origin, band, scale = 16, 24, 2
 			var fontFamily string
-			ui := n.NewTester(func(c *n.Context) {
+			ui := n.NewTester(func() {
+				c := n.Current()
 				fontFamily = c.Theme().Font
 				if v.runningProgress == nil {
 					v.runningProgress = &runningProgress{started: c.Now(), label: "进行中"}
 				}
-				n.Column(c).Fill().Padding(origin).Background(c.Theme().Background).Children(func() {
+				n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(origin), style.Background(style.Palette.Background)).Children(func() {
 					for _, s := range samples {
-						key := c.Key(s.name)
-						n.Column(key).Height(band).Shrink(0).Children(func() { s.draw(key, c.Theme()) })
+						n.Column().Key(s.name).Style(style.Height(band), style.NoShrink(true)).Children(func() { s.draw(c.Theme()) })
 					}
 				})
-			}, 480, origin*2+band*len(samples))
+			}, 480, float32(origin*2+band*len(samples)))
 			ui.SetScale(scale)
 			ui.SetDark(dark)
 			ui.SetPreferences(n.Preferences{ReduceMotion: true})
+			v.Sync()
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("activity-glyphs-dark-%v.png", dark))
 
 			for _, label := range []string{"启动 Agent", "等待 Tools", "Search files"} {
 				bounds, ok := ui.Find(label)
-				want, _ := n.ShapeText(label, n.Font{Family: fontFamily, Size: 11, Weight: 400}, 0).Size()
+				want := n.ShapeText(label, style.Of(style.Font(fontFamily), style.FontSize(11), style.FontWeight(400)), 0).Width
 				if !ok || math.Abs(float64(bounds.W-want)) > .5 {
 					t.Errorf("%s: caption width %.2f, want 11 DIP text width %.2f", label, bounds.W, want)
 				}

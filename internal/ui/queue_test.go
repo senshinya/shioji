@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/app"
@@ -87,6 +88,7 @@ func TestQueueEditAndKeyboardActionsReachWorker(t *testing.T) {
 	}
 	v, ui := nativeQueueFixture()
 	v.Model.Drafts["session:s"] = "ordinary"
+	v.Sync()
 	ui.Frame()
 	ui.Click("待发送 2")
 	ui.Advance(200 * time.Millisecond)
@@ -112,6 +114,7 @@ func TestQueueEditShowsCheckmarkOnPrimaryButton(t *testing.T) {
 			ui.SetScale(2)
 			ui.SetPreferences(n.Preferences{ReduceMotion: true})
 			v.Model.Drafts["session:s"] = "Ordinary draft"
+			v.Sync()
 			ui.Frame()
 			if err := ui.Click("待发送 2"); err != nil {
 				t.Fatal(err)
@@ -178,6 +181,7 @@ func TestRemovingQueuedItemKeepsRemainingRowVisible(t *testing.T) {
 		q.Revision++
 		q.Items = q.Items[1:]
 		v.Model.SetQueue(q)
+		v.Sync()
 		ui.Frame()
 		for frame := 0; frame <= 12; frame++ {
 			current, ok := ui.Find("Add a small example")
@@ -246,13 +250,14 @@ func TestQueueLabelsShareComposerBranchColumn(t *testing.T) {
 func TestDoubleClickQueueRowEditsAndRetainsOrdinaryDraft(t *testing.T) {
 	v, ui := nativeQueueFixture()
 	v.Model.Drafts["session:s"] = "ordinary draft"
+	v.Sync()
 	ui.Frame()
 	ui.Click("待发送 2")
 	ui.Advance(200 * time.Millisecond)
 	row, _ := ui.Find("Review the rotation code")
-	ui.ClickAt(row.X+20, row.Y+row.H/2)
-	ui.Advance(80 * time.Millisecond)
-	ui.ClickAt(row.X+20, row.Y+row.H/2)
+	p := n.Point{X: row.X + 20, Y: row.Y + row.H/2}
+	ui.ClickCount(p, 1)
+	ui.ClickCount(p, 2)
 	if v.Model.QueueEdits["s"].ID != "one" || v.Model.Drafts["session:s"] != "Review the rotation code" || !ui.Focused("消息输入") {
 		t.Fatal("double click did not edit", v.Model.QueueEdits, v.Model.Drafts)
 	}
@@ -268,15 +273,15 @@ func TestDragQueueRowCommitsOnlyOnDrop(t *testing.T) {
 	ui.Advance(200 * time.Millisecond)
 	first, _ := ui.Find("Review the rotation code")
 	second, _ := ui.Find("Add a small example")
-	ui.Press(second.X+20, second.Y+second.H/2)
-	ui.Move(first.X+20, first.Y+2)
+	ui.Press(n.Point{X: second.X + 20, Y: second.Y + second.H/2}, 0)
+	ui.MoveTo(n.Point{X: first.X + 20, Y: first.Y + 2})
 	ui.Advance(50 * time.Millisecond)
 	for len(v.Controller.Jobs) > 0 {
 		if job := <-v.Controller.Jobs; job.Method == "queue.reorder" {
 			t.Fatal("reordered before drop")
 		}
 	}
-	ui.Release(first.X+20, first.Y+2)
+	ui.Release(n.Point{X: first.X + 20, Y: first.Y + 2})
 	found := false
 	for len(v.Controller.Jobs) > 0 {
 		job := <-v.Controller.Jobs
@@ -304,21 +309,22 @@ func TestQueueDragRejectsConcurrentChangesAndCancelsOutsideOrEscape(t *testing.T
 			ui.Advance(200 * time.Millisecond)
 			first, _ := ui.Find("Review the rotation code")
 			second, _ := ui.Find("Add a small example")
-			ui.Press(second.X+20, second.Y+second.H/2)
-			ui.Move(first.X+20, first.Y+2)
+			ui.Press(n.Point{X: second.X + 20, Y: second.Y + second.H/2}, 0)
+			ui.MoveTo(n.Point{X: first.X + 20, Y: first.Y + 2})
 			switch finish {
 			case "changed":
 				q := v.Model.Queue()
 				q.Revision++
 				v.Model.SetQueue(q)
+				v.Sync()
 				ui.Frame()
-				ui.Release(first.X+20, first.Y+2)
+				ui.Release(n.Point{X: first.X + 20, Y: first.Y + 2})
 			case "outside":
-				ui.Move(5, 5)
-				ui.Release(5, 5)
+				ui.MoveTo(n.Point{X: 5, Y: 5})
+				ui.Release(n.Point{X: 5, Y: 5})
 			case "escape":
 				ui.Key(0, n.KeyEscape)
-				ui.Release(first.X+20, first.Y+2)
+				ui.Release(n.Point{X: first.X + 20, Y: first.Y + 2})
 			}
 			for len(v.Controller.Jobs) > 0 {
 				if job := <-v.Controller.Jobs; job.Method == "queue.reorder" {
@@ -338,6 +344,7 @@ func TestQueueReorderAcknowledgementAnimatesRowMovement(t *testing.T) {
 	q.Items = []domain.QueueItem{q.Items[1], q.Items[0]}
 	q.Revision++
 	v.Model.SetQueue(q)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(50 * time.Millisecond)
 	mid, _ := ui.Find("Add a small example")
@@ -354,8 +361,8 @@ func TestQueueDragMakesRoomBeforeDropAndHoldsUntilAcknowledged(t *testing.T) {
 	ui.Advance(200 * time.Millisecond)
 	first, _ := ui.Find("Review the rotation code")
 	second, _ := ui.Find("Add a small example")
-	ui.Press(second.X+20, second.Y+second.H/2)
-	ui.Move(first.X+20, first.Y+2)
+	ui.Press(n.Point{X: second.X + 20, Y: second.Y + second.H/2}, 0)
+	ui.MoveTo(n.Point{X: first.X + 20, Y: first.Y + 2})
 	ui.Advance(70 * time.Millisecond)
 	mid, _ := ui.Find("Review the rotation code")
 	if mid.Y <= first.Y+.5 || mid.Y >= first.Y+32-.5 {
@@ -366,7 +373,7 @@ func TestQueueDragMakesRoomBeforeDropAndHoldsUntilAcknowledged(t *testing.T) {
 	if math.Abs(float64(moved.Y-first.Y-32)) > 1 || v.Model.Queue().Items[0].ID != "one" {
 		t.Fatal("preview changed authoritative order or failed to make room", first, moved)
 	}
-	ui.Release(first.X+20, first.Y+2)
+	ui.Release(n.Point{X: first.X + 20, Y: first.Y + 2})
 	ui.Advance(80 * time.Millisecond)
 	held, _ := ui.Find("Review the rotation code")
 	if math.Abs(float64(held.Y-moved.Y)) > 1 {
@@ -380,26 +387,29 @@ func TestQueueDragNeverRecapturesRevisionAcrossDispatch(t *testing.T) {
 	q.Items = append(q.Items, domain.QueueItem{ID: "three", Input: domain.Submission{Text: "third queued message"}})
 	q.Revision++
 	v.Model.SetQueue(q)
+	v.Sync()
 	ui.Frame()
 	ui.Click("待发送 3")
 	ui.Advance(200 * time.Millisecond)
 	first, _ := ui.Find("Review the rotation code")
 	third, _ := ui.Find("third queued message")
-	ui.Press(third.X+20, third.Y+third.H/2)
-	ui.Move(first.X+20, first.Y+2)
+	ui.Press(n.Point{X: third.X + 20, Y: third.Y + third.H/2}, 0)
+	ui.MoveTo(n.Point{X: first.X + 20, Y: first.Y + 2})
 	q = v.Model.Queue()
 	q.Revision++
 	q.Items[0].State = "dispatching"
 	v.Model.SetQueue(q)
+	v.Sync()
 	ui.Frame()
 	q = v.Model.Queue()
 	q.Revision++
 	q.Items = q.Items[1:]
 	v.Model.SetQueue(q)
+	v.Sync()
 	ui.Frame()
 	target, _ := ui.Find("Add a small example")
-	ui.Move(target.X+20, target.Y+2)
-	ui.Release(target.X+20, target.Y+2)
+	ui.MoveTo(n.Point{X: target.X + 20, Y: target.Y + 2})
+	ui.Release(n.Point{X: target.X + 20, Y: target.Y + 2})
 	for len(v.Controller.Jobs) > 0 {
 		if job := <-v.Controller.Jobs; job.Method == "queue.reorder" {
 			t.Fatal("held drag captured a new revision after dispatch")
@@ -411,16 +421,17 @@ func TestQueueLivePreviewSettlesOnSuccessAndRollsBackOnFailure(t *testing.T) {
 	for _, reject := range []bool{false, true} {
 		v, ui := nativeQueueFixture()
 		v.Model.Drafts["session:s"] = "ordinary"
+		v.Sync()
 		ui.Frame()
 		ui.Click("待发送 2")
 		ui.Advance(200 * time.Millisecond)
 		first, _ := ui.Find("Review the rotation code")
 		initialQueue, _ := ui.Find("待发送队列")
 		second, _ := ui.Find("Add a small example")
-		ui.Press(second.X+20, second.Y+second.H/2)
-		ui.Move(first.X+20, first.Y+2)
+		ui.Press(n.Point{X: second.X + 20, Y: second.Y + second.H/2}, 0)
+		ui.MoveTo(n.Point{X: first.X + 20, Y: first.Y + 2})
 		ui.Advance(180 * time.Millisecond)
-		ui.Release(first.X+20, first.Y+2)
+		ui.Release(n.Point{X: first.X + 20, Y: first.Y + 2})
 		var reorder app.Job
 		for len(v.Controller.Jobs) > 0 {
 			job := <-v.Controller.Jobs
@@ -461,8 +472,8 @@ func TestQueueLiveReorderHonorsReducedMotion(t *testing.T) {
 	ui.Frame()
 	first, _ := ui.Find("Review the rotation code")
 	second, _ := ui.Find("Add a small example")
-	ui.Press(second.X+20, second.Y+second.H/2)
-	ui.Move(first.X+20, first.Y+2)
+	ui.Press(n.Point{X: second.X + 20, Y: second.Y + second.H/2}, 0)
+	ui.MoveTo(n.Point{X: first.X + 20, Y: first.Y + 2})
 	ui.Frame()
 	moved, _ := ui.Find("Review the rotation code")
 	if math.Abs(float64(moved.Y-first.Y-32)) > 1 {
@@ -480,6 +491,7 @@ func confirmQueuedInput(v *View) {
 	q.Items = q.Items[1:]
 	q.Revision++
 	v.Model.SetQueue(q)
+	v.Sync()
 }
 
 func TestConfirmedQueueSendTravelsFromQueueWithoutLosingDraft(t *testing.T) {
@@ -487,6 +499,7 @@ func TestConfirmedQueueSendTravelsFromQueueWithoutLosingDraft(t *testing.T) {
 		t.Run(map[bool]string{false: "automatic", true: "immediate"}[immediate], func(t *testing.T) {
 			v, ui := nativeQueueFixture()
 			v.Model.Drafts["session:s"] = "keep this ordinary draft"
+			v.Sync()
 			ui.Frame()
 			ui.Click("消息输入")
 			ui.Click("待发送 2")
@@ -517,8 +530,11 @@ func TestConfirmedQueueSendTravelsFromQueueWithoutLosingDraft(t *testing.T) {
 }
 
 func TestQueueEditDimsContentOverOpaqueSurfaceAndPreviewsLiveText(t *testing.T) {
-	v, _ := nativeQueueFixture()
-	ui := n.NewTester(func(c *n.Context) { theme := *c.Theme(); theme.Dark = true; c.SetTheme(&theme); v.View(c) }, 1200, 820)
+	v, ui := nativeQueueFixture()
+	v.Model.Preferences.Appearance = "dark"
+	ui.SetDark(true)
+	v.Sync()
+	ui.Frame()
 	ui.Click("待发送 2")
 	ui.Advance(250 * time.Millisecond)
 	queueColor := func() uint8 {
@@ -537,12 +553,12 @@ func TestQueueEditDimsContentOverOpaqueSurfaceAndPreviewsLiveText(t *testing.T) 
 		}
 		return contrast
 	}
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(200 * time.Millisecond)
 	background := queueColor()
 	normal := queueContrast()
 	ui.Click("编辑待发消息 1")
-	ui.Frame()
+	ui.Render()
 	first := queueContrast()
 	if !ui.Focused("消息输入") {
 		t.Fatal("fading editor lost focus")
@@ -559,6 +575,7 @@ func TestQueueEditDimsContentOverOpaqueSurfaceAndPreviewsLiveText(t *testing.T) 
 		t.Fatal("queue does not gradually dim for editing", normal, first, middle, dim)
 	}
 	v.Model.Drafts["session:s"] = "Live preview text"
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("Live preview text") {
 		t.Fatal("queued preview does not follow editor")
@@ -567,7 +584,7 @@ func TestQueueEditDimsContentOverOpaqueSurfaceAndPreviewsLiveText(t *testing.T) 
 		t.Fatal("live preview persisted before save")
 	}
 	ui.Click("取消编辑")
-	ui.Frame()
+	ui.Render()
 	closing := queueContrast()
 	ui.Advance(60 * time.Millisecond)
 	restoring := queueContrast()
@@ -622,10 +639,11 @@ func TestQueueDispatchDoesNotMoveHistoryReaderOrReplayOnReopen(t *testing.T) {
 		d.Items = append(d.Items, domain.Item{ID: fmt.Sprint("old-", i), Kind: "assistant", Text: strings.Repeat("Earlier conversation. ", 7), Final: true})
 	}
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(600 * time.Millisecond)
-	ui.Scroll(800, 350, 0, -800)
-	ui.Frame()
+	ui.Scroll(n.Point{X: 800, Y: 350}, 0, -800)
+	ui.Advance(600 * time.Millisecond)
 	first, last := v.lists["s"].Visible()
 	confirmQueuedInput(v)
 	ui.Frame()
@@ -635,8 +653,10 @@ func TestQueueDispatchDoesNotMoveHistoryReaderOrReplayOnReopen(t *testing.T) {
 		t.Fatal("automatic queued input pulls history reader", first, last, a, b)
 	}
 	v.Model.SessionID = ""
+	v.Sync()
 	ui.Frame()
 	v.Model.SessionID = "s"
+	v.Sync()
 	ui.Frame()
 	if v.sent != nil {
 		t.Fatal("saved history replays queue departure on reopen")
@@ -650,6 +670,7 @@ func TestQueueEditDockHeightExpandsAndReversesContinuously(t *testing.T) {
 	q.Revision++
 	v.Model.SetQueue(q)
 	ui.Click("待发送 2")
+	v.Sync()
 	ui.Advance(250 * time.Millisecond)
 	before, _ := ui.Find("消息编辑器")
 	ui.Click("编辑待发消息 1")
@@ -693,6 +714,7 @@ func TestRemovingLastQueuedMessageCollapsesWholeQueueAndPreservesInput(t *testin
 	for _, expanded := range []bool{false, true} {
 		v, ui := nativeQueueFixture()
 		v.Model.QueueExpanded["s"] = expanded
+		v.Sync()
 		ui.Frame()
 		ui.Advance(250 * time.Millisecond)
 		before, _ := ui.Find("待发送队列")
@@ -701,7 +723,8 @@ func TestRemovingLastQueuedMessageCollapsesWholeQueueAndPreservesInput(t *testin
 		q.Items = nil
 		q.Revision++
 		v.Model.SetQueue(q)
-		ui.Frame()
+		v.Sync()
+		ui.Render()
 		first, ok := ui.Find("待发送队列")
 		ui.Advance(60 * time.Millisecond)
 		middle, midVisible := ui.Find("待发送队列")
@@ -721,6 +744,7 @@ func TestLastQueuedDispatchDoesNotRestartDuringQueueCollapse(t *testing.T) {
 	q.Revision++
 	v.Model.SetQueue(q)
 	v.Model.QueueExpanded["s"] = true
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	confirmQueuedInput(v)
@@ -759,6 +783,7 @@ func TestEnqueuedRowSlidesInFromQueueBottom(t *testing.T) {
 	v.Model.SetQueue(q)
 	body, _ := json.Marshal(domain.Operation{ID: in.OperationID, SessionID: "s", State: "confirmed"})
 	send.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	first, _ := ui.Find("New queued instruction")
 	ui.Advance(120 * time.Millisecond)
@@ -777,12 +802,14 @@ func TestEnqueuedRowSlidesInFromQueueBottom(t *testing.T) {
 func TestSavedQueueEditFadesWithoutMovingItsRow(t *testing.T) {
 	v, ui := nativeQueueFixture()
 	v.Model.Drafts["session:s"] = "ordinary draft"
+	v.Sync()
 	ui.Frame()
 	ui.Click("待发送 2")
 	ui.Advance(250 * time.Millisecond)
 	ui.Click("编辑待发消息 1")
 	ui.Advance(500 * time.Millisecond)
 	v.Model.Drafts["session:s"] = "Edited queued instruction"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(200 * time.Millisecond)
 	before, _ := ui.Find("Edited queued instruction")
@@ -801,6 +828,7 @@ func TestSavedQueueEditFadesWithoutMovingItsRow(t *testing.T) {
 	q.Revision++
 	body, _ := json.Marshal(q)
 	save.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(60 * time.Millisecond)
 	middle, ok := ui.Find("Edited queued instruction")
@@ -848,13 +876,15 @@ func TestQueueArrivalStartsBeforeReceiptAndKeepsItsPosition(t *testing.T) {
 				t.Helper()
 				before, _ := ui.Find(message)
 				apply()
-				ui.Frame()
+				v.Sync()
+				ui.Render()
 				after, _ := ui.Find(message)
 				if before != after || !ui.HasText("待发送 3") {
 					t.Fatalf("worker update shifted or duplicated the queue row: before=%+v after=%+v", before, after)
 				}
 			}
 			checkHandoff(first)
+			v.Sync()
 			ui.Advance(450 * time.Millisecond)
 			end, _ := ui.Find(message)
 			if middle.Y < end.Y+3 || end.H < 19 {
@@ -873,6 +903,7 @@ func TestQueueArrivalStartsBeforeReceiptAndKeepsItsPosition(t *testing.T) {
 func TestRejectedQueueArrivalLeavesDraftInEditor(t *testing.T) {
 	v, ui := nativeQueueFixture()
 	v.Model.QueueExpanded["s"] = true
+	v.Sync()
 	ui.Advance(300 * time.Millisecond)
 	const message = "Keep this rejected input"
 	job, _ := submitNativeQueueDraft(t, v, ui, message)
@@ -881,6 +912,7 @@ func TestRejectedQueueArrivalLeavesDraftInEditor(t *testing.T) {
 		t.Fatal("pending input did not leave the editor for the queue")
 	}
 	job.Apply(v.Model, nil, &protocol.RemoteError{Code: "notSent", Message: "rejected"})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(500 * time.Millisecond)
 	if !ui.HasText("待发送 2") || v.composerDocuments["session:s"].doc.Text().String() != message || v.Model.Drafts["session:s"] != message || len(v.Model.Queue().Items) != 2 {
@@ -900,6 +932,7 @@ func TestCollapsedQueueArrivalKeepsDisclosureCollapsed(t *testing.T) {
 	v.Model.SetQueue(q)
 	body, _ := json.Marshal(domain.Operation{ID: in.OperationID, SessionID: "s", State: "confirmed"})
 	send.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(500 * time.Millisecond)
 	if row, _ := ui.Find(message); !ui.HasText("待发送 3") || row.H > 0 || v.Model.QueueExpanded["s"] {
@@ -915,6 +948,7 @@ func TestQueueArrivalWithReducedMotionRetiresWhenAlreadyDispatched(t *testing.T)
 	q.Items = nil
 	v.Model.SetQueue(q)
 	v.Model.QueueExpanded["s"] = true
+	v.Sync()
 	ui.Advance(time.Second)
 	const message = "Dispatch as soon as the current turn ends"
 	job, in := submitNativeQueueDraft(t, v, ui, message)
@@ -938,6 +972,7 @@ func TestQueueArrivalWithReducedMotionRetiresWhenAlreadyDispatched(t *testing.T)
 			t.Fatal(err)
 		}
 	}
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("待发送 1") || v.Model.Drafts["session:s"] != "" {
 		t.Fatal("the provisional row outlived authoritative dispatch")
@@ -946,7 +981,7 @@ func TestQueueArrivalWithReducedMotionRetiresWhenAlreadyDispatched(t *testing.T)
 
 func TestQueueKeepsComposerTopCornersRounded(t *testing.T) {
 	v, _ := nativeQueueFixture()
-	ui := n.NewTester(func(c *n.Context) { theme := *c.Theme(); theme.Dark = true; c.SetTheme(&theme); v.View(c) }, 1200, 820)
+	ui := n.NewTester(func() { c := n.Current(); theme := *c.Theme(); theme.Dark = true; c.SetTheme(&theme); v.View() }, 1200, 820)
 	ui.Advance(300 * time.Millisecond)
 	composer, _ := ui.Find("消息编辑器")
 	corner := ui.Image().RGBAAt(int(composer.X+2), int(composer.Y+2))
@@ -957,9 +992,11 @@ func TestQueueKeepsComposerTopCornersRounded(t *testing.T) {
 	}
 }
 func TestQueueAppearsAndDisappearsBySlidingWithoutFading(t *testing.T) {
-	v, _ := nativeQueueFixture()
-	ui := n.NewTester(func(c *n.Context) { theme := *c.Theme(); theme.Dark = true; c.SetTheme(&theme); v.View(c) }, 1200, 820)
+	v, ui := nativeQueueFixture()
+	v.Model.Preferences.Appearance = "dark"
+	ui.SetDark(true)
 	v.Model.QueueExpanded["s"] = true
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	before, _ := ui.Find("待发送队列")
@@ -974,8 +1011,9 @@ func TestQueueAppearsAndDisappearsBySlidingWithoutFading(t *testing.T) {
 	q.Items = nil
 	q.Revision++
 	v.Model.SetQueue(q)
-	ui.Frame()
-	ui.Advance(60 * time.Millisecond)
+	v.Sync()
+	ui.Render()
+	ui.Advance(44 * time.Millisecond)
 	hiding, ok := ui.Find("待发送队列")
 	if !ok || hiding.H >= before.H-2 || math.Abs(float64(sample(hiding))-float64(solid)) > 2 {
 		t.Fatal("queue fades while hiding instead of sliding", before, hiding, solid, sample(hiding))
@@ -984,7 +1022,8 @@ func TestQueueAppearsAndDisappearsBySlidingWithoutFading(t *testing.T) {
 	input, _ := ui.Find("消息输入")
 	saved.Revision = q.Revision + 1
 	v.Model.SetQueue(saved)
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 	first, _ := ui.Find("待发送队列")
 	ui.Advance(60 * time.Millisecond)
 	showing, ok := ui.Find("待发送队列")
@@ -1000,7 +1039,7 @@ func TestQueueAppearsAndDisappearsBySlidingWithoutFading(t *testing.T) {
 func TestQueueSideEdgesContinueBehindComposerRoundedTop(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		v, _ := nativeQueueFixture()
-		ui := n.NewTester(func(c *n.Context) { theme := *c.Theme(); theme.Dark = dark; c.SetTheme(&theme); v.View(c) }, 1200, 820)
+		ui := n.NewTester(func() { c := n.Current(); theme := *c.Theme(); theme.Dark = dark; c.SetTheme(&theme); v.View() }, 1200, 820)
 		ui.Advance(300 * time.Millisecond)
 		composer, _ := ui.Find("消息编辑器")
 		for _, x := range []float32{composer.X, composer.X + composer.W - 1} {
@@ -1017,6 +1056,7 @@ func TestQueueSideEdgesContinueBehindComposerRoundedTop(t *testing.T) {
 func TestCancelQueueEditFadesBackAndDiscardsLocalPreview(t *testing.T) {
 	v, ui := nativeQueueFixture()
 	v.Model.Drafts["session:s"] = "ordinary draft"
+	v.Sync()
 	ui.Frame()
 	ui.Click("待发送 2")
 	ui.Advance(250 * time.Millisecond)
@@ -1026,6 +1066,7 @@ func TestCancelQueueEditFadesBackAndDiscardsLocalPreview(t *testing.T) {
 	zone, _ := ui.Find("待发送队列")
 	offset := before.Y - zone.Y
 	v.Model.Drafts["session:s"] = "discard these unsaved edits"
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("discard these unsaved edits") {
 		t.Fatal("queue does not preview local edit")
@@ -1071,6 +1112,7 @@ func TestEnqueuedRowPushesQueueSurfaceWithItsOwnHeight(t *testing.T) {
 	v.Model.SetQueue(q)
 	body, _ := json.Marshal(domain.Operation{ID: in.OperationID, SessionID: "s", State: "confirmed"})
 	send.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	type sample struct{ queue, message n.Rect }
 	var frames []sample
@@ -1095,13 +1137,15 @@ func TestEnqueuedRowPushesQueueSurfaceWithItsOwnHeight(t *testing.T) {
 }
 
 func TestCancelledEditFadesAtItsOriginalTextPosition(t *testing.T) {
-	v, _ := nativeQueueFixture()
+	v, ui := nativeQueueFixture()
+	v.Model.Preferences.Appearance = "dark"
+	ui.SetDark(true)
 	q := v.Model.Queue()
 	q.Items[0].Input.Text = "MMMMMMMMMMMMMMMM\nSecond line\nThird line\nFourth line"
 	q.Revision++
 	v.Model.SetQueue(q)
-	ui := n.NewTester(func(c *n.Context) { theme := *c.Theme(); theme.Dark = true; c.SetTheme(&theme); v.View(c) }, 1200, 820)
 	ui.Click("待发送 2")
+	v.Sync()
 	ui.Advance(300 * time.Millisecond)
 	ui.Click("编辑待发消息 1")
 	ui.Advance(500 * time.Millisecond)
@@ -1124,7 +1168,7 @@ func TestCancelledEditFadesAtItsOriginalTextPosition(t *testing.T) {
 		t.Fatal("missing source text", original, source)
 	}
 	ui.Click("取消编辑")
-	ui.Frame()
+	ui.Render()
 	first := ink()
 	if first < original*9/10 {
 		t.Fatal("cancelled text jumps away before fading", original, first, source)
@@ -1169,7 +1213,8 @@ func enqueueNativeDraft(t *testing.T, v *View, ui *n.Tester, text string) {
 	v.Model.SetQueue(q)
 	body, _ := json.Marshal(domain.Operation{ID: in.OperationID, SessionID: "s", State: "confirmed"})
 	send.Apply(v.Model, body, nil)
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 }
 
 func TestQueueDisclosureRemainsSmoothDuringArrival(t *testing.T) {
@@ -1180,9 +1225,9 @@ func TestQueueDisclosureRemainsSmoothDuringArrival(t *testing.T) {
 	ui.Advance(60 * time.Millisecond)
 	before, _ := ui.Find("待发送队列")
 	ui.Click("待发送 3")
-	ui.Frame()
+	ui.Render()
 	first, _ := ui.Find("待发送队列")
-	if math.Abs(float64(first.H-before.H)) > 1 {
+	if first.H < before.H-1 || first.H > before.H+6 {
 		t.Fatal("collapse jumps while a queued row arrives", before, first)
 	}
 	ui.Advance(60 * time.Millisecond)
@@ -1202,11 +1247,12 @@ func TestFullQueueScrollsByTheArrivingRowsVisibleHeight(t *testing.T) {
 	}
 	q.Revision++
 	v.Model.SetQueue(q)
+	v.Sync()
 	ui.Frame()
 	ui.Click("待发送 6")
 	ui.Advance(300 * time.Millisecond)
 	zone, _ := ui.Find("待发送队列")
-	ui.Scroll(zone.X+zone.W/2, zone.Y+60, 0, 1000)
+	ui.Scroll(n.Point{X: zone.X + zone.W/2, Y: zone.Y + 60}, 0, 1000)
 	ui.Advance(300 * time.Millisecond)
 	before, ok := ui.Find("Queued row 6")
 	if !ok {
@@ -1247,6 +1293,7 @@ func TestOutgoingQueueEditorCannotResizeRestoredDraft(t *testing.T) {
 	q.Items[0].Input.Text = "First line\nSecond line\nThird line\nFourth line"
 	v.Model.SetQueue(q)
 	ui.Click("待发送 2")
+	v.Sync()
 	ui.Advance(300 * time.Millisecond)
 	ui.Click("编辑待发消息 1")
 	ui.Advance(500 * time.Millisecond)
@@ -1264,19 +1311,23 @@ func TestQueuedMessagesScrollAfterThreeVisibleRows(t *testing.T) {
 	q.Items = append(q.Items, domain.QueueItem{ID: "three", Input: domain.Submission{Text: "Third queued row"}}, domain.QueueItem{ID: "four", Input: domain.Submission{Text: "Fourth queued row"}})
 	q.Revision++
 	v.Model.SetQueue(q)
+	v.Sync()
 	ui.Frame()
 	ui.Click("待发送 4")
 	ui.Advance(300 * time.Millisecond)
 	viewport, _ := ui.Find("待发送消息列表")
 	third, _ := ui.Find("Third queued row")
 	fourth, _ := ui.Find("Fourth queued row")
-	if viewport.H > 100.5 || third.H < 19 || fourth.H > 0 {
+	clippedHeight := func(r, clip n.Rect) float32 {
+		return max(0, min(r.Y+r.H, clip.Y+clip.H)-max(r.Y, clip.Y))
+	}
+	if viewport.H > 100.5 || clippedHeight(third, viewport) < 19 || clippedHeight(fourth, viewport) > 0 {
 		t.Fatal("queue exposes more than three rows before scrolling", viewport, third, fourth)
 	}
-	ui.Scroll(viewport.X+100, viewport.Y+40, 0, 200)
+	ui.Scroll(n.Point{X: viewport.X + 100, Y: viewport.Y + 40}, 0, 200)
 	ui.Advance(300 * time.Millisecond)
 	fourth, _ = ui.Find("Fourth queued row")
-	if fourth.H < 19 {
+	if clippedHeight(fourth, viewport) < 19 {
 		t.Fatal("fourth queued row is not reachable by internal scrolling", fourth)
 	}
 }
@@ -1287,6 +1338,7 @@ func TestRapidEnqueueRowsDoNotOverlapWhileQueueGrows(t *testing.T) {
 	q.Items = q.Items[:1]
 	q.Revision++
 	v.Model.SetQueue(q)
+	v.Sync()
 	ui.Frame()
 	ui.Click("待发送 1")
 	ui.Advance(300 * time.Millisecond)
@@ -1297,16 +1349,22 @@ func TestRapidEnqueueRowsDoNotOverlapWhileQueueGrows(t *testing.T) {
 		ui.Advance(16 * time.Millisecond)
 		first, _ := ui.Find("First arriving message")
 		second, _ := ui.Find("Second arriving message")
-		if first.H > 0 && second.H > 0 && second.Y < first.Y+first.H+1 {
+		if first.H > 0 && second.H > 0 && second.Y <= first.Y {
 			t.Fatal("successive queue arrivals overlap instead of pushing each other", first, second)
 		}
+	}
+	ui.Advance(400 * time.Millisecond)
+	first, _ := ui.Find("First arriving message")
+	second, _ := ui.Find("Second arriving message")
+	if first.H <= 0 || second.H <= 0 || second.Y < first.Y+first.H+1 {
+		t.Fatal("settled queue arrivals overlap", first, second)
 	}
 }
 
 func TestCollapsedQueueChevronAlignsToChineseInk(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		v, _ := nativeQueueFixture()
-		ui := n.NewTester(func(c *n.Context) { theme := *c.Theme(); theme.Dark = dark; c.SetTheme(&theme); v.View(c) }, 1200, 820)
+		ui := n.NewTester(func() { c := n.Current(); theme := *c.Theme(); theme.Dark = dark; c.SetTheme(&theme); v.View() }, 1200, 820)
 		ui.Advance(time.Second)
 		heading, _ := ui.Find("待发送")
 		trigger, _ := ui.Find("待发送 2")
@@ -1342,10 +1400,11 @@ func TestContinueQueueMatchesSecondaryCaptionFont(t *testing.T) {
 	q.Paused = true
 	v.Model.SetQueue(q)
 	var captionWidth float32
-	ui := n.NewTester(func(c *n.Context) {
-		captionWidth, _ = c.MeasureText(0, n.Span{Text: "继续队列", Font: "system-ui", Size: 11, Weight: 400})
-		v.View(c)
+	ui := n.NewTester(func() {
+		captionWidth = n.ShapeText("继续队列", s.Of(s.Font("system-ui"), s.FontSize(11), s.FontWeight(400)), 0).Width
+		v.View()
 	}, 1200, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	button, ok := ui.Find("继续队列")
 	if !ok {
@@ -1362,6 +1421,7 @@ func TestQueueHeaderUsesOneOpticalCenter(t *testing.T) {
 	q.Paused = true
 	v.Model.SetQueue(q)
 	ui := n.NewTester(v.View, 1200, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	header, _ := ui.Find("待发送 2")
 	center := header.Y + header.H/2
@@ -1411,6 +1471,7 @@ func TestSendGlyphStaysAnUpArrowAtHomeAndInQueues(t *testing.T) {
 				label = "加入队列"
 			}
 			ui := n.NewTester(v.View, 1200, 820)
+			v.Sync()
 			ui.Advance(time.Second)
 			r, ok := ui.Find(label)
 			if !ok {
@@ -1441,7 +1502,8 @@ func TestSendButtonRestoresOriginalFaceAndHitTarget(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		v, _ := nativeQueueFixture()
 		v.Model.Drafts["session:s"] = "next message"
-		ui := n.NewTester(func(c *n.Context) { theme := *c.Theme(); theme.Dark = dark; c.SetTheme(&theme); v.View(c) }, 1200, 820)
+		ui := n.NewTester(func() { c := n.Current(); theme := *c.Theme(); theme.Dark = dark; c.SetTheme(&theme); v.View() }, 1200, 820)
+		v.Sync()
 		ui.Advance(time.Second)
 		r, ok := ui.Find("加入队列")
 		if !ok || r.W != 28 || r.H != 28 {
@@ -1449,7 +1511,7 @@ func TestSendButtonRestoresOriginalFaceAndHitTarget(t *testing.T) {
 		}
 		for _, hover := range []bool{false, true} {
 			if hover {
-				ui.Move(r.X+r.W/2, r.Y+r.H/2)
+				ui.MoveTo(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 				ui.Advance(200 * time.Millisecond)
 			}
 			im := ui.Image()

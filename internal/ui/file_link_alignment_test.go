@@ -16,9 +16,10 @@ func TestFileLinkActionsShareTheContentReadingEdge(t *testing.T) {
 				t.Run(fmt.Sprintf("dark-%v/loading-%v/scale-%g", dark, loading, scale), func(t *testing.T) {
 					v := New(layoutModel(), nil, "")
 					v.fileLink = &fileLinkState{session: "s", workspace: v.Model.Details["s"].Session.WorkspaceID, epoch: v.Model.ConnectionEpoch, path: "douyin_admin_platform.thrift", loading: loading, error: "文件不在本会话的已接纳目录或设备临时目录中"}
-					ui := n.NewTester(func(c *n.Context) { v.fileLinkDialog(c, c.Theme()) }, 420, 260)
+					ui := n.NewTester(func() { c := n.Current(); v.fileLinkDialog(c.Theme()) }, 420, 260)
 					ui.SetDark(dark)
 					ui.SetScale(scale)
+					v.Sync()
 					ui.Advance(time.Second)
 					name, message := "重试", v.fileLink.error
 					if loading {

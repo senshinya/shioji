@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/app"
@@ -22,17 +23,74 @@ func signInUI(t *testing.T, key string) (*app.Model, *View, *deviceAgentEditor, 
 	m := deviceUIModel()
 	m.DeviceStates[key].WorkerMinor = 20
 	v := New(m, app.NewController(""), "")
+	v.selected, v.selectedDevice = m.SessionID, m.ConnectionID()
 	catalog := setupCatalog()
 	catalog[0].Installation.SignInMethods = []domain.SignInMethod{domain.SignInBrowser, domain.SignInDeviceCode}
 	catalog[0].Account = &domain.RuntimeAccount{State: "required", Label: "未登录"}
 	e := agentEditor(catalog)
 	e.edit(catalog[0])
 	e.draft.login = true
-	ui := n.NewTester(func(c *n.Context) {
+	ui := n.NewTester(func() {
+		c := n.Current()
+		v.signals().uiCtx = c
 		v.frameTime = c.Now()
-		v.syncAgentSignIns(c)
-		n.Column(c).Width(560).Children(func() { v.agentConfiguration(c, c.Theme(), key, true, e, e.catalog[0], false, func() {}) })
+		v.syncAgentSignIns()
+		n.Watch(func() uint64 {
+			return v.signals().devicesRev.Get() + v.signals().welcomeRev.Get()
+		}, func(_, _ uint64) {
+			v.frameTime = c.Now()
+			v.syncAgentSignIns()
+		})
+		type fixtureKey struct {
+			setup       bool
+			tab         string
+			workerMinor int
+			apiSetup    bool
+			issue       domain.RuntimeIssue
+			acctMode    string
+			acctState   string
+			acctLabel   string
+			models      int
+			errText     string
+		}
+		keyFn := func() fixtureKey {
+			v.signals().devicesRev.Get()
+			v.signals().welcomeRev.Get()
+			info := e.catalog[0]
+			var apiSetup bool
+			var issue domain.RuntimeIssue
+			if info.Installation != nil {
+				apiSetup = info.Installation.APISetup
+				issue = info.Installation.Issue
+			}
+			var mode, state, label string
+			if info.Account != nil {
+				mode, state, label = info.Account.Mode, info.Account.State, info.Account.Label
+			}
+			tab := e.tab
+			if tab == "" {
+				tab = "常规"
+			}
+			return fixtureKey{
+				setup:       e.setup,
+				tab:         tab,
+				workerMinor: m.DeviceStates[key].WorkerMinor,
+				apiSetup:    apiSetup,
+				issue:       issue,
+				acctMode:    mode,
+				acctState:   state,
+				acctLabel:   label,
+				models:      len(info.Models),
+				errText:     info.Error,
+			}
+		}
+		n.Column().Style(s.Width(560)).Children(func() {
+			n.DynamicOn(keyFn, func(_ fixtureKey) {
+				v.agentConfiguration(n.Untrack(c.Theme), key, true, e, e.catalog[0], false, func() {})
+			})
+		})
 	}, 850, 700)
+	v.Sync()
 	ui.Advance(time.Second)
 	return m, v, e, ui
 }
@@ -49,6 +107,7 @@ func TestAgentSignInUsesOwningWorkerAndPreservesConfigurationDraft(t *testing.T)
 	}
 	b, _ := json.Marshal(domain.SignInStatus{ID: in.ID, HarnessID: in.HarnessID, Phase: domain.SignInWaiting, Challenge: domain.SignInChallenge{URL: "https://example.test/device", Code: "ABCD-EFGH"}})
 	job.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	if !ui.HasText("ABCD-EFGH") || !ui.HasText("等待授权") {
@@ -76,6 +135,7 @@ func TestAgentSignInCompletionRefreshesMetadataWithoutReplacingDraft(t *testing.
 	profile.Models = []domain.Model{{ID: "new-model", Name: "New Model"}}
 	b, _ := json.Marshal(domain.SignInStatus{ID: in.ID, HarnessID: in.HarnessID, Phase: domain.SignInCompleted, Profile: &profile})
 	job.Apply(m, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if e.catalog[0].Account.Subscription != "Plus" || e.catalog[0].Models[0].ID != "new-model" || e.draft.arguments != "--profile keep" {
@@ -96,6 +156,7 @@ func TestAgentSignInLostStartReplyQueriesSameIDWithoutOpeningAgain(t *testing.T)
 	job := welcomeJob(t, v.Controller, "runtime.signin.start")
 	in := job.Input.(protocol.SignInInput)
 	job.Apply(v.Model, nil, fmt.Errorf("connection lost"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(1200 * time.Millisecond)
 	query := welcomeJob(t, v.Controller, "runtime.signin.status")
@@ -116,6 +177,7 @@ func TestAgentSignInCodeEntranceMovesFollowingFieldsContinuously(t *testing.T) {
 	in := job.Input.(protocol.SignInInput)
 	b, _ := json.Marshal(domain.SignInStatus{ID: in.ID, HarnessID: in.HarnessID, Phase: domain.SignInWaiting, Challenge: domain.SignInChallenge{URL: "https://example.test/device", Code: "ABCD-EFGH"}})
 	job.Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(60 * time.Millisecond)
 	mid, _ := ui.Find("Custom Agent 可执行文件")
@@ -125,6 +187,7 @@ func TestAgentSignInCodeEntranceMovesFollowingFieldsContinuously(t *testing.T) {
 		t.Fatal("code entered without synchronized height", before, mid, end)
 	}
 	e.draft.login = false
+	v.Sync()
 	ui.Frame()
 	ui.Advance(60 * time.Millisecond)
 	closing, _ := ui.Find("Custom Agent 可执行文件")
@@ -139,6 +202,7 @@ func TestAgentSignInKnownRejectionAllowsRetry(t *testing.T) {
 	ui.Click("登录账号")
 	job := welcomeJob(t, v.Controller, "runtime.signin.start")
 	job.Apply(v.Model, nil, &protocol.RemoteError{Message: "already signing in"})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("登录账号"); err != nil {
@@ -165,6 +229,7 @@ func TestAgentSignInDoesNotApplyMetadataToChangedConfiguration(t *testing.T) {
 func TestFirstRunSSHSignInKeepsPinnedPreEnrollmentDevice(t *testing.T) {
 	m := welcomeModel()
 	v := New(m, app.NewController(""), "")
+	v.selected, v.selectedDevice = m.SessionID, m.ConnectionID()
 	f := v.setupFlow()
 	f.key = ""
 	f.step = welcomeAgentOptions
@@ -193,7 +258,9 @@ func TestReopenedClientOnlyQueriesRememberedAuthorization(t *testing.T) {
 	m.DeviceStates["air"].WorkerMinor = 19
 	m.SignInIDs = map[string]map[string]string{"air": {"custom": "remembered"}}
 	v := New(m, app.NewController(""), "")
+	v.selected, v.selectedDevice = m.SessionID, m.ConnectionID()
 	ui := n.NewTester(v.View, 1100, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	job := welcomeJob(t, v.Controller, "runtime.signin.status")
 	if job.ConnectionID != "air" || job.Input.(protocol.SignInInput).ID != "remembered" {
@@ -217,6 +284,7 @@ func TestAgentSignInMessagesStayInActionRowWithoutAddingHeight(t *testing.T) {
 			in := job.Input.(protocol.SignInInput)
 			body, _ := json.Marshal(domain.SignInStatus{ID: in.ID, HarnessID: in.HarnessID, Phase: tc.phase, Message: tc.message})
 			job.Apply(m, body, nil)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			message, ok := ui.Find(tc.message)
@@ -281,8 +349,10 @@ func TestAgentSignInDoesNotReplaceActiveAuthorization(t *testing.T) {
 }
 
 func TestLegacyWorkerKeepsRemoteBrowserUnavailableWithoutCallbackContract(t *testing.T) {
-	m, _, _, ui := signInUI(t, "air")
+	m, v, _, ui := signInUI(t, "air")
 	m.DeviceStates["air"].WorkerMinor = 19
+	v.bump(v.signals().devicesRev)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("选择登录方式"); ok {
@@ -316,6 +386,8 @@ func TestAgentSignInMethodControlFadesWhenAuthorizationStartsAndEnds(t *testing.
 				t.Fatal("method selector disappears abruptly", idle, leaving, active)
 			}
 			v.agentSignIn("local", e.openID).status.Phase = domain.SignInCanceled
+			v.bump(v.signals().devicesRev)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(50 * time.Millisecond)
 			entering := ui.Image().RGBAAt(x, y)
@@ -329,9 +401,11 @@ func TestAgentSignInMethodControlFadesWhenAuthorizationStartsAndEnds(t *testing.
 }
 
 func TestAgentSignInDisclosureDoesNotJumpWhenGuidanceMoves(t *testing.T) {
-	_, _, e, ui := signInUI(t, "local")
+	_, v, e, ui := signInUI(t, "local")
 	e.catalog[0].Installation.Issue = domain.RuntimeSignInRequired
 	e.draft.login = false
+	v.bump(v.signals().devicesRev)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	for _, open := range []bool{true, false} {
@@ -340,7 +414,8 @@ func TestAgentSignInDisclosureDoesNotJumpWhenGuidanceMoves(t *testing.T) {
 			t.Fatal("missing following configuration field")
 		}
 		e.draft.login = open
-		ui.Frame()
+		v.Sync()
+		ui.Render()
 		start, _ := ui.Find("Custom Agent 可执行文件")
 		if math.Abs(float64(start.Y-before.Y)) > 1 {
 			t.Fatal("login guidance jumps at disclosure boundary", open, before, start)
@@ -352,9 +427,11 @@ func TestAgentSignInDisclosureDoesNotJumpWhenGuidanceMoves(t *testing.T) {
 func TestAgentSignInMethodAlignsWithConfigurationControlEdge(t *testing.T) {
 	for _, setup := range []bool{false, true} {
 		t.Run(fmt.Sprint("setup=", setup), func(t *testing.T) {
-			_, _, e, ui := signInUI(t, "local")
+			_, v, e, ui := signInUI(t, "local")
 			e.setup = setup
 			e.tab = "常规"
+			v.bump(v.signals().devicesRev)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			method, ok := ui.Find("选择登录方式")
@@ -375,9 +452,11 @@ func TestAgentSignInMethodAlignsWithConfigurationControlEdge(t *testing.T) {
 func TestAgentSignInHasNoDuplicateGuidanceButton(t *testing.T) {
 	for _, issue := range []domain.RuntimeIssue{domain.RuntimeSignInRequired, domain.RuntimeAuthenticationExpired} {
 		t.Run(string(issue), func(t *testing.T) {
-			_, _, e, ui := signInUI(t, "local")
+			_, v, e, ui := signInUI(t, "local")
 			e.catalog[0].Installation.Issue = issue
 			e.draft.login = false
+			v.bump(v.signals().devicesRev)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if _, ok := ui.Find("登录账号"); ok {
@@ -406,8 +485,10 @@ func TestAgentSignInPreservesDisclosureAfterStartingAuthorization(t *testing.T) 
 }
 
 func TestSystemAPIShowsReadOnlyConfigurationWithoutLoginControls(t *testing.T) {
-	_, _, e, ui := signInUI(t, "local")
+	_, v, e, ui := signInUI(t, "local")
 	e.catalog[0].Account = &domain.RuntimeAccount{Mode: "api", State: "authenticated", Label: "Team API", Endpoint: "https://api.example/v1", Model: "custom-model", Credential: "configured"}
+	v.bump(v.signals().devicesRev)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	for _, text := range []string{"Team API", "https://api.example/v1", "custom-model", "已配置"} {
@@ -426,6 +507,8 @@ func TestUnconfiguredAPIConnectUsesOwningWorkerWithoutManualModel(t *testing.T) 
 	e.catalog[0].Installation.APISetup = true
 	e.draft.apiEndpoint = "https://api.example/v1"
 	e.draft.apiCredential = "transient-secret"
+	v.bump(v.signals().devicesRev)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("自定义 API"); err != nil {
@@ -457,9 +540,11 @@ func TestUnconfiguredAPIConnectUsesOwningWorkerWithoutManualModel(t *testing.T) 
 	}
 }
 func TestAPIConfigurationEntranceUsesActualHeightAnimation(t *testing.T) {
-	m, _, e, ui := signInUI(t, "local")
+	m, v, e, ui := signInUI(t, "local")
 	m.DeviceStates["local"].WorkerMinor = 21
 	e.catalog[0].Installation.APISetup = true
+	v.bump(v.signals().devicesRev)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	before, _ := ui.Find("Agent 接入内容")
@@ -479,6 +564,8 @@ func TestInitialAccountKeepsMethodVisibleWhileWaiting(t *testing.T) {
 	m, v, e, ui := signInUI(t, "local")
 	m.DeviceStates["local"].WorkerMinor = 21
 	e.catalog[0].Installation.APISetup = true
+	v.bump(v.signals().devicesRev)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	ui.Click("登录账号")
@@ -486,6 +573,7 @@ func TestInitialAccountKeepsMethodVisibleWhileWaiting(t *testing.T) {
 	in := job.Input.(protocol.SignInInput)
 	data, _ := json.Marshal(domain.SignInStatus{ID: in.ID, HarnessID: in.HarnessID, Phase: domain.SignInWaiting, Challenge: domain.SignInChallenge{URL: "https://example.test/auth"}})
 	job.Apply(m, data, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("选择登录方式"); !ok {
@@ -504,6 +592,8 @@ func TestConfiguredAccountWithNoModelsKeepsRetryAndAccount(t *testing.T) {
 	e.catalog[0].Account = &domain.RuntimeAccount{Mode: "account", State: "authenticated", Label: "Profile", Subscription: "Pro"}
 	e.catalog[0].Models = nil
 	e.catalog[0].Error = "模型读取失败"
+	v.bump(v.signals().devicesRev)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("模型读取失败") {
@@ -523,11 +613,15 @@ func TestAPISnapshotDoesNotReplaceActiveConnectionForm(t *testing.T) {
 	e.catalog[0].Installation.APISetup = true
 	e.signInMethod = domain.SignInAPI
 	e.draft.apiEndpoint = "https://api.example/v1"
+	v.bump(v.signals().devicesRev)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	ui.Click("连接 API")
 	welcomeJob(t, v.Controller, "runtime.signin.start")
 	e.catalog[0].Account = &domain.RuntimeAccount{Mode: "api", State: "authenticated", Label: "Custom API", Endpoint: e.draft.apiEndpoint, Model: "actual"}
+	v.bump(v.signals().devicesRev)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("正在连接") {
@@ -548,15 +642,18 @@ func TestModelDiscoveryChangesActualConfigurationHeight(t *testing.T) {
 	e.setup = true
 	e.tab = "模型"
 	e.workerMinor = 21
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Width(560).Children(func() {
-			v.agentConfiguration(c, c.Theme(), "local", true, e, e.catalog[0], true, func() {})
-			n.Text(c, "下方操作")
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(560)).Children(func() {
+			v.agentConfiguration(c.Theme(), "local", true, e, e.catalog[0], true, func() {})
+			n.Text("下方操作")
 		})
 	}, 700, 700)
 	ui.Advance(time.Second)
 	before, _ := ui.Find("下方操作")
 	e.catalog[0].Models = []domain.Model{{ID: "actual-a", Name: "Actual A"}, {ID: "actual-b", Name: "Actual B"}, {ID: "actual-c", Name: "Actual C"}}
+	v.bump(v.signals().devicesRev)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(60 * time.Millisecond)
 	mid, _ := ui.Find("下方操作")
@@ -568,9 +665,11 @@ func TestModelDiscoveryChangesActualConfigurationHeight(t *testing.T) {
 }
 
 func TestAPIModeMovesEntireGeneralForm(t *testing.T) {
-	m, _, e, ui := signInUI(t, "local")
+	m, v, e, ui := signInUI(t, "local")
 	m.DeviceStates["local"].WorkerMinor = 21
 	e.catalog[0].Installation.APISetup = true
+	v.bump(v.signals().devicesRev)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	ui.Click("自定义 API")
@@ -592,6 +691,7 @@ func TestAgentManualAuthorizationUsesTheOriginalDeviceReceipt(t *testing.T) {
 	raw, _ := json.Marshal(domain.SignInStatus{ID: in.ID, HarnessID: in.HarnessID, Phase: domain.SignInWaiting,
 		Challenge: domain.SignInChallenge{URL: "https://accounts.google.com/o/oauth2/v2/auth", ManualCode: true}})
 	started.Apply(m, raw, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	feedbackClick(t, ui, "授权码")
@@ -617,6 +717,7 @@ func TestCompletedManualAuthorizationReplacesOlderWorkerVerificationMessage(t *t
 		ID: in.ID, HarnessID: in.HarnessID, Phase: domain.SignInCompleted, Profile: &profile, Message: message,
 	})
 	job.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText(message) || !ui.HasText("已登录") || !ui.HasText("重新登录") {
@@ -629,6 +730,7 @@ func TestAgentPageShowsSubscriptionAndOmitsQuotaRow(t *testing.T) {
 	state := m.DeviceStates["local"]
 	state.WorkerMinor = protocol.SignInManualCodeMinor
 	v := New(m, app.NewController(""), "")
+	v.selected, v.selectedDevice = m.SessionID, m.ConnectionID()
 	info := domain.HarnessInfo{
 		ID: "antigravity", Name: "Antigravity", Icon: "antigravity", State: domain.RuntimeReady,
 		Installation: &domain.RuntimeInstallation{SignInMethods: []domain.SignInMethod{domain.SignInBrowser}},
@@ -645,9 +747,10 @@ func TestAgentPageShowsSubscriptionAndOmitsQuotaRow(t *testing.T) {
 	e := agentEditor([]domain.HarnessInfo{info})
 	e.edit(info)
 	e.draft.login = true
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).FillWidth().FillHeight().Background(c.Theme().Surface).Children(func() {
-			v.deviceAgentPage(c, c.Theme(), "local", "本机", state, e, info)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() {
+			v.deviceAgentPage(c.Theme(), "local", "本机", state, e, info)
 		})
 	}, 950, 670)
 	ui.SetDark(true)
@@ -667,6 +770,7 @@ func TestAgentReopenShowsAuthenticatedAccountAndSubscriptionWithoutQuotaRow(t *t
 			state := m.DeviceStates["local"]
 			state.WorkerMinor = protocol.SignInManualCodeMinor
 			v := New(m, app.NewController(""), "")
+	v.selected, v.selectedDevice = m.SessionID, m.ConnectionID()
 			reset := time.Date(2026, 11, 30, 17, 27, 0, 0, time.Local)
 			info := domain.HarnessInfo{
 				ID: "antigravity", Name: "Antigravity", Icon: "antigravity", State: domain.RuntimeReady,
@@ -681,9 +785,10 @@ func TestAgentReopenShowsAuthenticatedAccountAndSubscriptionWithoutQuotaRow(t *t
 			e := agentEditor([]domain.HarnessInfo{info})
 			e.edit(info)
 			e.draft.login = true
-			ui := n.NewTester(func(c *n.Context) {
-				n.Column(c).FillWidth().FillHeight().Background(c.Theme().Surface).Children(func() {
-					v.deviceAgentPage(c, c.Theme(), "local", "本机", state, e, info)
+			ui := n.NewTester(func() {
+				c := n.Current()
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() {
+					v.deviceAgentPage(c.Theme(), "local", "本机", state, e, info)
 				})
 			}, 950, 670)
 			ui.Advance(time.Second)
@@ -699,6 +804,7 @@ func TestClaudeSubscriptionNoReSignInHidesReLoginWhileKeepingProfileCreation(t *
 	state := m.DeviceStates["local"]
 	state.WorkerMinor = protocol.SignInManualCodeMinor
 	v := New(m, app.NewController(""), "")
+	v.selected, v.selectedDevice = m.SessionID, m.ConnectionID()
 	info := domain.HarnessInfo{
 		ID: domain.AgentClaude, Name: "Claude Code", Icon: "claude", State: domain.RuntimeReady,
 		ProfileModes: []domain.AgentProfileMode{domain.AgentProfileAccount},
@@ -718,9 +824,10 @@ func TestClaudeSubscriptionNoReSignInHidesReLoginWhileKeepingProfileCreation(t *
 		t.Fatalf("expected Claude Code to remain selectable in 新增 Profile, got %+v", providers)
 	}
 
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).FillWidth().FillHeight().Background(c.Theme().Surface).Children(func() {
-			v.deviceAgentPage(c, c.Theme(), "local", "本机", state, e, info)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() {
+			v.deviceAgentPage(c.Theme(), "local", "本机", state, e, info)
 		})
 	}, 950, 670)
 	ui.Advance(time.Second)
@@ -738,6 +845,7 @@ func TestClaudeSubscriptionAutoInstallAndRuntimeRepair(t *testing.T) {
 		state := m.DeviceStates["local"]
 		state.WorkerMinor = protocol.SignInManualCodeMinor
 		v := New(m, app.NewController(""), "")
+	v.selected, v.selectedDevice = m.SessionID, m.ConnectionID()
 		info := domain.HarnessInfo{
 			ID: domain.AgentClaude, Name: "Claude Code", Icon: "claude", State: domain.RuntimeUnavailable,
 			ProfileModes: []domain.AgentProfileMode{domain.AgentProfileAccount},
@@ -757,9 +865,10 @@ func TestClaudeSubscriptionAutoInstallAndRuntimeRepair(t *testing.T) {
 			t.Fatalf("AutoInstall Claude Code should be listed in 新增 Profile when runtime is missing: %+v", providers)
 		}
 
-		ui := n.NewTester(func(c *n.Context) {
-			n.Column(c).FillWidth().FillHeight().Background(c.Theme().Surface).Children(func() {
-				v.deviceAgentPage(c, c.Theme(), "local", "本机", state, e, info)
+		ui := n.NewTester(func() {
+			c := n.Current()
+			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() {
+				v.deviceAgentPage(c.Theme(), "local", "本机", state, e, info)
 			})
 		}, 950, 670)
 		ui.Advance(time.Second)
@@ -774,6 +883,7 @@ func TestClaudeSubscriptionAutoInstallAndRuntimeRepair(t *testing.T) {
 			Setup: &domain.RuntimeSetupProgress{Phase: "downloading", Downloaded: 50, Total: 100},
 		})
 		job.Apply(m, raw, nil)
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		if !ui.HasText("正在下载运行环境") || !ui.HasText("取消安装") {
@@ -786,6 +896,7 @@ func TestClaudeSubscriptionAutoInstallAndRuntimeRepair(t *testing.T) {
 		state := m.DeviceStates["local"]
 		state.WorkerMinor = protocol.SignInManualCodeMinor
 		v := New(m, app.NewController(""), "")
+	v.selected, v.selectedDevice = m.SessionID, m.ConnectionID()
 		info := domain.HarnessInfo{
 			ID: domain.AgentClaude, Name: "Claude Code", Icon: "claude", State: domain.RuntimeUnavailable,
 			ProfileModes: []domain.AgentProfileMode{domain.AgentProfileAccount},
@@ -803,9 +914,10 @@ func TestClaudeSubscriptionAutoInstallAndRuntimeRepair(t *testing.T) {
 		if !e.draft.login {
 			t.Fatal("expected authenticated runtime-missing Claude agent to open auth panel automatically")
 		}
-		ui := n.NewTester(func(c *n.Context) {
-			n.Column(c).FillWidth().FillHeight().Background(c.Theme().Surface).Children(func() {
-				v.deviceAgentPage(c, c.Theme(), "local", "本机", state, e, info)
+		ui := n.NewTester(func() {
+			c := n.Current()
+			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() {
+				v.deviceAgentPage(c.Theme(), "local", "本机", state, e, info)
 			})
 		}, 950, 670)
 		ui.Advance(time.Second)

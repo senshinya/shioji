@@ -37,8 +37,8 @@ type quickDeviceItem struct {
 }
 
 type quickSidebar struct {
-	selected, last, focus string
-	reset                 bool
+	selected, last, focus     string
+	reset, menuOpen, menuEvent bool
 	selectedSig           *n.Signal[string]
 	quotaPickerSig        *n.Signal[bool]
 	devices               *n.ListElement[quickDeviceItem, string]
@@ -301,7 +301,7 @@ func (v *View) quickPanel(t *n.Theme, color style.Color, available func() float3
 	}, animation)
 
 	revealAnimOpt := animation
-	if c.Preferences().ReduceMotion {
+	if n.Untrack(c.Preferences).ReduceMotion {
 		revealAnimOpt = nonMotionAnimation(100 * time.Millisecond)
 	}
 	revealAnim := n.AnimateTo(func() float32 {
@@ -418,7 +418,7 @@ func (v *View) quickHeading(t *n.Theme, kind string) {
 	}
 
 	n.Row().Style(style.Height(quickHeadingHeight), style.NoShrink(true), style.Width(style.Fill), style.Padding(quickHeadingInset, 10, quickHeadingInset, 12), style.Gap(2), style.Align(style.Baseline)).Children(func() {
-		font := n.Font{Family: c.Theme().Font, Size: 13, Weight: 500}
+		font := n.Font{Family: n.Untrack(c.Theme).Font, Size: 13, Weight: 500}
 		n.Text(title).Style(style.FontSize(13), style.FontWeight(500), style.FixedLineHeight(quickHeadingControlSize)).Label(title + " 概览标题")
 		if kind == "devices" || kind == "tailnet" {
 			label := "打开设备页"

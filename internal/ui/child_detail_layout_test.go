@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"os"
@@ -21,6 +22,7 @@ func TestChildDetailUserMessageIsRightAlignedAndReplyIsCompact(t *testing.T) {
 			d := v.Model.WorkDetails[key]
 			d.Items[0].Item.Text = "HHH"
 			v.Model.WorkDetails[key] = d
+			v.Sync()
 			ui.Frame()
 			ui.Click("查看子 Agent：检查边界条件")
 			ui.Advance(time.Second)
@@ -52,6 +54,7 @@ func TestChildDetailShowsListTaskWhenRuntimeOmitsInitialBody(t *testing.T) {
 			child.Work.Brief = ""
 			v.Model.WorkDetails[key] = child
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Frame()
 			if err := ui.Click("查看子 Agent：检查边界条件"); err != nil {
 				t.Fatal(err)
@@ -111,11 +114,13 @@ func TestRequestOriginJumpGlyphMatchesNameInk(t *testing.T) {
 				d := v.Model.Details["s"]
 				d.Works[0].Title = name
 				v.Model.Details["s"] = d
-				ui := n.NewTester(func(c *n.Context) {
-					n.Column(c).Fill().Background(c.Theme().Background).Padding(20).Children(func() { v.requestOrigin(c, c.Theme(), d.Requests[0]) })
+				ui := n.NewTester(func() {
+					c := n.Current()
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.Padding(20)).Children(func() { v.requestOrigin(c.Theme(), d.Requests[0]) })
 				}, 300, 90)
 				ui.SetDark(dark)
 				ui.SetScale(2)
+				v.Sync()
 				ui.Advance(time.Second)
 				b, _ := ui.Find("查看来源：" + name)
 				// Find the actual text and icon runs from a shared row, separating them at
@@ -161,8 +166,10 @@ func TestRequestOriginJumpGlyphMatchesNameInk(t *testing.T) {
 }
 
 func TestRequestJumpIconInkIsCenteredInItsGlyphSlot(t *testing.T) {
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Padding(20).Background(c.Theme().Background).Children(func() { n.Icon(c, referenceExternalIcon).Size(20, 20).TextColor(c.Theme().Text).Label("跳转图标") })
+	ui := n.NewTester(func() {
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Background(s.Palette.Background)).Children(func() {
+			n.Icon(referenceExternalIcon).Style(s.Width(20), s.Height(20), s.TextColor(s.Palette.Text)).Label("跳转图标")
+		})
 	}, 80, 80)
 	ui.SetScale(2)
 	box, _ := ui.Find("跳转图标")
@@ -192,6 +199,7 @@ func TestLongChildTitleKeepsTheStatusInsideNarrowSidebar(t *testing.T) {
 	d.Works[0].Title = name
 	v.Model.Details["s"] = d
 	v.Model.InspectorWidth = 280
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("查看子 Agent：" + name); err != nil {
@@ -235,6 +243,7 @@ func TestChildDetailAlignsToolGroupsFootersAndComposerWithSession(t *testing.T) 
 				{Item: domain.Item{ID: "a2", Kind: "assistant", Text: "空子树路径已补充断言并验证通过。", Final: true}},
 			}
 			v.Model.WorkDetails[key] = child
+			v.Sync()
 			ui.Frame()
 			if err := ui.Click("查看子 Agent：检查边界条件"); err != nil {
 				t.Fatal(err)
@@ -351,6 +360,7 @@ func TestSubagentDetailParitySnapshots(t *testing.T) {
 				{Item: domain.Item{ID: "a2", Kind: "assistant", Text: "空子树路径已补充断言并验证通过。", Final: true}},
 			}
 			v.Model.WorkDetails[key] = child
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 
@@ -374,6 +384,7 @@ func TestSubagentDetailParitySnapshots(t *testing.T) {
 			v.Model.SetToolDisclosure(childKey, v.Model.ToolDisclosure(childKey).Toggle())
 			v.Model.Collapsed[v.commandOutputKey("t2", "agent-a")] = false
 			v.workPanel("agents").detail("agent-a").input.open = true
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, "mac-completed-"+theme+".png")
@@ -417,6 +428,7 @@ func TestSubagentDetailParitySnapshots(t *testing.T) {
 				{Item: domain.Item{ID: "t2", Kind: "tool", Presentation: "command", Name: "go test -race ./internal/mobileclient/...", Text: "=== RUN TestSSHPoolReconnect\n--- PASS: TestSSHPoolReconnect (0.12s)", Status: "running", Final: false}},
 			}
 			v.Model.WorkDetails[key] = child
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 
@@ -425,10 +437,10 @@ func TestSubagentDetailParitySnapshots(t *testing.T) {
 			}
 			ui.Advance(time.Second)
 			v.Model.Collapsed[v.commandOutputKey("t2", "agent-a")] = false
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, "mac-running-"+theme+".png")
 		})
 	}
 }
-

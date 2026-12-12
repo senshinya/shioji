@@ -49,11 +49,12 @@ func TestEndedToolDisclosureBeforeUserMessageKeepsReadingPositionEveryFrame(t *t
 						v.Model.Preferences.InterfaceZoom = zoom
 						v.Model.Preferences.ReduceMotion = reduced
 						v.Model.Drafts["session:s"] = "保留普通草稿"
-						ui := n.NewTester(v.View, int(1440*zoom), int(700*zoom))
+						ui := n.NewTester(v.View, float32(int(1440*zoom)), float32(int(700*zoom)))
 						ui.SetDark(dark)
+						v.Sync()
 						ui.Advance(time.Second)
 						if reading {
-							ui.Scroll(1300*zoom, 400*zoom, 0, -40)
+							ui.Scroll(n.Point{X: 1300 * zoom, Y: 400 * zoom}, 0, -40)
 						}
 						const prose = "我会重新核对 origin/main，然后推送已完成的提交并确认远端结果。"
 						before, ok := ui.Find(prose)
@@ -91,8 +92,9 @@ func TestEndedToolDisclosureFollowsEachClickWithoutExtraLayoutReversals(t *testi
 				t.Run(fmt.Sprintf("dark=%v/zoom=%v/rapid=%v", dark, zoom, rapid), func(t *testing.T) {
 					v := disclosureJitterFixture()
 					v.Model.Preferences.InterfaceZoom = zoom
-					ui := n.NewTester(v.View, int(1440*zoom), int(700*zoom))
+					ui := n.NewTester(v.View, float32(int(1440*zoom)), float32(int(700*zoom)))
 					ui.SetDark(dark)
+					v.Sync()
 					ui.Advance(time.Second)
 					durations := []time.Duration{time.Second, time.Second, time.Second, time.Second}
 					if rapid {

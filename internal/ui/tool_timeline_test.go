@@ -21,6 +21,7 @@ func timelineFixture(t *testing.T, dark bool) (*View, *n.Tester) {
 	if err := ui.Click("2 次工具调用"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(180 * time.Millisecond)
 	return v, ui
 }
@@ -66,6 +67,7 @@ func TestToolTimelineCompletionFollowsConfirmedToolLifecycle(t *testing.T) {
 	d.Items[1].Final = false
 	d.Items[1].Status = "inProgress"
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("已完成") {
 		t.Fatal("unfinished tool group claims completion")
@@ -73,6 +75,7 @@ func TestToolTimelineCompletionFollowsConfirmedToolLifecycle(t *testing.T) {
 	d.Items[1].Final = true
 	d.Items[1].Status = "completed"
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("已完成") {
 		t.Fatal("confirmed tool completion has no receipt")
@@ -80,6 +83,7 @@ func TestToolTimelineCompletionFollowsConfirmedToolLifecycle(t *testing.T) {
 	d.Items[0].Order, d.Items[1].Order = 1, 2
 	d.History = &domain.HistoryWindow{Groups: []domain.HistoryToolGroup{{ID: "a", TurnID: "t", First: 1, Last: 3, Count: 3}}}
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("3 次工具调用") || ui.HasText("已完成") {
 		t.Fatal("paginated history inferred success from the loaded calls", ui.Texts())
@@ -93,6 +97,7 @@ func TestRunningToolTimelineEndsAtItsLastIcon(t *testing.T) {
 		d.Items[1].Final, d.Items[1].Status, d.Items[1].Text = false, "running", ""
 		d.Turns[0].Status = "running"
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		last, _ := ui.Find("second command")
@@ -111,6 +116,7 @@ func TestFailedOrDeclinedToolsDoNotShowSuccessfulGroupReceipt(t *testing.T) {
 		d := v.Model.Details["s"]
 		d.Items[1].Status = status
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		if ui.HasText("已完成") {
 			t.Fatalf("%s call is presented as completed successfully", status)
@@ -136,6 +142,7 @@ func TestToolIssuesStayWithTheirCallWhileMoreCommandsArrive(t *testing.T) {
 		d.Items[0].Status, d.Items[0].ExitCode = "failed", &code
 		d.Turns[0].Status = "running"
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		issue, ok := ui.Find("退出码 1")
@@ -149,6 +156,7 @@ func TestToolIssuesStayWithTheirCallWhileMoreCommandsArrive(t *testing.T) {
 			}
 			d.Items[2].Status, d.Items[2].Final = status, status == "completed"
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			after, ok := ui.Find("退出码 1")
@@ -166,6 +174,7 @@ func TestToolIssuesStayWithTheirCallWhileMoreCommandsArrive(t *testing.T) {
 		}
 		d.Items = append(d.Items, domain.Item{ID: "explanation", TurnID: "t", Kind: "assistant", Text: "The retry succeeded.", Final: true})
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Click("3 次工具调用")
 		ui.Advance(time.Second)
@@ -181,6 +190,7 @@ func TestToolGroupReceiptWaitsForAConfirmedBoundary(t *testing.T) {
 		d := v.Model.Details["s"]
 		d.Turns[0].Status = status
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		want := status == "completed" || status == "failed" || status == "interrupted" || status == "abandoned"
 		if ui.HasText("已完成") != want {
@@ -194,6 +204,7 @@ func TestTurnFailureIsDistinctAndShowsItsReason(t *testing.T) {
 	d := v.Model.Details["s"]
 	d.Turns[0].Status, d.Turns[0].Error = "failed", "Model request timed out"
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("本轮失败") || !ui.HasText("Model request timed out") || ui.HasText("执行失败") {
 		t.Fatal("turn failure lacks a distinct label and actual reason")
@@ -206,12 +217,14 @@ func TestCommandIssueFadesInWithoutMovingTheCall(t *testing.T) {
 		d := v.Model.Details["s"]
 		d.Turns[0].Status = "running"
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		before, _ := ui.Find("first command")
 		code := 2
 		d.Items[0].Status, d.Items[0].ExitCode = "failed", &code
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(50 * time.Millisecond)
 		issue, _ := ui.Find("退出码 2")

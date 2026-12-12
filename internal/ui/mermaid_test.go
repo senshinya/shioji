@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/diagram"
@@ -47,14 +48,19 @@ func mermaidTestCache(t *testing.T) *mermaidCache {
 func TestMermaidReplyRendersAndCopiesOriginalSource(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	// First mount must offer a diagram-specific source control, even while loading.
-	ui := n.NewTester(func(c *n.Context) {
-		v.bindMarkdownLinks(c, &v.md)
-		markdown.View(c, "```mermaid\n"+mermaidSample+"```\n", &v.md).FillWidth()
+	rev := n.NewSignal(0)
+	ui := n.NewTester(func() {
+		n.DynamicOn(rev.Get, func(_ int) {
+			v.bindMarkdownLinks(&v.md)
+			markdown.View("```mermaid\n"+mermaidSample+"```\n", &v.md).Style(s.Width(s.Fill))
+		})
 	}, 680, 750)
 	if _, ok := ui.Find("查看 Mermaid 源码"); !ok {
 		t.Fatal("Mermaid fence remained an ordinary code block", ui.Texts())
 	}
 	v.mermaid = mermaidTestCache(t)
+	rev.Set(1)
+	v.Sync()
 	ui.Frame()
 	waitNative(t, ui, func() bool { _, ok := ui.Find("Mermaid 流程图"); return ok })
 	if err := ui.Click("查看 Mermaid 源码"); err != nil {
@@ -86,6 +92,7 @@ func TestMermaidFilePreviewAndDarkAppearance(t *testing.T) {
 	p := &attachmentPreview{Attachment: domain.Attachment{ID: "mermaid", Name: "flow.md"}, presence: previewOpening, Text: "# 工作流程\n\n```mermaid\n" + mermaidSample + "```", Markdown: &markdownPreview{mode: "preview", diagrams: cache}}
 	v.attachmentPreview = p
 	ui := n.NewTester(v.View, 1000, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	waitNative(t, ui, func() bool { _, ok := ui.Find("Mermaid 流程图"); return ok })
 	first := cache.scope
@@ -103,8 +110,9 @@ func TestMermaidFilePreviewAndDarkAppearance(t *testing.T) {
 func TestMermaidWaitsForStreamingFenceAndRecoversFromParseError(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	v.mermaid = mermaidTestCache(t)
-	src := "```mermaid\n" + mermaidSample
-	ui := n.NewTester(func(c *n.Context) { v.bindMarkdownLinks(c, &v.md); markdown.Stream(c, src, &v.md).FillWidth() }, 680, 750)
+	src := n.NewSignal("```mermaid\n" + mermaidSample)
+	ui := n.NewTester(func() { v.bindMarkdownLinks(&v.md); markdown.Stream(src, false, &v.md).Style(s.Width(s.Fill)) }, 680, 750)
+	v.Sync()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("Mermaid 流程图"); ok {
 		t.Fatal("rendered an unfinished live fence")
@@ -112,10 +120,10 @@ func TestMermaidWaitsForStreamingFenceAndRecoversFromParseError(t *testing.T) {
 	if len(v.mermaid.entries) != 0 {
 		t.Fatal("unfinished stream started rendering")
 	}
-	src += "```\n"
+	src.Set(src.Get() + "```\n")
 	ui.Frame()
 	waitNative(t, ui, func() bool { _, ok := ui.Find("Mermaid 流程图"); return ok })
-	src = "```mermaid\nflowchart TD\n A[unterminated\n```\n"
+	src.Set("```mermaid\nflowchart TD\n A[unterminated\n```\n")
 	ui.Frame()
 	waitNative(t, ui, func() bool { return ui.HasText("已显示源码") })
 	if !ui.HasText("unterminated") {
@@ -126,11 +134,12 @@ func TestMermaidWaitsForStreamingFenceAndRecoversFromParseError(t *testing.T) {
 func TestMermaidSourceToggleAnimatesItsActualHeight(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	v.mermaid = mermaidTestCache(t)
-	ui := n.NewTester(func(c *n.Context) {
-		v.bindMarkdownLinks(c, &v.md)
-		markdown.View(c, "```mermaid\n"+mermaidSample+"```\n", &v.md).FillWidth()
+	ui := n.NewTester(func() {
+		v.bindMarkdownLinks(&v.md)
+		markdown.View("```mermaid\n"+mermaidSample+"```\n", &v.md).Style(s.Width(s.Fill))
 	}, 680, 750)
 	waitNative(t, ui, func() bool { _, ok := ui.Find("Mermaid 流程图"); return ok })
+	v.Sync()
 	ui.Advance(time.Second)
 	before, _ := ui.Find("Mermaid")
 	ui.Click("查看 Mermaid 源码")

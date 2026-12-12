@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -37,6 +38,7 @@ func TestSessionEntryImageLoadKeepsFollowingMessagesInPlace(t *testing.T) {
 			ui := n.NewTester(v.View, 1200, 820)
 			ui.SetDark(preferences.dark)
 			ui.SetPreferences(n.Preferences{ReduceMotion: preferences.reduced})
+			v.Sync()
 			ui.Advance(time.Second)
 			before, ok := ui.Find("最后一条回复保持阅读位置。")
 			if !ok || !v.lists["s"].FollowingEnd() {
@@ -51,6 +53,9 @@ func TestSessionEntryImageLoadKeepsFollowingMessagesInPlace(t *testing.T) {
 			capture(0)
 			entry.thumbnail.phase = attachmentImageReady
 			entry.thumbnail.Image = deferredImageBitmap()
+			if entry.rev != nil {
+				entry.rev.Set(entry.rev.Peek() + 1)
+			}
 			worst := float64(0)
 			for frame := 1; frame <= 60; frame++ {
 				ui.Frame()
@@ -133,7 +138,8 @@ func TestDeferredTranscriptContentKeepsReadingPosition(t *testing.T) {
 					v.markdownImages.entries["docs/image.png"] = entry
 					v.attachmentImages = map[string]*attachmentImage{a.ID: {phase: attachmentImageLoading}}
 					var diagram *mermaidEntry
-					ui := n.NewTester(func(c *n.Context) {
+					ui := n.NewTester(func() {
+						c := n.Current()
 						if kind == "mermaid" {
 							if v.mermaid == nil {
 								v.mermaid = &mermaidCache{}
@@ -144,9 +150,10 @@ func TestDeferredTranscriptContentKeepsReadingPosition(t *testing.T) {
 								v.mermaid.entries[mermaidSample] = diagram
 							}
 						}
-						v.View(c)
+						v.View()
 					}, 1200, 820)
 					ui.SetDark(dark)
+					v.Sync()
 					ui.Advance(time.Second)
 					if kind != "mermaid" {
 						if kind == "command" {
@@ -158,11 +165,11 @@ func TestDeferredTranscriptContentKeepsReadingPosition(t *testing.T) {
 						}
 						ui.Advance(time.Second)
 					}
-					ui.Scroll(800, 350, 0, 10000)
+					ui.Scroll(n.Point{X: 800, Y: 350}, 0, 10000)
 					ui.Frame()
 					ui.Advance(time.Second)
 					if reading {
-						ui.Scroll(800, 350, 0, -300)
+						ui.Scroll(n.Point{X: 800, Y: 350}, 0, -300)
 						ui.Frame()
 						ui.Advance(time.Second)
 					}
@@ -192,17 +199,26 @@ func TestDeferredTranscriptContentKeepsReadingPosition(t *testing.T) {
 						}
 						diagram.done = true
 						diagram.running = false
+						if diagram.rev != nil {
+							diagram.rev.Set(diagram.rev.Peek() + 1)
+						}
 					case "tool-image":
 						v.attachmentImages[a.ID] = &attachmentImage{phase: attachmentImageReady, Image: deferredImageBitmap()}
+						v.bump(v.transcriptRev("s"))
 					case "tool-markdown":
 						entry.thumbnail.phase = attachmentImageReady
 						entry.thumbnail.Image = deferredImageBitmap()
+						if entry.rev != nil {
+							entry.rev.Set(entry.rev.Peek() + 1)
+						}
 					case "tool-text", "command":
 						d.Items[1].Text = "读取完成\n" + strings.Repeat("工具返回的内容。\n", 5)
 						m.Details["s"] = d
+						v.Sync()
 					case "file-card":
 						d.Items[1].Parts = []domain.ContentPart{{Kind: "file", Attachment: &domain.Attachment{ID: "file", Name: "result.txt", MIME: "text/plain", Size: 123}}}
 						m.Details["s"] = d
+						v.Sync()
 					}
 					worst := float64(0)
 					for frame := 0; frame < 60; frame++ {
@@ -256,6 +272,7 @@ func TestDeferredRequestSourceKeepsStatusSlot(t *testing.T) {
 				d.Requests = []domain.PendingRequest{{ID: "q", SessionID: "s", TurnID: "turn", Kind: "questions", State: "pending", Title: "需要回答", Questions: []domain.Question{{ID: "choice", Text: "是否继续？", Custom: true}}}}
 				d.Items = append(d.Items, domain.Item{ID: "request:q", TurnID: "turn", Kind: "request", Text: "需要回答", Status: "pending"})
 				v.Model.Details["s"] = d
+				v.Sync()
 				worst := float64(0)
 				for frame := 0; frame < 60; frame++ {
 					ui.Frame()
@@ -282,25 +299,33 @@ func TestDeferredRequestSourceKeepsStatusSlot(t *testing.T) {
 // Their layout must never reset the main conversation's following animation.
 func TestChildToolGrowthDoesNotChangeParentFollowAnimation(t *testing.T) {
 	v := New(layoutModel(), nil, "")
-	parent := &n.ListState{FollowAnimation: &conversationFollowAnimation}
+	parent := newTranscriptList()
+	parent.SetFollowAnimation(&conversationFollowAnimation)
 	v.lists["s"] = parent
 	v.Model.Collapsed["activity:s/child-tool"] = false
 	item := domain.Item{ID: "child-tool", Kind: "tool", Presentation: "mcp", Name: "Child result", Text: "Existing output", Final: true}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Children(func() {
-			v.activityItem(c, c.Theme(), item, false)
-			n.Text(c, "After child result")
+	rev := n.NewSignal(0)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			n.Dynamic(func() {
+				rev.Get()
+				v.activityItem(c.Theme(), item, false)
+			})
+			n.Text("After child result")
 		})
 	}, 600, 700)
+	v.Sync()
 	ui.Advance(time.Second)
 	before, ok := ui.Find("After child result")
 	if !ok {
 		t.Fatal("child fixture is missing its result")
 	}
 	item.Text += "\n" + strings.Repeat("Additional child output\n", 5)
+	rev.Set(rev.Peek() + 1)
 	for frame := 0; frame < 60; frame++ {
 		ui.Frame()
-		if parent.FollowAnimation != &conversationFollowAnimation {
+		if parent.followAnim != &conversationFollowAnimation {
 			t.Fatalf("child tool changed parent follow animation at frame %d", frame)
 		}
 		ui.Advance(time.Second / 60)

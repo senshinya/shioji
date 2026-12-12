@@ -60,7 +60,7 @@ func TestProcessingRecoveryTasksUseOneSurface(t *testing.T) {
 		if err := ui.Click("查看详情"); err != nil {
 			t.Fatal(err)
 		}
-		ui.Move(0, 0)
+		ui.MoveTo(n.Point{X: 0, Y: 0})
 		ui.Advance(time.Second)
 		panel, _ := ui.Find("执行恢复")
 		row, ok := ui.Find("go test")
@@ -135,6 +135,7 @@ func TestRemoteAttachmentCardSharesProcessingPanelInsetAndCorner(t *testing.T) {
 	v.Model.Details["s"] = detail
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.SetScale(2)
+	v.Sync()
 	ui.Advance(time.Second)
 	request, requestFound := ui.Find("待处理请求卡片")
 	upload, uploadFound := ui.Find("远程附件上传")
@@ -219,7 +220,7 @@ func TestExpandedProcessingPanelsBalanceVerticalClearance(t *testing.T) {
 					}
 				}
 				x := int((action.X + action.W/2) * scale)
-				for y := bottom - 3; y > int((action.Y+action.H)*scale); y-- {
+				for y := bottom - 3; y >= int(action.Y*scale); y-- {
 					if img.RGBAAt(x, y) != bg {
 						below = float64(bottom-y-1) / scale
 						break

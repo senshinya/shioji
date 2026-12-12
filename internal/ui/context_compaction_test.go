@@ -25,6 +25,7 @@ func compactView(t *testing.T) (*View, *n.Tester) {
 	m.Details["s"] = d
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	return v, ui
 }
@@ -42,6 +43,7 @@ func TestNativeContextActionPreservesOrdinaryDraftAndGuardsDoubleClick(t *testin
 	v, ui := compactView(t)
 	key := v.Model.DraftKey()
 	v.Model.Drafts[key] = "keep ordinary draft"
+	v.Sync()
 	ui.Frame()
 	hoverContextMeter(t, ui)
 	ui.Advance(300 * time.Millisecond)
@@ -87,6 +89,7 @@ func TestCompactCommandRejectsParametersAndHomeWithoutSending(t *testing.T) {
 		v, ui := compactView(t)
 		if home {
 			v.Model.SessionID = ""
+			v.Sync()
 			ui.Frame()
 		}
 		key := v.Model.DraftKey()
@@ -96,6 +99,7 @@ func TestCompactCommandRejectsParametersAndHomeWithoutSending(t *testing.T) {
 		}
 		v.Model.Drafts[key] = text
 		v.submit()
+		v.Sync()
 		ui.Frame()
 		ui.Advance(300 * time.Millisecond)
 		if len(contextJobs(v)) != 0 || v.Model.Drafts[key] != text {
@@ -200,7 +204,8 @@ func TestCompactionHandoffRetainsRowRingAndComposerGeometry(t *testing.T) {
 	d.Turns = []domain.Turn{{ID: "ct", Presentation: "compaction", Status: "running"}}
 	d.Items = append(d.Items, domain.Item{ID: "actual-compact", TurnID: "ct", Kind: "activity", Presentation: "compaction", Name: "正在压缩上下文", Status: "running"})
 	v.Model.Details["s"] = d
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 	after, _ := ui.Find("正在压缩上下文")
 	endComposer, _ := ui.Find("消息编辑器")
 	endRing, _ := ui.Find("上下文圆环")
@@ -217,6 +222,7 @@ func TestCompactionUnknownRestoresAQueryWithoutClearingDraft(t *testing.T) {
 	m.Drafts[m.DraftKey()] = "keep"
 	m.Snapshot.Sessions[0].Status = "unknown"
 	m.Snapshot.Sessions[0].ContextAction = &domain.ContextAction{OperationID: "unknown", RequestRevision: 8, SourceRef: "source", State: "unknown"}
+	v.Sync()
 	ui.Frame()
 	hoverContextMeter(t, ui)
 	ui.Advance(300 * time.Millisecond)
@@ -237,6 +243,7 @@ func TestVerifiedCompactionReplyPrecedesAndSurvivesOlderJournalMetadata(t *testi
 	m := v.Model
 	m.Snapshot.Sessions[0].Status = "unknown"
 	m.Snapshot.Sessions[0].ContextAction = &domain.ContextAction{OperationID: "unknown", RequestRevision: 8, SourceRef: "source", State: "unknown"}
+	v.Sync()
 	ui.Frame()
 	hoverContextMeter(t, ui)
 	ui.Advance(300 * time.Millisecond)
@@ -246,6 +253,7 @@ func TestVerifiedCompactionReplyPrecedesAndSurvivesOlderJournalMetadata(t *testi
 		t.Fatal(jobs)
 	}
 	jobs[0].Apply(m, json.RawMessage(`{"operation":{"id":"unknown","sessionId":"s","kind":"compact","state":"confirmed"},"session":{"id":"s","workspaceId":"w","threadId":"source","revision":12,"status":"completed","contextAction":{"operationId":"unknown","requestRevision":8,"sourceRef":"source","turnId":"ct","state":"completed","previousStatus":"completed"}}}`), nil)
+	v.Sync()
 	ui.Frame()
 	if v.contextSession().Status != "completed" || v.contextAction().State != "completed" {
 		t.Fatal("verified result flickered back to unknown before journal", v.contextSession())
@@ -255,6 +263,7 @@ func TestVerifiedCompactionReplyPrecedesAndSurvivesOlderJournalMetadata(t *testi
 	stale.Status = "unknown"
 	stale.ContextAction = &domain.ContextAction{OperationID: "unknown", SourceRef: "source", State: "unknown"}
 	m.ApplyEvent(domain.Event{Sequence: 1, SessionID: "s", Type: "session", Session: &stale})
+	v.Sync()
 	ui.Frame()
 	if v.contextAction().State != "completed" {
 		t.Fatal("older journal metadata restored unknown state")
@@ -302,6 +311,7 @@ func TestCompletedCompactionStaysInItsHistoryPage(t *testing.T) {
 	d.Items = append([]domain.Item{command, source}, d.Items...)
 	d.Turns = append([]domain.Turn{{ID: "old", Presentation: "compaction", Status: "completed"}}, d.Turns...)
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "compaction-original-history.png")
@@ -353,6 +363,7 @@ func TestLocalCompactionPreviewKeepsItsPositionBeforeAcceptance(t *testing.T) {
 	d := m.Details["s"]
 	d.Items = []domain.Item{{ID: "earlier", Kind: "assistant", Order: 10, Text: "较早的回复", Final: true}}
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	v.beginContextCompaction(false)
 	if jobs := contextJobs(v); len(jobs) != 1 {
@@ -378,6 +389,7 @@ func TestCompactionCompletesInPlaceAfterLaterReplyStarts(t *testing.T) {
 		if err := m.ApplyEvent(domain.Event{Type: "item.upsert", SessionID: "s", Sequence: m.Sequence + 1, Item: &item}); err != nil {
 			t.Fatal(err)
 		}
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 	}
@@ -417,20 +429,23 @@ func TestContextCompactionNativeEvidence(t *testing.T) {
 			name = "dark"
 		}
 		ui.SetDark(dark)
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		hoverContextMeter(t, ui)
 		ui.Advance(400 * time.Millisecond)
 		saveNativeSkillImage(t, ui, name+"-context.png")
-		ui.Move(0, 0)
+		ui.MoveTo(n.Point{X: 0, Y: 0})
 		ui.Advance(400 * time.Millisecond)
 		ui.Click("消息输入")
 		m.Drafts[m.DraftKey()] = "/co"
+		v.Sync()
 		ui.Frame()
 		ui.Key(0, n.KeyEnd)
 		ui.Advance(250 * time.Millisecond)
 		if v.fileMention != nil {
 			v.fileMention.skills = []domain.Skill{{SkillReference: domain.SkillReference{ID: "review", Name: "code-review"}, Description: "检查代码变更"}, {SkillReference: domain.SkillReference{ID: "commit", Name: "commit"}, Description: "整理并提交修改"}}
+			v.Sync()
 			ui.Frame()
 			ui.Advance(250 * time.Millisecond)
 		}
@@ -443,6 +458,7 @@ func TestContextCompactionNativeEvidence(t *testing.T) {
 		d.Items = append(d.Items, domain.Item{ID: "context-command:native", TurnID: "ct", Kind: "command", Presentation: "compact", Name: "压缩上下文", Status: "accepted", Final: true, SentAt: &now}, domain.Item{ID: "compact", TurnID: "ct", Kind: "activity", Presentation: "compaction", Name: "正在压缩上下文", Status: "running"})
 		d.Turns = append(d.Turns, domain.Turn{ID: "ct", Presentation: "compaction", Status: "running"})
 		m.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(3 * time.Second)
 		saveNativeSkillImage(t, ui, name+"-running.png")
@@ -455,6 +471,7 @@ func TestContextCompactionNativeEvidence(t *testing.T) {
 		d.Items[len(d.Items)-1].Final = true
 		d.Turns[len(d.Turns)-1].Status = "completed"
 		m.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		saveNativeSkillImage(t, ui, name+"-complete.png")
@@ -477,6 +494,7 @@ func TestSecondCompactCommandSurvivesOldCompactionReceipt(t *testing.T) {
 		t.Fatal("first command was not consumed")
 	}
 	m.Drafts[m.DraftKey()] = "/compact"
+	v.Sync()
 	ui.Frame()
 	if dir := os.Getenv("SHIOJI_COMPACT_CAPTURE"); dir != "" {
 		t.Setenv("SHIOJI_SKILL_SNAPSHOTS", dir)
@@ -530,6 +548,7 @@ func TestCompactionRecordUsesReadonlyRightAlignedTag(t *testing.T) {
 	d := m.Details["s"]
 	d.Items = append(d.Items, item)
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	tag, ok := ui.Find("操作：压缩上下文")
@@ -603,6 +622,7 @@ func TestColdSessionCanRequestCompactionWithWorkerPreflight(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"compactNeedsCheck":true}`), &v.Model.Readiness.Capabilities); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Frame()
 	hoverContextMeter(t, ui)
 	ui.Advance(300 * time.Millisecond)

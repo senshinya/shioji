@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"slices"
 	"time"
 
@@ -130,7 +131,13 @@ func newHistoryRestartMotion(in domain.HistoryChange, d domain.SessionDetail, no
 }
 
 func (v *View) beginHistoryMotion(in domain.HistoryChange) {
-	motion := newHistoryRestartMotion(in, v.Model.Details[in.SessionID], v.frameTime, v.Model.ConnectionEpoch)
+	now := v.frameTime
+	if c := n.TryCurrent(); c != nil {
+		now = c.Now()
+	} else if c := v.uiContext(); c != nil {
+		now = c.Now()
+	}
+	motion := newHistoryRestartMotion(in, v.Model.Details[in.SessionID], now, v.Model.ConnectionEpoch)
 	if r, ok := v.historyRowBounds[motion.anchorKey]; ok && r.H > 0 {
 		y := r.Y
 		motion.anchorY = &y
@@ -139,8 +146,10 @@ func (v *View) beginHistoryMotion(in domain.HistoryChange) {
 	if v.reduceMotion {
 		v.dispatchHistoryRestart()
 	} else {
-		v.Sync()
+		v.syncHistoryExit()
 	}
+	v.bump(v.transcriptRev(in.SessionID), v.signals().overlayRev)
+	v.Sync()
 }
 
 // The reset and its replacement submission are separate ordered events. Keep
@@ -186,7 +195,13 @@ func (v *View) historyRunningRows(rows []transcriptRow, turns map[string]domain.
 // syncHistoryExit runs before transcript projection. Transfer identity there
 // too, before it retires the local motion and ordinary arrival tracking resumes.
 func (v *View) retainHistoryRunningFooter(m *historyRestartMotion, turn domain.Turn) {
-	c := n.Current()
+	c := n.TryCurrent()
+	if c == nil {
+		c = v.uiContext()
+	}
+	if c == nil {
+		return
+	}
 	arrivals := v.toolArrivals
 	if arrivals == nil || arrivals.session != m.in.SessionID {
 		return
@@ -237,7 +252,31 @@ func (v *View) anchorHistoryRows(state *transcriptList, rows []transcriptRow) {
 					// already settled; replaying a send glide from estimated prefix
 					// heights makes it move away and back during confirmation.
 					// Keep the sending anchor's eventual end-following behavior.
-					state.AnchorRow(i+1, *m.anchorY)
+					rowIdx := i + 1
+					anchorY := *m.anchorY
+					state.AnchorRow(rowIdx, anchorY)
+					// anchorHistoryRows runs before n.List refreshes its items slice,
+					// so AnchorRow captures the outgoing row key ("user") instead of
+					// "input:<op>". Re-apply on the next frame once the new items are
+					// laid out if the anchor was dropped or drifted.
+					targetKey := target
+					if n.TryCurrent() != nil {
+						var waited bool
+						n.OnFrame(func(_ n.Frame) bool {
+							if v.Model.SessionID != sid || state.el == nil {
+								return false
+							}
+							rb, ok := v.historyRowBounds[targetKey]
+							if !ok && !waited {
+								waited = true
+								return true
+							}
+							if !state.FollowingEnd() || (ok && rb.H > 0 && math.Abs(float64(rb.Y-anchorY)) > .5) {
+								state.AnchorRow(rowIdx, anchorY)
+							}
+							return false
+						})
+					}
 				} else {
 					glide := n.Animation{Duration: 320 * time.Millisecond, Ease: composerDescentEase}
 					if c.Preferences().ReduceMotion {
@@ -361,9 +400,12 @@ func (v *View) seedHistoryFork(op domain.HistoryOperation) {
 }
 
 func (v *View) syncHistoryExit() {
-	c := n.Current()
+	c := n.TryCurrent()
+	if c == nil {
+		c = v.uiContext()
+	}
 	motion := v.historyExit
-	if motion == nil {
+	if motion == nil || c == nil {
 		return
 	}
 	if motion.phase >= historyDispatched {
@@ -440,7 +482,9 @@ func (v *View) syncHistoryExit() {
 		}
 		motion.tickCancel = c.After(d, func() {
 			motion.tickCancel = nil
+			v.syncHistoryExit()
 			v.bump(v.transcriptRev(sid))
+			v.Sync()
 		})
 	}
 	if !motion.in.Restart {

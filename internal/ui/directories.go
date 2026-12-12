@@ -226,7 +226,7 @@ func (v *View) closeDirectoryPicker(p *directoryPicker) {
 	}
 	p.closingFrom = p.phase
 	p.phase, p.closed = directoryClosing, migrationNow()
-	if c := n.Current(); c != nil {
+	if c := n.TryCurrent(); c != nil {
 		if c.Preferences().ReduceMotion {
 			v.directoryPicker = nil
 		} else {
@@ -316,7 +316,10 @@ func (v *View) directoryDialog(t *n.Theme) {
 				// Header stays fixed while only the directory list slides.
 				n.Row().Style(s.Width(s.Fill), s.Height(directoryHeaderHeight), s.Padding(0, directoryActionInset, 0, configurationDialogInset), s.Gap(12), s.Align(s.Center)).Children(func() {
 					n.Row().Style(s.Grow(1), s.Gap(12), s.Align(s.Baseline)).Children(func() {
-						n.Text(p.title).Style(s.FontSize(14), s.FontWeight(500), s.FixedLineHeight(20), s.Grow(1))
+						n.Text(func() string {
+							_ = v.signals().overlayRev.Get()
+							return p.title
+						}).Style(s.FontSize(14), s.FontWeight(500), s.FixedLineHeight(20), s.Grow(1))
 						name := v.Model.DeviceName(p.device)
 						inlineIconText(monitor, name, n.Font{Family: t.Font, Size: 12, Weight: 400}, 16, 8, s.Palette.TextMuted)
 					})
@@ -431,9 +434,28 @@ func (v *View) directoryLocation(t *n.Theme, p *directoryPicker, inputSig *n.Sig
 	})
 }
 func (v *View) directoryContents(t *n.Theme, p *directoryPicker) {
-	n.DynamicOn(func() any {
-		return [2]uint64{v.signals().overlayRev.Get(), v.signals().devicesRev.Get()}
-	}, func(_ any) {
+	type dirContentKey struct {
+		phase        directoryPhase
+		path         string
+		requested    string
+		loadedHidden bool
+		entries      int
+		more         bool
+		message      string
+	}
+	n.DynamicOn(func() dirContentKey {
+		_ = v.signals().overlayRev.Get()
+		_ = v.signals().devicesRev.Get()
+		return dirContentKey{
+			phase:        p.visiblePhase(),
+			path:         p.page.Path,
+			requested:    p.requested,
+			loadedHidden: p.loadedHidden,
+			entries:      len(p.page.Entries),
+			more:         p.page.More,
+			message:      p.message,
+		}
+	}, func(_ dirContentKey) {
 		if p.visiblePhase() == directoryFailed || p.page.Path == "" || len(p.page.Entries) == 0 || (p.visiblePhase() == directoryLoading && p.requested != p.page.Path) {
 			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
 				if p.visiblePhase() == directoryFailed {

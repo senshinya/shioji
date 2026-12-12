@@ -21,7 +21,8 @@ func TestDevicePopoverUpdateRemovalAnimatesPanelAndFollowingAction(t *testing.T)
 			before, _ := u.Find("当前设备状态")
 			detailsBefore, _ := u.Find("设备详情")
 			v.Model.DeviceStates["air"].WorkerService.Phase = app.WorkerCurrent
-			u.Frame()
+			v.Sync()
+			u.Render()
 			start, _ := u.Find("当前设备状态")
 			if math.Abs(float64(start.H-before.H)) > 0.5 {
 				t.Fatal("update removal jumped panel height", before, start)
@@ -83,6 +84,7 @@ func TestDevicePopoverUpdateRemovalHonorsReducedMotion(t *testing.T) {
 	u.Frame()
 	before, _ := u.Find("当前设备状态")
 	v.Model.DeviceStates["air"].WorkerService.Phase = app.WorkerCurrent
+	v.Sync()
 	u.Frame()
 	after, _ := u.Find("当前设备状态")
 	if math.Abs(float64(before.H-after.H-28)) > 0.5 {
@@ -138,6 +140,7 @@ func TestDevicePopoverUpdateRemovalHandlesLostServiceState(t *testing.T) {
 	state := v.Model.DeviceStates["air"]
 	state.Connected = false
 	state.WorkerService = nil
+	v.Sync()
 	u.Frame()
 	u.Advance(300 * time.Millisecond)
 	if _, ok := u.Find("浮层执行服务更新"); ok {

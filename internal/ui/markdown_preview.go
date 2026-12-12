@@ -68,6 +68,9 @@ func (p *attachmentPreview) markdownTabs() {
 	p.Markdown.ensureSignals()
 	n.Watch(p.Markdown.modeSig.Get, func(mode, _ string) {
 		p.Markdown.mode = mode
+		if mode != "preview" {
+			p.Markdown.anchorSig.Set("")
+		}
 	})
 	n.Column().Key("markdown-modes").Style(s.Width(108)).Children(func() {
 		configurationTabs(p.Markdown.modeSig, []configurationTabItem{{ID: "preview", Label: "预览"}, {ID: "source", Label: "源码"}}, configurationSegmented, p.Loading || p.Error != "")
@@ -126,11 +129,15 @@ func (v *View) markdownPreviewContent(t *n.Theme, p *attachmentPreview, height f
 			}
 			n.ScrollView().Key("markdown-scroll").Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).TrackScroll(m.scroll).Label("Markdown 预览").Children(func() {
 				n.Column().Style(s.Width(s.Fill), s.MaxWidth(688), s.AlignSelf(s.Center), s.Padding(14, 0, 44, 0)).Children(func() {
-					if strings.TrimSpace(p.Text) == "" {
-						n.Text("文件为空").Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
-						return
+					textFn := func() string {
+						_ = v.signals().overlayRev.Get()
+						return p.Text
 					}
-					markdown.View(p.Text, &m.options).Key("markdown").Style(s.Width(s.Fill))
+					n.Show(func() bool { return strings.TrimSpace(textFn()) == "" }, func() {
+						n.Text("文件为空").Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+					}, func() {
+						markdown.View(textFn, &m.options).Key("markdown").Style(s.Width(s.Fill))
+					})
 				})
 			})
 		}, false)

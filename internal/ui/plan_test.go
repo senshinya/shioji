@@ -32,6 +32,7 @@ func TestTaskTabRetainsWidthDuringFileAndTabNavigation(t *testing.T) {
 	v := New(m, nil, "")
 	v.changesFor("s").selectFile("main.go")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(300 * time.Millisecond)
 	panel, ok := ui.Find("更改侧栏")
 	if !ok || panel.W != 500 {
@@ -61,8 +62,10 @@ func TestTaskTabAppearsAndClearsWithoutLosingComposer(t *testing.T) {
 		m := layoutModel()
 		m.Inspectors["s"] = true
 		m.Drafts["session:s"] = "keep draft"
-		ui := n.NewTester(New(m, nil, "").View, 1440, 900)
+		v := New(m, nil, "")
+		ui := n.NewTester(v.View, 1440, 900)
 		ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+		v.Sync()
 		ui.Advance(300 * time.Millisecond)
 		if _, ok := ui.Find("Todo"); ok {
 			t.Fatal("Todo tab exists without structured plan")
@@ -70,6 +73,7 @@ func TestTaskTabAppearsAndClearsWithoutLosingComposer(t *testing.T) {
 		d := m.Details["s"]
 		d.Plan = &domain.Plan{TurnID: "t", Steps: []domain.PlanStep{{Text: "task", Status: "pending"}}}
 		m.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(300 * time.Millisecond)
 		if _, ok := ui.Find("Todo"); !ok {
@@ -77,6 +81,7 @@ func TestTaskTabAppearsAndClearsWithoutLosingComposer(t *testing.T) {
 		}
 		d.Plan = &domain.Plan{TurnID: "next", Steps: []domain.PlanStep{}}
 		m.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(300 * time.Millisecond)
 		if _, ok := ui.Find("Todo"); ok {
@@ -100,7 +105,7 @@ func TestTaskListRemainsScrollableWithLongExplanationAndNarrowWidth(t *testing.T
 			d.Plan.Steps = append(d.Plan.Steps, domain.PlanStep{Text: strings.Repeat("检查任务布局与状态更新", 5), Status: "pending"})
 		}
 		m.Details["s"] = d
-		ui := n.NewTester(New(m, nil, "").View, width, 650)
+		ui := n.NewTester(New(m, nil, "").View, float32(width), 650)
 		ui.Advance(300 * time.Millisecond)
 		list, ok := ui.Find("Todo 列表")
 		if !ok || list.H < 100 || list.Y+list.H > 650 {

@@ -29,6 +29,7 @@ func TestTailnetWelcomeSelectionHandsOffToExistingSSH(t *testing.T) {
 	ui.Click("加入网络")
 	join := welcomeJob(t, c, "$tailnet").Input.(tailnet.Action)
 	m.Tailnet = tailnet.Snapshot{State: "Running", OperationID: join.ID, Network: "example", Peers: []tailnet.Peer{{ID: "stable-peer", Name: "MacBook Air", Address: "100.64.0.1", OS: "macOS", Online: true}}}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("选择 Tailnet 设备：MacBook Air"); err != nil {
@@ -54,6 +55,7 @@ func TestTailnetNetworkManagementHasNoAddEntry(t *testing.T) {
 	v.devices = true
 	v.deviceSelected = "tailnet"
 	ui := n.NewTester(v.View, 1280, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("连接 Tailnet") {
 		t.Fatal(ui.Texts())
@@ -71,6 +73,7 @@ func TestTailnetNetworkSwitchPausesOnlyEmbeddedNode(t *testing.T) {
 	v.devices = true
 	v.deviceSelected = "tailnet"
 	ui := n.NewTester(v.View, 1280, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	r, ok := ui.Find("Tailnet 连接开关")
 	if !ok || r.W != 40 {
@@ -93,6 +96,7 @@ func TestTailnetStepKeepsFooterOutsideHorizontalMotion(t *testing.T) {
 	ui.Advance(time.Second)
 	v.networkUI().joining = true
 	m.Tailnet = tailnet.Snapshot{State: "Running", Network: "example"}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(60 * time.Millisecond)
 	r, ok := ui.Find("继续")
@@ -113,6 +117,7 @@ func TestChangingNetworkCannotAcceptTheOldRunningSnapshot(t *testing.T) {
 	v := New(m, c, "")
 	v.beginTailnet()
 	ui := n.NewTester(v.View, 1280, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("更换网络")
 	ui.Advance(time.Second)
@@ -127,6 +132,7 @@ func TestChangingNetworkCannotAcceptTheOldRunningSnapshot(t *testing.T) {
 		t.Fatal("enrollment has no identity")
 	}
 	m.Tailnet = tailnet.Snapshot{State: "Running", OperationID: a.ID, Network: "new"}
+	v.Sync()
 	ui.Frame()
 	if v.welcome.step != welcomeTailnetPeers {
 		t.Fatal("matching enrollment did not complete")
@@ -185,6 +191,7 @@ func TestTailnetJoinDisplaysSSHErrorAndModalStepBackNavigatesToPeers(t *testing.
 	v.devices = true
 	v.beginTailnet()
 	ui := n.NewTester(v.View, 1280, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("选择 Tailnet 设备：MacBook Air"); err != nil {
 		t.Fatal(err)
@@ -205,6 +212,7 @@ func TestTailnetJoinDisplaysSSHErrorAndModalStepBackNavigatesToPeers(t *testing.
 	}
 	v.welcomeStep(welcomeTailnetJoin, -1)
 	v.sshError = "无法打开授权页面，请重新打开浏览器"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("无法打开授权页面，请重新打开浏览器") {
@@ -219,6 +227,7 @@ func TestAddPathDialogUsesContextualTitleWithoutAgentSteps(t *testing.T) {
 	v.sshCheck = sshEditing
 	v.sshExpectedDevice = "B"
 	ui := n.NewTester(v.View, 1280, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("新增连接路径 · MacBook Air") || !ui.HasText("为已有设备新增连接路径，完成后不会重新配置 Agent") {
 		t.Fatal("expected contextual add-path title and hint", ui.Texts())
@@ -234,6 +243,7 @@ func TestTailnetManagementExposesAddActionForOnlineUnmanagedMacPeer(t *testing.T
 	v.devices = true
 	v.deviceSelected = "tailnet"
 	ui := n.NewTester(v.View, 1280, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("查看 Tailnet 设备：Mac Studio"); err != nil {
 		t.Fatal(err)

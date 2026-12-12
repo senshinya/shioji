@@ -26,6 +26,7 @@ func TestHistoryEditorFitDoesNotBecomeASendingAnchor(t *testing.T) {
 				ui.SetDark(dark)
 				ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
 				v.lists["s"].KeepRow(4, 450)
+				v.Sync()
 				ui.Frame()
 				v.beginHistoryEdit(item)
 				ui.Frame()
@@ -44,6 +45,7 @@ func TestHistoryEditorFitDoesNotBecomeASendingAnchor(t *testing.T) {
 					d.Items = append(d.Items, domain.Item{ID: fmt.Sprint("late-", i), TurnID: item.TurnID, Kind: "assistant", Text: fmt.Sprint("历史补到内容 ", i), Final: true})
 				}
 				v.Model.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				after, ok := ui.Find("历史消息编辑器")
@@ -83,6 +85,7 @@ func TestObservedQueuedInputsUseNaturalEndAcrossTurnBoundaries(t *testing.T) {
 				q.Items = q.Items[1:]
 				q.Revision++
 				v.Model.SetQueue(q)
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				if sameTurn {
@@ -93,7 +96,7 @@ func TestObservedQueuedInputsUseNaturalEndAcrossTurnBoundaries(t *testing.T) {
 					if !reduced {
 						saveNativeSkillImage(t, ui, "observed-steer-initial.png")
 					}
-					ui.Scroll(800, 300, 0, -1)
+					ui.Scroll(n.Point{X: 800, Y: 300}, 0, -1)
 					ui.Frame()
 					ui.Advance(400 * time.Millisecond)
 					after, ok := ui.Find("回复信息")

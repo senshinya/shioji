@@ -124,6 +124,9 @@ func (v *View) anchorSentMessage(state *transcriptList, rows []transcriptRow) {
 				scrollAnim = n.Animation{}
 			}
 			if sm.steer {
+				if !sm.queued && v.jumpSteerComposerHeight != nil {
+					v.jumpSteerComposerHeight()
+				}
 				// Start the measured end reveal at the previous reading position.
 				// The bubble uses the same curve as the room it is entering.
 				state.ScrollToEnd(scrollAnim)
@@ -153,7 +156,7 @@ func (v *View) anchorSentMessage(state *transcriptList, rows []transcriptRow) {
 func (v *View) sentMessagePose(content n.Element, item domain.Item) {
 	c := n.Current()
 	sm := v.motionForInput(item.ID)
-	if sm == nil || sm.phase != sentAnimating || c.Preferences().ReduceMotion || sm.source.W > 0 {
+	if sm == nil || sm.phase != sentAnimating || n.Untrack(c.Preferences).ReduceMotion || sm.source.W > 0 {
 		return
 	}
 	p0 := min(float32(c.Now().Sub(sm.started))/float32(sentFadeDuration), 1)
@@ -176,7 +179,7 @@ func (v *View) sentMessagePose(content n.Element, item domain.Item) {
 func (v *View) sentMessageBubble(t *n.Theme, bubble n.Element, item domain.Item) {
 	c := n.Current()
 	sm := v.motionForInput(item.ID)
-	if sm == nil || sm.source.W <= 0 || c.Preferences().ReduceMotion {
+	if sm == nil || sm.source.W <= 0 || n.Untrack(c.Preferences).ReduceMotion {
 		return
 	}
 	if !sm.fromNotice {
@@ -244,7 +247,7 @@ func (v *View) composerSendTransition(composer n.Element, home bool) {
 	c := n.Current()
 	composer.DrawOver(func(_ *n.Painter, r n.Rect) { v.composerBounds = r })
 	sm := v.sent
-	if sm == nil || sm.queued || sm.steer || c.Preferences().ReduceMotion {
+	if sm == nil || sm.queued || sm.steer || n.Untrack(c.Preferences).ReduceMotion {
 		return
 	}
 	tr := &n.Transition{
@@ -702,6 +705,12 @@ func (v *View) acceptHomeSend(m *app.Model, op domain.Operation) {
 	}
 	if h.session == "" {
 		h.session = op.SessionID
+		if h.list != nil {
+			if v.lists == nil {
+				v.lists = map[string]*transcriptList{}
+			}
+			v.lists[op.SessionID] = h.list
+		}
 		v.sessionEntry = &sessionEntryMotion{session: op.SessionID, operation: op.ID, workspace: h.in.WorkspaceID, epoch: m.ConnectionEpoch}
 	}
 	if m.SessionID == "" && m.WorkspaceID == h.in.WorkspaceID {

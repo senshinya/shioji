@@ -59,6 +59,7 @@ func TestRemoteWorkspaceInputRoutesOnlyToOwningDevice(t *testing.T) {
 	v := New(m, c, "")
 	ui := n.NewTester(v.View, 1440, 900)
 	v.beginWorkspace("air")
+	v.Sync()
 	ui.Frame()
 	if _, ok := ui.Find("远程主目录"); !ok {
 		t.Fatal("remote workspace opened local folder picker")
@@ -189,6 +190,7 @@ func TestNarrowDeviceViewCanReturnToCollectionAndSelectDevice(t *testing.T) {
 		t.Fatal("narrow device detail has no Back")
 	}
 	ui.Click("返回设备列表")
+	v.Sync()
 	ui.Frame()
 	if _, ok := ui.Find("设备列表"); !ok {
 		t.Fatal("Back does not reveal device collection")
@@ -208,6 +210,7 @@ func TestLocalDeviceHasRenameAndNoNetworkConnectionControls(t *testing.T) {
 	v.devices = true
 	v.deviceSelected = "local"
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if ui.HasText("已连接") || ui.HasText("本地") {
 		t.Fatal("local device rendered a network connection", ui.Texts())
@@ -302,6 +305,7 @@ func TestRenamePersistenceFailureRemainsVisibleAndRetryable(t *testing.T) {
 	v.devices = true
 	v.deviceSelected = "local"
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("修改设备名称")
 	ui.Advance(250 * time.Millisecond)
@@ -331,6 +335,7 @@ func TestDeviceRenameEditsTitleWithoutMovingFollowingSections(t *testing.T) {
 	v.devices = true
 	v.deviceSelected = "local"
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	title, _ := ui.Find("修改设备名称")
 	before, _ := ui.Find("Agent")

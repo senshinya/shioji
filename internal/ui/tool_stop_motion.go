@@ -88,10 +88,12 @@ func (v *View) toolStopFooter(t *n.Theme, turn domain.Turn) bool {
 		return false
 	}
 	frame := n.Column().Key("interrupted-reply-footer").Label("回复信息").Style(s.Width(s.Fill), s.Overflow(s.Clip))
-	progressSig := n.NewSignal(float32(1))
+	initial := float32(1)
 	if motion != nil && motion.folded {
-		initial := motion.fraction(c.Now())
-		progressSig.Set(initial)
+		initial = motion.fraction(c.Now())
+	}
+	progressSig := n.NewSignal(initial)
+	if motion != nil && motion.folded {
 		if initial < 1 {
 			n.OnFrame(func(f n.Frame) bool {
 				p := motion.fraction(f.Now)

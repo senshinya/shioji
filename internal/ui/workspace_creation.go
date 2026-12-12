@@ -118,7 +118,7 @@ func (v *View) syncWorkspaceCreation() {
 		v.bump(v.signals().overlayRev, v.signals().devicesRev)
 		return
 	}
-	if c := n.Current(); c != nil && f.timerCancel == nil {
+	if c := n.TryCurrent(); c != nil && f.timerCancel == nil {
 		f.timerCancel = c.After(100*time.Millisecond, func() {
 			f.timerCancel = nil
 			v.syncWorkspaceCreation()

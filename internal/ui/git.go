@@ -149,6 +149,7 @@ func (v *View) requestGit(force bool) {
 	}
 	if force {
 		state.showProblem = true
+		v.bump(v.signals().branchRev)
 	}
 	if v.gitLoading(key) || (!force && state.tag == tag) {
 		return
@@ -158,7 +159,9 @@ func (v *View) requestGit(force bool) {
 	req := &gitRequest{connection: connection, epoch: epoch}
 	state.active = req
 	state.begin()
+	v.bump(v.signals().branchRev)
 	accepted := v.do(app.Job{ConnectionID: connection, Method: "git.status", Input: q, Apply: func(m *app.Model, b json.RawMessage, err error) {
+		defer v.bump(v.signals().branchRev)
 		current := state.active == req
 		if current {
 			state.active = nil
@@ -202,6 +205,7 @@ func (v *View) requestGit(force bool) {
 	} else {
 		state.problem, state.details = "", ""
 	}
+	v.bump(v.signals().branchRev)
 }
 
 func (v *View) gitActionReady(key string) bool {
@@ -294,7 +298,9 @@ func (v *View) submitBranchAction(branch string, observedHead *string) {
 		root.branchCheckouts = map[string]*branchCheckout{}
 	}
 	root.branchCheckouts[key] = pending
+	v.bump(v.signals().branchRev)
 	if !v.do(app.Job{Method: method, Input: input, Apply: func(m *app.Model, b json.RawMessage, err error) {
+		defer v.bump(v.signals().branchRev)
 		if root.branchCheckouts[key] != pending {
 			return
 		}
@@ -359,6 +365,7 @@ func (v *View) branchCheckoutError(key string, pending *branchCheckout, err erro
 			v.requestGit(true)
 		}
 	}
+	v.bump(v.signals().branchRev)
 }
 
 type branchViewSnap struct {
@@ -563,7 +570,7 @@ func (v *View) branchPickerPopover(t *n.Theme, trigger n.Element, openSig *n.Sig
 					n.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Baseline)).Children(func() {
 						n.Text(name).Style(style.Grow(1), style.FontSize(compactMenuFontSize), style.FixedLineHeight(20))
 						n.Show(isCurrent, func() {
-							inlineSymbol(check, name, n.Font{Family: c.Theme().Font, Size: 13, Weight: 400}, 14, style.Palette.Text)
+							inlineSymbol(check, name, n.Font{Family: n.Untrack(c.Theme).Font, Size: 13, Weight: 400}, 14, style.Palette.Text)
 						})
 					})
 				})
@@ -583,6 +590,17 @@ func (v *View) branchStrip(t *n.Theme, home bool) {
 	openSig := sig.branchOpen
 	n.Watch(openSig.Get, func(on, _ bool) {
 		v.branchOpen = on
+	})
+	n.Watch(func() string {
+		sig.branchRev.Get()
+		sig.composerRev.Get()
+		sig.activeSessionID.Get()
+		sig.activeWorkspaceID.Get()
+		return fmt.Sprintf("%s:%t:%s:%d", v.Model.ConnectionID(), v.Model.Connected, v.Model.ConnectionEpoch, v.currentConnectionPhase())
+	}, func(_, _ string) {
+		if v.archive == nil || !v.archive.open {
+			v.requestGit(false)
+		}
 	})
 
 	initialSnap := n.Untrack(func() branchViewSnap { return v.readBranchViewSnap(home) })
@@ -743,6 +761,17 @@ func (v *View) toolbarBranchControl(t *n.Theme) {
 	openSig := sig.branchOpen
 	n.Watch(openSig.Get, func(on, _ bool) {
 		v.branchOpen = on
+	})
+	n.Watch(func() string {
+		sig.branchRev.Get()
+		sig.composerRev.Get()
+		sig.activeSessionID.Get()
+		sig.activeWorkspaceID.Get()
+		return fmt.Sprintf("%s:%t:%s:%d", v.Model.ConnectionID(), v.Model.Connected, v.Model.ConnectionEpoch, v.currentConnectionPhase())
+	}, func(_, _ string) {
+		if v.archive == nil || !v.archive.open {
+			v.requestGit(false)
+		}
 	})
 
 	n.Show(func() bool { return v.readBranchViewSnap(false).visible }, func() {

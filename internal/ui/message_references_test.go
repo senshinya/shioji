@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"net"
 	"os"
@@ -37,6 +38,7 @@ func TestSentInlineReferencesRenderAndCopyInPlace(t *testing.T) {
 	d := v.Model.Details["s"]
 	d.Items[0] = item
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	skill, ok := ui.Find("Skill：check")
@@ -63,6 +65,7 @@ func TestHistoryInlineEditorRestoresAndDeletesReferences(t *testing.T) {
 	d.Items[0] = item
 	v.Model.Details["s"] = d
 	v.beginHistoryEdit(item)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(400 * time.Millisecond)
 	key := v.Model.HistoryDraftKey()
@@ -191,13 +194,14 @@ func TestSentReferenceNativeCopySurvivesVirtualUnmount(t *testing.T) {
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1440, 900)
-	v.lists["s"].ScrollTo(0, n.Start)
+	v.lists["s"].ScrollTo(0, s.Start)
+	v.Sync()
 	ui.Frame()
 	body, ok := ui.Find("用户消息正文")
 	if !ok {
 		t.Fatal("inline message absent")
 	}
-	ui.ClickAt(body.X+3, body.Y+5)
+	ui.ClickAt(n.Point{X: body.X + 3, Y: body.Y + 5})
 	ui.Key(n.Cmd, n.KeyA)
 	ui.Key(n.Cmd, n.KeyC)
 	if got := ui.Clipboard(); got != "Prompt 000 check" {

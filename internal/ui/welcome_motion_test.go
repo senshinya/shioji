@@ -2,6 +2,7 @@ package ui
 
 import (
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/app"
@@ -26,6 +27,7 @@ func TestWelcomeCatalogArrivalMovesActionsWithActualHeight(t *testing.T) {
 	other.Name = "Second Agent"
 	f.agents.catalog = append(catalog, other)
 	f.agents.loading = false
+	v.Sync()
 	ui.Frame()
 	ui.Advance(60 * time.Millisecond)
 	mid, _ := ui.Find("继续")
@@ -46,6 +48,7 @@ func TestWelcomeBusyActionResizesSmoothlyWithFixedRightEdge(t *testing.T) {
 	ui.Advance(time.Second)
 	before, _ := ui.Find("下一步")
 	f.busy = true
+	v.Sync()
 	ui.Frame()
 	ui.Advance(40 * time.Millisecond)
 	mid, _ := ui.Find("正在创建")
@@ -58,13 +61,16 @@ func TestWelcomeBusyActionResizesSmoothlyWithFixedRightEdge(t *testing.T) {
 func TestModelCatalogGrowthResizesItsViewportSmoothly(t *testing.T) {
 	m := deviceUIModel()
 	v := New(m, nil, "")
-	info := setupCatalog()[0]
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Width(560).Children(func() { v.deviceModels(c, c.Theme(), "local", info, "A"); n.Text(c, "下方操作") })
+	infoSig := n.NewSignalFunc(setupCatalog()[0], func(a, b domain.HarnessInfo) bool { return false })
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(560)).Children(func() { v.deviceModelsDyn(c.Theme(), "local", infoSig.Get, "A"); n.Text("下方操作") })
 	}, 1100, 600)
 	ui.Advance(time.Second)
 	before, _ := ui.Find("下方操作")
-	info.Models = append(info.Models, domain.Model{ID: "two", Name: "Two"}, domain.Model{ID: "three", Name: "Three"})
+	next := infoSig.Peek()
+	next.Models = append(append([]domain.Model(nil), next.Models...), domain.Model{ID: "two", Name: "Two"}, domain.Model{ID: "three", Name: "Three"})
+	infoSig.Set(next)
 	ui.Frame()
 	ui.Advance(60 * time.Millisecond)
 	mid, _ := ui.Find("下方操作")
@@ -89,6 +95,7 @@ func TestWelcomeLongConfigurationErrorDoesNotBounceFooter(t *testing.T) {
 	ui.Advance(time.Second)
 	before, _ := ui.Find("保存")
 	f.agents.error = "无法保存配置"
+	v.Sync()
 	ui.Frame()
 	first, _ := ui.Find("保存")
 	ui.Advance(60 * time.Millisecond)
@@ -112,6 +119,7 @@ func TestWelcomeDisclosuresAndDirectoryMutationsFollowTheirHeight(t *testing.T) 
 	f.key = ""
 	v.sshCheck = sshEditing
 	ui := n.NewTester(v.View, 1100, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	before, _ := ui.Find("连接并准备服务")
 	ui.Click("连接选项")
@@ -127,6 +135,7 @@ func TestWelcomeDisclosuresAndDirectoryMutationsFollowTheirHeight(t *testing.T) 
 	previousPicker := openWorkspaceDirectoryDialog
 	openWorkspaceDirectoryDialog = func(mygo.OpenDialogOptions) ([]string, error) { return []string{"/Users/local/extra"}, nil }
 	t.Cleanup(func() { openWorkspaceDirectoryDialog = previousPicker })
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	before, _ = ui.Find("下一步")
@@ -214,8 +223,9 @@ func TestRuntimeEnvironmentMutationsMoveFollowingContentContinuously(t *testing.
 	v := New(deviceUIModel(), nil, "")
 	e := agentEditor(setupCatalog())
 	e.edit(e.catalog[0])
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Width(320).Children(func() { v.runtimeEnvironmentFields(c, c.Theme(), e, false); n.Text(c, "下方操作") })
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(320)).Children(func() { v.runtimeEnvironmentFields(c.Theme(), "env", e, false); n.Text("下方操作") })
 	}, 600, 500)
 	ui.Advance(time.Second)
 	before, _ := ui.Find("下方操作")

@@ -86,6 +86,7 @@ func TestArchiveBackgroundDeleteThroughOwningWorker(t *testing.T) {
 	m.WorkspaceID = "air-workspace"
 	m.RefreshDevices()
 	v.openArchive()
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	// Connection feedback can cover the toolbar until its exit animation ends.

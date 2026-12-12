@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -26,6 +27,7 @@ func TestSessionEntryWaitsForHistoryWhenLiveTailPrecedesRead(t *testing.T) {
 				m.Details[other.ID] = domain.SessionDetail{Session: other, History: &domain.HistoryWindow{First: 1, Last: 1}, Items: []domain.Item{{ID: "cached-reply", Kind: "assistant", Text: "之前会话的正文", Final: true, Order: 1}}}
 				ui.SetDark(dark)
 				v.navigateSession(other.ID, "w")
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				frame := 0
@@ -67,6 +69,7 @@ func TestSessionEntryWaitsForHistoryWhenLiveTailPrecedesRead(t *testing.T) {
 					}
 				}
 				v.navigateSession("s", "w")
+				v.Sync()
 				ui.Frame()
 				advance(80 * time.Millisecond)
 				saveNativeSkillImage(t, ui, fmt.Sprintf("tail-before-read-%t.png", dark))
@@ -92,6 +95,7 @@ func TestSessionEntryWaitsForHistoryWhenLiveTailPrecedesRead(t *testing.T) {
 					t.Fatal(err)
 				}
 				m.FoldToolHistory["s"] = true
+				v.Sync()
 				ui.Frame()
 				advance(time.Second)
 				saveNativeSkillImage(t, ui, fmt.Sprintf("tail-history-ready-%t.png", dark))
@@ -112,6 +116,7 @@ func TestSessionReconnectKeepsVisibleOlderHistory(t *testing.T) {
 	delete(m.HistoryReads, "s")
 	d := m.Details["s"]
 	d.History.Invalidated = false
+	v.Sync()
 	ui.Frame()
 	if v.loadingHistoryOpacity() != 1 {
 		t.Fatal("fixture did not start with cached content")
@@ -120,9 +125,11 @@ func TestSessionReconnectKeepsVisibleOlderHistory(t *testing.T) {
 	// when its owning connection changes epoch and refreshes that page.
 	d.History = &domain.HistoryWindow{First: 1, Last: 1, Newer: true}
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	before := v.historyRowBounds["cached"]
 	m.ConnectionEpoch = "reconnected"
+	v.Sync()
 	ui.Frame()
 	if v.loadingHistoryOpacity() != 1 || before.H == 0 || v.historyRowBounds["cached"] != before {
 		t.Fatal("reconnecting hid or moved the already-visible older page")
@@ -147,17 +154,18 @@ func TestSessionEntryMarkdownFirstPaint(t *testing.T) {
 			var frames []map[string]n.Rect
 			record := false
 			var ui *n.Tester
-			ui = n.NewTester(func(c *n.Context) {
+			ui = n.NewTester(func() {
 				if record && len(frames) == 1 {
 					saveNativeSkillImage(t, ui, fmt.Sprintf("before-first-%t.png", dark))
 				}
-				n.Column(c).Fill().Children(func() { v.View(c) }).DrawOver(func(_ *n.Painter, _ n.Rect) {
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { v.View() }).DrawOver(func(_ *n.Painter, _ n.Rect) {
 					if record {
 						frames = append(frames, v.historyRowBounds)
 					}
 				})
 			}, 1200, 820)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			v.navigateSession("s", "w")
 			record = true

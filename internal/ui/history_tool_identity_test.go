@@ -25,6 +25,7 @@ func TestHistoryToolGroupsIgnoreSummaryAcrossVisibleActivity(t *testing.T) {
 	}}
 	v.Model.Details["s"] = d
 	tester := n.NewTester(v.View, 1120, 680)
+	v.Sync()
 	tester.Advance(time.Second)
 	saveNativeSkillImage(t, tester, "tool-group-identity.png")
 	if !tester.HasText("1 次工具调用") || !tester.HasText("2 次工具调用") || tester.HasText("3 次工具调用") {

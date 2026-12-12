@@ -16,7 +16,7 @@ func TestLatestControlShowsWorkWhileTheOriginalStatusIsVisible(t *testing.T) {
 		ui := n.NewTester(v.View, 1240, 820)
 		ui.SetDark(dark)
 		ui.Advance(time.Second)
-		ui.Scroll(1000, 300, 0, -8)
+		ui.Scroll(n.Point{X: 1000, Y: 300}, 0, -8)
 		ui.Frame()
 		ui.Advance(time.Second)
 		button, shown := ui.Find("回到最新")
@@ -38,7 +38,7 @@ func TestLatestControlTracksTheDockAndKeepsTypingFocus(t *testing.T) {
 		v, ui := progressFollowFixture()
 		ui.SetDark(dark)
 		ui.Click("消息输入")
-		ui.Scroll(800, 350, 0, -240)
+		ui.Scroll(n.Point{X: 800, Y: 350}, 0, -240)
 		ui.Frame()
 		ui.Advance(time.Second)
 		check := func() {
@@ -55,6 +55,7 @@ func TestLatestControlTracksTheDockAndKeepsTypingFocus(t *testing.T) {
 		done := v.Model.Details["s"]
 		done.Turns[0].Status = "completed"
 		v.Model.Details["s"] = done
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		caption, _ := ui.Find("最新消息")
@@ -87,6 +88,7 @@ func TestLatestControlTracksTheDockAndKeepsTypingFocus(t *testing.T) {
 		d := v.Model.Details["s"]
 		d.Requests = []domain.PendingRequest{{ID: "question", Kind: "questions", State: "pending", Title: "需要回答", Questions: []domain.Question{{ID: "q", Text: "选择下一步", Custom: true, Options: []domain.Option{{Label: "继续"}, {Label: "等待"}}}}}}
 		v.Model.Details["s"] = d
+		v.Sync()
 		for frame := 0; frame < 24; frame++ {
 			ui.Advance(time.Second / 60)
 			check()
@@ -97,6 +99,7 @@ func TestLatestControlTracksTheDockAndKeepsTypingFocus(t *testing.T) {
 		if !ui.Focused("消息输入") {
 			t.Fatal("latest control steals the native editor's focus")
 		}
+		v.Sync()
 		ui.Advance(time.Second)
 		if !v.lists["s"].AtEnd() || !v.lists["s"].FollowingEnd() {
 			t.Fatal("latest control did not resume following")
@@ -106,7 +109,7 @@ func TestLatestControlTracksTheDockAndKeepsTypingFocus(t *testing.T) {
 
 func TestLatestControlScrollsSmoothlyAndTheReaderCanInterrupt(t *testing.T) {
 	v, ui := progressFollowFixture()
-	ui.Scroll(800, 350, 0, -240)
+	ui.Scroll(n.Point{X: 800, Y: 350}, 0, -240)
 	ui.Frame()
 	ui.Advance(time.Second)
 	before, _ := ui.Find("进度 30")
@@ -120,7 +123,7 @@ func TestLatestControlScrollsSmoothlyAndTheReaderCanInterrupt(t *testing.T) {
 	if middle.Y >= before.Y-1 || v.lists["s"].AtEnd() {
 		t.Fatal("latest does not interpolate the scroll", before, middle)
 	}
-	ui.Scroll(800, 350, 0, -120)
+	ui.Scroll(n.Point{X: 800, Y: 350}, 0, -120)
 	ui.Frame()
 	stopped, _ := ui.Find("进度 30")
 	ui.Advance(time.Second)
@@ -136,9 +139,10 @@ func TestLatestControlFadesInAndOut(t *testing.T) {
 		d := v.Model.Details["s"]
 		d.Turns[0].Status = "completed"
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.SetDark(dark)
-		ui.Scroll(800, 350, 0, -240)
+		ui.Scroll(n.Point{X: 800, Y: 350}, 0, -240)
 		ui.Frame()
 		ui.Advance(50 * time.Millisecond)
 		caption, _ := ui.Find("最新消息")

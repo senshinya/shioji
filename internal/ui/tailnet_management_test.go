@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -16,7 +17,8 @@ func tailnetManagementView() (*View, *n.Tester) {
 		Peers: []tailnet.Peer{{ID: "air", Name: "MacBook Air", Address: "100.88.0.105", OS: "macOS", Online: true, Measurement: &tailnet.Measurement{Milliseconds: 12, ObservedAt: time.Now(), Path: "derp", Region: "nrt", RegionName: "Tokyo"}}}}
 	v := New(m, app.NewController(""), "")
 	v.devices, v.deviceSelected = true, "tailnet"
-	ui := n.NewTester(v.View, 1240, 820)
+	ui := n.NewTesterWith(v.View, 1240, 820, n.TesterOptions{Now: time.Now()})
+	v.Sync()
 	ui.Advance(time.Second)
 	return v, ui
 }
@@ -97,6 +99,7 @@ func TestTailnetManagementRefreshTargetsExistingOwner(t *testing.T) {
 	default:
 	}
 	v.Model.Tailnet.OperationID = a.ID
+	v.Sync()
 	ui.Frame()
 	ui.Click("刷新网络设备")
 	if next := welcomeJob(t, v.Controller, "$tailnet").Input.(tailnet.Action); next.Kind != "refresh" || next.ID == a.ID {
@@ -107,7 +110,7 @@ func TestTailnetManagementRefreshTargetsExistingOwner(t *testing.T) {
 func TestTailnetManagementUsesSymmetricInsetsAndSharedControlEdge(t *testing.T) {
 	for _, width := range []float32{1240, 1600, 850} {
 		v, _ := tailnetManagementView()
-		ui := n.NewTester(v.View, int(width), 820)
+		ui := n.NewTester(v.View, width, 820)
 		ui.Advance(time.Second)
 		pane, _ := ui.Find("Tailnet 管理内容")
 		left := float32(0)
@@ -124,6 +127,7 @@ func TestTailnetManagementUsesSymmetricInsetsAndSharedControlEdge(t *testing.T) 
 			t.Fatal("right edges differ", width, copy, network, inbound)
 		}
 		v.Model.Tailnet = tailnet.Snapshot{State: "NotStarted"}
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		form, ok := ui.Find("Tailnet 连接表单")
@@ -138,6 +142,7 @@ func TestTailnetManagementPausedMeasurementsAreNotCurrent(t *testing.T) {
 	ui.Click("查看 Tailnet 设备：MacBook Air")
 	ui.Advance(time.Second)
 	v.Model.Tailnet.State = "Offline"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("上次 12.0 ms") || !ui.HasText("上次 · DERP 中继 · Tokyo (nrt)") || !ui.HasText("状态未知") {
@@ -152,20 +157,22 @@ func TestTailnetManagementNativeAppearance(t *testing.T) {
 			theme = "dark"
 		}
 		v, _ := tailnetManagementView()
-		ui := n.NewTester(v.View, 1240, 820)
+		ui := n.NewTesterWith(v.View, 1240, 820, n.TesterOptions{Now: time.Now()})
 		ui.SetDark(dark)
 		ui.Advance(time.Second)
 		saveNativeSkillImage(t, ui, "network-management-"+theme+".png")
 		ui.Click("查看 Tailnet 设备：MacBook Air")
-		ui.Move(700, 30)
+		ui.MoveTo(n.Point{X: 700, Y: 30})
 		ui.Advance(time.Second)
 		saveNativeSkillImage(t, ui, "network-peer-detail-"+theme+".png")
 		v.Model.Tailnet = tailnet.Snapshot{State: "NotStarted"}
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		saveNativeSkillImage(t, ui, "network-join-"+theme+".png")
 		v.networkUI().joining, v.networkUI().joinID = true, "preview-auth"
 		v.Model.Tailnet = tailnet.Snapshot{State: "NeedsLogin", Authorizing: true, OperationID: "preview-auth", AuthURL: "https://login.tailscale.com/a/invalid-preview"}
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		saveNativeSkillImage(t, ui, "network-authorization-"+theme+".png")
@@ -174,7 +181,13 @@ func TestTailnetManagementNativeAppearance(t *testing.T) {
 
 func TestTailnetManagementControlCentersFollowTextInk(t *testing.T) {
 	for _, dark := range []bool{false, true} {
-		_, ui := tailnetManagementView()
+		v, ui := tailnetManagementView()
+		if dark {
+			v.Model.Preferences.Appearance = "dark"
+		} else {
+			v.Model.Preferences.Appearance = "light"
+		}
+		v.Sync()
 		ui.SetDark(dark)
 		ui.Advance(time.Second)
 		for _, pair := range [][2]string{{"已连接", "Tailnet 连接开关"}, {"100.75.136.76", "复制本机 Tailnet 地址"}, {"网络设备", "刷新网络设备"}} {
@@ -213,10 +226,12 @@ func TestTailnetRefreshAcknowledgementStaysSettledAfterOtherActions(t *testing.T
 	ui.Click("刷新网络设备")
 	a := welcomeJob(t, v.Controller, "$tailnet").Input.(tailnet.Action)
 	v.Model.Tailnet.OperationID = a.ID
+	v.Sync()
 	ui.Frame()
 	ui.Click("入站转发开关")
 	other := welcomeJob(t, v.Controller, "$tailnet").Input.(tailnet.Action)
 	v.Model.Tailnet.OperationID = other.ID
+	v.Sync()
 	ui.Frame()
 	ui.Click("刷新网络设备")
 	if len(v.Controller.Jobs) == 0 {
@@ -242,12 +257,13 @@ func TestTailnetNarrowHeaderClearsNativeWindowControls(t *testing.T) {
 func TestTailnetPeerDetailsShareEvenInkSpacingAndCopyCenter(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		v, _ := tailnetManagementView()
-		ui := n.NewTester(func(c *n.Context) {
-			n.Column(c).Fill().Padding(32).Children(func() { v.tailnetNetworkPeers(c, c.Theme(), v.Model.Tailnet) })
+		ui := n.NewTester(func() {
+			c := n.Current()
+			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(32)).Children(func() { v.tailnetNetworkPeers(c.Theme(), v.Model.Tailnet) })
 		}, 1240, 820)
 		ui.SetDark(dark)
 		ui.Click("查看 Tailnet 设备：MacBook Air")
-		ui.Move(700, 30)
+		ui.MoveTo(n.Point{X: 700, Y: 30})
 		ui.Advance(time.Second)
 		inkCenter := func(label string) float64 {
 			r, ok := ui.Find(label)
@@ -291,6 +307,7 @@ func TestTailnetConnectedDotStaysGreenWhenHostMigrationRequired(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		v, ui := tailnetManagementView()
 		v.Model.Tailnet.HostMigrationRequired = true
+		v.Sync()
 		ui.SetDark(dark)
 		ui.Frame()
 		ui.Advance(time.Second)

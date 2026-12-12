@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/app"
@@ -13,16 +14,18 @@ func TestSkillBookIconAlignsWithChineseAndLatinInk(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, label := range []string{"HHH", "国国国", "国 H 国", "review-tree", "debug", "skill-creator", "design", "check", "代码审查", "review 代码"} {
 			t.Run(fmt.Sprintf("dark=%v/%s", dark, label), func(t *testing.T) {
-				tester := n.NewTester(func(c *n.Context) {
+				tester := n.NewTester(func() {
+					c := n.Current()
 					theme := c.Theme()
 					font := n.Font{Family: theme.Font, Size: 13, Weight: 400}
-					n.Column(c).Fill().Background(theme.Background).Padding(20).Gap(12).Children(func() {
-						n.Row(c).Height(26).Gap(8).AlignItems(n.Baseline).Children(func() {
-							referenceSymbol(c, skillIcon, label, font, 14, theme.Text).Label("菜单图标")
-							n.Text(c, label).FontSize(13).FixedLineHeight(20).Label("菜单文字")
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.Padding(20), s.Gap(12)).Children(func() {
+						n.Row().Style(s.Height(26), s.Gap(8), s.Align(s.Baseline)).Children(func() {
+							referenceSymbol(skillIcon, label, font, 14, s.Palette.Text).Label("菜单图标")
+							n.Text(label).Style(s.FontSize(13), s.FixedLineHeight(20)).Label("菜单文字")
 						})
-						attachment := (&View{}).referenceAttachment(c, composerReference{skill: app.DraftSkill{Reference: domain.SkillReference{ID: "skill", Name: label}}})
-						n.Box(c).Size(attachment.Width, attachment.Height).Draw(attachment.Draw).Label("引用标签")
+						attachment := (&View{}).referenceAttachment(composerReference{skill: app.DraftSkill{Reference: domain.SkillReference{ID: "skill", Name: label}}})
+						// TODO(mygo 1.0): .Size(attachment.Width) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						n.Box().Style(s.Width(attachment.Width), s.Height(attachment.Height)).Draw(attachment.Draw).Label("引用标签")
 					})
 				}, 300, 150)
 				tester.SetDark(dark)
@@ -74,11 +77,12 @@ func TestInlineReferenceTextKeepsBaselineAcrossDescenders(t *testing.T) {
 		for _, scale := range []float32{1, 2} {
 			t.Run(fmt.Sprintf("dark=%v/scale=%g", dark, scale), func(t *testing.T) {
 				labels := []string{"check", "checkg", "checkp", "checky"}
-				tester := n.NewTester(func(c *n.Context) {
-					n.Column(c).Fill().Background(c.Theme().Background).Padding(20).Gap(8).Children(func() {
+				tester := n.NewTester(func() {
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.Padding(20), s.Gap(8)).Children(func() {
 						for _, label := range labels {
-							a := (&View{}).referenceAttachment(c, composerReference{skill: app.DraftSkill{Reference: domain.SkillReference{ID: label, Name: label}}})
-							n.Box(c).Size(a.Width, a.Height).Draw(a.Draw).Label(label)
+							a := (&View{}).referenceAttachment(composerReference{skill: app.DraftSkill{Reference: domain.SkillReference{ID: label, Name: label}}})
+							// TODO(mygo 1.0): .Size(a.Width) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							n.Box().Style(s.Width(a.Width), s.Height(a.Height)).Draw(a.Draw).Label(label)
 						}
 					})
 				}, 250, 170)
@@ -122,8 +126,8 @@ func TestInlineSkillAndFileIconsHaveComparableVisualSize(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, scale := range []float32{1, 2} {
 			t.Run(fmt.Sprintf("dark=%v/scale=%g", dark, scale), func(t *testing.T) {
-				tester := n.NewTester(func(c *n.Context) {
-					n.Column(c).Fill().Background(c.Theme().Background).Padding(20).Gap(10).Children(func() {
+				tester := n.NewTester(func() {
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.Padding(20), s.Gap(10)).Children(func() {
 						for _, skill := range []bool{false, true} {
 							ref := composerReference{file: app.DraftAttachment{Attachment: domain.Attachment{ID: "file", Name: "check"}}}
 							label := "file"
@@ -131,8 +135,9 @@ func TestInlineSkillAndFileIconsHaveComparableVisualSize(t *testing.T) {
 								ref = composerReference{skill: app.DraftSkill{Reference: domain.SkillReference{ID: "skill", Name: "check"}}}
 								label = "skill"
 							}
-							a := (&View{}).referenceAttachment(c, ref)
-							n.Box(c).Size(a.Width, a.Height).Draw(a.Draw).Label(label)
+							a := (&View{}).referenceAttachment(ref)
+							// TODO(mygo 1.0): .Size(a.Width) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							n.Box().Style(s.Width(a.Width), s.Height(a.Height)).Draw(a.Draw).Label(label)
 						}
 					})
 				}, 200, 110)

@@ -23,6 +23,7 @@ func ColorEffect(pos vec2, color vec4) vec4 {
 var colorToolSweepGreen = s.LightDark(s.RGB(1, 107, 59), s.RGB(114, 255, 165))
 
 type shimmerEffect struct {
+	ctx             *n.Context
 	started         time.Time
 	rest, highlight s.Color
 	uniforms        map[string]any
@@ -35,6 +36,14 @@ func (fx shimmerEffect) PaintEffect(p *n.Painter, box n.Rect, content *n.Bitmap,
 	if u == nil {
 		u = make(map[string]any, 3)
 	}
+	reduce := fx.ctx != nil && n.Untrack(fx.ctx.Preferences).ReduceMotion
+	if reduce {
+		u["Time"] = float32(0)
+		u["Rest"] = fx.rest
+		u["Highlight"] = fx.rest
+		shimmerShader.Effect(shader.Options{Uniforms: u}).PaintEffect(p, box, content, inset)
+		return
+	}
 	u["Time"] = float32(p.Now().Sub(fx.started).Seconds())
 	u["Rest"] = fx.rest
 	u["Highlight"] = fx.highlight
@@ -44,7 +53,7 @@ func (fx shimmerEffect) PaintEffect(p *n.Painter, box n.Rect, content *n.Bitmap,
 
 func newShimmerEffect(rest, highlight s.Color, phase ...time.Time) n.ElementEffect {
 	c := n.Current()
-	if c.Preferences().ReduceMotion {
+	if n.Untrack(c.Preferences).ReduceMotion {
 		return nil
 	}
 	started := c.Now()
@@ -52,6 +61,7 @@ func newShimmerEffect(rest, highlight s.Color, phase ...time.Time) n.ElementEffe
 		started = phase[0]
 	}
 	return shimmerEffect{
+		ctx:       c,
 		started:   started,
 		rest:      rest,
 		highlight: highlight,
@@ -84,6 +94,7 @@ func ColorEffect(pos vec2, color vec4) vec4 {
 `)
 
 type toolStatusSweepEffect struct {
+	ctx              *n.Context
 	started          time.Time
 	highlight, green s.Color
 	extent           float32
@@ -97,6 +108,15 @@ func (fx toolStatusSweepEffect) PaintEffect(p *n.Painter, box n.Rect, content *n
 	if u == nil {
 		u = make(map[string]any, 4)
 	}
+	reduce := fx.ctx != nil && n.Untrack(fx.ctx.Preferences).ReduceMotion
+	if reduce {
+		u["Time"] = float32(0)
+		u["Strength"] = float32(0)
+		u["Highlight"] = fx.highlight
+		u["Green"] = fx.green
+		toolStatusSweepShader.Effect(shader.Options{Uniforms: u}).PaintEffect(p, box, content, inset)
+		return
+	}
 	u["Time"] = float32(p.Now().Sub(fx.started).Seconds())
 	u["Strength"] = fx.extent
 	u["Highlight"] = fx.highlight
@@ -107,10 +127,11 @@ func (fx toolStatusSweepEffect) PaintEffect(p *n.Painter, box n.Rect, content *n
 
 func newToolStatusSweepEffect(started time.Time, highlight s.Color, extent float32) n.ElementEffect {
 	c := n.Current()
-	if c.Preferences().ReduceMotion || extent <= 0 {
+	if n.Untrack(c.Preferences).ReduceMotion || extent <= 0 {
 		return nil
 	}
 	return toolStatusSweepEffect{
+		ctx:       c,
 		started:   started,
 		highlight: highlight,
 		green:     colorToolSweepGreen,

@@ -47,6 +47,7 @@ func TestToolGroupMergesLeadingMiddleAndTrailingCompaction(t *testing.T) {
 	ui := n.NewTester(v.View, 1180, 760)
 	ui.SetScale(2)
 	ui.SetPreferences(n.Preferences{ReduceMotion: true})
+	v.Sync()
 	ui.Advance(time.Second)
 
 	beforeHeading, ok := ui.Find("上下文已压缩")
@@ -61,6 +62,7 @@ func TestToolGroupMergesLeadingMiddleAndTrailingCompaction(t *testing.T) {
 		domain.Item{ID: "tail-compact", TurnID: "t", Kind: "activity", Presentation: "compaction", Name: "上下文已压缩", Status: "completed", Final: true},
 	)
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
@@ -109,6 +111,7 @@ func TestToolGroupMergesLeadingMiddleAndTrailingCompaction(t *testing.T) {
 	d.Turns[0].Status = domain.ExecutionCompleted
 	d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "t", Kind: "assistant", Text: "已完成检查。", Final: true})
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	saveCompactionGroupCapture(t, ui, "compaction-group-folded-dark-false.png")
@@ -198,6 +201,7 @@ func TestExpandedLiveToolGroupHidesDuplicateTailCompactionAndSettles(t *testing.
 				ID: "next", TurnID: "t", Kind: "tool", Presentation: "command", Name: "go test ./internal/ui", Status: "running", ActivityOrder: 30,
 			})
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			saveCompactionGroupCapture(t, ui, fmt.Sprintf("compaction-settled-next-tool-dark-%v.png", dark))
@@ -267,7 +271,8 @@ func TestLeadingCompactionInPlaceMorph(t *testing.T) {
 				ID: "tool-1", TurnID: "t", Kind: "tool", Presentation: "command", Name: "go test ./...", Status: "running", ActivityOrder: 20,
 			})
 			v.Model.Details["s"] = d
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 
 			if !tc.reduceMotion {
 				const groupKey = "tool-group:s/tool-1"
@@ -341,6 +346,7 @@ func TestStandaloneCompactionBoundariesPreserved(t *testing.T) {
 		{ID: "fail-compact", TurnID: "ct", Kind: "activity", Presentation: "compaction", Name: "上下文压缩失败", Status: "failed", Final: true},
 	}
 	v2.Model.Details["s"] = d2
+	v2.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("上下文压缩失败") || !ui.HasText("重试压缩") {
@@ -401,6 +407,7 @@ func TestCompactionInToolGroupAcceptanceRecording(t *testing.T) {
 			start := ui.Now().Add(-12 * time.Second)
 			d.Turns[0].StartedAt = &start
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(250 * time.Millisecond)
 
@@ -415,6 +422,7 @@ func TestCompactionInToolGroupAcceptanceRecording(t *testing.T) {
 						Name: "读取 internal/ui/transcript.go", Status: "running", Order: 3, ActivityOrder: 20,
 					})
 					v.Model.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 				case 156:
 					// Tool completes and automatic tail compaction starts (opt-dedup + spinning context ring).
@@ -424,6 +432,7 @@ func TestCompactionInToolGroupAcceptanceRecording(t *testing.T) {
 						Name: "正在压缩上下文", Status: "running", Order: 4, ActivityOrder: 30,
 					})
 					v.Model.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 				case 252:
 					// Collapse live tool group -> title shows "1 次工具调用 正在压缩上下文 + clock".
@@ -443,6 +452,7 @@ func TestCompactionInToolGroupAcceptanceRecording(t *testing.T) {
 						Name: "go test ./internal/ui ./internal/store", Status: "running", Order: 5, ActivityOrder: 40,
 					})
 					v.Model.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 				case 486:
 					// Command finishes and assistant reply arrives -> tool group auto-folds.
@@ -453,6 +463,7 @@ func TestCompactionInToolGroupAcceptanceRecording(t *testing.T) {
 					})
 					d.Turns[0].Status = domain.ExecutionCompleted
 					v.Model.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 				case 558:
 					// Reopen folded historical tool group to inspect both settled compaction rows.
@@ -478,7 +489,7 @@ func TestCompactionInToolGroupAcceptanceRecording(t *testing.T) {
 				t.Fatal(err)
 			}
 			v, ui := goalLayout(dark, false)
-			ui.SetSize(winW, winH)
+			ui.Resize(winW, winH)
 			ui.SetScale(scale)
 			m := v.Model
 			detail := m.Details[m.SessionID]
@@ -517,6 +528,7 @@ func TestCompactionInToolGroupAcceptanceRecording(t *testing.T) {
 					detail.Session.Status = domain.ExecutionRunning
 					m.Snapshot.Sessions[0] = detail.Session
 					m.Details[m.SessionID] = detail
+					v.Sync()
 					ui.Frame()
 				case 255:
 					// Complete manual /compact -> stays standalone with check icon & clearance above dock.
@@ -527,6 +539,7 @@ func TestCompactionInToolGroupAcceptanceRecording(t *testing.T) {
 					detail.Session.Status = domain.ExecutionCompleted
 					m.Snapshot.Sessions[0] = detail.Session
 					m.Details[m.SessionID] = detail
+					v.Sync()
 					ui.Frame()
 				}
 				writeFrame(outDir, frame, ui.Image())
@@ -535,4 +548,3 @@ func TestCompactionInToolGroupAcceptanceRecording(t *testing.T) {
 		})
 	}
 }
-

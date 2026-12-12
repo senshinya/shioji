@@ -20,6 +20,7 @@ func childRequestsFixture(t *testing.T) (*View, *n.Tester) {
 	child := v.Model.WorkDetails[key]
 	child.Items = append(child.Items, domain.WorkItem{Item: d.Items[1], Revision: 3})
 	v.Model.WorkDetails[key] = child
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	return v, ui
@@ -27,6 +28,7 @@ func childRequestsFixture(t *testing.T) (*View, *n.Tester) {
 func TestChildRequestOriginAndWaitingLinkPreserveIndependentDrafts(t *testing.T) {
 	v, ui := childRequestsFixture(t)
 	v.Model.Answers["s/child-q/q"] = "包含根节点"
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("等待回答") {
 		t.Fatal("child list has no waiting cue", ui.Texts())
@@ -56,6 +58,7 @@ func TestChildRequestOriginAndWaitingLinkPreserveIndependentDrafts(t *testing.T)
 		t.Fatal("waiting link opened wrong request")
 	}
 	v.Model.Connected = false
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("等待回答") {
 		t.Fatal("offline child presents a live waiting action")
@@ -66,6 +69,7 @@ func TestChildRequestSubmitLocksOnlyItselfAndShowsFailureInline(t *testing.T) {
 	controller := app.NewController("")
 	v.Controller = controller
 	v.Model.Answers["s/child-q/q"] = "包含根节点"
+	v.Sync()
 	ui.Frame()
 	ui.Click("提交答案")
 	ui.Frame()
@@ -82,6 +86,7 @@ func TestChildRequestSubmitLocksOnlyItselfAndShowsFailureInline(t *testing.T) {
 		t.Fatal("submission queued more than once", len(jobs))
 	}
 	jobs[0].Apply(v.Model, nil, errors.New("暂时无法发送，请重试"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	body, _ := ui.Find("请求内容区域")
@@ -105,6 +110,7 @@ func TestChildDetailShowsRequestSourceAndLatestReceipt(t *testing.T) {
 	// A source inside the child pane must navigate the shared dock, never create
 	// a second form or an unrelated child composer.
 	v.Model.Pager["s"] = 1
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("子 Agent 请求来源：需要回答"); err != nil {
@@ -124,6 +130,7 @@ func TestChildDetailShowsRequestSourceAndLatestReceipt(t *testing.T) {
 	child.Items[1].Item.Status = "answered"
 	child.Items = append(child.Items, domain.WorkItem{Item: domain.Item{ID: "request-result:child-q", WorkID: "agent-a", TurnID: "t", Kind: "request_result", Presentation: "questions", Final: true, Order: 4, Parts: []domain.ContentPart{{Text: "同时覆盖根节点与空子树"}}}, Revision: 4})
 	v.Model.WorkDetails[key] = child
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("已回答 · 同时覆盖根节点与空子树") || ui.HasText("回答结果") {

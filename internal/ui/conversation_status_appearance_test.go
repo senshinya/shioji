@@ -25,8 +25,9 @@ func TestReadOnlyNoticeSharesRequestDisclosureGeometry(t *testing.T) {
 				d.Session = s
 				m.Details[s.ID] = d
 				v := New(m, nil, "")
-				ui := n.NewTester(v.View, width, 820)
+				ui := n.NewTester(v.View, float32(width), 820)
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Advance(time.Second)
 				name := fmt.Sprintf("status-%v-%d", dark, width)
 				saveNativeSkillImage(t, ui, name+"-expanded.png")
@@ -39,7 +40,7 @@ func TestReadOnlyNoticeSharesRequestDisclosureGeometry(t *testing.T) {
 				if err := ui.Click("折叠会话状态"); err != nil {
 					t.Fatal(err)
 				}
-				ui.Move(0, 0)
+				ui.MoveTo(n.Point{X: 0, Y: 0})
 				ui.Advance(time.Second)
 				saveNativeSkillImage(t, ui, name+"-folded.png")
 				folded, _ := ui.Find("会话状态面板")
@@ -50,7 +51,7 @@ func TestReadOnlyNoticeSharesRequestDisclosureGeometry(t *testing.T) {
 				rd.Requests = []domain.PendingRequest{{ID: "q", SessionID: "s", Kind: "questions", Title: "需要回答", State: "pending", Questions: []domain.Question{{ID: "q", Text: "检查哪部分？", Custom: true}}}}
 				other.Details["s"] = rd
 				other.Collapsed["s"] = true
-				reference := n.NewTester(New(other, nil, "").View, width, 820)
+				reference := n.NewTester(New(other, nil, "").View, float32(width), 820)
 				reference.SetDark(dark)
 				reference.Advance(time.Second)
 				request, _ := reference.Find("待处理请求卡片")
@@ -79,10 +80,12 @@ func TestReadOnlyNoticeSharesRequestDisclosureGeometry(t *testing.T) {
 						case 105:
 							m.WorkerMinor = 42
 							v.importCompletion = &conversationImportCompletion{session: s.ID, error: "暂时无法读取来源历史，请稍后重试。"}
+							v.Sync()
 						case 150:
 							label = "查看详情"
 						case 180:
 							v.importCompletion.error += "\n会话和草稿仍保留在当前设备。"
+							v.Sync()
 						}
 						if label != "" {
 							if err := ui.Click(label); err != nil {
@@ -90,7 +93,7 @@ func TestReadOnlyNoticeSharesRequestDisclosureGeometry(t *testing.T) {
 							}
 						}
 						ui.Advance(time.Second / 30)
-						ui.Move(0, 0)
+						ui.MoveTo(n.Point{X: 0, Y: 0})
 						saveNativeSkillImage(t, ui, fmt.Sprintf("frame-%04d.png", frame))
 					}
 				}

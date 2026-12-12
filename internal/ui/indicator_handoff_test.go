@@ -337,6 +337,7 @@ func TestInPlaceIndicatorHandoffsKeepStationaryGreenDot(t *testing.T) {
 
 					if sc.setup != nil {
 						sc.setup(m)
+						v.Sync()
 						ui.Frame()
 						ui.Advance(600 * time.Millisecond)
 					}
@@ -354,6 +355,7 @@ func TestInPlaceIndicatorHandoffsKeepStationaryGreenDot(t *testing.T) {
 					}
 
 					sc.trigger(m)
+					v.Sync()
 					ui.Frame()
 
 					prevGreen := anchorDot.peakGreen
@@ -647,6 +649,7 @@ func TestContinuousSingleGreenDotAcrossDisclosureAndOwnerChanges(t *testing.T) {
 				ui.Advance(500 * time.Millisecond)
 
 				sc.setup(m)
+				v.Sync()
 				ui.Frame()
 				ui.Advance(600 * time.Millisecond)
 
@@ -671,7 +674,8 @@ func TestContinuousSingleGreenDotAcrossDisclosureAndOwnerChanges(t *testing.T) {
 				}
 
 				sc.trigger(m, ui)
-				ui.Frame()
+				v.Sync()
+				ui.Render()
 
 				if sc.checkFrame0Row {
 					// Frame 0 must not prematurely paint the settled row over the
@@ -692,6 +696,7 @@ func TestContinuousSingleGreenDotAcrossDisclosureAndOwnerChanges(t *testing.T) {
 					}
 					if sc.midAction != nil && frame == sc.midActionAt {
 						sc.midAction(m, ui)
+						v.Sync()
 						ui.Frame()
 					}
 					img := ui.Image()
@@ -885,6 +890,7 @@ func TestInPlaceHandoffGlidesElapsedClockContinuously(t *testing.T) {
 			ui.Advance(500 * time.Millisecond)
 			if tc.setup != nil {
 				tc.setup(m)
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 			}
@@ -905,7 +911,8 @@ func TestInPlaceHandoffGlidesElapsedClockContinuously(t *testing.T) {
 			beforeX := clockGlyphX(beforeClock)
 
 			tc.trigger(m)
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 
 			prevX := beforeX
 			movingFrames := 0
@@ -913,7 +920,7 @@ func TestInPlaceHandoffGlidesElapsedClockContinuously(t *testing.T) {
 			imgs := make([]*image.RGBA, 0, tc.frames+1)
 			for frame := 0; frame <= tc.frames; frame++ {
 				if frame > 0 {
-					ui.Advance(frameStep)
+					ui.Frame()
 				}
 				imgs = append(imgs, ui.Image())
 				clock, ok := ui.Find("运行时长")
@@ -1043,6 +1050,7 @@ func TestFoldedToolLiveExitAnimatesSmoothly(t *testing.T) {
 			v := New(m, nil, "")
 			ui := n.NewTester(v.View, 1180, 740)
 			ui.SetScale(scale)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 
@@ -1059,7 +1067,8 @@ func TestFoldedToolLiveExitAnimatesSmoothly(t *testing.T) {
 			xMin, xMax := beforeDots[0].xCenter-12, beforeDots[0].xCenter+12
 
 			tc.trigger(m)
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 
 			imgs := make([]*image.RGBA, 0, 25)
 			prevDotY := headY
@@ -1138,6 +1147,7 @@ func TestMacIndicatorHandoffAuditEdgeCases(t *testing.T) {
 				domain.Item{ID: "tool2", TurnID: "t", Kind: "tool", Presentation: "command", Name: "go test ./...", Status: "running", Order: 3, ActivityOrder: 3},
 			)
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(600 * time.Millisecond)
 
@@ -1154,6 +1164,7 @@ func TestMacIndicatorHandoffAuditEdgeCases(t *testing.T) {
 				ID: "a1", TurnID: "t", Kind: "assistant", Text: "检查完毕，下面整理结论。", Order: 4, ActivityOrder: 4,
 			})
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 
 			for f := 0; f <= 20; f++ {
@@ -1185,6 +1196,7 @@ func TestMacIndicatorHandoffAuditEdgeCases(t *testing.T) {
 				Status: "running", Order: 2, ActivityOrder: 2,
 			})
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(600 * time.Millisecond)
 
@@ -1198,6 +1210,7 @@ func TestMacIndicatorHandoffAuditEdgeCases(t *testing.T) {
 			d.Items[1].Status = "completed"
 			d.Items[1].Final = true
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 
 			for f := 0; f <= 20; f++ {
@@ -1225,6 +1238,7 @@ func TestMacIndicatorHandoffAuditEdgeCases(t *testing.T) {
 				ID: "tool1", TurnID: "t", Kind: "tool", Presentation: "command", Name: "go test", Status: "completed", Final: true, Order: 2, ActivityOrder: 2,
 			})
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(600 * time.Millisecond)
 
@@ -1240,7 +1254,8 @@ func TestMacIndicatorHandoffAuditEdgeCases(t *testing.T) {
 				ID: "a1", TurnID: "t", Kind: "assistant", Text: tallProse, Order: 3, ActivityOrder: 3,
 			})
 			m.Details["s"] = d
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 
 			prevY := startY
 			for f := 0; f <= 20; f++ {
@@ -1290,6 +1305,7 @@ func TestMacIndicatorHandoffAuditEdgeCases(t *testing.T) {
 			ui := n.NewTester(v.View, 1180, 740)
 			ui.SetDark(dark)
 			ui.SetScale(scale)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(700 * time.Millisecond)
 
@@ -1301,7 +1317,7 @@ func TestMacIndicatorHandoffAuditEdgeCases(t *testing.T) {
 			if !ok {
 				t.Fatalf("missing 3 次工具调用 heading")
 			}
-			ui.ClickAt(titleRect.X+20, titleRect.Y+titleRect.H/2)
+			ui.ClickAt(n.Point{X: titleRect.X + 20, Y: titleRect.Y + titleRect.H/2})
 			ui.Frame()
 			for f := 0; f <= 16; f++ {
 				if f > 0 {
@@ -1316,7 +1332,7 @@ func TestMacIndicatorHandoffAuditEdgeCases(t *testing.T) {
 			if !ok {
 				t.Fatalf("missing 3 次工具调用 heading before collapse")
 			}
-			ui.ClickAt(titleRect.X+20, titleRect.Y+titleRect.H/2)
+			ui.ClickAt(n.Point{X: titleRect.X + 20, Y: titleRect.Y + titleRect.H/2})
 			ui.Frame()
 			for f := 0; f <= 16; f++ {
 				if f > 0 {
@@ -1341,6 +1357,7 @@ func TestMacIndicatorHandoffAuditEdgeCases(t *testing.T) {
 		v := New(m, nil, "")
 		ui := n.NewTester(v.View, 1180, 740)
 		ui.SetScale(scale)
+		v.Sync()
 		ui.Frame()
 		ui.Advance(500 * time.Millisecond)
 
@@ -1348,7 +1365,7 @@ func TestMacIndicatorHandoffAuditEdgeCases(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing 2 次工具调用 heading")
 		}
-		ui.ClickAt(titleRect.X+20, titleRect.Y+titleRect.H/2)
+		ui.ClickAt(n.Point{X: titleRect.X + 20, Y: titleRect.Y + titleRect.H/2})
 		ui.Frame()
 		ui.Advance(40 * time.Millisecond)
 		if len(v.toolMotions) == 0 {
@@ -1395,6 +1412,7 @@ func TestRecordMacIndicatorHandoffVideoFrames(t *testing.T) {
 			ui := n.NewTester(v.View, widthDIP, heightDIP)
 			ui.SetDark(dark)
 			ui.SetScale(scale)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(200 * time.Millisecond)
 
@@ -1407,7 +1425,7 @@ func TestRecordMacIndicatorHandoffVideoFrames(t *testing.T) {
 
 			clickToolHeading := func(label string) {
 				if r, ok := ui.Find(label); ok {
-					ui.ClickAt(r.X+24, r.Y+r.H/2)
+					ui.ClickAt(n.Point{X: r.X + 24, Y: r.Y + r.H/2})
 					ui.Frame()
 				}
 			}
@@ -1423,6 +1441,7 @@ func TestRecordMacIndicatorHandoffVideoFrames(t *testing.T) {
 						Presentation: "files", Name: "读取 internal/ui/indicator_motion.go", Status: "running",
 					})
 					m.Details["s"] = cur
+					v.Sync()
 					ui.Frame()
 				case 150: // 2.5s: 2 more tools arrive -> 3 次工具调用
 					cur := m.Details["s"]
@@ -1439,6 +1458,7 @@ func TestRecordMacIndicatorHandoffVideoFrames(t *testing.T) {
 						},
 					)
 					m.Details["s"] = cur
+					v.Sync()
 					ui.Frame()
 				case 210: // 3.5s: Expand live tool group
 					clickToolHeading("3 次工具调用")
@@ -1459,6 +1479,7 @@ func TestRecordMacIndicatorHandoffVideoFrames(t *testing.T) {
 						Text: "已核对工具组展开与收折路径，继续检查上下文压缩与思考摘要交接。",
 					})
 					m.Details["s"] = cur
+					v.Sync()
 					ui.Frame()
 				case 522: // 8.7s: Standalone live compaction starts
 					cur := m.Details["s"]
@@ -1468,6 +1489,7 @@ func TestRecordMacIndicatorHandoffVideoFrames(t *testing.T) {
 						Presentation: "compaction", Name: "正在压缩上下文", Status: "running",
 					})
 					m.Details["s"] = cur
+					v.Sync()
 					ui.Frame()
 				case 606: // 10.1s: Compaction settles + empty live reasoning starts below
 					cur := m.Details["s"]
@@ -1479,6 +1501,7 @@ func TestRecordMacIndicatorHandoffVideoFrames(t *testing.T) {
 						Presentation: "reasoning", Name: "思考摘要", Status: "running",
 					})
 					m.Details["s"] = cur
+					v.Sync()
 					ui.Frame()
 				case 690: // 11.5s: Single-packet Final=true reasoning summary -> downward glide
 					cur := m.Details["s"]
@@ -1486,6 +1509,7 @@ func TestRecordMacIndicatorHandoffVideoFrames(t *testing.T) {
 					cur.Items[6].Status = "completed"
 					cur.Items[6].Final = true
 					m.Details["s"] = cur
+					v.Sync()
 					ui.Frame()
 				case 756: // 12.6s: Second folded tool group arrives
 					cur := m.Details["s"]
@@ -1494,6 +1518,7 @@ func TestRecordMacIndicatorHandoffVideoFrames(t *testing.T) {
 						Presentation: "command", Name: "go test ./cmd/shioji-mobile", Status: "completed", Final: true,
 					})
 					m.Details["s"] = cur
+					v.Sync()
 					ui.Frame()
 				case 822: // 13.7s: Tall multiline prose (>160 DIP) -> exact Frame 0 post-layout glide + "已完成"
 					cur := m.Details["s"]
@@ -1502,6 +1527,7 @@ func TestRecordMacIndicatorHandoffVideoFrames(t *testing.T) {
 						Text: strings.Repeat("多行最终回复说明：双端已统一使用共享状态机与 post-layout 坐标计算，在长正文下同样保持零跳变连续滑移。\n\n", 5),
 					})
 					m.Details["s"] = cur
+					v.Sync()
 					ui.Frame()
 				case 912: // 15.2s: Turn completes cleanly
 					cur := m.Details["s"]
@@ -1517,6 +1543,7 @@ func TestRecordMacIndicatorHandoffVideoFrames(t *testing.T) {
 					cur.Turns[0].CachedInputTokens = &cacheTok
 					cur.Session.Status = domain.ExecutionCompleted
 					m.Details["s"] = cur
+					v.Sync()
 					ui.Frame()
 				}
 				_ = ms

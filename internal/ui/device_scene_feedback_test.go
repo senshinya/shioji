@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 )
@@ -22,13 +23,14 @@ func deviceScenePaintFixture(active, count int, dark bool) *n.Tester {
 			state.Paths[i].Phase = app.PathActive
 		}
 	}
-	return n.NewTester(func(c *n.Context) {
+	return n.NewTester(func() {
 		// Render only the production Painter; shared trunks must be independent of
 		// row order, text, focus and dynamic labels.
+		c := n.Current()
 		p := v.deviceSceneProjection("air", state, c.Now())
 		height, lanes := deviceSceneGeometry(count)
 		theme := c.Theme()
-		n.Column(c).Fill().Draw(func(painter *n.Painter, box n.Rect) {
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(painter *n.Painter, box n.Rect) {
 			v.drawDeviceScene(painter, box, theme, app.DeviceIconServer, p, height, lanes, false, true)
 		})
 	}, 600, 210)
@@ -79,7 +81,7 @@ func TestDeviceSceneEveryHardwareScreenIncludesNativeRuntimeIcons(t *testing.T) 
 			for icon, screen := range screens {
 				v := readyDeviceSceneView()
 				v.Model.SetDeviceIcon("air", icon)
-				ui := n.NewTester(v.View, width, 1000)
+				ui := n.NewTester(v.View, float32(width), 1000)
 				ui.SetDark(dark)
 				ui.Advance(time.Second)
 				diagram, _ := ui.Find("设备连接图")
@@ -107,8 +109,9 @@ func TestDeviceSceneRuntimeIconsShareNativeCapBaseline(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, kind := range []string{"Worker", "Agent"} {
 			for _, caption := range []string{"H", "国"} {
-				ui := n.NewTester(func(c *n.Context) {
-					n.Column(c).Padding(20).Children(func() { deviceSceneScreenRow(c, c.Theme(), kind, caption, "", true, false).Width(140) })
+				ui := n.NewTester(func() {
+					c := n.Current()
+					n.Column().Style(s.Padding(20)).Children(func() { deviceSceneScreenRow(c.Theme(), kind, caption, "", true, false).Style(s.Width(140)) })
 				}, 200, 80)
 				ui.SetDark(dark)
 				text, _ := ui.Find("屏幕" + kind + "名称")
@@ -146,9 +149,10 @@ func TestDeviceSceneTargetPortStaysAboveIncomingWire(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		actual := deviceScenePaintFixture(0, 1, dark)
 		actual.SetDark(dark)
-		hardware := n.NewTester(func(c *n.Context) {
+		hardware := n.NewTester(func() {
+			c := n.Current()
 			t := c.Theme()
-			n.Column(c).Fill().Draw(func(p *n.Painter, box n.Rect) {
+			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *n.Painter, box n.Rect) {
 				p.Image(deviceSceneTarget(t, app.DeviceIconServer, true), box, n.Contain)
 			})
 		}, 600, 210)
@@ -169,8 +173,9 @@ func TestDeviceWorkspacesHaveIndependentTabAfterAgent(t *testing.T) {
 		for _, dark := range []bool{false, true} {
 			v := readyDeviceSceneView()
 			v.Model.Drafts["home"] = "保留未发送的首页草稿"
-			ui := n.NewTester(v.View, width, 1000)
+			ui := n.NewTester(v.View, float32(width), 1000)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			agent, _ := ui.Find("Agent")
 			workspace, ok := ui.Find("工作区")

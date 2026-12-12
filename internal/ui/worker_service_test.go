@@ -20,6 +20,7 @@ func TestLocalWorkerUpdateActionKeepsDeviceScopeAndAnimatesStatus(t *testing.T) 
 		v.deviceSelected = "local"
 		ui := n.NewTester(v.View, 1240, 900)
 		ui.SetDark(dark)
+		v.Sync()
 		ui.Advance(time.Second)
 		if err := ui.Click("服务详情"); err != nil {
 			t.Fatal(err)
@@ -45,6 +46,7 @@ func TestLocalWorkerUpdateActionKeepsDeviceScopeAndAnimatesStatus(t *testing.T) 
 			t.Fatal("update command was not scheduled")
 		}
 		state.WorkerService = &app.WorkerService{Build: state.WorkerService.Build, Available: state.WorkerService.Available, Phase: app.WorkerUpdating, Message: "正在更新并重新连接，会话和草稿已保留"}
+		v.Sync()
 		ui.Frame()
 		ui.Advance(250 * time.Millisecond)
 		if !ui.HasText("正在更新") || !ui.HasText("正在更新并重新连接，会话和草稿已保留") {
@@ -63,9 +65,11 @@ func TestWorkerVersionDetailsAnimateTheirActualHeight(t *testing.T) {
 	v.deviceTab = "settings"
 	v.deviceSelected = "local"
 	ui := n.NewTester(v.View, 1240, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	before, _ := ui.Find("存储区域")
 	state.WorkerService = &app.WorkerService{Build: build, Available: &domain.WorkerBuild{BuildID: "new-worker"}, Phase: app.WorkerWaiting, Message: "有任务正在运行，空闲后更新"}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(70 * time.Millisecond)
 	moving, _ := ui.Find("存储区域")
@@ -75,6 +79,7 @@ func TestWorkerVersionDetailsAnimateTheirActualHeight(t *testing.T) {
 		t.Fatal("version/message/action area jumped height", before, moving, open)
 	}
 	state.WorkerService = &app.WorkerService{Build: build, Phase: app.WorkerCurrent}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(70 * time.Millisecond)
 	closing, _ := ui.Find("存储区域")
@@ -92,6 +97,7 @@ func TestSSHWorkerUpdateUsesSelectedRemoteConnection(t *testing.T) {
 	v.devices, v.deviceSelected = true, "air"
 	v.deviceTab = "settings"
 	ui := n.NewTester(v.View, 1240, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("更新执行服务"); err != nil {
 		t.Fatal("remote update unavailable", err)

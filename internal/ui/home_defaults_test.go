@@ -33,6 +33,7 @@ func recentHomeFixture(t *testing.T) (*View, *n.Tester) {
 	m.RefreshDevices()
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	return v, ui
 }

@@ -30,19 +30,22 @@ func TestDeviceProfileEmptyStateGuidesFirstConfiguration(t *testing.T) {
 			}}
 			v := New(m, app.NewController(""), "")
 			v.devices, v.deviceSelected, v.deviceTab = true, "air", "agents"
-			ui := n.NewTester(v.View, width, 680)
+			ui := n.NewTester(v.View, float32(width), 680)
 			ui.SetDark(width == 850)
+			v.Sync()
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("profile-empty-%d.png", width))
 			if !ui.HasText("为这台设备添加系统配置、账号授权或自定义 API。") || !ui.HasText("还没有 Profile") {
 				t.Fatal("empty Profile page must explain what the first configuration is for", ui.Texts())
 			}
 			state.Connected = false
+			v.Sync()
 			ui.Frame()
 			if ui.HasText("还没有 Profile") || !ui.HasText("连接后查看这台设备的 Profile。") {
 				t.Fatal("offline Profile page looks like a confirmed empty list", ui.Texts())
 			}
 			state.Connected = true
+			v.Sync()
 			ui.Frame()
 			if err := ui.Click("新增 Profile"); err != nil {
 				t.Fatal(err)
@@ -71,8 +74,9 @@ func TestProfileModelPageShowsEffortSettings(t *testing.T) {
 		state.Readiness.Harnesses = []domain.HarnessInfo{agent}
 		v := New(m, app.NewController(""), "")
 		v.devices, v.deviceSelected, v.deviceTab = true, "air", "agents"
-		ui := n.NewTester(v.View, width, 740)
+		ui := n.NewTester(v.View, float32(width), 740)
 		ui.SetDark(dark)
+		v.Sync()
 		ui.Advance(time.Second)
 		if err := ui.Click("打开 " + agent.Name + " 配置"); err != nil {
 			t.Fatal(err, ui.Texts())
@@ -125,7 +129,8 @@ func TestAgentConfigurationReplacesDevicePageAndSlidesBack(t *testing.T) {
 		v := New(m, nil, "")
 		v.devices, v.deviceSelected = true, "local"
 		v.deviceTab = "agents"
-		ui := n.NewTester(v.View, width, 820)
+		ui := n.NewTester(v.View, float32(width), 820)
+		v.Sync()
 		ui.Advance(time.Second)
 		list, ok := ui.Find("配置 Custom Agent 路径")
 		if !ok {
@@ -186,6 +191,7 @@ func TestProfileAuthorizationResumesFromDeviceListAndChecksModelsSeparately(t *t
 	v := New(m, app.NewController(""), "")
 	v.devices, v.deviceSelected, v.deviceTab = true, "air", "agents"
 	ui := n.NewTester(v.View, 850, 600)
+	v.Sync()
 	ui.Advance(time.Second)
 	click := func(label string) {
 		t.Helper()
@@ -203,6 +209,7 @@ func TestProfileAuthorizationResumesFromDeviceListAndChecksModelsSeparately(t *t
 	}
 	body, _ := json.Marshal(domain.SignInStatus{ID: in.ID, HarnessID: profile.ID, Phase: domain.SignInWaiting})
 	job.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("等待账号授权") {
 		t.Fatal(ui.Texts())
@@ -217,6 +224,7 @@ func TestProfileAuthorizationResumesFromDeviceListAndChecksModelsSeparately(t *t
 	}
 	body, _ = json.Marshal(domain.SignInStatus{ID: in.ID, HarnessID: profile.ID, Phase: domain.SignInCanceled})
 	cancel.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	click("稍后设置")
 	click("打开 工作账号 配置")
@@ -232,6 +240,7 @@ func TestProfileAuthorizationResumesFromDeviceListAndChecksModelsSeparately(t *t
 	info.Account = &domain.RuntimeAccount{Mode: "account", State: "authenticated"}
 	body, _ = json.Marshal(domain.SignInStatus{ID: next.ID, HarnessID: profile.ID, Phase: domain.SignInCompleted, Profile: &info})
 	job.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("测试模型读取失败") {
@@ -251,6 +260,7 @@ func TestProfileAuthorizationResumesFromDeviceListAndChecksModelsSeparately(t *t
 	info.Installation = &domain.RuntimeInstallation{}
 	body, _ = json.Marshal(domain.Readiness{Harnesses: []domain.HarnessInfo{agent, info}})
 	check.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if _, listed := ui.Find("打开 工作账号 配置"); !listed || ui.HasText("重试读取模型") {
@@ -270,6 +280,7 @@ func TestProfileCreationRetriesUncertainReceiptAndIgnoresLateNavigation(t *testi
 	v := New(m, app.NewController(""), "")
 	v.devices, v.deviceSelected, v.deviceTab = true, "local", "agents"
 	ui := n.NewTester(v.View, 1100, 680)
+	v.Sync()
 	ui.Advance(time.Second)
 	click := func(label string) {
 		t.Helper()
@@ -287,6 +298,7 @@ func TestProfileCreationRetriesUncertainReceiptAndIgnoresLateNavigation(t *testi
 	create := welcomeJob(t, v.Controller, "runtime.profile.create")
 	initial := create.Input.(domain.AgentProfile)
 	create.Apply(m, nil, errors.New("test lost reply"))
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("创建结果待确认") {
 		t.Fatal(ui.Texts())
@@ -297,6 +309,7 @@ func TestProfileCreationRetriesUncertainReceiptAndIgnoresLateNavigation(t *testi
 		t.Fatal("an uncertain result changed the worker's creation identity")
 	}
 	retry.Apply(m, nil, &protocol.RemoteError{Code: "notSent", Message: "测试连接已变化"})
+	v.Sync()
 	ui.Frame()
 	click("创建并登录")
 	retry = welcomeJob(t, v.Controller, "runtime.profile.create")
@@ -304,6 +317,7 @@ func TestProfileCreationRetriesUncertainReceiptAndIgnoresLateNavigation(t *testi
 		t.Fatal("an unsent retry discarded an earlier unknown creation identity")
 	}
 	retry.Apply(m, nil, &protocol.RemoteError{Code: "worker", Message: "测试执行服务正在更新"})
+	v.Sync()
 	ui.Frame()
 	click("创建并登录")
 	retry = welcomeJob(t, v.Controller, "runtime.profile.create")
@@ -316,6 +330,7 @@ func TestProfileCreationRetriesUncertainReceiptAndIgnoresLateNavigation(t *testi
 	catalog := []domain.HarnessInfo{agent, info}
 	body, _ := json.Marshal(protocol.AgentSetupResult{Ready: true, Catalog: catalog, Readiness: domain.Readiness{Harnesses: catalog}})
 	retry.Apply(m, body, nil)
+	v.Sync()
 	ui.Advance(time.Second)
 	if v.deviceSelected != "air" || ui.HasText("测试账号") {
 		t.Fatal("a late creation result navigated away from the other device", ui.Texts())
@@ -339,6 +354,7 @@ func TestProfilePageUsesAuthoritativeBindingWithoutSignInReceipt(t *testing.T) {
 	v := New(m, app.NewController(""), "")
 	v.devices, v.deviceSelected, v.deviceTab = true, "local", "agents"
 	ui := n.NewTester(v.View, 1100, 680)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("打开 工作 API 配置"); err != nil {
 		t.Fatal(err)
@@ -353,6 +369,7 @@ func TestProfilePageUsesAuthoritativeBindingWithoutSignInReceipt(t *testing.T) {
 	info.Installation = &domain.RuntimeInstallation{}
 	info.Account = &domain.RuntimeAccount{Mode: "api", State: "authenticated"}
 	state.Readiness.Harnesses = []domain.HarnessInfo{info}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if _, listed := ui.Find("打开 工作 API 配置"); !listed || ui.HasText("重试连接") {
@@ -378,6 +395,7 @@ func TestProfileWithMissingRuntimeOpensExistingAgentDetail(t *testing.T) {
 	v := New(m, app.NewController(""), "")
 	v.devices, v.deviceSelected, v.deviceTab = true, "local", "agents"
 	ui := n.NewTester(v.View, 1100, 680)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("打开 工作账号 配置"); err != nil {
 		t.Fatal(err)
@@ -396,6 +414,7 @@ func TestDeviceSidebarSelectionReturnsToSettingsFromAgentConfiguration(t *testin
 	v := New(m, app.NewController(""), "")
 	v.devices, v.deviceSelected = true, "local"
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("Agent")
 	ui.Advance(time.Second)
@@ -445,6 +464,7 @@ func TestCreateDeviceProfileUsesSelectedAgentAndLoginMode(t *testing.T) {
 	v := New(m, app.NewController(""), "")
 	v.devices, v.deviceSelected, v.deviceTab = true, "local", "agents"
 	ui := n.NewTester(v.View, 1100, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("新增 Profile"); err != nil {
 		t.Fatal(err, ui.Texts())
@@ -513,6 +533,7 @@ func TestCreateDeviceProfileUsesSelectedAgentAndLoginMode(t *testing.T) {
 	}
 	body, _ = json.Marshal(domain.SignInStatus{ID: input.ID, HarnessID: draft.ID, Phase: domain.SignInFailed, Message: "测试连接失败"})
 	signIn.Apply(m, body, nil)
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("测试连接失败") || ui.HasText("常规") {
 		t.Fatal("failure left the creation flow", ui.Texts())
@@ -532,6 +553,7 @@ func TestCreateDeviceProfileUsesSelectedAgentAndLoginMode(t *testing.T) {
 	info.Account = &domain.RuntimeAccount{Mode: "api", State: "authenticated"}
 	body, _ = json.Marshal(domain.SignInStatus{ID: next.ID, HarnessID: draft.ID, Phase: domain.SignInCompleted, Profile: &info})
 	retry.Apply(m, body, nil)
+	v.Sync()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("打开 OpenAI API 配置"); !ok || ui.HasText("API Key") {
 		t.Fatal("completion did not return to the new Agent row", ui.Texts())
@@ -552,6 +574,7 @@ func TestDeviceProfilesHideUnconfiguredTypesAndDeepSeekOnlyAsksForKey(t *testing
 	v := New(m, app.NewController(""), "")
 	v.devices, v.deviceSelected, v.deviceTab = true, "local", "agents"
 	ui := n.NewTester(v.View, 1100, 680)
+	v.Sync()
 	ui.Advance(time.Second)
 	if ui.HasText("Codex") || !ui.HasText(profile.Name) {
 		t.Fatal("the profile list must show saved profiles only", ui.Texts())
@@ -660,6 +683,7 @@ func TestCustomProfileUsesDropdownExplicitIconAndOwningDeviceModelList(t *testin
 	}
 	body, _ := json.Marshal([]domain.Model{{ID: "test-model", Name: "测试模型"}})
 	models.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	click("test-model")
 	click("安装并连接")
@@ -717,12 +741,12 @@ func TestAnthropicProviderOnlyAppearsInCustomProfileSetup(t *testing.T) {
 		{ID: "saved-api-profile", Name: "My API", Profile: &domain.AgentProfile{HarnessID: domain.AgentAnthropic}},
 	})
 	f := &welcomeFlow{key: "local", width: 560, agents: editor}
-	welcome := n.NewTester(func(c *n.Context) { v.welcomeAgents(c, c.Theme(), f, false) }, 800, 480)
+	welcome := n.NewTester(func() { c := n.Current(); v.welcomeAgents(c.Theme(), f, false) }, 800, 480)
 	welcome.Advance(time.Second)
 	if welcome.HasText("Anthropic API") || !welcome.HasText("Codex") || !welcome.HasText("My API") {
 		t.Fatal("first-run list exposed the provider instead of the saved Profile", welcome.Texts())
 	}
-	legacy := n.NewTester(func(c *n.Context) { v.agentRows(c, c.Theme(), "local", true, editor, false, func() {}) }, 800, 480)
+	legacy := n.NewTester(func() { c := n.Current(); v.agentRows(c.Theme(), "local", true, editor, false, func() {}) }, 800, 480)
 	if legacy.HasText("Anthropic API") || !legacy.HasText("My API") {
 		t.Fatal("legacy device list exposed a standalone provider", legacy.Texts())
 	}
@@ -774,14 +798,15 @@ func TestDeviceProfilePageAllowsDeletingManagedProfileOnly(t *testing.T) {
 
 	// Built-in agent page must not show delete Profile action.
 	e.edit(builtIn)
-	uiBuiltIn := n.NewTester(func(c *n.Context) { v.deviceAgentPage(c, c.Theme(), "local", "本机", state, e, builtIn) }, 960, 720)
+	uiBuiltIn := n.NewTester(func() { c := n.Current(); v.deviceAgentPage(c.Theme(), "local", "本机", state, e, builtIn) }, 960, 720)
+	v.Sync()
 	uiBuiltIn.Advance(300 * time.Millisecond)
 	if uiBuiltIn.HasText("删除此 Profile") {
 		t.Fatal("built-in agent should not offer 删除此 Profile")
 	}
 
 	// Left-clicking a managed Profile row must enter its configuration page (context menu is right-click only).
-	uiList := n.NewTester(func(c *n.Context) { v.deviceProfileRows(c, c.Theme(), "local", true, e) }, 760, 480)
+	uiList := n.NewTester(func() { c := n.Current(); v.deviceProfileRows(c.Theme(), "local", true, e) }, 760, 480)
 	uiList.Advance(200 * time.Millisecond)
 	if err := uiList.Click("打开 Codex Work 配置"); err != nil {
 		t.Fatalf("missing profile row button: %v (texts=%v)", err, uiList.Texts())
@@ -793,16 +818,17 @@ func TestDeviceProfilePageAllowsDeletingManagedProfileOnly(t *testing.T) {
 
 	// Managed profile page offers inline 2-step delete confirmation aligned with form rows and dispatches runtime.profile.delete.
 	e.edit(managed)
-	ui := n.NewTester(func(c *n.Context) { v.deviceAgentPage(c, c.Theme(), "local", "本机", state, e, managed) }, 960, 720)
+	ui := n.NewTester(func() { c := n.Current(); v.deviceAgentPage(c.Theme(), "local", "本机", state, e, managed) }, 960, 720)
 	ui.Advance(300 * time.Millisecond)
 	execLabel, okExec := ui.Find("可执行文件")
 	delBtn, okDel := ui.Find("删除此 Profile")
 	if !okExec || !okDel {
 		t.Fatalf("missing 可执行文件 or 删除此 Profile: exec=%v del=%v", okExec, okDel)
 	}
-	// Button uses negative start margin (-configurationHoverInset) so its visible text aligns with form labels above.
-	if diff := delBtn.X - execLabel.X; diff < -1 || diff > 1 {
-		t.Fatalf("删除此 Profile text left edge misaligned with 可执行文件: delTextX=%.2f execX=%.2f", delBtn.X, execLabel.X)
+	// Button uses negative start margin (-configurationHoverInset) and internal padding
+	// so its visible text aligns with form labels above.
+	if diff := (delBtn.X + configurationHoverInset) - execLabel.X; diff < -1 || diff > 1 {
+		t.Fatalf("删除此 Profile text left edge misaligned with 可执行文件: delBtnX=%.2f delTextX=%.2f execX=%.2f", delBtn.X, delBtn.X+configurationHoverInset, execLabel.X)
 	}
 	if err := ui.Click("删除此 Profile"); err != nil {
 		t.Fatalf("missing 删除此 Profile button: %v (texts=%v)", err, ui.Texts())
@@ -818,6 +844,7 @@ func TestDeviceProfilePageAllowsDeletingManagedProfileOnly(t *testing.T) {
 		Readiness: domain.Readiness{Harnesses: []domain.HarnessInfo{builtIn}},
 	})
 	job.Apply(m, raw, nil)
+	v.Sync()
 	ui.Frame()
 	if e.pageID != "" || len(e.catalog) != 1 || e.catalog[0].ID != "codex" {
 		t.Fatalf("profile deletion did not clear page or update catalog: pageID=%q catalog=%+v", e.pageID, e.catalog)
@@ -862,6 +889,7 @@ func TestSessionBoundToDeletedProfileShowsDeletedStateAndAllowsSwitchingToSingle
 	ctrl := app.NewController("")
 	v := New(m, ctrl, "")
 	ui := n.NewTester(v.View, 1200, 740)
+	v.Sync()
 	ui.Advance(400 * time.Millisecond)
 
 	if !ui.HasText("此会话关联的 Profile 已删除") || !ui.HasText("Profile 已删除") || !ui.HasText("切换 Agent") {
@@ -954,6 +982,7 @@ func TestSystemProfileExplicitListDeleteAndManualAdd(t *testing.T) {
 	v.devices, v.deviceSelected, v.deviceTab = true, "air", "agents"
 
 	ui := n.NewTester(v.View, 1180, 740)
+	v.Sync()
 	ui.Advance(400 * time.Millisecond)
 
 	// 1. Only explicitly registered system Profile ("Codex") and isolated Profile ("Claude 工作") appear;
@@ -1064,6 +1093,7 @@ func TestSystemProfileExplicitListDeleteAndManualAdd(t *testing.T) {
 	v.deviceProfile.systemProbeID = domain.AgentClaude
 	v.deviceProfile.systemProbing = false
 	v.deviceProfile.systemProbe = &claudeUnadded
+	v.Sync()
 	ui.Frame()
 	ui.Advance(400 * time.Millisecond)
 
@@ -1078,4 +1108,3 @@ func TestSystemProfileExplicitListDeleteAndManualAdd(t *testing.T) {
 	ui.Advance(200 * time.Millisecond)
 	saveVerifyShot(ui, "03-add-system-detected-dark.png")
 }
-

@@ -19,13 +19,14 @@ func TestLatestControlMovesSmoothlyWithDraftHeight(t *testing.T) {
 				ui.SetDark(dark)
 				ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
 				ui.Click("消息输入")
-				ui.Scroll(800, 350, 0, -240)
+				ui.Scroll(n.Point{X: 800, Y: 350}, 0, -240)
 				ui.Frame()
 				ui.Advance(time.Second)
 				for _, draft := range []string{strings.Repeat("增加输入行\n", 5), "短草稿"} {
 					before, _ := ui.Find("回到最新")
 					anchor, _ := ui.Find("进度 30")
 					v.Model.Drafts[v.Model.DraftKey()] = draft
+					v.Sync()
 					ui.Frame()
 					var positions []float32
 					for frame := 0; frame < 36; frame++ {
@@ -69,7 +70,7 @@ func TestLatestControlMovesSmoothlyWithDraftHeight(t *testing.T) {
 func TestLatestControlDraftHeightReversalKeepsCurrentPosition(t *testing.T) {
 	v, ui := progressFollowFixture()
 	ui.Click("消息输入")
-	ui.Scroll(800, 350, 0, -240)
+	ui.Scroll(n.Point{X: 800, Y: 350}, 0, -240)
 	ui.Frame()
 	ui.Advance(time.Second)
 	initial, _ := ui.Find("回到最新")
@@ -77,7 +78,8 @@ func TestLatestControlDraftHeightReversalKeepsCurrentPosition(t *testing.T) {
 		ui.Frame()
 		before, _ := ui.Find("回到最新")
 		v.Model.Drafts[v.Model.DraftKey()] = draft
-		ui.Frame()
+		v.Sync()
+		ui.Render()
 		first, _ := ui.Find("回到最新")
 		if math.Abs(float64(first.Y-before.Y)) > 1 {
 			t.Fatal("reversing draft height restarts from another position", before, first)
@@ -102,7 +104,7 @@ func TestLatestControlVerticalNativeRecording(t *testing.T) {
 			v, ui := progressFollowFixture()
 			ui.SetDark(dark)
 			ui.Click("消息输入")
-			ui.Scroll(800, 350, 0, -240)
+			ui.Scroll(n.Point{X: 800, Y: 350}, 0, -240)
 			ui.Frame()
 			ui.Advance(time.Second)
 			for frame := 0; frame < 180; frame++ {

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -20,14 +21,16 @@ func selectionAppearanceFixture(t *testing.T, kind string, dark bool) (*View, *n
 	switch kind {
 	case "field", "multiline":
 		v = New(layoutModel(), nil, "")
-		value := "选中文字应该清晰可见 Select text"
-		ui = n.NewTester(func(c *n.Context) {
-			theme := applyAppearance(c, v.Model.Preferences)
-			n.Column(c).Fill().Padding(24).Background(theme.Background).Children(func() {
+		value := n.NewSignal("选中文字应该清晰可见 Select text")
+		ui = n.NewTester(func() {
+			n.Watch(v.signals().appearanceSig.Get, func(_, _ appearanceSnap) {
+				applyAppearance(v.Model.Preferences)
+			})
+			n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(24), style.Background(style.Palette.Background)).Children(func() {
 				if kind == "field" {
-					configurationTextField(c, &value).Label(label)
+					configurationTextField(value).Label(label)
 				} else {
-					configurationTextArea(c, &value).Label(label)
+					configurationTextArea(value).Label(label)
 				}
 			})
 		}, 600, 220)
@@ -53,6 +56,7 @@ func selectionAppearanceFixture(t *testing.T, kind string, dark bool) (*View, *n
 	if dark {
 		v.Model.Preferences.Appearance = "dark"
 	}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click(label); err != nil {

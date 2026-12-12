@@ -43,6 +43,7 @@ func (v *View) syncCommandOutputs(ids []string, previous *string, work string) {
 		key := v.commandOutputKey(id, work)
 		if _, exists := v.Model.Collapsed[key]; changed || !exists {
 			v.Model.Collapsed[key] = true
+			v.setDisclosureOpen(key, false)
 		}
 	}
 	*previous = latest
@@ -60,6 +61,9 @@ type commandOutputState struct {
 	open              bool
 	following, placed bool
 	target            float32
+	lastHeight        float32
+	closingFrom       float32
+	closingStart      time.Time
 	appends           []commandOutputAppend
 }
 
@@ -123,14 +127,25 @@ func (v *View) commandOutputForWork(t *n.Theme, item domain.Item, _ n.Element, w
 	}
 	follow := state.following // Finish laying out/scrolling the final batch too.
 	open := hasBody && !v.Model.Collapsed[key]
+	openSig := v.disclosureOpenSig(key, open)
 	wasOpen := state.open
 	state.open = open
+	reduce := n.Untrack(c.Preferences).ReduceMotion
+	if open {
+		state.closingFrom = 0
+		state.closingStart = time.Time{}
+	} else if wasOpen && !reduce && state.lastHeight > 0 {
+		state.closingFrom = state.lastHeight
+		state.closingStart = c.Now()
+	}
 	if !open {
 		state.appends = nil
 		if v.Model.Collapsed[key] {
 			state.following = false
 		}
-		display = state.text
+		if display == "" {
+			display = state.text
+		}
 	}
 	frame := n.Column().Key("command-output-frame:"+item.ID).Style(s.Width(s.Fill), s.Overflow(s.Clip))
 	retained := item
@@ -139,7 +154,7 @@ func (v *View) commandOutputForWork(t *n.Theme, item domain.Item, _ n.Element, w
 			n.Column().Style(s.Width(s.Fill), s.Padding(8, 0, 0, 0)).Children(func() {
 				output := n.ScrollView().Key("output:"+item.ID).Style(s.Width(s.Fill), s.MaxHeight(height))
 				if display != state.text {
-					if open && wasOpen && follow && strings.HasPrefix(display, state.text) && !c.Preferences().ReduceMotion {
+					if open && wasOpen && follow && strings.HasPrefix(display, state.text) && !n.Untrack(c.Preferences).ReduceMotion {
 						state.appends = append(state.appends, commandOutputAppend{len(state.text), len(display), c.Now()})
 					} else {
 						state.appends = nil
@@ -199,7 +214,7 @@ func (v *View) commandOutputForWork(t *n.Theme, item domain.Item, _ n.Element, w
 				})
 				animation := motionAnimation(160 * time.Millisecond)
 				output.DrawOver(func(p *n.Painter, r n.Rect) {
-					if !open || !follow {
+					if !openSig.Peek() || !state.following {
 						return
 					}
 					if !state.textEl.Valid() {
@@ -234,9 +249,37 @@ func (v *View) commandOutputForWork(t *n.Theme, item domain.Item, _ n.Element, w
 	}
 	// Own the spacing inside the animated frame too, so a closed command
 	// leaves just its heading without a last-frame gap jump.
+	var ch *conversationui.ContentHeight
 	if workID != "" {
-		animatedContentHeight(frame, func() bool { return open }, 160*time.Millisecond, build)
-		return
+		ch = animatedContentHeight(frame, openSig.Get, 160*time.Millisecond, build)
+	} else {
+		ch = v.transcriptContentHeight(frame, openSig.Get, open, 160*time.Millisecond, build)
 	}
-	v.transcriptContentHeight(frame, func() bool { return open }, open, 160*time.Millisecond, build)
+	if !open && !reduce && state.closingFrom > 0 {
+		elapsed := c.Now().Sub(state.closingStart)
+		if elapsed < 160*time.Millisecond {
+			curH := state.closingFrom * (1 - n.EaseOut(max(0, float32(elapsed)/float32(160*time.Millisecond))))
+			if curH > .5 {
+				ch.Sync(curH, state.closingFrom)
+			}
+		} else {
+			state.closingFrom = 0
+			state.closingStart = time.Time{}
+		}
+	}
+	frame.DrawOver(func(_ *n.Painter, r n.Rect) {
+		if openSig.Peek() && r.H > 0 {
+			state.lastHeight = r.H
+		}
+	})
+	n.Watch(openSig.Get, func(nowOpen, prevOpen bool) {
+		state.open = nowOpen
+		if nowOpen {
+			state.closingFrom = 0
+			state.closingStart = time.Time{}
+		} else if prevOpen && !c.Preferences().ReduceMotion && state.lastHeight > 0 {
+			state.closingFrom = state.lastHeight
+			state.closingStart = c.Now()
+		}
+	})
 }

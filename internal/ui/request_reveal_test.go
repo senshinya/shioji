@@ -39,6 +39,7 @@ func TestRequestStatusTransitionsKeepTheOriginalRowAndIconStill(t *testing.T) {
 			v := New(m, nil, "")
 			ui := n.NewTester(v.View, 1050, 720)
 			ui.SetPreferences(n.Preferences{ReduceMotion: mode.reduce})
+			v.Sync()
 			ui.Advance(time.Second)
 			original, ok := ui.Find(mode.title)
 			if !ok {
@@ -70,6 +71,7 @@ func TestRequestStatusTransitionsKeepTheOriginalRowAndIconStill(t *testing.T) {
 					d.Requests[0].Receipt = []domain.ContentPart{{Text: mode.receipt}}
 				}
 				m.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 				ui.Advance(45 * time.Millisecond)
 				current, present := ui.Find(change.label)
@@ -106,6 +108,7 @@ func TestNewRequestSourceRevealsProgressively(t *testing.T) {
 	}
 	d.Items = []domain.Item{{ID: "request:q", Kind: "request", Text: "需要回答", Status: "pending"}}
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	// The button's accessible name stays complete even while its text reveals.
 	if !v.visibleOutputAnimating() {
@@ -157,6 +160,7 @@ func TestRequestSourceHistoryAndReducedMotionDoNotReplay(t *testing.T) {
 				if mode == "reconnect" {
 					m.ConnectionEpoch = "new"
 				}
+				v.Sync()
 				ui.Frame()
 			}
 			if !ui.HasText("需要回答") || v.visibleOutputAnimating() {
@@ -179,7 +183,7 @@ func TestRequestSourceHitTargetHugsItsContent(t *testing.T) {
 	if !ok || source.H != 20 || source.W > 160 {
 		t.Fatal("request source hover target spans the transcript", source)
 	}
-	ui.ClickAt(source.X+300, source.Y+source.H/2)
+	ui.ClickAt(n.Point{X: source.X + 300, Y: source.Y + source.H/2})
 	ui.Advance(300 * time.Millisecond)
 	if !v.Model.Collapsed["s"] || v.Model.Pager["s"] != 0 {
 		t.Fatal("blank transcript space opens a request")

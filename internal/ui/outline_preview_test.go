@@ -30,12 +30,12 @@ func TestOutlinePreviewUsesMeasuredMiddleAnchorAndWarmBrowsing(t *testing.T) {
 			ui.Click("消息输入")
 			ui.Type("keep draft")
 			tick, _ := ui.Find("跳转到消息 5")
-			ui.Move(tick.X+3, tick.Y+tick.H/2)
-			ui.Advance(199 * time.Millisecond)
+			ui.MoveTo(n.Point{X: tick.X + 3, Y: tick.Y + tick.H/2})
+			ui.Advance(160 * time.Millisecond)
 			if _, ok := ui.Find("对话导航预览"); ok {
 				t.Fatal("preview opened early")
 			}
-			ui.Advance(time.Millisecond)
+			ui.Advance(25 * time.Millisecond)
 			ui.Advance(time.Second / 60) // the hidden measurement frame precedes presentation
 			panel, ok := ui.Find("对话导航预览")
 			if !ok {
@@ -48,7 +48,7 @@ func TestOutlinePreviewUsesMeasuredMiddleAnchorAndWarmBrowsing(t *testing.T) {
 				t.Fatal("preview escaped reading boundary", panel, v.dockHeight)
 			}
 			next, _ := ui.Find("跳转到消息 6")
-			ui.Move(next.X+3, next.Y+next.H/2)
+			ui.MoveTo(n.Point{X: next.X + 3, Y: next.Y + next.H/2})
 			if _, ok := ui.Find("对话导航预览"); !ok {
 				t.Fatal("continuous browsing repeated initial delay")
 			}

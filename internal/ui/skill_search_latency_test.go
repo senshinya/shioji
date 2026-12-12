@@ -71,6 +71,7 @@ func TestSkillSearchDropsCatalogWhenHomeExecutionDirectoryChanges(t *testing.T) 
 		t.Fatal(err)
 	}
 	v.Model.Snapshot.Workspaces[0] = updated
+	v.Sync()
 	ui.Frame()
 	if v.fileMention == old {
 		t.Fatal("home reused Skills from its previous execution directory")

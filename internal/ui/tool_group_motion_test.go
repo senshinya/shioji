@@ -58,6 +58,7 @@ func TestLongToolGroupExpandAndCollapseHaveNoDeadFrames(t *testing.T) {
 
 	view := New(m, nil, "")
 	tester := n.NewTester(view.View, 1000, 720)
+	view.Sync()
 	tester.Advance(time.Second)
 
 	collapsedReply, ok := tester.Find("All 200 checks passed.")

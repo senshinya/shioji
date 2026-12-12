@@ -41,7 +41,8 @@ func TestAutomaticTitleCrossfadesInPlaceWithoutLosingComposerFocus(t *testing.T)
 		if err := model.ApplyEvent(domain.Event{Sequence: 1, Type: "session.title", SessionID: session.ID, Session: &session, Text: session.Title}); err != nil {
 			t.Fatal(err)
 		}
-		ui.Frame()
+		v.Sync()
+		ui.Render()
 		first := pixels()
 		ui.Advance(80 * time.Millisecond)
 		middle := pixels()
@@ -64,6 +65,7 @@ func TestRegenerateTitleShowsGeneratingSpinnerAndOutcomeFeedback(t *testing.T) {
 	ctrl := app.NewController("")
 	v := New(model, ctrl, "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(200 * time.Millisecond)
 
 	sess := model.Snapshot.Sessions[0]
@@ -88,6 +90,7 @@ func TestRegenerateTitleShowsGeneratingSpinnerAndOutcomeFeedback(t *testing.T) {
 	if err := model.ApplyEvent(domain.Event{Sequence: 1, Type: "session.updated", SessionID: accepted.ID, Session: &accepted}); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Frame()
 	if _, ok := ui.Find("正在重新生成标题"); !ok {
 		t.Fatal("spinner disappeared while worker is still generating title")
@@ -102,6 +105,7 @@ func TestRegenerateTitleShowsGeneratingSpinnerAndOutcomeFeedback(t *testing.T) {
 	if err := model.ApplyEvent(domain.Event{Sequence: 2, Type: "session.title", SessionID: done.ID, Session: &done, Text: done.Title}); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(50 * time.Millisecond)
 	if v.sessionTitleGenerating(done) {
@@ -116,6 +120,7 @@ func TestRegenerateTitleShowsGeneratingSpinnerAndOutcomeFeedback(t *testing.T) {
 	ui.Frame()
 	job2 := historyJob(t, v, "session.regenerate-title")
 	job2.Apply(model, nil, errors.New("当前 Agent 未就绪"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(50 * time.Millisecond)
 	if v.sessionTitleGenerating(done) {
@@ -124,7 +129,7 @@ func TestRegenerateTitleShowsGeneratingSpinnerAndOutcomeFeedback(t *testing.T) {
 	if !ui.HasText("重新生成标题失败") || !ui.HasText("当前 Agent 未就绪") {
 		t.Fatalf("missing error feedback toast on regeneration failure: texts=%v", ui.Texts())
 	}
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(8 * time.Second)
 	if ui.HasText("重新生成标题失败") {
 		t.Fatal("title regeneration failure toast did not auto-dismiss")

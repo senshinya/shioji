@@ -46,6 +46,7 @@ func TestPortForwardNativeRecording(t *testing.T) {
 			v := New(m, app.NewController(""), "")
 			ui := n.NewTester(v.View, 1240, 820)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			click := func(label string) {
 				t.Helper()
@@ -57,14 +58,14 @@ func TestPortForwardNativeRecording(t *testing.T) {
 				switch frame {
 				case 0:
 					r, _ := ui.Find("设备")
-					ui.Move(r.X+r.W/2, r.Y+r.H/2)
+					ui.MoveTo(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 				case 30:
 					click("设备")
 				case 60:
 					click("Tailnet")
 				case 90:
 					r, _ := ui.Find("Tailnet 对端列表")
-					ui.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, 400)
+					ui.Scroll(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, 400)
 				case 120:
 					click("端口转发")
 				case 150:
@@ -81,12 +82,15 @@ func TestPortForwardNativeRecording(t *testing.T) {
 					click("Tailnet")
 				case 250:
 					m.Tailnet.State = "Stopped"
+					v.Sync()
 					ui.Frame()
 				case 270:
 					m.Tailnet.State = "Running"
+					v.Sync()
 					ui.Frame()
 				case 290:
 					m.Tailnet.Peers = m.Tailnet.Peers[:2]
+					v.Sync()
 					ui.Frame()
 				case 310:
 					click("设备")

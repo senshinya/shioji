@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/app"
@@ -37,7 +38,7 @@ func TestLongQuestionCanRevealAndKeepASelectionFromHiddenOptions(t *testing.T) {
 	if !ok {
 		t.Fatal("missing question scroll area")
 	}
-	ui.Scroll(list.X+list.W/2, list.Y+list.H/2, 0, 550)
+	ui.Scroll(n.Point{X: list.X + list.W/2, Y: list.Y + list.H/2}, 0, 550)
 	ui.Advance(time.Second)
 	if err := ui.Click("范围 9"); err != nil {
 		t.Fatal(err)
@@ -143,6 +144,7 @@ func TestSecretAnswerNeverEntersSavedClientState(t *testing.T) {
 		t.Fatal(err)
 	}
 	ui.Type("do-not-save-secret")
+	v.Sync()
 	ui.Frame()
 	b, _ := m.EncodeState()
 	if strings.Contains(string(b), "do-not-save-secret") {
@@ -250,7 +252,8 @@ func TestQuestionReceiptWaitsForConfirmationAndUsesSavedAnswers(t *testing.T) {
 	}}}
 	m.Details["s"] = d
 	m.Connected = false
-	ui := n.NewTester(New(m, nil, "").View, 1050, 720)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1050, 720)
 	if !ui.HasText("需要回答 · 待核对") || ui.HasText("已回答 2 个问题") {
 		t.Fatal("unconfirmed answer presented as confirmed", ui.Texts())
 	}
@@ -258,6 +261,7 @@ func TestQuestionReceiptWaitsForConfirmationAndUsesSavedAnswers(t *testing.T) {
 	d.Requests[0].State = "answered"
 	m.Details["s"] = d
 	m.Connected = true
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("已回答 2 个问题"); err != nil {
@@ -358,20 +362,21 @@ func TestOptionHoverKeepsEqualOuterInsetsAndSpaceBeforeTheControl(t *testing.T) 
 	for _, multi := range []bool{false, true} {
 		v := New(layoutModel(), nil, "")
 		r := domain.PendingRequest{ID: "r", SessionID: "s", State: "pending"}
-		ui := n.NewTester(func(c *n.Context) {
+		ui := n.NewTester(func() {
+			c := n.Current()
 			theme := c.Theme()
-			n.Column(c).Fill().Padding(20).Gap(8).Background(theme.Surface).Children(func() {
+			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(8), s.Background(s.Palette.Surface)).Children(func() {
 				if multi {
-					v.formField(c, theme, r, domain.FormField{ID: "q", Title: "多选", Type: "array", Options: []domain.FormOption{{Value: "a", Label: "选项甲"}, {Value: "b", Label: "选项乙"}}})
+					v.formField(theme, r, domain.FormField{ID: "q", Title: "多选", Type: "array", Options: []domain.FormOption{{Value: "a", Label: "选项甲"}, {Value: "b", Label: "选项乙"}}})
 				} else {
-					v.questionField(c, theme, r, domain.Question{ID: "q", Text: "单选", Options: []domain.Option{{Label: "选项甲"}, {Label: "选项乙"}}}, false)
+					v.questionField(theme, r, domain.Question{ID: "q", Text: "单选", Options: []domain.Option{{Label: "选项甲"}, {Label: "选项乙"}}}, func() bool { return false })
 				}
 			})
 		}, 400, 240)
 		ui.Advance(time.Second)
 		first, _ := ui.Find("选项甲")
 		last, _ := ui.Find("选项乙")
-		ui.Move(first.X+first.W/2, first.Y+first.H/2)
+		ui.MoveTo(n.Point{X: first.X + first.W/2, Y: first.Y + first.H/2})
 		ui.Advance(200 * time.Millisecond)
 		img := ui.Image()
 		x, y := int(first.X), int(first.Y+first.H/2)
@@ -396,7 +401,7 @@ func TestFormOptionGrowsWithWrappedText(t *testing.T) {
 		{Value: "short", Label: "一行"},
 		{Value: "long", Label: "请核对所有未完成的审批事项和本机工作区的目录权限以及归档会话的恢复入口"},
 	}}
-	ui := n.NewTester(func(c *n.Context) { v.formField(c, c.Theme(), request, field) }, 220, 240)
+	ui := n.NewTester(func() { c := n.Current(); v.formField(c.Theme(), request, field) }, 220, 240)
 	short, ok := ui.Find(field.Options[0].Label)
 	long, wrapped := ui.Find(field.Options[1].Label)
 	if !ok || !wrapped || short.H != 32 || long.H < 48 {
@@ -516,21 +521,22 @@ func TestRequestRadioAndCheckboxIndicatorAlignsWithTextInk(t *testing.T) {
 			{"checkbox-unchecked-latin", "Continue", false, false, 320},
 		} {
 			t.Run(fmt.Sprintf("dark=%v/%s", dark, tc.name), func(t *testing.T) {
-				selected := ""
+				selected := n.NewSignal("")
 				if tc.selected {
-					selected = tc.label
+					selected.Set(tc.label)
 				}
-				checked := tc.selected
-				ui := n.NewTester(func(c *n.Context) {
+				checked := n.NewSignal(tc.selected)
+				ui := n.NewTester(func() {
+					c := n.Current()
 					theme := c.Theme()
-					n.Column(c).Fill().Padding(16).Background(theme.Surface).Children(func() {
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Background(s.Palette.Surface)).Children(func() {
 						if tc.radio {
-							requestRadio(c, theme, &selected, tc.label, tc.label)
+							requestRadio(theme, selected, tc.label, tc.label)
 						} else {
-							requestCheckbox(c, theme, &checked, tc.label)
+							requestCheckbox(theme, checked, tc.label)
 						}
 					})
-				}, tc.width, 120)
+				}, float32(tc.width), 120)
 				ui.SetDark(dark)
 				ui.SetScale(2)
 				ui.Advance(time.Second)
@@ -633,7 +639,7 @@ func TestClaudeMultiQuestionAndChoiceAlignmentSnapshots(t *testing.T) {
 	if err := ui.Click("impeccable（界面走查技能）"); err != nil {
 		t.Fatal(err)
 	}
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(400 * time.Millisecond)
 	saveNativeSkillImage(t, ui, "claude-multi-question-page1.png")
 
@@ -644,7 +650,7 @@ func TestClaudeMultiQuestionAndChoiceAlignmentSnapshots(t *testing.T) {
 	if err := ui.Click("User（全部项目可用，推荐）"); err != nil {
 		t.Fatal(err)
 	}
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(400 * time.Millisecond)
 	saveNativeSkillImage(t, ui, "claude-multi-question-page2-radio.png")
 
@@ -655,30 +661,30 @@ func TestClaudeMultiQuestionAndChoiceAlignmentSnapshots(t *testing.T) {
 	if err := ui.Click("立即检测并刷新"); err != nil {
 		t.Fatal(err)
 	}
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.SetDark(true)
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "claude-multi-question-page3-ready-dark.png")
 
 	// Side-by-side light & dark close-up of radio and checkbox alignment using Shioji's theme.
 	renderPair := func(dark bool, name string) {
-		selected := "User（全部项目可用，推荐）"
-		checked := true
-		unchecked := false
-		closeup := n.NewTester(func(c *n.Context) {
-			theme := applyAppearance(c, m.Preferences)
-			n.Column(c).Fill().Padding(24).Gap(8).Background(theme.Background).Children(func() {
-				n.Text(c, "单选与多选指示器对齐对比").FontSize(13).FontWeight(500).FixedLineHeight(20)
-				n.Column(c).FillWidth().Padding(4).Background(theme.Surface).Border(1, theme.Border).Radius(8).Children(func() {
-					requestRadio(c, theme, &selected, "User（全部项目可用，推荐）", "User（全部项目可用，推荐）")
-					processingPanelDivider(c, theme)
-					requestRadio(c, theme, &selected, "Project", "Project（仅当前仓库）")
-					processingPanelDivider(c, theme)
-					requestRadio(c, theme, &selected, "Wrapped", "超长多行选项：指示器应始终与首行中文及 Claude Code 英文文本的可见墨迹中心对齐")
-					processingPanelDivider(c, theme)
-					requestCheckbox(c, theme, &checked, "ryugi（已勾选多选项）")
-					processingPanelDivider(c, theme)
-					requestCheckbox(c, theme, &unchecked, "impeccable（未勾选多选项）")
+		selected := n.NewSignal("User（全部项目可用，推荐）")
+		checked := n.NewSignal(true)
+		unchecked := n.NewSignal(false)
+		closeup := n.NewTester(func() {
+			theme := applyAppearance(m.Preferences)
+			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Gap(8), s.Background(s.Palette.Background)).Children(func() {
+				n.Text("单选与多选指示器对齐对比").Style(s.FontSize(13), s.FontWeight(500), s.FixedLineHeight(20))
+				n.Column().Style(s.Width(s.Fill), s.Padding(4), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8)).Children(func() {
+					requestRadio(theme, selected, "User（全部项目可用，推荐）", "User（全部项目可用，推荐）")
+					processingPanelDivider(theme)
+					requestRadio(theme, selected, "Project", "Project（仅当前仓库）")
+					processingPanelDivider(theme)
+					requestRadio(theme, selected, "Wrapped", "超长多行选项：指示器应始终与首行中文及 Claude Code 英文文本的可见墨迹中心对齐")
+					processingPanelDivider(theme)
+					requestCheckbox(theme, checked, "ryugi（已勾选多选项）")
+					processingPanelDivider(theme)
+					requestCheckbox(theme, unchecked, "impeccable（未勾选多选项）")
 				})
 			})
 		}, 460, 290)

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/domain"
@@ -23,15 +24,18 @@ func TestReferenceSelectionStandsOutFromItsPopupInBothThemes(t *testing.T) {
 				state := &fileMention{key: "home", trigger: trigger, phase: mentionShowing, present: true,
 					results: domain.FileSearchResult{Files: []domain.WorkspaceFile{{Root: "/project", Path: "one.go"}, {Root: "/project", Path: "two.go"}}},
 					skills:  []domain.Skill{{SkillReference: domain.SkillReference{ID: "one", Name: "design"}}, {SkillReference: domain.SkillReference{ID: "two", Name: "check"}}}}
-				ui := n.NewTester(func(c *n.Context) {
-					theme := applyAppearance(c, m.Preferences)
-					n.Column(c).Fill().Background(theme.Background).Children(func() {
-						n.Column(c).Height(400)
-						anchor := n.Column(c).Size(500, 80)
-						v.mentionPopup(c, theme, anchor, composerInput{binding: &composerDocument{key: "home"}})
+				ui := n.NewTester(func() {
+					theme := applyAppearance(m.Preferences)
+					// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.Background)).Children(func() {
+						n.Column().Style(s.Height(400))
+						anchor := n.Column().Style(s.Width(500), s.Height(80))
+						v.mentionPopup(theme, anchor, composerInput{binding: &composerDocument{key: "home"}})
 					})
 				}, 800, 600)
 				v.fileMention = state
+				v.bump(v.signals().mentionRev)
+				v.Sync()
 				ui.Frame()
 				ui.Advance(300 * time.Millisecond)
 				labels := []string{"引用文件：one.go", "引用文件：two.go"}
@@ -55,6 +59,7 @@ func TestReferenceSelectionStandsOutFromItsPopupInBothThemes(t *testing.T) {
 					t.Fatal("light selection is indistinct", selected, rest)
 				}
 				state.selected = 1
+				v.bump(v.signals().mentionRev)
 				ui.Frame()
 				ui.Advance(45 * time.Millisecond)
 				mid := sample(second)
@@ -79,9 +84,10 @@ func TestWorkspaceMenuDeviceInkSharesTheRightEdge(t *testing.T) {
 			}
 			v := New(m, nil, "")
 			choices := []menuChoice{{id: "one", name: "真实命名测试", detail: "这台 Mac", checked: true}, {id: "two", name: "长工作区名称会保留设备列的位置", detail: "MacBook Air"}}
-			ui := n.NewTester(func(c *n.Context) {
-				theme := applyAppearance(c, m.Preferences)
-				n.Column(c).Fill().Background(theme.Background).Padding(20).Children(func() { trigger := n.Button(c, "工作区选择"); v.choiceMenu(c, theme, "test", trigger, choices) })
+			ui := n.NewTester(func() {
+				theme := applyAppearance(m.Preferences)
+				// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.Background), s.Padding(20)).Children(func() { trigger := n.Button("工作区选择"); v.choiceMenu(theme, "test", trigger, choices) })
 			}, 600, 400)
 			ui.Click("工作区选择")
 			ui.Advance(300 * time.Millisecond)

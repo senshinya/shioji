@@ -50,16 +50,18 @@ func TestNewCompletedReplyIsReadOnlyInVisibleConversations(t *testing.T) {
 			case "home":
 				v.home()
 			}
-			ui := n.NewTester(v.View, tt.width, 820)
+			ui := n.NewTester(v.View, float32(tt.width), 820)
 			if err := m.ApplyEvent(domain.Event{Sequence: 1, Type: "turn", SessionID: tt.session, Turn: &domain.Turn{ID: "done", Order: 1, Status: "completed"}}); err != nil {
 				t.Fatal(err)
 			}
+			v.Sync()
 			ui.Frame()
 			if got := m.HasCompletedReply(tt.session); got != tt.wantUnread {
 				t.Fatalf("unread = %v, want %v", got, tt.wantUnread)
 			}
 			if !tt.wantUnread {
 				v.home()
+				v.Sync()
 				ui.Frame()
 				if _, available := v.attentionSession(); available {
 					t.Fatal("reply read while visible returned to attention after leaving")
@@ -96,6 +98,7 @@ func TestVisibleCompletionAcknowledgesWorkerOnceAndKeepsPendingRequests(t *testi
 			t.Fatal(err)
 		}
 	}
+	v.Sync()
 	ui.Frame()
 	jobs := reads()
 	if len(jobs) != 1 || jobs[0].ConnectionID != "local" || jobs[0].Input.(protocol.CompletionReadInput).CompletionID != "first" || m.HasCompletedReply("s") {
@@ -103,6 +106,7 @@ func TestVisibleCompletionAcknowledgesWorkerOnceAndKeepsPendingRequests(t *testi
 	}
 	// Failed read synchronization restores attention without a per-frame retry loop or error toast.
 	c.Updates <- func(m *app.Model) { jobs[0].Apply(m, nil, errors.New("offline")) }
+	v.Sync()
 	ui.Frame()
 	ui.Frame()
 	if !m.HasCompletedReply("s") || m.Error != "" || len(reads()) != 0 || len(v.feedbackState().messages) != 0 {
@@ -113,6 +117,7 @@ func TestVisibleCompletionAcknowledgesWorkerOnceAndKeepsPendingRequests(t *testi
 	if err := m.ApplyEvent(domain.Event{Sequence: 2, Type: "session", SessionID: s.ID, Session: &s}); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Frame()
 	jobs = reads()
 	if len(jobs) != 1 || jobs[0].Input.(protocol.CompletionReadInput).CompletionID != "second" || m.HasCompletedReply("s") {
@@ -139,6 +144,7 @@ func TestAttentionVisitsCompletedRepliesOnceAndPreservesDrafts(t *testing.T) {
 	if !v.nextAttention() {
 		t.Fatal("nextAttention did not navigate to unread completion")
 	}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if m.SessionID != "other" || m.Drafts["session:s"] != "left draft" || m.Drafts["session:other"] != "right draft" {
@@ -173,6 +179,7 @@ func TestAttentionShowsOneCountPerNavigableSession(t *testing.T) {
 			if err := m.ApplyEvent(domain.Event{Sequence: 1, Type: "turn", SessionID: "other", Turn: &domain.Turn{ID: "done", Order: 1, Status: "completed"}}); err != nil {
 				t.Fatal(err)
 			}
+			v.Sync()
 			ui.Frame()
 			if _, count := v.attentionSummary(); count != 2 {
 				t.Fatalf("two navigable sessions should count as 2, got %d", count)
@@ -187,6 +194,7 @@ func TestAttentionShowsOneCountPerNavigableSession(t *testing.T) {
 
 			detail.Requests = nil
 			m.Details["s"] = detail
+			v.Sync()
 			ui.Frame()
 			if _, count := v.attentionSummary(); count != 1 {
 				t.Fatalf("resolving requests should leave one unread session, got %d", count)
@@ -252,6 +260,7 @@ func TestCompletionAttentionWorkerReadAndNativeRecording(t *testing.T) {
 			if err := m.ApplyEvent(domain.Event{Sequence: 1, SessionID: s.ID, Type: "turn", Session: &s, Turn: &domain.Turn{ID: "new", Order: 2, Status: "completed"}}); err != nil {
 				t.Fatal(err)
 			}
+			v.Sync()
 			capture()
 			if next, available := v.attentionSession(); !available || next.ID != "other" {
 				t.Fatal("new completion absent")
@@ -284,6 +293,7 @@ func TestCompletionAttentionWorkerReadAndNativeRecording(t *testing.T) {
 				t.Fatal(err)
 			}
 			v.nextAttention()
+			v.Sync()
 			capture()
 			if _, available := v.attentionSession(); available || m.SessionID != "s" || m.Drafts["session:s"] != "left draft" {
 				t.Fatal("shared read retained attention or changed current draft")
@@ -314,6 +324,7 @@ func TestOrdinaryNavigationConsumesCompletionWithoutChangingScroll(t *testing.T)
 	if err := m.ApplyEvent(domain.Event{Sequence: 1, Type: "turn", SessionID: "other", Turn: &domain.Turn{ID: "done", Order: 1, Status: "completed"}}); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Frame()
 	before, _ := ui.Find("Aligned reply")
 	ui.Advance(300 * time.Millisecond)
@@ -350,6 +361,7 @@ func TestSidebarCompletedCheckFollowsUnreadAttention(t *testing.T) {
 			if err := m.ApplyEvent(domain.Event{Sequence: 1, Type: "turn", SessionID: "other", Turn: &domain.Turn{ID: "done", Order: 1, Status: "completed"}}); err != nil {
 				t.Fatal(err)
 			}
+			v.Sync()
 			ui.Frame()
 			if next, ok := v.attentionSession(); !ok || next.ID != "other" {
 				t.Fatal("new completion did not enter attention")
@@ -389,6 +401,7 @@ func TestPreLaunchCompletedUnreadSessionKeepsBrandColorUntilClicked(t *testing.T
 	controller := app.NewController("")
 	v := New(m, controller, "")
 	ui := n.NewTester(v.View, 1180, 760)
+	v.Sync()
 	ui.Frame()
 
 	// Startup attention queue stays quiet for pre-launch completions...

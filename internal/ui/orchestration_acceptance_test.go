@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -283,23 +284,23 @@ func TestCaptureOrchestratorAcceptance(t *testing.T) {
 			}},
 			Works: []domain.WorkActivity{
 				{
-					ID:           "w-native-1",
-					Kind:         "agent",
-					TurnID:       "t-1",
-					Title:        "代码库符号索引检索",
-					State:        "completed",
-					Latest:       "已定位全部 SessionVerifier 调用点并交回主上下文",
-					StartedAt:    &started,
+					ID:        "w-native-1",
+					Kind:      "agent",
+					TurnID:    "t-1",
+					Title:     "代码库符号索引检索",
+					State:     "completed",
+					Latest:    "已定位全部 SessionVerifier 调用点并交回主上下文",
+					StartedAt: &started,
 				},
 				{
-					ID:           "w-bg-1",
-					Kind:         "background",
-					TurnID:       "t-1",
-					Title:        "go test -race ./internal/auth/...",
-					State:        "running",
-					Phase:        "running",
-					Latest:       "PASS ok shioji/internal/auth (24 tests)",
-					StartedAt:    &started,
+					ID:        "w-bg-1",
+					Kind:      "background",
+					TurnID:    "t-1",
+					Title:     "go test -race ./internal/auth/...",
+					State:     "running",
+					Phase:     "running",
+					Latest:    "PASS ok shioji/internal/auth (24 tests)",
+					StartedAt: &started,
 				},
 			},
 			Items: []domain.Item{
@@ -428,6 +429,7 @@ func TestCaptureOrchestratorAcceptance(t *testing.T) {
 		tester := n.NewTester(v.View, 1280, 820)
 		tester.SetScale(scale)
 		tester.SetDark(dark)
+		v.Sync()
 		tester.Advance(time.Second)
 		if err := tester.Click("消息输入"); err != nil {
 			t.Fatalf("click composer: %v", err)
@@ -455,6 +457,7 @@ func TestCaptureOrchestratorAcceptance(t *testing.T) {
 			{SkillReference: domain.SkillReference{ID: "build-check", Name: "build-check"}, Description: "检查项目构建与单测回归"},
 		}
 		v.fileMention.filterSkills()
+		v.Sync()
 		tester.Advance(200 * time.Millisecond)
 		if !tester.HasText("团队") {
 			t.Fatalf("expected slash team skill popup with 团队 badge; fm=%+v draft=%q focused=%v skillsCap=%v", v.fileMention, m.Drafts[dk], tester.Focused("消息输入"), m.RunReadiness().Capabilities.Skills)
@@ -541,10 +544,10 @@ func TestCaptureOrchestratorAcceptance(t *testing.T) {
 		v := New(m, c, "")
 		seedSkillUI(v, scene.editing)
 		u := v.skillManagementFor("local", "claude", "ws-1")
-		tester := n.NewTester(func(ctx *n.Context) {
-			tTheme := applyAppearance(ctx, m.Preferences)
-			n.Column(ctx).FillWidth().FillHeight().Background(tTheme.Background).Padding(24).Children(func() {
-				v.managedSkillsView(ctx, tTheme, u)
+		tester := n.NewTester(func() {
+			tTheme := applyAppearance(m.Preferences)
+			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.Padding(24)).Children(func() {
+				v.managedSkillsView(tTheme, u)
 			})
 		}, 960, 760)
 		tester.SetScale(scale)
@@ -566,6 +569,7 @@ func TestCaptureOrchestratorAcceptance(t *testing.T) {
 		tester := n.NewTester(v.View, 1280, 820)
 		tester.SetScale(scale)
 		tester.SetDark(dark)
+		v.Sync()
 		tester.Advance(time.Second)
 		_ = tester.Click("运行配置")
 		tester.Advance(300 * time.Millisecond)

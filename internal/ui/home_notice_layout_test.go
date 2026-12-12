@@ -21,9 +21,10 @@ func TestHomeNoticeBelowComposerKeepsComposerAnchored(t *testing.T) {
 					m.SessionID = ""
 					m.Drafts["home"] = "保留首页草稿"
 					v := New(m, nil, "")
-					ui := n.NewTester(v.View, width, 820)
+					ui := n.NewTester(v.View, float32(width), 820)
 					ui.SetDark(dark)
 					ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+					v.Sync()
 					ui.Advance(time.Second)
 					if dir := os.Getenv("SHIOJI_HOME_NOTICE_CAPTURE"); dir != "" {
 						t.Setenv("SHIOJI_SKILL_SNAPSHOTS", filepath.Join(dir, fmt.Sprintf("dark-%v-width-%d-reduced-%v", dark, width, reduced)))
@@ -58,6 +59,7 @@ func TestHomeNoticeBelowComposerKeepsComposerAnchored(t *testing.T) {
 						}
 					}
 					m.Connected, m.ConnectionPhase = false, app.ConnectionUnavailable
+					v.Sync()
 					ui.Frame()
 					ui.Advance(6 * time.Second)
 					advance(30)
@@ -77,6 +79,7 @@ func TestHomeNoticeBelowComposerKeepsComposerAnchored(t *testing.T) {
 						advance(frames)
 					}
 					m.Connected, m.ConnectionPhase = true, app.ConnectionIdle
+					v.Sync()
 					ui.Frame()
 					advance(30)
 					if ui.HasText("暂时连不上 这台 Mac") || m.Drafts["home"] != "保留首页草稿" {

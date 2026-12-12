@@ -58,6 +58,7 @@ func TestVisibleSessionCheckWaitsForNativeTextTailAndFade(t *testing.T) {
 	d.Turns[0].Status = "completed"
 	v.Model.Details["s"] = d
 	v.Model.Snapshot.Sessions[0].Status = "completed"
+	v.Sync()
 	ui.Frame()
 	if _, active := ui.Find("会话运行状态：s"); !active {
 		t.Fatal("sidebar shows completed before the native output animation drains")
@@ -72,7 +73,7 @@ func TestVisibleSessionCheckWaitsForNativeTextTailAndFade(t *testing.T) {
 		t.Fatal("sidebar ignores the last text fade after the full source appears")
 	}
 	ui.Advance(600 * time.Millisecond)
-	if _, active := ui.Find("会话运行状态：s"); active || ui.FramePending() {
+	if _, active := ui.Find("会话运行状态：s"); active || ui.FrameRequested() {
 		t.Fatal("sidebar never becomes a check after all output settles")
 	}
 	if v.Model.Snapshot.Sessions[0].Status != "completed" {
@@ -101,6 +102,7 @@ func TestVisibleCommentaryReleasesSidebarCompletion(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("会话运行状态：s") {
 		t.Fatal("sidebar completes before the final commentary reveal")
@@ -159,7 +161,7 @@ func TestScrollingAwayDoesNotLeaveCompletionWaitingForUnmountedOutput(t *testing
 	v.Model.Details["s"] = d
 	ui.Frame()
 	ui.Advance(50 * time.Millisecond)
-	ui.Scroll(800, 350, 0, -100000)
+	ui.Scroll(n.Point{X: 800, Y: 350}, 0, -100000)
 	ui.Frame()
 	if ui.HasText("Prefix.") {
 		t.Fatal("test did not unmount the live reply")
@@ -170,9 +172,10 @@ func TestScrollingAwayDoesNotLeaveCompletionWaitingForUnmountedOutput(t *testing
 	d.Turns[0].Status = "completed"
 	v.Model.Details["s"] = d
 	v.Model.Snapshot.Sessions[0].Status = "completed"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(2 * time.Second)
-	if sameMark(running, sidebarMark(ui)) || ui.FramePending() {
+	if sameMark(running, sidebarMark(ui)) || ui.FrameRequested() {
 		t.Fatal("unmounted output keeps the sidebar in progress forever")
 	}
 }
@@ -180,7 +183,7 @@ func TestScrollingAwayDoesNotLeaveCompletionWaitingForUnmountedOutput(t *testing
 func TestFooterGreenDotBreathesWithoutRebuildingReply(t *testing.T) {
 	v := liveCompletionModel()
 	builds := 0
-	ui := n.NewTester(func(c *n.Context) { builds++; v.View(c) }, 1200, 820)
+	ui := n.NewTester(func() { builds++; v.View() }, 1200, 820)
 	if !ui.HasText("进行中") {
 		t.Fatal("running footer is missing")
 	}
@@ -212,7 +215,7 @@ func TestFooterGreenDotRespectsReducedMotion(t *testing.T) {
 	first := copyFrame(ui)
 	ui.Advance(700 * time.Millisecond)
 	x, y := int(dot.X+dot.W/2), int(dot.Y+dot.H/2)
-	if first.RGBAAt(x, y) != ui.Image().RGBAAt(x, y) || ui.FramePending() {
+	if first.RGBAAt(x, y) != ui.Image().RGBAAt(x, y) || ui.FrameRequested() {
 		t.Fatal("Reduce Motion still pulses the footer")
 	}
 }
@@ -229,15 +232,17 @@ func TestCompletionDelayAppliesOnlyToTheCurrentlyDisplayedSession(t *testing.T) 
 	d.Turns[0].Status = "completed"
 	v.Model.Details["s"] = d
 	v.Model.Snapshot.Sessions[0].Status = "completed"
+	v.Sync()
 	ui.Frame()
 	if !sameMark(background, sidebarMarkFor(ui, "Background task")) {
 		t.Fatal("a different session's completion waits for the visible reply")
 	}
 	v.Model.SessionID = "b"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(500 * time.Millisecond)
 	baseline := n.NewTester(New(v.Model, nil, "").View, 1200, 820)
-	if !sameMark(sidebarMark(ui), sidebarMark(baseline)) || ui.FramePending() {
+	if !sameMark(sidebarMark(ui), sidebarMark(baseline)) || ui.FrameRequested() {
 		t.Fatal("leaving a conversation keeps its completion delayed")
 	}
 }
@@ -253,6 +258,7 @@ func TestVisibleSessionCheckWaitsForAllReplyFragments(t *testing.T) {
 	d.Turns[0].Status = "completed"
 	v.Model.Details["s"] = d
 	v.Model.Snapshot.Sessions[0].Status = "completed"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(220 * time.Millisecond)
 	if _, active := ui.Find("会话运行状态：s"); !active {

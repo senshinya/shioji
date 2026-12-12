@@ -65,6 +65,7 @@ func TestFlatSidebarSectionsOrderAndDescendingSort(t *testing.T) {
 
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1280, 800)
+	v.Sync()
 	ui.Advance(400 * time.Millisecond)
 
 	order := []string{"置顶", "Pinned task", "分区：待我处理", "Needs approval", "Fresh reply", "分区：进行中", "Remote running", "分区：今天", "Today late", "Today early", "分区：昨天", "Yesterday read", "分区：更早", "Older idle"}
@@ -86,6 +87,7 @@ func TestFlatSidebarEmptyState(t *testing.T) {
 	m.Snapshot.Sessions = nil
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1280, 800)
+	v.Sync()
 	ui.Advance(300 * time.Millisecond)
 	if !ui.HasText("暂无会话") {
 		t.Fatalf("expected empty sidebar placeholder, got %v", ui.Texts())
@@ -140,6 +142,7 @@ func TestFlatSidebarDayHeadingCollapseAndStatusFLIP(t *testing.T) {
 	before, _ := ui.Find("Needs approval")
 	delete(m.Details, "s-attention")
 	m.Snapshot.PendingRequests = nil
+	v.Sync()
 	ui.Frame()
 	ui.Advance(60 * time.Millisecond)
 	mid, ok := ui.Find("Needs approval")
@@ -182,6 +185,7 @@ func TestUnreadWorkerCompletionEntersAttentionAndReturnsToTimeGroupOnOpen(t *tes
 	ctrl := app.NewController("")
 	v := New(m, ctrl, "")
 	ui := n.NewTester(v.View, 1280, 800)
+	v.Sync()
 	ui.Advance(400 * time.Millisecond)
 
 	// Even with a pre-launch Completion.Unread timestamp (mirroring icon color),

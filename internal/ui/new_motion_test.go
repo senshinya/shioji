@@ -113,6 +113,7 @@ func TestAttachmentStripReversesWithoutMovingTheInputOrLosingFocus(t *testing.T)
 		input, _ := ui.Find("消息输入")
 		a := app.DraftAttachment{Attachment: domain.Attachment{ID: domain.NewID(), Name: "source.go", MIME: "text/plain"}, WorkspaceID: "w", Ready: true}
 		m.Attachments["session:s"] = []app.DraftAttachment{a}
+		v.Sync()
 		ui.Frame()
 		ui.Advance(100 * time.Millisecond)
 		ui.Frame()
@@ -121,6 +122,7 @@ func TestAttachmentStripReversesWithoutMovingTheInputOrLosingFocus(t *testing.T)
 			t.Fatal("attachment strip does not push the composer up continuously", before, middle)
 		}
 		m.Attachments["session:s"] = nil
+		v.Sync()
 		ui.Frame()
 		reversed, _ := ui.Find("消息编辑器")
 		if !reduced && math.Abs(float64(reversed.H-middle.H)) > 1 {
@@ -141,6 +143,7 @@ func TestWorkspaceDirectoryRemovalMovesFollowingRowsAndActionsTogether(t *testin
 	v := New(m, nil, "")
 	v.editWorkspace(m.Snapshot.Workspaces[0])
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	before, _ := ui.Find("移除目录：/c")
 	footer, _ := ui.Find("取消工作区编辑")
@@ -163,10 +166,12 @@ func TestAttachmentPreviewGrowsWhenTheImageFinishesLoading(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	v.attachmentPreview = &attachmentPreview{Attachment: domain.Attachment{ID: "image", Name: "image.png"}, presence: previewOpening, Loading: true}
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	before, _ := ui.Find("关闭附件预览")
 	v.attachmentPreview.Loading = false
 	v.attachmentPreview.Image = n.NewBitmap(image.NewRGBA(image.Rect(0, 0, 80, 60)))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(50 * time.Millisecond)
 	middle, _ := ui.Find("关闭附件预览")
@@ -183,6 +188,7 @@ func TestRenameBackdropFadesOnOpenAndClose(t *testing.T) {
 	ui.Advance(time.Second)
 	rest := ui.Image().RGBAAt(1300, 500)
 	v.rename = &sessionRename{Session: domain.Session{ID: "s"}, Title: "title", Open: true}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(35 * time.Millisecond)
 	entering := ui.Image().RGBAAt(1300, 500)
@@ -205,9 +211,11 @@ func TestRenameConflictResizesItsDialogContinuously(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	v.rename = &sessionRename{Session: domain.Session{ID: "s"}, Title: "title", Open: true}
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	before, _ := ui.Find("新的会话名称")
 	v.rename.Error = "其他客户端更新了名称，请重新载入后再保存。"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(50 * time.Millisecond)
 	middle, _ := ui.Find("新的会话名称")

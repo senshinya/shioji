@@ -60,6 +60,7 @@ func TestRemoteAttachmentWaitsForConsentAndCancelKeepsDraft(t *testing.T) {
 		t.Fatal("binary was rewritten as text")
 	}
 	ui := n.NewTester(v.View, 1280, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("上传文件到 MacBook Air？") || !ui.HasText("界面参考.pdf") {
 		t.Fatal("missing native upload confirmation", ui.Texts())
@@ -77,6 +78,7 @@ func TestRemoteAttachmentWaitsForConsentAndCancelKeepsDraft(t *testing.T) {
 		t.Fatal("cancel changed the ordinary draft")
 	}
 	stageRemoteAttachment(t, v, key)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("上传文件到 MacBook Air？") {
@@ -98,6 +100,7 @@ func TestRemoteAttachmentTypingAndCompletedReferenceKeepNativeUndo(t *testing.T)
 	// its token without replacing the mounted native text document.
 	v.Model.Attachments[key][0].Ready = true
 	v.Model.Attachments[key][0].UploadApproved = true
+	v.Sync()
 	ui.Frame()
 	files := v.Model.Attachments[key]
 	if len(files) != 1 || files[0].InlinePosition == 0 || strings.TrimSpace(v.Model.Drafts[key]) != "检查文件" {
@@ -180,6 +183,7 @@ func TestRemoteAttachmentCheckboxDraftDoesNotFollowHomeToAnotherDevice(t *testin
 	key := v.Model.DraftKey()
 	stageRemoteAttachment(t, v, key)
 	ui := n.NewTester(v.View, 1280, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("对此设备不再提示"); err != nil {
 		t.Fatal(err)
@@ -189,6 +193,7 @@ func TestRemoteAttachmentCheckboxDraftDoesNotFollowHomeToAnotherDevice(t *testin
 	v.Model.Snapshot.Workspaces = append(v.Model.Snapshot.Workspaces, domain.Workspace{ID: "other", DeviceID: "other-device", Name: "Other"})
 	v.Model.WorkspaceID, v.Model.ActiveConnection = "other", "other"
 	stageRemoteAttachment(t, v, key)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("上传并引用"); err != nil {
@@ -242,8 +247,9 @@ func TestRemoteAttachmentNativePanelGeometry(t *testing.T) {
 				v, key := remoteAttachmentFixture(t)
 				v.Model.Drafts[key] = "参考这份资料，调整侧栏的间距和层级。"
 				stageRemoteAttachment(t, v, key)
-				ui := n.NewTester(v.View, width, 820)
+				ui := n.NewTester(v.View, float32(width), 820)
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Advance(time.Second)
 				panel, ok := ui.Find("远程附件上传")
 				composer, _ := ui.Find("消息编辑器")
@@ -277,6 +283,7 @@ func TestRemoteAttachmentFailuresFitMinimumWindowWithoutDuplicateStatus(t *testi
 				v.Model.Attachments[key] = append(v.Model.Attachments[key], a)
 			}
 			ui := n.NewTester(v.View, 850, 600)
+			v.Sync()
 			ui.Advance(time.Second)
 			if ui.HasText("附件暂时无法用于发送") {
 				t.Fatal("path failure duplicates its own upload panel with generic status")
@@ -290,7 +297,7 @@ func TestRemoteAttachmentFailuresFitMinimumWindowWithoutDuplicateStatus(t *testi
 			if !ok {
 				t.Fatal("long upload list has no internal scrollport")
 			}
-			ui.Scroll(list.X+list.W/2, list.Y+list.H/2, 0, 600)
+			ui.Scroll(n.Point{X: list.X + list.W/2, Y: list.Y + list.H/2}, 0, 600)
 			ui.Advance(300 * time.Millisecond)
 			if current, _ := ui.Find("重试上传"); current != retry {
 				t.Fatal("file scrolling moved fixed actions", retry, current)
@@ -337,6 +344,7 @@ func TestRemoteAttachmentNativeStateEvidence(t *testing.T) {
 				v.remoteUploadJobs = map[string]*remoteUploadJob{jobKey: {key: key, preparation: v.attachmentPreparationKey(key), id: a.Attachment.ID, workspace: a.WorkspaceID, device: a.DeviceID, cancel: cancel}}
 				ui := n.NewTester(v.View, 1280, 820)
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Advance(time.Second)
 				if state == "ready" {
 					if v.preparingAttachments(key) || !ui.HasText("消息输入") {
@@ -443,6 +451,7 @@ func TestRemoteAttachmentNativeConfirmationRecording(t *testing.T) {
 	v.Model.Drafts[key] = "参考这份资料，调整侧栏的间距和层级。"
 	stageRemoteAttachment(t, v, key)
 	ui := n.NewTester(v.View, 1280, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	for frame := range 120 {
 		switch frame {
@@ -456,6 +465,7 @@ func TestRemoteAttachmentNativeConfirmationRecording(t *testing.T) {
 			}
 		case 80:
 			stageRemoteAttachment(t, v, key)
+			v.Sync()
 		}
 		ui.Advance(time.Second / 30)
 		saveNativeSkillImage(t, ui, fmt.Sprintf("frame-%04d.png", frame))

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -16,16 +17,18 @@ func TestInspectorToggleSingleColumnHasNoPrimaryDoubleEasing(t *testing.T) {
 	m.Inspectors["s"] = false
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	m.Inspectors["s"] = true
+	v.Sync()
 	ui.Frame()
 	// Both conversation-pane and review-column use 200ms transitions.
 	// If primary-conversation stacks a second 200ms Size transition on top of conversation-pane,
 	// it restarts on the final frames of conversation-pane and is STILL animating at 230ms!
 	ui.Advance(230 * time.Millisecond)
 	at230, ok := ui.Find("左侧会话")
-	pendingAt230 := ui.FramePending()
+	pendingAt230 := ui.FrameRequested()
 	ui.Advance(time.Second)
 	settled, _ := ui.Find("左侧会话")
 	if !ok || pendingAt230 || math.Abs(float64(at230.W-settled.W)) > 1 {
@@ -48,22 +51,24 @@ func TestWorkInspectorCollapseRetainsBottomContentAndAvoidsTopDoubleEasing(t *te
 
 func TestDeviceDisclosureHeightHasSingleOwner(t *testing.T) {
 	open := false
-	tester := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Children(func() {
-			deviceDisclosure(c.Key("dev-disc"), "运行详情", &open, func() {
-				n.Box(c.Key("inner-body")).FillWidth().Height(100).Label("detail-body")
+	tester := n.NewTester(func() {
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			deviceDisclosure("运行详情", &open, func() {
+				n.Box().Key("inner-body").Style(s.Width(s.Fill), s.Height(100)).Label("detail-body")
 			})
 		})
 	}, 360, 300)
 
-	open = true
+	if err := tester.Click("运行详情"); err != nil {
+		t.Fatal(err)
+	}
 	tester.Frame()
 	// Outer animatedContentHeight probes on frame 1 (16.7ms) and animates for 200ms (done by ~217ms).
 	// After 230ms it must be completely settled at 100 with no inner disclosureMotion still running.
 	tester.Advance(230 * time.Millisecond)
 	body, ok := tester.Find("detail-body")
-	if !ok || math.Abs(float64(body.H-100)) > 1 || tester.FramePending() {
-		t.Fatalf("deviceDisclosure still animating past outer 200ms due to double height transition: body=%+v pending=%v", body, tester.FramePending())
+	if !ok || math.Abs(float64(body.H-100)) > 1 || tester.FrameRequested() {
+		t.Fatalf("deviceDisclosure still animating past outer 200ms due to double height transition: body=%+v pending=%v", body, tester.FrameRequested())
 	}
 }
 
@@ -103,8 +108,9 @@ func TestPendingRequestArrivalMeasuresBeforeFirstVisibleFrame(t *testing.T) {
 	// follows the full settled height * CubicBezier(.2, 0, 0, 1), not header-only height.
 	d.Requests = []domain.PendingRequest{req}
 	v.Model.Details["s"] = d
+	v.Sync()
+	ui.Render()
 	ui.Frame()
-	ui.Advance(17 * time.Millisecond)
 	first, ok1 := ui.Find("待处理请求卡片")
 	ui.Advance(time.Second)
 	settled, ok2 := ui.Find("待处理请求卡片")
@@ -131,16 +137,20 @@ func TestRequestCollapseOptionsDoesNotUse500msSpring(t *testing.T) {
 		Questions: []domain.Question{{ID: "q1", Text: "请选择", Options: opts}},
 	}}
 	v.Model.Details["s"] = d
-	pos := &n.ScrollState{Y: 200, MaxY: 400}
+	pos := n.NewScrollState()
 	expanded := map[string]bool{"long-q/q1": true}
-	tester := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Children(func() {
-			n.Scroll(c).Size(400, 120).TrackScroll(pos).Children(func() {
-				n.Box(c).FillWidth().Height(520)
+	expandedRev := n.NewSignal(uint64(0))
+	tester := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			n.ScrollView().Style(s.Width(400), s.Height(120)).TrackScroll(pos).Children(func() {
+				n.Box().Style(s.Width(s.Fill), s.Height(520))
 			})
-			v.questionSelectionControls(c, c.Theme(), requestPage{request: d.Requests[0], question: 0}, expanded, pos)
+			v.questionSelectionControls(c.Theme(), requestPage{request: d.Requests[0], question: 0}, expanded, expandedRev, pos)
 		})
 	}, 420, 200)
+	tester.Advance(time.Second)
+	pos.ScrollTo(0, 200)
 	tester.Advance(time.Second)
 
 	if err := tester.Click("收起选项"); err != nil {
@@ -148,7 +158,7 @@ func TestRequestCollapseOptionsDoesNotUse500msSpring(t *testing.T) {
 	}
 	// After 220ms, an explicit 180ms EaseOut scroll reset must have settled (not a 500ms Smooth spring).
 	tester.Advance(220 * time.Millisecond)
-	if pos.Scrolling() || pos.Y > 1 {
-		t.Fatalf("collapsing options used 500ms spring instead of 180ms ease: Y=%g scrolling=%v", pos.Y, pos.Scrolling())
+	if pos.Scrolling() || pos.Y() > 1 {
+		t.Fatalf("collapsing options used 500ms spring instead of 180ms ease: Y=%g scrolling=%v", pos.Y(), pos.Scrolling())
 	}
 }

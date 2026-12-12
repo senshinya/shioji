@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -29,12 +30,13 @@ func TestTranscriptDisclosureIgnoresBlankHeadingSpace(t *testing.T) {
 					d.Items = []domain.WorkItem{{Item: item}}
 					v.Model.WorkDetails[key] = d
 				}
-				ui := n.NewTester(func(c *n.Context) {
-					n.Column(c).Fill().Padding(24).Background(c.Theme().Background).Children(func() {
+				ui := n.NewTester(func() {
+					c := n.Current()
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Background(s.Palette.Background)).Children(func() {
 						if kind == "child-command" {
-							v.sessionWorkDetail(c, c.Theme(), "agents", v.workPanel("agents"), v.Model.Details["s"].Works[0], 572)
+							v.sessionWorkDetail(c.Theme(), "agents", v.workPanel("agents"), v.Model.Details["s"].Works[0], 572)
 						} else {
-							v.item(c, c.Theme(), item)
+							v.item(c.Theme(), item)
 						}
 					})
 				}, 620, 400)
@@ -54,21 +56,21 @@ func TestTranscriptDisclosureIgnoresBlankHeadingSpace(t *testing.T) {
 					if !ok {
 						t.Fatal("heading missing")
 					}
-					ui.ClickAt(560, heading.Y+heading.H/2)
+					ui.ClickAt(n.Point{X: 560, Y: heading.Y + heading.H/2})
 					ui.Advance(250 * time.Millisecond)
 					if ui.HasText(item.Text) != open {
 						t.Fatalf("blank space toggled the disclosure: open=%v heading=%+v", open, heading)
 					}
 					if !open {
 						// Click the title itself, then the trailing arrow to close.
-						ui.ClickAt(heading.X+4, heading.Y+heading.H/2)
+						ui.ClickAt(n.Point{X: heading.X + 4, Y: heading.Y + heading.H/2})
 					} else {
 						body, _ := ui.Find(item.Text)
-						ui.ClickAt(body.X+4, body.Y+body.H/2)
+						ui.ClickAt(n.Point{X: body.X + 4, Y: body.Y + body.H/2})
 						if !ui.HasText(item.Text) {
 							t.Fatal("body click folded its heading")
 						}
-						ui.ClickAt(heading.X+heading.W-5, heading.Y+10)
+						ui.ClickAt(n.Point{X: heading.X + heading.W - 5, Y: heading.Y + 10})
 					}
 					ui.Advance(250 * time.Millisecond)
 					if ui.HasText(item.Text) == open {
@@ -105,7 +107,7 @@ func TestToolGroupDisclosureIgnoresBlankHeadingSpace(t *testing.T) {
 				if !ok {
 					t.Fatal("group heading missing", label)
 				}
-				ui.ClickAt(heading.X+400, heading.Y+10)
+				ui.ClickAt(n.Point{X: heading.X + 400, Y: heading.Y + 10})
 				ui.Advance(250 * time.Millisecond)
 				if v.Model.ToolDisclosure(key).Closed() != closed {
 					t.Fatalf("blank space toggled tool group: closed=%v heading=%+v", closed, heading)
@@ -128,7 +130,7 @@ func TestQueueDisclosureIgnoresBlankHeadingSpace(t *testing.T) {
 	for _, open := range []bool{false, true} {
 		heading, _ := ui.Find("待发送 2")
 		panel, _ := ui.Find("待发送队列")
-		ui.ClickAt(panel.X+panel.W-24, heading.Y+heading.H/2)
+		ui.ClickAt(n.Point{X: panel.X + panel.W - 24, Y: heading.Y + heading.H/2})
 		ui.Advance(250 * time.Millisecond)
 		if v.Model.QueueExpanded["s"] != open {
 			t.Fatalf("blank queue header toggled its contents: open=%v", open)

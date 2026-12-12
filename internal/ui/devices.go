@@ -149,25 +149,29 @@ func (v *View) deviceView(t *n.Theme) {
 							tnRev   uint64
 							query   string
 							current string
+							theme   *n.Theme
 						} {
 							return struct {
 								rev     uint64
 								tnRev   uint64
 								query   string
 								current string
+								theme   *n.Theme
 							}{
 								rev:     v.signals().devicesRev.Get(),
 								tnRev:   v.signals().tailnetRev.Get(),
 								query:   searchSig.Get(),
 								current: selectedSig.Get(),
+								theme:   c.Theme(),
 							}
 						}, func(snap struct {
 							rev     uint64
 							tnRev   uint64
 							query   string
 							current string
+							theme   *n.Theme
 						}) {
-							theme := c.Theme()
+							theme := snap.theme
 							q := strings.ToLower(strings.TrimSpace(snap.query))
 							row := func(key, name, address string) {
 								if q != "" && !strings.Contains(strings.ToLower(name+" "+address), q) {
@@ -238,19 +242,23 @@ func (v *View) deviceView(t *n.Theme) {
 					n.DynamicOn(func() struct {
 						tnRev    uint64
 						selected bool
+						theme    *n.Theme
 					} {
 						return struct {
 							tnRev    uint64
 							selected bool
+							theme    *n.Theme
 						}{
 							tnRev:    v.signals().tailnetRev.Get(),
 							selected: selectedSig.Get() == "tailnet",
+							theme:    c.Theme(),
 						}
 					}, func(snap struct {
 						tnRev    uint64
 						selected bool
+						theme    *n.Theme
 					}) {
-						theme := c.Theme()
+						theme := snap.theme
 						btnAttrs := []style.Attr{style.Width(style.Fill), style.Height(32), style.Padding(0, 10, 0, 10), style.Radius(7)}
 						if snap.selected {
 							btnAttrs = append(btnAttrs, style.Background(style.Palette.SurfacePressed))
@@ -283,12 +291,13 @@ func (v *View) deviceView(t *n.Theme) {
 			n.Column().Key("device-pane").Style(style.Height(style.Fill), style.Grow(1)).Children(func() {
 				n.DynamicOn(func() string {
 					v.signals().devicesRev.Get()
-					return selectedSig.Get()
-				}, func(sel string) {
+					sel := selectedSig.Get()
 					if sel == "" {
 						sel = m.ConnectionID()
 					}
-					v.deviceDetail(c.Theme(), sel)
+					return sel
+				}, func(sel string) {
+					v.deviceDetail(n.Untrack(c.Theme), sel)
 				})
 			})
 		})
@@ -309,11 +318,12 @@ func (v *View) deviceDialogs(t *n.Theme) {
 	}
 
 	sshOpenSig := v.dialogOpenSignal("ssh-setup-dialog")
-	n.Effect(func() {
+	n.Watch(func() bool {
 		v.signals().devicesRev.Get()
 		v.signals().overlayRev.Get()
 		v.signals().welcomeRev.Get()
-		want := !v.Model.FirstRun && v.sshCheck.open()
+		return !v.Model.FirstRun && v.sshCheck.open()
+	}, func(want, _ bool) {
 		if sshOpenSig.Peek() != want {
 			sshOpenSig.Set(want)
 		}
@@ -326,11 +336,29 @@ func (v *View) deviceDialogs(t *n.Theme) {
 		}
 	})
 	dialog(sshOpenSig, "ssh-setup-dialog", func() {
-		n.DynamicOn(func() uint64 {
-			return v.signals().devicesRev.Get() + v.signals().welcomeRev.Get() + v.signals().tailnetRev.Get()
-		}, func(uint64) {
-			if !v.Model.FirstRun && v.sshCheck.open() {
-				v.sshDeviceForm(c.Theme())
+		n.DynamicOn(func() struct {
+			open     bool
+			expected string
+			theme    *n.Theme
+		} {
+			v.signals().devicesRev.Get()
+			v.signals().welcomeRev.Get()
+			return struct {
+				open     bool
+				expected string
+				theme    *n.Theme
+			}{
+				open:     !v.Model.FirstRun && v.sshCheck.open(),
+				expected: v.sshExpectedDevice,
+				theme:    c.Theme(),
+			}
+		}, func(snap struct {
+			open     bool
+			expected string
+			theme    *n.Theme
+		}) {
+			if snap.open {
+				v.sshDeviceForm(snap.theme)
 			}
 		})
 	})
@@ -340,18 +368,21 @@ func (v *View) deviceDialogs(t *n.Theme) {
 	remoteNameSig := v.stringSignal("remote-workspace-name", &v.remoteWorkspaceName)
 	dialog(remoteOpenSig, "remote-workspace-dialog", func() {
 		n.DynamicOn(func() struct {
-			conn string
-			rev  uint64
+			conn  string
+			rev   uint64
+			theme *n.Theme
 		} {
 			return struct {
-				conn string
-				rev  uint64
-			}{conn: v.remoteWorkspaceConnection, rev: v.signals().devicesRev.Get()}
-		}, func(struct {
-			conn string
-			rev  uint64
+				conn  string
+				rev   uint64
+				theme *n.Theme
+			}{conn: v.remoteWorkspaceConnection, rev: v.signals().devicesRev.Get(), theme: c.Theme()}
+		}, func(snap struct {
+			conn  string
+			rev   uint64
+			theme *n.Theme
 		}) {
-			theme := c.Theme()
+			theme := snap.theme
 			n.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 				n.Text("新建工作区").Style(style.FontSize(14), style.FontWeight(500), style.FixedLineHeight(22))
 				name := v.Model.DeviceName(v.Model.ConnectionDeviceID(v.remoteWorkspaceConnection))
@@ -639,6 +670,7 @@ func (v *View) beginWorkspace(key string) {
 	v.remoteWorkspaceBusy, v.remoteWorkspaceError = false, ""
 	v.remoteWorkspaceOpen = key != "local"
 	f.localPending = key == "local"
+	v.Sync()
 	if key != "local" {
 		return
 	}

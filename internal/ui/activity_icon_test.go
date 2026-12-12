@@ -6,6 +6,7 @@ import (
 	"os"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/conversationui"
 	"shioji/internal/domain"
@@ -54,9 +55,9 @@ func TestActivityIconSemanticMapping(t *testing.T) {
 func measureRenderedIconOpticalDiameter(t *testing.T, icon *n.SVG, slot float32) (w, h, d float64) {
 	t.Helper()
 	const scale = float32(2)
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Padding(16).Background(c.Theme().Background).Children(func() {
-			n.Icon(c, icon).Size(slot, slot).TextColor(c.Theme().Text).Label("icon")
+	ui := n.NewTester(func() {
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Background(s.Palette.Background)).Children(func() {
+			n.Icon(icon).Style(s.Width(slot), s.Height(slot), s.TextColor(s.Palette.Text)).Label("icon")
 		})
 	}, 80, 80)
 	ui.SetDark(false)
@@ -196,19 +197,19 @@ func TestTranscriptIconMatrixNativeEvidence(t *testing.T) {
 	}
 	for _, dark := range []bool{false, true} {
 		const pad, rowH = 16, 22
-		ui := n.NewTester(func(c *n.Context) {
+		ui := n.NewTester(func() {
+			c := n.Current()
 			th := c.Theme()
 			font := n.Font{Family: th.Font, Size: transcriptCaptionSize}
-			n.Column(c).Fill().Padding(pad).Background(th.Background).Children(func() {
+			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(pad), s.Background(s.Palette.Background)).Children(func() {
 				for _, e := range entries {
-					key := c.Key(e.name)
-					n.Row(key).Height(rowH).Shrink(0).Gap(8).AlignItems(n.Baseline).Children(func() {
-						transcriptSymbol(key, e.icon, e.label, font, th.TextMuted)
-						n.Text(key, e.label).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(th.TextMuted)
+					n.Row().Key(e.name).Style(s.Height(rowH), s.NoShrink(true), s.Gap(8), s.Align(s.Baseline)).Children(func() {
+						transcriptSymbol(e.icon, e.label, font, s.Palette.TextMuted)
+						n.Text(e.label).Key(e.name).Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
 					})
 				}
 			})
-		}, 340, pad*2+rowH*len(entries))
+		}, 340, float32(pad*2+rowH*len(entries)))
 		ui.SetDark(dark)
 		ui.SetScale(2)
 		saveNativeSkillImage(t, ui, fmt.Sprintf("transcript-icon-matrix-dark-%v.png", dark))

@@ -186,6 +186,7 @@ type View struct {
 	toolMotions                                                                                                     map[string]*toolDisclosureMotion
 	pendingToolReveal                                                                                               *pendingToolReveal
 	toolArrivals                                                                                                    *toolArrivalState
+	footerDelegation                                                                                                map[string]*footerDelegationState
 	frameTime                                                                                                       time.Time
 	transientDisconnect                                                                                             map[string]time.Time
 	toolsAnimating                                                                                                  bool
@@ -195,6 +196,7 @@ type View struct {
 	sessionEntry                                                                                                    *sessionEntryMotion
 	composerHadFocus                                                                                                bool
 	focusComposer                                                                                                   bool
+	sessionLoadLoop                                                                                                 *n.FrameLoop
 	queueCommands                                                                                                   map[app.WorkKey]*queueCommandState
 	queueDrag                                                                                                       *queuedRowDrag
 	queueSources                                                                                                    map[string]queuedMessageSource
@@ -208,6 +210,7 @@ type View struct {
 	composerChromeHeight                                                                                            float32
 	composerEditID                                                                                                  string
 	composerHeightUntil                                                                                             time.Time
+	jumpSteerComposerHeight                                                                                         func()
 	composerBounds                                                                                                  n.Rect
 	inputBounds                                                                                                     n.Rect
 	reduceMotion                                                                                                    bool
@@ -218,6 +221,7 @@ type View struct {
 	lastQueued                                                                                                      []byte
 	lastState                                                                                                       []byte
 	lastQueueEncode                                                                                                 time.Time
+	stateEncodeDeferred                                                                                             bool
 	Model                                                                                                           *app.Model
 	Controller                                                                                                      *app.Controller
 	StatePath                                                                                                       string
@@ -271,6 +275,7 @@ type View struct {
 	resizingInspector                                                                                               bool
 	resizingSidebar                                                                                                 bool
 	currentSidebarWidth                                                                                             float32
+	sidebarWidthGetter                                                                                              func() float32
 	sidebarDragStartX                                                                                               float32
 	sidebarDragStartWidth                                                                                           float32
 	sidebarDeviceFilter                                                                                             string
@@ -368,16 +373,12 @@ func (v *View) queueState() {
 }
 
 func (v *View) queueStateFrame() {
-	c := n.Current()
+	c := n.TryCurrent()
 	if v.Saver != nil && v.Saver.Debounce() > 0 {
 		if v.toolsAnimating || len(v.toolMotions) > 0 {
 			// Defer JSON state encoding until the short disclosure animation
 			// finishes so click/animation frames stay free of serialization stalls.
-			if c != nil {
-				c.After(toolDisclosureDuration, func() {
-					v.queueState()
-				})
-			}
+			v.stateEncodeDeferred = true
 			return
 		}
 		if !v.lastQueueEncode.IsZero() {
@@ -392,6 +393,7 @@ func (v *View) queueStateFrame() {
 			}
 		}
 	}
+	v.stateEncodeDeferred = false
 	v.queueState()
 }
 
@@ -451,7 +453,7 @@ func (v *View) reconcileShellState(c *n.Context) {
 		}
 	}
 	v.frameTime = c.Now()
-	v.reduceMotion = c.Preferences().ReduceMotion
+	v.reduceMotion = n.Untrack(c.Preferences).ReduceMotion
 	v.currentPresentationConnected()
 	v.collectBindings()
 	if v.secondary != nil {
@@ -528,6 +530,89 @@ func (v *View) reconcileShellState(c *n.Context) {
 		}
 	}
 	v.updateVisibleSessions()
+
+	// Reactive lifecycle watchers (never run on streaming prose deltas!)
+	sig := v.signals()
+	n.Watch(func() [4]string {
+		return [4]string{sig.activeSessionID.Get(), sig.activeDeviceID.Get(), sig.route.Get(), sig.secondarySessionID.Get()}
+	}, func(_, _ [4]string) {
+		v.frameTime = c.Now()
+		v.reduceMotion = c.Preferences().ReduceMotion || m.Preferences.ReduceMotion
+		if v.selected != m.SessionID || v.selectedDevice != m.ConnectionID() {
+			v.closeConversationFindFor(v.selected)
+			v.selected = m.SessionID
+			v.selectedDevice = m.ConnectionID()
+			if state := v.lists[m.SessionID]; state != nil {
+				state.ScrollToEnd()
+			}
+			m.FoldToolHistory[m.SessionID] = true
+			if v.Controller != nil {
+				v.Controller.SelectDevice(m.ConnectionID(), m.SessionID)
+			}
+			v.bump(v.transcriptRev(m.SessionID))
+		}
+		menuContext := fmt.Sprintf("%s/%s/%t", m.DraftKey(), m.WorkspaceID, v.devices)
+		if menuContext != v.menuContext {
+			clear(v.menuOpen)
+			for _, ms := range sig.menuOpenSigs {
+				ms.Set(false)
+			}
+			v.menuContext = menuContext
+		}
+		v.prepareSecondary()
+		if v.archive == nil || !v.archive.open {
+			v.requestGit(false)
+		}
+		v.syncNavHistory()
+		if v.devices || v.schedulePageOpen() || v.archive != nil && v.archive.open || v.workspaceEditor != nil || v.skillReturn != nil {
+			v.closeConversationFindFor(m.SessionID)
+			if v.secondary != nil {
+				v.secondary.closeConversationFindFor(v.secondary.Model.SessionID)
+			}
+		}
+		v.updateVisibleSessions()
+	})
+	n.Watch(func() [4]uint64 {
+		return [4]uint64{sig.devicesRev.Get(), sig.tailnetRev.Get(), sig.welcomeRev.Get(), sig.toolsRev.Get()}
+	}, func(_, _ [4]uint64) {
+		v.frameTime = c.Now()
+		v.syncTailnet()
+		v.syncDeviceProfile()
+		v.syncAgentSignIns()
+		v.syncToolServiceAuthorizations()
+		v.syncWorkerMigrations()
+		v.syncServicePreparation()
+		v.syncLocalTerminal()
+	})
+	n.Watch(func() [5]uint64 {
+		sid := sig.activeSessionID.Get()
+		return [5]uint64{v.transcriptRev(sid).Get(), sig.queueRev.Get(), sig.bannerRev.Get(), sig.feedbackRev.Get(), sig.overlayRev.Get()}
+	}, func(_, _ [5]uint64) {
+		v.frameTime = c.Now()
+		v.syncSessionStops()
+		m.SyncHistoryEdits()
+		v.syncHistoryExit()
+		if pane := v.secondary; pane != nil {
+			pane.reduceMotion = v.reduceMotion
+			pane.syncHistoryExit()
+		}
+		v.syncHistoryActions()
+		v.syncQueuedMotions()
+		v.syncHomeSend()
+		v.syncSendMotion()
+		v.syncSessionEntry()
+		v.flushDiffCommentInsertions()
+		if v.fileLink != nil && !v.fileLinkCurrent(v.fileLink) {
+			v.cancelFileLink()
+		}
+		if !m.FirstRun {
+			v.syncConversationFeedback()
+			v.syncTitleRegenFeedback()
+		}
+		if m.SessionID != "" && !v.devices {
+			v.syncReplyStreams(m.Details[m.SessionID])
+		}
+	})
 	v.pruneHistoryCaches()
 	v.syncInlineAttachmentUploads()
 	v.applyPendingSideChatForkPrefill()
@@ -549,7 +634,7 @@ func (v *View) View() {
 	m.Preferences = m.Preferences.Normalized()
 	v.frameTime = c.Now()
 	v.viewportWidth = c.Size().Peek().Width
-	v.reduceMotion = c.Preferences().ReduceMotion || m.Preferences.ReduceMotion
+	v.reduceMotion = n.Untrack(c.Preferences).ReduceMotion || m.Preferences.ReduceMotion
 
 	if v.Controller != nil && v.nativeWindow == nil {
 		v.Controller.SetInvalidate(func() {
@@ -568,13 +653,23 @@ func (v *View) View() {
 	v.Sync()
 	v.syncInterfaceZoom()
 
-	// Appearance effect: applies theme, motion preference, and markdown options
-	// whenever appearance preferences change.
-	n.Effect(func() {
-		sig.appearanceSig.Get()
+	// Appearance watch: applies theme, motion preference, and markdown options
+	// whenever appearance preferences or system reduce-motion change.
+	// Uses n.Watch so apply runs untracked (applyAppearance reads c.Theme() and
+	// calls c.SetTheme(&t), which would infinitely re-wake an n.Effect).
+	type appearanceKey struct {
+		app    appearanceSnap
+		reduce bool
+	}
+	n.Watch(func() appearanceKey {
+		return appearanceKey{
+			app:    sig.appearanceSig.Get(),
+			reduce: c.Preferences().ReduceMotion,
+		}
+	}, func(next, _ appearanceKey) {
 		prefs := m.Preferences.Normalized()
+		v.reduceMotion = next.reduce || prefs.ReduceMotion
 		v.applyAppearance(prefs)
-		v.reduceMotion = c.Preferences().ReduceMotion || prefs.ReduceMotion
 		v.md.Theme = replyTheme(prefs)
 		v.md.TableExportCSV = v.exportMarkdownTableCSV
 		v.bindMarkdownLinks(&v.md)
@@ -587,21 +682,40 @@ func (v *View) View() {
 	})
 
 	// Reconcile non-streaming shell lifecycle when structural signals change.
-	n.Effect(func() {
-		sig.route.Get()
-		sig.activeSessionID.Get()
-		sig.secondarySessionID.Get()
-		sig.activeWorkspaceID.Get()
-		sig.activeDeviceID.Get()
-		sig.devicesRev.Get()
-		sig.tailnetRev.Get()
-		sig.archivesRev.Get()
-		sig.schedulesRev.Get()
-		sig.workspaceEditorRev.Get()
-		sig.composerRev.Get()
-		sig.queueRev.Get()
-		sig.overlayRev.Get()
-		sig.feedbackRev.Get()
+	type shellReconcileKey struct {
+		route              string
+		activeSessionID    string
+		secondarySessionID string
+		activeWorkspaceID  string
+		activeDeviceID     string
+		devicesRev         uint64
+		tailnetRev         uint64
+		archivesRev        uint64
+		schedulesRev       uint64
+		workspaceEditorRev uint64
+		composerRev        uint64
+		queueRev           uint64
+		overlayRev         uint64
+		feedbackRev        uint64
+	}
+	n.Watch(func() shellReconcileKey {
+		return shellReconcileKey{
+			route:              sig.route.Get(),
+			activeSessionID:    sig.activeSessionID.Get(),
+			secondarySessionID: sig.secondarySessionID.Get(),
+			activeWorkspaceID:  sig.activeWorkspaceID.Get(),
+			activeDeviceID:     sig.activeDeviceID.Get(),
+			devicesRev:         sig.devicesRev.Get(),
+			tailnetRev:         sig.tailnetRev.Get(),
+			archivesRev:        sig.archivesRev.Get(),
+			schedulesRev:       sig.schedulesRev.Get(),
+			workspaceEditorRev: sig.workspaceEditorRev.Get(),
+			composerRev:        sig.composerRev.Get(),
+			queueRev:           sig.queueRev.Get(),
+			overlayRev:         sig.overlayRev.Get(),
+			feedbackRev:        sig.feedbackRev.Get(),
+		}
+	}, func(_, _ shellReconcileKey) {
 		v.reconcileShellState(c)
 	})
 
@@ -690,17 +804,11 @@ func (v *View) View() {
 	}, func(firstRun bool) {
 		if firstRun {
 			n.Column().Key("welcome-root").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background)).Children(func() {
-				n.Dynamic(func() {
-					sig.welcomeRev.Get()
-					sig.devicesRev.Get()
-					sig.tailnetRev.Get()
-					v.welcomeView(c.Theme())
+				n.DynamicOn(c.Theme, func(th *n.Theme) {
+					v.welcomeView(th)
 				})
 			})
-			n.Dynamic(func() {
-				sig.overlayRev.Get()
-				sig.feedbackRev.Get()
-				th := c.Theme()
+			n.DynamicOn(c.Theme, func(th *n.Theme) {
 				v.directoryDialog(th)
 				v.devicePathFeedback(th)
 			})
@@ -715,7 +823,7 @@ func (v *View) View() {
 		}
 		if f := v.welcome; f != nil && f.step == welcomeDone {
 			dist := size.Peek().Width
-			if c.Preferences().ReduceMotion {
+			if n.Untrack(c.Preferences).ReduceMotion {
 				dist = 0
 			}
 			if dist > 0 {
@@ -739,14 +847,7 @@ func (v *View) View() {
 				return v.devices && v.skillReturn == nil
 			}, func(showDevices bool) {
 				if showDevices {
-					n.Dynamic(func() {
-						sig.devicesRev.Get()
-						sig.tailnetRev.Get()
-						sig.skillsRev.Get()
-						sig.hooksRev.Get()
-						sig.toolsRev.Get()
-						v.deviceView(c.Theme())
-					})
+					v.deviceView(n.Untrack(c.Theme))
 					return
 				}
 
@@ -771,12 +872,13 @@ func (v *View) View() {
 					}
 					return sidebarWidthAnim.Get()
 				}
+				v.sidebarWidthGetter = sidebarWidthFn
 				n.Effect(func() {
 					v.currentSidebarWidth = sidebarWidthFn()
 				})
 
 				// 1. Mount Sidebar ONCE
-				v.sidebar(c.Theme(), sidebarWidthFn, dragWidthSig, resizingSig)
+				v.sidebar(n.Untrack(c.Theme), sidebarWidthFn, dragWidthSig, resizingSig)
 
 				// 2. Main content + inspector area
 				mainRouteFn := func() string {
@@ -804,16 +906,12 @@ func (v *View) View() {
 				n.DynamicOn(mainRouteFn, func(route string) {
 					switch route {
 					case "schedules":
-						n.Dynamic(func() {
-							sig.schedulesRev.Get()
-							sig.devicesRev.Get()
-							v.schedulePage(c.Theme())
+						n.DynamicOn(c.Theme, func(th *n.Theme) {
+							v.schedulePage(th)
 						})
 					case "archives":
-						n.Dynamic(func() {
-							sig.archivesRev.Get()
-							sig.sidebarRev.Get()
-							v.archivePage(c.Theme())
+						n.DynamicOn(c.Theme, func(th *n.Theme) {
+							v.archivePage(th)
 						})
 					case "workspace-editor":
 						n.Column().Key("conversation-pane").Style(style.Height(style.Fill), style.MinWidth(0), style.Grow(1), style.Overflow(style.Clip)).Children(func() {
@@ -833,43 +931,30 @@ func (v *View) View() {
 										}
 									})
 								} else {
-									v.toolbar(c.Theme(), func() bool { return false })
-									n.Dynamic(func() {
-										sig.workspaceEditorRev.Get()
-										sig.toolsRev.Get()
-										sig.hooksRev.Get()
-										sig.skillsRev.Get()
-										v.workspaceSettingsView(c.Theme())
-									})
+									v.toolbar(n.Untrack(c.Theme), func() bool { return false })
+									v.workspaceSettingsView(n.Untrack(c.Theme))
 								}
 							}, false)
 						})
 					case "home":
 						n.Column().Key("conversation-pane").Style(style.Height(style.Fill), style.MinWidth(0), style.Grow(1), style.Overflow(style.Clip)).Children(func() {
-							v.toolbar(c.Theme(), func() bool { return false })
-							v.homeView(c.Theme())
+							v.toolbar(n.Untrack(c.Theme), func() bool { return false })
+							v.homeView(n.Untrack(c.Theme))
 						})
 					default:
 						// "session": mount conversation panes + inspector column independently!
-						v.sessionShell(c.Theme(), sidebarWidthFn)
+						v.sessionShell(n.Untrack(c.Theme), sidebarWidthFn)
 					}
 				})
 
 				// 3. Stationary top-left sidebar toggle + back/forward controls mounted ONCE
-				v.sidebarFixedControls(c.Theme())
+				v.sidebarFixedControls(n.Untrack(c.Theme))
 			})
 		})
 
 		// Global overlays & dialogs mounted ONCE outside main content!
 		v.undoToastOverlay(nil)
-		n.Dynamic(func() {
-			sig.overlayRev.Get()
-			sig.devicesRev.Get()
-			sig.archivesRev.Get()
-			sig.importRev.Get()
-			sig.feedbackRev.Get()
-			sig.sideChatRev.Get()
-			th := c.Theme()
+		n.DynamicOn(c.Theme, func(th *n.Theme) {
 			v.deviceDialogs(th)
 			v.managementDialogs(th)
 			v.archiveDialogs(th)
@@ -1023,6 +1108,22 @@ func (v *View) sessionShell(t *n.Theme, sidebarWidthFn func() float32) {
 	})
 
 	// Inspector column & overlay (isolated from transcript streaming!)
+	limitOnlyFn := func() float32 {
+		limit, _ := limitInlineFn()
+		return limit
+	}
+	inspectorOwnerKeyFn := func() struct {
+		sid       string
+		secondary bool
+	} {
+		return struct {
+			sid       string
+			secondary bool
+		}{
+			sid:       sig.activeSessionID.Get(),
+			secondary: sig.focusSecondary.Get(),
+		}
+	}
 	n.Show(canInspectFn, func() {
 		n.Show(func() bool {
 			_, inline := limitInlineFn()
@@ -1034,19 +1135,18 @@ func (v *View) sessionShell(t *n.Theme, sidebarWidthFn func() float32) {
 				style.NoShrink(true),
 				style.Overflow(style.Clip),
 			).Children(func() {
-				n.Dynamic(func() {
-					sig.inspectorTab.Get()
-					sig.inspectorRev.Get()
-					sig.artideckRev.Get()
-					sig.activeSessionID.Get()
-					sig.focusSecondary.Get()
-					limit, _ := limitInlineFn()
+				n.DynamicOn(inspectorOwnerKeyFn, func(_ struct {
+					sid       string
+					secondary bool
+				}) {
 					owner := v.focusedView()
-					owner.unifiedInspector(c.Theme(), false, panelWidthFn(), limit, availableFn(), openProgressAnim.Get())
+					owner.unifiedInspector(n.Untrack(c.Theme), false, panelWidthFn, limitOnlyFn, availableFn, openProgressAnim.Get)
 					if owner != v {
-						m.InspectorWidth = owner.Model.InspectorWidth
-						m.InspectorLayout = owner.Model.InspectorLayout
-						m.InspectorSplitHeight = owner.Model.InspectorSplitHeight
+						n.Watch(func() uint64 { return sig.inspectorRev.Get() }, func(_, _ uint64) {
+							m.InspectorWidth = owner.Model.InspectorWidth
+							m.InspectorLayout = owner.Model.InspectorLayout
+							m.InspectorSplitHeight = owner.Model.InspectorSplitHeight
+						})
 					}
 				})
 			})
@@ -1056,13 +1156,12 @@ func (v *View) sessionShell(t *n.Theme, sidebarWidthFn func() float32) {
 			_, inline := limitInlineFn()
 			return !inline && inspectorOpenFn()
 		}, func() {
-			n.Dynamic(func() {
-				sig.inspectorTab.Get()
-				sig.inspectorRev.Get()
-				sig.artideckRev.Get()
-				limit, _ := limitInlineFn()
+			n.DynamicOn(inspectorOwnerKeyFn, func(_ struct {
+				sid       string
+				secondary bool
+			}) {
 				owner := v.focusedView()
-				owner.unifiedInspector(c.Theme(), true, panelWidthFn(), limit, availableFn(), 1)
+				owner.unifiedInspector(n.Untrack(c.Theme), true, panelWidthFn, limitOnlyFn, availableFn, func() float32 { return 1 })
 			})
 		})
 
@@ -1116,6 +1215,7 @@ func (v *View) home() {
 	v.searchOpen = false
 	v.signals().branchOpen.Set(false)
 	v.signals().searchOpen.Set(false)
+	v.Sync()
 }
 
 func iconButton(icon *n.SVG, label string) n.Element {
@@ -1131,7 +1231,7 @@ func iconButton(icon *n.SVG, label string) n.Element {
 
 func ghost(label string, radius ...float32) n.Element {
 	c := n.Current()
-	r := c.Theme().Radius
+	r := n.Untrack(c.Theme).Radius
 	if len(radius) > 0 {
 		r = radius[0]
 	}
@@ -1186,9 +1286,14 @@ func (v *View) toolbar(t *n.Theme, switchPane func() bool) {
 		if v.parent == nil {
 			viewportW := size.Get().Width
 			_, _, fixedRight := v.sidebarFixedControlsMetrics(viewportW)
+			root := v.splitRoot()
+			sidebarW := root.currentSidebarWidth
+			if root.sidebarWidthGetter != nil {
+				sidebarW = root.sidebarWidthGetter()
+			}
 			// Keep conversation toolbar content clear of the stationary top-left
 			// sidebar toggle + back/forward controls throughout collapse and expand.
-			if clear := fixedRight + 12 - v.splitRoot().currentSidebarWidth; clear > leftInset {
+			if clear := fixedRight + 12 - sidebarW; clear > leftInset {
 				leftInset = clear
 			}
 		}
@@ -1216,8 +1321,8 @@ func (v *View) toolbar(t *n.Theme, switchPane func() bool) {
 		style.Width(style.Fill),
 		style.Gap(6),
 		style.Align(style.Center),
-		style.Padding(func() style.Edges {
-			return style.Pad(mainWindowTopInset, rightInsetAnim.Get(), mainToolbarBottomInset, leftInsetFn())
+		style.Dynamic(func() style.Attr {
+			return style.Padding(style.Pad(mainWindowTopInset, rightInsetAnim.Get(), mainToolbarBottomInset, leftInsetFn()))
 		}),
 	).DragWindow().Label("会话工具栏")
 
@@ -1228,7 +1333,7 @@ func (v *View) toolbar(t *n.Theme, switchPane func() bool) {
 			sig.activeWorkspaceID.Get()
 			sig.schedulesRev.Get()
 			sig.archivesRev.Get()
-			th := c.Theme()
+			th := n.Untrack(c.Theme)
 			if t != nil {
 				th = t
 			}
@@ -1274,12 +1379,22 @@ func (v *View) toolbar(t *n.Theme, switchPane func() bool) {
 				return
 			}
 			if m.SessionID != "" {
-				progress := v.sessionEntryProgress(m.SessionID, true)
-				headingAttrs := []style.Attr{style.Grow(1), style.MinWidth(0), style.Gap(4), style.Align(style.Center)}
-				if progress < 1 {
-					headingAttrs = append(headingAttrs, style.Opacity(progress), style.Y(4*(1-progress)))
+				sid := m.SessionID
+				initP := v.sessionEntryProgress(sid, true)
+				entryProg := n.NewSignal(initP)
+				if initP < 1 {
+					n.OnFrame(func(f n.Frame) bool {
+						v.frameTime = f.Now
+						p := v.sessionEntryProgress(sid, true)
+						entryProg.Set(p)
+						return p < 1
+					})
 				}
-				heading := n.Row().Key("session-heading:" + m.SessionID).Style(headingAttrs...).Label("会话名称")
+				heading := n.Row().Key("session-heading:" + sid).Style(
+					style.Grow(1), style.MinWidth(0), style.Gap(4), style.Align(style.Center),
+					style.Opacity(entryProg.Get),
+					style.Y(func() float32 { return 4 * (1 - entryProg.Get()) }),
+				).Label("会话名称")
 				heading.Children(func() {
 					if currentSess.ID != "" {
 						v.toolbarWorkspace(th)
@@ -1306,9 +1421,12 @@ func (v *View) toolbar(t *n.Theme, switchPane func() bool) {
 							weight = 500
 						}
 						titleGenerating := v.sessionTitleGenerating(currentSess)
-						titleTip := currentSess.Title
-						if titleGenerating {
-							titleTip = "正在重新生成标题…"
+						rowSig := v.sessionRowSig(currentSess.ID)
+						titleFn := func() string {
+							if s := rowSig.title.Get(); s != "" {
+								return s
+							}
+							return currentSess.Title
 						}
 						titleTrigger := control(6).Style(
 							style.Height(26),
@@ -1316,13 +1434,13 @@ func (v *View) toolbar(t *n.Theme, switchPane func() bool) {
 							style.MinWidth(0),
 							style.Shrink(1),
 							n.Animate(&n.Transition{Animation: n.Animation{Duration: titleAnimation.Duration, Ease: n.EaseOut}, Size: true}),
-						).Label(currentSess.Title).Children(func() {
+						).Label(titleFn).Children(func() {
 							n.Row().Style(style.Gap(4), style.Align(style.Center), style.MinWidth(0)).Children(func() {
-								titleText := n.Text(currentSess.Title).
+								titleText := n.Text(titleFn).
 									Style(style.SingleLine(true), style.MinWidth(0), style.Shrink(1), style.Ellipsis("…"), style.FontSize(13), style.FontWeight(style.Weight(weight))).
 									ContentTransition(n.ContentTransition{Animation: titleAnimation})
 								if titleGenerating {
-									titleText.Tooltip(titleTip)
+									titleText.Tooltip("正在重新生成标题…")
 									shimmer(titleText, th.TextMuted, th.Text, v.sessionTitleRegenStarted(currentSess.ID))
 									serviceSpinner(currentSess.Title, n.Font{Family: th.Font, Size: 12}, style.Palette.TextMuted).Label("正在重新生成标题")
 								} else {
@@ -1396,9 +1514,9 @@ func (v *View) homeView(t *n.Theme) {
 		}
 
 		n.DynamicOn(homeModeFn, func(mode string) {
-			th := c.Theme()
-			if t != nil {
-				th = t
+			th := t
+			if th == nil {
+				th = n.Untrack(c.Theme)
 			}
 			switch mode {
 			case "loading":
@@ -1531,7 +1649,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 
 	stack.Children(func() {
 		v.remoteAttachmentsPanel(t, key)
-		if !home && !v.loadingBlocksComposer() {
+		if !home && !n.Untrack(v.loadingBlocksComposer) {
 			goalShown = v.sessionGoal(t)
 			noticeColor := style.LightDark(style.Hex("#f4f4f4"), style.Hex("#1b1b1b"))
 			sid := m.SessionID
@@ -1560,11 +1678,21 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 		}
 
 		// The queue backplate extends behind the editor's rounded top edge.
-		n.Dynamic(func() {
-			sig.queueRev.Get()
-			v.queueDisclosure(c.Theme())
-		})
+		v.queueDisclosure(t)
+		curDraftKey := func() string {
+			if v.homeSend != nil && m.SessionID == "" {
+				return "home-send-editor:" + v.homeSend.in.OperationID
+			}
+			return m.DraftKey()
+		}
 		binding = v.composerDocument(key)
+		n.Watch(func() [3]uint64 {
+			sid := sig.activeSessionID.Get()
+			return [3]uint64{sig.composerRev.Get(), sig.queueRev.Get(), uint64(len(sid))}
+		}, func(_, _ [3]uint64) {
+			k := curDraftKey()
+			binding = v.composerDocument(k)
+		})
 
 		editID := m.ActiveQueueEdit(m.SessionID).ID
 		if v.composerHeightKey != stackKey {
@@ -1578,22 +1706,73 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 			v.composerHeightUntil = c.Now().Add(360 * time.Millisecond)
 		}
 
-		inputHeightAnim := n.AnimateTo(func() float32 {
-			composerHeightRev.Get()
-			sig.composerRev.Get()
-			shown := v.composerInputHeight
+		editorEmpty := func() bool {
+			return !m.HasDraftContent(curDraftKey()) || (binding != nil && binding.departed != "" && binding.doc.Text().Len() == 0)
+		}
+
+		inputHeightAnim := n.NewAnimated(max(inputHeight, v.composerInputHeight), motionAnimation(180*time.Millisecond))
+		chromeHeightAnim := n.NewAnimated(v.composerChromeHeight, motionAnimation(180*time.Millisecond))
+		v.jumpSteerComposerHeight = func() {
+			if editorEmpty() {
+				inputHeightAnim.Jump(inputHeight)
+			}
+		}
+		n.OnCleanup(func() { v.jumpSteerComposerHeight = nil })
+
+		shouldResize := func() bool {
+			curEdit := m.ActiveQueueEdit(m.SessionID).ID
+			queueResize := c.Now().Before(v.composerHeightUntil) || curEdit != ""
+			return v.composerNaturalHeight > 0 && (queueResize || !c.Preferences().ReduceMotion)
+		}
+
+		syncComposerHeight := func() {
+			curEdit := m.ActiveQueueEdit(m.SessionID).ID
+			if v.composerEditID != curEdit {
+				v.composerEditID = curEdit
+				v.composerHeightUntil = c.Now().Add(360 * time.Millisecond)
+			}
+			queueResize := c.Now().Before(v.composerHeightUntil) || curEdit != ""
+			resize := queueResize || !c.Preferences().ReduceMotion
+			heightAnimation := motionAnimation(180 * time.Millisecond)
+			if queueResize {
+				heightAnimation = n.Animation{Duration: 360 * time.Millisecond, Ease: composerDescentEase}
+			}
+			shownIn := max(inputHeight, v.composerInputHeight)
+			if editorEmpty() {
+				shownIn = inputHeight
+			}
 			if s, h := v.sent, v.homeSend; s != nil && s.steerInputHeight > 0 && s.phase == sentAwaitingRow && s.session == m.SessionID &&
 				h != nil && h.state != domain.OperationIndeterminate && m.Connected && !m.UncertainSubmissions[h.in.OperationID] && !c.Preferences().ReduceMotion {
-				shown = max(shown, s.steerInputHeight)
+				shownIn = max(shownIn, s.steerInputHeight)
 			}
-			return shown
-		}, motionAnimation(180*time.Millisecond))
+			if v.composerNaturalHeight <= 0 || !resize {
+				inputHeightAnim.Jump(shownIn)
+				chromeHeightAnim.Jump(v.composerChromeHeight)
+				return
+			}
+			if chromeHeightAnim.Peek() <= 0 && v.composerChromeHeight > 0 {
+				chromeHeightAnim.Jump(v.composerChromeHeight)
+			} else {
+				chromeHeightAnim.Animate(v.composerChromeHeight, heightAnimation)
+			}
+			if s := v.sent; s != nil && s.steer && !s.queued && s.session == m.SessionID && s.phase == sentAnimating && s.started.Equal(c.Now()) && editorEmpty() {
+				// The list is measuring its end this frame. Give it the
+				// empty editor's height before positioning the new input.
+				inputHeightAnim.Jump(inputHeight)
+			} else {
+				inputHeightAnim.Animate(shownIn, heightAnimation)
+			}
+		}
 
-		chromeHeightAnim := n.AnimateTo(func() float32 {
-			composerHeightRev.Get()
-			sig.composerRev.Get()
-			return v.composerChromeHeight
-		}, motionAnimation(180*time.Millisecond))
+		n.Watch(func() [4]uint64 {
+			sid := sig.activeSessionID.Get()
+			return [4]uint64{composerHeightRev.Get(), sig.composerRev.Get(), sig.queueRev.Get(), v.transcriptRev(sid).Get()}
+		}, func(_, _ [4]uint64) {
+			syncComposerHeight()
+		})
+
+		attachmentHeightFn := func() float32 { return 0 }
+		quoteHeight := float32(0)
 
 		heightFrame := n.Column().Key("composer-height:"+stackKey).Label("消息编辑器").Style(
 			style.Width(style.Fill),
@@ -1603,10 +1782,17 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 			style.BorderColor(style.Palette.Border),
 			style.Radius(16),
 			style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 14, Spread: 0, Color: style.RGBA(0, 0, 0, .04)}),
+			style.Height(func() style.Length {
+				composerHeightRev.Get()
+				sig.queueRev.Get()
+				ch := chromeHeightAnim.Get()
+				if !shouldResize() || ch <= 0 {
+					return style.Auto
+				}
+				return style.Px(ch + max(inputHeight, inputHeightAnim.Get()) + attachmentHeightFn() + quoteHeight)
+			}),
 		)
 
-		attachmentHeight := float32(0)
-		quoteHeight := float32(0)
 		if !home {
 			v.loadingComposerFrame(heightFrame)
 		}
@@ -1616,6 +1802,14 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 				style.Width(style.Fill),
 				style.Padding(10, 14, 8, 6),
 				style.Gap(4),
+				style.Dynamic(func() style.Attr {
+					composerHeightRev.Get()
+					sig.queueRev.Get()
+					if shouldResize() {
+						return style.Of(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0))
+					}
+					return style.Of()
+				}),
 			)
 			v.loadingComposerContent(composer, home)
 			composer.Children(func() {
@@ -1632,7 +1826,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 				v.contextCommandNotice(t)
 				if !waiting {
 					quoteHeight = v.draftQuoteTray(t, key)
-					attachmentHeight = v.draftAttachmentStrip(t)
+					attachmentHeightFn = v.draftAttachmentStripReactive(t, key, 4)
 				}
 				n.Column().Key("composer-input-space").Style(
 					style.Height(func() style.Length { return style.Px(max(inputHeight, inputHeightAnim.Get())) }),
@@ -1660,9 +1854,9 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 					if suggestion != "" {
 						placeholder = suggestion
 					}
-					th := c.Theme()
-					if t != nil {
-						th = t
+					th := t
+					if th == nil {
+						th = n.Untrack(c.Theme)
 					}
 					options := richtext.EditorOptions{
 						Label:           v.composerLabel(),
@@ -1676,7 +1870,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 						ExactLineHeight: true,
 						Theme:           &richtext.Theme{Muted: subtle(th), Selection: editorSelection(th), Padding: [2]float32{textInset, 0}},
 					}
-					options.ReadOnly = waiting || !home && v.loadingBlocksComposer()
+					options.ReadOnly = waiting || !home && n.Untrack(v.loadingBlocksComposer)
 					acceptSuggestion := func() bool {
 						if suggestion == "" || binding.doc.Composing() || strings.TrimSpace(binding.doc.Text().String()) != "" {
 							return false
@@ -1712,6 +1906,11 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 							v.Sync()
 							return true
 						}
+						if keyCode == n.KeyEscape && mods == 0 && !binding.doc.Composing() && v.findState().mode != findClosed {
+							v.closeConversationFind()
+							v.Sync()
+							return true
+						}
 						if keyCode != n.KeyEnter {
 							return false
 						}
@@ -1740,61 +1939,136 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 						}
 						return ok
 					}
-					if s := v.sent; s != nil && s.source.W > 0 && s.session == m.SessionID && !s.queued && !home && !c.Preferences().ReduceMotion {
+					if s := v.sent; s != nil && s.source.W > 0 && s.session == m.SessionID && !s.queued && !home && !n.Untrack(c.Preferences).ReduceMotion {
 						options.Theme.Muted = subtle(th).Alpha(s.progress())
 					}
 
-					n.Column().Key(inputKey).Style(
-						style.Position(style.Absolute),
-						style.Left(0),
-						style.Right(0),
-						style.Bottom(0),
-						style.Height(func() style.Length { return style.Px(max(inputHeight, inputHeightAnim.Get())) }),
-						style.Overflow(style.Clip),
-						fadeStyle(180*time.Millisecond),
-					).Children(func() {
-						ed := richtext.EditorBase(binding.doc, options).
-							Key("editor").
-							FocusRing(false).
-							Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.MinHeight(inputHeight))
-						ed.OnChange(func() {
-							v.publishComposer(key, binding)
-							v.syncMention(composerInput{Element: ed, binding: binding}, binding.doc.Text().String())
-							v.bump(sig.composerRev, sig.mentionRev)
-						})
-						input = composerInput{Element: ed, binding: binding}
+					var ed n.Element
+					options.OnChange = func() {
+						k := curDraftKey()
+						v.publishComposer(k, binding)
+						v.syncMention(composerInput{Element: ed, binding: binding}, binding.doc.Text().String())
+						v.bump(sig.composerRev, sig.mentionRev)
+					}
 
-						if suggestion != "" && !waiting {
-							hint := controlFeedback(
-								n.ButtonBase().Key("accept-prompt-suggestion").Style(
-									style.Position(style.Absolute),
-									style.Right(textInset),
-									style.Top(1),
-									style.Padding(1, 6),
-									style.Background(style.Palette.Surface),
-									style.BorderWidth(1),
-									style.BorderColor(style.Palette.Border),
-									style.Radius(4),
-									fadeStyle(120*time.Millisecond),
-								).Label("按 Tab 采纳建议").Tooltip("按 Tab 采纳建议输入"),
-								4,
-							)
-							hint.Children(func() {
-								n.Text("Tab").Style(
-									style.Font(v.Model.Preferences.CodeFont),
-									style.FontSize(transcriptCaptionSize),
-									style.FixedLineHeight(16),
-									style.TextColor(style.Palette.TextMuted),
-								)
-							})
-							hint.OnClick(func() {
-								acceptSuggestion()
-								input.Focus()
-							})
+					n.DynamicOn(func() string {
+						sig.activeSessionID.Get()
+						sig.composerRev.Get()
+						sig.queueRev.Get()
+						ed := m.ActiveQueueEdit(m.SessionID)
+						return curDraftKey() + ":" + ed.ID + ":" + ed.Token
+					}, func(_ string) {
+						activeKey := curDraftKey()
+						activeEdit := m.ActiveQueueEdit(m.SessionID).ID
+						activeInputKey := "input"
+						if activeEdit != "" {
+							activeInputKey += ":edit:" + activeEdit
 						}
+						activeBinding := v.composerDocument(activeKey)
+						binding = activeBinding
+						opts := options
+						activeWaiting := v.homeSend != nil && m.SessionID == ""
+						opts.ReadOnly = activeWaiting || !home && n.Untrack(v.loadingBlocksComposer)
+						opts.OnKey = func(keyCode n.Key, mods n.Modifiers) bool {
+							if keyCode == n.KeyV && mods == (n.Cmd|n.Shift) {
+								v.pastePlainOnce = true
+								return false
+							}
+							k := composerKey{Key: keyCode, Mods: mods, binding: activeBinding}
+							v.publishComposer(activeKey, activeBinding)
+							if v.mentionKey(k) {
+								v.Sync()
+								return true
+							}
+							if keyCode == n.KeyTab && mods == 0 && acceptSuggestion() {
+								return true
+							}
+							if keyCode == n.KeyEscape && mods == 0 && m.ActiveQueueEdit(m.SessionID).ID != "" && v.pendingQueueCommand(m.SessionID) == nil && !activeBinding.doc.Composing() {
+								v.cancelQueuedEdit()
+								v.Sync()
+								return true
+							}
+							if keyCode == n.KeyEscape && mods == 0 && !activeBinding.doc.Composing() && v.findState().mode != findClosed {
+								v.closeConversationFind()
+								v.Sync()
+								return true
+							}
+							if keyCode != n.KeyEnter {
+								return false
+							}
+							bind := composerBinding(mods)
+							if bind == m.Preferences.Shortcuts.Newline {
+								return false
+							}
+							if bind == m.Preferences.Shortcuts.Send || bind == m.Preferences.Shortcuts.Steer {
+								if m.HasDraftContent(activeKey) {
+									v.sendMessage(bind == m.Preferences.Shortcuts.Steer)
+									v.Sync()
+								}
+							}
+							return true
+						}
+						opts.OnChange = func() {
+							v.publishComposer(activeKey, activeBinding)
+							v.syncMention(composerInput{Element: ed, binding: activeBinding}, activeBinding.doc.Text().String())
+							v.bump(sig.composerRev, sig.mentionRev)
+						}
+						n.Column().Key(activeInputKey).Style(
+							style.Position(style.Absolute),
+							style.Left(0),
+							style.Right(0),
+							style.Bottom(0),
+							style.Height(func() style.Length { return style.Px(max(inputHeight, inputHeightAnim.Get())) }),
+							style.Overflow(style.Clip),
+							fadeStyle(180*time.Millisecond),
+						).Children(func() {
+							ed = richtext.EditorBase(activeBinding.doc, opts).
+								Key("editor").
+								FocusRing(false).
+								Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.MinHeight(inputHeight))
+							input = composerInput{Element: ed, binding: activeBinding}
+							if v.focusComposer && (home || !n.Untrack(v.loadingBlocksComposer)) {
+								input.Focus()
+								v.focusComposer = false
+							}
+							input.DrawOver(func(_ *n.Painter, r n.Rect) {
+								v.inputBounds = r
+								v.inputBounds.X += textInset
+								v.inputBounds.W = max(0, v.inputBounds.W-2*textInset)
+							})
+
+							if suggestion != "" && !activeWaiting {
+								hint := controlFeedback(
+									n.ButtonBase().Key("accept-prompt-suggestion").Style(
+										style.Position(style.Absolute),
+										style.Right(textInset),
+										style.Top(1),
+										style.Padding(1, 6),
+										style.Background(style.Palette.Surface),
+										style.BorderWidth(1),
+										style.BorderColor(style.Palette.Border),
+										style.Radius(4),
+										fadeStyle(120*time.Millisecond),
+									).Label("按 Tab 采纳建议").Tooltip("按 Tab 采纳建议输入"),
+									4,
+								)
+								hint.Children(func() {
+									n.Text("Tab").Style(
+										style.Font(v.Model.Preferences.CodeFont),
+										style.FontSize(transcriptCaptionSize),
+										style.FixedLineHeight(16),
+										style.TextColor(style.Palette.TextMuted),
+									)
+								})
+								hint.OnClick(func() {
+									acceptSuggestion()
+									input.Focus()
+								})
+							}
+						})
 					})
 
-					if v.focusComposer && (home || !v.loadingBlocksComposer()) {
+					if v.focusComposer && (home || !n.Untrack(v.loadingBlocksComposer)) {
 						input.Focus()
 						v.focusComposer = false
 					}
@@ -1812,11 +2086,17 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 					v.publishComposer(key, binding)
 					draft = m.Drafts[key]
 					v.diffCommentInputHover(th, input)
-					v.syncMention(input, binding.doc.Text().String())
-					n.Dynamic(func() {
-						sig.mentionRev.Get()
-						v.mentionPopup(c.Theme(), heightFrame, input)
+					v.syncMention(input, n.Untrack(binding.doc.Text).String())
+					n.Watch(func() [4]uint64 {
+						return [4]uint64{sig.composerRev.Get(), sig.sidebarRev.Get(), sig.findRev.Get(), sig.sessionLoadRev.Get()}
+					}, func(_, _ [4]uint64) {
+						v.syncMention(input, n.Untrack(binding.doc.Text).String())
+						if v.focusComposer && (home || !n.Untrack(v.loadingBlocksComposer)) {
+							input.Focus()
+							v.focusComposer = false
+						}
 					})
+					v.mentionPopup(n.Untrack(c.Theme), heightFrame, input)
 				})
 
 				n.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
@@ -1834,7 +2114,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 						inlineIconTextDyn(shieldIcon, func() string {
 							sig.composerRev.Get()
 							return m.PermissionName(m.Config().Permission)
-						}, n.Font{Family: c.Theme().Font, Size: 12, Weight: 400}, 13, 6, style.Palette.TextMuted)
+						}, n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 400}, 13, 6, style.Palette.TextMuted)
 					})
 					v.choiceMenuDyn(t, "permission:"+key, permission, func() []menuChoice {
 						curCfg := m.Config()
@@ -1876,11 +2156,17 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 						sig.composerRev.Get()
 						sig.queueRev.Get()
 						sig.bannerRev.Get()
-						curDraft := m.Drafts[key]
+						sig.activeSessionID.Get()
+						curKey := m.DraftKey()
+						if v.homeSend != nil && m.SessionID == "" {
+							curKey = "home-send-editor:" + v.homeSend.in.OperationID
+						}
+						curBinding := v.composerDocument(curKey)
+						curDraft := m.Drafts[curKey]
 						curStopped := v.sessionStopInFlight(m.SessionID)
 						curActive := m.Active()
-						empty := strings.TrimSpace(curDraft) == "" && len(m.Attachments[key]) == 0 && len(m.DraftSkills[key]) == 0
-						if binding.departedToQueue && !binding.departedEdited {
+						empty := strings.TrimSpace(curDraft) == "" && len(m.Attachments[curKey]) == 0 && len(m.DraftSkills[curKey]) == 0
+						if curBinding.departedToQueue && !curBinding.departedEdited {
 							empty = true
 						}
 						icon := arrow
@@ -1950,7 +2236,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 						n.DynamicOn(func() string { return readSendSnap().iconKey }, func(_ string) {
 							snap := n.Untrack(readSendSnap)
 							morphScale := float32(.82)
-							if c.Preferences().ReduceMotion {
+							if n.Untrack(c.Preferences).ReduceMotion {
 								morphScale = 1
 							}
 							attrs := []style.Attr{
@@ -1977,7 +2263,8 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 						if snap.canStop {
 							v.interrupt()
 						} else {
-							v.publishComposer(key, binding)
+							k := curDraftKey()
+							v.publishComposer(k, binding)
 							v.submit()
 						}
 						v.Sync()
@@ -1996,9 +2283,10 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 					}
 				}
 				if v.composerHeightKey == stackKey {
-					shownIn := inputHeightAnim.Peek()
-					chrome := r.H + 2 - shownIn - attachmentHeight - quoteHeight
-					v.composerNaturalHeight = chrome + v.composerInputHeight + attachmentHeight + quoteHeight
+					shownIn := max(inputHeight, inputHeightAnim.Peek())
+					attH := n.Untrack(attachmentHeightFn)
+					chrome := r.H + 2 - shownIn - attH - quoteHeight
+					v.composerNaturalHeight = chrome + v.composerInputHeight + attH + quoteHeight
 					if math.Abs(float64(v.composerChromeHeight-chrome)) > .5 {
 						v.composerChromeHeight = chrome
 						changed = true
@@ -2162,7 +2450,8 @@ func (v *View) runControl(t *n.Theme, key string, _ domain.RunConfig) {
 			meta := readRunMeta()
 			ready, cfg, missingHarness, summary := meta.ready, meta.cfg, meta.missingHarness, meta.summary
 			descriptor := ready.Descriptor()
-			font := n.Font{Family: c.Theme().Font, Size: 12, Weight: 400}
+			th := c.Theme()
+			font := n.Font{Family: th.Font, Size: 12, Weight: 400}
 			model := cfg.Model
 			if model == "" {
 				model = "选择模型"
@@ -2175,7 +2464,7 @@ func (v *View) runControl(t *n.Theme, key string, _ domain.RunConfig) {
 				text += " · " + cfg.Effort
 			}
 			n.Row().Style(style.MinWidth(0), style.Gap(6), style.Align(style.Center)).Children(func() {
-				renderColoredHarnessIcon(c.Theme(), descriptor.Icon, 18)
+				renderColoredHarnessIcon(th, descriptor.Icon, 18)
 				n.RichText(func() {
 					n.Text(model).Style(style.TextColor(modelColorAnim.Get))
 					n.Text(strings.TrimPrefix(text, model))
@@ -2197,6 +2486,16 @@ func (v *View) runControl(t *n.Theme, key string, _ domain.RunConfig) {
 				}
 			})
 		})
+	})
+
+	n.Watch(func() uint64 { return sig.composerRev.Get() + sig.overlayRev.Get() }, func(_, _ uint64) {
+		if v.runMenu != phaseSig.Peek() {
+			phaseSig.Set(v.runMenu)
+		}
+		wantOpen := v.runMenu != runMenuClosed
+		if wantOpen != openSig.Peek() {
+			openSig.Set(wantOpen)
+		}
 	})
 
 	trigger.OnClick(func() {
@@ -2426,12 +2725,29 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 
 	// Mount transcript, toolbar, find bar, and dock independently so streaming
 	// prose updates only streamItemSig and NEVER rebuilds the toolbar, dock, or sidebar!
+	// Keep the transcript view key stable across homeSend adopting its newly
+	// created session ID and later clearing v.homeSend on confirmation.
+	var stickyHomeKey, stickyHomeSession string
 	sidFn := func() string {
-		sig.activeSessionID.Get()
-		return v.homeSendKey(m.SessionID)
+		cur := sig.activeSessionID.Get()
+		k := v.homeSendKey(cur)
+		if h := v.homeSend; h != nil && h.in.SessionID == "" {
+			stickyHomeKey = k
+			if cur != "" {
+				stickyHomeSession = cur
+			}
+			return k
+		}
+		if stickyHomeKey != "" && cur != "" && cur == stickyHomeSession {
+			return stickyHomeKey
+		}
+		stickyHomeKey, stickyHomeSession = "", ""
+		return k
 	}
 
-	var dock n.Element
+	var dockEl n.Element
+	var activeHistory *n.ListElement[transcriptListItem, string]
+	var activeState *transcriptList
 
 	// 1. Virtualized Transcript List (rebuilt ONLY on session switch or structural transcriptRev)
 	n.DynamicOn(sidFn, func(viewKey string) {
@@ -2442,6 +2758,9 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				h.list = newTranscriptList()
 			}
 			state = h.list
+			if sid != "" {
+				v.lists[sid] = h.list
+			}
 		}
 
 		// Snapshot of projected transcript state refreshed when transcriptRev(sid) bumps.
@@ -2453,16 +2772,60 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			hasNewer      bool
 			historyEndRow int
 			items         []transcriptListItem
+			rowByKey      map[string]int
+			rowHash       map[string]uint64
 		}
 
-		var curSnap transcriptSnapshot
 		rowBounds := map[string]n.Rect{}
 
+		curSID := func() string { return sig.activeSessionID.Get() }
+		loadLoop := n.OnFrame(func(_ n.Frame) bool {
+			s := v.sessionLoad
+			if s == nil || s.finished {
+				return false
+			}
+			v.syncSessionLoading()
+			return v.sessionLoad == s && !s.finished
+		})
+		loadLoop.Stop()
+		v.sessionLoadLoop = loadLoop
+		n.OnCleanup(func() {
+			if v.sessionLoadLoop == loadLoop {
+				v.sessionLoadLoop = nil
+			}
+		})
+		v.syncSessionLoading()
+		n.Watch(func() [3]uint64 {
+			sid := curSID()
+			return [3]uint64{v.transcriptRev(sid).Get(), sig.findRev.Get(), uint64(len(sid))}
+		}, func(_, _ [3]uint64) {
+			v.syncSessionLoading()
+		})
+
+		// Keep a single FrameLoop owned by the transcript component (never inside
+		// computeSnap's Memo, which disposes its cleanups on every recomputation).
+		motionLoop := n.OnFrame(func(f n.Frame) bool {
+			v.frameTime = f.Now
+			v.syncSendMotion()
+			v.syncQueuedMotions()
+			v.syncHistoryExit()
+			v.syncSessionStops()
+			v.syncToolStopMotion()
+			v.bump(v.transcriptRev(m.SessionID))
+			return v.hasActiveTranscriptMotion()
+		})
+		motionLoop.Stop()
+		ensureMotionTicker := func() {
+			motionLoop.Start()
+		}
+
 		computeSnap := func() transcriptSnapshot {
+			sid := curSID()
 			v.transcriptRev(sid).Get()
 			sig.findRev.Get()
+			return n.Untrack(func() transcriptSnapshot {
+			v.frameTime = c.Now()
 			v.syncPagedHistory()
-			v.syncSessionLoading()
 			v.refreshConversationFind()
 
 			detail := v.homeSendDetail(v.stoppingReplyDetail(m.Details[sid]))
@@ -2560,11 +2923,13 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				}
 				row := rows[i-1]
 				if row.footer != "" {
+					if row.replyBefore == nil {
+						if key := v.toolArrivals.footerKeys[row.footer]; key != "" {
+							return key
+						}
+					}
 					if row.footerAfter != "" {
 						return "reply-after:" + row.footerAfter
-					}
-					if key := v.toolArrivals.footerKeys[row.footer]; key != "" {
-						return key
 					}
 					return "turn-footer:" + row.footer
 				}
@@ -2581,8 +2946,13 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			}
 
 			items := make([]transcriptListItem, historyEndRow+1)
+			rowByKey := make(map[string]int, historyEndRow+1)
+			rowHash := make(map[string]uint64, historyEndRow+1)
 			for i := range items {
-				items[i] = transcriptListItem{key: rowKeyFor(i), idx: i}
+				rk := rowKeyFor(i)
+				items[i] = transcriptListItem{key: rk, idx: i}
+				rowByKey[rk] = i
+				rowHash[rk] = v.hashTranscriptRow(sid, i, rows, detail, turns, hasNewer, historyEndRow)
 			}
 
 			v.positionHistoryTarget(state, rows)
@@ -2592,8 +2962,19 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			v.positionFind(state, rows)
 			v.applyPendingToolReveal(state, rows)
 			v.prefetchHistory(state, rows)
+			if sl := v.sessionLoad; sl != nil && sl.pendingScrollEnd && sl.session == sid && len(rows) > 0 {
+				sl.pendingScrollEnd = false
+				state.ScrollToEnd()
+			}
+			if v.stateEncodeDeferred && !v.toolsAnimating && len(v.toolMotions) == 0 {
+				v.stateEncodeDeferred = false
+				v.queueState()
+			}
+			if v.hasActiveTranscriptMotion() {
+				ensureMotionTicker()
+			}
 
-			snap := transcriptSnapshot{
+			return transcriptSnapshot{
 				detail:        detail,
 				rows:          rows,
 				turns:         turns,
@@ -2601,28 +2982,40 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				hasNewer:      hasNewer,
 				historyEndRow: historyEndRow,
 				items:         items,
+				rowByKey:      rowByKey,
+				rowHash:       rowHash,
 			}
-			curSnap = snap
-			return snap
+			})
 		}
 
+		snapMemo := n.NewMemoFunc(computeSnap, func(a, b transcriptSnapshot) bool { return false })
+
 		listItemsFn := func() []transcriptListItem {
-			return computeSnap().items
+			return snapMemo.Get().items
 		}
 
 		history := n.List(listItemsFn, func(it transcriptListItem) string { return it.key }, func(it transcriptListItem, _ n.ListRow) {
-			snap := curSnap
-			row := it.idx
-			th := c.Theme()
-			if t != nil {
-				th = t
-			}
-			rows := snap.rows
-			detail := snap.detail
-			turns := snap.turns
-			projection := snap.projection
-			hasNewer := snap.hasNewer
-			historyEndRow := snap.historyEndRow
+			rk := it.key
+			n.OnCleanup(func() {
+				delete(rowBounds, rk)
+			})
+			n.DynamicOn(func() uint64 {
+				return snapMemo.Get().rowHash[rk]
+			}, func(_ uint64) {
+				snap := snapMemo.Peek()
+				row, ok := snap.rowByKey[rk]
+				if !ok {
+					return
+				}
+				th := t
+				if th == nil {
+					th = n.Untrack(c.Theme)
+				}
+				rows := snap.rows
+				detail := snap.detail
+				turns := snap.turns
+				hasNewer := snap.hasNewer
+				historyEndRow := snap.historyEndRow
 
 			if row == 0 {
 				height := float32(transcriptStartInset)
@@ -2666,20 +3059,37 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 
 			entry := rows[row-1]
 			if entry.toolGap {
-				gap := float32(32 - 8)
 				if row >= 2 {
 					prev := rows[row-2]
 					if prev.toolStatus && v.outgoingSteerTool(prev.toolParent) != nil && prev.toolParent != v.runningGroup {
 						if h := v.outgoingSteerTool(prev.toolParent); h != nil {
-							gap = (32 - 8) * h.fraction(c.Now())
+							pSig := n.NewSignal(h.fraction(c.Now()))
+							if pSig.Peek() < 1 {
+								n.OnFrame(func(f n.Frame) bool {
+									p := h.fraction(f.Now)
+									pSig.Set(p)
+									return p < 1
+								})
+							}
+							n.Column().Style(style.Height(func() style.Length { return style.Px((32 - 8) * pSig.Get()) }))
+							return
 						}
 					} else if prev.toolTitle {
 						if h := v.steerFooterTransition(); h != nil && h.tool != nil && h.tool.inline && h.tool.group == prev.group {
-							gap = (32 - 4) - 4*h.fraction(c.Now())
+							pSig := n.NewSignal(h.fraction(c.Now()))
+							if pSig.Peek() < 1 {
+								n.OnFrame(func(f n.Frame) bool {
+									p := h.fraction(f.Now)
+									pSig.Set(p)
+									return p < 1
+								})
+							}
+							n.Column().Style(style.Height(func() style.Length { return style.Px((32 - 4) - 4*pSig.Get()) }))
+							return
 						}
 					}
 				}
-				n.Column().Style(style.Height(gap))
+				n.Column().Style(style.Height(32 - 8))
 				return
 			}
 
@@ -2773,20 +3183,34 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			if domain.ReasoningSummary(item) && v.outgoingSteerReasoning(item.ID) != nil && v.runningReasoning != item.ID {
 				bottom = 0
 			}
+			var bottomSig *n.Signal[float32]
 			if entry.toolTitle {
 				if motion := v.toolStopTransition(); motion != nil && motion.folded && motion.stop.toolGroup == entry.group {
 					bottom = 4 + 4*motion.fraction(c.Now())
 				}
 				if h := v.steerFooterTransition(); h != nil && h.tool != nil && h.tool.inline && h.tool.group == entry.group {
-					bottom = 4 + 4*h.fraction(c.Now())
+					curFrac := h.fraction(c.Now())
+					bottom = 4 + 4*curFrac
+					if curFrac < 1 {
+						bSig := n.NewSignal(bottom)
+						bottomSig = bSig
+						hh := h
+						n.OnFrame(func(f n.Frame) bool {
+							frac := hh.fraction(f.Now)
+							bSig.Set(4 + 4*frac)
+							return frac < 1
+						})
+					}
 				}
 			}
 			if hasNewer && row == len(rows) && v.historyPage != nil && v.historyPage.error != "" && v.historyPage.readNewer {
 				bottom = 8
+				bottomSig = nil
 			}
 			closingReasoningBody := entry.toolParent != "" && !entry.toolStatus && domain.ReasoningSummary(entry.item) && v.closingStatusMorph(entry.toolParent) && v.leadingReasoningMorphProgress(entry.toolParent, entry.item.ID) >= 0.99
 			if closingReasoningBody {
 				bottom = 0
+				bottomSig = nil
 			}
 			closingStatusTop := float32(0)
 			if entry.toolStatus && v.closingStatusMorph(entry.toolParent) {
@@ -2796,12 +3220,19 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			}
 
 			n.Column().Style(style.Width(style.Fill), style.Padding(0, 18, 0, 18), style.Align(style.Center)).Children(func() {
+				padAttr := style.Padding(closingStatusTop, 0, bottom, 0)
+				if bottomSig != nil {
+					bSig := bottomSig
+					padAttr = style.Dynamic(func() style.Attr {
+						return style.Padding(closingStatusTop, 0, bSig.Get(), 0)
+					})
+				}
 				contentAttrs := []style.Attr{
 					style.Width(style.Fill),
 					style.MinWidth(0),
 					style.MaxWidth(768),
 					style.Gap(8),
-					style.Padding(closingStatusTop, 0, bottom, 0),
+					padAttr,
 					style.Overflow(style.ClipX),
 				}
 				var drawTimeline func(p *n.Painter, r n.Rect)
@@ -2822,21 +3253,36 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 							p.Fill(n.Rect{X: r.X + railX, Y: r.Y + 20, W: 1, H: r.H - 20}, border, 0)
 						}
 					}
-					rowOpacity := entry.opacity
-					if projection != nil {
-						rowOpacity = projection.toolGroupOpacity(entry.toolParent)
+					rowOpacityFn := func() float32 {
+						snapCur := snapMemo.Get()
+						if snapCur.projection != nil {
+							return snapCur.projection.toolGroupOpacity(entry.toolParent)
+						}
+						if rIdx, ok := snapCur.rowByKey[rk]; ok && rIdx > 0 && rIdx-1 < len(snapCur.rows) {
+							return snapCur.rows[rIdx-1].opacity
+						}
+						return entry.opacity
 					}
-					if rowOpacity < 1 {
-						paintOpacity := rowOpacity
+					contentAttrs = append(contentAttrs, style.Opacity(func() float32 {
+						ro := rowOpacityFn()
+						if ro >= 1 {
+							return 1
+						}
 						if closingReasoningBody {
 							if morph, _ := v.activeToolGroupMorph(entry.toolParent); morph != nil {
-								paintOpacity = morph.closingBodyOpacity(v.frameTime)
+								return morph.closingBodyOpacity(c.Now())
 							}
 						}
-						contentAttrs = append(contentAttrs, style.Opacity(paintOpacity))
-						if !v.reduceMotion && !closingReasoningBody {
-							contentAttrs = append(contentAttrs, style.Y(-4*(1-rowOpacity)))
-						}
+						return ro
+					}))
+					if !v.reduceMotion && !closingReasoningBody {
+						contentAttrs = append(contentAttrs, style.Y(func() float32 {
+							ro := rowOpacityFn()
+							if ro >= 1 {
+								return 0
+							}
+							return -4 * (1 - ro)
+						}))
 					}
 				}
 				if (entry.group != "" || entry.toolParent == "" && !entry.restarting) && entry.opacity < 1 {
@@ -2854,16 +3300,58 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				}
 				if entry.footer == "" && entry.group == "" && (item.Kind == "user" || item.Kind == "assistant" || item.Kind == "command") {
 					content.SelectionItem(item.ID)
+					if item.Kind == "assistant" {
+						content.CopyData(markdown.CopyData)
+						source := "reply"
+						if item.PlanProposal != nil {
+							source = "plan"
+						}
+						v.observeQuoteSelection(content, item, source)
+					}
 				}
 				v.sentMessagePose(content, item)
 				entryKey := entry.key
 				content.DrawOver(func(_ *n.Painter, r n.Rect) {
+					if b := content.Bounds(); b.W > 0 {
+						r = b
+					}
 					rowBounds[entryKey] = r
 					v.captureFindRowBounds(entryKey, r)
 				})
 				v.historySuffixPose(content, entry)
 				content.Children(func() {
-					if entry.preparing != "" {
+					if v.isLiveOrdinaryFooter(entry, turns) {
+						if entry.restarting {
+							if motion := v.historyExit; motion != nil && motion.visualPhase.IsZero() {
+								motion.visualPhase = c.Now()
+							}
+						}
+						v.liveReplyFooter(th, func() (domain.Turn, string) {
+							curSnap := snapMemo.Get()
+							if rIdx, ok := curSnap.rowByKey[rk]; ok && rIdx > 0 && rIdx-1 < len(curSnap.rows) {
+								curEntry := curSnap.rows[rIdx-1]
+								if curEntry.restarting {
+									if motion := v.historyExit; motion != nil && motion.visualPhase.IsZero() {
+										motion.visualPhase = c.Now()
+									}
+									return domain.Turn{}, "进行中"
+								}
+								if curEntry.preparing != "" {
+									return domain.Turn{}, curEntry.preparing
+								}
+								if curEntry.footer != "" {
+									return curSnap.turns[curEntry.footer], ""
+								}
+							}
+							if entry.restarting {
+								return domain.Turn{}, "进行中"
+							}
+							if entry.preparing != "" {
+								return domain.Turn{}, entry.preparing
+							}
+							return turns[entry.footer], ""
+						})
+					} else if entry.preparing != "" {
 						v.homeSendStatus(th, entry.preparing)
 					} else if entry.restarting {
 						if motion := v.historyExit; motion != nil && motion.visualPhase.IsZero() {
@@ -2885,10 +3373,11 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 					}
 				})
 			})
+			})
 		}).
 			FollowEnd().
 			SkipAnchor(func(i int) bool {
-				snap := curSnap
+				snap := snapMemo.Peek()
 				return i == 0 || i == snap.historyEndRow || snap.hasNewer && i == len(snap.rows)+1 || i > 0 && i <= len(snap.rows) && snap.rows[i-1].toolGap
 			}).
 			Style(
@@ -2898,7 +3387,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				style.Top(0),
 				style.Bottom(0),
 				style.Opacity(func() float32 {
-					v.transcriptRev(sid).Get()
+					v.transcriptRev(curSID()).Get()
 					return v.loadingHistoryOpacity()
 				}),
 			).
@@ -2907,7 +3396,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 		history.Key("history:" + viewKey).
 			ScrollbarInsets(style.Pad(8, 0, 8, 0)).
 			IgnoreInput(func() bool {
-				v.transcriptRev(sid).Get()
+				v.transcriptRev(curSID()).Get()
 				return v.loadingBlocksComposer()
 			}).
 			OnScroll(func(ev n.ScrollEvent) bool {
@@ -2919,7 +3408,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				return false
 			}).
 			VirtualTextSelection(func(key string) (string, bool) {
-				for _, item := range curSnap.detail.Items {
+				for _, item := range snapMemo.Peek().detail.Items {
 					if item.ID == key {
 						if item.Kind == "user" || item.Kind == "command" {
 							return v.messageCopyText(item), true
@@ -2936,25 +3425,30 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			})
 
 		state.attach(history)
+		n.OnCleanup(func() {
+			if state.el == history {
+				state.el = nil
+			}
+		})
 		state.SetEndOverlayRelease(0)
-		if dock.Valid() {
-			state.SetEndOverlay(dock)
+		activeHistory = history
+		activeState = state
+		if dockEl.Valid() && history.Valid() {
+			history.EndOverlay(dockEl)
 		}
-
-		// Conversation outline rail
-		n.Dynamic(func() {
-			v.transcriptRev(sid).Get()
-			if !v.loadingBlocksComposer() {
-				v.conversationOutline(c.Theme(), state, curSnap.rows, curSnap.projection)
+		n.OnCleanup(func() {
+			if activeHistory == history {
+				activeHistory = nil
+				activeState = nil
 			}
 		})
 
-		// Return-to-latest capsule attached above the dock
-		n.Show(func() bool {
-			v.transcriptRev(sid).Get()
-			return !v.loadingBlocksComposer() && dock.Valid()
-		}, func() {
-			v.returnToLatest(t, state, dock)
+		// Conversation outline rail
+		n.Dynamic(func() {
+			snap := snapMemo.Get()
+			if !v.loadingBlocksComposer() {
+				v.conversationOutline(c.Theme(), state, snap.rows, snap.projection)
+			}
 		})
 	})
 
@@ -2990,7 +3484,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 	})
 
 	// 4. Conversation Dock (mounted ONCE, completely isolated from transcript streaming!)
-	dock = n.Column().Key("conversation-dock").Style(
+	dock := n.Column().Key("conversation-dock").Style(
 		style.Position(style.Absolute),
 		style.Left(0),
 		style.Right(0),
@@ -2999,29 +3493,51 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 		style.Align(style.Center),
 		style.Gap(8),
 	).Label("会话底部面板")
+	dockEl = dock
+	if activeHistory != nil && activeHistory.Valid() && dock.Valid() {
+		activeHistory.EndOverlay(dock)
+	}
+	// Return-to-latest capsule attached above the dock
+	n.DynamicOn(sidFn, func(_ string) {
+		n.Show(func() bool {
+			v.transcriptRev(sig.activeSessionID.Get()).Get()
+			return !v.loadingBlocksComposer() && activeState != nil && dock.Valid()
+		}, func() {
+			v.returnToLatest(t, activeState, dock)
+		})
+	})
 	var goalDock bool
 	dock.Children(func() {
-		n.Dynamic(func() {
-			sig.bannerRev.Get()
-			sig.feedbackRev.Get()
-			v.notice(c.Theme())
-		})
-		n.Dynamic(func() {
-			sig.requestsRev.Get()
-			sig.activeSessionID.Get()
-			v.pending(c.Theme(), m.Details[m.SessionID])
-		})
+		v.notice(n.Untrack(c.Theme))
+		v.pending(n.Untrack(c.Theme), m.Details[m.SessionID])
 		n.Dynamic(func() {
 			sig.sideChatRev.Get()
 			sig.activeSessionID.Get()
 			v.sideChatDocked(c.Theme())
 		})
-		n.DynamicOn(func() string {
+		n.DynamicOn(func() struct {
+			key     string
+			dark    bool
+			blocked bool
+		} {
 			sig.activeSessionID.Get()
 			sig.queueRev.Get()
-			return v.homeSendKey(m.SessionID) + ":" + m.ActiveQueueEdit(m.SessionID).ID
-		}, func(_ string) {
-			goalDock = v.composer(c.Theme(), false)
+			sig.sessionLoadRev.Get()
+			return struct {
+				key     string
+				dark    bool
+				blocked bool
+			}{
+				key:     v.homeSendKey(m.SessionID),
+				dark:    c.Theme().Dark,
+				blocked: v.loadingBlocksComposer(),
+			}
+		}, func(_ struct {
+			key     string
+			dark    bool
+			blocked bool
+		}) {
+			goalDock = v.composer(n.Untrack(c.Theme), false)
 		})
 	})
 	dock.Draw(func(p *n.Painter, r n.Rect) {
@@ -3033,24 +3549,30 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 		}
 		p.Fill(n.Rect{X: r.X, Y: r.Y + r.H, W: width, H: 8}, bg, 0)
 	})
-	dock.DrawOver(func(_ *n.Painter, r n.Rect) {
-		if math.Abs(float64(v.dockHeight-r.H)) > .5 {
-			v.dockHeight = r.H
+	dockSize := dock.Size()
+	n.Watch(dockSize.Get, func(sz, _ n.Size) {
+		if math.Abs(float64(v.dockHeight-sz.Height)) > .5 {
+			v.dockHeight = sz.Height
 			v.bump(sig.overlayRev)
 		}
 	})
-	if st := v.lists[m.SessionID]; st != nil {
-		st.SetEndOverlay(dock)
-	}
 
-	n.Dynamic(func() {
-		v.transcriptRev(m.SessionID).Get()
-		v.sessionLoadingOverlay(c.Theme())
+	n.DynamicOn(c.Theme, func(th *n.Theme) {
+		v.sessionLoadingOverlay(th)
 	})
 }
 
 func (v *View) item(t *n.Theme, item domain.Item) {
 	v.itemWithTitle(t, item, nil)
+}
+
+func (v *View) itemReactive(t *n.Theme, itemFn func() domain.Item) {
+	initItem := n.Untrack(itemFn)
+	if (initItem.Kind == "tool" && !commandItem(initItem)) || initItem.Kind == "activity" {
+		v.activityItemLive(t, itemFn)
+		return
+	}
+	v.itemWithTitle(t, initItem, nil)
 }
 
 func (v *View) itemWithTitle(t *n.Theme, item domain.Item, titleInfo *conversationui.ToolTitleInfo) {
@@ -3097,7 +3619,8 @@ func (v *View) itemWithTitle(t *n.Theme, item domain.Item, titleInfo *conversati
 			key := v.commandOutputKey(item.ID, "")
 			display := conversationui.CommandOutputTextFor(item, titleInfo)
 			hasBody := commandHasBodyText(item, display)
-			heading := v.activityHeading(t, item, v.Model.Collapsed[key], hasBody, titleInfo)
+			openSig := v.disclosureOpenSig(key, hasBody && !v.Model.Collapsed[key])
+			heading := v.activityHeadingReactive(t, item, openSig, hasBody, titleInfo)
 			rowIdx := v.currentTranscriptRow
 			heading.OnClick(func() {
 				if !hasBody {
@@ -3107,6 +3630,7 @@ func (v *View) itemWithTitle(t *n.Theme, item domain.Item, titleInfo *conversati
 					list.KeepRowWithinContent(rowIdx, heading.Bounds().Y-list.el.Bounds().Y)
 				}
 				v.Model.Collapsed[key] = !v.Model.Collapsed[key]
+				v.setDisclosureOpen(key, hasBody && !v.Model.Collapsed[key])
 				v.bump(v.transcriptRev(v.Model.SessionID))
 			})
 			v.commandOutputWithText(t, item, heading, display, hasBody)
@@ -3125,6 +3649,124 @@ func (v *View) itemWithTitle(t *n.Theme, item domain.Item, titleInfo *conversati
 
 func (v *View) turnFooter(t *n.Theme, turn domain.Turn) {
 	v.replyFooter(t, turn, "")
+}
+
+// turnFooterReactive mounts a reply footer whose status changes crossfade
+// cleanly and whose late usage / timestamp reports blend in place without
+// remounting the summary row.
+func (v *View) turnFooterReactive(t *n.Theme, turnFn func() domain.Turn) {
+	c := n.Current()
+	stateKey := func() string {
+		turn := turnFn()
+		st := string(turn.Status)
+		if (turn.Status == "running" || turn.Status == "starting") && !v.currentPresentationConnected() {
+			st = "disconnected"
+		}
+		if st == "starting" {
+			st = "running"
+		}
+		return turn.ID + ":" + st + ":" + turn.StopReason
+	}
+	frame := n.Column().Key("reply-footer-host").Label("回复信息").Style(style.Width(style.Fill), style.MinHeight(24), style.Overflow(style.Clip))
+	frame.Children(func() {
+		n.DynamicOn(stateKey, func(_ string) {
+			initTurn := n.Untrack(turnFn)
+			replySummary := initTurn.ID != "" && (initTurn.Status == domain.ExecutionCompleted || initTurn.Status == domain.ExecutionInterrupted || initTurn.Status == domain.ExecutionAbandoned)
+			if !replySummary {
+				v.replyFooter(t, initTurn, "")
+				return
+			}
+			row := replyFooterRow(string(initTurn.Status))
+			if initTurn.Status != domain.ExecutionInterrupted {
+				row.Style(fadeStyle(180 * time.Millisecond))
+			}
+			row.Children(func() {
+				label := string(initTurn.Status)
+				switch initTurn.Status {
+				case "interrupted":
+					label = "已停止"
+				case "abandoned":
+					label = "已结束 · 结果未确认"
+				}
+				v.replyFooterSummaryReactive(t, turnFn, label)
+			})
+		})
+	})
+	_ = c
+}
+
+func (v *View) replyFooterSummaryReactive(t *n.Theme, turnFn func() domain.Turn, label string) {
+	c := n.Current()
+	initTurn := n.Untrack(turnFn)
+	copiedSig := n.NewSignal(false)
+	var copyTimerCancel func()
+	n.OnCleanup(func() {
+		if copyTimerCancel != nil {
+			copyTimerCancel()
+		}
+	})
+	copyBtn := n.ButtonBase().Key("copy-reply:"+initTurn.ID).
+		Style(style.Width(messageFooterActionWidth), style.Height(24), style.Justify(style.Start), textHoverStyle(style.Palette.TextMuted)).
+		Label("复制回复").
+		Tooltip(func() string {
+			if copiedSig.Get() {
+				return "已复制"
+			}
+			return "复制回复"
+		})
+	copyBtn.OnClick(func() {
+		items := v.stoppingReplyDetail(v.Model.Details[v.Model.SessionID]).Items
+		if text := messageReplyText(items, initTurn.ID, ""); text != "" {
+			c.WriteClipboard(text)
+			copiedSig.Set(true)
+			if copyTimerCancel != nil {
+				copyTimerCancel()
+			}
+			copyTimerCancel = c.After(2*time.Second, func() {
+				copyTimerCancel = nil
+				copiedSig.Set(false)
+			})
+		}
+	})
+	copyBtn.Children(func() {
+		font := n.Font{Family: n.Untrack(c.Theme).Font, Size: 11, Weight: 400}
+		n.Show(copiedSig, func() {
+			inlineSymbol(footerCheckIcon, "回复", font, 14, style.Palette.TextMuted)
+		}, func() {
+			inlineSymbol(footerCopyIcon, "回复", font, 14, style.Palette.TextMuted)
+		})
+	})
+
+	endedFn := func() (string, string) {
+		if endedAt := turnFn().CompletedAt; endedAt != nil {
+			local := endedAt.Local()
+			return local.Format("15:04"), local.Format("2006-01-02 15:04:05")
+		}
+		return "—", "结束时间未知"
+	}
+	endedField := n.Text(func() string { s, _ := endedFn(); return s }).
+		Label(func() string { s, _ := endedFn(); return "结束时间：" + s }).
+		Tooltip(func() string { _, exact := endedFn(); return exact }).
+		Style(style.FontFeatures("tnum"), style.FontSize(11), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
+	if initTurn.Status != domain.ExecutionInterrupted {
+		endedField.ContentTransition(n.ContentTransition{Numeric: true, Animation: motionAnimation(180 * time.Millisecond)})
+	}
+	if initTurn.Status != domain.ExecutionCompleted && initTurn.StopReason == "" {
+		n.Text(label).Label("回复状态："+label).
+			Style(style.FontSize(11), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).
+			ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+	}
+	durField := n.Text(func() string {
+		if elapsed := turnFn().DurationMS; elapsed != nil {
+			seconds := *elapsed / 1000
+			return fmt.Sprintf("用时 %d分%d秒", seconds/60, seconds%60)
+		}
+		return "用时 —"
+	}).Style(style.FontFeatures("tnum"), style.FontSize(11), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
+	if initTurn.Status != domain.ExecutionInterrupted {
+		durField.ContentTransition(n.ContentTransition{Numeric: true, Animation: motionAnimation(180 * time.Millisecond)})
+	}
+	v.turnUsageSummaryReactive(t, turnFn, initTurn.Status != domain.ExecutionInterrupted, true)
 }
 
 // Receipt and turn status share their full native subtree, so hydration can
@@ -3166,9 +3808,28 @@ func (v *View) replyFooter(t *n.Theme, turn domain.Turn, preparing string) {
 	waiting := activity.sending == "" && turn.Status.Active() && connected && activity.waiting
 
 	if h := v.steerFooterTransition(); h != nil && h.toolOnly && h.turn == turn.ID && turn.Status.Active() && !delegated && !waiting {
-		p := h.fraction(c.Now())
-		height := 24 * p
-		frame.Style(style.MinHeight(0), style.Height(height)).Children(func() {
+		pSig := n.NewSignal(h.fraction(c.Now()))
+		glideSig := n.NewSignal(h.glideFraction(c.Now()))
+		sid := v.Model.SessionID
+		hh := h
+		if pSig.Peek() < 1 || glideSig.Peek() < 1 {
+			n.OnFrame(func(f n.Frame) bool {
+				hh.startAt(f.Now)
+				p := hh.fraction(f.Now)
+				g := hh.glideFraction(f.Now)
+				pSig.Set(p)
+				glideSig.Set(g)
+				if p >= 1 && g >= 1 {
+					v.bump(v.transcriptRev(sid))
+					return false
+				}
+				return true
+			})
+		}
+		frame.Style(
+			style.MinHeight(0),
+			style.Height(func() style.Length { return style.Px(24 * pSig.Get()) }),
+		).Children(func() {
 			n.Column().Key("natural-content").Style(style.Width(style.Fill), style.NoShrink(true), style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0)).Children(func() {
 				replyFooterRow("running").Children(func() {
 					fromLabel := ""
@@ -3177,7 +3838,7 @@ func (v *View) replyFooter(t *n.Theme, turn domain.Turn, preparing string) {
 					} else if h.reasoning != nil {
 						fromLabel = h.reasoning.label
 					}
-					v.runningStatusGlide(t, turn, h.glideFraction(c.Now()), h.originY, h.originScrollY, h.originX, fromLabel, nil)
+					v.runningStatusGlideReactive(t, turn, glideSig, h.originY, h.originScrollY, h.originX, fromLabel, nil)
 				})
 			})
 		})
@@ -3190,16 +3851,21 @@ func (v *View) replyFooter(t *n.Theme, turn domain.Turn, preparing string) {
 		state = "running"
 	}
 	if p := v.runningProgress; !delegated && !standaloneCompaction && !waiting && state == "running" && p != nil && p.turn == turn.ID && p.handoff != nil {
-		glidingFromTool := p.handoff.OriginY > 0 && !v.reduceMotion
-		var glideU float32 = 1
+		handoff := p.handoff
+		closing := p.handoffCollapse
+		glidingFromTool := handoff.OriginY > 0 && !v.reduceMotion && handoff.Active(c.Now(), v.reduceMotion)
+		var glideUSig *n.Signal[float32]
 		if glidingFromTool {
-			if p.handoff.Active(c.Now(), v.reduceMotion) {
-				glideU = p.handoff.Fraction(c.Now())
-			} else {
-				glidingFromTool = false
-			}
-		}
-		if !glidingFromTool {
+			glideUSig = n.NewSignal(handoff.Fraction(c.Now()))
+			n.OnFrame(func(f n.Frame) bool {
+				if !handoff.Active(f.Now, v.reduceMotion) {
+					glideUSig.Set(1)
+					return false
+				}
+				glideUSig.Set(handoff.Fraction(f.Now))
+				return true
+			})
+		} else {
 			frame.Style(style.Overflow(style.Clip))
 		}
 		frame.Style(style.Height(24)).Children(func() {
@@ -3209,7 +3875,7 @@ func (v *View) replyFooter(t *n.Theme, turn domain.Turn, preparing string) {
 					n.Animate(&n.Transition{Animation: n.Animation{Duration: steerFooterDuration, Ease: n.EaseOut}, Opacity: true}),
 				).Children(func() {
 					if glidingFromTool {
-						v.runningStatusGlide(t, turn, glideU, p.handoff.OriginY, p.handoff.OriginScrollY, p.handoff.OriginX, p.handoff.Label, p.handoffCollapse)
+						v.runningStatusGlideReactive(t, turn, glideUSig, handoff.OriginY, handoff.OriginScrollY, handoff.OriginX, handoff.Label, closing)
 					} else {
 						v.runningStatus(t, turn)
 					}
@@ -3251,7 +3917,29 @@ func (v *View) replyFooter(t *n.Theme, turn domain.Turn, preparing string) {
 			replacement = v.runningReasoning
 		}
 	}
+	st := v.footerDelegationStateFor(turn.ID)
+	currentDelegatedOwner := func() string {
+		if !delegated || waiting {
+			return ""
+		}
+		if liveEmptyReasoning {
+			return "reasoning:" + v.runningReasoning
+		}
+		if standaloneCompaction {
+			key := activity.compaction
+			if mapped := v.contextRowKeys[v.Model.WorkKey(v.Model.SessionID, key)]; mapped != "" {
+				key = mapped
+			}
+			return "compaction:" + key
+		}
+		return ""
+	}
 	if replacement != "" {
+		st.wasDelegated = true
+		st.delegatedOwner = currentDelegatedOwner()
+		st.glideStart = time.Time{}
+		st.glideOriginY = 0
+		st.glideOriginScrollY = 0
 		remaining := float32(0)
 		if !v.reduceMotion && v.toolArrivals != nil {
 			if arrival := v.toolArrivals.motions[replacement]; arrival != nil {
@@ -3266,19 +3954,120 @@ func (v *View) replyFooter(t *n.Theme, turn domain.Turn, preparing string) {
 		frame.Style(style.Overflow(style.Clip), style.Height(base*remaining))
 		return
 	}
+	if delegated || waiting {
+		st.wasDelegated = true
+		st.delegatedOwner = currentDelegatedOwner()
+		st.glideStart = time.Time{}
+		st.glideOriginY = 0
+		st.glideOriginScrollY = 0
+	}
 
 	duration := 180 * time.Millisecond
 	if interrupted {
 		duration = 0
+	}
+	sameSlotTakeover := false
+	if !delegated && !waiting && st.delegatedOwner != "" {
+		prevOwner := st.delegatedOwner
+		st.delegatedOwner = ""
+		if state == "running" {
+			if rowKey, ok := strings.CutPrefix(prevOwner, "compaction:"); ok {
+				if !v.reduceMotion {
+					st.glideStart = c.Now()
+					st.glideOriginY = v.historyRowBounds[rowKey].Y
+					st.glideOriginScrollY = v.historyScrollY
+					st.glideFromLabel = "正在压缩上下文"
+				} else {
+					sameSlotTakeover = true
+				}
+			} else if id, ok := strings.CutPrefix(prevOwner, "reasoning:"); ok {
+				vanished := true
+				hasBody := false
+				for _, item := range v.Model.Details[v.Model.SessionID].Items {
+					if item.ID == id {
+						if !domain.HistorySpacer(item) {
+							vanished = false
+							hasBody = true
+						}
+						break
+					}
+				}
+				if vanished {
+					sameSlotTakeover = true
+				} else if hasBody {
+					if !v.reduceMotion {
+						st.glideStart = c.Now()
+						st.glideOriginY = v.historyRowBounds[id].Y
+						st.glideOriginScrollY = v.historyScrollY
+						st.glideFromLabel = "正在思考"
+						if v.toolArrivals != nil && v.toolArrivals.standalone != nil {
+							if snap, ok := v.toolArrivals.standalone[id]; ok && snap.label != "" && snap.wasLive {
+								st.glideFromLabel = snap.label
+							}
+						}
+					} else {
+						sameSlotTakeover = true
+					}
+				}
+			}
+		}
+	}
+	if !delegated && !waiting && state == "running" && !st.glideStart.IsZero() {
+		elapsed := c.Now().Sub(st.glideStart)
+		if elapsed < conversationui.IndicatorGlideDuration && !v.reduceMotion {
+			glideStart := st.glideStart
+			originY, originScrollY, fromLabel := st.glideOriginY, st.glideOriginScrollY, st.glideFromLabel
+			u0 := max(0, min(1, float32(elapsed)/float32(conversationui.IndicatorGlideDuration)))
+			glideUSig := n.NewSignal(u0)
+			n.OnFrame(func(f n.Frame) bool {
+				if v.reduceMotion {
+					glideUSig.Set(1)
+					st.glideStart = time.Time{}
+					return false
+				}
+				el := f.Now.Sub(glideStart)
+				if el >= conversationui.IndicatorGlideDuration {
+					glideUSig.Set(1)
+					st.glideStart = time.Time{}
+					return false
+				}
+				glideUSig.Set(max(0, min(1, float32(el)/float32(conversationui.IndicatorGlideDuration))))
+				return true
+			})
+			frame.Style(style.MinHeight(0), style.Height(func() style.Length {
+				return style.Px(24 * n.EaseOut(glideUSig.Get()))
+			})).Children(func() {
+				n.Column().Key("natural-content").Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
+					replyFooterRow("running").Style(
+						style.Exit(style.Opacity(0)),
+						n.Animate(&n.Transition{Animation: n.Animation{Duration: steerFooterDuration, Ease: n.EaseOut}, Opacity: true}),
+					).Children(func() {
+						v.runningStatusGlideReactive(t, turn, glideUSig, originY, originScrollY, 0, fromLabel, nil)
+					})
+				})
+			})
+			return
+		}
+		st.glideStart = time.Time{}
+		st.glideOriginY = 0
+		st.glideOriginScrollY = 0
+		st.glideFromLabel = ""
+		sameSlotTakeover = true
 	}
 	frame.Style(style.Overflow(style.Clip))
 	if turn.Failure != nil && turn.Status == domain.ExecutionFailed {
 		v.turnFailureCard(t, turn)
 	}
 	visible := !delegated && !waiting
-	v.transcriptContentHeight(frame, func() bool { return visible }, visible, duration, func() {
+	initiallyVisible := (!st.wasDelegated || sameSlotTakeover) && visible
+	v.transcriptContentHeight(frame, func() bool { return visible }, initiallyVisible, duration, func() {
 		row := replyFooterRow(state)
-		if !interrupted {
+		if sameSlotTakeover {
+			row.Style(
+				style.Exit(style.Opacity(0)),
+				n.Animate(&n.Transition{Animation: n.Animation{Duration: steerFooterDuration, Ease: n.EaseOut}, Opacity: true}),
+			)
+		} else if !interrupted {
 			row.Style(fadeStyle(180 * time.Millisecond))
 		}
 		row.Children(func() {
@@ -3312,7 +4101,7 @@ func (v *View) replyFooter(t *n.Theme, turn domain.Turn, preparing string) {
 			if replySummary {
 				v.replyFooterSummary(t, turn, nil, label)
 			} else if turn.Status == "running" || turn.Status == "starting" {
-				v.runningStatus(t, turn, false)
+				v.runningStatus(t, turn, sameSlotTakeover)
 			} else {
 				ink := style.Palette.TextMuted
 				if turn.Status == domain.ExecutionFailed {
@@ -3365,6 +4154,32 @@ func (v *View) replyBeforeInputFooter(t *n.Theme, turn domain.Turn, boundary *re
 						v.toolProgressLine(t, tool.label, tool.elapsed, tool.shimmerAt, 1)
 					})
 				}
+			} else if !v.reduceMotion {
+				pSig := n.NewSignal(h.fraction(c.Now()))
+				if pSig.Peek() < 1 {
+					n.OnFrame(func(f n.Frame) bool {
+						p := h.fraction(f.Now)
+						pSig.Set(p)
+						return p < 1
+					})
+				}
+				row.Style(n.LiveOpacity(pSig.Get)).IgnoreInput(true)
+				n.Column().Key("outgoing-running-footer").Style(
+					style.Position(style.Absolute),
+					style.Top(0),
+					style.Left(0),
+					style.Right(0),
+					n.LiveOpacity(func() float32 { return 1 - pSig.Get() }),
+				).IgnoreInput(true).Children(func() {
+					replyFooterRow("outgoing-running").Children(func() {
+						font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
+						statusRow := n.Row().Style(style.Gap(6), style.Align(style.Baseline))
+						statusRow.Children(func() {
+							transcriptStatusDot("进行中", font, t.Success, true, c.Now())
+							n.Text("进行中").Style(style.FontSize(transcriptCaptionSize), style.FixedLineHeight(20), style.SingleLine(true), style.TextColor(style.Palette.TextMuted))
+						})
+					})
+				})
 			} else {
 				row.Style(fadeStyle(steerFooterDuration)).IgnoreInput(true)
 			}
@@ -3437,7 +4252,7 @@ func (v *View) replyFooterSummary(t *n.Theme, turn domain.Turn, boundary *replyB
 			if copied {
 				glyph, tip = footerCheckIcon, "已复制"
 			}
-			inlineSymbol(glyph, "回复", n.Font{Family: c.Theme().Font, Size: 11, Weight: 400}, 14, style.Palette.TextMuted).
+			inlineSymbol(glyph, "回复", n.Font{Family: n.Untrack(c.Theme).Font, Size: 11, Weight: 400}, 14, style.Palette.TextMuted).
 				Label(tip).
 				Style(fadeStyle(100 * time.Millisecond))
 		})
@@ -3445,17 +4260,22 @@ func (v *View) replyFooterSummary(t *n.Theme, turn domain.Turn, boundary *replyB
 
 	forking := boundary == nil && v.historyExit != nil && !v.historyExit.in.Restart && v.historyExit.in.SessionID == v.Model.SessionID &&
 		v.historyExit.anchorKey == "turn-footer:"+turn.ID
-	spinningSig := n.NewSignal(false)
+	initSpinning := false
+	var spinDelay time.Duration
 	if forking && v.historyExit.phase == historyDispatched {
 		delay := v.historyExit.started.Add(350 * time.Millisecond).Sub(c.Now())
 		if delay <= 0 {
-			spinningSig.Set(true)
+			initSpinning = true
 		} else {
-			cancelSpin := c.After(delay, func() {
-				spinningSig.Set(true)
-			})
-			n.OnCleanup(cancelSpin)
+			spinDelay = delay
 		}
+	}
+	spinningSig := n.NewSignal(initSpinning)
+	if spinDelay > 0 {
+		cancelSpin := c.After(spinDelay, func() {
+			spinningSig.Set(true)
+		})
+		n.OnCleanup(cancelSpin)
 	}
 
 	detail := v.Model.Details[v.Model.SessionID]
@@ -3487,7 +4307,7 @@ func (v *View) replyFooterSummary(t *n.Theme, turn domain.Turn, boundary *replyB
 		})
 	}
 	fork.Children(func() {
-		font := n.Font{Family: c.Theme().Font, Size: 11, Weight: 400}
+		font := n.Font{Family: n.Untrack(c.Theme).Font, Size: 11, Weight: 400}
 		n.Show(spinningSig, func() {
 			serviceSpinner("回复", font, style.Palette.TextMuted).Label("正在创建分叉")
 		}, func() {
@@ -3579,6 +4399,7 @@ func (v *View) respond(r domain.PendingRequest, answer domain.Answer) {
 					if current.State == "pending" || current.Kind == "questions" && current.State == "submitting" {
 						state.busy = false
 						state.err = err.Error()
+						v.bump(v.signals().requestsRev)
 					}
 					break
 				}
@@ -3626,6 +4447,7 @@ func (v *View) sendMessage(steer bool) {
 		v.requestGit(true)
 		if v.gitLoading(key) {
 			v.feedbackGitWait = key
+			v.bump(v.signals().branchRev)
 		}
 		return
 	}
@@ -3764,29 +4586,37 @@ func (v *View) do(job app.Job) bool {
 			}
 		}
 		job.Apply = func(model *app.Model, body json.RawMessage, err error) {
-			previous := model.Error
-			if v.parent != nil {
-				model.Error = ""
-			}
-			feedbackCount := len(model.Feedbacks)
-			apply(model, body, err)
-			message := model.Error
-			late := source.session != model.SessionID || source.workspace != model.WorkspaceID
-			if message != "" && message != app.ModelUnavailableMessage && (message != previous || v.parent != nil) {
-				title := actionFailureTitle(job.Method)
-				if len(model.Feedbacks) == feedbackCount && (!v.feedbackErrorCovered(model, source) || late) && (title != "" || !isFeedbackTimeout(message)) {
-					model.ReportFeedback(app.Feedback{ConnectionID: source.connection, SessionID: source.session, WorkspaceID: source.workspace, Title: title, Details: message})
+			run := func() {
+				previous := model.Error
+				if v.parent != nil {
+					model.Error = ""
 				}
-				if source == v.feedbackSource() {
-					v.feedbackObservedError = message
+				feedbackCount := len(model.Feedbacks)
+				apply(model, body, err)
+				message := model.Error
+				late := source.session != model.SessionID || source.workspace != model.WorkspaceID
+				if message != "" && message != app.ModelUnavailableMessage && (message != previous || v.parent != nil) {
+					title := actionFailureTitle(job.Method)
+					if len(model.Feedbacks) == feedbackCount && (!v.feedbackErrorCovered(model, source) || late) && (title != "" || !isFeedbackTimeout(message)) {
+						model.ReportFeedback(app.Feedback{ConnectionID: source.connection, SessionID: source.session, WorkspaceID: source.workspace, Title: title, Details: message})
+					}
+					if source == v.feedbackSource() {
+						v.feedbackObservedError = message
+					}
 				}
+				if v.parent != nil && v.Model.SessionID == source.session {
+					v.Model.Error = model.Error
+				}
+				if v.parent != nil || late {
+					model.Error = previous
+				}
+				v.Sync()
 			}
-			if v.parent != nil && v.Model.SessionID == source.session {
-				v.Model.Error = model.Error
+			if root := v.splitRoot(); root != nil && root.sig != nil && root.sig.uiCtx != nil {
+				root.sig.uiCtx.Batch(run)
+				return
 			}
-			if v.parent != nil || late {
-				model.Error = previous
-			}
+			run()
 		}
 	}
 	return v.Controller.Do(job)
@@ -3813,6 +4643,6 @@ func raised(t *n.Theme) style.Color {
 
 func questionBodyHeight() float32 {
 	c := n.Current()
-	h := c.Size().Get().Height
+	h := c.Size().Peek().Height
 	return min(240, h*.28)
 }

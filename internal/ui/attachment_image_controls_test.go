@@ -24,20 +24,20 @@ func TestAttachmentPreviewCommandWheelZoomsOnlyImage(t *testing.T) {
 		t.Fatal("expected the left half of the fitted image")
 	}
 	// Use the toolbar too: the scope is the whole preview panel.
-	ui.Scroll(panel.X+panel.W/2, panel.Y+22, 0, 160, n.Cmd)
+	ui.Wheel(n.Point{X: panel.X + panel.W/2, Y: panel.Y + 22}, 0, 160, true, n.Cmd)
 	if got := v.Model.Preferences.InterfaceZoom; got != 1.25 {
 		t.Fatalf("preview wheel changed the interface zoom to %g", got)
 	}
 	if after, _ := ui.Find("附件预览"); after != panel || redAt() {
 		t.Fatal("zoom out did not shrink the image inside the fixed panel", after, panel)
 	}
-	ui.Scroll(x, y, 0, -160, n.Cmd)
+	ui.Wheel(n.Point{X: x, Y: y}, 0, -160, true, n.Cmd)
 	if !redAt() {
 		t.Fatal("reverse scroll did not restore the fitted image")
 	}
 	ui.Click("关闭附件预览")
 	ui.Advance(time.Second)
-	ui.Wheel(x, y, 0, -40, n.Cmd)
+	ui.Wheel(n.Point{X: x, Y: y}, 0, -40, false, n.Cmd)
 	if v.Model.Preferences.InterfaceZoom <= 1.25 {
 		t.Fatal("closing the preview did not restore interface zoom")
 	}
@@ -77,6 +77,7 @@ func imageControlFixture(t *testing.T, morph bool) (*View, *n.Tester) {
 		Image:      n.NewBitmap(bitmap),
 	}
 	ui := n.NewTester(v.View, 1240, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("图片预览内容"); !ok {
 		t.Fatal("fixture did not open the image preview")

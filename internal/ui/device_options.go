@@ -259,78 +259,91 @@ func (v *View) agentConfigurationContent(t *n.Theme, key string, connected bool,
 		if e.tab == "模型" {
 			modelPane := n.Column().Key("model-configuration").Style(s.Width(s.Fill), s.Overflow(s.Clip))
 			animatedContentHeight(modelPane, func() bool { return true }, 180*time.Millisecond, func() {
-				if len(info.Models) > 0 {
-					modelBoxAttrs := []s.Attr{s.Width(s.Fill), s.Padding(sectionInset, 0, 0, 0)}
-					if !e.setup {
-						modelBoxAttrs = append(modelBoxAttrs, s.Padding(sectionInset, configurationHoverInset, 0, configurationHoverInset))
+				n.DynamicOn(func() uint64 {
+					return v.signals().devicesRev.Get() + v.signals().welcomeRev.Get()
+				}, func(_ uint64) {
+					curInfo := info
+					for _, candidate := range e.catalog {
+						if candidate.ID == info.ID {
+							curInfo = candidate
+							break
+						}
 					}
-					n.Column().Style(modelBoxAttrs...).Children(func() {
+					curInfo = v.signInProfileInfo(key, e, curInfo)
+					curInstall := curInfo.Installation
+					if len(curInfo.Models) > 0 {
+						modelBoxAttrs := []s.Attr{s.Width(s.Fill), s.Padding(sectionInset, 0, 0, 0)}
 						if !e.setup {
-							v.deviceModels(t, key, info)
-							v.deviceProfileEfforts(t, key, e, info, disabled, minor)
+							modelBoxAttrs = append(modelBoxAttrs, s.Padding(sectionInset, configurationHoverInset, 0, configurationHoverInset))
 						}
-						if e.setup {
-							deviceID := v.Model.ConnectionDeviceID(key)
-							if key == "" {
-								deviceID = v.sshSetup.Info.DeviceID
-							}
-							v.deviceModels(t, key, info, deviceID)
-						}
-						if install != nil && install.OptionsSupported.TitleModel && minor >= 18 {
-							titleFieldAttrs := []s.Attr{s.Width(s.Fill), s.Margin(12, 0, 0, 0)}
+						n.Column().Style(modelBoxAttrs...).Children(func() {
 							if !e.setup {
-								titleFieldAttrs = append(titleFieldAttrs, s.Padding(8, 0, 0, 0), s.BorderWidth(.5, 0, 0, 0), s.BorderColor(s.Palette.Border))
+								v.deviceModels(t, key, curInfo)
+								v.deviceProfileEfforts(t, key, e, curInfo, disabled, minor)
 							}
-							n.Column().Key("title-model-field").Style(titleFieldAttrs...).Children(func() {
-								row("标题生成", func() {
-									titleModelSig := v.stringSignal(fieldKey+":title-model", &e.draft.titleModel)
-									trigger := configurationChoiceFieldDyn("标题生成", func() string {
-										cur := titleModelSig.Get()
-										for _, model := range info.Models {
-											if model.ID == cur {
-												return modelName(model)
+							if e.setup {
+								deviceID := v.Model.ConnectionDeviceID(key)
+								if key == "" {
+									deviceID = v.sshSetup.Info.DeviceID
+								}
+								v.deviceModels(t, key, curInfo, deviceID)
+							}
+							if curInstall != nil && curInstall.OptionsSupported.TitleModel && minor >= 18 {
+								titleFieldAttrs := []s.Attr{s.Width(s.Fill), s.Margin(12, 0, 0, 0)}
+								if !e.setup {
+									titleFieldAttrs = append(titleFieldAttrs, s.Padding(8, 0, 0, 0), s.BorderWidth(.5, 0, 0, 0), s.BorderColor(s.Palette.Border))
+								}
+								n.Column().Key("title-model-field").Style(titleFieldAttrs...).Children(func() {
+									row("标题生成", func() {
+										titleModelSig := v.stringSignal(fieldKey+":title-model", &e.draft.titleModel)
+										trigger := configurationChoiceFieldDyn("标题生成", func() string {
+											cur := titleModelSig.Get()
+											for _, model := range curInfo.Models {
+												if model.ID == cur {
+													return modelName(model)
+												}
 											}
+											if cur != "" {
+												return cur
+											}
+											return "自动"
+										}, func() bool { return disabled || curInfo.State != domain.RuntimeReady })
+										choices := []menuChoice{{id: "", name: "自动", choose: func() {
+											e.draft.titleModel = ""
+											titleModelSig.Set("")
+										}}}
+										for _, model := range curInfo.Models {
+											model := model
+											choices = append(choices, menuChoice{id: model.ID, name: modelName(model), choose: func() {
+												e.draft.titleModel = model.ID
+												titleModelSig.Set(model.ID)
+											}})
 										}
-										if cur != "" {
-											return cur
-										}
-										return "自动"
-									}, func() bool { return disabled || info.State != domain.RuntimeReady })
-									choices := []menuChoice{{id: "", name: "自动", choose: func() {
-										e.draft.titleModel = ""
-										titleModelSig.Set("")
-									}}}
-									for _, model := range info.Models {
-										model := model
-										choices = append(choices, menuChoice{id: model.ID, name: modelName(model), choose: func() {
-											e.draft.titleModel = model.ID
-											titleModelSig.Set(model.ID)
-										}})
-									}
-									v.choiceMenu(t, "title-model:"+key+":"+info.ID, trigger, choices)
+										v.choiceMenu(t, "title-model:"+key+":"+curInfo.ID, trigger, choices)
+									})
+								})
+							}
+						})
+					}
+					if e.setup && len(curInfo.Models) == 0 {
+						row("模型", func() {
+							n.Row().Style(s.Width(s.Fill), s.MinHeight(28), s.Align(s.Baseline), s.Gap(8)).Children(func() {
+								caption := curInfo.Error
+								if caption == "" {
+									caption = "尚未读取模型"
+								}
+								if e.loading {
+									caption = "正在读取模型"
+									serviceSpinner(caption, n.Font{Family: t.Font, Size: 12, Weight: 400}, s.Palette.TextMuted)
+								}
+								n.Text(caption).Style(s.FontSize(12), s.FixedLineHeight(20), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).TooltipTruncated()
+								configurationAction("重试").Label("重新读取模型").Disabled(disabled).OnClick(func() {
+									v.recheckWelcomeAgent(key, curInfo.ID)
 								})
 							})
-						}
-					})
-				}
-				if e.setup && len(info.Models) == 0 {
-					row("模型", func() {
-						n.Row().Style(s.Width(s.Fill), s.MinHeight(28), s.Align(s.Baseline), s.Gap(8)).Children(func() {
-							caption := info.Error
-							if caption == "" {
-								caption = "尚未读取模型"
-							}
-							if e.loading {
-								caption = "正在读取模型"
-								serviceSpinner(caption, n.Font{Family: t.Font, Size: 12, Weight: 400}, s.Palette.TextMuted)
-							}
-							n.Text(caption).Style(s.FontSize(12), s.FixedLineHeight(20), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).TooltipTruncated()
-							configurationAction("重试").Label("重新读取模型").Disabled(disabled).OnClick(func() {
-								v.recheckWelcomeAgent(key, info.ID)
-							})
 						})
-					})
-				}
+					}
+				})
 			})
 		}
 		if info.Capabilities.ToolServices && minor >= 22 && !e.setup && e.tab == "MCP" {
@@ -432,43 +445,64 @@ func (v *View) runtimeEnvironmentFields(t *n.Theme, fieldKey string, e *deviceAg
 				v.bump(v.signals().devicesRev)
 			})
 		})
-		n.DynamicOn(envRev.Get, func(uint64) {
-			for index := range e.draft.environment {
-				entry := &e.draft.environment[index]
-				if !entry.removed.IsZero() && c.Now().Sub(entry.removed) > 240*time.Millisecond {
+		n.For(func() []int {
+			_ = envRev.Get()
+			now := c.Now()
+			ids := make([]int, 0, len(e.draft.environment))
+			for i := range e.draft.environment {
+				entry := &e.draft.environment[i]
+				if !entry.removed.IsZero() && now.Sub(entry.removed) > 240*time.Millisecond {
 					continue
 				}
-				openSig := n.NewSignal(entry.removed.IsZero())
-				if entry.added {
-					entry.added = false
+				ids = append(ids, entry.id)
+			}
+			return ids
+		}, func(id int) int { return id }, func(entryID int) {
+			var entry *runtimeEnvironmentDraft
+			for i := range e.draft.environment {
+				if e.draft.environment[i].id == entryID {
+					entry = &e.draft.environment[i]
+					break
 				}
-				revealSig := v.boolSignal(fieldKey+":env-reveal:"+strconv.Itoa(entry.id), &entry.reveal)
-				nameSig := v.stringSignal(fieldKey+":env-name:"+strconv.Itoa(entry.id), &entry.Name)
-				valSig := v.stringSignal(fieldKey+":env-val:"+strconv.Itoa(entry.id), &entry.Value)
-				frame := n.Column().Key(entry.id).Style(s.Width(s.Fill), s.Overflow(s.Clip))
-				animatedContentHeight(frame, openSig.Get, 180*time.Millisecond, func() {
-					n.Row().Style(s.Width(s.Fill), s.Height(36), s.Gap(4), s.Align(s.Center)).Children(func() {
-						nameEd := configurationTextField(nameSig).Placeholder("变量名")
-						nameEd.Style(s.MinWidth(0), s.Grow(1), s.Background(background)).Label("环境变量名").Disabled(disabled)
-						valEd := configurationTextField(valSig).Placeholder("值").Password(func() bool { return !revealSig.Get() })
-						valEd.Style(s.MinWidth(0), s.Grow(1), s.Background(background)).Label("环境变量值").Disabled(disabled)
-						iconButton(modelEye, "显示环境变量值").Style(s.Width(configurationControlHeight), s.Height(configurationControlHeight)).Disabled(disabled).OnClick(func() {
-							next := !revealSig.Peek()
-							entry.reveal = next
-							revealSig.Set(next)
-						})
-						iconButton(closeIcon, "删除环境变量").Style(s.Width(configurationControlHeight), s.Height(configurationControlHeight), s.MarginEnd(-6)).Disabled(disabled).OnClick(func() {
-							entry.removed = c.Now()
-							openSig.Set(false)
-							v.bump(v.signals().devicesRev)
-							cancel := c.After(240*time.Millisecond, func() {
-								envRev.Set(envRev.Peek() + 1)
-							})
-							n.OnCleanup(cancel)
-						})
-					})
+			}
+			if entry == nil {
+				return
+			}
+			openSig := n.NewSignal(entry.removed.IsZero() && !entry.added)
+			if entry.added {
+				entry.added = false
+				c.Post(func() {
+					if entry.removed.IsZero() {
+						openSig.Set(true)
+					}
 				})
 			}
+			revealSig := v.boolSignal(fieldKey+":env-reveal:"+strconv.Itoa(entry.id), &entry.reveal)
+			nameSig := v.stringSignal(fieldKey+":env-name:"+strconv.Itoa(entry.id), &entry.Name)
+			valSig := v.stringSignal(fieldKey+":env-val:"+strconv.Itoa(entry.id), &entry.Value)
+			frame := n.Column().Key(entry.id).Style(s.Width(s.Fill), s.Overflow(s.Clip))
+			animatedContentHeight(frame, openSig.Get, 180*time.Millisecond, func() {
+				n.Row().Style(s.Width(s.Fill), s.Height(36), s.Gap(4), s.Align(s.Center)).Children(func() {
+					nameEd := configurationTextField(nameSig).Placeholder("变量名")
+					nameEd.Style(s.MinWidth(0), s.Grow(1), s.Background(background)).Label("环境变量名").Disabled(disabled)
+					valEd := configurationTextField(valSig).Placeholder("值").Password(func() bool { return !revealSig.Get() })
+					valEd.Style(s.MinWidth(0), s.Grow(1), s.Background(background)).Label("环境变量值").Disabled(disabled)
+					iconButton(modelEye, "显示环境变量值").Style(s.Width(configurationControlHeight), s.Height(configurationControlHeight)).Disabled(disabled).OnClick(func() {
+						next := !revealSig.Peek()
+						entry.reveal = next
+						revealSig.Set(next)
+					})
+					iconButton(closeIcon, "删除环境变量").Style(s.Width(configurationControlHeight), s.Height(configurationControlHeight), s.MarginEnd(-6)).Disabled(disabled).OnClick(func() {
+						entry.removed = c.Now()
+						openSig.Set(false)
+						v.bump(v.signals().devicesRev)
+						cancel := c.After(240*time.Millisecond, func() {
+							envRev.Set(envRev.Peek() + 1)
+						})
+						n.OnCleanup(cancel)
+					})
+				})
+			})
 		})
 	})
 }
@@ -512,7 +546,7 @@ func (v *View) agentConfiguration(t *n.Theme, key string, connected bool, e *dev
 				return tab, configurationTabIndex(tabs, tab)
 			}, configurationPanelFill, func(tab string) {
 				e.tab = tab
-				theme := c.Theme()
+				theme := n.Untrack(c.Theme)
 				if tab == "Hooks" {
 					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.Padding(0, configurationHoverInset, 0, configurationHoverInset)).Children(func() {
 						v.agentHooks(theme, key, e, info)

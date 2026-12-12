@@ -39,6 +39,7 @@ type toolServicesUI struct {
 	authorization               *domain.ToolServiceAuthorization
 	authPending, autoOpen       bool
 	next                        time.Time
+	scheduledNext               time.Time
 	reload                      bool
 }
 
@@ -209,7 +210,9 @@ func (v *View) sendToolAuthorization(u *toolServicesUI, action string) {
 	if !v.toolServiceJob(u, "runtime.tools.auth."+action, in, func(_ *app.Model, b json.RawMessage, err error) {
 		u.authPending = false
 		now := v.frameTime
-		if c := n.Current(); c != nil {
+		if c := n.TryCurrent(); c != nil {
+			now = c.Now()
+		} else if c := v.uiContext(); c != nil {
 			now = c.Now()
 		}
 		u.next = now.Add(time.Second)
@@ -242,10 +245,14 @@ func (v *View) sendToolAuthorization(u *toolServicesUI, action string) {
 }
 
 func (v *View) syncToolServiceAuthorizations() {
-	c := n.Current()
+	c := n.TryCurrent()
+	if c == nil {
+		c = v.uiContext()
+	}
 	now := time.Now()
 	if c != nil {
 		now = c.Now()
+		v.frameTime = now
 	}
 	for _, u := range v.toolServices {
 		if !v.toolServiceCurrent(u) {
@@ -263,8 +270,13 @@ func (v *View) syncToolServiceAuthorizations() {
 			connected := v.deviceState(u.key).Connected
 			if !u.authPending && connected {
 				if now.Before(u.next) {
-					if c != nil {
+					if c != nil && !u.scheduledNext.Equal(u.next) {
+						target := u.next
+						u.scheduledNext = target
 						c.After(u.next.Sub(now), func() {
+							if u.scheduledNext.Equal(target) {
+								u.scheduledNext = time.Time{}
+							}
 							v.syncToolServiceAuthorizations()
 							v.bump(v.signals().toolsRev)
 						})
@@ -311,6 +323,7 @@ func (v *View) agentToolServices(t *n.Theme, key string, e *deviceAgentEditor, i
 		if toolServiceDraftCurrent(e, info.ID) && u.phase == toolServiceIdle {
 			v.queryToolServices(u, false)
 		}
+		v.syncToolServiceAuthorizations()
 	})
 
 	n.Show(func() bool {

@@ -35,6 +35,7 @@ func TestWorkListDensityTracksSummaryContent(t *testing.T) {
 			v.Model.InspectorLayout.Groups = []app.InspectorGroup{{Views: []string{"changes", "agents"}, Selected: "agents"}, {Views: []string{"tasks", "background"}, Selected: "background"}}
 			v.changesFor("s").WorkGroups = nil
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("work-density-%v.png", dark))
@@ -60,6 +61,7 @@ func TestWorkListDensityTracksSummaryContent(t *testing.T) {
 			label := "查看子 Agent：" + title("agent", 0)
 			d.Works[0].Latest = "新增的完成摘要"
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(70 * time.Millisecond)
 			middle, _ := ui.Find(label)
@@ -73,6 +75,7 @@ func TestWorkListDensityTracksSummaryContent(t *testing.T) {
 			}
 			d.Works[0].Latest = ""
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(70 * time.Millisecond)
 			middle, _ = ui.Find(label)

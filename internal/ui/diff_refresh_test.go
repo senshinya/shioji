@@ -30,15 +30,16 @@ func TestChangesFailureStopsLoadingAndCanRecover(t *testing.T) {
 					}
 					v.requestChanges(true)
 					job := <-controller.Jobs
-					ui := n.NewTester(func(c *n.Context) {
-						var drop *app.InspectorLayout
-						v.inspectorPane(c, c.Theme(), s, nil, "top", "changes", nil, false, 36, 420, &drop)
+					ui := n.NewTester(func() {
+						c := n.Current()
+						v.inspectorPane(c.Theme(), s, nil, "top", "changes", nil, false, 36, 420, func(app.InspectorLayout) {})
 					}, 420, 300)
 					ui.SetDark(dark)
 					if !cached && !ui.HasText("读取更改…") {
 						t.Fatal("pending initial request lost loading indicator", ui.Texts())
 					}
 					job.Apply(m, nil, errors.New("read failed"))
+					v.Sync()
 					ui.Frame()
 					ui.Advance(time.Second)
 					saveNativeSkillImage(t, ui, name+".png")
@@ -56,6 +57,7 @@ func TestChangesFailureStopsLoadingAndCanRecover(t *testing.T) {
 						t.Fatal(err)
 					}
 					retry.Apply(m, body, nil)
+					v.Sync()
 					ui.Frame()
 					ui.Advance(time.Second)
 					if s.Error != "" || !s.loaded() || !ui.HasText("没有文件更改") || ui.HasText("读取更改…") {
@@ -80,9 +82,10 @@ func TestNonRepositoryDiffShowsQuietStateAndRecovers(t *testing.T) {
 				v := New(m, app.NewController(""), "")
 				v.refreshChanges()
 				job := <-v.Controller.Jobs
-				ui := n.NewTester(func(c *n.Context) {
-					v.inspector(c, c.Theme(), false, float32(width), float32(width))
-				}, width, 300)
+				ui := n.NewTester(func() {
+					c := n.Current()
+					v.inspector(c.Theme(), false, float32(width), float32(width))
+				}, float32(width), 300)
 				ui.SetDark(dark)
 				frame := 0
 				record := func() {
@@ -101,6 +104,7 @@ func TestNonRepositoryDiffShowsQuietStateAndRecovers(t *testing.T) {
 					failure = &protocol.RemoteError{Code: "notGitRepository", Message: "repository review unavailable"}
 				}
 				job.Apply(m, nil, failure)
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				record()
@@ -120,6 +124,7 @@ func TestNonRepositoryDiffShowsQuietStateAndRecovers(t *testing.T) {
 				record()
 				body, _ := json.Marshal(domain.ComparisonResult{Comparison: domain.DefaultDiffComparison(), Files: []domain.ChangedFile{{Path: "new.txt", Kind: "add"}}})
 				retry.Apply(m, body, nil)
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				record()
@@ -186,13 +191,14 @@ func TestReturningToChangesListWhileComparisonRuns(t *testing.T) {
 	s.selectFile("first.go")
 	pair := domain.DefaultDiffComparison()
 	s.installDiff(domain.FileVersions{Path: "first.go", Comparison: pair, Old: "before", New: "after"})
-	ui := n.NewTester(func(c *n.Context) {
-		var drop *app.InspectorLayout
-		v.inspectorPane(c, c.Theme(), s, nil, "top", "changes", nil, false, 36, 420, &drop)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		v.inspectorPane(c.Theme(), s, nil, "top", "changes", nil, false, 36, 420, func(app.InspectorLayout) {})
 	}, 420, 300)
 
 	v.refreshChanges()
 	job := <-v.Controller.Jobs
+	v.Sync()
 	ui.Frame()
 	if err := ui.Click("返回更改列表"); err != nil {
 		t.Fatal(err)
@@ -202,6 +208,7 @@ func TestReturningToChangesListWhileComparisonRuns(t *testing.T) {
 		"files":[{"path":"updated.go","kind":"add"}],
 		"versions":{"path":"first.go","old":"before","new":"refreshed"}
 	}`), nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 

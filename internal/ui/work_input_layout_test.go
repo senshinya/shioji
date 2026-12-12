@@ -19,6 +19,7 @@ func childContinueFixture(t *testing.T) (*View, *n.Tester) {
 	if err := ui.Click("查看子 Agent：检查边界条件"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	return v, ui
 }
@@ -117,7 +118,8 @@ func TestChildContinuePromptMovesContinuouslyAndKeepsNativeEditing(t *testing.T)
 	}
 	// Reverse before collapse completes: the shared text must continue from here.
 	v.workPanel("agents").detail("agent-a").input.open = true
-	ui.Frame()
+	v.Sync()
+	ui.Render()
 	reversed := localHint()
 	if math.Abs(float64(closing.Y-reversed.Y)) > .1 {
 		t.Fatal("rapid reversal jumped the prompt", closing, reversed)

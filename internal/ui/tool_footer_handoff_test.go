@@ -30,6 +30,7 @@ func toolFooterFixture(t *testing.T, collapsed, prose, reduced bool) (*View, *n.
 	}
 	detail.Items = append(detail.Items, domain.Item{ID: "tool", TurnID: "active", Kind: "tool", Presentation: "command", Name: "go test ./internal/ui", Status: "running"})
 	v.Model.Details["s"] = detail
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if collapsed {
@@ -65,6 +66,7 @@ func TestToolStopHandsOffToPendingThenConfirmedFooter(t *testing.T) {
 				}
 			}
 			job.Apply(v.Model, nil, nil)
+			v.Sync()
 			ui.Frame()
 			if !ui.HasText("正在停止") || ui.HasText("已停止") {
 				t.Fatal("command receipt reported a terminal result")
@@ -85,6 +87,7 @@ func TestToolStopHandsOffToPendingThenConfirmedFooter(t *testing.T) {
 			if err := v.Model.ApplyEvent(domain.Event{Type: "turn", SessionID: "s", Sequence: v.Model.Sequence + 1, Turn: &turn}); err != nil {
 				t.Fatal(err)
 			}
+			v.Sync()
 			ui.Frame()
 			for frame := 20; frame <= 42; frame++ {
 				capture(frame)
@@ -104,6 +107,7 @@ func TestFoldedToolStopRejectionRestoresLiveStatus(t *testing.T) {
 	job := historyJob(t, v, "turn.interrupt")
 	ui.Advance(60 * time.Millisecond)
 	job.Apply(v.Model, nil, errors.New("stop rejected"))
+	v.Sync()
 	ui.Frame()
 	if _, ok := ui.Find("工具组运行状态"); !ok || ui.HasText("正在停止") || ui.HasText("回复状态：已停止") {
 		t.Fatalf("rejected stop did not return to the live tool: %v", ui.Texts())
@@ -120,6 +124,7 @@ func TestToolStopReusesStatusRelocatedBySteer(t *testing.T) {
 	if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "submission", SessionID: "s", Item: &input}); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	source, ok := ui.Find("回复信息")
@@ -166,11 +171,13 @@ func TestToolSteerKeepsSourceBeforeMessageHandoff(t *testing.T) {
 			input := domain.Item{ID: "input:" + in.OperationID, TurnID: "active", Kind: "user", Status: "sent", SentAt: &now, Final: true, Text: in.Text}
 			body, _ := json.Marshal(operation)
 			job.Apply(v.Model, body, nil)
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 			if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "submission", SessionID: "s", Operation: &operation, Item: &input}); err != nil {
 				t.Fatal(err)
 			}
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 			capture(1)
 			if tc.prose {
 				if outgoing, ok := ui.Find("工具组运行状态"); !ok || math.Abs(float64(outgoing.Y-source.Y)) > 1 {
@@ -181,7 +188,7 @@ func TestToolSteerKeepsSourceBeforeMessageHandoff(t *testing.T) {
 			}
 			maxFooterH := float32(0)
 			for frame := 2; frame <= 60; frame++ {
-				ui.Advance(time.Second / 60)
+				ui.Frame()
 				capture(frame)
 				if !tc.prose {
 					dot := visibleDot(frame - 1)
@@ -228,6 +235,7 @@ func TestToolOnlySteerCancelsHandoffOnRejectionAndCompletion(t *testing.T) {
 		}
 		ui.Advance(60 * time.Millisecond)
 		job.Apply(v.Model, nil, &protocol.RemoteError{Code: "notSent", Message: "steer rejected"})
+		v.Sync()
 		ui.Frame()
 		if v.steerFooterTransition() != nil {
 			t.Fatal("rejected tool-only steer left handoff active")
@@ -248,6 +256,7 @@ func TestToolOnlySteerCancelsHandoffOnRejectionAndCompletion(t *testing.T) {
 			if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "submission", SessionID: "s", Item: &input}); err != nil {
 				t.Fatal(err)
 			}
+			v.Sync()
 			ui.Frame()
 			if v.steerFooterTransition() == nil {
 				t.Fatal("expected tool-only steer handoff")
@@ -259,6 +268,7 @@ func TestToolOnlySteerCancelsHandoffOnRejectionAndCompletion(t *testing.T) {
 			if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "turn", SessionID: "s", Turn: &turn}); err != nil {
 				t.Fatal(err)
 			}
+			v.Sync()
 			ui.Frame()
 			if v.steerFooterTransition() != nil {
 				t.Fatal("completed turn kept tool-only steer handoff active")
@@ -277,6 +287,7 @@ func TestFoldedToolStopSettlesMidTransition(t *testing.T) {
 			feedbackClick(t, ui, "停止当前轮")
 			job := historyJob(t, v, "turn.interrupt")
 			job.Apply(v.Model, nil, nil)
+			v.Sync()
 			ui.Advance(60 * time.Millisecond)
 			if v.toolStopTransition() == nil {
 				t.Fatal("expected active tool stop transition")
@@ -288,6 +299,7 @@ func TestFoldedToolStopSettlesMidTransition(t *testing.T) {
 			if err := v.Model.ApplyEvent(domain.Event{Type: "turn", SessionID: "s", Sequence: v.Model.Sequence + 1, Turn: &turn}); err != nil {
 				t.Fatal(err)
 			}
+			v.Sync()
 			ui.Frame()
 			if status == domain.ExecutionInterrupted {
 				if v.toolStopTransition() == nil {
@@ -354,6 +366,7 @@ func TestSidebarPendingToolStopSurvivesDeviceSwitch(t *testing.T) {
 	m.Details["remote-s"] = domain.SessionDetail{Session: remoteSession}
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1280, 800)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
@@ -367,6 +380,7 @@ func TestSidebarPendingToolStopSurvivesDeviceSwitch(t *testing.T) {
 	// must still report "正在停止" rather than degrading to "已停止".
 	m.WorkspaceID = "wb"
 	m.SessionID = "remote-s"
+	v.Sync()
 	ui.Frame()
 	if m.ConnectionID() != "air" {
 		t.Fatalf("expected active connection air, got %q", m.ConnectionID())
@@ -386,6 +400,7 @@ func TestRemoteClientSteerAfterToolFooterUsesShortenedDuration(t *testing.T) {
 	if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "submission", SessionID: "s", Item: &input}); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Frame()
 	if v.steerFooterTransition() == nil {
 		t.Fatal("expected steer footer handoff for remote client insertion")

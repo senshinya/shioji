@@ -150,7 +150,7 @@ func configurationTabs(selected *n.Signal[string], items []configurationTabItem,
 			controlFeedback(tab, radius)
 			tab.Children(func() {
 				if it.Icon != nil {
-					font := n.Font{Family: c.Theme().Font, Size: configurationLabelSize, Weight: 400}
+					font := n.Font{Family: n.Untrack(c.Theme).Font, Size: configurationLabelSize, Weight: 400}
 					inlineIconTextColor(it.Icon, it.Label, font, 16, 8, func() s.Color {
 						if selected.Get() == it.ID {
 							return s.Palette.Text
@@ -202,7 +202,7 @@ func configurationTabPanel(selected func() (key string, index int), layout confi
 	frame := n.Column().Style(frameAttrs...)
 
 	panelDistance := func() float32 {
-		if c.Preferences().ReduceMotion {
+		if n.Untrack(c.Preferences).ReduceMotion {
 			return 0
 		}
 		if w := frame.Bounds().W; w > 0 {

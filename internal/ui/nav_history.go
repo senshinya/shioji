@@ -189,8 +189,8 @@ func renderSidebarElapsedClock(t *n.Theme, since time.Time, color style.Color) {
 	family := ""
 	if t != nil {
 		family = t.Font
-	} else if c := n.Current(); c != nil {
-		family = c.Theme().Font
+	} else if c := n.TryCurrent(); c != nil {
+		family = n.Untrack(c.Theme).Font
 	}
 	font := n.Font{Family: family, Size: 11, Weight: 400, Features: "tnum"}
 	liveClockText(font, 20, color, true, "00:00", func(now time.Time) (string, time.Duration) {

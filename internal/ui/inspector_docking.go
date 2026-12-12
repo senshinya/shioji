@@ -105,8 +105,10 @@ func (v *View) inspectorTabs(t *n.Theme, kinds []string, kind string, centerY fl
 	tabs := n.TabsBase(selectedSig)
 	tabs.List.Key("inspector-tabs")
 
-	n.Effect(func() {
+	n.Watch(func() bool {
 		_, mergePreview, _ := computeDisplay()
+		return mergePreview
+	}, func(mergePreview, _ bool) {
 		if mergeSlot != nil && mergeSlot.Peek() != mergePreview {
 			mergeSlot.Set(mergePreview)
 		}
@@ -261,7 +263,7 @@ func (v *View) inspectorTabs(t *n.Theme, kinds []string, kind string, centerY fl
 			icon = filesTreeIcon
 		}
 		scale := float32(1.04)
-		if c.Preferences().ReduceMotion {
+		if n.Untrack(c.Preferences).ReduceMotion {
 			scale = 1
 		}
 		n.Overlay(func() {

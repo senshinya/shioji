@@ -6,22 +6,23 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
 func TestLightKeyboardFocusContrastsWithTheWindowAndSidebar(t *testing.T) {
-	var focus n.Color
+	var focus s.Color
 	m := layoutModel()
-	ui := n.NewTester(func(c *n.Context) {
-		focus = applyAppearance(c, m.Preferences).Focus
+	ui := n.NewTester(func() {
+		focus = applyAppearance(m.Preferences).Focus
 	}, 400, 260)
 	ui.SetDark(false)
 	ui.Advance(time.Second)
-	rgb := func(nc n.Color) color.RGBA {
+	rgb := func(nc s.Color) color.RGBA {
 		return color.RGBA{R: nc.R, G: nc.G, B: nc.B, A: nc.A}
 	}
 	for _, hex := range []string{"#ffffff", "#ededed", "#f4f4f4"} {
-		if ratio := selectionContrast(rgb(focus), rgb(n.Hex(hex))); ratio < 3 {
+		if ratio := selectionContrast(rgb(focus), rgb(s.Hex(hex))); ratio < 3 {
 			t.Errorf("focus contrast on %s is %.2f", hex, ratio)
 		}
 	}
@@ -66,6 +67,7 @@ func TestFileLinkUsesTheCompactDialogReadingInset(t *testing.T) {
 	v := New(m, nil, "")
 	v.fileLink = &fileLinkState{session: "s", workspace: "w", epoch: m.ConnectionEpoch, path: "docs/review.pdf", error: "所属设备暂不可用。"}
 	ui := n.NewTester(v.View, 850, 600)
+	v.Sync()
 	ui.Advance(time.Second)
 	panel, ok := ui.Find("文件链接")
 	title, titled := ui.Find("review.pdf")
@@ -81,7 +83,7 @@ func TestInformationPopoversShareTopContentInset(t *testing.T) {
 	if !ok {
 		t.Fatal("missing context entry point")
 	}
-	ui.Move(usage.X+usage.W/2, usage.Y+usage.H/2)
+	ui.MoveTo(n.Point{X: usage.X + usage.W/2, Y: usage.Y + usage.H/2})
 	ui.Advance(time.Second)
 	contextPanel, shown := ui.Find("上下文详情")
 	if !shown {
@@ -101,7 +103,7 @@ func TestInformationPopoversShareTopContentInset(t *testing.T) {
 		return 0
 	}
 	contextInset := titleEdge(contextPanel)
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(time.Second)
 	if err := ui.Click("当前设备"); err != nil {
 		t.Fatal(err)

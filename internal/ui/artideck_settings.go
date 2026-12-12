@@ -649,9 +649,13 @@ func (v *View) welcomeArtideck(t *n.Theme, f *welcomeFlow) {
 				idx := idxSig.Get()
 				return slides[idx].id, idx
 			}, configurationPanelFill, func(slideID string) {
-				if img := assets.ArtideckShowcaseImage(slideID, c.Theme().Dark); img != nil {
-					n.Image(func() n.ImageSource { return img }).Fit(n.Contain).Key("slide-img:"+slideID).Style(s.Width(s.Fill), s.Height(s.Fill))
-				}
+				n.Show(func() bool {
+					return assets.ArtideckShowcaseImage(slideID, c.Theme().Dark) != nil
+				}, func() {
+					n.Image(func() n.ImageSource {
+						return assets.ArtideckShowcaseImage(slideID, c.Theme().Dark)
+					}).Fit(n.Contain).Key("slide-img:" + slideID).Style(s.Width(s.Fill), s.Height(s.Fill))
+				})
 			}, false)
 
 			// Subtle prev / next overlay buttons.

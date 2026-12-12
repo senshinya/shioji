@@ -315,13 +315,22 @@ func (v *View) sendContextOperation(s *contextInputUI, query bool) {
 	}
 }
 func (v *View) contextCommandNotice(_ *n.Theme) {
-	s := v.contextInput()
-	if s.command && s.phase == contextReady && s.draftKey == v.Model.DraftKey() && s.draft != v.Model.Drafts[s.draftKey] {
-		s.error = ""
+	sig := v.signals()
+	readErr := func() string {
+		_ = sig.composerRev.Get()
+		_ = sig.activeSessionID.Get()
+		s := v.contextInput()
+		if s.command && s.phase == contextReady && s.draftKey == v.Model.DraftKey() && s.draft != v.Model.Drafts[s.draftKey] {
+			s.error = ""
+		}
+		if !s.command {
+			return ""
+		}
+		return s.error
 	}
 	frame := n.Column().Key("context-command-notice").Style(style.Width(style.Fill), style.Overflow(style.Clip), style.Margin(0, 0, -4, 0))
-	animatedContentHeight(frame, func() bool { return s.command && s.error != "" }, 180*time.Millisecond, func() {
-		n.Text(s.error).Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), fadeStyle(180*time.Millisecond)).Label("压缩命令提示")
+	animatedContentHeight(frame, func() bool { return readErr() != "" }, 180*time.Millisecond, func() {
+		n.Text(readErr).Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), fadeStyle(180*time.Millisecond)).Label("压缩命令提示")
 	})
 }
 func (v *View) contextRows(rows []transcriptRow) []transcriptRow {
@@ -503,9 +512,8 @@ func (v *View) contextCompactionItem(t *n.Theme, item domain.Item, transcriptAnc
 		heading := n.Row().Key("activity-heading").Style(style.AlignSelf(style.Start), style.MinHeight(20), style.Justify(style.Start))
 		liveState := v.compactionLiveStateFor(item.ID, live)
 		var fh *indicatorHandoff
-		var fhU float32 = 1
 		if live {
-			fh, fhU = v.activeIndicatorHandoff(item.ID)
+			fh, _ = v.activeIndicatorHandoff(item.ID)
 			if !v.indicatorState.VisualPhase.IsZero() && v.indicatorState.TurnID == item.TurnID {
 				liveState.phase = v.indicatorState.VisualPhase
 			} else if fh != nil && !fh.VisualPhase.IsZero() {
@@ -519,6 +527,7 @@ func (v *View) contextCompactionItem(t *n.Theme, item domain.Item, transcriptAnc
 			liveState.caption = label
 			liveState.started = started
 		}
+		fhLabelU, _ := v.handoffProgressSignals(fh)
 		target := float32(0)
 		if live {
 			target = 1
@@ -542,29 +551,41 @@ func (v *View) contextCompactionItem(t *n.Theme, item domain.Item, transcriptAnc
 			settledIconTarget = 0
 			settledRowTarget = 0
 		}
-		if hc.Preferences().ReduceMotion {
-			liveState.liveAnim.Jump(target)
-			liveState.clockAnim.Jump(target)
-			liveState.settledIconAnim.Jump(settledIconTarget)
-			liveState.settledRowAnim.Jump(settledRowTarget)
+		now := hc.Now()
+		reduceMotion := n.Untrack(hc.Preferences).ReduceMotion
+		morphingOut := false
+		if reduceMotion {
+			liveState.liveAnim.jump(target, now)
+			liveState.clockAnim.jump(target, now)
+			liveState.settledIconAnim.jump(settledIconTarget, now)
+			liveState.settledRowAnim.jump(settledRowTarget, now)
 		} else if live {
-			liveState.liveAnim.Animate(1, motionAnimation(180*time.Millisecond))
-			liveState.clockAnim.Animate(1, motionAnimation(80*time.Millisecond))
-			liveState.settledIconAnim.Jump(0)
-			liveState.settledRowAnim.Jump(0)
+			liveState.liveAnim.animate(1, now, motionAnimation(180*time.Millisecond), false)
+			liveState.clockAnim.animate(1, now, motionAnimation(80*time.Millisecond), false)
+			liveState.settledIconAnim.jump(0, now)
+			liveState.settledRowAnim.jump(0, now)
 		} else if turnStillActive {
 			// The entire live indicator glides down into the next row below;
 			// vacate this row's live dot/clock immediately and fade the
 			// settled "✓ 上下文已压缩" in cleanly behind it.
-			liveState.liveAnim.Jump(0)
-			liveState.clockAnim.Jump(0)
-			liveState.settledIconAnim.Jump(1)
-			liveState.settledRowAnim.Animate(1, motionAnimation(180*time.Millisecond))
+			liveState.liveAnim.jump(0, now)
+			liveState.clockAnim.jump(0, now)
+			liveState.settledIconAnim.jump(1, now)
+			liveState.settledRowAnim.animate(1, now, motionAnimation(180*time.Millisecond), false)
 		} else {
-			liveState.liveAnim.Animate(0, motionAnimation(180*time.Millisecond))
-			liveState.clockAnim.Animate(0, motionAnimation(80*time.Millisecond))
-			liveState.settledIconAnim.Jump(1 - liveState.liveAnim.Peek())
-			liveState.settledRowAnim.Jump(1)
+			morphingOut = true
+			liveState.liveAnim.animate(0, now, motionAnimation(180*time.Millisecond), false)
+			liveState.clockAnim.animate(0, now, motionAnimation(80*time.Millisecond), false)
+			liveState.settledIconAnim.animate(1, now, motionAnimation(180*time.Millisecond), false)
+			liveState.settledRowAnim.jump(1, now)
+		}
+		liveAnim := liveState.liveAnim.bind(hc, reduceMotion)
+		clockAnim := liveState.clockAnim.bind(hc, reduceMotion)
+		settledIconAnim := liveState.settledIconAnim.bind(hc, reduceMotion)
+		settledRowAnim := liveState.settledRowAnim.bind(hc, reduceMotion)
+		settledIconFn := settledIconAnim.Get
+		if morphingOut {
+			settledIconFn = func() float32 { return 1 - liveAnim.Get() }
 		}
 		if (len(transcriptAnchor) == 0 || transcriptAnchor[0]) && v.toolArrivals != nil {
 			if v.toolArrivals.standalone == nil {
@@ -585,16 +606,15 @@ func (v *View) contextCompactionItem(t *n.Theme, item domain.Item, transcriptAnc
 		heading.Children(func() {
 			line := n.Row().Key("heading-line").Style(style.Height(20), style.Align(style.Baseline))
 			if !live && turnStillActive {
-				line.Style(n.LiveOpacity(liveState.settledRowAnim.Get))
+				line.Style(n.LiveOpacity(settledRowAnim.Get))
 			}
-			liveProgress := liveState.liveAnim.Peek()
+			liveProgress := liveAnim.Peek()
 			if liveProgress > 0 {
 				v.smoothedIndicatorShimmer(line, liveState.phase, t.Text, liveProgress, false)
 			}
 			line.Children(func() {
 				font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-				settledIconAlpha := liveState.settledIconAnim.Peek()
-				indicatorIconCrossfade(settledIcon, label, font, t.TextMuted, t.Success, settledIconAlpha, liveProgress, live, liveState.phase)
+				indicatorIconCrossfadeReactive(settledIcon, label, font, t.TextMuted, t.Success, settledIconFn, liveAnim.Get, live, liveState.phase)
 				displayLabel := label
 				if !live && item.SystemNotice != nil {
 					if delta := formatTokenDelta(item.SystemNotice.BeforeTokens, item.SystemNotice.AfterTokens); delta != "" {
@@ -606,15 +626,15 @@ func (v *View) contextCompactionItem(t *n.Theme, item domain.Item, transcriptAnc
 						n.Text(displayLabel).Key("heading-label").Style(style.FontSize(font.Size), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 					})
 				} else {
-					v.animatedStatusLabelSlot(t, "heading-label-box", "heading-label", displayLabel, style.Palette.TextMuted, 180*time.Millisecond, item.ID, fh, fhU)
+					v.animatedStatusLabelSlot(t, "heading-label-box", "heading-label", displayLabel, style.Palette.TextMuted, 180*time.Millisecond, item.ID, fh, fhLabelU)
 				}
 				clockStart := started
 				if !live {
 					clockStart = liveState.started
 				}
 				if clockStart != nil && !clockStart.IsZero() {
-					n.Show(func() bool { return liveState.clockAnim.Get() > 0 }, func() {
-						clockSlot := n.Row().Key("elapsed-slot").Style(style.Height(20), style.Align(style.Baseline), style.Opacity(liveState.clockAnim.Get))
+					n.Show(func() bool { return clockAnim.Get() > 0 }, func() {
+						clockSlot := n.Row().Key("elapsed-slot").Style(style.Height(20), style.Align(style.Baseline), style.Opacity(clockAnim.Get))
 						clockSlot.Children(func() {
 							runningElapsed(clockStart, t.TextMuted, true)
 						})
@@ -638,10 +658,10 @@ func (v *View) contextCompactionItem(t *n.Theme, item domain.Item, transcriptAnc
 
 type compactionLiveState struct {
 	reasoningLiveState
-	liveAnim        *n.Animated
-	clockAnim       *n.Animated
-	settledIconAnim *n.Animated
-	settledRowAnim  *n.Animated
+	liveAnim        persistentAnim
+	clockAnim       persistentAnim
+	settledIconAnim persistentAnim
+	settledRowAnim  persistentAnim
 }
 
 type compactionLiveStateKey struct {
@@ -664,10 +684,10 @@ func (v *View) compactionLiveStateFor(id string, initialLive bool) *compactionLi
 		lv, sv = 1, 0
 	}
 	st := &compactionLiveState{
-		liveAnim:        n.NewAnimated(lv, motionAnimation(180*time.Millisecond)),
-		clockAnim:       n.NewAnimated(lv, motionAnimation(80*time.Millisecond)),
-		settledIconAnim: n.NewAnimated(sv, motionAnimation(180*time.Millisecond)),
-		settledRowAnim:  n.NewAnimated(sv, motionAnimation(180*time.Millisecond)),
+		liveAnim:        newPersistentAnim(lv),
+		clockAnim:       newPersistentAnim(lv),
+		settledIconAnim: newPersistentAnim(sv),
+		settledRowAnim:  newPersistentAnim(sv),
 	}
 	compactionLiveStates[sk] = st
 	return st

@@ -44,6 +44,7 @@ func TestGlobalSearchRejectsPreviousResultsAndRetriesInline(t *testing.T) {
 	alpha := welcomeJob(t, v.Controller, "session.search")
 	matches := json.RawMessage(`[{"sessionId":"s","workspaceId":"w","title":"Old Alpha"}]`)
 	alpha.Apply(m, matches, nil)
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("Old Alpha") {
 		t.Fatal("missing current result")
@@ -56,6 +57,7 @@ func TestGlobalSearchRejectsPreviousResultsAndRetriesInline(t *testing.T) {
 	}
 	alpha.Apply(m, matches, nil)
 	beta.Apply(m, nil, errors.New("设备离线"))
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("Old Alpha") || m.Error != "" {
 		t.Fatal("failed query leaked a stale result or a global error")
@@ -66,6 +68,7 @@ func TestGlobalSearchRejectsPreviousResultsAndRetriesInline(t *testing.T) {
 	retry := welcomeJob(t, v.Controller, "session.search")
 	beta.Apply(m, matches, nil)
 	retry.Apply(m, json.RawMessage(`[]`), nil)
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("Old Alpha") || !ui.HasText("没有匹配的会话") {
 		t.Fatal("late result displaced the retry")
@@ -81,11 +84,13 @@ func TestGlobalSearchShowsPartialResultsAndReportsFailedDevicesInline(t *testing
 	job := welcomeJob(t, v.Controller, "session.search")
 	result := domain.SearchResult{SessionID: "s", WorkspaceID: "w", Title: "在线结果"}
 	job.SearchProgress(m, app.SearchProgress{Results: []domain.SearchResult{result}, Pending: 1})
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("在线结果") || !ui.HasText("正在搜索其他设备") {
 		t.Fatal("search hid partial results while waiting")
 	}
 	job.SearchProgress(m, app.SearchProgress{Results: []domain.SearchResult{result}, Failed: 1})
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("在线结果") || !ui.HasText("部分设备搜索失败") || !ui.HasText("重试搜索") {
 		t.Fatal("partial failure hid successful matches or gave no retry")
@@ -123,6 +128,7 @@ func TestCollapsedWorkspaceKeepsItsPendingAttention(t *testing.T) {
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 850, 600)
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("分区：待我处理") || !ui.HasText("会话等待状态：s") {
 		t.Fatalf("pending attention missing from top 待我处理 section: %v", ui.Texts())

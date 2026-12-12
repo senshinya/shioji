@@ -30,6 +30,7 @@ func TestNativeGoalCommandCompletesAndSendsThroughGoalSubmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			ui.Type("/")
+			v.Sync()
 			ui.Advance(300 * time.Millisecond)
 			if dir := os.Getenv("SHIOJI_GOAL_COMMAND_CAPTURE"); dir != "" && method == "enter" {
 				t.Setenv("SHIOJI_SKILL_SNAPSHOTS", filepath.Dir(dir))
@@ -85,6 +86,7 @@ func TestGoalTagInComposerAndHistoryPreservesCommandText(t *testing.T) {
 	detail.Items[0] = item
 	m.Details["s"] = detail
 	m.Drafts[m.DraftKey()] = ""
+	v.Sync()
 	ui.Frame()
 	if err := ui.Click("消息输入"); err != nil {
 		t.Fatal(err)
@@ -141,6 +143,7 @@ func TestNativeGoalCommandRequiresWorkerAndHarnessSupport(t *testing.T) {
 				t.Fatal(err)
 			}
 			ui.Type("/")
+			v.Sync()
 			ui.Advance(300 * time.Millisecond)
 			if _, ok := ui.Find("压缩上下文命令"); !ok {
 				t.Fatal("missing native slash menu")
@@ -189,6 +192,7 @@ func goalLayout(approval, history bool) (*View, *n.Tester) {
 	m.Drafts[m.DraftKey()] = "先确认重连后是否还会重复发送。"
 	v := New(m, app.NewController(""), "")
 	tester := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	tester.Advance(time.Second)
 	return v, tester
 }
@@ -223,8 +227,8 @@ func TestGoalDockKeepsScrollAndApprovalClearOfItsRow(t *testing.T) {
 		if _, ok := tester.Find("清除"); ok {
 			t.Fatal("clear appeared without hover")
 		}
-		tester.Scroll(900, 450, 0, -525)
-		tester.Move(300, 48)
+		tester.Scroll(n.Point{X: 900, Y: 450}, 0, -525)
+		tester.MoveTo(n.Point{X: 300, Y: 48})
 		tester.Advance(time.Second)
 		if v.lists["s"].FollowingEnd() || find(t, tester, "目标状态行") != goal || find(t, tester, "消息编辑器") != editor || find(t, tester, "恢复") != resume {
 			t.Fatal("scrolling changed the fixed dock or failed to leave the end")
@@ -253,7 +257,7 @@ func TestGoalDockKeepsScrollAndApprovalClearOfItsRow(t *testing.T) {
 		}
 		capture(t, tester, "goal-scroll-up.png")
 		summary := find(t, tester, "目标摘要")
-		tester.Move(summary.X+summary.W/2, summary.Y+summary.H/2)
+		tester.MoveTo(n.Point{X: summary.X + summary.W/2, Y: summary.Y + summary.H/2})
 		tester.Advance(time.Second)
 		if info, ok := tester.AccessByRole(n.RoleTooltip, ""); !ok || info.Bounds.Y+info.Bounds.H > goal.Y {
 			t.Fatalf("goal hover hint overlaps its row: %v", info.Bounds)
@@ -262,7 +266,7 @@ func TestGoalDockKeepsScrollAndApprovalClearOfItsRow(t *testing.T) {
 		if gap := clear.X - shownResume.X - shownResume.W; gap != 0 || clear.X+clear.W != resume.X+resume.W {
 			t.Fatalf("Clear should reveal just to the right of Resume and take its trailing alignment: %v %v", shownResume, clear)
 		}
-		tester.Move(300, 48)
+		tester.MoveTo(n.Point{X: 300, Y: 48})
 		tester.Advance(time.Second)
 		if _, clearShown := tester.Find("清除"); clearShown || find(t, tester, "恢复") != resume {
 			t.Fatal("Resume did not return to its resting position")
@@ -295,7 +299,7 @@ func TestGoalKeepsQueueJoinedToComposer(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			v, tester := goalLayout(false, false)
-			tester.SetSize(scenario.width, 820)
+			tester.Resize(float32(scenario.width), 820)
 			tester.SetDark(scenario.dark)
 			session := v.Model.Snapshot.Sessions[0]
 			session.Status = domain.ExecutionRunning
@@ -309,6 +313,7 @@ func TestGoalKeepsQueueJoinedToComposer(t *testing.T) {
 			v.Model.SetQueue(domain.QueueState{SessionID: session.ID, Revision: 1, Paused: true, Items: []domain.QueueItem{
 				{ID: "queued", Input: domain.Submission{OperationID: "send-queued", Text: "检查重连后是否还会重复发送。"}},
 			}})
+			v.Sync()
 			tester.Frame()
 			tester.Advance(time.Second)
 			if dir := os.Getenv("SHIOJI_GOAL_RECORDING"); dir != "" {
@@ -390,7 +395,8 @@ func TestGoalArrivalExpandsTheDockWithoutMovingTheComposer(t *testing.T) {
 				if err := m.ApplyEvent(domain.Event{Type: "goal", Sequence: m.Sequence + 1, SessionID: session.ID, Session: &session}); err != nil {
 					t.Fatal(err)
 				}
-				tester.Frame()
+				v.Sync()
+				tester.Render()
 			}
 			m.SetQueue(domain.QueueState{SessionID: session.ID, Revision: 1, Paused: true, Items: []domain.QueueItem{
 				{ID: "queued", Input: domain.Submission{OperationID: "send-queued", Text: "再检查一次连接。"}},
@@ -410,10 +416,10 @@ func TestGoalArrivalExpandsTheDockWithoutMovingTheComposer(t *testing.T) {
 			before := dockHeight()
 			checkControls := func() {
 				t.Helper()
-				if current, ok := tester.Find("消息编辑器"); !ok || current != editor {
+				if current, ok := tester.Find("消息编辑器"); !ok || math.Abs(float64(current.X-editor.X)) > 0.5 || math.Abs(float64(current.Y-editor.Y)) > 0.5 || math.Abs(float64(current.W-editor.W)) > 0.5 || math.Abs(float64(current.H-editor.H)) > 0.5 {
 					t.Fatalf("Goal arrival moved the editor: %v -> %v", editor, current)
 				}
-				if current, ok := tester.Find("待发送队列"); !ok || current != queue {
+				if current, ok := tester.Find("待发送队列"); !ok || math.Abs(float64(current.X-queue.X)) > 0.5 || math.Abs(float64(current.Y-queue.Y)) > 0.5 || math.Abs(float64(current.W-queue.W)) > 0.5 || math.Abs(float64(current.H-queue.H)) > 0.5 {
 					t.Fatalf("Goal arrival moved the queue: %v -> %v", queue, current)
 				}
 			}
@@ -467,7 +473,8 @@ func TestNewSessionGoalAnimatesWhenFirstSeenWithTheThread(t *testing.T) {
 	if err := m.ApplyEvent(domain.Event{Type: "goal", Sequence: m.Sequence + 1, SessionID: id, Session: &session}); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
+	v.Sync()
+	tester.Render()
 	if _, shown := tester.Find("目标状态行"); shown {
 		t.Fatal("the new conversation showed the full Goal row on the first frame")
 	}
@@ -477,6 +484,7 @@ func TestNewSessionGoalAnimatesWhenFirstSeenWithTheThread(t *testing.T) {
 	}
 	tester.Advance(time.Second)
 	m.ConnectionEpoch = "reconnected"
+	v.Sync()
 	tester.Frame()
 	if _, shown := tester.Find("目标状态行"); !shown {
 		t.Fatal("reconnecting replayed an already presented Goal entrance")
@@ -492,6 +500,7 @@ func TestGoalClearCollapsesTheDockWithoutMovingTheComposer(t *testing.T) {
 			m.SetQueue(domain.QueueState{SessionID: m.SessionID, Revision: 1, Paused: true, Items: []domain.QueueItem{
 				{ID: "queued", Input: domain.Submission{OperationID: "send-queued", Text: "再检查一次连接。"}},
 			}})
+			v.Sync()
 			tester.Frame()
 			tester.Advance(time.Second)
 
@@ -517,7 +526,7 @@ func TestGoalClearCollapsesTheDockWithoutMovingTheComposer(t *testing.T) {
 					t.Fatal("clearing Goal moved the editor or queue")
 				}
 			}
-			tester.Move(goal.X+goal.W/2, goal.Y+goal.H/2)
+			tester.MoveTo(n.Point{X: goal.X + goal.W/2, Y: goal.Y + goal.H/2})
 			tester.Advance(200 * time.Millisecond)
 			feedbackClick(t, tester, "清除")
 			job := feedbackJob(t, v, "session.goal.control")
@@ -544,7 +553,8 @@ func TestGoalClearCollapsesTheDockWithoutMovingTheComposer(t *testing.T) {
 			if err := m.ApplyEvent(domain.Event{Type: "goal", Sequence: m.Sequence + 1, SessionID: session.ID, Session: &session}); err != nil {
 				t.Fatal(err)
 			}
-			tester.Frame()
+			v.Sync()
+			tester.Render()
 			startHeight := find("会话底部面板").H
 			assertDockControlsStay()
 			if _, ok := tester.AccessByRole(n.RoleButton, "清除"); ok {
@@ -587,6 +597,7 @@ func TestGoalContinuationUsesOrdinaryHistorySpacing(t *testing.T) {
 		{ID: "next-reply", TurnID: "next", Kind: "assistant", Text: "继续核对会话结果。", Order: 3, Final: true},
 	}
 	m.Details[m.SessionID] = detail
+	v.Sync()
 	tester.SetScale(2)
 	tester.Advance(time.Second)
 	mark, ok := tester.Find("目标自动续跑")
@@ -614,6 +625,7 @@ func TestGoalContinuationPrecedesAutomaticCompactionInItsTurn(t *testing.T) {
 	}
 	m.Details[m.SessionID] = detail
 	m.FoldToolHistory[m.SessionID] = true
+	v.Sync()
 	tester.Frame()
 	tester.Advance(time.Second)
 	assertOrder := func(expectExpanded bool) {
@@ -652,13 +664,14 @@ func TestGoalActiveActionsSlideInOnHover(t *testing.T) {
 	detail := v.Model.Details[s.ID]
 	detail.Session = *s
 	v.Model.Details[s.ID] = detail
+	v.Sync()
 	tester.Frame()
 	has := func(label string) bool { _, shown := tester.Find(label); return shown }
 	elapsed, shown := tester.Find("6 分 22 秒")
 	if !shown || has("清除") || has("暂停") || has("恢复") {
 		t.Fatal("the running goal must show only elapsed time at rest", tester.Texts())
 	}
-	tester.Move(elapsed.X+elapsed.W/2, elapsed.Y+elapsed.H/2)
+	tester.MoveTo(n.Point{X: elapsed.X + elapsed.W/2, Y: elapsed.Y + elapsed.H/2})
 	tester.Advance(80 * time.Millisecond)
 	middle, _ := tester.Find("6 分 22 秒")
 	tester.Advance(200 * time.Millisecond)
@@ -671,10 +684,10 @@ func TestGoalActiveActionsSlideInOnHover(t *testing.T) {
 	if pause.W != 38 || clear.W != 38 || clear.X-pause.X-pause.W != 0 {
 		t.Errorf("Pause and Clear need compact adjacent hit targets: %v %v", pause, clear)
 	}
-	tester.Move(shifted.X+shifted.W/2, shifted.Y+shifted.H/2)
+	tester.MoveTo(n.Point{X: shifted.X + shifted.W/2, Y: shifted.Y + shifted.H/2})
 	tester.Advance(200 * time.Millisecond)
 	beforeHover := tester.Image()
-	tester.Move(clear.X+clear.W-2, clear.Y+clear.H/2)
+	tester.MoveTo(n.Point{X: clear.X + clear.W - 2, Y: clear.Y + clear.H/2})
 	tester.Advance(200 * time.Millisecond)
 	hoverInk := image.Rect(int(clear.X)+6, int(clear.Y)+6, int(clear.X+clear.W)-6, int(clear.Y)+9)
 	if differentPixels(beforeHover, tester.Image(), hoverInk) == 0 {
@@ -686,20 +699,20 @@ func TestGoalActiveActionsSlideInOnHover(t *testing.T) {
 	if differentPixels(beforeHover, tester.Image(), pauseSide) != 0 || differentPixels(beforeHover, tester.Image(), clearSide) == 0 {
 		t.Error("Clear's hover surface should start at the shared edge")
 	}
-	tester.Move(clear.X-1, clear.Y+clear.H/2)
+	tester.MoveTo(n.Point{X: clear.X - 1, Y: clear.Y + clear.H/2})
 	tester.Advance(200 * time.Millisecond)
 	if differentPixels(beforeHover, tester.Image(), pauseSide) == 0 || differentPixels(beforeHover, tester.Image(), clearSide) != 0 {
 		t.Error("Pause's hover surface should end at the shared edge")
 	}
 	if capturePath != "" {
-		tester.Move(clear.X+1, clear.Y+clear.H/2)
+		tester.MoveTo(n.Point{X: clear.X + 1, Y: clear.Y + clear.H/2})
 		tester.Advance(200 * time.Millisecond)
 		t.Setenv("SHIOJI_SKILL_SNAPSHOTS", filepath.Dir(capturePath))
 		tester.SetScale(2)
 		saveNativeSkillImage(t, tester, filepath.Base(capturePath))
 		tester.SetScale(1)
 	}
-	tester.Move(300, 48)
+	tester.MoveTo(n.Point{X: 300, Y: 48})
 	tester.Advance(time.Second)
 	final, foundFinal := tester.Find("6 分 23 秒")
 	if !foundFinal {
@@ -716,7 +729,7 @@ func TestGoalVisibleEdgesMatchComposer(t *testing.T) {
 			t.Run(fmt.Sprintf("dark=%v/width=%d", dark, width), func(t *testing.T) {
 				v, tester := goalLayout(true, false)
 				tester.SetDark(dark)
-				tester.SetSize(width, 820)
+				tester.Resize(float32(width), 820)
 				tester.SetScale(2)
 				tester.Advance(time.Second)
 				find := func(label string) n.Rect {

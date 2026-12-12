@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"os"
@@ -22,6 +23,7 @@ func TestChildHistoryRequestsConfiguredRounds(t *testing.T) {
 	if err := ui.Click("查看子 Agent：检查边界条件"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	j := historyJob(t, v, "session.work.history")
 	b, _ := json.Marshal(j.Input)
@@ -52,10 +54,12 @@ func pagedChildFixture(t *testing.T) (*View, *n.Tester) {
 	if err := ui.Click("查看子 Agent：检查边界条件"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	j := historyJob(t, v, "session.work.history")
 	body, _ := json.Marshal(childHistoryPage(v, 81, 100))
 	j.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	return v, ui
@@ -70,7 +74,7 @@ func TestChildHistoryPrependPreservesNativeReadingAnchorAndLiveOutput(t *testing
 			if !absoluteTop {
 				row = 3
 			}
-			u.list.ScrollTo(row, n.Start)
+			u.list.ScrollTo(row, s.Start)
 			ui.Frame()
 			ui.Advance(time.Second)
 			marker := "子 Agent 第 81 轮检查"
@@ -85,7 +89,7 @@ func TestChildHistoryPrependPreservesNativeReadingAnchorAndLiveOutput(t *testing
 			if !ok {
 				t.Fatal("missing child scrollport", ui.Texts())
 			}
-			ui.Scroll(port.X+port.W/2, port.Y+port.H/2, 0, -1)
+			ui.Scroll(n.Point{X: port.X + port.W/2, Y: port.Y + port.H/2}, 0, -1)
 			ui.Frame()
 			j := historyJob(t, v, "session.work.history")
 			q := j.Input.(domain.WorkHistoryQuery)
@@ -96,11 +100,15 @@ func TestChildHistoryPrependPreservesNativeReadingAnchorAndLiveOutput(t *testing
 			if err := v.Model.ApplyEvent(domain.Event{Sequence: 1001, SessionID: "s", Type: "work.item", WorkID: "agent-a", WorkItem: &domain.Item{ID: "a100", Order: 1001, Kind: "assistant", Text: "实时更新保留", Final: true}}); err != nil {
 				t.Fatal(err)
 			}
+			v.Sync(
 			// Measure immediately before the prepend so wheel movement is excluded.
+			)
+
 			ui.Frame()
 			before, _ = ui.Find(marker)
 			body, _ := json.Marshal(childHistoryPage(v, 61, 80))
 			j.Apply(v.Model, body, nil)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			after, ok := ui.Find(marker)
@@ -131,11 +139,11 @@ func TestChildHistoryWaitsForScrollAndCancelsLatePageOnBack(t *testing.T) {
 			t.Fatal("no scroll automatically loaded older history")
 		}
 	}
-	u.list.ScrollTo(1, n.Start)
+	u.list.ScrollTo(1, s.Start)
 	ui.Frame()
 	ui.Advance(time.Second)
 	port, _ := ui.Find("子 Agent内容")
-	ui.Scroll(port.X+20, port.Y+40, 0, -1)
+	ui.Scroll(n.Point{X: port.X + 20, Y: port.Y + 40}, 0, -1)
 	ui.Frame()
 	j := historyJob(t, v, "session.work.history")
 	if err := ui.Click("返回子 Agent列表"); err != nil {
@@ -147,6 +155,7 @@ func TestChildHistoryWaitsForScrollAndCancelsLatePageOnBack(t *testing.T) {
 	}
 	body, _ := json.Marshal(childHistoryPage(v, 61, 80))
 	j.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	if got := v.Model.WorkDetails[v.Model.WorkKey("s", "agent-a")]; len(got.Items) != 40 {
 		t.Fatal("late page changed closed detail", len(got.Items))
@@ -156,14 +165,15 @@ func TestChildHistoryWaitsForScrollAndCancelsLatePageOnBack(t *testing.T) {
 func TestChildHistoryOlderFailureRetriesAtReadingEdge(t *testing.T) {
 	v, ui := pagedChildFixture(t)
 	u := v.workPanel("agents").detail("agent-a")
-	u.list.ScrollTo(0, n.Start)
+	u.list.ScrollTo(0, s.Start)
 	ui.Frame()
 	ui.Advance(time.Second)
 	port, _ := ui.Find("子 Agent内容")
-	ui.Scroll(port.X+20, port.Y+40, 0, -1)
+	ui.Scroll(n.Point{X: port.X + 20, Y: port.Y + 40}, 0, -1)
 	ui.Frame()
 	j := historyJob(t, v, "session.work.history")
 	j.Apply(v.Model, nil, fmt.Errorf("fixture connection failure"))
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("fixture connection failure") {
 		t.Fatal("older failure is hidden below latest messages", ui.Texts())
@@ -202,6 +212,7 @@ func TestChildHistoryNativeRecording(t *testing.T) {
 				b, _ := json.Marshal(childHistoryPage(v, first, last))
 				pending.Apply(v.Model, b, nil)
 				pending = nil
+				v.Sync()
 				ui.Frame()
 			}
 			scroll := func() {
@@ -210,7 +221,7 @@ func TestChildHistoryNativeRecording(t *testing.T) {
 				if !ok {
 					t.Fatal("missing child pane")
 				}
-				ui.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, -20000)
+				ui.Scroll(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, -20000)
 			}
 			for frame := 0; frame < 300; frame++ {
 				switch frame {
@@ -219,7 +230,7 @@ func TestChildHistoryNativeRecording(t *testing.T) {
 				case 55:
 					reply(61, 80)
 				case 85:
-					u.list.ScrollTo(0, n.Start)
+					u.list.ScrollTo(0, s.Start)
 					ui.Frame()
 					scroll()
 				case 105:
@@ -229,7 +240,7 @@ func TestChildHistoryNativeRecording(t *testing.T) {
 					pending.Apply(v.Model, nil, fmt.Errorf("连接暂时中断，请重试"))
 					pending = nil
 				case 120:
-					u.list.ScrollTo(0, n.Start)
+					u.list.ScrollTo(0, s.Start)
 				case 130:
 					if err := ui.Click("重试"); err != nil {
 						t.Fatalf("%v; phase=%v error=%q cursor=%d", err, u.phase, u.error, u.history.before)
@@ -292,6 +303,7 @@ func TestChildHistoryInitialSnapshotKeepsMoreThan64ConcurrentRecords(t *testing.
 	if err := ui.Click("查看子 Agent：检查边界条件"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	j := historyJob(t, v, "session.work.history")
 	for i := 1; i <= 90; i++ {
@@ -302,6 +314,7 @@ func TestChildHistoryInitialSnapshotKeepsMoreThan64ConcurrentRecords(t *testing.
 	}
 	body, _ := json.Marshal(childHistoryPage(v, 81, 100))
 	j.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	d := v.Model.WorkDetails[v.Model.WorkKey("s", "agent-a")]
 	if len(d.Items) != 130 || d.History.Last != 1091 {
@@ -321,6 +334,7 @@ func TestChildHistorySecondaryReadCancelsWhenPaneCloses(t *testing.T) {
 	m.Details["other"] = d
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1700, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("查看子 Agent：secondary child"); err != nil {
 		t.Fatal(err)
@@ -350,6 +364,7 @@ func TestChildHistoryClosingInspectorReleasesBrowsedCache(t *testing.T) {
 	v.Model.MergeWorkDetail(d)
 	ui.Frame()
 	v.Model.Inspectors["s"] = false
+	v.Sync()
 	ui.Frame()
 	got := v.Model.WorkDetails[v.Model.WorkKey("s", "agent-a")]
 	if got.History != nil || len(got.Items) > 64 || u.history != nil || u.streams != nil {

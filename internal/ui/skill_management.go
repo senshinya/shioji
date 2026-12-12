@@ -361,14 +361,26 @@ func (v *View) agentSkills(t *n.Theme, key string, e *deviceAgentEditor, info do
 		v.signals().skillsRev.Get()
 		return toolServiceDraftCurrent(e, info.ID)
 	}, func() {
-		v.managedSkillsView(t, v.skillManagementFor(key, info.ID, ""))
+		n.DynamicOn(func() *skillManagementUI {
+			_ = v.signals().devicesRev.Get()
+			_ = v.signals().skillsRev.Get()
+			return v.skillManagementFor(key, info.ID, "")
+		}, func(u *skillManagementUI) {
+			v.managedSkillsView(t, u)
+		})
 	}, func() {
 		n.Text("保存配置后查看 Skills").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 	})
 }
 
 func (v *View) deviceTeamSkills(t *n.Theme, key string) {
-	v.managedSkillsView(t, v.deviceTeamSkillManagementFor(key))
+	n.DynamicOn(func() *skillManagementUI {
+		_ = v.signals().devicesRev.Get()
+		_ = v.signals().skillsRev.Get()
+		return v.deviceTeamSkillManagementFor(key)
+	}, func(u *skillManagementUI) {
+		v.managedSkillsView(t, u)
+	})
 }
 
 func (v *View) beginNewDeviceTeamSkill(key string) {
@@ -481,8 +493,8 @@ func (v *View) skillManagementFeedback(t *n.Theme, u *skillManagementUI, detail 
 		return message
 	}
 	retained := n.NewSignal(n.Untrack(currentMessage))
-	n.Effect(func() {
-		if msg := currentMessage(); msg != "" {
+	n.Watch(currentMessage, func(msg, _ string) {
+		if msg != "" {
 			retained.Set(msg)
 		}
 	})
@@ -940,10 +952,12 @@ func (v *View) teamSkillEditor(t *n.Theme, u *skillManagementUI, entry domain.Ma
 			editor.View(u.editEditor).Key("team-md").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
 		})
 		retainedErr := n.NewSignal(u.editError)
-		n.Effect(func() {
+		n.Watch(func() string {
 			v.signals().skillsRev.Get()
-			if u.editError != "" {
-				retainedErr.Set(u.editError)
+			return u.editError
+		}, func(errText, _ string) {
+			if errText != "" {
+				retainedErr.Set(errText)
 			}
 		})
 		errFrame := n.Column().Key("team-edit-error").Style(style.Width(style.Fill), style.Overflow(style.Clip))
@@ -1144,7 +1158,13 @@ func (v *View) workspaceSkills(t *n.Theme, e *workspaceEditor) {
 				v.choiceMenu(t, "workspace-skills-agent", trigger, choices)
 			})
 		}
-		v.managedSkillsView(t, v.skillManagementFor(e.Connection, e.Harness, e.Workspace.ID))
+		n.DynamicOn(func() *skillManagementUI {
+			_ = v.signals().devicesRev.Get()
+			_ = v.signals().skillsRev.Get()
+			return v.skillManagementFor(e.Connection, e.Harness, e.Workspace.ID)
+		}, func(u *skillManagementUI) {
+			v.managedSkillsView(t, u)
+		})
 	})
 }
 
@@ -1169,11 +1189,11 @@ func (v *View) workspaceSettingsHeader(t *n.Theme) {
 			}
 			return style.Px(104)
 		}),
-		style.Padding(func() style.Edges {
+		style.Dynamic(func() style.Attr {
 			if size.Get().Width < 900 {
-				return style.Pad(mainWindowTopInset, configurationInset, 12)
+				return style.Padding(style.Pad(mainWindowTopInset, configurationInset, 12))
 			}
-			return style.Pad(mainPageTopInset, configurationInset, 12)
+			return style.Padding(style.Pad(mainPageTopInset, configurationInset, 12))
 		}),
 	)
 	header.Children(func() {
@@ -1212,12 +1232,12 @@ func (v *View) skillDeviceManagementPage(t *n.Theme, r *skillManagementReturn) {
 		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Grow(1)).Children(func() {
 			n.Column().Key("device-team-skills-heading").Style(
 				style.Width(style.Fill),
-				style.Padding(func() style.Edges {
+				style.Dynamic(func() style.Attr {
 					top := float32(mainPageTopInset)
 					if size.Get().Width < 900 {
 						top = mainWindowTopInset
 					}
-					return style.Pad(top, configurationInset, 0)
+					return style.Padding(style.Pad(top, configurationInset, 0))
 				}),
 			).DragWindow().Children(func() {
 				back := configurationBackAction(r.workspace.Workspace.Name, r.backLabel()).Key("device-team-skills-back").Style(
@@ -1252,6 +1272,9 @@ func (v *View) skillDeviceManagementPage(t *n.Theme, r *skillManagementReturn) {
 	}
 	tab := r.editor.tab
 	v.syncDeviceAgents(r.key, state, &r.editor)
+	n.Watch(v.signals().devicesRev.Get, func(_, _ uint64) {
+		v.syncDeviceAgents(r.key, v.deviceState(r.key), &r.editor)
+	})
 	for _, info := range r.editor.catalog {
 		if info.ID != r.harness {
 			continue

@@ -98,6 +98,7 @@ func TestArchiveFocusContinuityAndUndoToast(t *testing.T) {
 	// Undo toast renders and expires after 5s when not hovered.
 	v.showUndoUnpin(domain.Session{ID: "s1", WorkspaceID: "w", Title: "会话一"}, app.SessionLocation{WorkspaceID: "w", SessionID: "s1"})
 	ui := n.NewTester(v.View, 1200, 800)
+	v.Sync()
 	ui.Frame()
 	if v.undoToast == nil {
 		t.Fatal("expected undo toast active")

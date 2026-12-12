@@ -19,9 +19,10 @@ func TestDiffCommentEditorInsetsAreCompactAndSymmetric(t *testing.T) {
 	draft := &diffCommentDraft{Open: true, Text: "国 next.Left", Selection: editor.DiffTextSelection{Fragments: []editor.DiffTextFragment{{Side: editor.DiffNew, StartLine: 1, EndLine: 1}}}}
 	for _, message := range []string{"", "保存失败，请重试"} {
 		draft.Error = message
-		tester := n.NewTester(func(c *n.Context) {
-			diffCommentBubbleHeight(c, c.Theme(), draft, true, 420)
-			v.diffCommentEditor(c, c.Theme(), state, draft)
+		tester := n.NewTester(func() {
+			c := n.Current()
+			diffCommentBubbleHeight(c.Theme(), draft, true, 420)
+			v.diffCommentEditor(c.Theme(), state, draft)
 		}, 420, 240)
 		tester.Advance(time.Second)
 		panel, panelOK := tester.Find("代码评论编辑器")
@@ -49,7 +50,8 @@ func TestEditingSavedDiffCommentReplacesItsRowAndCancelRestoresIt(t *testing.T) 
 	record := domain.DiffCommentRecord{Snapshot: snapshot, Content: domain.CodeCommentContent{Path: state.Path, Comparison: state.Comparison, Comment: "原评论", Fragments: []domain.CodeSelection{{Side: "target", Start: 0, End: 3, StartLine: 1, EndLine: 1}}}}
 	m.Attachments[m.DraftKey()] = []app.DraftAttachment{ref}
 	v.commentResources = map[string]*diffCommentResource{v.commentResourceKey(ref): {Record: record}}
-	tester := n.NewTester(func(c *n.Context) { v.diffBody(c, c.Theme(), state) }, 420, 300)
+	tester := n.NewTester(func() { c := n.Current(); v.diffBody(c.Theme(), state) }, 420, 300)
+	v.Sync()
 	tester.Advance(time.Second)
 	if err := tester.Click("编辑评论"); err != nil {
 		t.Fatal(err)
@@ -92,9 +94,10 @@ func TestSavedDiffCommentHasBalancedVisibleVerticalInsets(t *testing.T) {
 				ref := app.DraftAttachment{Attachment: domain.Attachment{ID: "comment", Kind: domain.DiffCommentResource}, WorkspaceID: m.WorkspaceID, DeviceID: v.referenceDeviceID(), Ready: true}
 				m.Attachments[m.DraftKey()] = []app.DraftAttachment{ref}
 				v.commentResources = map[string]*diffCommentResource{v.commentResourceKey(ref): {Record: domain.DiffCommentRecord{Snapshot: snapshot, Content: domain.CodeCommentContent{Path: state.Path, Comparison: state.Comparison, Comment: "国 next.Left", Fragments: []domain.CodeSelection{{Side: "target", Start: 0, End: 3, StartLine: 1, EndLine: 1}}}}}}
-				tester := n.NewTester(func(c *n.Context) { v.diffBody(c, c.Theme(), state) }, 420, 240)
+				tester := n.NewTester(func() { c := n.Current(); v.diffBody(c.Theme(), state) }, 420, 240)
 				tester.SetDark(dark)
 				tester.SetScale(scale)
+				v.Sync()
 				tester.Advance(time.Second)
 				panel, ok := tester.Find("代码评论编辑器")
 				if !ok {
@@ -133,9 +136,10 @@ func TestDiffCommentControlEdgesAndPaddingAlignInReadingAndEditing(t *testing.T)
 				s.installDiff(domain.FileVersions{Path: s.Path, New: "next.Left\n", Comparison: s.Comparison, Snapshot: domain.Attachment{ID: "snapshot", SHA256: "sha"}})
 				ref, _ := bubbleFixtureReference(v, s, "aligned", "国 next.Left", []domain.CodeSelection{{Side: "target", Start: 0, End: 9, StartLine: 1, EndLine: 1, Text: "next.Left"}})
 				m.Attachments[m.DraftKey()] = []app.DraftAttachment{ref}
-				tester := n.NewTester(func(c *n.Context) { v.diffBody(c, c.Theme(), s) }, 420, 300)
+				tester := n.NewTester(func() { c := n.Current(); v.diffBody(c.Theme(), s) }, 420, 300)
 				tester.SetDark(dark)
 				tester.SetScale(scale)
+				v.Sync()
 				tester.Advance(time.Second)
 				equal := func(label string, a, b float32) {
 					t.Helper()

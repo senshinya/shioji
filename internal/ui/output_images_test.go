@@ -22,6 +22,7 @@ func TestToolImageLoadsWithContinuousHeightAndUsesNativeZoom(t *testing.T) {
 	v.attachmentImages = map[string]*attachmentImage{a.ID: {phase: attachmentImageLoading}}
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.Click("1 次工具调用")
+	v.Sync()
 	ui.Advance(300 * time.Millisecond)
 	ui.Click("生成图片")
 	ui.Advance(300 * time.Millisecond)
@@ -32,6 +33,7 @@ func TestToolImageLoadsWithContinuousHeightAndUsesNativeZoom(t *testing.T) {
 	ui.Click("消息输入")
 	ui.Type("keep draft")
 	v.attachmentImages[a.ID] = &attachmentImage{phase: attachmentImageReady, Image: n.NewBitmap(image.NewRGBA(image.Rect(0, 0, 100, 80)))}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(80 * time.Millisecond)
 	middle, _ := ui.Find("预览图片：result.png")

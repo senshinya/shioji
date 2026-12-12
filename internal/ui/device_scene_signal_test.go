@@ -121,7 +121,7 @@ func TestDeviceSceneCurrentRouteKeepsTransmittingAfterTransition(t *testing.T) {
 			ui.Advance(time.Second)
 			ui.Click("工作区")
 			ui.Advance(time.Second)
-			if ui.FramePending() {
+			if ui.FrameRequested() {
 				t.Fatal("hidden device scene keeps requesting animation frames")
 			}
 		}

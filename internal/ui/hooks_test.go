@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/app"
@@ -36,8 +37,9 @@ func hookUIFixture(t *testing.T, project bool) (*View, *n.Tester) {
 		e := agentEditor([]domain.HarnessInfo{info})
 		e.edit(info)
 		e.tab = "Hooks"
-		ui = n.NewTester(func(c *n.Context) {
-			n.Column(c).Width(700).Height(650).Children(func() { v.agentConfiguration(c, c.Theme(), "local", true, e, info, false, func() {}) })
+		ui = n.NewTester(func() {
+			c := n.Current()
+			n.Column().Style(s.Width(700), s.Height(650)).Children(func() { v.agentConfiguration(c.Theme(), "local", true, e, info, false, func() {}) })
 		}, 850, 700)
 	}
 	ui.Advance(time.Second)
@@ -58,6 +60,7 @@ func applyHookCatalog(t *testing.T, v *View, ui *n.Tester, project bool) {
 	t.Helper()
 	b, _ := json.Marshal(hookUICatalog(project))
 	welcomeJob(t, v.Controller, "runtime.hooks.list").Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 }
@@ -71,7 +74,7 @@ func TestHooksNativeReviewTrustsOnlySelectedDefinitionsWithoutReload(t *testing.
 		t.Run(name, func(t *testing.T) {
 			v, ui := hookUIFixture(t, true)
 			v.Model.DeviceStates["local"].WorkerMinor = 49
-			ui.SetSize(tc.width, tc.height)
+			ui.Resize(float32(tc.width), float32(tc.height))
 			ui.SetDark(tc.dark)
 			catalog := hookUICatalog(true)
 			catalog.Entries[0].Trust = domain.HookUntrusted
@@ -82,6 +85,7 @@ func TestHooksNativeReviewTrustsOnlySelectedDefinitionsWithoutReload(t *testing.
 			)
 			body, _ := json.Marshal(catalog)
 			welcomeJob(t, v.Controller, "runtime.hooks.list").Apply(v.Model, body, nil)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if err := ui.Click("审核待审批 Hooks"); err != nil {
@@ -129,6 +133,7 @@ func TestHooksNativeReviewTrustsOnlySelectedDefinitionsWithoutReload(t *testing.
 			}
 			body, _ = json.Marshal(map[string]any{"input": job.Input, "state": domain.OperationConfirmed, "saved": true, "catalog": catalog})
 			job.Apply(v.Model, body, nil)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if ui.HasText("go test ./...") || !ui.HasText("true # post-tool") {
@@ -147,7 +152,7 @@ func TestHooksNativeReviewTrustsOnlySelectedDefinitionsWithoutReload(t *testing.
 func TestHooksNativeTrustAllSubmitsEveryReviewableVersion(t *testing.T) {
 	v, ui := hookUIFixture(t, true)
 	v.Model.DeviceStates["local"].WorkerMinor = protocol.HookBatchMinor
-	ui.SetSize(640, 760)
+	ui.Resize(640, 760)
 	catalog := hookUICatalog(true)
 	catalog.Entries[0].Trust = domain.HookUntrusted
 	catalog.Entries[0].CanTrust = true
@@ -157,6 +162,7 @@ func TestHooksNativeTrustAllSubmitsEveryReviewableVersion(t *testing.T) {
 	)
 	body, _ := json.Marshal(catalog)
 	welcomeJob(t, v.Controller, "runtime.hooks.list").Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	if err := ui.Click("审核待审批 Hooks"); err != nil {
 		t.Fatal(err)
@@ -180,6 +186,7 @@ func TestHooksNativeTrustAllSubmitsEveryReviewableVersion(t *testing.T) {
 	}
 	body, _ = json.Marshal(domain.HookOperation{Input: in, State: domain.OperationConfirmed, Saved: true, Catalog: &catalog})
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("没有待审核的 Hooks") || ui.HasText("信任全部（2）") {
 		t.Fatal("review did not clear the approved items in place", ui.Texts())
@@ -200,6 +207,7 @@ func TestHooksNativeApproveVersionDoesNotEnable(t *testing.T) {
 	if err := ui.Click("查看 Hook：Stop"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("echo finished") {
 		t.Fatal("review definition absent", ui.Texts())
@@ -214,12 +222,14 @@ func TestHooksNativeApproveVersionDoesNotEnable(t *testing.T) {
 	}
 	receipt, _ := json.Marshal(domain.HookOperation{Input: in, State: domain.OperationConfirmed, Saved: true})
 	j.Apply(v.Model, receipt, nil)
+	v.Sync()
 	ui.Frame()
 	c := hookUICatalog(false)
 	c.Entries[0].Trust = domain.HookTrusted
 	c.Entries[0].CanTrust = false
 	body, _ := json.Marshal(c)
 	welcomeJob(t, v.Controller, "runtime.hooks.list").Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("信任此版本"); ok {
@@ -240,6 +250,7 @@ func TestHooksWorkspaceInheritanceAndReturnPreserveDraft(t *testing.T) {
 	if err := ui.Click("在设备设置中管理 Hooks"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("返回工作区 Hooks"); err != nil {
 		t.Fatal(err, ui.Texts())
@@ -256,6 +267,7 @@ func TestHookToggleShowsProgressNextToTheSelectedHook(t *testing.T) {
 	catalog.Entries[0].Trust = domain.HookTrusted
 	buf, _ := json.Marshal(catalog)
 	welcomeJob(t, v.Controller, "runtime.hooks.list").Apply(v.Model, buf, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	feedbackClick(t, ui, "启停 Hook：Stop")
@@ -270,6 +282,7 @@ func TestHookToggleShowsProgressNextToTheSelectedHook(t *testing.T) {
 	buf, _ = json.Marshal(domain.HookOperation{Input: in, State: domain.OperationConfirmed, Saved: true, Catalog: &catalog})
 	job.Apply(v.Model, buf, nil)
 	job.Apply(v.Model, buf, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("正在启用") {
@@ -280,11 +293,13 @@ func TestHooksUnknownSaveQueriesReceiptWithoutReplayingApproval(t *testing.T) {
 	v, ui := hookUIFixture(t, false)
 	applyHookCatalog(t, v, ui, false)
 	ui.Click("查看 Hook：Stop")
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("信任此版本")
 	j := welcomeJob(t, v.Controller, "runtime.hooks.change")
 	in := j.Input.(domain.HookRequest)
 	j.Apply(v.Model, nil, json.Unmarshal([]byte("bad"), new(any)))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("刷新 Hooks"); err != nil {
@@ -316,8 +331,9 @@ func TestHooksStayOutOfRunMenuAndUseSelectedSession(t *testing.T) {
 				m.Details["s"] = domain.SessionDetail{Session: active, HistoryLoaded: true}
 				m.Drafts["session:s"] = "keep my draft"
 				v := New(m, app.NewController(""), "")
-				ui := n.NewTester(v.View, width, 820)
+				ui := n.NewTester(v.View, float32(width), 820)
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Advance(time.Second)
 				if err := ui.Click("运行配置"); err != nil {
 					t.Fatal(err)
@@ -338,7 +354,7 @@ func TestHooksStayOutOfRunMenuAndUseSelectedSession(t *testing.T) {
 				if !ok {
 					t.Fatal("target session is absent from sidebar", ui.Texts())
 				}
-				ui.RightClickAt(row.X+8, row.Y+row.H/2)
+				ui.RightClickAt(n.Point{X: row.X + 8, Y: row.Y + row.H/2})
 				if err := ui.Click("会话 Hooks"); err != nil {
 					t.Fatal(err, ui.Texts())
 				}
@@ -351,6 +367,7 @@ func TestHooksStayOutOfRunMenuAndUseSelectedSession(t *testing.T) {
 				c := hookUICatalog(true)
 				body, _ := json.Marshal(c)
 				job.Apply(m, body, nil)
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				panel, found := ui.Find("Hooks 列表")
@@ -411,6 +428,7 @@ func TestArchivedConversationCanStillInspectItsHooks(t *testing.T) {
 	if err := ui.Click("查看归档会话：归档任务"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("工作区目录"); err != nil {
 		t.Fatal(err)
@@ -426,6 +444,7 @@ func TestArchivedConversationCanStillInspectItsHooks(t *testing.T) {
 	catalog := hookUICatalog(true)
 	body, _ := json.Marshal(catalog)
 	job.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("审核待审批 Hooks"); ok {
@@ -444,18 +463,22 @@ func TestHooksMissingReceiptAllowsFreshReviewWithoutResending(t *testing.T) {
 	v, ui := hookUIFixture(t, false)
 	applyHookCatalog(t, v, ui, false)
 	ui.Click("查看 Hook：Stop")
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("信任此版本")
 	change := welcomeJob(t, v.Controller, "runtime.hooks.change")
 	change.Apply(v.Model, nil, fmt.Errorf("connection lost"))
+	v.Sync()
 	ui.Frame()
 	ui.Click("刷新 Hooks")
 	query := welcomeJob(t, v.Controller, "runtime.hooks.operation")
 	query.Apply(v.Model, nil, &protocol.RemoteError{Code: "notFound", Message: "not persisted"})
+	v.Sync()
 	ui.Frame()
 	read := welcomeJob(t, v.Controller, "runtime.hooks.list")
 	body, _ := json.Marshal(hookUICatalog(false))
 	read.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("信任此版本"); err != nil {
@@ -471,18 +494,24 @@ func TestHooksLateResultsAndOfflineCatalogCannotAuthorize(t *testing.T) {
 	v, ui := hookUIFixture(t, false)
 	old := welcomeJob(t, v.Controller, "runtime.hooks.list")
 	v.Model.DeviceStates["local"].ConnectionEpoch = "replacement"
+	v.Sync()
+	v.bump(v.signals().hooksRev)
 	ui.Frame()
 	next := welcomeJob(t, v.Controller, "runtime.hooks.list")
 	body, _ := json.Marshal(hookUICatalog(false))
 	old.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	if _, ok := ui.Find("查看 Hook：Stop"); ok {
 		t.Fatal("old connection populated new catalog")
 	}
 	next.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	v.Model.DeviceStates["local"].Connected = false
+	v.Sync()
+	v.bump(v.signals().hooksRev)
 	ui.Frame()
 	ui.Advance(time.Second)
 	ui.Click("启停 Hook：Stop")
@@ -505,11 +534,12 @@ func TestHooksLargeCatalogScrollAndSearchKeepFixedToolbar(t *testing.T) {
 	}
 	b, _ := json.Marshal(catalog)
 	welcomeJob(t, v.Controller, "runtime.hooks.list").Apply(v.Model, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	search, _ := ui.Find("搜索 Hooks")
 	list, _ := ui.Find("Hooks 列表")
-	ui.Scroll(list.X+list.W/2, list.Y+list.H/2, 0, 5000)
+	ui.Scroll(n.Point{X: list.X + list.W/2, Y: list.Y + list.H/2}, 0, 5000)
 	ui.Advance(time.Second)
 	after, _ := ui.Find("搜索 Hooks")
 	if search.Y != after.Y {
@@ -520,6 +550,7 @@ func TestHooksLargeCatalogScrollAndSearchKeepFixedToolbar(t *testing.T) {
 	}
 	u := v.hookManagementFor("local", "custom", "", "")
 	u.query = "no such hook"
+	v.bump(v.signals().hooksRev)
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("没有匹配的 Hook") {
@@ -532,6 +563,7 @@ func TestHooksUnknownOwnershipDoesNotClaimGlobalInheritance(t *testing.T) {
 	catalog := domain.HookCatalog{Revision: "one", Entries: []domain.HookEntry{{ID: "ambiguous", DefinitionRevision: "d", Event: "PreToolUse", Scope: domain.HookUnknown, Source: "其他来源", Kind: "command", Command: "inspect only", Trust: domain.HookUntrusted, ReadOnlyReason: "当前来源只读"}}}
 	body, _ := json.Marshal(catalog)
 	welcomeJob(t, v.Controller, "runtime.hooks.list").Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("全局 · 继承") {
@@ -548,16 +580,19 @@ func TestHooksIndeterminateReceiptAllowsReviewOfChangedDefinition(t *testing.T) 
 	v, ui := hookUIFixture(t, false)
 	applyHookCatalog(t, v, ui, false)
 	ui.Click("查看 Hook：Stop")
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("信任此版本")
 	change := welcomeJob(t, v.Controller, "runtime.hooks.change")
 	in := change.Input.(domain.HookRequest)
 	unknown, _ := json.Marshal(domain.HookOperation{Input: in, State: domain.OperationIndeterminate})
 	change.Apply(v.Model, unknown, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Click("刷新 Hooks")
 	query := welcomeJob(t, v.Controller, "runtime.hooks.operation")
 	query.Apply(v.Model, unknown, nil)
+	v.Sync()
 	ui.Frame()
 	read := welcomeJob(t, v.Controller, "runtime.hooks.list")
 	c := hookUICatalog(false)
@@ -566,6 +601,7 @@ func TestHooksIndeterminateReceiptAllowsReviewOfChangedDefinition(t *testing.T) 
 	c.Entries[0].Command = "echo revised"
 	body, _ := json.Marshal(c)
 	read.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	u := v.hookManagementFor("local", "custom", "", "")
@@ -590,6 +626,7 @@ func TestHooksOwnershipGroupsHaveUniqueStableHeaders(t *testing.T) {
 	}
 	body, _ := json.Marshal(catalog)
 	welcomeJob(t, v.Controller, "runtime.hooks.list").Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	counts := map[string]int{}

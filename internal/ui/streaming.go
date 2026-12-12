@@ -25,6 +25,8 @@ type replyStream struct {
 	recoveredAt  time.Time
 	revealing    bool
 	stopping     bool
+	mounted      bool
+	mountedOnce  bool
 	seen         uint64
 	presentedLen int
 	seenCards    map[string]bool
@@ -142,7 +144,7 @@ func (v *View) syncReplyStreams(detail domain.SessionDetail) {
 			continue
 		}
 		// An unmounted virtual row has no animation to wait for.
-		if stream.seen+1 != v.replyFrame || v.reduceMotion {
+		if (stream.mountedOnce && !stream.mounted) || v.reduceMotion {
 			stream.revealing = false
 		}
 	}
@@ -225,6 +227,12 @@ func (v *View) requestSourceLabel(t *n.Theme, label string, stream *replyStream)
 	if stream != nil {
 		stream.mount()
 		stream.seen = v.replyFrame
+		stream.mounted = true
+		stream.mountedOnce = true
+		n.OnCleanup(func() {
+			stream.mounted = false
+			stream.revealing = false
+		})
 	}
 	var literal strings.Builder
 	for _, ch := range label {
@@ -247,6 +255,8 @@ func (v *View) requestSourceLabel(t *n.Theme, label string, stream *replyStream)
 			n.Watch(md.Revealed().Get, func(revealed, _ bool) {
 				if stream.revealing != !revealed {
 					stream.revealing = !revealed
+					v.sessionRowSig(sid).animating.Set(v.sessionOutputAnimating(sid))
+					v.bump(v.signals().sidebarRev)
 					if revealed {
 						v.bump(v.transcriptRev(sid))
 					}
@@ -272,34 +282,49 @@ func assistantQuestionPreamble(item domain.Item) string {
 
 func (v *View) assistantReply(item domain.Item) {
 	c := n.Current()
+	t := n.Untrack(c.Theme)
 	if item.PlanProposal != nil {
-		v.proposedPlanCard(c.Theme(), item)
+		v.proposedPlanCard(t, item)
 		return
 	}
 	if len(item.Questions) > 0 && assistantQuestionPreamble(item) == "" && len(item.Parts) == 0 && len(item.Attachments) == 0 {
-		v.asyncQuestionMessage(c.Theme(), item)
+		v.asyncQuestionMessage(t, item)
 		return
 	}
-	t := c.Theme()
 	sid := v.Model.SessionID
 	root := n.Column().Key(item.ID).Style(style.Width(style.Fill), style.Overflow(style.Clip))
-	v.observeQuoteSelection(root, item, "reply")
 	stream := v.replyStreams[item.ID]
 	// Receive all deltas normally, but let the preceding receipt finish its
 	// entrance before mounting Markdown and starting its own reveal clock.
 	if stream != nil && stream.live() && !v.reduceMotion && c.Now().Before(stream.revealAfter) {
 		stream.seen, stream.revealing = v.replyFrame, true
+		readySig := n.NewSignal(false)
 		cancel := c.After(stream.revealAfter.Sub(c.Now()), func() {
+			readySig.Set(true)
 			v.bump(v.transcriptRev(sid))
 		})
 		n.OnCleanup(cancel)
+		root.Children(func() {
+			n.Show(readySig.Get, func() {
+				cur := item
+				for _, cand := range v.Model.Details[sid].Items {
+					if cand.ID == item.ID {
+						cur = cand
+						break
+					}
+				}
+				v.assistantReply(cur)
+			})
+		})
 		return
 	}
 	initialShown := 0
 	live := false
 	if stream != nil {
 		live = stream.live()
-		if !stream.fresh() && live {
+		if !live {
+			initialShown = len(item.Text)
+		} else if !stream.fresh() {
 			// Remounting an already-live virtualized row keeps markdown.Stream
 			// with its already-shown prefix seeded, avoiding a block alpha flash.
 			initialShown = stream.presentedLen
@@ -309,34 +334,44 @@ func (v *View) assistantReply(item domain.Item) {
 		}
 		stream.mount()
 		stream.seen = v.replyFrame
+		stream.mounted = true
+		stream.mountedOnce = true
+		n.OnCleanup(func() {
+			stream.mounted = false
+			stream.revealing = false
+		})
 		if len(item.Text) > stream.presentedLen {
 			stream.presentedLen = len(item.Text)
 		}
 	}
-	opts := v.md
+	opts := cloneMarkdownOptions(&v.md)
 	opts.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true, InitialShown: initialShown}
-	if v.reduceMotion || stream == nil || !live {
+	if v.reduceMotion || stream == nil || stream.stopping || (!live && item.Final) {
 		opts.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 	}
-	opacitySig := n.NewSignal(float32(1))
+	initOpacity := float32(1)
+	var recoveredAt time.Time
 	if stream != nil && !stream.recoveredAt.IsZero() {
 		elapsed := c.Now().Sub(stream.recoveredAt)
 		if v.reduceMotion || elapsed >= recoveredReplyFade {
 			stream.recoveredAt = time.Time{}
 		} else {
-			opacitySig.Set(.25 + .75*n.EaseOut(max(0, float32(elapsed)/float32(recoveredReplyFade))))
-			recoveredAt := stream.recoveredAt
-			n.OnFrame(func(f n.Frame) bool {
-				el := f.Now.Sub(recoveredAt)
-				if el >= recoveredReplyFade {
-					stream.recoveredAt = time.Time{}
-					opacitySig.Set(1)
-					return false
-				}
-				opacitySig.Set(.25 + .75*n.EaseOut(max(0, float32(el)/float32(recoveredReplyFade))))
-				return true
-			})
+			initOpacity = .25 + .75*n.EaseOut(max(0, float32(elapsed)/float32(recoveredReplyFade)))
+			recoveredAt = stream.recoveredAt
 		}
+	}
+	opacitySig := n.NewSignal(initOpacity)
+	if !recoveredAt.IsZero() {
+		n.OnFrame(func(f n.Frame) bool {
+			el := f.Now.Sub(recoveredAt)
+			if el >= recoveredReplyFade {
+				stream.recoveredAt = time.Time{}
+				opacitySig.Set(1)
+				return false
+			}
+			opacitySig.Set(.25 + .75*n.EaseOut(max(0, float32(el)/float32(recoveredReplyFade))))
+			return true
+		})
 	}
 	list := v.lists[sid]
 	detail := v.Model.Details[sid]
@@ -344,7 +379,7 @@ func (v *View) assistantReply(item domain.Item) {
 	if len(item.Questions) > 0 {
 		text = assistantQuestionPreamble(item)
 	}
-	if !v.loadingBlocksComposer() {
+	if !n.Untrack(v.loadingBlocksComposer) {
 		harnessKind := v.Model.Readiness.HarnessKind(detail.Session.HarnessID)
 		body, regional := conversationui.SplitRegionalAccessWarning(item)
 		if !regional {
@@ -358,13 +393,20 @@ func (v *View) assistantReply(item domain.Item) {
 	}
 	streamSig := v.streamItemSig(streamItemKey(sid, item.ID))
 	useLiveSig := text == item.Text
-	if useLiveSig {
-		if streamSig.text.Peek() != item.Text && item.Text != "" {
-			streamSig.text.Set(item.Text)
+	if useLiveSig && ((streamSig.text.Peek() != item.Text && item.Text != "") || streamSig.done.Peek() != item.Final) {
+		type streamState struct {
+			text string
+			done bool
 		}
-		if streamSig.done.Peek() != item.Final {
-			streamSig.done.Set(item.Final)
-		}
+		target := streamState{text: item.Text, done: item.Final}
+		n.Watch(func() streamState { return target }, func(next, _ streamState) {
+			if streamSig.text.Peek() != next.text && next.text != "" {
+				streamSig.text.Set(next.text)
+			}
+			if streamSig.done.Peek() != next.done {
+				streamSig.done.Set(next.done)
+			}
+		})
 	}
 	opts.DecorateRange = func() *markdown.RangeDecoration {
 		_ = v.signals().findRev.Get()
@@ -376,11 +418,15 @@ func (v *View) assistantReply(item domain.Item) {
 	}
 	var ch *conversationui.ContentHeight
 	animFn := func() *n.Animation {
+		if useLiveSig {
+			_ = streamSig.text.Get()
+			_ = streamSig.done.Get()
+		}
 		if stream == nil || !stream.live() {
 			return nil
 		}
 		scrollable := conversationui.TranscriptScrollable(list.ScrollState())
-		if !scrollable || (ch != nil && ch.Pending()) {
+		if !scrollable || (list != nil && list.followAnim == nil) || (ch != nil && ch.Pending()) {
 			// Before the transcript overflows its viewport, List.FollowAnimation
 			// cannot glide rows below a growing reply (such as the live progress row).
 			// Use a velocity-preserving spring rather than EaseOut; once scrollable,
@@ -398,6 +444,8 @@ func (v *View) assistantReply(item domain.Item) {
 		n.Watch(md.Revealed().Get, func(revealed, _ bool) {
 			if stream.revealing != !revealed {
 				stream.revealing = !revealed
+				v.sessionRowSig(sid).animating.Set(v.sessionOutputAnimating(sid))
+				v.bump(v.signals().sidebarRev)
 				if revealed {
 					v.bump(v.transcriptRev(sid))
 				}
@@ -423,7 +471,7 @@ func (v *View) assistantReply(item domain.Item) {
 								v.artideckCardSlot(t, sid, slotKey, *blk.Link, stream.claimCardEntrance(slotKey))
 								continue
 							}
-							segMD := opts
+							segMD := cloneMarkdownOptions(&opts)
 							blkText := blk.Markdown
 							segMD.DecorateRange = func() *markdown.RangeDecoration {
 								_ = v.signals().findRev.Get()
@@ -452,7 +500,25 @@ func (v *View) assistantReply(item domain.Item) {
 					if useLiveSig {
 						// #1 Upgrade Dividend: feed signal text & done directly into
 						// markdown.Stream without swapping to markdown.View on completion!
-						md = markdown.Stream(streamSig.text, streamSig.done, &opts)
+						// If the item is already Final when mounting a fresh live stream
+						// (e.g. after a receipt entrance delay or final-payload addition),
+						// hold done=false for the mount frame so revealState enters
+						// progressive reveal and drains smoothly instead of snapping.
+						doneSource := func() bool { return streamSig.done.Get() }
+						if live && !v.reduceMotion && streamSig.done.Peek() {
+							holdDone := n.NewSignal(true)
+							n.OnFrame(func(_ n.Frame) bool {
+								holdDone.Set(false)
+								return false
+							})
+							doneSource = func() bool {
+								if holdDone.Get() {
+									return false
+								}
+								return streamSig.done.Get()
+							}
+						}
+						md = markdown.Stream(streamSig.text, doneSource, &opts)
 					} else {
 						md = markdown.Stream(text, item.Final, &opts)
 					}
@@ -498,7 +564,7 @@ func (v *View) assistantReply(item domain.Item) {
 		if list == nil || delta == 0 {
 			return
 		}
-		if conversationui.TranscriptScrollable(list.ScrollState()) && animFn() != nil {
+		if conversationui.TranscriptScrollable(list.ScrollState()) && (animFn() != nil || stream == nil || !stream.live()) {
 			list.ClearFollowAnimation()
 		}
 	})
@@ -539,4 +605,39 @@ func (v *View) visibleOutputAnimating() bool {
 		}
 	}
 	return false
+}
+
+func cloneMarkdownOptions(src *markdown.Options) markdown.Options {
+	if src == nil {
+		return markdown.Options{}
+	}
+	return markdown.Options{
+		DecorateRange:      src.DecorateRange,
+		Theme:              src.Theme,
+		Extensions:         src.Extensions,
+		PreserveLineBreaks: src.PreserveLineBreaks,
+		OnLink:             src.OnLink,
+		LinkMenu:           src.LinkMenu,
+		Preview:            src.Preview,
+		LinkIcon:           src.LinkIcon,
+		LinkColor:          src.LinkColor,
+		OnTask:             src.OnTask,
+		Resolve:            src.Resolve,
+		CodeLink:           src.CodeLink,
+		Anchor:             src.Anchor,
+		AnchorBlock:        src.AnchorBlock,
+		LoadImage:          src.LoadImage,
+		Image:              src.Image,
+		CodeBlock:          src.CodeBlock,
+		Code:               src.Code,
+		WrapCode:           src.WrapCode,
+		TableExportCSV:     src.TableExportCSV,
+		Math:               src.Math,
+		InlineMath:         src.InlineMath,
+		HTML:               src.HTML,
+		Block:              src.Block,
+		Reveal:             src.Reveal,
+		OnRevealState:      src.OnRevealState,
+		ShareSelection:     src.ShareSelection,
+	}
 }

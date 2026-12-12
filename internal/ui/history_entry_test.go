@@ -25,6 +25,7 @@ func TestHistoryEditorEntryDoesNotRewrapInlineMessageForOneFrame(t *testing.T) {
 				d.Items[0] = item
 				v.Model.Details["s"] = d
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				label := item.Text

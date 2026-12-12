@@ -23,6 +23,7 @@ func popoverWorkerFixture(t *testing.T, phase app.WorkerUpdatePhase) (*View, *n.
 	c := app.NewController("")
 	v := New(m, c, "")
 	u := n.NewTester(v.View, 1000, 700)
+	v.Sync()
 	u.Advance(time.Second)
 	if err := u.Click("当前设备"); err != nil {
 		t.Fatal(err)
@@ -59,6 +60,7 @@ func TestDevicePopoverWorkerUpdateSharesActionRhythmAndDisappearsWhenCurrent(t *
 		}
 		for _, phase := range []app.WorkerUpdatePhase{app.WorkerCurrent, app.WorkerNewer} {
 			v.Model.DeviceStates["air"].WorkerService.Phase = phase
+			v.Sync()
 			u.Frame()
 			u.Advance(time.Second)
 			if _, ok := u.Find("浮层执行服务更新"); ok {
@@ -99,6 +101,7 @@ func TestDisconnectedDevicePopoverRetriesThroughServiceControl(t *testing.T) {
 	state := v.Model.DeviceStates["air"]
 	state.Connected, state.ConnectionEpoch = false, ""
 	state.WorkerService.OperationID = "blocked-update"
+	v.Sync()
 	u.Frame()
 	u.Advance(time.Second)
 	for len(c.Jobs) > 0 {
@@ -121,6 +124,7 @@ func TestDevicePopoverWaitingUpdateCanCancelAndConfirmWithoutLeavingConversation
 	v, u, c := popoverWorkerFixture(t, app.WorkerWaiting)
 	service := v.Model.DeviceStates["air"].WorkerService
 	service.OperationID, service.OperationPhase = "upgrade", "waiting"
+	v.Sync()
 	u.Frame()
 	if err := u.Click("浮层执行服务更新"); err != nil {
 		t.Fatal(err)
@@ -167,6 +171,7 @@ func TestDevicePopoverBusyUpdateDoesNotDispatchAgain(t *testing.T) {
 	s.OperationID = "upgrade"
 	for _, phase := range []string{"preparing", "switching", "applied", ""} {
 		s.OperationPhase = phase
+		v.Sync()
 		u.Frame()
 		u.Advance(time.Second)
 		if _, ok := u.Find("浮层执行服务更新"); !ok {
@@ -185,6 +190,7 @@ func TestDevicePopoverUpdateDialogDropsStaleOperationAndConnection(t *testing.T)
 			v, u, c := popoverWorkerFixture(t, app.WorkerWaiting)
 			state := v.Model.DeviceStates["air"]
 			state.WorkerService.OperationID = "original"
+			v.Sync()
 			u.Frame()
 			u.Click("浮层执行服务更新")
 			u.Advance(time.Second)
@@ -200,6 +206,7 @@ func TestDevicePopoverUpdateDialogDropsStaleOperationAndConnection(t *testing.T)
 			case "completed":
 				state.WorkerService.Phase = app.WorkerCurrent
 			}
+			v.Sync()
 			u.Frame()
 			u.Advance(time.Second)
 			if _, ok := u.Find("确认立即更新"); ok {
@@ -236,6 +243,7 @@ func TestDevicePopoverWorkerUpdateVisibilityAtDisconnectedAndLegacyBoundaries(t 
 			state := v.Model.DeviceStates["air"]
 			state.Connected = tc.connected
 			state.WorkerService.OperationID = tc.operation
+			v.Sync()
 			u.Frame()
 			u.Advance(time.Second)
 			_, shown := u.Find("浮层执行服务更新")
@@ -260,6 +268,7 @@ func TestSingleWorkerDevicePopoverReadsLocalUpdateState(t *testing.T) {
 	v := New(m, c, "")
 	u := n.NewTester(v.View, 1000, 700)
 	u.Click("当前设备")
+	v.Sync()
 	u.Advance(time.Second)
 	if _, ok := u.Find("浮层执行服务更新"); !ok {
 		t.Fatal("single-worker local state lost update action")
@@ -299,8 +308,9 @@ func TestDevicePopoverWorkerUpdateNativeCapture(t *testing.T) {
 			v.Model.RefreshDevices()
 			v.Model.Details[session.ID] = domain.SessionDetail{Session: session, Items: []domain.Item{{ID: "user", Kind: "user", Text: "检查设备重连后的状态同步，保留会话与草稿。", Final: true}, {ID: "reply", Kind: "assistant", Text: "连接恢复后会核对执行服务和会话状态。更新不会更改设备身份，未发送的草稿也会保留。", Final: true}}}
 			v.Model.Drafts["session:"+session.ID] = "保留这份未发送的草稿。"
-			u := n.NewTester(v.View, width, 820)
+			u := n.NewTester(v.View, float32(width), 820)
 			u.SetDark(dark)
+			v.Sync()
 			u.Advance(time.Second)
 			u.Click("当前设备")
 			u.Advance(time.Second)
@@ -316,12 +326,14 @@ func TestDevicePopoverWorkerUpdateNativeCapture(t *testing.T) {
 				if phase == app.WorkerUpdateFailed {
 					state.WorkerService.Message = "候选签名校验失败，原服务保持运行"
 				}
+				v.Sync()
 				u.Frame()
 				u.Advance(300 * time.Millisecond)
 				saveNativeSkillImage(t, u, string(phase)+".png")
 			}
 			state.WorkerService.Phase = app.WorkerWaiting
 			state.WorkerService.OperationPhase = "waiting"
+			v.Sync()
 			u.Frame()
 			u.Click("浮层执行服务更新")
 			u.Advance(time.Second)
@@ -359,6 +371,7 @@ func TestDevicePopoverWorkerUpdateNativeCapture(t *testing.T) {
 					case 125:
 						state.WorkerService.Phase = app.WorkerCurrent
 					}
+					v.Sync()
 					u.Frame()
 					u.Advance(time.Second / 30)
 					saveNativeSkillImage(t, u, fmt.Sprintf("frame-%04d.png", frame))
@@ -376,7 +389,8 @@ func TestDevicePopoverUpdateGlyphInkStaysAlignedWithDetails(t *testing.T) {
 			u.SetDark(dark)
 			u.SetPreferences(n.Preferences{ReduceMotion: true})
 			v.Model.DeviceStates["air"].WorkerService.OperationPhase = "preparing"
-			u.Frame()
+			v.Sync()
+			u.Advance(200 * time.Millisecond)
 			update, _ := u.Find("浮层执行服务更新")
 			details, _ := u.Find("设备详情")
 			im := u.Image()

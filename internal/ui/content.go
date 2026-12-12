@@ -247,7 +247,8 @@ func (v *View) activityItemWithTitle(t *n.Theme, item domain.Item, titleInfo *co
 		return
 	}
 	collapsed := !inlineWait && v.activityCollapsed(key)
-	button := v.activityHeading(t, item, collapsed, hasBody, titleInfo)
+	openSig := v.disclosureOpenSig(key, hasBody && !collapsed)
+	button := v.activityHeadingReactive(t, item, openSig, hasBody, titleInfo)
 	if hasBody {
 		rowIdx := v.currentTranscriptRow
 		anchor := len(transcriptAnchor) == 0 || transcriptAnchor[0]
@@ -257,17 +258,21 @@ func (v *View) activityItemWithTitle(t *n.Theme, item domain.Item, titleInfo *co
 				list.KeepRowWithinContent(rowIdx, button.Bounds().Y-list.el.Bounds().Y)
 			}
 			v.Model.Collapsed[key] = !v.activityCollapsed(key)
+			v.setDisclosureOpen(key, !v.activityCollapsed(key))
 			v.bump(v.transcriptRev(sid))
 		})
 	}
 	if inlineWait {
 		return
 	}
-	v.activityBodyDisclosure(t, item, key, hasBody && !collapsed, false, false, transcriptAnchor...)
+	v.activityBodyDisclosureReactive(t, item, key, openSig, false, false, transcriptAnchor...)
 }
 
 func (v *View) activityHeading(t *n.Theme, item domain.Item, collapsed bool, hasBody bool, titleInfo ...*conversationui.ToolTitleInfo) n.Element {
-	c := n.Current()
+	return v.activityHeadingReactive(t, item, nil, hasBody, titleInfo...)
+}
+
+func (v *View) activityHeadingReactive(t *n.Theme, item domain.Item, openSig *n.Signal[bool], hasBody bool, titleInfo ...*conversationui.ToolTitleInfo) n.Element {
 	duration := ""
 	inlineWait := isInlineWaitItem(item)
 	if inlineWait {
@@ -293,7 +298,11 @@ func (v *View) activityHeading(t *n.Theme, item domain.Item, collapsed bool, has
 	cmd := toolCommandForTitle(item, info)
 	var button n.Element
 	if hasBody {
-		button = n.ButtonBase().Key("activity-heading").Expanded(!collapsed)
+		if openSig != nil {
+			button = n.ButtonBase().Key("activity-heading").Expanded(openSig.Get)
+		} else {
+			button = n.ButtonBase().Key("activity-heading").Expanded(false)
+		}
 	} else {
 		button = n.Row().Key("activity-heading")
 	}
@@ -321,7 +330,7 @@ func (v *View) activityHeading(t *n.Theme, item domain.Item, collapsed bool, has
 	}
 	button.Children(func() {
 		n.Row().Style(s.Gap(6), s.Align(s.Baseline)).Children(func() {
-			font := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400}
+			font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 			metadataMotion := resultBlockMotion()
 			if item.Kind == "activity" {
 				transcriptSymbol(activityIcon(item.Presentation), label, font, verbColor)
@@ -391,17 +400,43 @@ func (v *View) activityHeading(t *n.Theme, item domain.Item, collapsed bool, has
 			if !hasDistinctTooltip {
 				title.TooltipTruncated()
 			}
-			if status, statusColor := toolRowStatus(item, t); status != "" {
+			c := n.Current()
+			status, statusColor := toolRowStatus(item, t)
+			statusFadeAt := v.recordToolRowStatus(item.ID, status, c.Now())
+			if status != "" {
 				animation := motionAnimation(160 * time.Millisecond)
-				n.Text(status).Key("activity-status").Style(s.SingleLine(true), s.NoShrink(true), s.FontSize(font.Size), s.FixedLineHeight(20), s.TextColor(statusColor), metadataMotion).
-					ContentTransition(n.ContentTransition{Animation: animation})
+				const fadeDur = 180 * time.Millisecond
+				fading := !statusFadeAt.IsZero() && !n.Untrack(c.Preferences).ReduceMotion && c.Now().Sub(statusFadeAt) < fadeDur
+				if fading {
+					fadeAt := statusFadeAt
+					alphaSig := n.NewSignal(n.EaseOut(max(0, float32(c.Now().Sub(fadeAt))/float32(fadeDur))))
+					n.Text(status).Key("activity-status").Style(s.SingleLine(true), s.NoShrink(true), s.FontSize(font.Size), s.FixedLineHeight(20), s.TextColor(statusColor), s.Opacity(alphaSig.Get)).
+						ContentTransition(n.ContentTransition{Animation: animation})
+					n.OnFrame(func(f n.Frame) bool {
+						p := float32(f.Now.Sub(fadeAt)) / float32(fadeDur)
+						if p >= 1 {
+							alphaSig.Set(1)
+							return false
+						}
+						alphaSig.Set(n.EaseOut(max(0, p)))
+						return true
+					})
+				} else {
+					n.Text(status).Key("activity-status").Style(s.SingleLine(true), s.NoShrink(true), s.FontSize(font.Size), s.FixedLineHeight(20), s.TextColor(statusColor), metadataMotion).
+						ContentTransition(n.ContentTransition{Animation: animation})
+				}
 			}
 			if hasBody {
-				angle := float32(0)
-				if collapsed {
-					angle = -90
+				if openSig != nil {
+					inlineSymbolRotated(transcriptChevron, label, font, 14, verbColor, motionAnimation(160*time.Millisecond), func() float32 {
+						if openSig.Get() {
+							return 0
+						}
+						return -90
+					}).Style(s.NoShrink(true), metadataMotion)
+				} else {
+					inlineSymbol(transcriptChevron, label, font, 14, verbColor, -90).Style(s.NoShrink(true), metadataMotion)
 				}
-				inlineSymbol(transcriptChevron, label, font, 14, verbColor, angle).Style(s.NoShrink(true), metadataMotion)
 			}
 		})
 	})
@@ -416,9 +451,9 @@ type reasoningLiveState struct {
 
 type reasoningItemAnimState struct {
 	liveState          reasoningLiveState
-	liveAnim           *n.Animated
-	settledIconAnim    *n.Animated
-	settledHeadingAnim *n.Animated
+	liveAnim           persistentAnim
+	settledIconAnim    persistentAnim
+	settledHeadingAnim persistentAnim
 }
 
 type reasoningItemStateKey struct {
@@ -441,9 +476,9 @@ func (v *View) reasoningItemStateFor(id string, initialLive bool) *reasoningItem
 		lv, sv = 1, 0
 	}
 	st := &reasoningItemAnimState{
-		liveAnim:           n.NewAnimated(lv, motionAnimation(reasoningMorphDuration)),
-		settledIconAnim:    n.NewAnimated(sv, motionAnimation(reasoningMorphDuration)),
-		settledHeadingAnim: n.NewAnimated(sv, motionAnimation(180*time.Millisecond)),
+		liveAnim:           newPersistentAnim(lv),
+		settledIconAnim:    newPersistentAnim(sv),
+		settledHeadingAnim: newPersistentAnim(sv),
 	}
 	reasoningItemStates[sk] = st
 	return st
@@ -455,11 +490,17 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 	c := n.Current()
 	if h := v.outgoingSteerReasoning(item.ID); h != nil && !hasBody && v.runningReasoning != item.ID {
 		remSig := n.NewSignal(1 - h.fraction(c.Now()))
+		sid := v.Model.SessionID
 		if remSig.Peek() > 0 {
 			n.OnFrame(func(f n.Frame) bool {
+				h.startAt(f.Now)
 				r := 1 - h.fraction(f.Now)
 				remSig.Set(r)
-				return r > 0
+				if r <= 0 {
+					v.bump(v.transcriptRev(sid))
+					return false
+				}
+				return true
 			})
 		}
 		n.Column().Style(
@@ -494,6 +535,7 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 	if streaming {
 		open = !entry.collapsedByUser
 	}
+	openSig := v.disclosureOpenSig(key, open)
 	summaryLabel := item.Name
 	if summaryLabel == "" {
 		summaryLabel = "思考摘要"
@@ -502,9 +544,8 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 	st := v.reasoningItemStateFor(item.ID, liveStatus)
 	liveState := &st.liveState
 	var fh *indicatorHandoff
-	var fhU float32 = 1
 	if liveStatus {
-		fh, fhU = v.activeIndicatorHandoff(item.ID)
+		fh, _ = v.activeIndicatorHandoff(item.ID)
 		caption, phase := "正在思考", c.Now()
 		if p := v.runningProgress; p != nil && p.turn == item.TurnID {
 			caption = p.activityCaption("正在思考")
@@ -517,12 +558,15 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 		liveState.phase = phase
 		liveState.started = v.toolElapsed(item.TurnID)
 	}
+	fhLabelU, fhGlideU := v.handoffProgressSignals(fh)
 	target := float32(0)
 	if liveStatus {
 		target = 1
 	}
+	now := c.Now()
+	reduceMotion := n.Untrack(c.Preferences).ReduceMotion
 	morphAnim := motionAnimation(reasoningMorphDuration)
-	if !c.Preferences().ReduceMotion {
+	if !reduceMotion {
 		morphAnim.Ease = n.EaseInOut
 	}
 	settledIconTarget := float32(1)
@@ -540,28 +584,36 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 			}
 		}
 	}
-	if c.Preferences().ReduceMotion {
-		st.liveAnim.Jump(target)
-		st.settledIconAnim.Jump(settledIconTarget)
-		st.settledHeadingAnim.Jump(settledHeadingTarget)
+	morphingOut := false
+	if reduceMotion {
+		st.liveAnim.jump(target, now)
+		st.settledIconAnim.jump(settledIconTarget, now)
+		st.settledHeadingAnim.jump(settledHeadingTarget, now)
 	} else if liveStatus {
-		st.liveAnim.Animate(1, morphAnim)
-		st.settledIconAnim.Jump(0)
-		st.settledHeadingAnim.Jump(0)
+		st.liveAnim.animate(1, now, morphAnim, false)
+		st.settledIconAnim.jump(0, now)
+		st.settledHeadingAnim.jump(0, now)
 	} else if streaming || turnStillActive {
 		// The entire live indicator glides down into the footer below (for both
 		// streaming reasoning and single-packet Final reasoning summaries); vacate
 		// this row's live dot immediately so two green dots never coexist.
-		st.liveAnim.Jump(0)
-		st.settledIconAnim.Jump(1)
-		st.settledHeadingAnim.Animate(1, motionAnimation(180*time.Millisecond))
+		st.liveAnim.jump(0, now)
+		st.settledIconAnim.jump(1, now)
+		st.settledHeadingAnim.animate(1, now, motionAnimation(180*time.Millisecond), false)
 	} else {
-		st.liveAnim.Animate(0, morphAnim)
-		st.settledIconAnim.Jump(1 - st.liveAnim.Peek())
-		st.settledHeadingAnim.Jump(1)
+		morphingOut = true
+		st.liveAnim.animate(0, now, morphAnim, false)
+		st.settledIconAnim.animate(1, now, morphAnim, false)
+		st.settledHeadingAnim.jump(1, now)
 	}
-	liveProgress := st.liveAnim.Peek()
-	settledIconAlpha := st.settledIconAnim.Peek()
+	liveAnim := st.liveAnim.bind(c, reduceMotion)
+	settledIconAnim := st.settledIconAnim.bind(c, reduceMotion)
+	settledHeadingAnim := st.settledHeadingAnim.bind(c, reduceMotion)
+	liveProgress := liveAnim.Peek()
+	settledIconFn := settledIconAnim.Get
+	if morphingOut {
+		settledIconFn = func() float32 { return 1 - liveAnim.Get() }
+	}
 	displayLabel := summaryLabel
 	if liveStatus {
 		displayLabel = liveState.caption
@@ -569,7 +621,20 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 			displayLabel = "正在思考"
 		}
 	}
-	button.Label(displayLabel)
+	if liveStatus {
+		p := v.runningProgress
+		button.Label(func() string {
+			if p != nil && p.turn == item.TurnID {
+				_ = p.ensureCaptionRev().Get()
+				if lbl := p.activityCaption("正在思考"); lbl != "" {
+					return lbl
+				}
+			}
+			return displayLabel
+		})
+	} else {
+		button.Label(displayLabel)
+	}
 	if (len(transcriptAnchor) == 0 || transcriptAnchor[0]) && v.toolArrivals != nil {
 		if v.toolArrivals.standalone == nil {
 			v.toolArrivals.standalone = map[string]standaloneReasoningSnapshot{}
@@ -586,21 +651,37 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 		}
 	}
 	color := s.Palette.TextMuted
-	glideU := fh.GlideFraction(v.frameTime, c.Preferences().ReduceMotion)
-	glidingDown := fh != nil && fh.Glide != nil && fh.Glide.OriginY > 0 && glideU < 1 && liveStatus && !c.Preferences().ReduceMotion
+	glidingDown := fh != nil && fh.Glide != nil && fh.Glide.OriginY > 0 && n.Untrack(fhGlideU) < 1 && liveStatus && !reduceMotion
 	var glideFn func(n.Rect) s.Transform
 	if glidingDown {
-		glideFn = v.indicatorGlideTransformFunc(fh.Glide.OriginY, fh.Glide.OriginScrollY, 0, glideU, false)
+		originY, originScrollY := fh.Glide.OriginY, fh.Glide.OriginScrollY
+		glideFn = func(r n.Rect) s.Transform {
+			gu := n.Untrack(fhGlideU)
+			if gu >= 1 {
+				return s.Transform{}
+			}
+			if fn := v.indicatorGlideTransformFunc(originY, originScrollY, 0, gu, false); fn != nil {
+				return fn(r)
+			}
+			return s.Transform{}
+		}
 	}
 	button.Children(func() {
 		line := n.Row().Key("heading-line").Style(s.Height(20), s.Align(s.Baseline))
+		if glidingDown {
+			n.Watch(fhGlideU, func(_, _ float32) {
+				if line.Valid() {
+					line.Repaint()
+				}
+			})
+		}
 		if streaming || turnStillActive {
-			line.Style(n.LiveOpacity(st.settledHeadingAnim.Get))
+			line.Style(n.LiveOpacity(settledHeadingAnim.Get))
 		}
 		v.smoothedIndicatorShimmer(line, liveState.phase, t.Text, liveProgress, glidingDown)
 		line.Children(func() {
-			font := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400}
-			indicatorIconCrossfade(activityIcon("reasoning"), summaryLabel, font, color, t.Success, settledIconAlpha, liveProgress, liveStatus, liveState.phase, glideFn)
+			font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
+			indicatorIconCrossfadeReactive(activityIcon("reasoning"), summaryLabel, font, color, t.Success, settledIconFn, liveAnim.Get, liveStatus, liveState.phase, glideFn)
 			titleAnim := morphAnim
 			if liveStatus {
 				metaRow := n.Row().Key("reasoning-live-meta").Style(s.Height(20), s.Align(s.Baseline))
@@ -608,7 +689,47 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 					metaRow.TransformFunc(glideFn)
 				}
 				metaRow.Children(func() {
-					v.animatedStatusLabelSlot(t, "heading-label-box", "heading-label", displayLabel, color, 180*time.Millisecond, item.ID, fh, fhU)
+					fromLabel := fh.FromLabel()
+					initU := n.Untrack(fhLabelU)
+					if fh != nil && fromLabel != "" && fromLabel != displayLabel && initU < 1 {
+						v.animatedStatusLabelSlot(t, "heading-label-box", "heading-label", displayLabel, color, 180*time.Millisecond, item.ID, fh, fhLabelU)
+					} else {
+						if fh != nil && fromLabel == displayLabel {
+							fh.ClearLabel()
+							if fh.Glide == nil {
+								v.clearIndicatorHandoff(item.ID)
+							}
+						}
+						p := v.runningProgress
+						slot, _ := conversationui.IndicatorAnimatedLabelSlot(20, func() (string, float32) {
+							lbl := displayLabel
+							if p != nil && p.turn == item.TurnID {
+								_ = p.ensureCaptionRev().Get()
+								lbl = p.activityCaption("正在思考")
+								if lbl == "" {
+									lbl = "正在思考"
+								}
+								liveState.caption = lbl
+								if v.toolArrivals != nil && v.toolArrivals.standalone != nil {
+									if snap, ok := v.toolArrivals.standalone[item.ID]; ok {
+										snap.label = lbl
+										v.toolArrivals.standalone[item.ID] = snap
+									}
+								}
+							}
+							return lbl, v.singleLineTextWidth(lbl, font)
+						}, 180*time.Millisecond, false, func(r conversationui.IndicatorLabelSlotRender) {
+							n.Text(r.Label).Key("heading-label").Style(
+								s.FontSize(transcriptCaptionSize),
+								s.FixedLineHeight(20),
+								s.SingleLine(true),
+								s.NoShrink(true),
+								s.MinWidth(r.NaturalWidth + 1),
+								s.TextColor(color),
+							).ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
+						})
+						slot.Key("heading-label-box")
+					}
 					if liveState.started != nil && !liveState.started.IsZero() {
 						clockSlot := n.Row().Key("elapsed-slot").Style(s.Height(20), s.Align(s.Baseline))
 						clockSlot.Children(func() {
@@ -637,24 +758,27 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 						status = issue
 					}
 				}
-				clockOpacity := float32(0)
-				if liveProgress > 0 && liveState.started != nil && !liveState.started.IsZero() {
-					clockOpacity = max(0, (liveProgress-.45)/.55)
+				hasClockFade := liveProgress > 0 && liveState.started != nil && !liveState.started.IsZero()
+				metaOpacityFn := func() float32 {
+					lp := liveAnim.Get()
+					if lp <= 0 {
+						return 1
+					}
+					return max(0, min(1, (.75-lp)/.75))
 				}
-				metaOpacity := float32(1)
-				if liveProgress > 0 {
-					metaOpacity = max(0, min(1, (.75-liveProgress)/.75))
+				clockOpacityFn := func() float32 {
+					return max(0, (liveAnim.Get()-.45)/.55)
 				}
-				if clockOpacity > 0 || status != "" || hasBody {
+				if hasClockFade || status != "" || hasBody {
 					trailing := n.Row().Key("trailing-slot").Style(s.Height(20), s.NoShrink(true), s.Align(s.Baseline))
-					if clockOpacity > 0 {
-						clockFont := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
+					if hasClockFade {
+						clockFont := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
 						clockW := n.ShapeText(elapsedActivityLabel(*liveState.started, c.Now()), fontStyleAttr(clockFont), 0).Width
 						trailing.Style(s.MinWidth(clockW + 6))
 					}
 					trailing.Children(func() {
 						if status != "" || hasBody {
-							meta := n.Row().Key("settled-meta").Style(s.MarginStart(6), s.Gap(6), s.NoShrink(true), s.Align(s.Baseline), s.Opacity(metaOpacity))
+							meta := n.Row().Key("settled-meta").Style(s.MarginStart(6), s.Gap(6), s.NoShrink(true), s.Align(s.Baseline), s.Opacity(metaOpacityFn))
 							meta.Children(func() {
 								if status != "" {
 									animation := motionAnimation(160 * time.Millisecond)
@@ -662,18 +786,21 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 										ContentTransition(n.ContentTransition{Animation: animation})
 								}
 								if hasBody {
-									angle := float32(0)
-									if !open {
-										angle = -90
-									}
-									inlineSymbol(transcriptChevron, summaryLabel, font, 14, color, angle).Style(s.NoShrink(true))
+									inlineSymbolRotated(transcriptChevron, summaryLabel, font, 14, color, motionAnimation(160*time.Millisecond), func() float32 {
+										if openSig.Get() {
+											return 0
+										}
+										return -90
+									}).Style(s.NoShrink(true))
 								}
 							})
 						}
-						if clockOpacity > 0 {
-							clockSlot := n.Row().Key("elapsed-slot").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Height(20), s.Align(s.Baseline), s.Opacity(clockOpacity))
-							clockSlot.Children(func() {
-								runningElapsed(liveState.started, t.TextMuted, true)
+						if hasClockFade {
+							n.Show(func() bool { return clockOpacityFn() > 0 }, func() {
+								clockSlot := n.Row().Key("elapsed-slot").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Height(20), s.Align(s.Baseline), s.Opacity(clockOpacityFn))
+								clockSlot.Children(func() {
+									runningElapsed(liveState.started, t.TextMuted, true)
+								})
 							})
 						}
 					})
@@ -691,13 +818,16 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 			}
 			if streaming {
 				entry.collapsedByUser = !entry.collapsedByUser
+				v.setDisclosureOpen(key, !entry.collapsedByUser)
 			} else {
 				v.Model.Collapsed[key] = !v.activityCollapsed(key)
+				v.setDisclosureOpen(key, !v.activityCollapsed(key))
 			}
 			v.bump(v.transcriptRev(sid))
 		})
 	}
-	bodyReported, bodyNatural, collapseStarted, collapseDuration := v.activityBodyDisclosure(t, item, key, open, streaming, entry.fresh, transcriptAnchor...)
+	ch := v.activityBodyDisclosureReactive(t, item, key, openSig, streaming, entry.fresh, transcriptAnchor...)
+	bodyReported, bodyNatural, collapseStarted, collapseDuration := ch.CollapseState()
 	if (len(transcriptAnchor) == 0 || transcriptAnchor[0]) && v.toolArrivals != nil {
 		if snap, ok := v.toolArrivals.standalone[item.ID]; ok {
 			bodyFraction := float32(0)
@@ -706,6 +836,7 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 			} else if open {
 				bodyFraction = 1
 			}
+			snap.bodyCH = ch
 			snap.openFraction = bodyFraction
 			snap.bodyReported = bodyReported
 			snap.bodyNatural = bodyNatural
@@ -719,6 +850,11 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 }
 
 func (v *View) activityBodyDisclosure(t *n.Theme, item domain.Item, key string, open, liveReasoning, freshReasoning bool, transcriptAnchor ...bool) (reported, natural float32, started time.Time, duration time.Duration) {
+	return v.activityBodyDisclosureReactive(t, item, key, n.NewSignal(open), liveReasoning, freshReasoning, transcriptAnchor...).CollapseState()
+}
+
+func (v *View) activityBodyDisclosureReactive(t *n.Theme, item domain.Item, key string, openSig *n.Signal[bool], liveReasoning, freshReasoning bool, transcriptAnchor ...bool) *conversationui.ContentHeight {
+	open := openSig.Peek()
 	// Keep the measured stack in layout while it closes. Element exit
 	// snapshots alone do not reserve height for the transcript that follows.
 	frame := n.Column().Key("activity-body").Style(s.Width(s.Fill), s.Overflow(s.Clip), s.Margin(-8, 0, 0, 0))
@@ -730,7 +866,7 @@ func (v *View) activityBodyDisclosure(t *n.Theme, item domain.Item, key string, 
 	if len(transcriptAnchor) > 0 && !transcriptAnchor[0] {
 		// Child work details have their own scroll container. Their height
 		// changes must not reset the main conversation's follow animation.
-		ch = animatedContentHeight(frame, func() bool { return open }, 180*time.Millisecond, build)
+		ch = animatedContentHeight(frame, openSig.Get, 180*time.Millisecond, build)
 	} else {
 		baseline := open && !(liveReasoning && freshReasoning)
 		if liveReasoning && open {
@@ -741,7 +877,7 @@ func (v *View) activityBodyDisclosure(t *n.Theme, item domain.Item, key string, 
 				}
 				return nil
 			}
-			ch = conversationui.AnimatedContentHeightWith(frame, func() bool { return open }, baseline, animFn, build)
+			ch = conversationui.AnimatedContentHeightWith(frame, openSig.Get, baseline, animFn, build)
 			ch.OnDelta(func(delta float32) {
 				if delta != 0 && list != nil {
 					list.ClearFollowAnimation()
@@ -752,10 +888,10 @@ func (v *View) activityBodyDisclosure(t *n.Theme, item domain.Item, key string, 
 			if domain.ReasoningSummary(item) {
 				dur = reasoningMorphDuration
 			}
-			ch = v.transcriptContentHeight(frame, func() bool { return open }, baseline, dur, build)
+			ch = v.transcriptContentHeight(frame, openSig.Get, baseline, dur, build)
 		}
 	}
-	return ch.CollapseState()
+	return ch
 }
 
 func (v *View) activityResultContents(t *n.Theme, item domain.Item, key string, liveReasoning, freshReasoning bool) {
@@ -903,7 +1039,7 @@ func (v *View) activityResultContents(t *n.Theme, item domain.Item, key string, 
 		for _, agent := range item.Agents {
 			n.Column().Key("agent:"+agent.ID).Style(s.Width(s.Fill), s.Gap(4), resultBlockMotion()).Children(func() {
 				n.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Baseline)).Children(func() {
-					font := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400}
+					font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 					transcriptStatusDot(agent.ID, font, t.TextMuted, false)
 					n.Text(agent.ID).Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.Grow(1))
 					n.Text(activityStatus(agent.Status)).Key("status").Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
@@ -938,11 +1074,11 @@ func (v *View) reasoningMarkdownTheme(t *n.Theme, fontSize, lineHeight float32) 
 		CodeFont:      v.Model.Preferences.CodeFont,
 		CodeSize:      codeSize,
 		LineHeight:    lineHeight / fontSize,
-		Text:          t.TextMuted,
-		Muted:         t.TextMuted,
-		Strong:        t.TextMuted,
+		Text:          s.Palette.TextMuted,
+		Muted:         s.Palette.TextMuted,
+		Strong:        s.Palette.TextMuted,
 		StrongWeight:  600,
-		Code:          t.TextMuted,
+		Code:          s.Palette.TextMuted,
 		LinkWeight:    500,
 		LinkUnderline: true,
 		BlockSpacing:  blockSpacing,
@@ -952,7 +1088,7 @@ func (v *View) reasoningMarkdownTheme(t *n.Theme, fontSize, lineHeight float32) 
 		th.Headings[i] = markdown.HeadingStyle{
 			Size:   headingScale[i],
 			Weight: 600,
-			Color:  t.TextMuted,
+			Color:  s.Palette.TextMuted,
 			Top:    0.55,
 			Bottom: 0.25,
 		}
@@ -965,7 +1101,7 @@ func (v *View) reasoningMarkdown(streamKey string, item domain.Item, text string
 	c := n.Current()
 	root := n.Column().Style(s.Width(s.Fill))
 	entry := v.reasoningStreamEntry(streamKey)
-	t := c.Theme()
+	t := n.Untrack(c.Theme)
 	opts := markdown.Options{
 		ShareSelection: true,
 		WrapCode:       true,
@@ -976,12 +1112,16 @@ func (v *View) reasoningMarkdown(streamKey string, item domain.Item, text string
 	useLiveSig := item.ID != "" && item.WorkID == "" && text == conversationui.ReasoningSummaryText(item)
 	var streamSig *streamItemSignals
 	if useLiveSig {
-		streamSig = v.streamItemSig(streamItemKey(sid, item.ID))
-		if streamSig.text.Peek() != text && text != "" {
-			streamSig.text.Set(text)
-		}
-		if streamSig.done.Peek() != !live {
-			streamSig.done.Set(!live)
+		key := streamItemKey(sid, item.ID)
+		sigs := v.signals()
+		streamSig = sigs.streamItems[key]
+		if streamSig == nil {
+			streamSig = &streamItemSignals{
+				text:      n.NewSignal(text),
+				done:      n.NewSignal(!live),
+				updatedAt: n.NewSignal(time.Time{}),
+			}
+			sigs.streamItems[key] = streamSig
 		}
 	}
 	if item.ID != "" && text != "" {
@@ -989,12 +1129,14 @@ func (v *View) reasoningMarkdown(streamKey string, item domain.Item, text string
 			_ = v.signals().findRev.Get()
 			cur := text
 			if useLiveSig && streamSig != nil {
-				cur = streamSig.text.Peek()
+				if s := streamSig.text.Peek(); s != "" {
+					cur = s
+				}
 			}
 			return v.findDecorationFor(item, cur, c.Theme().Dark)
 		}
 	}
-	reduceMotion := c.Preferences().ReduceMotion
+	reduceMotion := n.Untrack(c.Preferences).ReduceMotion
 	inherited := entry.presented != "" && strings.HasPrefix(text, entry.presented)
 	if reduceMotion || !live {
 		opts.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
@@ -1009,11 +1151,18 @@ func (v *View) reasoningMarkdown(streamKey string, item domain.Item, text string
 		opts.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true, InitialShown: initialShown}
 	}
 	var delta float32
+	var md *markdown.ViewElement
 	root.Children(func() {
 		delta = v.markdownHeightDelta(func() {
-			var md *markdown.ViewElement
 			if useLiveSig && streamSig != nil {
-				md = markdown.Stream(streamSig.text, streamSig.done, &opts)
+				md = markdown.Stream(func() string {
+					if s := streamSig.text.Get(); s != "" {
+						return s
+					}
+					return text
+				}, func() bool {
+					return streamSig.done.Get() || !live
+				}, &opts)
 			} else if live {
 				md = markdown.Stream(text, false, &opts)
 			} else {
@@ -1022,22 +1171,356 @@ func (v *View) reasoningMarkdown(streamKey string, item domain.Item, text string
 			md.Key("md").Style(s.Width(s.Fill))
 		})
 	})
-	entry.presented = text
+	if !live || reduceMotion || md == nil {
+		entry.presented = text
+	} else {
+		if md.Revealed().Peek() {
+			entry.presented = text
+		}
+		n.Watch(md.Revealed().Get, func(revealed, _ bool) {
+			if !revealed {
+				return
+			}
+			cur := text
+			if useLiveSig && streamSig != nil {
+				if s := streamSig.text.Peek(); s != "" {
+					cur = s
+				}
+			}
+			entry.presented = cur
+		})
+	}
 	return delta
 }
 
 // Fade received suffixes in place. Earlier bytes keep their original ink;
 // do not crossfade a whole tool result every time another delta arrives.
 func resultText(text string, color s.Color, decorate ...func(n.Element)) n.Element {
+	return resultTextReactive(func() string { return text }, color, decorate...)
+}
+
+func resultTextReactive(textFn func() string, color s.Color, decorate ...func(n.Element)) n.Element {
+	c := n.Current()
+	prevText := n.Untrack(textFn)
+	var appends []commandOutputAppend
+	tickSig := n.NewSignal(uint64(0))
+	loop := n.OnFrame(func(f n.Frame) bool {
+		active := appends[:0]
+		for _, a := range appends {
+			if f.Now.Sub(a.at) < 180*time.Millisecond && !n.Untrack(c.Preferences).ReduceMotion {
+				active = append(active, a)
+			}
+		}
+		appends = active
+		tickSig.Set(tickSig.Peek() + 1)
+		return len(appends) > 0
+	})
+	loop.Stop()
+
+	n.Watch(textFn, func(next, _ string) {
+		if next == prevText {
+			return
+		}
+		if prevText != "" && strings.HasPrefix(next, prevText) && !n.Untrack(c.Preferences).ReduceMotion {
+			appends = append(appends, commandOutputAppend{start: len(prevText), end: len(next), at: c.Now()})
+			loop.Start()
+		} else {
+			appends = nil
+			loop.Stop()
+		}
+		prevText = next
+	})
+
+	spansFn := func() []n.Span {
+		text := textFn()
+		tickSig.Get()
+		now := c.Now()
+		reduce := c.Preferences().ReduceMotion
+		var spans []n.Span
+		from := 0
+		for _, addition := range appends {
+			if addition.end > len(text) {
+				continue
+			}
+			progress := min(1, float32(now.Sub(addition.at))/float32(180*time.Millisecond))
+			if progress >= 1 || reduce {
+				continue
+			}
+			if from < addition.start {
+				spans = append(spans, n.Span{Text: text[from:addition.start]})
+			}
+			spans = append(spans, n.Span{
+				Text:  text[addition.start:addition.end],
+				Style: s.TextColor(color.Alpha(n.EaseOut(max(0, progress)))),
+			})
+			from = addition.end
+		}
+		if from < len(text) {
+			spans = append(spans, n.Span{Text: text[from:]})
+		}
+		if len(spans) == 0 {
+			spans = []n.Span{{Text: ""}}
+		}
+		return spans
+	}
+
 	root := n.Column().Style(s.Width(s.Fill))
 	root.Children(func() {
-		e := n.Text(text).Style(s.Width(s.Fill), s.TextColor(color)).
-			ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
+		e := n.Spans(spansFn).Style(s.Width(s.Fill), s.TextColor(color))
 		for _, apply := range decorate {
 			apply(e)
 		}
 	})
 	return root
+}
+
+// activityItemLive mounts an activity/tool item driven by a reactive itemFn so
+// heading changes, body emergence/collapse, block additions/removals, nested
+// metadata, and text appends animate in place without remounting existing rows.
+func (v *View) activityItemLive(t *n.Theme, itemFn func() domain.Item, transcriptAnchor ...bool) {
+	initItem := conversationui.ReasoningForDisplay(n.Untrack(itemFn))
+	key := "activity:" + v.Model.SessionID + "/" + initItem.ID
+	collapsedSig := n.NewSignal(v.activityCollapsed(key))
+	hasBodyFn := func() bool {
+		it := itemFn()
+		return !isInlineWaitItem(it) && activityHasBody(it)
+	}
+	openFn := func() bool {
+		return hasBodyFn() && !collapsedSig.Get()
+	}
+
+	twoTone := initItem.Kind == "tool" && !isInlineWaitItem(initItem)
+	verbColor := s.Palette.TextMuted
+	targetColor := s.Palette.TextMuted
+	if twoTone {
+		verbColor = colorToolVerb
+		targetColor = colorToolTarget
+	}
+
+	labelFn := func() string {
+		info := conversationui.ParseToolTitle(itemFn())
+		lbl := info.Full()
+		if lbl == "" {
+			lbl = "工具活动"
+		}
+		return lbl
+	}
+	button := n.ButtonBase().Key("activity-heading").
+		Expanded(openFn).
+		Label(labelFn).
+		Style(s.AlignSelf(s.Start), s.MinHeight(20), s.Justify(s.Start))
+	button.OnClick(func() {
+		if !n.Untrack(hasBodyFn) {
+			return
+		}
+		next := !collapsedSig.Peek()
+		v.Model.Collapsed[key] = next
+		collapsedSig.Set(next)
+		v.setDisclosureOpen(key, !next)
+	})
+	button.Children(func() {
+		n.Row().Style(s.Gap(6), s.Align(s.Baseline)).Children(func() {
+			font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
+			if initItem.Kind == "activity" {
+				transcriptSymbol(activityIcon(initItem.Presentation), n.Untrack(labelFn), font, verbColor)
+			}
+			n.Text(labelFn).
+				ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)}).
+				Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), textHoverStyle(targetColor), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+			n.Show(hasBodyFn, func() {
+				n.Box().Key("activity-chevron").Style(s.NoShrink(true), resultBlockMotion()).Children(func() {
+					inlineSymbolRotated(transcriptChevron, n.Untrack(labelFn), font, 14, verbColor, motionAnimation(160*time.Millisecond), func() float32 {
+						if openFn() {
+							return 0
+						}
+						return -90
+					})
+				})
+			})
+		})
+	})
+
+	frame := n.Column().Key("activity-body").Style(s.Width(s.Fill), s.Overflow(s.Clip), s.Margin(-8, 0, 0, 0))
+	build := func() {
+		v.activityResultContentsLive(t, itemFn, key)
+	}
+	if len(transcriptAnchor) > 0 && !transcriptAnchor[0] {
+		animatedContentHeight(frame, openFn, 180*time.Millisecond, build)
+	} else {
+		v.transcriptContentHeight(frame, openFn, n.Untrack(openFn), 180*time.Millisecond, build)
+	}
+}
+
+func (v *View) activityResultContentsLive(t *n.Theme, itemFn func() domain.Item, key string) {
+	c := n.Current()
+	stack := n.Column().Key("result-stack").Style(s.Width(s.Fill), s.Gap(8), s.Padding(8, 0, 0, 0))
+	stack.Children(func() {
+		textFn := func() string {
+			txt, _, _ := conversationui.ToolResult(itemFn())
+			return txt
+		}
+		n.Show(func() bool { return textFn() != "" }, func() {
+			resultTextReactive(textFn, s.Palette.TextMuted).
+				Style(s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), resultBlockMotion()).Selectable()
+		})
+
+		filePathsFn := func() []string {
+			files := itemFn().Files
+			paths := make([]string, 0, len(files))
+			for _, f := range files {
+				paths = append(paths, f.Path)
+			}
+			return paths
+		}
+		n.For(filePathsFn, func(p string) string { return p }, func(path string) {
+			var lastFile domain.FileChange
+			fileOf := func() domain.FileChange {
+				for _, f := range itemFn().Files {
+					if f.Path == path {
+						lastFile = f
+						return f
+					}
+				}
+				return lastFile
+			}
+			lastFile = n.Untrack(fileOf)
+			n.Column().Key("file:"+path).Style(s.Width(s.Fill), s.Gap(6), resultBlockMotion()).Children(func() {
+				_, inlineFile := conversationui.ToolTitle(n.Untrack(itemFn))
+				if inlineFile == "" {
+					n.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Baseline)).Children(func() {
+						n.Text(path).Style(s.FontSize(11), s.FixedLineHeight(20), s.Grow(1)).Selectable()
+						n.Text(func() string {
+							f := fileOf()
+							if f.Destination != "" {
+								return "移动"
+							}
+							return map[string]string{"add": "新增", "delete": "删除", "update": "修改"}[f.Kind]
+						}).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					})
+				}
+				n.Show(func() bool { return fileOf().Destination != "" }, func() {
+					n.Text(func() string { return "→ " + fileOf().Destination }).Key("destination").
+						Style(s.FontSize(11), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), resultBlockMotion())
+				})
+				n.Show(func() bool { return fileOf().Patch != "" }, func() {
+					v.activityDiff(t, key+"/"+path, n.Untrack(fileOf))
+				})
+			})
+		})
+
+		type keyedPart struct {
+			key   string
+			index int
+			part  domain.ContentPart
+		}
+		partsMemo := n.NewMemoFunc(func() []keyedPart {
+			_, parts, _ := conversationui.ToolResult(itemFn())
+			occurrences := map[string]int{}
+			out := make([]keyedPart, 0, len(parts))
+			for i, p := range parts {
+				identity := resultPartKey(p, i)
+				occ := occurrences[identity]
+				occurrences[identity]++
+				out = append(out, keyedPart{key: fmt.Sprintf("%s:%d", identity, occ), index: i, part: p})
+			}
+			return out
+		}, func(_, _ []keyedPart) bool { return false })
+		partKeysFn := func() []string {
+			list := partsMemo.Get()
+			keys := make([]string, len(list))
+			for i, kp := range list {
+				keys[i] = kp.key
+			}
+			return keys
+		}
+		n.For(partKeysFn, func(k string) string { return k }, func(pk string) {
+			var lastKP keyedPart
+			partOf := func() keyedPart {
+				for _, kp := range partsMemo.Get() {
+					if kp.key == pk {
+						lastKP = kp
+						return kp
+					}
+				}
+				return lastKP
+			}
+			lastKP = n.Untrack(partOf)
+			block := n.Column().Key(pk).Style(s.Width(s.Fill), s.Gap(4), resultBlockMotion())
+			block.Children(func() {
+				p := lastKP.part
+				switch p.Kind {
+				case "image", "file", "audio", "resource", "error", "protected":
+					v.richContentPart(t, p, n.Untrack(itemFn), lastKP.index, false, false, false)
+				default:
+					n.Show(func() bool { return partOf().part.Label != "" }, func() {
+						n.Text(func() string { return partOf().part.Label }).Key("label").Style(
+							s.FontSize(transcriptCaptionSize),
+							s.FixedLineHeight(18),
+							s.TextColor(s.Palette.TextMuted),
+							resultBlockMotion(),
+						)
+					})
+					codeFont := func() string { return v.signals().appearanceSig.Get().CodeFont }
+					switch p.Kind {
+					case "code":
+						n.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(180)).Children(func() {
+							resultTextReactive(func() string { return partOf().part.Text }, s.Palette.Text).
+								Style(s.Width(s.Fill), s.Font(codeFont), s.FontSize(transcriptCaptionSize), s.FixedLineHeight(18), s.Padding(8, 10), s.Radius(6), s.Background(codeSurface(t))).Selectable()
+						})
+					case "markdown":
+						v.richContentPart(t, p, n.Untrack(itemFn), lastKP.index, false, false, false)
+					default:
+						n.Show(func() bool { return partOf().part.Text != "" }, func() {
+							resultTextReactive(func() string { return partOf().part.Text }, s.Palette.TextMuted).
+								Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted)).Selectable()
+						})
+					}
+				}
+			})
+		})
+
+		agentIDsFn := func() []string {
+			agents := itemFn().Agents
+			ids := make([]string, len(agents))
+			for i, a := range agents {
+				ids[i] = a.ID
+			}
+			return ids
+		}
+		n.For(agentIDsFn, func(id string) string { return id }, func(aid string) {
+			var lastAgent domain.AgentActivity
+			agentOf := func() domain.AgentActivity {
+				for _, a := range itemFn().Agents {
+					if a.ID == aid {
+						lastAgent = a
+						return a
+					}
+				}
+				return lastAgent
+			}
+			lastAgent = n.Untrack(agentOf)
+			n.Column().Key("agent:"+aid).Style(s.Width(s.Fill), s.Gap(4), resultBlockMotion()).Children(func() {
+				n.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Baseline)).Children(func() {
+					font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
+					transcriptStatusDot(aid, font, t.TextMuted, false)
+					n.Text(aid).Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.Grow(1))
+					n.Text(func() string { return activityStatus(agentOf().Status) }).Key("status").
+						Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted)).
+						ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
+				})
+				n.Show(func() bool { return agentOf().Message != "" }, func() {
+					n.Text(func() string { return agentOf().Message }).Key("message").
+						ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)}).
+						Style(s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.Padding(0, transcriptGlyphSlot+8, 0, transcriptGlyphSlot+8), resultBlockMotion())
+				})
+			})
+		})
+
+		n.Show(func() bool { return itemFn().Truncated }, func() {
+			n.Text("内容过长，已截断显示").Key("truncated").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), resultBlockMotion())
+		})
+	})
+	_ = c
 }
 
 // Resource identity survives an authoritative result replacing/reordering parts.
@@ -1051,7 +1534,7 @@ func resultPartKey(part domain.ContentPart, index int) string {
 
 func resultBlockMotion() s.Attr {
 	c := n.Current()
-	if c.Preferences().ReduceMotion {
+	if n.Untrack(c.Preferences).ReduceMotion {
 		return fadeStyle(180 * time.Millisecond)
 	}
 	return s.Of(
@@ -1059,6 +1542,41 @@ func resultBlockMotion() s.Attr {
 		s.Exit(s.Opacity(0)),
 		n.Animate(&n.Transition{Animation: motionAnimation(180 * time.Millisecond), Opacity: true, Position: true}),
 	)
+}
+
+type toolStatusMotionKey struct {
+	view   *View
+	itemID string
+}
+
+type toolStatusMotionState struct {
+	status string
+	fadeAt time.Time
+}
+
+var toolStatusMotions = map[toolStatusMotionKey]*toolStatusMotionState{}
+
+func (v *View) recordToolRowStatus(itemID, status string, now time.Time) time.Time {
+	if itemID == "" {
+		return time.Time{}
+	}
+	key := toolStatusMotionKey{view: v, itemID: itemID}
+	st := toolStatusMotions[key]
+	if st == nil {
+		if len(toolStatusMotions) > 512 {
+			clear(toolStatusMotions)
+		}
+		toolStatusMotions[key] = &toolStatusMotionState{status: status}
+		return time.Time{}
+	}
+	if st.status == "" && status != "" {
+		st.status = status
+		st.fadeAt = now
+	} else if st.status != status {
+		st.status = status
+		st.fadeAt = time.Time{}
+	}
+	return st.fadeAt
 }
 
 func (v *View) activityDiff(t *n.Theme, key string, file domain.FileChange) {

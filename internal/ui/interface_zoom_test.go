@@ -16,13 +16,13 @@ func TestZoomToastUpdatesInPlaceExpiresAndShowsReset(t *testing.T) {
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.Click("消息输入")
 	ui.Type("保留草稿")
-	ui.Wheel(900, 300, 0, -40, n.Cmd)
+	ui.Wheel(n.Point{X: 900, Y: 300}, 0, -40, false, n.Cmd)
 	ui.Advance(250 * time.Millisecond)
 	if !ui.HasText("缩放 111%") {
 		t.Fatal("zoom gesture has no percentage toast")
 	}
 	ui.Advance(time.Second)
-	ui.Wheel(900, 300, 0, -40, n.Cmd)
+	ui.Wheel(n.Point{X: 900, Y: 300}, 0, -40, false, n.Cmd)
 	ui.Advance(500 * time.Millisecond)
 	count := 0
 	for _, text := range ui.Texts() {
@@ -55,7 +55,7 @@ func TestRestoredZoomAndOrdinaryScrollingDoNotShowToast(t *testing.T) {
 	m := layoutModel()
 	m.Preferences.InterfaceZoom = 1.25
 	ui := n.NewTester(New(m, nil, "").View, 1240, 820)
-	ui.Scroll(900, 300, 0, -40)
+	ui.Scroll(n.Point{X: 900, Y: 300}, 0, -40)
 	ui.Advance(250 * time.Millisecond)
 	for _, text := range ui.Texts() {
 		if strings.HasPrefix(text, "缩放 ") {
@@ -73,7 +73,7 @@ func TestCommandWheelScalesConversationChromeAndKeepsComposerEditing(t *testing.
 	ui.Click("消息输入")
 	ui.Type("保留草稿 draft")
 	// Over the native editor, the gesture must reach zoom before it scrolls.
-	ui.Wheel(input.X+20, input.Y+10, 0, -40, n.Cmd)
+	ui.Wheel(n.Point{X: input.X + 20, Y: input.Y + 10}, 0, -40, false, n.Cmd)
 	ui.Advance(time.Second)
 	after, _ := ui.Find("Aligned reply")
 	if after.H <= before.H*1.05 {
@@ -98,7 +98,7 @@ func TestCommandWheelScalesConversationChromeAndKeepsComposerEditing(t *testing.
 func TestCommandPlusAndMinusZoomWhileComposerHasFocus(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	var zoom float32
-	ui := n.NewTester(func(c *n.Context) { v.View(c); zoom = c.Zoom() }, 1240, 820)
+	ui := n.NewTester(func() { c := n.Current(); v.View(); n.Effect(func() { zoom = c.Zoom() }) }, 1240, 820)
 	ui.Click("消息输入")
 	ui.Type("保留草稿")
 	for _, press := range []struct {
@@ -125,30 +125,30 @@ func TestCommandPlusAndMinusZoomWhileComposerHasFocus(t *testing.T) {
 func TestCommandScrollIsReversibleBoundedAndIndependentOfCurrentZoom(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	var zoom float32
-	ui := n.NewTester(func(c *n.Context) { v.View(c); zoom = c.Zoom() }, 1240, 820)
-	ui.Scroll(900, 300, 0, -80, n.Cmd)
+	ui := n.NewTester(func() { c := n.Current(); v.View(); n.Effect(func() { zoom = c.Zoom() }) }, 1240, 820)
+	ui.Wheel(n.Point{X: 900, Y: 300}, 0, -80, true, n.Cmd)
 	if zoom <= 1 {
 		t.Fatal("precise Cmd+scroll did not zoom in", zoom)
 	}
-	ui.Scroll(900, 300, 0, 80, n.Cmd)
+	ui.Wheel(n.Point{X: 900, Y: 300}, 0, 80, true, n.Cmd)
 	if math.Abs(float64(zoom-1)) > .001 {
 		t.Fatal("reverse gesture depends on the current zoom", zoom)
 	}
-	ui.Wheel(900, 300, 0, -10000, n.Cmd)
+	ui.Wheel(n.Point{X: 900, Y: 300}, 0, -10000, false, n.Cmd)
 	if zoom != 1.5 {
 		t.Fatal("upper zoom bound was not enforced", zoom)
 	}
-	ui.Wheel(900, 300, 0, 10000, n.Cmd)
+	ui.Wheel(n.Point{X: 900, Y: 300}, 0, 10000, false, n.Cmd)
 	if zoom != .75 {
 		t.Fatal("lower zoom bound was not enforced", zoom)
 	}
-	ui.Scroll(900, 300, 0, -40)
-	ui.Scroll(900, 300, 40, 0, n.Cmd)
-	ui.Scroll(900, 300, 0, -40, n.Ctrl)
+	ui.Scroll(n.Point{X: 900, Y: 300}, 0, -40)
+	ui.Wheel(n.Point{X: 900, Y: 300}, 40, 0, true, n.Cmd)
+	ui.Wheel(n.Point{X: 900, Y: 300}, 0, -40, true, n.Ctrl)
 	if zoom != .75 {
 		t.Fatal("ordinary, horizontal or Ctrl scroll changed zoom", zoom)
 	}
-	if !v.interfaceScroll(n.InputEvent{Kind: n.InputScroll, DY: -40, Mods: n.Cmd, Momentum: true}) {
+	if !v.interfaceScroll(n.ScrollEvent{DY: -40, Mods: n.Cmd, Momentum: true}) {
 		t.Fatal("Cmd scroll inertia leaked into the transcript")
 	}
 	ui.Frame()
@@ -162,8 +162,8 @@ func TestOppositeScrollEventsBeforeNextFrameRestoreZoom(t *testing.T) {
 	ui := n.NewTester(v.View, 1240, 820)
 	// Several wheel callbacks can precede the next drawn frame. Both events
 	// still use the previous frame's coordinates, here at 100%.
-	v.interfaceScroll(n.InputEvent{Kind: n.InputScroll, DY: -80, Mods: n.Cmd, Precise: true})
-	v.interfaceScroll(n.InputEvent{Kind: n.InputScroll, DY: 80, Mods: n.Cmd, Precise: true})
+	v.interfaceScroll(n.ScrollEvent{DY: -80, Mods: n.Cmd, Precise: true})
+	v.interfaceScroll(n.ScrollEvent{DY: 80, Mods: n.Cmd, Precise: true})
 	ui.Frame()
 	if got := v.Model.Preferences.InterfaceZoom; math.Abs(float64(got-1)) > .001 {
 		t.Fatal("batched opposite wheel callbacks drifted before rendering", got)
@@ -175,8 +175,8 @@ func TestInterfaceZoomSurvivesClientRestart(t *testing.T) {
 	v := New(layoutModel(), nil, path)
 	defer v.Saver.Close()
 	var zoom float32
-	ui := n.NewTester(func(c *n.Context) { v.View(c); zoom = c.Zoom() }, 1240, 820)
-	ui.Wheel(900, 300, 0, -40, n.Cmd)
+	ui := n.NewTester(func() { c := n.Current(); v.View(); n.Effect(func() { zoom = c.Zoom() }) }, 1240, 820)
+	ui.Wheel(n.Point{X: 900, Y: 300}, 0, -40, false, n.Cmd)
 	if zoom <= 1 {
 		t.Fatal("missing zoom before restart")
 	}
@@ -189,7 +189,7 @@ func TestInterfaceZoomSurvivesClientRestart(t *testing.T) {
 	}
 	reopened := New(restored, nil, "")
 	var actual float32
-	n.NewTester(func(c *n.Context) { reopened.View(c); actual = c.Zoom() }, 1240, 820)
+	n.NewTester(func() { c := n.Current(); reopened.View(); n.Effect(func() { actual = c.Zoom() }) }, 1240, 820)
 	if math.Abs(float64(actual-zoom)) > .001 {
 		t.Fatal("interface scale was lost at restart", zoom, actual)
 	}
@@ -203,7 +203,8 @@ func TestZoomedNarrowConversationKeepsSendAndPermissionVisible(t *testing.T) {
 	m.SetConfig(m.DraftKey(), cfg)
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 850, 650)
-	ui.Wheel(800, 300, 0, -1000, n.Cmd)
+	ui.Wheel(n.Point{X: 800, Y: 300}, 0, -1000, false, n.Cmd)
+	v.Sync()
 	ui.Advance(time.Second)
 	for _, label := range []string{"发送", "权限", "运行配置", "消息输入"} {
 		r, ok := ui.Find(label)

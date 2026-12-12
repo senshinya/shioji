@@ -534,7 +534,6 @@ func (v *View) proposedPlanCard(t *n.Theme, item domain.Item) {
 		style.Radius(requestRadius),
 		fadeStyle(180*time.Millisecond),
 	).Label(title)
-	v.observeQuoteSelection(card, item, "plan")
 	card.Children(func() {
 		n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline)).Children(func() {
 			transcriptSymbol(transcriptTasksIcon, title, font, style.Palette.Text)
@@ -566,7 +565,7 @@ func (v *View) proposedPlanCard(t *n.Theme, item domain.Item) {
 			})
 		}
 		if narrative := strings.TrimSpace(item.Text); narrative != "" {
-			planMD := v.activityMarkdown
+			planMD := cloneMarkdownOptions(&v.activityMarkdown)
 			planMD.Theme = v.md.Theme
 			v.bindMarkdownLinks(&planMD)
 			planMD.ShareSelection = true
@@ -783,12 +782,13 @@ func (v *View) richContentPart(t *n.Theme, part domain.ContentPart, item domain.
 			resultText(part.Text, style.Palette.Text).Style(style.Width(style.Fill), style.Font(codeFont), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.Padding(8, 10), style.Radius(6), style.Background(codeSurface(t))).Selectable()
 		})
 	case "markdown":
-		partMD := v.activityMarkdown
+		partMD := cloneMarkdownOptions(&v.activityMarkdown)
 		partMD.Theme = v.md.Theme
 		v.bindMarkdownLinks(&partMD)
 		partMD.ShareSelection = true
 		partMD.WrapCode = true
-		if c.Preferences().ReduceMotion {
+		reduceMotion := n.Untrack(c.Preferences).ReduceMotion
+		if reduceMotion {
 			partMD.Reveal = &markdown.Reveal{Unit: markdown.AtOnce}
 		} else {
 			partMD.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true}
@@ -796,11 +796,7 @@ func (v *View) richContentPart(t *n.Theme, part domain.ContentPart, item domain.
 		root := n.Column().Key("markdown").Style(style.Width(style.Fill))
 		root.Children(func() {
 			heightDelta += v.markdownHeightDelta(func() {
-				if !item.Final && !c.Preferences().ReduceMotion {
-					markdown.Stream(part.Text, item.Final, &partMD).Style(style.Width(style.Fill), style.FontSize(12))
-				} else {
-					markdown.View(part.Text, &partMD).Style(style.Width(style.Fill), style.FontSize(12))
-				}
+				markdown.View(part.Text, &partMD).Style(style.Width(style.Fill), style.FontSize(12))
 			})
 		})
 	default:

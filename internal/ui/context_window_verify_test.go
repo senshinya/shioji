@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -131,9 +132,10 @@ func TestContextWindowNativeUIVerification(t *testing.T) {
 		if selectedModel != "" {
 			e.effortModel = selectedModel
 		}
-		ui := n.NewTester(func(c *n.Context) {
-			n.Column(c).FillWidth().FillHeight().Background(c.Theme().Surface).Children(func() {
-				v.deviceAgentPage(c, c.Theme(), "local", "本机 Mac", state, e, info)
+		ui := n.NewTester(func() {
+			c := n.Current()
+			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() {
+				v.deviceAgentPage(c.Theme(), "local", "本机 Mac", state, e, info)
 			})
 		}, 920, 680)
 		ui.SetScale(2)
@@ -168,11 +170,13 @@ func TestContextWindowNativeUIVerification(t *testing.T) {
 
 	// 3. Validation error guard: out-of-range value (8192) rejected with inline error.
 	validationLight := renderAgentModels(codexProfile, "qwen-coder", false, func(e *deviceAgentEditor, ui *n.Tester) {
-		draft := e.contextWindowDrafts["qwen-coder"]
-		if draft == nil {
+		if e.contextWindowDrafts["qwen-coder"] == nil {
 			t.Fatal("missing context window draft for qwen-coder")
 		}
-		draft.Text = "8192"
+		if err := ui.Click("上下文窗口"); err != nil {
+			t.Fatalf("focus context window input: %v", err)
+		}
+		ui.Type("8192")
 		ui.Frame()
 		if err := ui.Click("保存上下文窗口"); err != nil {
 			t.Fatalf("click save context window: %v", err)
@@ -241,17 +245,16 @@ func TestContextWindowNativeUIVerification(t *testing.T) {
 				{ID: "qwen-coder", Name: "qwen-coder", ContextWindow: 0},
 			},
 		}
-		if v.menuOpen == nil {
-			v.menuOpen = map[string]bool{}
-		}
-		v.menuOpen["profile-api-models:local"] = true
-		ui := n.NewTester(func(c *n.Context) {
-			n.Column(c).FillWidth().FillHeight().Background(c.Theme().Surface).Children(func() {
-				v.deviceProfilePage(c, c.Theme(), "local", "本机 Mac", state, e, p)
+		ui := n.NewTester(func() {
+			c := n.Current()
+			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() {
+				v.deviceProfilePage(c.Theme(), "local", "本机 Mac", state, e, p)
 			})
 		}, 920, 640)
 		ui.SetScale(2)
 		ui.SetDark(dark)
+		v.Sync()
+		v.menuOpenSignal("profile-api-models:local").Set(true)
 		ui.Advance(time.Second)
 		return ui
 	}

@@ -20,6 +20,7 @@ func TestManualForwardFormPreservesExplicitLocalPortAndUsesBoundDevice(t *testin
 	v := New(m, controller, "")
 	v.beginPortForward()
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	d := v.portForward
 	d.host = "localhost"
@@ -39,6 +40,7 @@ func TestManualForwardFormPreservesExplicitLocalPortAndUsesBoundDevice(t *testin
 		t.Fatal(job.ConnectionID, in)
 	}
 	job.Apply(m, nil, fmt.Errorf("port busy"))
+	v.Sync()
 	ui.Frame()
 	if v.portForward != d || d.local != "9080" || !ui.HasText("port busy") {
 		t.Fatal("failure discarded draft")
@@ -70,13 +72,14 @@ func TestFaultedForwardRetainsRetryAndCloseActions(t *testing.T) {
 	c := app.NewController("")
 	v := New(m, c, "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("端口转发")
 	ui.Advance(time.Second)
 	if err := ui.RightClick("端口转发：127.0.0.1:8080"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ui.ChooseMenuItem("重试"); err != nil {
+	if err := ui.Click("重试"); err != nil {
 		t.Fatal(err, ui.Menu())
 	}
 	job := welcomeJob(t, c, "$forward.retry")

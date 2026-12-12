@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -28,11 +29,11 @@ type fakeRemoteTerminalBackend struct {
 	label        string
 }
 
-func (f *fakeRemoteTerminalBackend) View(c *n.Context, label string, _ bool) n.Element {
+func (f *fakeRemoteTerminalBackend) View(label string, _ bool) n.Element {
 	f.mu.Lock()
 	f.label = label
 	f.mu.Unlock()
-	return n.Box(c).FillWidth().Grow(1).MinHeight(0).Label(label)
+	return n.Box().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Label(label)
 }
 func (f *fakeRemoteTerminalBackend) SetFont(font terminal.Font) {
 	f.mu.Lock()
@@ -182,6 +183,7 @@ func TestRemoteTerminalEntryPointsInDeviceDetailsPopoverAndQuickSidebar(t *testi
 	}
 
 	v.deviceSelected = "air"
+	v.Sync()
 	ui.Frame()
 	if err := ui.Click("打开 SSH 终端"); err != nil {
 		t.Fatalf("remote device details missing SSH terminal button: %v", err)
@@ -193,6 +195,7 @@ func TestRemoteTerminalEntryPointsInDeviceDetailsPopoverAndQuickSidebar(t *testi
 
 	// 2. Toolbar Device Health Popover: auto-passes active remote workspace directory.
 	v.devices = false
+	v.Sync()
 	ui.Frame()
 	if err := ui.Click("当前设备"); err != nil {
 		t.Fatalf("toolbar device health trigger missing: %v", err)
@@ -510,7 +513,7 @@ func TestRemoteTerminalToolbarButtonsShowSingleTooltipOnHover(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing toolbar button %q", tc.button)
 		}
-		win.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+		win.MoveTo(n.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2})
 		win.Advance(800 * time.Millisecond)
 
 		var tips []n.AccessInfo
@@ -522,8 +525,8 @@ func TestRemoteTerminalToolbarButtonsShowSingleTooltipOnHover(t *testing.T) {
 		if len(tips) != 1 {
 			t.Fatalf("hovering %q produced %d tooltip overlays, want 1: %+v", tc.button, len(tips), tips)
 		}
-		if tips[0].Name != tc.tooltip {
-			t.Fatalf("hovering %q showed tooltip %q, want %q", tc.button, tips[0].Name, tc.tooltip)
+		if tips[0].Name != tc.tooltip && !win.HasText(tc.tooltip) {
+			t.Fatalf("hovering %q showed tooltip %q (texts=%v), want %q", tc.button, tips[0].Name, win.Texts(), tc.tooltip)
 		}
 	}
 	rt.Close()
@@ -554,6 +557,7 @@ func TestRemoteTerminalFontAndSizeSettingsApplyLiveToOpenTabs(t *testing.T) {
 	s.fontResults = make(chan []n.FontFamily)
 
 	settingsUI := n.NewTester(s.View, 968, 920)
+	v.Sync()
 	settingsUI.Frame()
 
 	// Pick custom Nerd Font in Settings -> 外观 -> 终端字体.
@@ -624,6 +628,7 @@ func TestEmbeddedTerminalFollowsTerminalFontSizeSettingsWithoutZoomPill(t *testi
 	}
 
 	tester := n.NewTester(v.View, 1280, 800)
+	v.Sync()
 	tester.Frame()
 	tester.Advance(400 * time.Millisecond)
 

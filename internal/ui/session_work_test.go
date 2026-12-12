@@ -38,6 +38,7 @@ func sessionWorkFixture(t *testing.T) (*View, *n.Tester) {
 	v.changesFor("s").load = changesLoaded
 	v.changesFor("s").Files = []domain.ChangedFile{{Path: "rotate.go"}}
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	return v, ui
 }
@@ -87,6 +88,7 @@ func TestSessionWorkNativeAppearance(t *testing.T) {
 			duration := int64(12300)
 			d.Works = append(d.Works, domain.WorkActivity{ID: "complete-agent", Kind: "agent", TurnID: "t", Title: "检查红黑树不变量", Latest: "节点颜色与黑高保持一致", State: "completed", DurationMS: &duration}, domain.WorkActivity{ID: "complete-background", Kind: "background", TurnID: "t", Title: "go test ./...", Latest: "ok  tree/rotation", State: "completed", DurationMS: &duration})
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.SetDark(dark)
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, "work-"+name+"-lists.png")
@@ -95,12 +97,13 @@ func TestSessionWorkNativeAppearance(t *testing.T) {
 			ui.Click("查看后台任务：运行回归测试")
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, "work-"+name+"-details.png")
-			ui.SetSize(1050, 720)
+			ui.Resize(1050, 720)
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, "work-"+name+"-narrow.png")
-			ui.SetSize(1440, 900)
+			ui.Resize(1440, 900)
 			ui.Advance(time.Second)
 			v.Model.Connected = false
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if ui.HasText("进行中") {
@@ -127,6 +130,7 @@ func TestBackgroundOutputAppearsOnlyInDetails(t *testing.T) {
 			detail.Work = *work
 			detail.Items[0].Item.Text = output
 			v.Model.WorkDetails[key] = detail
+			v.Sync()
 			ui.SetDark(theme == "dark")
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, "background-"+theme+".png")
@@ -140,6 +144,7 @@ func TestBackgroundOutputAppearsOnlyInDetails(t *testing.T) {
 			label := "查看后台任务：" + work.Title
 			for _, state := range []string{"completed", "running", "failed"} {
 				work.State = state
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				if row, ok := ui.Find(label); !ok || row.H != 36 || ui.HasText(work.Latest) {
@@ -171,9 +176,9 @@ func TestSessionWorkDockingAndArrivalKeepSelections(t *testing.T) {
 		t.Fatal("missing tab 后台任务")
 	}
 	panel, _ := ui.Find("更改侧栏")
-	ui.Press(tab.X+14, tab.Y+14)
-	ui.Move(panel.X+14, tab.Y+14)
-	ui.Release(panel.X+14, tab.Y+14)
+	ui.Press(n.Point{X: tab.X + 14, Y: tab.Y + 14}, 0)
+	ui.MoveTo(n.Point{X: panel.X + 14, Y: tab.Y + 14})
+	ui.Release(n.Point{X: panel.X + 14, Y: tab.Y + 14})
 	ui.Advance(time.Second)
 	ui.Click("子 Agent")
 	ui.Advance(time.Second)
@@ -183,6 +188,7 @@ func TestSessionWorkDockingAndArrivalKeepSelections(t *testing.T) {
 	d := v.Model.Details["s"]
 	d.Works = append(d.Works, domain.WorkActivity{ID: "new", Kind: "agent", TurnID: "t", Title: "后到任务", State: "running", Revision: 3})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if v.workPanel("agents").selected != "agent-a" || !ui.HasText("子 Agent 正在检查父节点引用") {
@@ -196,40 +202,43 @@ func TestBackgroundDetailFollowsAppendsAndPausesWhileReading(t *testing.T) {
 	d := v.Model.WorkDetails[key]
 	d.Items[0].Item.Text = strings.Repeat("stable output line\n", 80)
 	v.Model.WorkDetails[key] = d
+	v.Sync()
 	ui.Click("后台任务")
 	ui.Advance(300 * time.Millisecond)
 	ui.Click("查看后台任务：运行回归测试")
 	ui.Advance(time.Second)
 	state := v.workPanel("background").detail("command-a")
-	if state.scroll.MaxY <= 0 || state.scroll.MaxY-state.scroll.Y > 1 {
+	if state.scroll.MaxY() <= 0 || state.scroll.MaxY()-state.scroll.Y() > 1 {
 		t.Fatal("initial output not at end", state.scroll)
 	}
 	port, _ := ui.Find("后台任务内容")
-	ui.Scroll(port.X+100, port.Y+100, 0, -180)
+	ui.Scroll(n.Point{X: port.X + 100, Y: port.Y + 100}, 0, -180)
 	ui.Advance(time.Second)
-	before := state.scroll.Y
+	before := state.scroll.Y()
 	if state.following {
 		t.Fatal("user read did not pause follow")
 	}
 	d.Items[0].Item.Text += "new final line\n"
 	v.Model.WorkDetails[key] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
-	if state.scroll.Y != before {
-		t.Fatal("append moved a reader", before, state.scroll.Y)
+	if state.scroll.Y() != before {
+		t.Fatal("append moved a reader", before, state.scroll.Y())
 	}
 	if err := ui.Click("跟随最新输出"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(time.Second)
-	if state.scroll.MaxY-state.scroll.Y > 1 {
+	if state.scroll.MaxY()-state.scroll.Y() > 1 {
 		t.Fatal("resume did not reach last line", state.scroll)
 	}
 	d.Items[0].Item.Text += strings.Repeat("batch append\n", 20)
 	v.Model.WorkDetails[key] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
-	if state.scroll.MaxY-state.scroll.Y > 1 {
+	if state.scroll.MaxY()-state.scroll.Y() > 1 {
 		t.Fatal("multi-line append lost follow", state.scroll)
 	}
 }
@@ -267,6 +276,8 @@ func TestChildToolResourcesRenderNativeFile(t *testing.T) {
 	d := v.Model.WorkDetails[key]
 	d.Items = append(d.Items, domain.WorkItem{Item: domain.Item{ID: "resource", Kind: "tool", Presentation: "files", Name: "生成审阅文件", Final: true, Parts: []domain.ContentPart{{Kind: "file", Attachment: &domain.Attachment{ID: "report", Name: "review.txt", MIME: "text/plain", Size: 42}}}}})
 	v.Model.WorkDetails[key] = d
+	v.Sync()
+	ui.Frame()
 	ui.Click("查看子 Agent：检查边界条件")
 	ui.Advance(time.Second)
 	if err := ui.Click("1 次工具调用"); err != nil {
@@ -290,6 +301,8 @@ func TestChildReasoningUsesExistingSummary(t *testing.T) {
 		ID: "thinking", Kind: "reasoning", Text: thinking, Status: "completed", Final: true,
 	}})
 	v.Model.WorkDetails[key] = d
+	v.Sync()
+	ui.Frame()
 	if err := ui.Click("查看子 Agent：检查边界条件"); err != nil {
 		t.Fatal(err)
 	}
@@ -336,6 +349,7 @@ func TestEmptyWorkRosterKeepsExistingInspectorViews(t *testing.T) {
 	d := v.Model.Details["s"]
 	d.Works = nil
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("子 Agent") || !ui.HasText("后台任务") {

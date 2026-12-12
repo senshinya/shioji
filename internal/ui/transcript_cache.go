@@ -509,6 +509,9 @@ func (p *transcriptProjection) tryToolMotionUpdate(v *View, detail domain.Sessio
 				p.animatingSpans = append(p.animatingSpans, i)
 			} else {
 				delete(v.toolMotions, span.key)
+				if v.Model.ToolDisclosure(span.key).Closed() && span.shown {
+					return false
+				}
 				span.opacity = 1
 				p.rows[span.headingRow].toolReveal = 1
 				if span.statusRow >= 0 {

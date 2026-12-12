@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -189,19 +190,21 @@ func saveReferenceAuditPNG(t *testing.T, tester *n.Tester, name string) {
 // macViewWithTrafficLights wraps v.View with macOS AppKit's exact traffic-light
 // geometry at WindowTrafficLightPosition() ({X: 16, Y: 16}, diameter 12, pitch 20)
 // for headless macOS verification screenshots.
-func macViewWithTrafficLights(v *View) func(*n.Context) {
-	return func(c *n.Context) {
-		n.Box(c).Fill().Children(func() {
-			v.View(c)
+func macViewWithTrafficLights(v *View) func() {
+	return func() {
+		n.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			v.View()
 			pos := WindowTrafficLightPosition()
 			lights := []struct {
-				fill, stroke n.Color
+				fill, stroke s.Color
 			}{
-				{n.Hex("#FF5F57"), n.Hex("#E0443E")},
-				{n.Hex("#FEBC2E"), n.Hex("#DEA123")},
-				{n.Hex("#28C840"), n.Hex("#1AAB29")},
+				{s.Hex("#FF5F57"), s.Hex("#E0443E")},
+				{s.Hex("#FEBC2E"), s.Hex("#DEA123")},
+				{s.Hex("#28C840"), s.Hex("#1AAB29")},
 			}
-			n.Box(c.Key("macos-traffic-lights")).Absolute().Left(float32(pos.X)).Top(float32(pos.Y)).Size(52, 12).PassThrough().Draw(func(p *n.Painter, r n.Rect) {
+			// TODO(mygo 1.0): .Left(float32(pos.X)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(float32(pos.Y)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			n.Box().Key("macos-traffic-lights").Style(s.Position(s.Absolute), s.Left(float32(pos.X)), s.Top(float32(pos.Y)), s.Width(52), s.Height(12)).PassThrough(true).Draw(func(p *n.Painter, r n.Rect) {
 				for i, l := range lights {
 					cx := r.X + float32(i)*20 + 6
 					cy := r.Y + 6
@@ -278,6 +281,7 @@ func TestUIReferenceAuditFeaturesAndVerifyScreenshots(t *testing.T) {
 		tester := n.NewTester(macViewWithTrafficLights(v), 1280, 800)
 		tester.SetDark(true)
 		tester.SetScale(2)
+		v.Sync()
 		tester.Advance(400 * time.Millisecond)
 
 		// Navigate to another session to verify history stack + back/forward.
@@ -307,6 +311,7 @@ func TestUIReferenceAuditFeaturesAndVerifyScreenshots(t *testing.T) {
 		// Expand and widen left sidebar to 320px (persisted drag width).
 		v.toggleSidebarCollapsed()
 		m.SidebarWidth = 320
+		v.Sync()
 		tester.Frame()
 		tester.Advance(400 * time.Millisecond)
 		if save {
@@ -327,10 +332,12 @@ func TestUIReferenceAuditFeaturesAndVerifyScreenshots(t *testing.T) {
 		tester := n.NewTester(macViewWithTrafficLights(v), 1280, 800)
 		tester.SetDark(true)
 		tester.SetScale(2)
+		v.Sync()
 		tester.Advance(400 * time.Millisecond)
 
 		// Trigger opening inspector and capture mid-morph frame at 90ms.
 		m.Inspectors["s-unread-claude"] = true
+		v.Sync()
 		tester.Frame()
 		tester.Advance(90 * time.Millisecond)
 		if save {
@@ -354,6 +361,7 @@ func TestUIReferenceAuditFeaturesAndVerifyScreenshots(t *testing.T) {
 		v.openEmbeddedTerminalTab(termPanel)
 		// Wait briefly for Ghostty PTY shell prompt to render real output.
 		time.Sleep(700 * time.Millisecond)
+		v.Sync()
 		tester.Frame()
 		tester.Advance(400 * time.Millisecond)
 		if !tester.HasText("新建终端标签") {
@@ -407,6 +415,7 @@ func TestUIReferenceAuditFeaturesAndVerifyScreenshots(t *testing.T) {
 		tester := n.NewTester(macViewWithTrafficLights(v), 1280, 800)
 		tester.SetDark(true)
 		tester.SetScale(2)
+		v.Sync()
 		tester.Advance(500 * time.Millisecond)
 		saveReferenceAuditPNG(t, tester, "mac-quota-panel-colored-dark.png")
 
@@ -415,6 +424,7 @@ func TestUIReferenceAuditFeaturesAndVerifyScreenshots(t *testing.T) {
 		v.devices = true
 		v.deviceSelected = "local"
 		v.deviceTab = "agents"
+		v.Sync()
 		tester.Frame()
 		tester.Advance(500 * time.Millisecond)
 		saveReferenceAuditPNG(t, tester, "mac-device-profiles-colored-dark.png")
@@ -426,6 +436,7 @@ func TestMacSidebarTopbarAlignsWithConversationAndInspector(t *testing.T) {
 	m.Inspectors[m.SessionID] = true
 	tester := n.NewTester(macViewWithTrafficLights(v), 1280, 800)
 	tester.SetScale(2)
+	v.Sync()
 	tester.Advance(600 * time.Millisecond)
 
 	mustFind := func(label string) n.Rect {
@@ -516,6 +527,7 @@ func TestMacSidebarTopbarAlignsWithConversationAndInspector(t *testing.T) {
 
 	// Collapsing the inspector shows the floating rail with identical top and right margins (mainWindowTopInset = 8 DIP).
 	m.Inspectors[m.SessionID] = false
+	v.Sync()
 	tester.Frame()
 	tester.Advance(600 * time.Millisecond)
 	rail := mustFind("检查器悬浮入口")
@@ -552,6 +564,7 @@ func TestUnifiedInspectorTabDragDoesNotFlickerSelectionOrBody(t *testing.T) {
 	m.Inspectors[m.SessionID] = true
 	tester := n.NewTester(v.View, 1280, 800)
 	tester.SetScale(2)
+	v.Sync()
 	tester.Advance(500 * time.Millisecond)
 
 	mustFind := func(label string) n.Rect {
@@ -574,10 +587,10 @@ func TestUnifiedInspectorTabDragDoesNotFlickerSelectionOrBody(t *testing.T) {
 	//    neither Selected nor the body content flickers/slides during drag.
 	startX, startY := changesTab.X+changesTab.W/2, changesTab.Y+changesTab.H/2
 	endX := tasksTab.X + tasksTab.W/2 + 6
-	tester.Press(startX, startY)
+	tester.Press(n.Point{X: startX, Y: startY}, 0)
 	for step := 1; step <= 12; step++ {
 		x := startX + (endX-startX)*float32(step)/12
-		tester.Move(x, startY)
+		tester.MoveTo(n.Point{X: x, Y: startY})
 		tester.Advance(16 * time.Millisecond)
 		_, sel := v.unifiedInspectorViews(m.SessionID)
 		if sel != "changes" {
@@ -591,7 +604,7 @@ func TestUnifiedInspectorTabDragDoesNotFlickerSelectionOrBody(t *testing.T) {
 			t.Fatalf("step %d: changes body slid horizontally during tab drag: before=%.1f now=%.1f", step, initialBody.X, bodyRect.X)
 		}
 	}
-	tester.Release(endX, startY)
+	tester.Release(n.Point{X: endX, Y: startY})
 	tester.Advance(300 * time.Millisecond)
 
 	views, sel := v.unifiedInspectorViews(m.SessionID)
@@ -608,17 +621,17 @@ func TestUnifiedInspectorTabDragDoesNotFlickerSelectionOrBody(t *testing.T) {
 	firstTab := mustFind(unifiedInspectorName(views[0]))
 	startX, startY = tasksTab.X+tasksTab.W/2, tasksTab.Y+tasksTab.H/2
 	endX = firstTab.X + 4
-	tester.Press(startX, startY)
+	tester.Press(n.Point{X: startX, Y: startY}, 0)
 	for step := 1; step <= 10; step++ {
 		x := startX + (endX-startX)*float32(step)/10
-		tester.Move(x, startY)
+		tester.MoveTo(n.Point{X: x, Y: startY})
 		tester.Advance(16 * time.Millisecond)
 		_, curSel := v.unifiedInspectorViews(m.SessionID)
 		if curSel != "changes" {
 			t.Fatalf("non-selected drag step %d: selected flickered to %q", step, curSel)
 		}
 	}
-	tester.Release(endX, startY)
+	tester.Release(n.Point{X: endX, Y: startY})
 	tester.Advance(300 * time.Millisecond)
 
 	// 3. Ordinary click still switches tabs cleanly.
@@ -631,5 +644,3 @@ func TestUnifiedInspectorTabDragDoesNotFlickerSelectionOrBody(t *testing.T) {
 		t.Fatalf("clicking Todo tab selected %q, want tasks", sel)
 	}
 }
-
-

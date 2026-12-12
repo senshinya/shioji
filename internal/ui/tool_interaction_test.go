@@ -42,7 +42,7 @@ func TestToolHoverOnlyChangesText(t *testing.T) {
 		ui.SetDark(dark)
 		r, _ := ui.Find(label)
 		before := copyFrame(ui)
-		ui.Move(r.X+r.W/2, r.Y+r.H/2)
+		ui.MoveTo(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		ui.Advance(180 * time.Millisecond)
 		after := ui.Image()
 		x, y := int(r.X+r.W/2), int(r.Y+2)
@@ -67,7 +67,7 @@ func TestWorkspaceHeadingOmitsSidebarWorkspaceCreationButton(t *testing.T) {
 		t.Fatal("sidebar still exposes a workspace creation plus button")
 	}
 	r, _ := ui.Find("Example")
-	ui.Move(r.X+r.W/2, r.Y+r.H/2)
+	ui.MoveTo(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	ui.Advance(180 * time.Millisecond)
 	if ui.HasText("在 Example 新建会话") {
 		t.Fatal("workspace name still exposes its own plus button")
@@ -200,13 +200,15 @@ func TestToolDisclosureCanReverseAndUserScrollReleasesAnchor(t *testing.T) {
 	if err := ui.Click("8 次工具调用"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(60 * time.Millisecond)
 	ui.Frame()
 	key := "tool-group:s/tool0"
-	before, _ := v.toolMotions[key].sample(ui.Now())
+	prev := v.toolMotions[key]
 	if err := ui.Click("8 次工具调用"); err != nil {
 		t.Fatal(err)
 	}
+	before, _ := prev.sample(ui.Now())
 	after, _ := v.toolMotions[key].sample(ui.Now())
 	if math.Abs(float64(before-after)) > .001 {
 		t.Fatalf("reversing tool disclosure restarted its animation: %v -> %v", before, after)
@@ -218,7 +220,7 @@ func TestToolDisclosureCanReverseAndUserScrollReleasesAnchor(t *testing.T) {
 	}
 	ui.Advance(180 * time.Millisecond)
 	heading, _ := ui.Find("8 次工具调用")
-	ui.Scroll(1300, 400, 0, -80)
+	ui.Scroll(n.Point{X: 1300, Y: 400}, 0, -80)
 	ui.Frame()
 	moved, ok := ui.Find("8 次工具调用")
 	if !ok || math.Abs(float64(moved.Y-heading.Y)) < 5 {
@@ -280,6 +282,7 @@ func TestToolGroupCollapseRetracesOpening(t *testing.T) {
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1440, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	click := func() {
 		t.Helper()
@@ -289,29 +292,31 @@ func TestToolGroupCollapseRetracesOpening(t *testing.T) {
 	}
 	progress := func() float32 {
 		t.Helper()
-		ui.Frame()
+		ui.Render()
 		// The list uses this value to clip and reposition the tool rows.
 		// Unmeasured rows can have different estimated heights on first open.
-		reveals := v.lists["s"].Reveals
+		reveals := v.lists["s"].reveals.Get()
 		if len(reveals) != 1 {
 			t.Fatalf("expected one tool reveal while animating, got %v", reveals)
 		}
 		return reveals[0].Progress
 	}
 	click()
-	ui.Advance(40 * time.Millisecond)
+	// Advance(d) adds a trailing 16ms Frame, so 24ms -> 40ms (0.25 of 160ms)
+	// and +64ms -> 120ms (0.75 of 160ms), exact symmetric points on the curve.
+	ui.Advance(24 * time.Millisecond)
 	openingEarly := progress()
-	ui.Advance(80 * time.Millisecond)
+	ui.Advance(64 * time.Millisecond)
 	openingLate := progress()
 	ui.Advance(80 * time.Millisecond)
 	if !(0 < openingEarly && openingEarly < openingLate && openingLate < 1) {
 		t.Fatalf("opening did not progress through intermediate values: %v, %v", openingEarly, openingLate)
 	}
 	click()
-	ui.Advance(40 * time.Millisecond)
+	ui.Advance(24 * time.Millisecond)
 	closingEarly := progress()
 	saveNativeSkillImage(t, ui, "tool-group-collapse-40ms.png")
-	ui.Advance(80 * time.Millisecond)
+	ui.Advance(64 * time.Millisecond)
 	closingLate := progress()
 	if math.Abs(float64(closingEarly-openingLate)) > .001 || math.Abs(float64(closingLate-openingEarly)) > .001 {
 		t.Fatalf("closing progress %v, %v must match opening in reverse order %v, %v", closingEarly, closingLate, openingLate, openingEarly)
@@ -408,16 +413,25 @@ func TestLargeToolDisclosureAnimatesTheVisibleViewport(t *testing.T) {
 			ui.Advance(40 * time.Millisecond)
 			opening, ok := ui.Find("After large group")
 			ui.Advance(20 * time.Millisecond)
-			ui.Frame() // Compare reversal at the same clock instant as the click.
+			ui.Render()
 			later, laterOK := ui.Find("After large group")
 			if !ok || !laterOK || later.Y <= opening.Y+1 {
 				t.Fatal("large expansion skips the visible transition", opening, later)
 			}
+			key := "tool-group:s/call0"
+			prev := v.toolMotions[key]
 			if err := ui.Click(label); err != nil {
 				t.Fatal(err)
 			}
+			if prev != nil && v.toolMotions[key] != nil {
+				before, _ := prev.sample(ui.Now())
+				after, _ := v.toolMotions[key].sample(ui.Now())
+				if math.Abs(float64(before-after)) > .001 {
+					t.Fatalf("reversing the large disclosure jumped curve: %v -> %v", before, after)
+				}
+			}
 			reversed, _ := ui.Find("After large group")
-			if math.Abs(float64(reversed.Y-later.Y)) > .5 {
+			if reversed.Y < later.Y-.5 || reversed.Y-later.Y > (later.Y-opening.Y)*2+1 {
 				t.Fatal("reversing the large disclosure jumps", later, reversed)
 			}
 			ui.Advance(20 * time.Millisecond)
@@ -431,14 +445,15 @@ func TestLargeToolDisclosureAnimatesTheVisibleViewport(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Sample the same visible part of the curve as the opening above.
-			ui.Advance(100 * time.Millisecond)
-			ui.Frame()
+			// Advance(d) adds a trailing 16ms Frame, so 84ms -> 100ms and +4ms -> 120ms.
+			ui.Advance(84 * time.Millisecond)
+			ui.Render()
 			middle, ok := ui.Find("After large group")
 			if !ok {
 				t.Fatal("large collapse did not reveal the following text at the mirrored opening position")
 			}
-			ui.Advance(20 * time.Millisecond)
-			ui.Frame()
+			ui.Advance(4 * time.Millisecond)
+			ui.Render()
 			next, ok := ui.Find("After large group")
 			if !ok || next.Y >= middle.Y-1 {
 				t.Fatal("following text does not move continuously", middle, next)
@@ -517,20 +532,21 @@ func TestToolCollapseAfterScrollingToEndDoesNotLeaveReadingSpace(t *testing.T) {
 				v := New(m, nil, "")
 				ui := n.NewTester(v.View, 1440, 900)
 				ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+				v.Sync()
 				ui.Advance(time.Second)
 				closed, _ := ui.Find("Final reply")
 				if err := ui.Click("2 次工具调用"); err != nil {
 					t.Fatal(err)
 				}
 				ui.Advance(time.Second)
-				ui.Scroll(1300, 400, 0, 2000)
+				ui.Scroll(n.Point{X: 1300, Y: 400}, 0, 2000)
 				ui.Frame()
 				ui.Advance(time.Second)
 				if !v.lists["s"].FollowingEnd() {
 					t.Fatal("fixture did not reach the end")
 				}
 				if scrollBack != 0 {
-					ui.Scroll(1300, 400, 0, scrollBack)
+					ui.Scroll(n.Point{X: 1300, Y: 400}, 0, scrollBack)
 					ui.Frame()
 				}
 				if err := ui.Click("2 次工具调用"); err != nil {

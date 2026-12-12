@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"shioji/internal/domain"
@@ -22,8 +23,9 @@ func TestFileActivityPreservesFullAddedAndDeletedContent(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%q", kind, source[:8]), func(t *testing.T) {
 				v := New(layoutModel(), nil, "")
 				file := domain.FileChange{Path: "/device/source.go", Kind: kind, Patch: source}
-				ui := n.NewTester(func(c *n.Context) {
-					n.Column(c).Fill().Padding(20).Children(func() { v.activityDiff(c, c.Theme(), "patch", file) })
+				ui := n.NewTester(func() {
+					c := n.Current()
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20)).Children(func() { v.activityDiff(c.Theme(), "patch", file) })
 				}, 620, 350)
 				ui.Advance(time.Second)
 				state := v.activityPatches["patch"]
@@ -49,10 +51,10 @@ func TestActivityDiffHeightMatchesNativeRowsAndWrapping(t *testing.T) {
 				t.Run(fmt.Sprintf("dark=%v/width=%d/bytes=%d", dark, width, len(patch)), func(t *testing.T) {
 					v := New(layoutModel(), nil, "")
 					file := domain.FileChange{Path: "/device/source.go", Kind: "update", Patch: patch}
-					ui := n.NewTester(func(c *n.Context) {
-						theme := applyAppearance(c, v.Model.Preferences)
-						n.Column(c).Fill().Padding(20).Background(theme.Background).Children(func() { v.activityDiff(c, theme, "patch", file) })
-					}, width, 600)
+					ui := n.NewTester(func() {
+						applyAppearance(v.Model.Preferences)
+						n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Background(s.Palette.Background)).Children(func() { v.activityDiff(n.Current().Theme(), "patch", file) })
+					}, float32(width), 600)
 					ui.SetDark(dark)
 					ui.Advance(time.Second)
 					box, _ := ui.Find("文件补丁：" + file.Path)
@@ -66,10 +68,10 @@ func TestActivityDiffHeightMatchesNativeRowsAndWrapping(t *testing.T) {
 					d.SetPatch(files[0])
 					state := v.activityPatches["patch"]
 					d.Font, d.LineHeight, d.Indicators, d.Theme = state.State.Font, state.State.LineHeight, state.State.Indicators, state.State.Theme
-					fitUI := n.NewTester(func(c *n.Context) {
-						theme := applyAppearance(c, v.Model.Preferences)
-						n.Column(c).Fill().Padding(20).Background(theme.Background).Children(func() { editor.DiffView(c, &d).FillWidth().Height(560) })
-					}, width, 600)
+					fitUI := n.NewTester(func() {
+						applyAppearance(v.Model.Preferences)
+						n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Background(s.Palette.Background)).Children(func() { editor.DiffView(&d).Style(s.Width(s.Fill), s.Height(560)) })
+					}, float32(width), 600)
 					fitUI.SetDark(dark)
 					fitUI.Advance(time.Second)
 					natural := d.ContentHeight()
@@ -89,8 +91,15 @@ func TestActivityDiffHeightMatchesNativeRowsAndWrapping(t *testing.T) {
 func TestFileActivityRetainsUnifiedPatchAndUnknownText(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	file := domain.FileChange{Path: "/device/source.go", Kind: "update", Patch: "@@ -1 +1 @@\n-old\n+new"}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Padding(20).Children(func() { v.activityDiff(c, c.Theme(), "patch", file) })
+	rev := n.NewSignal(0)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20)).Children(func() {
+			n.Dynamic(func() {
+				_ = rev.Get()
+				v.activityDiff(c.Theme(), "patch", file)
+			})
+		})
 	}, 620, 350)
 	ui.Advance(time.Second)
 	state := v.activityPatches["patch"]
@@ -98,6 +107,7 @@ func TestFileActivityRetainsUnifiedPatchAndUnknownText(t *testing.T) {
 		t.Fatal("valid update patch loses its before/after contents")
 	}
 	file.Patch = "unrecognized patch format\nretain every line"
+	rev.Set(1)
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText(file.Patch) {
@@ -108,18 +118,19 @@ func TestFileActivityRetainsUnifiedPatchAndUnknownText(t *testing.T) {
 func TestActivityDiffHeightFollowsViewportResize(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	file := domain.FileChange{Path: "/device/source.go", Kind: "add", Patch: strings.Repeat("source ", 12)}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Padding(20).Children(func() { v.activityDiff(c, c.Theme(), "patch", file) })
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20)).Children(func() { v.activityDiff(c.Theme(), "patch", file) })
 	}, 300, 400)
 	ui.Advance(time.Second)
 	narrow, _ := ui.Find("文件补丁：" + file.Path)
-	ui.SetSize(1000, 400)
+	ui.Resize(1000, 400)
 	ui.Advance(time.Second)
 	wide, _ := ui.Find("文件补丁：" + file.Path)
 	if wide.H != 20 || narrow.H <= wide.H {
 		t.Fatal("resizing leaves blank wrapped rows or clips source", narrow, wide)
 	}
-	ui.SetSize(300, 400)
+	ui.Resize(300, 400)
 	ui.Advance(time.Second)
 	again, _ := ui.Find("文件补丁：" + file.Path)
 	if again.H != narrow.H {
@@ -130,11 +141,19 @@ func TestActivityDiffHeightFollowsViewportResize(t *testing.T) {
 func TestFileActivityCacheIncludesChangeKind(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	file := domain.FileChange{Path: "/device/source.txt", Kind: "add", Patch: "+literal text"}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Padding(20).Children(func() { v.activityDiff(c, c.Theme(), "patch", file) })
+	rev := n.NewSignal(0)
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20)).Children(func() {
+			n.Dynamic(func() {
+				_ = rev.Get()
+				v.activityDiff(c.Theme(), "patch", file)
+			})
+		})
 	}, 620, 350)
 	ui.Advance(time.Second)
 	file.Kind = "delete"
+	rev.Set(1)
 	ui.Frame()
 	ui.Advance(time.Second)
 	state := v.activityPatches["patch"]
@@ -153,8 +172,9 @@ func TestFileActivityNativeContentAndCompactHeight(t *testing.T) {
 					content += "\n" + strings.Repeat("// preserve the actual source contents\n", lines-1)
 				}
 				item := domain.Item{ID: "file", Kind: "tool", Presentation: "files", Name: "编辑 navigation_alignment_test.go", Status: "completed", Final: true, Files: []domain.FileChange{{Path: "/device/navigation_alignment_test.go", Kind: "add", Patch: content}}}
-				ui := n.NewTester(func(c *n.Context) {
-					n.Column(c).Fill().Padding(20).Background(c.Theme().Background).Children(func() { v.item(c, c.Theme(), item) })
+				ui := n.NewTester(func() {
+					c := n.Current()
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Background(s.Palette.Background)).Children(func() { v.item(c.Theme(), item) })
 				}, 820, 450)
 				ui.SetDark(dark)
 				ui.Advance(time.Second)
@@ -182,7 +202,7 @@ func TestFileActivityNativeContentAndCompactHeight(t *testing.T) {
 				}
 				if lines > 1 {
 					before := contextPixels(ui, box)
-					ui.Scroll(box.X+box.W/2, box.Y+box.H/2, 0, 2000)
+					ui.Scroll(n.Point{X: box.X + box.W/2, Y: box.Y + box.H/2}, 0, 2000)
 					ui.Frame()
 					ui.Advance(250 * time.Millisecond)
 					if bytes.Equal(before, contextPixels(ui, box)) {

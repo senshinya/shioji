@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -24,10 +25,10 @@ func TestWaitDurationStaysBesideHeading(t *testing.T) {
 						status = "completed"
 					}
 					item := domain.Item{ID: "wait", Kind: "tool", Presentation: "wait", Name: "等待", Status: status, Final: final, Parts: []domain.ContentPart{{Kind: "text", Label: "时长", Text: "45.0 秒"}}}
-					ui := n.NewTester(func(c *n.Context) {
-						theme := applyAppearance(c, v.Model.Preferences.Normalized())
-						n.Column(c).Fill().Background(theme.Background).Padding(20).Gap(8).Children(func() { v.activityItem(c, theme, item) })
-					}, width, 180)
+					ui := n.NewTester(func() {
+						theme := applyAppearance(v.Model.Preferences.Normalized())
+						n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.Padding(20), s.Gap(8)).Children(func() { v.activityItem(theme, item) })
+					}, float32(width), 180)
 					ui.SetDark(dark)
 					ui.Advance(time.Second)
 					if dir := os.Getenv("SHIOJI_WAIT_CAPTURE"); dir != "" && !final {
@@ -95,11 +96,11 @@ func TestWaitTimelineUsesAlignedUniformTypography(t *testing.T) {
 							status = "completed"
 						}
 						item := domain.Item{ID: "wait", Kind: "tool", Presentation: "wait", Name: name, Status: status, Final: final, Parts: []domain.ContentPart{{Kind: "text", Label: "时长", Text: "30.0 秒"}}}
-						ui := n.NewTester(func(c *n.Context) {
-							theme := applyAppearance(c, v.Model.Preferences.Normalized())
-							n.Column(c).Fill().Background(theme.Background).Padding(20).Children(func() {
-								n.Column(c).FillWidth().PaddingStart(24).Children(func() {
-									v.toolTimelineItem(c, theme, transcriptRow{item: item}, 0)
+						ui := n.NewTester(func() {
+							theme := applyAppearance(v.Model.Preferences.Normalized())
+							n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.Padding(20)).Children(func() {
+								n.Column().Style(s.Width(s.Fill), s.PaddingStart(24)).Children(func() {
+									v.toolTimelineItem(theme, transcriptRow{item: item}, 0)
 								})
 							})
 						}, 360, 72)
@@ -117,7 +118,7 @@ func TestWaitTimelineUsesAlignedUniformTypography(t *testing.T) {
 							if !ok {
 								t.Fatal("missing wait status")
 							}
-							width, _ := n.ShapeText(activityStatus(status), font, 0).Size()
+							width := n.ShapeText(activityStatus(status), fontStyleAttr(font), 0).Width
 							if math.Abs(float64(caption.W-width)) > .5 {
 								t.Errorf("status does not share the heading's font size: width=%g want=%g", caption.W, width)
 							}
@@ -140,7 +141,7 @@ func TestWaitTimelineUsesAlignedUniformTypography(t *testing.T) {
 							return float64(top+bottom) / (2 * float64(scale))
 						}
 						icon := n.Rect{X: 20, Y: 20, W: 16, H: 20}
-						titleWidth, _ := n.ShapeText(name, font, 0).Size()
+						titleWidth := n.ShapeText(name, fontStyleAttr(font), 0).Width
 						title := n.Rect{X: 44, Y: 20, W: titleWidth, H: 20}
 						if delta := center(icon) - center(title); math.Abs(delta) > 1 {
 							t.Errorf("timeline icon is offset from title ink by %g DIP", delta)

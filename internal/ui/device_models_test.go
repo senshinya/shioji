@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"os"
@@ -19,14 +20,15 @@ func TestDeviceModelsFullListUsesThePageScroll(t *testing.T) {
 		for i := 1; i <= 12; i++ {
 			info.Models = append(info.Models, domain.Model{ID: fmt.Sprint(i), Name: fmt.Sprintf("Model %02d", i)})
 		}
-		ui := n.NewTester(func(c *n.Context) {
-			n.Scroll(c).Fill().Label("配置页面滚动区").Children(func() {
+		ui := n.NewTester(func() {
+			c := n.Current()
+			n.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Label("配置页面滚动区").Children(func() {
 				if setup {
-					v.deviceModels(c, c.Theme(), "local", info, "A")
+					v.deviceModels(c.Theme(), "local", info, "A")
 				} else {
-					v.deviceModels(c, c.Theme(), "local", info)
+					v.deviceModels(c.Theme(), "local", info)
 				}
-				n.Text(c, "列表后续设置").FixedLineHeight(20)
+				n.Text("列表后续设置").Style(s.FixedLineHeight(20))
 			})
 		}, 600, 360)
 		ui.SetDark(false)
@@ -36,8 +38,9 @@ func TestDeviceModelsFullListUsesThePageScroll(t *testing.T) {
 			area = "模型列表滚动区"
 		}
 		viewport, _ := ui.Find(area)
-		// Find reports the visible, clipped box rather than the full layout box.
-		want := float32(360 - configurationSectionHeader)
+		// MyGo 1.0 Find reports the unclipped layout box: full list height when
+		// sharing the page scroll, or the fixed 3.5-row scrollport during setup.
+		want := float32(len(info.Models)) * configurationRowHeight
 		if setup {
 			want = configurationListHeight
 		}
@@ -52,7 +55,7 @@ func TestDeviceModelsFullListUsesThePageScroll(t *testing.T) {
 		if eighth.H != configurationRowHeight {
 			t.Fatal("full device page does not expose all available model rows", eighth)
 		}
-		ui.Scroll(300, 160, 0, 600)
+		ui.Scroll(n.Point{X: 300, Y: 160}, 0, 600)
 		ui.Frame()
 		ui.Advance(time.Second)
 		afterFirst, _ := ui.Find("模型：Model 01")
@@ -60,7 +63,7 @@ func TestDeviceModelsFullListUsesThePageScroll(t *testing.T) {
 		heading, _ := ui.Find("模型")
 		footer, _ := ui.Find("列表后续设置")
 		page, _ := ui.Find("配置页面滚动区")
-		if !ok || last.H != configurationRowHeight || last.Y < page.Y || last.Y+last.H > page.Y+page.H+1 || heading.H > 0 || afterFirst.H > 0 || footer.H != 20 {
+		if !ok || last.H != configurationRowHeight || last.Y < page.Y || last.Y+last.H > page.Y+page.H+1 || heading.Y+heading.H > page.Y+1 || afterFirst.Y+afterFirst.H > page.Y+1 || footer.H != 20 {
 			t.Fatal("long device model list does not scroll with its page", heading, afterFirst, last, footer, page)
 		}
 	}
@@ -85,6 +88,7 @@ func TestDeviceModelsNativeRecording(t *testing.T) {
 	v.devices, v.deviceSelected, v.deviceTab = true, "local", "agents"
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.SetDark(false)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("配置 Custom Agent 路径"); err != nil {
 		t.Fatal(err)
@@ -102,9 +106,9 @@ func TestDeviceModelsNativeRecording(t *testing.T) {
 	for frame := 0; frame < 240; frame++ {
 		switch frame {
 		case 60, 180:
-			ui.Scroll(850, 400, 0, 600)
+			ui.Scroll(n.Point{X: 850, Y: 400}, 0, 600)
 		case 120:
-			ui.Scroll(850, 400, 0, -600)
+			ui.Scroll(n.Point{X: 850, Y: 400}, 0, -600)
 		}
 		ui.Advance(time.Second / 30)
 		if frame == 90 {
@@ -127,6 +131,7 @@ func TestDeviceModelsControlsUpdateMenuWithoutChangingActiveConfiguration(t *tes
 	v.deviceSelected = "local"
 	v.deviceTab = "agents"
 	ui := n.NewTester(v.View, 1100, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("Custom Agent 可执行文件"); !ok {
 		ui.Click("配置 Custom Agent 路径")
@@ -157,6 +162,7 @@ func TestKeyboardModelOrderingRetainsUnavailablePreferences(t *testing.T) {
 	v.deviceSelected = "local"
 	v.deviceTab = "agents"
 	ui := n.NewTester(v.View, 1100, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("配置 Custom Agent 路径")
 	ui.Advance(time.Second)
@@ -173,7 +179,7 @@ func TestPreviousModelsAreReadOnlyAfterRefreshFailure(t *testing.T) {
 	m := deviceUIModel()
 	v := New(m, nil, "")
 	info := domain.HarnessInfo{ID: "custom", State: domain.RuntimeUnavailable, Models: []domain.Model{{ID: "a", Name: "Alpha"}}}
-	ui := n.NewTester(func(c *n.Context) { v.deviceModels(c, c.Theme(), "local", info) }, 560, 300)
+	ui := n.NewTester(func() { c := n.Current(); v.deviceModels(c.Theme(), "local", info) }, 560, 300)
 	ui.Advance(time.Second)
 	if !ui.HasText("上次读取") {
 		t.Fatal("old catalog presented as current", ui.Texts())

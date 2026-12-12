@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"errors"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -24,9 +25,11 @@ func skillDeviceUI(t *testing.T) (*View, *deviceAgentEditor, *n.Tester) {
 	e.tab = "Skills"
 	v.devices = true
 	v.deviceSelected = "local"
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Width(700).Height(650).Children(func() { v.agentConfiguration(c, c.Theme(), "local", true, e, info, false, func() {}) })
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(700), s.Height(650)).Children(func() { v.agentConfiguration(c.Theme(), "local", true, e, info, false, func() {}) })
 	}, 850, 700)
+	v.Sync()
 	ui.Advance(time.Second)
 	return v, e, ui
 }
@@ -42,6 +45,7 @@ func TestSkillManagementDeviceTabQueriesDeviceAndRetainsRowsOnRefreshFailure(t *
 	}
 	body, _ := json.Marshal(domain.SkillInventory{Revision: "one", Entries: []domain.ManagedSkill{{SkillReference: domain.SkillReference{ID: "opaque", Name: "check"}, Description: "Check real edits", Scope: domain.SkillUser, Directory: "/device/skills", Path: "/device/skills/check/SKILL.md", Enabled: true, CanEnable: true}}})
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("查看 Skill：check"); err != nil {
@@ -50,6 +54,7 @@ func TestSkillManagementDeviceTabQueriesDeviceAndRetainsRowsOnRefreshFailure(t *
 	read := welcomeJob(t, v.Controller, "runtime.skills.read")
 	doc, _ := json.Marshal(domain.SkillDocument{ID: "opaque", Text: "# Instructions\n\nActual body."})
 	read.Apply(v.Model, doc, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("Actual body.") {
@@ -63,6 +68,7 @@ func TestSkillManagementDeviceTabQueriesDeviceAndRetainsRowsOnRefreshFailure(t *
 		t.Fatal(err)
 	}
 	welcomeJob(t, v.Controller, "runtime.skills.list").Apply(v.Model, nil, errors.New("offline"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("check") {
@@ -96,14 +102,16 @@ func TestSkillManagementWorkspaceUsesAcceptedContextAndInheritedEntriesAreReadOn
 	workspace.Name = "红黑树"
 	workspace.Folders = []string{"/owning/project"}
 	v.editWorkspace(workspace)
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Width(800).Height(650).Children(func() { v.workspaceSettingsView(c, c.Theme()) })
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(800), s.Height(650)).Children(func() { v.workspaceSettingsView(c.Theme()) })
 	}, 850, 700)
 	ui.Advance(time.Second)
 	v.workspaceEditor.Workspace.Name = "unsaved name"
 	if err := ui.Click("Skills"); err != nil {
 		t.Fatal("workspace Skills tab missing", err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	job := welcomeJob(t, v.Controller, "runtime.skills.list")
 	in := job.Input.(protocol.SkillManagementInput)
@@ -112,6 +120,7 @@ func TestSkillManagementWorkspaceUsesAcceptedContextAndInheritedEntriesAreReadOn
 	}
 	body, _ := json.Marshal(domain.SkillInventory{Revision: "one", Entries: []domain.ManagedSkill{{SkillReference: domain.SkillReference{ID: "project", Name: "tree-check"}, Scope: domain.SkillProject, Directory: "/owning/project/.agents/skills", Enabled: true, CanEnable: true}, {SkillReference: domain.SkillReference{ID: "global", Name: "design"}, Scope: domain.SkillUser, Directory: "/owning/user/skills", Enabled: true, CanEnable: true}}})
 	job.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("启停 Skill：design"); ok {
@@ -153,7 +162,7 @@ func TestSkillManagementDeviceReturnPreservesWorkspaceDraftAndReadingState(t *te
 	original.Harness = info.ID
 	u := v.skillManagementFor("local", info.ID, w.ID)
 	u.query = "check"
-	u.listScroll.Y = 88
+	u.listScroll.ScrollTo(0, 88)
 	v.openSkillDeviceManagement(u, "")
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.Advance(time.Second)
@@ -170,16 +179,19 @@ func TestSkillManagementLateInventoryCannotReplaceReconnectedCatalog(t *testing.
 	v, _, ui := skillDeviceUI(t)
 	old := welcomeJob(t, v.Controller, "runtime.skills.list")
 	v.Model.DeviceStates["local"].ConnectionEpoch = "new"
+	v.Sync()
 	ui.Frame()
 	next := welcomeJob(t, v.Controller, "runtime.skills.list")
 	late, _ := json.Marshal(domain.SkillInventory{Entries: []domain.ManagedSkill{{SkillReference: domain.SkillReference{ID: "old", Name: "STALE_CATALOG"}}}})
 	old.Apply(v.Model, late, nil)
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("STALE_CATALOG") {
 		t.Fatal("old connection catalog replaced new state")
 	}
 	current, _ := json.Marshal(domain.SkillInventory{Entries: []domain.ManagedSkill{{SkillReference: domain.SkillReference{ID: "new", Name: "CURRENT_CATALOG"}}}})
 	next.Apply(v.Model, current, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("CURRENT_CATALOG") {
@@ -192,12 +204,14 @@ func TestSkillManagementEnableFailurePreservesConfirmedValueUntilRefresh(t *test
 	entry := domain.ManagedSkill{SkillReference: domain.SkillReference{ID: "opaque", Name: "check"}, Scope: domain.SkillUser, Directory: "/skills", Enabled: true, CanEnable: true}
 	body, _ := json.Marshal(domain.SkillInventory{Revision: "revision", Entries: []domain.ManagedSkill{entry}})
 	welcomeJob(t, v.Controller, "runtime.skills.list").Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("启停 Skill：check"); err != nil {
 		t.Fatal(err)
 	}
 	job := welcomeJob(t, v.Controller, "runtime.skills.change")
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("正在停用") {
 		t.Fatal("the changed Skill row does not show progress", ui.Texts())
@@ -207,6 +221,7 @@ func TestSkillManagementEnableFailurePreservesConfirmedValueUntilRefresh(t *test
 		t.Fatal("toggle changed a different source", in)
 	}
 	job.Apply(v.Model, nil, errors.New("unknown save"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("保存未确认，原状态保留。请刷新核对") {
@@ -218,6 +233,7 @@ func TestSkillManagementEnableFailurePreservesConfirmedValueUntilRefresh(t *test
 	entry.Enabled = false
 	body, _ = json.Marshal(domain.SkillInventory{Revision: "new", Entries: []domain.ManagedSkill{entry}})
 	welcomeJob(t, v.Controller, "runtime.skills.list").Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("保存未确认，原状态保留。请刷新核对") {
@@ -230,12 +246,14 @@ func openManagedDetailFixture(t *testing.T) (*View, *n.Tester, []byte) {
 	v, _, ui := skillDeviceUI(t)
 	body, _ := json.Marshal(domain.SkillInventory{Revision: "one", Entries: []domain.ManagedSkill{{SkillReference: domain.SkillReference{ID: "same-path", Name: "check"}, Scope: domain.SkillUser, Directory: "/skills", Enabled: true, CanEnable: true}}})
 	welcomeJob(t, v.Controller, "runtime.skills.list").Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	ui.Click("查看 Skill：check")
 	ui.Advance(time.Second)
 	doc, _ := json.Marshal(domain.SkillDocument{ID: "same-path", Text: "ORIGINAL_SKILL_BODY"})
 	welcomeJob(t, v.Controller, "runtime.skills.read").Apply(v.Model, doc, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	return v, ui, body
@@ -244,6 +262,7 @@ func TestSkillManagementDetailShowsSaveRecoveryAndOfflineCache(t *testing.T) {
 	v, ui, body := openManagedDetailFixture(t)
 	ui.Click("启停 Skill：check")
 	welcomeJob(t, v.Controller, "runtime.skills.change").Apply(v.Model, nil, errors.New("uncertain save"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("保存未确认，原状态保留。请刷新核对") {
@@ -253,12 +272,15 @@ func TestSkillManagementDetailShowsSaveRecoveryAndOfflineCache(t *testing.T) {
 		t.Fatal("detail lacks refresh recovery", err)
 	}
 	welcomeJob(t, v.Controller, "runtime.skills.list").Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	doc, _ := json.Marshal(domain.SkillDocument{ID: "same-path", Text: "CONFIRMED_SKILL_BODY"})
 	welcomeJob(t, v.Controller, "runtime.skills.read").Apply(v.Model, doc, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	v.Model.DeviceStates["local"].Connected = false
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("设备未连接，显示上次结果") || !ui.HasText("CONFIRMED_SKILL_BODY") {
@@ -268,11 +290,14 @@ func TestSkillManagementDetailShowsSaveRecoveryAndOfflineCache(t *testing.T) {
 func TestSkillManagementRefreshRevalidatesSamePathAndRemovesUnavailableBody(t *testing.T) {
 	v, ui, body := openManagedDetailFixture(t)
 	v.Model.DeviceStates["local"].ConnectionEpoch = "reconnected"
+	v.Sync()
 	ui.Frame()
 	welcomeJob(t, v.Controller, "runtime.skills.list").Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	doc, _ := json.Marshal(domain.SkillDocument{ID: "same-path", Text: "UPDATED_SKILL_BODY"})
 	welcomeJob(t, v.Controller, "runtime.skills.read").Apply(v.Model, doc, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("UPDATED_SKILL_BODY") || ui.HasText("ORIGINAL_SKILL_BODY") {
@@ -281,6 +306,7 @@ func TestSkillManagementRefreshRevalidatesSamePathAndRemovesUnavailableBody(t *t
 	ui.Click("刷新 Skills")
 	empty, _ := json.Marshal(domain.SkillInventory{Revision: "two"})
 	welcomeJob(t, v.Controller, "runtime.skills.list").Apply(v.Model, empty, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("UPDATED_SKILL_BODY") {
@@ -307,6 +333,7 @@ func TestSkillManagementDeviceEntrySynchronizesCurrentAgentCatalog(t *testing.T)
 	v.workspaceEditor.Harness = info.ID
 	v.openSkillDeviceManagement(v.skillManagementFor("local", info.ID, w.ID), "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("模型"); err != nil {
 		t.Fatal(err)
@@ -315,12 +342,14 @@ func TestSkillManagementDeviceEntrySynchronizesCurrentAgentCatalog(t *testing.T)
 	changed := info
 	changed.Models = []domain.Model{{ID: "new-model", Name: "Model Two"}}
 	state.Readiness.Harnesses = []domain.HarnessInfo{changed}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("Model Two") || ui.HasText("Model One") {
 		t.Fatal("scoped device entry retained stale model metadata", ui.Texts())
 	}
 	state.ConnectionEpoch = "reconnected"
+	v.Sync()
 	ui.Frame()
 	welcomeJob(t, v.Controller, "runtime.catalog")
 }
@@ -334,6 +363,7 @@ func TestDeviceTeamSkillsTabAccessibleWithoutProfileAndSupportsCreate(t *testing
 	v.devices = true
 	v.deviceSelected = "local"
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	if err := ui.Click("Team Skills"); err != nil {
@@ -363,6 +393,7 @@ func TestDeviceTeamSkillsTabAccessibleWithoutProfileAndSupportsCreate(t *testing
 		}},
 	})
 	listJob.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("feature-team") {
@@ -380,6 +411,7 @@ func TestDeviceTeamSkillsTabAccessibleWithoutProfileAndSupportsCreate(t *testing
 	}
 	docBody, _ := json.Marshal(domain.SkillDocument{ID: "shioji:team:feature-team", Text: "# Team\n\nPlaybook body"})
 	readJob.Apply(m, docBody, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("Playbook body") {
@@ -396,6 +428,7 @@ func TestDeviceTeamSkillsTabAccessibleWithoutProfileAndSupportsCreate(t *testing
 	}
 	u := v.deviceTeamSkillManagementFor("local")
 	u.editName = "my-release"
+	v.Sync()
 	ui.Frame()
 	if err := ui.Click("保存剧本"); err != nil {
 		t.Fatalf("save team skill button missing: %v", err)
@@ -429,8 +462,9 @@ func TestProfileSkillsHidesTeamSkillsAndWorkspaceTeamJumpOpensDeviceTeamSkills(t
 			{SkillReference: domain.SkillReference{ID: "native-check", Name: "native-check"}, Scope: domain.SkillUser, Directory: "/device/skills", Enabled: true, CanEnable: true},
 		},
 	}
-	profUI := n.NewTester(func(c *n.Context) {
-		n.Column(c).Width(700).Height(650).Children(func() { v.agentConfiguration(c, c.Theme(), "local", true, e, info, false, func() {}) })
+	profUI := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(700), s.Height(650)).Children(func() { v.agentConfiguration(c.Theme(), "local", true, e, info, false, func() {}) })
 	}, 850, 700)
 	profUI.Advance(time.Second)
 	if profUI.HasText("committee") || !profUI.HasText("native-check") {
@@ -456,6 +490,7 @@ func TestProfileSkillsHidesTeamSkillsAndWorkspaceTeamJumpOpensDeviceTeamSkills(t
 		},
 	}
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("在设备设置中管理 Team Skills"); err != nil {
 		t.Fatalf("missing team skill manage button in workspace: %v (texts=%v)", err, ui.Texts())

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -49,17 +50,18 @@ func TestSessionEntryNativeRecording(t *testing.T) {
 			m.Drafts["session:other"] = strings.Repeat("保留的多行草稿\n", 6)
 			frame, paints, entry := 0, 0, false
 			var ui *n.Tester
-			ui = n.NewTester(func(c *n.Context) {
+			ui = n.NewTester(func() {
 				if entry && paints == 1 {
 					saveNativeSkillImage(t, ui, fmt.Sprintf("frame-%04d.png", frame))
 				}
-				n.Column(c).Fill().Children(func() { v.View(c) }).DrawOver(func(_ *n.Painter, _ n.Rect) {
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { v.View() }).DrawOver(func(_ *n.Painter, _ n.Rect) {
 					if entry {
 						paints++
 					}
 				})
 			}, 1200, 820)
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			for frame = 0; frame < 210; frame++ {
 				entry, paints = false, 0
@@ -71,7 +73,7 @@ func TestSessionEntryNativeRecording(t *testing.T) {
 					v.navigateSession("s", "w")
 					entry = true
 				case 120:
-					ui.Scroll(800, 350, 0, -180)
+					ui.Scroll(n.Point{X: 800, Y: 350}, 0, -180)
 				}
 				if entry {
 					ui.Frame()
@@ -112,11 +114,11 @@ func checkSessionEntryDockSpace(t *testing.T, dark, reduced, secondary bool) {
 	var frames []paint
 	record := false
 	var ui *n.Tester
-	ui = n.NewTester(func(c *n.Context) {
+	ui = n.NewTester(func() {
 		if record && len(frames) == 1 {
 			saveNativeSkillImage(t, ui, fmt.Sprintf("entry-gap-first-%v-%v-%v.png", dark, reduced, secondary))
 		}
-		n.Column(c).Fill().Children(func() { v.View(c) }).DrawOver(func(_ *n.Painter, _ n.Rect) {
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { v.View() }).DrawOver(func(_ *n.Painter, _ n.Rect) {
 			if record {
 				frames = append(frames, paint{pane.historyRowBounds["progress-35"], pane.dockHeight, pane.lists[pane.Model.SessionID].AtEnd()})
 			}
@@ -124,6 +126,7 @@ func checkSessionEntryDockSpace(t *testing.T, dark, reduced, secondary bool) {
 	}, 1200, 820)
 	ui.SetDark(dark)
 	ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+	v.Sync()
 	ui.Advance(time.Second)
 	if secondary {
 		v.openParallel("other")

@@ -42,8 +42,17 @@ func (h *steerFooterHandoff) fraction(now time.Time) float32 {
 	return n.EaseOut(h.glideFraction(now))
 }
 
+func (h *steerFooterHandoff) startAt(now time.Time) {
+	if h != nil && h.started.IsZero() {
+		h.started = now
+	}
+}
+
 // The post-layout glide applies its own easing; send it linear time.
 func (h *steerFooterHandoff) glideFraction(now time.Time) float32 {
+	if h == nil || h.started.IsZero() {
+		return 0
+	}
 	return min(1, max(0, float32(now.Sub(h.started))/float32(steerFooterDuration)))
 }
 
@@ -121,7 +130,10 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 		if h == nil || h.tickCancel != nil {
 			return
 		}
-		remaining := max(time.Millisecond, steerFooterDuration-c.Now().Sub(h.started))
+		remaining := steerFooterDuration + 16*time.Millisecond
+		if !h.started.IsZero() {
+			remaining = max(time.Millisecond, steerFooterDuration-c.Now().Sub(h.started))
+		}
 		h.tickCancel = c.After(remaining, func() {
 			h.tickCancel = nil
 			v.bump(v.transcriptRev(sid))
@@ -188,7 +200,11 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 				if v.reduceMotion || v.stoppingTurn(progress.turn) {
 					return items, nil
 				}
-				handoff := &steerFooterHandoff{input: item.ID, turn: progress.turn, started: c.Now(), toolOnly: !replied}
+				started := c.Now()
+				if !replied {
+					started = time.Time{}
+				}
+				handoff := &steerFooterHandoff{input: item.ID, turn: progress.turn, started: started, toolOnly: !replied}
 				arrivals.steerFooter = handoff
 				scheduleHandoff(handoff)
 				if toolOwnsProgress {

@@ -50,6 +50,7 @@ func TestHistoryPageRequestsUseTheConfiguredRoundCount(t *testing.T) {
 	d.History = &domain.HistoryWindow{First: 100, Last: 101, Older: true}
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	v.requestHistory(domain.HistoryQuery{Before: 100}, false)
 	j := historyJob(t, v, "session.history")

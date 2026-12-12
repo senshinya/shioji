@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -13,8 +14,8 @@ func TestSettingsIconHasSquareNativeInk(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, scale := range []float32{1, 2} {
 			t.Run(fmt.Sprintf("dark=%v/scale=%g", dark, scale), func(t *testing.T) {
-				ui := n.NewTester(func(c *n.Context) {
-					n.Column(c).Fill().Padding(16).Background(c.Theme().Background).Children(func() { iconButton(c, settingsIcon, "设置") })
+				ui := n.NewTester(func() {
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Background(s.Palette.Background)).Children(func() { iconButton(settingsIcon, "设置") })
 				}, 60, 60)
 				ui.SetDark(dark)
 				ui.SetScale(scale)

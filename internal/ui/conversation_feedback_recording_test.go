@@ -29,10 +29,12 @@ func TestConversationFeedbackNativeRecording(t *testing.T) {
 	if os.Getenv("SHIOJI_FEEDBACK_NARROW") != "" {
 		width = 920
 	}
-	ui := n.NewTester(v.View, width, 820)
+	ui := n.NewTester(v.View, float32(width), 820)
 	ui.SetDark(os.Getenv("SHIOJI_FEEDBACK_DARK") != "")
+	v.Sync()
 	ui.Advance(time.Second)
 	m.ReportFeedback(app.Feedback{ID: "sample", ConnectionID: "local", WorkspaceID: "w", SessionID: "s", Title: "操作未完成", Body: "操作未能完成，原有内容已保留。", Details: "执行设备暂时无法完成本次操作。"})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "overview.png")
@@ -53,6 +55,7 @@ func TestConversationFeedbackNativeRecording(t *testing.T) {
 			click("提交回执")
 		case 45:
 			v.draftSaveError = "本地保存暂时失败"
+			v.Sync()
 			ui.Frame()
 		case 70:
 			click("展开会话状态")
@@ -66,6 +69,7 @@ func TestConversationFeedbackNativeRecording(t *testing.T) {
 			click("上一个请求")
 		case 170:
 			v.draftSaveError = ""
+			v.Sync()
 			ui.Frame()
 		case 195:
 			d = m.Details["s"]
@@ -74,6 +78,7 @@ func TestConversationFeedbackNativeRecording(t *testing.T) {
 			d.Session.Recovery = &domain.SessionRecovery{Phase: "attention", CanStopTasks: true, Tasks: []domain.RecoveryTask{{ID: "p", PID: 2418, State: "running", Command: "go test", ProcessCommand: "go test ./internal/transport"}}}
 			m.Details["s"] = d
 			m.Snapshot.Sessions[0] = d.Session
+			v.Sync()
 			ui.Frame()
 		case 225:
 			click("查看详情")
@@ -85,6 +90,7 @@ func TestConversationFeedbackNativeRecording(t *testing.T) {
 			click("重新核对回复")
 		case 325:
 			m.ReportFeedback(app.Feedback{Title: "修改稿已复制", Kind: app.FeedbackSuccess})
+			v.Sync()
 			ui.Frame()
 		case 350:
 			click("最近消息")

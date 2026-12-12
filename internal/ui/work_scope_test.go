@@ -26,6 +26,7 @@ func TestWorkInspectorShowsCurrentInputNewestFirst(t *testing.T) {
 		{ID: "last-task", Kind: "background", TurnID: "t", SourceItemID: "last-source", Title: "最新任务", State: "completed", Revision: 1},
 	}
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "work-scope-lists.png")
@@ -57,6 +58,7 @@ func TestWorkInspectorShowsCurrentInputNewestFirst(t *testing.T) {
 	d.Items = append(d.Items, domain.Item{ID: "inserted", Kind: "user", TurnID: "t", Text: "继续", Final: true})
 	d.Requests = []domain.PendingRequest{{ID: "older-question", WorkID: "last-agent", TurnID: "t", State: "pending"}}
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "work-scope-cleared.png")
@@ -77,6 +79,7 @@ func TestWorkInspectorShowsCurrentInputNewestFirst(t *testing.T) {
 	d.Works[2].State, d.Works[2].Revision = "running", 100
 	d.Items = append(d.Items, domain.Item{ID: "late-output", Kind: "assistant", TurnID: "old", Text: "迟到输出", Final: true})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("暂无子 Agent") {
@@ -86,6 +89,7 @@ func TestWorkInspectorShowsCurrentInputNewestFirst(t *testing.T) {
 	d.Items = append(d.Items, domain.Item{ID: "new-source", Kind: "tool", TurnID: "t", Final: true})
 	d.Works = append(d.Works, domain.WorkActivity{ID: "new-agent", Kind: "agent", TurnID: "t", SourceItemID: "new-source", Title: "本次 Agent", State: "completed"}, domain.WorkActivity{ID: "new-task", Kind: "background", TurnID: "t", SourceItemID: "new-source", Title: "本次任务", State: "completed"})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "work-scope-current.png")
@@ -104,6 +108,7 @@ func TestWorkInspectorShowsCurrentInputNewestFirst(t *testing.T) {
 	d.Items = append(d.Items, domain.Item{ID: "reply", Kind: "assistant", TurnID: "t", Text: "Agent 正文不清空列表", Final: true}, domain.Item{ID: "result", Kind: "request_result", TurnID: "t"}, domain.Item{ID: "queued", Kind: "queued", Text: "未投递的队列消息"}, domain.Item{ID: "child-input", WorkID: "last-agent", Kind: "user", TurnID: "t", Text: "子会话输入"})
 	v.Model.Details["s"] = d
 	v.Model.Drafts["session:s"] = "尚未发送的草稿"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if v.workPanel("agents").selected != "new-agent" || !ui.HasText("本次 Agent") {
@@ -112,6 +117,7 @@ func TestWorkInspectorShowsCurrentInputNewestFirst(t *testing.T) {
 	// A new turn can have its accepted input before its turn ID is attached.
 	d.Items = append(d.Items, domain.Item{ID: "next-input", Kind: "user", Text: "下一轮", Final: true})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "work-scope-next.png")

@@ -143,13 +143,15 @@ func (v *View) readWorkHistory(w domain.WorkActivity, u *workDetailUI, force boo
 	}
 }
 
-func (v *View) workHistoryScroll(port n.Element, w domain.WorkActivity, u *workDetailUI, d domain.WorkDetail) {
+func (v *View) workHistoryScroll(port n.Element, w domain.WorkActivity, u *workDetailUI, _ domain.WorkDetail) {
 	c := n.Current()
-	p := u.history
-	if p == nil || d.History == nil {
-		return
-	}
+	sid := v.Model.SessionID
 	checkOlder := func(viewportH float32) {
+		p := u.history
+		d := v.Model.WorkDetails[v.Model.WorkKey(sid, w.ID)]
+		if p == nil || d.History == nil {
+			return
+		}
 		if !d.History.Older || u.phase == workReading || u.error != "" || p.direction >= 0 || c.Now().Sub(p.directionAt) > 350*time.Millisecond {
 			return
 		}
@@ -163,7 +165,9 @@ func (v *View) workHistoryScroll(port n.Element, w domain.WorkActivity, u *workD
 	}
 	port.OnScroll(func(ev n.ScrollEvent) bool {
 		if ev.DY != 0 {
-			p.direction, p.directionAt = ev.DY, c.Now()
+			if p := u.history; p != nil {
+				p.direction, p.directionAt = ev.DY, c.Now()
+			}
 			checkOlder(port.Bounds().H)
 		}
 		return false

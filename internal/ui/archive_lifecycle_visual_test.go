@@ -20,6 +20,7 @@ func TestArchiveLifecycleDialogSnapshots(t *testing.T) {
 		if e := ui.Click("删除全部"); e != nil {
 			t.Fatal(e)
 		}
+		v.Sync()
 		ui.Advance(time.Second)
 		if !ui.HasText("全部 1 个归档会话将无法恢复") {
 			t.Fatal("native delete confirmation missing", ui.Texts())

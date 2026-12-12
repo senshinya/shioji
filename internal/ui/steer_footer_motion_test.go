@@ -26,6 +26,7 @@ func TestSteerAfterProseAndToolsKeepsOneLayoutHandoff(t *testing.T) {
 			replyID := detail.Items[len(detail.Items)-2].ID
 			detail.Items[len(detail.Items)-2].TurnID = "active"
 			v.Model.Details["s"] = detail
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if collapsed {
@@ -52,9 +53,10 @@ func TestSteerAfterProseAndToolsKeepsOneLayoutHandoff(t *testing.T) {
 			body, _ := json.Marshal(op)
 			sentAt := ui.Now()
 			item := domain.Item{ID: id, TurnID: "active", Kind: "user", Text: in.Text, Status: "sent", SentAt: &sentAt, Final: true}
-			receipt := func() { job.Apply(v.Model, body, nil) }
+			receipt := func() { job.Apply(v.Model, body, nil); v.Sync() }
 			event := func() {
 				v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "submission", SessionID: "s", Operation: &op, Item: &item})
+				v.Sync()
 			}
 			first, second, eventFrame := receipt, event, 12
 			if eventFirst {
@@ -66,10 +68,10 @@ func TestSteerAfterProseAndToolsKeepsOneLayoutHandoff(t *testing.T) {
 				switch frame {
 				case 5:
 					first()
-					ui.Frame()
+					ui.Render()
 				case 12:
 					second()
-					ui.Frame()
+					ui.Render()
 				}
 				reply := v.historyRowBounds[replyID]
 				input := v.historyRowBounds[id]
@@ -103,7 +105,7 @@ func TestSteerAfterProseAndToolsKeepsOneLayoutHandoff(t *testing.T) {
 					}
 				}
 				previous = reply
-				ui.Advance(time.Second / 60)
+				ui.Frame()
 			}
 			if input := v.historyRowBounds[id]; input.H == 0 || movingFrames < 5 || !v.lists["s"].AtEnd() || !v.lists["s"].FollowingEnd() {
 				t.Errorf("insertion did not expand and settle at the measured end: %d moving frames, input=%+v", movingFrames, input)
@@ -132,6 +134,7 @@ func TestSteerFinishesReplyFooterBeforeStartingMessageFlight(t *testing.T) {
 			detail.Items[0].Text = "已经完成了第一部分，正在检查剩余结果。"
 			detail.Items[0].Final = true
 			v.Model.Details["s"] = detail
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			before := v.historyRowBounds["turn-footer:active"]
@@ -171,9 +174,11 @@ func TestSteerFinishesReplyFooterBeforeStartingMessageFlight(t *testing.T) {
 			op := domain.Operation{ID: in.OperationID, SessionID: "s", State: domain.OperationConfirmed}
 			body, _ := json.Marshal(op)
 			job.Apply(v.Model, body, nil)
+			v.Sync()
 			ui.Frame()
 			inputBeforeItem := v.historyRowBounds[id]
 			v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "submission", SessionID: "s", Operation: &op, Item: &item})
+			v.Sync()
 			ui.Frame()
 			initial := v.historyRowBounds["reply-before:"+id]
 			paint := contextPixels(ui, n.Rect{X: initial.X, Y: initial.Y, W: 110, H: 24})

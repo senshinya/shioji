@@ -57,7 +57,7 @@ func TestRegionalAccessRetryFliesFromButtonAndKeepsDraft(t *testing.T) {
 	if !ui.HasText("正在发送") || v.composerDocuments["session:s"].doc.Text().String() != "继续" {
 		t.Fatal("retry hid the original composer draft or skipped pending presentation")
 	}
-	ui.ClickAt(button.X+button.W/2, button.Y+button.H/2)
+	ui.ClickAt(n.Point{X: button.X + button.W/2, Y: button.Y + button.H/2})
 	for len(v.Controller.Jobs) > 0 {
 		if next := <-v.Controller.Jobs; next.Method == "session.submit" {
 			t.Fatal("retry submitted again while the first input awaited confirmation")
@@ -71,6 +71,7 @@ func TestRegionalAccessRetryFliesFromButtonAndKeepsDraft(t *testing.T) {
 	saveNativeSkillImage(t, ui, "regional-retry-landed.png")
 	ack, _ := json.Marshal(domain.Operation{ID: in.OperationID, SessionID: in.SessionID, Kind: "submit", State: domain.OperationConfirmed})
 	job.Apply(v.Model, ack, nil)
+	v.Sync()
 	ui.Frame()
 	if v.Model.Drafts["session:s"] != "继续" {
 		t.Fatal("confirmation consumed a draft that happened to match the retry text")
@@ -91,6 +92,7 @@ func TestRegionalAccessWarningUsesComposerDock(t *testing.T) {
 	m.Details[s.ID] = detail
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1100, 750)
+	v.Sync()
 	ui.Advance(400 * time.Millisecond)
 	saveNativeSkillImage(t, ui, "regional-access-light.png")
 	ui.SetDark(true)
@@ -114,6 +116,7 @@ func TestRegionalAccessWarningUsesComposerDock(t *testing.T) {
 	detail.Turns = append(detail.Turns, domain.Turn{ID: "retry", Order: 2, Status: domain.ExecutionRunning})
 	detail.Session.Status, s.Status = domain.ExecutionRunning, domain.ExecutionRunning
 	m.Details[s.ID] = detail
+	v.Sync()
 	ui.Frame()
 	ui.Advance(400 * time.Millisecond)
 	if ui.HasText("当前地区不支持使用此 API") {
@@ -129,6 +132,7 @@ func TestUsageLimitComposerAnimatesArrivalAndDeparture(t *testing.T) {
 	m.Drafts[m.DraftKey()] = "待发送草稿"
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1100, 750)
+	v.Sync()
 	ui.Advance(400 * time.Millisecond)
 	editor, _ := ui.Find("消息输入")
 	before, _ := ui.Find("消息编辑区")
@@ -138,6 +142,7 @@ func TestUsageLimitComposerAnimatesArrivalAndDeparture(t *testing.T) {
 	d.Session = *s
 	d.Turns = []domain.Turn{{ID: "limit", Status: domain.ExecutionFailed, UsageLimit: &domain.UsageLimit{}}}
 	m.Details[s.ID] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(100 * time.Millisecond)
 	opening, _ := ui.Find("消息编辑区")
@@ -161,6 +166,7 @@ func TestUsageLimitComposerAnimatesArrivalAndDeparture(t *testing.T) {
 	s.Status, d.Session.Status = domain.ExecutionRunning, domain.ExecutionRunning
 	d.Turns = append(d.Turns, domain.Turn{ID: "retry", Status: domain.ExecutionRunning})
 	m.Details[s.ID] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(100 * time.Millisecond)
 	closing, _ := ui.Find("消息编辑区")

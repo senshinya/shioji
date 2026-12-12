@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -54,12 +55,13 @@ func TestHistoryEdgeNativeRecording(t *testing.T) {
 			m.Details["s"] = d
 			ui := n.NewTester(v.View, 1240, 820)
 			ui.SetDark(false)
+			v.Sync()
 			ui.Advance(time.Second)
 			// Set up a page boundary, then record actual wheel/touchpad input and responses.
 			if newer {
 				v.lists["s"].ScrollToEnd()
 			} else {
-				v.lists["s"].ScrollTo(0, n.Start)
+				v.lists["s"].ScrollTo(0, s.Start)
 			}
 			ui.Frame()
 			ui.Advance(time.Second)
@@ -76,14 +78,14 @@ func TestHistoryEdgeNativeRecording(t *testing.T) {
 					if newer {
 						dy = 1
 					}
-					ui.Scroll(1000, 350, 0, dy)
+					ui.Scroll(n.Point{X: 1000, Y: 350}, 0, dy)
 				}
 				if frame >= 100 && frame < 260 && frame%4 == 0 {
 					dy := float32(-65)
 					if newer {
 						dy = 65
 					}
-					ui.Wheel(1000, 350, 0, dy)
+					ui.Wheel(n.Point{X: 1000, Y: 350}, 0, dy, false, 0)
 				}
 				ui.Advance(time.Second / 30)
 				for len(v.Controller.Jobs) > 0 {
@@ -123,6 +125,7 @@ func TestHistoryEdgeNativeRecording(t *testing.T) {
 					if v.historyPage.error != "" {
 						t.Fatal(v.historyPage.error)
 					}
+					v.Sync()
 					ui.Frame()
 					after, present := v.historyRowBounds[marker]
 					if visible && (!present || math.Abs(float64(after.Y-before.Y)) > 1) {

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -20,11 +21,12 @@ func TestInspectorDiffIconVisibleSize(t *testing.T) {
 					label string
 					icon  *n.SVG
 				}{{"Diff", changesIcon}, {"Agent", agentActivityIcon}, {"刷新", refreshIcon}}
-				ui := n.NewTester(func(c *n.Context) {
-					theme := applyAppearance(c, v.Model.Preferences)
-					n.Row(c).Fill().Padding(12).Gap(8).Background(theme.Background).Children(func() {
+				ui := n.NewTester(func() {
+					theme := applyAppearance(v.Model.Preferences)
+					// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					n.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Gap(8), s.Background(theme.Background)).Children(func() {
 						for _, icon := range icons {
-							iconButton(c, icon.icon, icon.label)
+							iconButton(icon.icon, icon.label)
 						}
 					})
 				}, 160, 60)
@@ -77,11 +79,12 @@ func TestArtideckStageToolbarIconAlignment(t *testing.T) {
 					{"刷新当前视图", refreshIcon},
 					{"在浏览器中打开", artideckOpenExternalIcon},
 				}
-				ui := n.NewTester(func(c *n.Context) {
-					theme := applyAppearance(c, v.Model.Preferences)
-					n.Row(c).Fill().Padding(12).Gap(6).AlignItems(n.Center).Background(theme.Background).Children(func() {
+				ui := n.NewTester(func() {
+					theme := applyAppearance(v.Model.Preferences)
+					// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					n.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Gap(6), s.Align(s.Center), s.Background(theme.Background)).Children(func() {
 						for _, icon := range icons {
-							iconButton(c, icon.icon, icon.label)
+							iconButton(icon.icon, icon.label)
 						}
 					})
 				}, 110, 56)

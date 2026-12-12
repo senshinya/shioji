@@ -269,6 +269,7 @@ func TestWorkspaceTerminalDisabledForDisconnectedRemoteAndSurfacesLocalErrors(t 
 		t.Fatal("expected openWorkspaceTerminal to start for local workspace")
 	}
 	<-done
+	v.Sync()
 	ui.Frame()
 	if !strings.Contains(v.Model.Error, "terminal unavailable") {
 		t.Fatalf("expected Model.Error to contain local terminal error, got %q", v.Model.Error)

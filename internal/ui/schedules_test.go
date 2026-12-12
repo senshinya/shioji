@@ -41,8 +41,9 @@ func TestScheduleCatalogGroupsServiceUpdatesByWorkspace(t *testing.T) {
 					ConnectionEpoch: conn.ID, WorkerMinor: protocol.ScheduleMinor - 1,
 				}
 			}
-			ui := n.NewTester(v.View, layout.width, 760)
+			ui := n.NewTester(v.View, float32(layout.width), 760)
 			ui.SetDark(layout.dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, "schedule-service-"+layout.name+".png")
 			const allDevices = "MBA at Home、MacMini at Home、MBP at Work"
@@ -51,12 +52,14 @@ func TestScheduleCatalogGroupsServiceUpdatesByWorkspace(t *testing.T) {
 			}
 
 			g.workspace = "w"
+			v.Sync()
 			ui.Frame()
 			if ui.HasText("需更新执行服务") || !ui.HasText("此筛选下没有定时任务") {
 				t.Fatal("supported workspace displayed notices for other devices")
 			}
 
 			g.workspace = "mini-work"
+			v.Sync()
 			ui.Frame()
 			if ui.HasText(allDevices) || !ui.HasText("需更新执行服务") || ui.HasText("此筛选下没有定时任务") {
 				t.Fatal("selected workspace did not scope the service notice to its device")
@@ -77,6 +80,7 @@ func TestScheduleNavigationPreservesConversationDraft(t *testing.T) {
 	model.Drafts["session:s"] = "保留这条草稿"
 	v := New(model, nil, "")
 	ui := n.NewTester(v.View, 1280, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("定时任务"); err != nil {
 		t.Fatal(err)
@@ -142,8 +146,9 @@ func TestScheduleNativeLayoutsAndRunLinks(t *testing.T) {
 			failed.ID, failed.Name = "failure", "站点链接巡检"
 			failed.Latest = &domain.ScheduleRun{State: domain.ScheduleFailed}
 			g.sources["local"] = &scheduleSource{device: "a", epoch: "test", tasks: []domain.Schedule{task, failed}}
-			ui := n.NewTester(v.View, layout.width, 800)
+			ui := n.NewTester(v.View, float32(layout.width), 800)
 			ui.SetDark(layout.dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, "schedules-"+layout.name+"-list.png")
 			find := func(label string) n.Rect {
@@ -185,6 +190,7 @@ func TestScheduleNativeLayoutsAndRunLinks(t *testing.T) {
 				{ID: "live", State: domain.ScheduleCompleted, At: now, SessionID: "s", SessionLink: "open"},
 				{ID: "deleted", State: domain.ScheduleCompleted, At: now.Add(-24 * time.Hour), SessionID: "deleted", SessionLink: "deleted"},
 			}}
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, "schedules-"+layout.name+"-detail.png")
@@ -285,8 +291,9 @@ func TestNewScheduleEditorKeepsFormAlignedAndActionsVisible(t *testing.T) {
 			m.DeviceStates["remote"] = &app.DeviceState{Snapshot: m.Snapshot, Connected: true, ConnectionEpoch: "remote", WorkerMinor: protocol.ScheduleMinor, Readiness: ready}
 			v := New(m, nil, "")
 			v.openSchedulePage()
-			ui := n.NewTester(v.View, layout.width, layout.height)
+			ui := n.NewTester(v.View, float32(layout.width), float32(layout.height))
 			ui.SetDark(layout.dark)
+			v.Sync()
 			ui.Advance(time.Second)
 			click := func(label string) {
 				t.Helper()
@@ -307,6 +314,7 @@ func TestNewScheduleEditorKeepsFormAlignedAndActionsVisible(t *testing.T) {
 			g := v.schedules
 			g.draft.task.Zone = "Asia/Taipei"
 			g.draft.git = domain.GitStatus{Applicable: true, Branches: []string{"main", "release"}}
+			v.Sync()
 			ui.Frame()
 			saveNativeSkillImage(t, ui, "schedule-new-"+layout.name+".png")
 
@@ -330,7 +338,7 @@ func TestNewScheduleEditorKeepsFormAlignedAndActionsVisible(t *testing.T) {
 			if next, trigger := find("运行预览"), find("触发时间"); next.X != trigger.X || next.Y <= trigger.Y {
 				t.Errorf("next run does not align with its label column: next=%+v trigger=%+v", next, trigger)
 			}
-			ui.ClickAt(workspace.X+workspace.W-56, workspace.Y+workspace.H/2)
+			ui.ClickAt(n.Point{X: workspace.X + workspace.W - 56, Y: workspace.Y + workspace.H/2})
 			ui.Advance(time.Second)
 			if !ui.HasText("菜单选项") {
 				t.Fatal("clicking the device name should open the workspace picker")
@@ -391,10 +399,11 @@ func TestScheduleEditSharesFormEdges(t *testing.T) {
 				NextAt: time.Date(2026, time.November, 19, 13, 0, 0, 0, time.UTC),
 				Config: domain.RunConfig{Permission: "YOLO", Model: "gpt-6.2-sol", Effort: "high"},
 			})
-			ui := n.NewTester(v.View, layout.width, layout.height)
+			ui := n.NewTester(v.View, float32(layout.width), float32(layout.height))
 			ui.SetDark(layout.dark)
 			const scale = 2
 			ui.SetScale(scale)
+			v.Sync()
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, "schedule-edit-"+layout.name+".png")
 			find := func(label string) n.Rect {
@@ -468,8 +477,9 @@ func TestScheduleDetailSlidesInAndOut(t *testing.T) {
 				v.openSchedulePage()
 				task := domain.Schedule{ID: "motion", DeviceID: "a", WorkspaceID: "w", Name: "动画任务"}
 				v.schedules.sources["local"] = &scheduleSource{device: "a", tasks: []domain.Schedule{task}}
-				ui := n.NewTester(v.View, layout.width, 800)
+				ui := n.NewTester(v.View, float32(layout.width), 800)
 				ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+				v.Sync()
 				ui.Advance(time.Second)
 				catalog, _ := ui.Find("新建任务")
 				if err := ui.Click(task.Name); err != nil {

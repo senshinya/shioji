@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -79,6 +80,7 @@ func TestGoalElapsedTicksLocallyWithoutWorkerRefresh(t *testing.T) {
 	d := v.Model.Details[s.ID]
 	d.Session = *s
 	v.Model.Details[s.ID] = d
+	v.Sync()
 
 	ui.Frame()
 	r0, ok := ui.Find("58 秒")
@@ -110,6 +112,7 @@ func TestGoalElapsedTicksLocallyWithoutWorkerRefresh(t *testing.T) {
 	s.Goal = &goal
 	d.Session = *s
 	v.Model.Details[s.ID] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(3 * time.Second)
 	if _, ok := ui.Find("58 秒"); !ok {
@@ -137,6 +140,7 @@ func TestWorkDurationTicksLocallyEvenWithInterimDurationMS(t *testing.T) {
 	v.Model.Details["s"] = d
 	v.Model.InspectorLayout.Groups = []app.InspectorGroup{{Views: []string{"agents", "background", "changes"}, Selected: "agents"}}
 	v.changesFor("s").WorkGroups = nil
+	v.Sync()
 
 	ui.Frame()
 	if _, ok := ui.Find("58秒"); !ok {
@@ -194,6 +198,7 @@ func TestTurnRetryBannerCountsDownLocallyWithoutWorkerRefresh(t *testing.T) {
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1100, 760)
+	v.Sync()
 	ui.Frame()
 
 	if _, ok := ui.Find("5s 后"); !ok {
@@ -220,6 +225,7 @@ func TestQuotaPanelResetCountdownTicksLocallyAcrossBoundary(t *testing.T) {
 	}
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1100, 760)
+	v.Sync()
 	ui.Frame()
 
 	resetAt := ui.Now().Add(61 * time.Second)
@@ -268,7 +274,8 @@ func TestScheduleRunningHistoryRowTicksLocally(t *testing.T) {
 		Enabled:     true,
 	}
 	g := &schedulePageState{}
-	ui := n.NewTester(func(c *n.Context) {
+	ui := n.NewTester(func() {
+		c := n.Current()
 		if started.IsZero() {
 			started = c.Now().Add(-5 * time.Second)
 		}
@@ -279,8 +286,8 @@ func TestScheduleRunningHistoryRowTicksLocally(t *testing.T) {
 			StartedAt:  started,
 			State:      domain.ScheduleRunning,
 		}
-		n.Column(c).Fill().Padding(12).Background(c.Theme().Background).Children(func() {
-			v.scheduleHistoryRow(c, c.Theme(), g, task, run)
+		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12), style.Background(style.Palette.Background)).Children(func() {
+			v.scheduleHistoryRow(c.Theme(), g, task, run)
 		})
 	}, 420, 80)
 	ui.Frame()

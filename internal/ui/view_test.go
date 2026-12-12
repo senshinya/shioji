@@ -96,7 +96,7 @@ func TestConversationSharesCenteredReadingColumn(t *testing.T) {
 	for _, width := range []int{1440, 950} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			v := New(layoutModel(), nil, "")
-			test := native.NewTester(v.View, width, 900)
+			test := native.NewTester(v.View, float32(width), 900)
 			reply, _ := test.Find("Aligned reply")
 			history, _ := test.Find("对话记录")
 			if err := test.Click("消息输入"); err != nil {
@@ -141,8 +141,10 @@ func TestBottomDockReservesLatestReplyWithGrowingDraft(t *testing.T) {
 
 	m.Readiness.Models = []domain.Model{{ID: strings.Repeat("a-long-model-name-", 5), Default: true, Efforts: []string{"medium"}}}
 	m.Snapshot.Sessions[0].Config = domain.RunConfig{Model: m.Readiness.Models[0].ID, Effort: "medium", Permission: "read-only"}
-	test := native.NewTester(New(m, nil, "").View, 850, 600)
+	v := New(m, nil, "")
+	test := native.NewTester(v.View, 850, 600)
 	m.Drafts[m.DraftKey()] = strings.Repeat("A growing multiline draft\n", 12)
+	v.Sync()
 	test.Frame()
 	// The editor height and bottom following now animate before settling.
 	test.Advance(2 * time.Second)
@@ -152,7 +154,7 @@ func TestBottomDockReservesLatestReplyWithGrowingDraft(t *testing.T) {
 	if !ok || reply.Y+reply.H > dock.Y {
 		t.Fatalf("latest reply covered by growing dock: reply=%+v dock=%+v", reply, dock)
 	}
-	if test.FramePending() {
+	if test.FrameRequested() {
 		t.Fatal("dock measurements did not settle")
 	}
 	if !sent || send.X+send.W > 850 || send.Y+send.H > 600 {
@@ -213,6 +215,7 @@ func TestBranchStripAndIndependentInspectorGeometry(t *testing.T) {
 	if err := test.Click("更改"); err != nil {
 		t.Fatal("missing inspector toggle")
 	}
+	v.Sync()
 	test.Advance(240 * time.Millisecond)
 	inspector, ok := test.Find("更改侧栏")
 	history, _ := test.Find("对话记录")
@@ -317,6 +320,7 @@ func TestSearchSendsTypedQueryAndAppliesAsyncResults(t *testing.T) {
 
 	results, _ := json.Marshal([]domain.SearchResult{{SessionID: "s", WorkspaceID: "w", Title: "Found", Snippet: "NoMatch result"}})
 	search.Apply(m, results, nil)
+	v.Sync()
 	test.Frame()
 	if !test.HasText("NoMatch result") {
 		t.Fatalf("async result missing: %+v query=%+v", v.searchResults, search.Input)
@@ -353,6 +357,7 @@ func TestSearchRetriesLatestQueryAfterControllerQueueFills(t *testing.T) {
 	for len(controller.Jobs) > 0 {
 		<-controller.Jobs
 	}
+	v.Sync()
 	test.Frame()
 	found := false
 	for len(controller.Jobs) > 0 {
@@ -368,16 +373,19 @@ func TestSearchRetriesLatestQueryAfterControllerQueueFills(t *testing.T) {
 
 func TestToolGroupClosesOnceOnAgentProseAndKeepsExplicitReopen(t *testing.T) {
 	m := layoutModel()
-	test := native.NewTester(New(m, nil, "").View, 1440, 900)
+	v := New(m, nil, "")
+	test := native.NewTester(v.View, 1440, 900)
 	d := m.Details["s"]
 	d.Items = []domain.Item{{ID: "u", Kind: "user", Text: "Run tools"}, {ID: "tool", Kind: "tool", Name: "command one", Text: "tool output"}}
 	m.Details["s"] = d
+	v.Sync()
 	test.Frame()
 	if !test.HasText("command one") {
 		t.Fatal("live tool group should start expanded")
 	}
 	d.Items = append(d.Items, domain.Item{ID: "answer", Kind: "assistant", Text: "Nonempty agent prose"})
 	m.Details["s"] = d
+	v.Sync()
 	test.Frame()
 	test.Advance(180 * time.Millisecond)
 	if test.HasText("command one") {
@@ -393,6 +401,7 @@ func TestToolGroupClosesOnceOnAgentProseAndKeepsExplicitReopen(t *testing.T) {
 	test.Advance(180 * time.Millisecond)
 	d.Items[1].Text = "late tool output"
 	m.Details["s"] = d
+	v.Sync()
 	test.Frame()
 	if !test.HasText("command one") || !test.HasText("late tool output") {
 		t.Fatal("late output or rerender overrode explicit disclosure")
@@ -421,6 +430,7 @@ func TestOpeningSavedSessionCollapsesEveryHistoricalToolGroup(t *testing.T) {
 	if err := ui.Click("2 次工具调用"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(180 * time.Millisecond)
 	if !ui.HasText("last command") {
 		t.Fatal("manual expansion did not reveal the saved call")
@@ -434,13 +444,16 @@ func TestOpeningSavedSessionCollapsesEveryHistoricalToolGroup(t *testing.T) {
 	ui.Advance(180 * time.Millisecond)
 	d.Items[2].Text = "late output"
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("late output") {
 		t.Fatal("an ordinary update collapsed the manually opened group")
 	}
 	v.home()
+	v.Sync()
 	ui.Frame()
 	m.SessionID = "s"
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("last command") {
 		t.Fatal("reopening the saved session did not collapse its tools")
@@ -473,12 +486,14 @@ func TestOpeningSavedSessionWaitsForHistoryBeforeCollapsingTools(t *testing.T) {
 	ui := native.NewTester(v.View, 1440, 900)
 	d.Items = []domain.Item{{ID: "saved", Kind: "tool", Name: "loaded command"}}
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("loaded command") {
 		t.Fatal("asynchronously loaded history opened with expanded tools")
 	}
 	d.Items = append(d.Items, domain.Item{ID: "prose", Kind: "assistant", Text: "Continuing"}, domain.Item{ID: "new", Kind: "tool", Name: "live command"})
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("live command") {
 		t.Fatal("opening history also collapsed newly arriving live tools")
@@ -495,7 +510,7 @@ func TestExpandedToolTimelineSeparatesIconAndTextColumns(t *testing.T) {
 		}
 		d.Turns = []domain.Turn{{ID: "t", Status: "completed"}}
 		m.Details["s"] = d
-		ui := native.NewTester(New(m, nil, "").View, width, 900)
+		ui := native.NewTester(New(m, nil, "").View, float32(width), 900)
 		if err := ui.Click("2 次工具调用"); err != nil {
 			t.Fatal(err)
 		}
@@ -529,11 +544,13 @@ func TestExpandedToolTimelineSeparatesIconAndTextColumns(t *testing.T) {
 
 func TestDraftAndEmptyProseDoNotCollapseTools(t *testing.T) {
 	m := layoutModel()
-	test := native.NewTester(New(m, nil, "").View, 1440, 900)
+	v := New(m, nil, "")
+	test := native.NewTester(v.View, 1440, 900)
 	d := m.Details["s"]
 	d.Items = []domain.Item{{ID: "tool", Kind: "tool", Name: "still live"}, {ID: "empty", Kind: "assistant", Text: "  "}}
 	m.Details["s"] = d
 	m.Drafts[m.DraftKey()] = "draft"
+	v.Sync()
 	test.Frame()
 	if !test.HasText("still live") {
 		t.Fatal("unsent draft or empty assistant item collapsed tool group")
@@ -561,8 +578,10 @@ func TestChoiceMenuDoesNotReopenAfterSessionNavigation(t *testing.T) {
 		t.Fatal("permission menu did not open")
 	}
 	m.SessionID = ""
+	v.Sync()
 	test.Frame()
 	m.SessionID = "s"
+	v.Sync()
 	test.Frame()
 	if test.HasText("仅查看") {
 		t.Fatal("old menu reopened after navigation")
@@ -603,8 +622,10 @@ func TestChoiceMenuClosesAcrossDevicePageNavigation(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.devices = true
+	v.Sync()
 	test.Frame()
 	v.devices = false
+	v.Sync()
 	test.Frame()
 	if test.HasText("仅查看") {
 		t.Fatal("old menu reopened after device page navigation")
@@ -671,6 +692,7 @@ func TestLiveToolGroupAutoCollapseAnimatesFollowingReply(t *testing.T) {
 				{ID: "b", Kind: "tool", TurnID: "t", Name: "second tool", Text: "one\ntwo\nthree"},
 			}
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if !ui.HasText("first tool") {
@@ -681,9 +703,11 @@ func TestLiveToolGroupAutoCollapseAnimatesFollowingReply(t *testing.T) {
 				d.Items[i].Final, d.Items[i].Status = true, "completed"
 			}
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			d.Items = append(d.Items, domain.Item{ID: "reply", Kind: "assistant", TurnID: "t", Text: "Following completed tools"})
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			initial, ok := v.historyRowBounds["reply"]
 			if !ok {

@@ -34,6 +34,7 @@ func TestAttachmentPathInsertionKeepsNativeUndo(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("file preparation did not finish")
 	}
+	v.Sync()
 	ui.Frame()
 	withPath := m.Drafts[key]
 	if !strings.Contains(withPath, file) {

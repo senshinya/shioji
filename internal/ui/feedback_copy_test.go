@@ -24,8 +24,10 @@ func TestFeedbackShortFailureShowsReasonWithoutDisclosure(t *testing.T) {
 
 func TestFeedbackSpecificFailureKeepsContextAndGuidance(t *testing.T) {
 	m := layoutModel()
-	ui := n.NewTester(New(m, nil, "").View, 1100, 820)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1100, 820)
 	m.ReportFeedback(app.Feedback{Title: "本次提交未被接纳", Body: "原文与附件已保留。", Details: "所选模型已不可用，请选择其他模型。"})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("本次提交未被接纳") || !ui.HasText("所选模型已不可用，请选择其他模型。\n原文与附件已保留。") || ui.HasText("详细信息") {
@@ -53,6 +55,7 @@ func TestFeedbackLongFailureShowsPreviewAndRetainsDiagnostic(t *testing.T) {
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1100, 820)
 	m.Error = "无法连接执行设备，请检查设备是否在线。\n" + strings.Repeat("connection refused\n", 25) + "诊断末尾"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("无法连接执行设备，请检查设备是否在线。") {
@@ -69,8 +72,10 @@ func TestFeedbackLongFailureShowsPreviewAndRetainsDiagnostic(t *testing.T) {
 
 func TestFeedbackLongFailureDoesNotHideReasonBehindPreservationNotice(t *testing.T) {
 	m := layoutModel()
-	ui := n.NewTester(New(m, nil, "").View, 1100, 820)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1100, 820)
 	m.ReportFeedback(app.Feedback{Title: "本次提交未被接纳", Body: "原文与附件已保留。", Details: "无法切换分支，请先处理目录中的改动。\n" + strings.Repeat(" M internal/example.go\n", 12)})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("无法切换分支，请先处理目录中的改动。…\n原文与附件已保留。") || !ui.HasText("详细信息") {
@@ -83,6 +88,7 @@ func TestFeedbackPromotedCopyIsRedactedAndReplaysWithoutDuplication(t *testing.T
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1100, 820)
 	m.ReportFeedback(app.Feedback{Title: "操作未完成", Body: "操作未能完成，原有内容已保留。", Details: "连接失败：token=private-token"})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("连接失败：token=[已隐藏]") || strings.Contains(strings.Join(ui.Texts(), "\n"), "private-token") {
@@ -109,6 +115,7 @@ func TestBackgroundTimeoutDoesNotBecomeAnUnnamedNotification(t *testing.T) {
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1100, 680)
 	m.Error = "context deadline exceeded"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("弹出消息"); ok || len(v.feedbackState().messages) != 0 {

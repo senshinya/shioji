@@ -22,6 +22,7 @@ func TestShortCommandKeepsProgressCaptionStable(t *testing.T) {
 				ui.Advance(time.Second)
 				before, _ := ui.Find("运行时长")
 				v.runningProgress.label = "正在执行命令"
+				v.Sync()
 				ui.Frame()
 				for frame := 0; frame < 5; frame++ {
 					ui.Advance(time.Second / 60)
@@ -32,6 +33,7 @@ func TestShortCommandKeepsProgressCaptionStable(t *testing.T) {
 					}
 				}
 				v.runningProgress.label = "进行中"
+				v.Sync()
 				ui.Frame()
 				for frame := 0; frame < 30; frame++ {
 					ui.Advance(time.Second / 60)
@@ -57,6 +59,7 @@ func TestTransientActivityCaptionDoesNotInterruptItsEntrance(t *testing.T) {
 				}
 				set := func(phase string) {
 					v.runningProgress.label = phase
+					v.Sync()
 					ui.Frame()
 				}
 				set(label)
@@ -101,9 +104,11 @@ func TestToolCaptionCoalescesBurstsAndReleasesCompletedActivity(t *testing.T) {
 				before, _ := ui.Find("运行时长")
 				for burst := 0; burst < 3; burst++ {
 					v.runningProgress.label = "正在执行命令"
+					v.Sync()
 					ui.Frame()
 					ui.Advance(80 * time.Millisecond)
 					v.runningProgress.label = "进行中"
+					v.Sync()
 					ui.Frame()
 					ui.Advance(50 * time.Millisecond)
 					clock, _ := ui.Find("运行时长")
@@ -112,8 +117,9 @@ func TestToolCaptionCoalescesBurstsAndReleasesCompletedActivity(t *testing.T) {
 					}
 				}
 				v.runningProgress.label = "正在执行命令"
-				ui.Frame()
-				ui.Advance(160 * time.Millisecond)
+				v.Sync()
+				ui.Render()
+				ui.Advance(140 * time.Millisecond)
 				if ui.HasText("正在执行命令") {
 					t.Fatal("tool caption promoted before sustained activity")
 				}
@@ -123,6 +129,7 @@ func TestToolCaptionCoalescesBurstsAndReleasesCompletedActivity(t *testing.T) {
 					t.Fatal("sustained command never receives its full caption", ui.Texts(), before, clock)
 				}
 				v.runningProgress.label = "进行中"
+				v.Sync()
 				ui.Frame()
 				if !ui.HasText("进行中") || ui.HasText("正在执行命令") {
 					t.Fatal("completion retains an active command caption", ui.Texts())
@@ -133,6 +140,7 @@ func TestToolCaptionCoalescesBurstsAndReleasesCompletedActivity(t *testing.T) {
 					t.Fatal("completed activity never reclaims caption width", before, clock)
 				}
 				v.runningProgress.label = "正在回复"
+				v.Sync()
 				ui.Frame()
 				if !ui.HasText("正在回复") {
 					t.Fatal("non-tool activity inherits the tool delay")
@@ -246,13 +254,16 @@ func TestToolHandoffKeepsItsPresentedCaption(t *testing.T) {
 	d.Items[len(d.Items)-1].Final = true
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1200, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	latestMotionPhase(v, "command")
+	v.Sync()
 	ui.Frame()
 	ui.Advance(80 * time.Millisecond)
 	d = v.Model.Details["s"]
 	d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "t", Kind: "assistant", Text: "整理检查结果。"})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(50 * time.Millisecond)
 	count := 0

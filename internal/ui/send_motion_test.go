@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -39,6 +40,7 @@ func readySendFixture(t *testing.T, home bool, configure ...func(*app.Model)) (*
 	for _, configure := range configure {
 		configure(m)
 	}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	return v, ui
@@ -98,6 +100,7 @@ func acceptSend(t *testing.T, v *View, job app.Job, hydrate bool) string {
 	if !found {
 		m.Snapshot.Sessions = append(m.Snapshot.Sessions, session)
 	}
+	v.Sync()
 	return id
 }
 
@@ -114,6 +117,7 @@ func TestHomeSendComposerDescendsWithoutDisappearingDuringHydration(t *testing.T
 	in := job.Input.(domain.Submission)
 	id := v.Model.SessionID
 	v.Model.Details[id] = domain.SessionDetail{Session: domain.Session{ID: id}, Items: []domain.Item{{ID: "input:" + in.OperationID, Kind: "user", Text: in.Text, Final: true}}}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(500 * time.Millisecond)
 	end, _ := ui.Find("消息编辑器")
@@ -136,19 +140,20 @@ func TestHomeSentMessageLeavesTheDraftTextPosition(t *testing.T) {
 			}
 			acceptSend(t, v, job, !delayed)
 			if delayed {
-				ui.Frame()
+				ui.Render()
 				ui.Advance(100 * time.Millisecond)
 				before, _ := ui.Find("Explain a tree rotation.")
 				in := job.Input.(domain.Submission)
 				id := v.Model.SessionID
 				v.Model.Details[id] = domain.SessionDetail{Session: domain.Session{ID: id}, Items: []domain.Item{{ID: "input:" + in.OperationID, Kind: "user", Text: in.Text, Final: true}}}
-				ui.Frame()
+				v.Sync()
+				ui.Render()
 				after, _ := ui.Find("Explain a tree rotation.")
 				if math.Abs(float64(after.Y-before.Y)) > 1 {
 					t.Fatal("history hydration restarts the moving input", before, after)
 				}
 			}
-			ui.Frame()
+			ui.Render()
 
 			ui.Advance(160 * time.Millisecond)
 			middle, _ := ui.Find("Explain a tree rotation.")
@@ -215,7 +220,7 @@ func TestHomeComposerStartsGentlyBeforeItsLongDescent(t *testing.T) {
 	v, ui, job := sendFixture(t, true)
 	before, _ := ui.Find("消息编辑器")
 	acceptSend(t, v, job, true)
-	ui.Frame()
+	ui.Render()
 	ui.Advance(100 * time.Millisecond)
 	early, _ := ui.Find("消息编辑器")
 	ui.Advance(500 * time.Millisecond)
@@ -229,9 +234,10 @@ func TestHomeComposerStartsGentlyBeforeItsLongDescent(t *testing.T) {
 func TestReturningHomeInterruptsFirstSendDescent(t *testing.T) {
 	v, ui, job := sendFixture(t, true)
 	acceptSend(t, v, job, true)
-	ui.Frame()
+	ui.Render()
 	ui.Advance(100 * time.Millisecond)
 	v.Model.SessionID = ""
+	v.Sync()
 	ui.Frame()
 	returned, _ := ui.Find("消息编辑器")
 	baseline := n.NewTester(New(v.Model, nil, "").View, 1200, 820)
@@ -255,6 +261,7 @@ func TestExistingSendFollowsNewReplyAtNaturalEnd(t *testing.T) {
 	d.Items[len(d.Items)-1].TurnID = "new-turn"
 	d.Turns = []domain.Turn{{ID: "new-turn", Status: domain.ExecutionRunning}}
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(60 * time.Millisecond)
 	first, ok := ui.Find("Explain a tree rotation.")
@@ -275,6 +282,7 @@ func TestExistingSendFollowsNewReplyAtNaturalEnd(t *testing.T) {
 	d = v.Model.Details["s"]
 	d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "new-turn", Kind: "assistant", Text: "A small reply.", Final: true})
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(400 * time.Millisecond)
 	held, _ := ui.Find("Explain a tree rotation.")
@@ -293,7 +301,7 @@ func TestSentMessageStartsGentlyAndRemainsInMotionAfter300ms(t *testing.T) {
 		m.Details["s"] = d
 	})
 	acceptSend(t, v, job, true)
-	ui.Frame()
+	ui.Render()
 	start, _ := ui.Find("Explain a tree rotation.")
 	ui.Advance(100 * time.Millisecond)
 	early, _ := ui.Find("Explain a tree rotation.")
@@ -312,6 +320,7 @@ func TestUncertainSendKeepsHomeDraftAndPendingPresentation(t *testing.T) {
 	before, beforeVisible := ui.Find("消息编辑器")
 	input := job.Input.(domain.Submission)
 	job.Apply(v.Model, nil, errors.New("connection lost before receipt"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(1500 * time.Millisecond)
 	after, afterVisible := ui.Find("消息编辑器")
@@ -359,13 +368,14 @@ func TestExistingSendPreservesReaderInterruptionAndResumesFollowing(t *testing.T
 			history.Items = append(history.Items, domain.Item{ID: fmt.Sprint("reading-history-", i), Kind: "assistant", Text: strings.Repeat("Earlier conversation. ", 8), Final: true})
 		}
 		v.Model.Details["s"] = history
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		acceptSend(t, v, job, true)
 		ui.Frame()
 		ui.Advance(500 * time.Millisecond)
 		if read {
-			ui.Scroll(800, 350, 0, -100)
+			ui.Scroll(n.Point{X: 800, Y: 350}, 0, -100)
 			ui.Frame()
 		}
 		before, _ := ui.Find("Explain a tree rotation.")
@@ -374,6 +384,7 @@ func TestExistingSendPreservesReaderInterruptionAndResumesFollowing(t *testing.T
 			d.Items = append(d.Items, domain.Item{ID: fmt.Sprint("follow-", i), Kind: "assistant", Text: fmt.Sprint("Streamed paragraph ", i), Final: true})
 		}
 		v.Model.Details["s"] = d
+		v.Sync()
 		ui.Frame()
 		ui.Advance(500 * time.Millisecond)
 		if read {
@@ -381,10 +392,11 @@ func TestExistingSendPreservesReaderInterruptionAndResumesFollowing(t *testing.T
 			if !ok || math.Abs(float64(before.Y-after.Y)) > .5 {
 				t.Fatalf("incoming output overrides the reader's released position: before=%+v after=%+v found=%t", before, after, ok)
 			}
-			ui.Scroll(800, 350, 0, 2000)
+			ui.Scroll(n.Point{X: 800, Y: 350}, 0, 2000)
 			ui.Frame()
 			d.Items = append(d.Items, domain.Item{ID: "last", Kind: "assistant", Text: "Following resumed.", Final: true})
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(700 * time.Millisecond)
 			if !ui.HasText("Following resumed.") {
@@ -416,6 +428,7 @@ func TestSendFromDisclosedToolHistoryTakesOverItsReadingAnchor(t *testing.T) {
 				in := job.Input.(domain.Submission)
 				op := domain.Operation{ID: in.OperationID, SessionID: "s", State: "confirmed"}
 				v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "submission", SessionID: "s", Operation: &op, Item: &domain.Item{ID: "input:" + in.OperationID, TurnID: "new", Kind: "user", Text: in.Text, Final: true}})
+				v.Sync()
 				ui.Frame()
 				ui.Advance(700 * time.Millisecond)
 				acceptSend(t, v, job, false)
@@ -433,6 +446,7 @@ func TestSendFromDisclosedToolHistoryTakesOverItsReadingAnchor(t *testing.T) {
 				d.Items = append(d.Items, domain.Item{ID: fmt.Sprint("after-send-", i), Kind: "activity", Name: fmt.Sprint("new send progress ", i), Final: true})
 			}
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if !ui.HasText("new send progress 31") || !v.lists["s"].FollowingEnd() {
@@ -446,6 +460,7 @@ func TestHomeWorkspaceSwitchCancelsPendingSendMotion(t *testing.T) {
 	v, ui, job := sendFixture(t, true)
 	v.Model.Snapshot.Workspaces = append(v.Model.Snapshot.Workspaces, domain.Workspace{ID: "other", Name: "Other"})
 	v.Model.WorkspaceID = "other"
+	v.Sync()
 	ui.Frame()
 	acceptSend(t, v, job, true)
 	ui.Frame()
@@ -454,6 +469,7 @@ func TestHomeWorkspaceSwitchCancelsPendingSendMotion(t *testing.T) {
 	}
 	v.Model.SessionID = "created"
 	v.Model.WorkspaceID = "w"
+	v.Sync()
 	ui.Frame()
 	first, _ := ui.Find("Explain a tree rotation.")
 	ui.Advance(500 * time.Millisecond)
@@ -470,6 +486,7 @@ func TestHomeSendDoesNotStealSearchFocusOrReplayOnNavigation(t *testing.T) {
 	}
 	ui.Advance(200 * time.Millisecond)
 	acceptSend(t, v, job, true)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(500 * time.Millisecond)
 	if ui.Focused("消息输入") {
@@ -477,9 +494,11 @@ func TestHomeSendDoesNotStealSearchFocusOrReplayOnNavigation(t *testing.T) {
 	}
 	v.searchOpen = false
 	v.Model.SessionID = ""
+	v.Sync()
 	ui.Frame()
 	ui.Advance(500 * time.Millisecond)
 	v.Model.SessionID = "created"
+	v.Sync()
 	ui.Frame()
 	first, _ := ui.Find("Explain a tree rotation.")
 	ui.Advance(500 * time.Millisecond)
@@ -490,17 +509,24 @@ func TestHomeSendDoesNotStealSearchFocusOrReplayOnNavigation(t *testing.T) {
 }
 
 func TestRetainedOriginTransitionHonorsAnimationDelay(t *testing.T) {
-	show := false
+	show := n.NewSignal(false)
 	source := n.Rect{X: 20, Y: 40, W: 100, H: 30}
 	animation := n.Animation{Duration: 200 * time.Millisecond, Delay: 100 * time.Millisecond, Ease: n.Linear}
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Children(func() {
-			if show {
-				n.Text(c, "Moving text").Size(100, 30).Absolute().Left(200).Top(200).Transition(n.ElementTransition{From: &source, Animation: &animation, Lift: true})
-			}
+	ui := n.NewTester(func() {
+		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			n.Show(show, func() {
+				n.Text("Moving text").Style(
+					style.Width(100),
+					style.Height(30),
+					style.Position(style.Absolute),
+					style.Left(200),
+					style.Top(200),
+					n.Animate(&n.Transition{From: &source, Animation: animation, Position: true, Lift: true}),
+				)
+			})
 		})
 	}, 500, 400)
-	show = true
+	show.Set(true)
 	ui.Frame()
 	ui.Advance(60 * time.Millisecond)
 	waiting, _ := ui.Find("Moving text")
@@ -514,11 +540,18 @@ func TestRetainedOriginTransitionHonorsAnimationDelay(t *testing.T) {
 }
 
 func TestSentAnchorHonorsAnimationDelay(t *testing.T) {
-	state := &n.ListState{FollowEnd: true}
-	ui := n.NewTester(func(c *n.Context) {
-		n.List(c, state, 100, func(i int) { n.Text(c, fmt.Sprint("delay-row-", i)).Height(32) }).FillWidth().FillHeight()
+	items := make([]int, 100)
+	for i := range items {
+		items[i] = i
+	}
+	var list *n.ListElement[int, int]
+	ui := n.NewTester(func() {
+		list = n.List(items, func(i int) int { return i }, func(i int, _ n.ListRow) {
+			n.Text(fmt.Sprint("delay-row-", i)).Style(style.Height(32))
+		}).FollowEnd()
+		list.Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, 800, 600)
-	state.AnchorRow(95, 100, n.Animation{Duration: 200 * time.Millisecond, Delay: 100 * time.Millisecond, Ease: n.Linear})
+	list.AnchorRow(95, 100, n.Animation{Duration: 200 * time.Millisecond, Delay: 100 * time.Millisecond, Ease: n.Linear})
 	ui.Frame()
 	start, ok := ui.Find("delay-row-95")
 	if !ok {
@@ -547,6 +580,7 @@ func TestHomeSendKeepsBranchRowWhileSessionGitLoads(t *testing.T) {
 		m.GitEpochs["workspace:w"] = m.ConnectionEpoch
 	})
 	id := acceptSend(t, v, job, true)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(80 * time.Millisecond)
 	if _, ok := ui.Find("选择分支"); !ok {
@@ -564,6 +598,7 @@ func TestHomeSendKeepsBranchRowWhileSessionGitLoads(t *testing.T) {
 	before, _ := ui.Find("消息编辑器")
 	v.Model.GitStatuses["session:"+id] = domain.GitStatus{Applicable: true, Branch: "main"}
 	v.Model.GitEpochs["session:"+id] = v.Model.ConnectionEpoch
+	v.Sync()
 	ui.Frame()
 	after, _ := ui.Find("消息编辑器")
 	if before.H != after.H {
@@ -630,6 +665,7 @@ func TestFirstHomeMessageDoesNotShowHistoryLoadingDuringHydration(t *testing.T) 
 		assertSilent()
 	}
 	delete(v.Model.HistoryReads, id)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(16 * time.Millisecond)
 	assertSilent()
@@ -644,6 +680,7 @@ func TestFirstHomeMessageDoesNotShowHistoryLoadingDuringHydration(t *testing.T) 
 	d.History = &domain.HistoryWindow{First: 1, Last: 1, WindowFirst: 1, WindowLast: 1}
 	body, _ := json.Marshal(d)
 	pageRead.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	assertSilent()

@@ -24,6 +24,7 @@ func TestForkWaitsForHistoryWhenSourceWindowOmitsEarlierItems(t *testing.T) {
 			d.History = &domain.HistoryWindow{First: 100, Last: 100, Older: true}
 			v.Model.Details["s"] = d
 			ui.SetDark(dark)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			record := recordHistoryReplacementEntry(t, ui, "fork", dark)
@@ -40,6 +41,7 @@ func TestForkWaitsForHistoryWhenSourceWindowOmitsEarlierItems(t *testing.T) {
 				t.Fatal(err)
 			}
 			j.Apply(v.Model, body, nil)
+			v.Sync()
 			ui.Frame()
 			record(10)
 			_, partial := ui.Find("分叉时只缓存的一条旧回复")
@@ -75,6 +77,7 @@ func TestSessionEntryWaitsForHistoryAfterAnotherClientRewritesIt(t *testing.T) {
 				d.HistoryLoaded = false
 				m.Details["s"] = d
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				if v.loadingHistoryOpacity() != 1 {
@@ -130,6 +133,7 @@ func TestSessionEntryWaitsForHistoryAfterAnotherClientRewritesIt(t *testing.T) {
 					t.Fatal(err)
 				}
 				job.Apply(m, body, nil)
+				v.Sync()
 				ui.Frame()
 				record(36)
 				if !ui.HasText("完整历史的尾部编号 15") {
@@ -159,6 +163,7 @@ func applyReplacementEntryHistory(t *testing.T, v *View, ui *n.Tester, d domain.
 		t.Fatal(err)
 	}
 	v.Model.FoldToolHistory[d.Session.ID] = true
+	v.Sync()
 	ui.Frame()
 }
 

@@ -21,6 +21,7 @@ func TestGlobalSearchLocatesTheExactMessageAfterHistoryArrives(t *testing.T) {
 	ui.Click("搜索")
 	v.searchText, v.searchResultsQuery = "needle", "needle"
 	json.Unmarshal([]byte(`[{"sessionId":"s","workspaceId":"w","title":"Layout","itemId":"target","matchStart":7,"matchEnd":13,"snippet":"Target needle"}]`), &v.searchResults)
+	v.Sync()
 	ui.Frame()
 	if err := ui.Click("搜索结果：Layout，Example"); err != nil {
 		t.Fatal(err)
@@ -35,6 +36,7 @@ func TestGlobalSearchLocatesTheExactMessageAfterHistoryArrives(t *testing.T) {
 	}
 	d.Items = append(d.Items, domain.Item{ID: "target", Kind: "user", Text: "Target needle", Status: "sent", Final: true}, domain.Item{ID: "tail", Kind: "assistant", Text: strings.Repeat("Later history\n\n", 30), Final: true})
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(900 * time.Millisecond)
 	text, ok := ui.Find("Target needle")
@@ -67,6 +69,7 @@ func TestConversationFindExcludesToolsAndReasoningEvenWhenExpanded(t *testing.T)
 	m.SetToolDisclosure("tool-group:s/tool-a", app.ToolOpenedAfterProse)
 	m.Collapsed[v.commandOutputKey("tool-a", "")] = false
 	m.Collapsed["activity:s/reason-1"] = false
+	v.Sync()
 	ui.Frame()
 	ui.Key(n.Cmd, n.KeyF)
 	ui.Type("marker")
@@ -98,6 +101,7 @@ func TestConversationFindIsIndependentInParallelPanes(t *testing.T) {
 	ui := n.NewTester(v.View, 1600, 900)
 	ui.Key(n.Cmd, n.KeyF)
 	ui.Type("Alpha")
+	v.Sync()
 	ui.Advance(400 * time.Millisecond)
 	v.openParallel("other")
 	ui.Frame()
@@ -133,6 +137,7 @@ func TestGlobalFindNeverExpandsToolGroups(t *testing.T) {
 	// Simulate an older worker returning a tool ItemID: clicking the result must
 	// never expand the tool group or stall waiting for history.
 	v.searchResults = []domain.SearchResult{{SessionID: "s", WorkspaceID: "w", Title: "Layout", ItemID: "command", MatchStart: 7, MatchEnd: 13}}
+	v.Sync()
 	ui.Frame()
 	if err := ui.Click("搜索结果：Layout，Example"); err != nil {
 		t.Fatal(err)
@@ -145,6 +150,7 @@ func TestGlobalFindNeverExpandsToolGroups(t *testing.T) {
 	ui.Click("搜索")
 	v.searchText, v.searchResultsQuery = "marker", "marker"
 	v.searchResults = []domain.SearchResult{{SessionID: "s", WorkspaceID: "w", Title: "Layout", ItemID: "reply", MatchStart: 10, MatchEnd: 16}}
+	v.Sync()
 	ui.Frame()
 	if err := ui.Click("搜索结果：Layout，Example"); err != nil {
 		t.Fatal(err)
@@ -164,6 +170,7 @@ func TestConversationFindKeepsOriginalUTF8OffsetsAfterLowercasing(t *testing.T) 
 	ui := n.NewTester(v.View, 1200, 820)
 	ui.Key(n.Cmd, n.KeyF)
 	ui.Type("ix")
+	v.Sync()
 	ui.Advance(600 * time.Millisecond)
 	target := v.findState().target
 	if !ui.HasText("1/1") || target.start != 4 || target.end != 7 {
@@ -180,9 +187,11 @@ func TestPreviousFindAfterTheSelectedMessageDisappearsChoosesTheLastMatch(t *tes
 	ui := n.NewTester(v.View, 1200, 820)
 	ui.Key(n.Cmd, n.KeyF)
 	ui.Type("marker")
+	v.Sync()
 	ui.Advance(500 * time.Millisecond)
 	d.Items = d.Items[1:]
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Key(n.Shift, n.KeyEnter)
 	ui.Advance(500 * time.Millisecond)
@@ -200,6 +209,7 @@ func TestFindTrimsQueryConsistentlyForCountingAndLocating(t *testing.T) {
 	ui := n.NewTester(v.View, 1200, 820)
 	ui.Key(n.Cmd, n.KeyF)
 	ui.Type(" needle ")
+	v.Sync()
 	ui.Advance(600 * time.Millisecond)
 	if !ui.HasText("1/1") || v.findState().target.id != "space" || v.findState().placement != findPositioned {
 		t.Fatal("counted a trimmed query without locating it", v.findState().target)
@@ -218,6 +228,7 @@ func TestConversationFindRevealsDeepOffscreenMatchesInTallRepliesAndTables(t *te
 	ctrl := app.NewController("")
 	v := New(m, ctrl, "")
 	ui := n.NewTester(v.View, 1200, 820)
+	v.Sync()
 	ui.Frame()
 
 	yellowInViewport := func() int {
@@ -249,6 +260,7 @@ func TestConversationFindRevealsDeepOffscreenMatchesInTallRepliesAndTables(t *te
 		},
 	})
 	j.Apply(m, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(400 * time.Millisecond)
 	if !ui.HasText("4/4") {
@@ -273,6 +285,7 @@ func TestConversationFindRevealsDeepOffscreenMatchesInTallRepliesAndTables(t *te
 	}
 	b, _ = json.Marshal(earlyPage)
 	j.Apply(m, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(800 * time.Millisecond)
 	if s := v.findState(); s.target.id != "early-table" || s.placement != findPositioned || !s.hasOffset {
@@ -303,6 +316,7 @@ func TestConversationFindRevealsDeepOffscreenMatchesInTallRepliesAndTables(t *te
 	}
 	b, _ = json.Marshal(tallPage)
 	j.Apply(m, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(800 * time.Millisecond)
 	if s := v.findState(); s.target.id != "tall-list" || s.placement != findPositioned || !s.hasOffset {
@@ -339,6 +353,7 @@ func TestConversationFindKeepsTheKeywordMarkedUntilClosed(t *testing.T) {
 		t.Fatal("Cmd+F did not focus the conversation find field")
 	}
 	ui.Type("旋转")
+	v.Sync()
 	ui.Advance(600 * time.Millisecond)
 	if !ui.HasText("1/3") {
 		t.Fatal("find did not count repeated matches across prose and code", v.findState(), ui.Texts())
@@ -397,10 +412,12 @@ func TestGlobalFindTargetsNewSecondarySession(t *testing.T) {
 	v := New(m, nil, "")
 	tester := n.NewTester(v.View, 1600, 900)
 	v.openParallel("other")
+	v.Sync()
 	tester.Frame()
 	tester.Click("搜索")
 	v.searchText, v.searchResultsQuery = "needle", "needle"
 	v.searchResults = []domain.SearchResult{{SessionID: "target", WorkspaceID: "w", Title: "Target session", ItemID: "target-message", MatchStart: 0, MatchEnd: 6}}
+	v.Sync()
 	tester.Frame()
 	if err := tester.Click("搜索结果：Target session，Example"); err != nil {
 		t.Fatal(err)
@@ -428,6 +445,7 @@ func TestConversationFindPositionsLongReplyAccuratelyWithinContent(t *testing.T)
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1200, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Key(n.Cmd, n.KeyF)
 	ui.Type("Deep target keyword")
@@ -453,6 +471,7 @@ func TestGlobalSearchIntoOlderPagedWindowFinishesSessionLoading(t *testing.T) {
 	ctrl := app.NewController("")
 	v := New(m, ctrl, "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Frame()
 
 	ui.Click("搜索")
@@ -466,6 +485,7 @@ func TestGlobalSearchIntoOlderPagedWindowFinishesSessionLoading(t *testing.T) {
 		MatchEnd:    6,
 		Snippet:     "needle in older window",
 	}}
+	v.Sync()
 	ui.Frame()
 	if err := ui.Click("搜索结果：Older target，Example"); err != nil {
 		t.Fatal(err)
@@ -484,6 +504,7 @@ func TestGlobalSearchIntoOlderPagedWindowFinishesSessionLoading(t *testing.T) {
 		Items:         []domain.Item{{ID: "latest-msg", Kind: "assistant", Order: 600, Text: "Latest tail", Final: true}},
 	}
 	m.Details[targetSession.ID] = latest
+	v.Sync()
 	ui.Frame()
 
 	// syncPagedHistory should request AroundID for old-hit; session loading stays
@@ -504,6 +525,7 @@ func TestGlobalSearchIntoOlderPagedWindowFinishesSessionLoading(t *testing.T) {
 	}
 	b, _ := json.Marshal(olderPage)
 	j.Apply(m, b, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
@@ -531,6 +553,7 @@ func TestLeavingAndReenteringSessionExitsConversationFind(t *testing.T) {
 
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1400, 860)
+	v.Sync()
 	ui.Frame()
 	ui.Key(n.Cmd, n.KeyF)
 	ui.Type("needle")
@@ -556,8 +579,10 @@ func TestLeavingAndReenteringSessionExitsConversationFind(t *testing.T) {
 		t.Fatal("find bar did not reopen")
 	}
 	v.devices = true
+	v.Sync()
 	ui.Frame()
 	v.devices = false
+	v.Sync()
 	ui.Frame()
 	ui.Advance(250 * time.Millisecond)
 	if ui.HasText("在会话中查找") || v.findState().mode != findClosed {
@@ -592,6 +617,7 @@ func TestConversationFindRevealsWideTableCellAndStepsUpwardInTallReply(t *testin
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1100, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	yellowInViewport := func() int {
@@ -630,6 +656,3 @@ func TestConversationFindRevealsWideTableCellAndStepsUpwardInTallReply(t *testin
 		t.Fatalf("stepping backward to earlier offscreen match failed to highlight: yellow=%d current=%d", y, v.findState().current)
 	}
 }
-
-
-

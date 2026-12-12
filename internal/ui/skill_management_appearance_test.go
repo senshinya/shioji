@@ -58,6 +58,7 @@ func TestSkillManagementNativeAppearance(t *testing.T) {
 				if !project {
 					catalog, _ := json.Marshal(domain.Readiness{Harnesses: []domain.HarnessInfo{info}})
 					welcomeJob(t, v.Controller, "runtime.catalog").Apply(m, catalog, nil)
+					v.Sync()
 					ui.Frame()
 					ui.Advance(time.Second)
 					if err := ui.Click("Agent"); err != nil {
@@ -83,6 +84,7 @@ func TestSkillManagementNativeAppearance(t *testing.T) {
 				}
 				body, _ := json.Marshal(inventory)
 				welcomeJob(t, v.Controller, "runtime.skills.list").Apply(m, body, nil)
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				if !ui.HasText("check") {
@@ -105,6 +107,7 @@ func TestSkillManagementNativeAppearance(t *testing.T) {
 				ui.Advance(time.Second)
 				doc, _ := json.Marshal(domain.SkillDocument{ID: id, Text: "# 使用场景\n\n检查当前改动与测试结果。\n\n## 工作步骤\n\n1. 读取项目约定。\n2. 运行相关测试。\n3. 报告失败位置。\n\n```go\nfunc rotateLeft(root *Node) *Node {\n    return root\n}\n```"})
 				welcomeJob(t, v.Controller, "runtime.skills.read").Apply(m, doc, nil)
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				saveNativeSkillImage(t, ui, name+"-detail.png")

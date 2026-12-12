@@ -120,7 +120,7 @@ func (v *View) choiceMenuDyn(t *n.Theme, key string, trigger n.Element, choices 
 			).Label("菜单选项").Children(func() {
 				n.Column().Style(s.Width(s.Fill)).FocusGroup(n.Vertical).Children(func() {
 					first := true
-					font := n.Font{Family: c.Theme().Font, Size: compactMenuFontSize, Weight: 400}
+					font := n.Font{Family: n.Untrack(c.Theme).Font, Size: compactMenuFontSize, Weight: 400}
 					for _, choice := range items {
 						ch := choice
 						row := n.ButtonBase().Key(ch.id).Role(n.RoleMenuItemRadio).Checked(ch.checked).

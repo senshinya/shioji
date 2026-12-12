@@ -26,6 +26,7 @@ func TestTransientReconnectDefersActiveTurnAndCompactionNotices(t *testing.T) {
 
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("正在压缩上下文") || ui.HasText("压缩状态待确认") || ui.HasText("暂时无法查看回复进度") {
 		t.Fatalf("expected live compaction before reconnect, got %v", ui.Texts())
@@ -34,6 +35,7 @@ func TestTransientReconnectDefersActiveTurnAndCompactionNotices(t *testing.T) {
 	// Brief ConnectionReconnecting inside transientConnectionGrace keeps live presentation.
 	m.Connected = false
 	m.ConnectionPhase = app.ConnectionReconnecting
+	v.Sync()
 	ui.Frame()
 	ui.Advance(200 * time.Millisecond)
 	if ui.HasText("压缩状态待确认") || ui.HasText("暂时无法查看回复进度") {
@@ -43,6 +45,7 @@ func TestTransientReconnectDefersActiveTurnAndCompactionNotices(t *testing.T) {
 	// Fast recovery clears timer without ever flashing disconnected copy.
 	m.Connected = true
 	m.ConnectionPhase = app.ConnectionIdle
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("压缩状态待确认") || ui.HasText("暂时无法查看回复进度") {
@@ -52,6 +55,7 @@ func TestTransientReconnectDefersActiveTurnAndCompactionNotices(t *testing.T) {
 	// Prolonged reconnect past transientConnectionGrace surfaces both notices.
 	m.Connected = false
 	m.ConnectionPhase = app.ConnectionReconnecting
+	v.Sync()
 	ui.Frame()
 	ui.Advance(transientConnectionGrace + 150*time.Millisecond)
 	if !ui.HasText("压缩状态待确认") {
@@ -61,9 +65,11 @@ func TestTransientReconnectDefersActiveTurnAndCompactionNotices(t *testing.T) {
 	// Hard ConnectionUnavailable surfaces immediately without grace delay.
 	m.Connected = true
 	m.ConnectionPhase = app.ConnectionIdle
+	v.Sync()
 	ui.Frame()
 	m.Connected = false
 	m.ConnectionPhase = app.ConnectionUnavailable
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("压缩状态待确认") {
 		t.Fatalf("hard ConnectionUnavailable did not surface immediately: %v", ui.Texts())
@@ -85,6 +91,7 @@ func TestTransientReconnectDefersReplyFooterDisconnectedCopy(t *testing.T) {
 
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Frame()
 	if ui.HasText("暂时无法查看回复进度") {
 		t.Fatalf("unexpected disconnected footer while connected: %v", ui.Texts())
@@ -92,6 +99,7 @@ func TestTransientReconnectDefersReplyFooterDisconnectedCopy(t *testing.T) {
 
 	m.Connected = false
 	m.ConnectionPhase = app.ConnectionSwitching
+	v.Sync()
 	ui.Frame()
 	ui.Advance(200 * time.Millisecond)
 	if ui.HasText("暂时无法查看回复进度") {
@@ -153,11 +161,13 @@ func TestTransientReconnectDefersHooksAndSkillsOfflineNotice(t *testing.T) {
 	v, ui := hookUIFixture(t, false)
 	body, _ := json.Marshal(hookUICatalog(false))
 	welcomeJob(t, v.Controller, "runtime.hooks.list").Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
 	v.Model.DeviceStates["local"].Connected = false
 	v.Model.DeviceStates["local"].ConnectionPhase = app.ConnectionReconnecting
+	v.Sync()
 	ui.Frame()
 	ui.Advance(200 * time.Millisecond)
 	if ui.HasText("设备未连接，显示上次结果") {

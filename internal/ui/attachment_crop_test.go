@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -26,25 +27,30 @@ func TestLongImagePreviewMatchesThumbnailAtBothMotionEndpoints(t *testing.T) {
 				v := New(layoutModel(), nil, "")
 				v.attachmentImages = map[string]*attachmentImage{a.ID: {Image: n.NewBitmap(bitmap)}}
 				source := n.Rect{X: 460, Y: 320, W: 48, H: 48}
-				ui := n.NewTester(func(c *n.Context) {
-					theme := applyAppearance(c, v.Model.Preferences)
-					n.Column(c).Fill().Background(theme.Background).Children(func() {
-						n.Column(c).Absolute().Left(source.X).Top(source.Y).Children(func() {
-							v.attachmentThumbnail(c, theme, a, "w", source.W)
+				ui := n.NewTester(func() {
+					theme := applyAppearance(v.Model.Preferences)
+					// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.Background)).Children(func() {
+						// TODO(mygo 1.0): .Left(source.X) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						// TODO(mygo 1.0): .Top(source.Y) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						n.Column().Style(s.Position(s.Absolute), s.Left(source.X), s.Top(source.Y)).Children(func() {
+							v.attachmentThumbnail(theme, a, "w", source.W)
 						})
-						n.Column(c.Key("other-occurrence")).Absolute().Left(180).Top(100).Children(func() {
-							v.attachmentThumbnail(c, theme, a, "w", source.W)
+						n.Column().Key("other-occurrence").Style(s.Position(s.Absolute), s.Left(180), s.Top(100)).Children(func() {
+							v.attachmentThumbnail(theme, a, "w", source.W)
 						})
 					})
-					v.attachmentDialog(c, theme)
+					v.attachmentDialog(theme)
 				}, 1000, 760)
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Advance(time.Second)
 				rest := ui.Image()
 				prefix := fmt.Sprintf("%dx%d-dark-%v", size.X, size.Y, dark)
 				saveNativeSkillImage(t, ui, prefix+"-thumbnail.png")
 				v.attachmentPreview = &attachmentPreview{Attachment: a, presence: previewOpening, Source: source, Image: v.attachmentImages[a.ID].Image, Origin: &attachmentPreviewOrigin{Radius: 5}}
-				ui.Frame()
+				v.Sync()
+				ui.Render()
 				saveNativeSkillImage(t, ui, prefix+"-opening.png")
 				check := func(stage string) {
 					t.Helper()
@@ -91,6 +97,7 @@ func TestLongImagePreviewMatchesThumbnailAtBothMotionEndpoints(t *testing.T) {
 				}
 				ui.Advance(440 * time.Millisecond)
 				v.attachmentPreview.close()
+				v.Sync()
 				ui.Frame()
 				ui.Advance(280 * time.Millisecond)
 				saveNativeSkillImage(t, ui, prefix+"-closing.png")

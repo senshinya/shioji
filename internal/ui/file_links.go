@@ -60,8 +60,24 @@ func (v *View) fileLinkCurrent(s *fileLinkState) bool {
 func (v *View) bindMarkdownLinks(options *markdown.Options) {
 	c := n.Current()
 	bindMermaid(options, &v.mermaid, v.Model.SessionID+"|"+v.Model.ConnectionEpoch, true)
+	if v.mermaid != nil {
+		v.mermaid.onHeightDelta = func(float32) {
+			if list := v.lists[v.Model.SessionID]; list != nil {
+				list.ClearFollowAnimation()
+			}
+		}
+	}
 	source := v.Model.Details[v.Model.SessionID].Session
 	v.bindMarkdownImages(options, source)
+	sig := v.signals()
+	n.Watch(func() string {
+		sid := sig.activeSessionID.Get()
+		_ = sig.composerRev.Get()
+		s := v.Model.Details[sid].Session
+		return sid + "\x00" + s.WorkspaceID + "\x00" + v.Model.ConnectionEpoch + "\x00" + s.Context.CWD + "\x00" + strings.Join(s.Context.AdditionalDirectories, "\x00")
+	}, func(_, _ string) {
+		v.bindMarkdownImages(options, v.Model.Details[v.Model.SessionID].Session)
+	})
 	anchorSig := n.NewSignal("")
 	options.Anchor = anchorSig.Get
 	options.LinkMenu = v.forwardLinkMenu(source)

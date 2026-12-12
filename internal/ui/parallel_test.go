@@ -73,9 +73,10 @@ func TestParallelUsesOneInspectorAndClosingKeepsDrafts(t *testing.T) {
 	if err := ui.RightClick("Another session"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ui.ChooseMenuItem("关闭并排会话"); err != nil {
+	if err := ui.Click("关闭并排会话"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Frame()
 	if m.SecondarySessionID != "" || m.Drafts["session:other"] != "right draft" {
 		t.Fatal("closing split deleted draft")
@@ -132,6 +133,7 @@ func TestUnresolvedSecondaryTargetCannotOperateOldConversation(t *testing.T) {
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1600, 900)
 	m.SecondarySessionID = "new-search-result"
+	v.Sync()
 	ui.Frame()
 	if _, ok := ui.Find("右侧会话输入"); ok {
 		t.Fatal("stale secondary composer remained operable")

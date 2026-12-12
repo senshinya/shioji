@@ -35,6 +35,7 @@ func TestWorkSourceLocateStaysWithinScrollableContent(t *testing.T) {
 					d.Works[0].TurnID = d.Turns[turns-1].ID
 					d.Works[0].SourceItemID = "source"
 					v.Model.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 					ui.Advance(time.Second)
 					if err := ui.Click("查看子 Agent：检查边界条件"); err != nil {
@@ -53,7 +54,7 @@ func TestWorkSourceLocateStaysWithinScrollableContent(t *testing.T) {
 						t.Errorf("source navigation used a different row than the rendered transcript: %+v", before)
 					}
 					saveNativeSkillImage(t, ui, fmt.Sprintf("source-turns-%d-reduced-%v-tail-%v-located.png", turns, reduced, tail))
-					ui.Scroll(700, 300, 0, -1)
+					ui.Scroll(n.Point{X: 700, Y: 300}, 0, -1)
 					ui.Frame()
 					ui.Advance(400 * time.Millisecond)
 					after, ok := ui.Find("来源消息")
@@ -92,6 +93,7 @@ func TestWorkSourceLocateUsesVisibleToolRow(t *testing.T) {
 					disclosure = app.ToolClosedAfterProse
 				}
 				v.Model.SetToolDisclosure(group, disclosure)
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				if err := ui.Click("查看子 Agent：检查边界条件"); err != nil {
@@ -110,7 +112,7 @@ func TestWorkSourceLocateUsesVisibleToolRow(t *testing.T) {
 				if !ok || math.Abs(float64(bounds.Y-112)) > 1 || bounds.H <= 0 {
 					t.Fatal("source did not resolve to its visible tool row", key, bounds, ok)
 				}
-				ui.Scroll(700, 300, 0, -1)
+				ui.Scroll(n.Point{X: 700, Y: 300}, 0, -1)
 				ui.Frame()
 				ui.Advance(400 * time.Millisecond)
 				after, ok := v.historyRowBounds[key]

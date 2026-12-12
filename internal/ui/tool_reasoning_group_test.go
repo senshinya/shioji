@@ -31,6 +31,7 @@ func TestToolGroupMergesLeadingAndFollowingReasoningSummaries(t *testing.T) {
 	const scale = 2
 	ui.SetScale(scale)
 	ui.SetPreferences(n.Preferences{ReduceMotion: true})
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("思考摘要") {
 		t.Fatalf("leading reasoning summary did not appear standalone: %v", ui.Texts())
@@ -50,6 +51,7 @@ func TestToolGroupMergesLeadingAndFollowingReasoningSummaries(t *testing.T) {
 		domain.Item{ID: "wrapup", TurnID: "t", Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Text: trailingSummary + "\n", Status: "running"},
 	)
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "tool-reasoning-running.png")
@@ -104,6 +106,7 @@ func TestToolGroupMergesLeadingAndFollowingReasoningSummaries(t *testing.T) {
 	}
 	d.Items[3].Parts[0].Text = middleSummary
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if after, ok := ui.Find(command); !ok || after.Y != before.Y {
@@ -113,6 +116,7 @@ func TestToolGroupMergesLeadingAndFollowingReasoningSummaries(t *testing.T) {
 	d.Turns[0].Status = domain.ExecutionCompleted
 	d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "t", Kind: "assistant", Text: "已核对会话记录。", Final: true})
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "tool-reasoning-collapsed.png")
@@ -220,6 +224,7 @@ func TestLeadingReasoningInPlaceMorphKeepsGreenIndicatorPosition(t *testing.T) {
 			ui := n.NewTester(v.View, 1180, 740)
 			ui.SetScale(2)
 			ui.SetPreferences(n.Preferences{ReduceMotion: false})
+			v.Sync()
 			ui.Frame()
 			ui.Advance(400 * time.Millisecond)
 
@@ -246,7 +251,8 @@ func TestLeadingReasoningInPlaceMorphKeepsGreenIndicatorPosition(t *testing.T) {
 				Order: 3, ActivityOrder: 3,
 			})
 			m.Details["s"] = d
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 
 			const groupKey = "tool-group:s/t1"
 			if v.toolArrivals == nil || v.toolArrivals.groupKeys[groupKey] != "r1" {
@@ -333,6 +339,7 @@ func TestMultipleLeadingReasoningAndReduceMotionMergeInPlace(t *testing.T) {
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1180, 740)
 	ui.SetPreferences(n.Preferences{ReduceMotion: true})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 
@@ -346,6 +353,7 @@ func TestMultipleLeadingReasoningAndReduceMotionMergeInPlace(t *testing.T) {
 		Name: "读取 view.go", Status: "running", Final: false, Order: 4, ActivityOrder: 4,
 	})
 	m.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 
 	const groupKey = "tool-group:s/t1"
@@ -410,6 +418,7 @@ func TestLeadingReasoningMorphKeepsGreenIndicatorStationaryWhenFollowingBottom(t
 			ui := n.NewTester(v.View, 1180, 640)
 			ui.SetScale(2)
 			ui.SetPreferences(n.Preferences{ReduceMotion: false})
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 
@@ -424,6 +433,7 @@ func TestLeadingReasoningMorphKeepsGreenIndicatorStationaryWhenFollowingBottom(t
 				Order: order + 2, ActivityOrder: order + 2,
 			})
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 
 			checkDot := func(label string) {
@@ -491,6 +501,7 @@ func TestLeadingReasoningMorphNativeRecording(t *testing.T) {
 		ui := n.NewTester(v.View, width, h)
 		ui.SetScale(2)
 		ui.SetPreferences(n.Preferences{ReduceMotion: false})
+		v.Sync()
 		ui.Frame()
 		ui.Advance(200 * time.Millisecond)
 
@@ -561,6 +572,7 @@ func TestLeadingReasoningMorphNativeRecording(t *testing.T) {
 		ui := n.NewTester(v.View, width, h)
 		ui.SetScale(2)
 		ui.SetPreferences(n.Preferences{ReduceMotion: false})
+		v.Sync()
 		ui.Frame()
 		ui.Advance(200 * time.Millisecond)
 
@@ -618,6 +630,7 @@ func TestLeadingReasoningMorphNativeRecording(t *testing.T) {
 		ui := n.NewTester(v.View, width, h)
 		ui.SetScale(2)
 		ui.SetPreferences(n.Preferences{ReduceMotion: false})
+		v.Sync()
 		ui.Frame()
 		ui.Advance(200 * time.Millisecond)
 
@@ -677,6 +690,7 @@ func TestLeadingReasoningMorphNativeRecording(t *testing.T) {
 		ui := n.NewTester(v.View, width, h)
 		ui.SetScale(2)
 		ui.SetPreferences(n.Preferences{ReduceMotion: false})
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 
@@ -756,6 +770,7 @@ func TestLeadingReasoningToolMergeCollapsesContinuouslyWithoutTwoStages(t *testi
 			ui := n.NewTester(v.View, 1180, 740)
 			ui.SetDark(dark)
 			ui.SetScale(2)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(450 * time.Millisecond)
 
@@ -772,7 +787,8 @@ func TestLeadingReasoningToolMergeCollapsesContinuouslyWithoutTwoStages(t *testi
 				Name: "读取 internal/ui/transcript.go", Status: "running", Final: false, Order: 3, ActivityOrder: 3,
 			})
 			m.Details["s"] = d
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 
 			assertReasoningBodyUnchanged(t, "same-frame", beforeImg, ui.Image(), beforeHeading.Y, beforeDot.Y, 2)
 
@@ -783,10 +799,9 @@ func TestLeadingReasoningToolMergeCollapsesContinuouslyWithoutTwoStages(t *testi
 
 			prevFooterY := v.historyRowBounds["turn-footer:t"].Y
 			prevStatusY := v.historyRowBounds["tool-group:s/t1:status"].Y
-			frameStep := time.Second/60 + time.Microsecond
 			bodyShrankEarly := false
 			for step := 1; step <= 24; step++ {
-				ui.Advance(frameStep)
+				ui.Frame()
 				_, cnt := findGreenIndicatorDot(ui)
 				if cnt != 1 {
 					t.Fatalf("step %d (+%dms): expected exactly 1 green dot, got %d", step, step*16, cnt)
@@ -830,15 +845,16 @@ func TestLeadingReasoningToolMergeCollapsesContinuouslyWithoutTwoStages(t *testi
 			v := New(m, nil, "")
 			ui := n.NewTester(v.View, 1180, 740)
 			ui.SetScale(2)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(450 * time.Millisecond)
 
-			frameStep := time.Second/60 + time.Microsecond
 			d.Items[1].Final, d.Items[1].Status = true, "completed"
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			for i := 0; i < 4; i++ {
-				ui.Advance(frameStep)
+				ui.Frame()
 			}
 			midDot, midCount := findGreenIndicatorDot(ui)
 			if midCount != 1 {
@@ -852,7 +868,8 @@ func TestLeadingReasoningToolMergeCollapsesContinuouslyWithoutTwoStages(t *testi
 				Name: "读取 internal/ui/transcript.go", Status: "running", Final: false, Order: 3, ActivityOrder: 3,
 			})
 			m.Details["s"] = d
-			ui.Frame()
+			v.Sync()
+			ui.Render()
 
 			if collapseLatest {
 				assertReasoningBodyUnchanged(t, "sequential-64ms", midImg, ui.Image(), midHeading.Y, midDot.Y, 2)
@@ -877,7 +894,7 @@ func TestLeadingReasoningToolMergeCollapsesContinuouslyWithoutTwoStages(t *testi
 			lastBottomDotY := f0Dot.Y
 			docked := false
 			for step := 1; step <= 24; step++ {
-				ui.Advance(frameStep)
+				ui.Frame()
 				dot, cnt := findGreenIndicatorDot(ui)
 				if cnt != 1 {
 					t.Fatalf("step %d: expected 1 green dot, got %d", step, cnt)
@@ -912,4 +929,3 @@ func TestLeadingReasoningToolMergeCollapsesContinuouslyWithoutTwoStages(t *testi
 		})
 	}
 }
-

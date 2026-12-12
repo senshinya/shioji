@@ -63,6 +63,7 @@ func TestScheduleNativeWorkerFlow(t *testing.T) {
 	if err = ui.Click("新建任务"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	if v.schedules.draft == nil {
 		t.Fatal("editor did not open")
@@ -120,6 +121,7 @@ func TestScheduleNativeWorkerFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.schedules.refreshAt = time.Time{}
+	v.Sync()
 	ui.Frame()
 	waitNative(t, ui, func() bool {
 		got, ok := v.schedules.task(scheduleIdentity(updated))

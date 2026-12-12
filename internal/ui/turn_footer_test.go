@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -31,13 +32,13 @@ func TestTurnUsageLayeredDisclosureHoverPopover(t *testing.T) {
 				CostUSD:               &cost,
 				Model:                 "claude-opus-4-6",
 			}
-			ui := n.NewTester(func(c *n.Context) {
-				theme := applyAppearance(c, v.Model.Preferences)
-				n.Column(c).Fill().Padding(24).Background(theme.Background).Children(func() {
-					n.Scroll(c).Fill().Children(func() {
-						n.Text(c, "已核对会话索引与草稿归属，恢复链路未发现跨设备串写。").FontSize(13).FixedLineHeight(21)
-						v.turnFooter(c, theme, turn)
-						n.Spacer(c).Height(340).Shrink(0)
+			ui := n.NewTester(func() {
+				theme := applyAppearance(v.Model.Preferences)
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Background(s.Palette.Background)).Children(func() {
+					n.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+						n.Text("已核对会话索引与草稿归属，恢复链路未发现跨设备串写。").Style(s.FontSize(13), s.FixedLineHeight(21))
+						v.turnFooter(theme, turn)
+						n.Spacer().Style(s.Height(340), s.NoShrink(true))
 					})
 				})
 			}, 640, 340)
@@ -55,19 +56,19 @@ func TestTurnUsageLayeredDisclosureHoverPopover(t *testing.T) {
 			saveNativeSkillImage(t, ui, fmt.Sprintf("usage-claude-%v-rest.png", dark))
 
 			x, y := trigger.X+trigger.W/2, trigger.Y+trigger.H/2
-			ui.Move(x, y)
+			ui.MoveTo(n.Point{X: x, Y: y})
 			ui.Advance(250 * time.Millisecond)
 			if ui.HasText("本轮用量详情") {
 				t.Fatal("brief pointer hover opened the usage popover")
 			}
-			ui.Move(10, 10)
+			ui.MoveTo(n.Point{X: 10, Y: 10})
 			ui.Advance(time.Second)
 			if ui.HasText("本轮用量详情") {
 				t.Fatal("leaving the trigger did not cancel the pending popover")
 			}
-			ui.Move(x, y)
+			ui.MoveTo(n.Point{X: x, Y: y})
 			ui.Advance(250 * time.Millisecond)
-			ui.Scroll(x, y, 0, 5)
+			ui.Scroll(n.Point{X: x, Y: y}, 0, 5)
 			ui.Advance(200 * time.Millisecond)
 			moved, ok := ui.Find(layer1)
 			if !ok || moved.Y == trigger.Y || y < moved.Y || y > moved.Y+moved.H {
@@ -110,11 +111,11 @@ func TestTurnUsageCodexOmitsAbsentSubsetsAndMissingUsageHasNoPopover(t *testing.
 				CachedInputTokens: &cached,
 				Model:             "gpt-5.4",
 			}
-			ui := n.NewTester(func(c *n.Context) {
-				theme := applyAppearance(c, v.Model.Preferences)
-				n.Column(c).Fill().Padding(24).Background(theme.Background).Children(func() {
-					n.Text(c, "已补齐回归检查，迟到用量补报不再触发消息跳动。").FontSize(13).FixedLineHeight(21)
-					v.turnFooter(c, theme, codexTurn)
+			ui := n.NewTester(func() {
+				theme := applyAppearance(v.Model.Preferences)
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Background(s.Palette.Background)).Children(func() {
+					n.Text("已补齐回归检查，迟到用量补报不再触发消息跳动。").Style(s.FontSize(13), s.FixedLineHeight(21))
+					v.turnFooter(theme, codexTurn)
 				})
 			}, 640, 300)
 			ui.SetDark(dark)
@@ -124,7 +125,7 @@ func TestTurnUsageCodexOmitsAbsentSubsetsAndMissingUsageHasNoPopover(t *testing.
 			if !ok {
 				t.Fatalf("codex layer-1 usage summary missing: %v", ui.Texts())
 			}
-			ui.Move(trigger.X+trigger.W/2, trigger.Y+trigger.H/2)
+			ui.MoveTo(n.Point{X: trigger.X + trigger.W/2, Y: trigger.Y + trigger.H/2})
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("usage-codex-%v-hover.png", dark))
 			for _, want := range []string{"882,383", "缓存读取", "847,616", "96%", "常规输入", "34,767", "3,932", "总计 886,315", "gpt-5.4"} {
@@ -143,9 +144,9 @@ func TestTurnUsageCodexOmitsAbsentSubsetsAndMissingUsageHasNoPopover(t *testing.
 	// Missing usage stays static without a hover popover.
 	v := New(layoutModel(), nil, "")
 	missing := domain.Turn{ID: "missing", Status: domain.ExecutionCompleted}
-	ui := n.NewTester(func(c *n.Context) {
-		theme := applyAppearance(c, v.Model.Preferences)
-		n.Column(c).Fill().Padding(24).Background(theme.Background).Children(func() { v.turnFooter(c, theme, missing) })
+	ui := n.NewTester(func() {
+		theme := applyAppearance(v.Model.Preferences)
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Background(s.Palette.Background)).Children(func() { v.turnFooter(theme, missing) })
 	}, 640, 200)
 	ui.Advance(time.Second)
 	usage, ok := ui.Find("输入 — · 输出 —")
@@ -153,7 +154,7 @@ func TestTurnUsageCodexOmitsAbsentSubsetsAndMissingUsageHasNoPopover(t *testing.
 		t.Fatalf("missing usage summary not found: %v", ui.Texts())
 	}
 	before := copyFrame(ui)
-	ui.Move(usage.X+usage.W/2, usage.Y+usage.H/2)
+	ui.MoveTo(n.Point{X: usage.X + usage.W/2, Y: usage.Y + usage.H/2})
 	ui.Advance(time.Second)
 	after := ui.Image()
 	for y := 0; y < 200; y++ {
@@ -184,11 +185,11 @@ func TestTurnUsageAntigravityShowsFiveTokenCountersWithoutCost(t *testing.T) {
 				ReasoningOutputTokens: &reasoning,
 				Model:                 "gemini-3.1-pro",
 			}
-			ui := n.NewTester(func(c *n.Context) {
-				theme := applyAppearance(c, v.Model.Preferences)
-				n.Column(c).Fill().Padding(24).Background(theme.Background).Children(func() {
-					n.Text(c, "已完成 Antigravity 用量归一化，包含缓存读写与思考计数。").FontSize(13).FixedLineHeight(21)
-					v.turnFooter(c, theme, agyTurn)
+			ui := n.NewTester(func() {
+				theme := applyAppearance(v.Model.Preferences)
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Background(s.Palette.Background)).Children(func() {
+					n.Text("已完成 Antigravity 用量归一化，包含缓存读写与思考计数。").Style(s.FontSize(13), s.FixedLineHeight(21))
+					v.turnFooter(theme, agyTurn)
 				})
 			}, 640, 340)
 			ui.SetDark(dark)
@@ -198,7 +199,7 @@ func TestTurnUsageAntigravityShowsFiveTokenCountersWithoutCost(t *testing.T) {
 			if !ok {
 				t.Fatalf("antigravity layer-1 usage summary missing: %v", ui.Texts())
 			}
-			ui.Move(trigger.X+trigger.W/2, trigger.Y+trigger.H/2)
+			ui.MoveTo(n.Point{X: trigger.X + trigger.W/2, Y: trigger.Y + trigger.H/2})
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("usage-agy-%v-hover.png", dark))
 			for _, want := range []string{
@@ -238,8 +239,9 @@ func TestLateTurnUsageKeepsNextMessageInPlace(t *testing.T) {
 				}
 				m.Details["s"] = d
 				v := New(m, nil, "")
-				ui := n.NewTester(v.View, width, 700)
+				ui := n.NewTester(v.View, float32(width), 700)
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Advance(time.Second)
 				before := v.historyRowBounds["next"]
 				footer := v.historyRowBounds["turn-footer:t1"]
@@ -257,6 +259,7 @@ func TestLateTurnUsageKeepsNextMessageInPlace(t *testing.T) {
 				if err := m.ApplyEvent(domain.Event{Sequence: 1, SessionID: "s", Type: "turn", Turn: &turn}); err != nil {
 					t.Fatal(err)
 				}
+				v.Sync()
 				ui.Frame()
 				var maximumShift float32
 				for frame := 1; frame <= 16; frame++ {
@@ -279,7 +282,7 @@ func TestLateTurnUsageKeepsNextMessageInPlace(t *testing.T) {
 				if !ok {
 					t.Fatal("unable to locate compact usage trigger")
 				}
-				ui.Move(trigger.X+trigger.W/2, trigger.Y+trigger.H/2)
+				ui.MoveTo(n.Point{X: trigger.X + trigger.W/2, Y: trigger.Y + trigger.H/2})
 				ui.Advance(time.Second)
 				if !ui.HasText("本轮用量详情") || !ui.HasText("6,124,361") || !ui.HasText("$8.6495") {
 					t.Errorf("layer-2 details popover did not open on hover: %v", ui.Texts())
@@ -406,6 +409,7 @@ func TestInsertedInputKeepsNativeReplyFooterOnEachSide(t *testing.T) {
 			pause(24)
 			d.Items = items[:5]
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			pause(21)
 			if ui.HasText("轮次中途无法分叉") {
@@ -414,6 +418,7 @@ func TestInsertedInputKeepsNativeReplyFooterOnEachSide(t *testing.T) {
 
 			d.Items[4].Status = "sent"
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			pause(30)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("inserted-reply-live-%v.png", dark))
@@ -422,12 +427,14 @@ func TestInsertedInputKeepsNativeReplyFooterOnEachSide(t *testing.T) {
 			}
 			d.Items = items
 			m.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			pause(24)
 
 			d.Turns[0] = domain.Turn{ID: "t", Status: domain.ExecutionCompleted, StartedAt: &start, CompletedAt: &ended, DurationMS: &duration, InputTokens: &input}
 			d.Session.Status = domain.ExecutionCompleted
 			m.Details["s"], m.Snapshot.Sessions[0] = d, d.Session
+			v.Sync()
 			ui.Frame()
 			pause(30)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("inserted-reply-completed-%v.png", dark))
@@ -452,7 +459,7 @@ func TestInsertedInputKeepsNativeReplyFooterOnEachSide(t *testing.T) {
 			if usageCount != 1 || !ui.HasText("输入 100 · 输出 —") {
 				t.Fatal("turn usage must appear only after the terminal reply", ui.Texts())
 			}
-			ui.Move(fork.X+fork.W/2, fork.Y+fork.H/2)
+			ui.MoveTo(n.Point{X: fork.X + fork.W/2, Y: fork.Y + fork.H/2})
 			pause(36)
 			if !ui.HasText("只支持在轮次边界分叉") {
 				t.Fatal("disabled fork has no explanation")
@@ -465,7 +472,7 @@ func TestInsertedInputKeepsNativeReplyFooterOnEachSide(t *testing.T) {
 			}
 			pause(24)
 			copy, _ := ui.Find("复制回复")
-			ui.ClickAt(copy.X+copy.W/2, terminalFork.Y+terminalFork.H/2)
+			ui.ClickAt(n.Point{X: copy.X + copy.W/2, Y: terminalFork.Y + terminalFork.H/2})
 			if got := ui.Clipboard(); got != "Reply after insertion" {
 				t.Fatal("copy after the insertion included earlier text", got)
 			}

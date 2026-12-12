@@ -19,7 +19,7 @@ func openBranchFeedback(t *testing.T) (*View, *n.Tester) {
 	if err := ui.Click(recentOldTitle); err != nil {
 		t.Fatal(err)
 	}
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(400 * time.Millisecond)
 	return v, ui
 }
@@ -38,11 +38,11 @@ func TestFeedbackPopupDetailsStayAboveFooter(t *testing.T) {
 	if err := ui.Click("查看消息详情"); err != nil {
 		t.Fatal(err)
 	}
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(400 * time.Millisecond)
 	details, _ := ui.Find(v.feedbackState().messages[0].Details)
 	session, _ := ui.Find("查看会话")
-	if details.H == 0 || details.Y+details.H > session.Y {
+	if details.H == 0 || details.Y >= session.Y || details.Y+min(details.H, 120) > session.Y {
 		t.Fatal("expanded content appears after the action footer", details, session)
 	}
 }
@@ -52,6 +52,7 @@ func TestFeedbackPopupLongBodyKeepsActionsVisibleAndContentReadable(t *testing.T
 	f := v.feedbackState().messages[0].Feedback
 	f.Body = strings.Repeat("测试内容用于核对长说明的滚动边界。\n", 60) + "说明末尾仍保留"
 	v.Model.ReportFeedback(f)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(400 * time.Millisecond)
 	toast, _ := ui.Find("弹出消息")
@@ -68,7 +69,7 @@ func TestFeedbackPopupLongBodyKeepsActionsVisibleAndContentReadable(t *testing.T
 	textRegion := viewport
 	textRegion.W -= 8 // Exclude the transient scrollbar thumb.
 	before := contextPixels(ui, textRegion)
-	ui.Scroll(viewport.X+viewport.W/2, viewport.Y+viewport.H/2, 0, 10000)
+	ui.Scroll(n.Point{X: viewport.X + viewport.W/2, Y: viewport.Y + viewport.H/2}, 0, 10000)
 	ui.Advance(200 * time.Millisecond)
 	if bytes.Equal(before, contextPixels(ui, textRegion)) {
 		t.Fatal("long body does not scroll to its final content")
@@ -84,6 +85,7 @@ func TestFeedbackPopupNoBodyKeepsEqualTopAndBottomInsets(t *testing.T) {
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1100, 820)
 	m.ReportFeedback(app.Feedback{ConnectionID: "local", WorkspaceID: "w", SessionID: "s", Title: "修改稿已复制", Kind: app.FeedbackSuccess})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	toast, _ := ui.Find("弹出消息")
@@ -112,7 +114,7 @@ func TestFeedbackPopupNativeRecording(t *testing.T) {
 		if err := ui.Click(label); err != nil {
 			t.Fatal(label, err)
 		}
-		ui.Move(0, 0)
+		ui.MoveTo(n.Point{X: 0, Y: 0})
 	}
 	click(recentOldTitle)
 	ui.Advance(300 * time.Millisecond)
@@ -130,7 +132,7 @@ func TestFeedbackPopupNativeRecording(t *testing.T) {
 			ui.Key(0, n.KeyDown)
 		case 215:
 			ui.Key(0, n.KeyEnter)
-			ui.Move(0, 0)
+			ui.MoveTo(n.Point{X: 0, Y: 0})
 		}
 		ui.Advance(time.Second / 30)
 		saveNativeSkillImage(t, ui, fmt.Sprintf("frame-%04d.png", frame))

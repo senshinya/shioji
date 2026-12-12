@@ -27,8 +27,8 @@ func TestWorkspaceDragPreviewSettlesWhilePointerIsStationary(t *testing.T) {
 	if !ok1 || !ok2 {
 		t.Fatal("missing pinned sessions", ok1, ok2)
 	}
-	ui.Press(from.X+60, from.Y+14)
-	ui.Move(to.X+60, to.Y+4)
+	ui.Press(n.Point{X: from.X + 60, Y: from.Y + 14}, 0)
+	ui.MoveTo(n.Point{X: to.X + 60, Y: to.Y + 4})
 	ui.Advance(300 * time.Millisecond)
 	if v.navigationDrag == nil || v.navigationDrag.phase != navigationMoving {
 		t.Fatal("drag did not stay active")
@@ -43,7 +43,7 @@ func TestWorkspaceDragPreviewSettlesWhilePointerIsStationary(t *testing.T) {
 	if !reflect.DeepEqual(before, m.Navigation) {
 		t.Fatal("preview was persisted while held")
 	}
-	ui.Release(to.X+60, to.Y+4)
+	ui.Release(n.Point{X: to.X + 60, Y: to.Y + 4})
 	ui.Advance(300 * time.Millisecond)
 	if !reflect.DeepEqual(settled, m.Navigation) {
 		t.Fatal("drop did not commit the settled preview", settled, m.Navigation)
@@ -61,7 +61,7 @@ func TestNavigationDragUsesVisibleInsertionAfterLongListScroll(t *testing.T) {
 	ui := n.NewTester(v.View, 1280, 800)
 	ui.Advance(time.Second)
 	list, _ := ui.Find("工作区与会话")
-	ui.Scroll(list.X+70, list.Y+list.H/2, 0, 100000)
+	ui.Scroll(n.Point{X: list.X + 70, Y: list.Y + list.H/2}, 0, 100000)
 	ui.Advance(100 * time.Millisecond)
 	if _, ok := ui.Find("Remote running"); !ok {
 		t.Fatal("did not scroll to list end")
@@ -74,10 +74,10 @@ func TestNavigationDragUsesVisibleInsertionAfterLongListScroll(t *testing.T) {
 	if !ok {
 		t.Fatal("target pinned row not rendered")
 	}
-	ui.Press(from.X+60, from.Y+14)
-	ui.Move(to.X+60, to.Y+2)
+	ui.Press(n.Point{X: from.X + 60, Y: from.Y + 14}, 0)
+	ui.MoveTo(n.Point{X: to.X + 60, Y: to.Y + 2})
 	ui.Advance(80 * time.Millisecond)
-	ui.Release(to.X+60, to.Y+2)
+	ui.Release(n.Point{X: to.X + 60, Y: to.Y + 2})
 	ui.Advance(300 * time.Millisecond)
 	got := m.NavigationPins()
 	tail := got[len(got)-2:]
@@ -97,8 +97,8 @@ func TestNavigationDragMakesRoomAndOnlyDropCommits(t *testing.T) {
 	before := m.Navigation.Clone()
 	first, _ := ui.Find("Layout")
 	last, _ := ui.Find("Other session")
-	ui.Press(last.X+60, last.Y+last.H/2)
-	ui.Move(first.X+60, first.Y+2)
+	ui.Press(n.Point{X: last.X + 60, Y: last.Y + last.H/2}, 0)
+	ui.MoveTo(n.Point{X: first.X + 60, Y: first.Y + 2})
 	ui.Advance(65 * time.Millisecond)
 	if !reflect.DeepEqual(before, m.Navigation) {
 		t.Fatal("preview was persisted before release")
@@ -107,7 +107,7 @@ func TestNavigationDragMakesRoomAndOnlyDropCommits(t *testing.T) {
 	if mid.Y <= first.Y+.5 {
 		t.Fatal("sibling did not make room", first, mid)
 	}
-	ui.Release(first.X+60, first.Y+2)
+	ui.Release(n.Point{X: first.X + 60, Y: first.Y + 2})
 	ui.Advance(300 * time.Millisecond)
 	if got := m.NavigationPins(); got[0].ID != "other" {
 		t.Fatal("drop did not apply order", got)
@@ -125,13 +125,13 @@ func TestNavigationDragPinsGloballyAndUnpinsOnlyIntoOwningWorkspace(t *testing.T
 	ui.Advance(time.Second)
 	remote, _ := ui.Find("Remote running")
 	heading, _ := ui.Find("置顶")
-	ui.Press(remote.X+60, remote.Y+remote.H/2)
-	ui.Move(heading.X+60, heading.Y+3)
+	ui.Press(n.Point{X: remote.X + 60, Y: remote.Y + remote.H/2}, 0)
+	ui.MoveTo(n.Point{X: heading.X + 60, Y: heading.Y + 3})
 	ui.Advance(220 * time.Millisecond)
 	if len(m.Navigation.Pinned) != 1 {
 		t.Fatal("pin preview changed model")
 	}
-	ui.Release(heading.X+60, heading.Y+3)
+	ui.Release(n.Point{X: heading.X + 60, Y: heading.Y + 3})
 	ui.Advance(300 * time.Millisecond)
 	if len(m.Navigation.Pinned) != 2 || m.Navigation.Pinned[0].DeviceID != "B" {
 		t.Fatal("cross-device pin drop failed", m.Navigation.Pinned)
@@ -139,7 +139,7 @@ func TestNavigationDragPinsGloballyAndUnpinsOnlyIntoOwningWorkspace(t *testing.T
 	if err := ui.RightClick("Remote running"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ui.ChooseMenuItem("取消置顶"); err != nil {
+	if err := ui.Click("取消置顶"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(300 * time.Millisecond)
@@ -160,8 +160,8 @@ func TestNavigationDragCancelsOutsideEscapeForeignAndCatalogChange(t *testing.T)
 			before := m.Navigation.Clone()
 			row, _ := ui.Find("Other session")
 			target, _ := ui.Find("工作区")
-			ui.Press(row.X+60, row.Y+14)
-			ui.Move(target.X+40, target.Y+4)
+			ui.Press(n.Point{X: row.X + 60, Y: row.Y + 14}, 0)
+			ui.MoveTo(n.Point{X: target.X + 40, Y: target.Y + 4})
 			ui.Advance(50 * time.Millisecond)
 			x, y := target.X+40, target.Y+4
 			switch kind {
@@ -169,16 +169,17 @@ func TestNavigationDragCancelsOutsideEscapeForeignAndCatalogChange(t *testing.T)
 				ui.Key(0, n.KeyEscape)
 			case "outside":
 				x, y = 900, 600
-				ui.Move(x, y)
+				ui.MoveTo(n.Point{X: x, Y: y})
 			case "foreign":
 				r, _ := ui.Find("Remote workspace")
 				x, y = r.X+50, r.Y+7
-				ui.Move(x, y)
+				ui.MoveTo(n.Point{X: x, Y: y})
 			case "catalog":
 				m.Snapshot.Workspaces[0].DeviceID = "replacement"
+				v.Sync()
 				ui.Frame()
 			}
-			ui.Release(x, y)
+			ui.Release(n.Point{X: x, Y: y})
 			ui.Advance(300 * time.Millisecond)
 			if kind == "catalog" {
 				if len(m.Navigation.Pinned) != 0 {
@@ -200,10 +201,10 @@ func TestEmptyGlobalPinDropAndWorkspaceDragPreservePinOrder(t *testing.T) {
 	}
 	row, _ := ui.Find("Remote running")
 	target, _ := ui.Find("筛选范围：全部设备")
-	ui.Press(row.X+60, row.Y+14)
-	ui.Move(target.X+40, target.Y+5)
+	ui.Press(n.Point{X: row.X + 60, Y: row.Y + 14}, 0)
+	ui.MoveTo(n.Point{X: target.X + 40, Y: target.Y + 5})
 	ui.Advance(70 * time.Millisecond)
-	ui.Release(target.X+40, target.Y+5)
+	ui.Release(n.Point{X: target.X + 40, Y: target.Y + 5})
 	ui.Advance(300 * time.Millisecond)
 	if len(m.Navigation.Pinned) != 1 {
 		t.Fatal("first global drop failed")
@@ -224,11 +225,12 @@ func TestNavigationDragAllowsActivityUpdateWithoutChangingAcceptedContext(t *tes
 	ui.Advance(time.Second)
 	first, _ := ui.Find("Layout")
 	row, _ := ui.Find("Other session")
-	ui.Press(row.X+60, row.Y+14)
-	ui.Move(first.X+60, first.Y+2)
+	ui.Press(n.Point{X: row.X + 60, Y: row.Y + 14}, 0)
+	ui.MoveTo(n.Point{X: first.X + 60, Y: first.Y + 2})
 	m.Snapshot.Sessions[0].Status = domain.ExecutionState("running")
+	v.Sync()
 	ui.Frame()
-	ui.Release(first.X+60, first.Y+2)
+	ui.Release(n.Point{X: first.X + 60, Y: first.Y + 2})
 	ui.Advance(300 * time.Millisecond)
 	if got := m.NavigationPins(); got[0].ID != "other" || got[1].Status != "running" {
 		t.Fatal("activity canceled order or reverted runtime", got)
@@ -244,13 +246,14 @@ func TestNavigationDragReducedMotionSettlesWithoutResidualShift(t *testing.T) {
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1280, 800)
 	ui.SetPreferences(n.Preferences{ReduceMotion: true})
+	v.Sync()
 	ui.Advance(time.Second)
 	first, _ := ui.Find("Layout")
 	source, _ := ui.Find("Other session")
-	ui.Press(source.X+60, source.Y+14)
-	ui.Move(first.X+60, first.Y+2)
+	ui.Press(n.Point{X: source.X + 60, Y: source.Y + 14}, 0)
+	ui.MoveTo(n.Point{X: first.X + 60, Y: first.Y + 2})
 	ui.Advance(time.Millisecond)
-	ui.Release(first.X+60, first.Y+2)
+	ui.Release(n.Point{X: first.X + 60, Y: first.Y + 2})
 	ui.Frame()
 	a, _ := ui.Find("Other session")
 	b, _ := ui.Find("Layout")

@@ -161,7 +161,13 @@ func (v *View) queryWorkspaceTools(u *workspaceToolsUI) {
 		in.Directory = ""
 	}
 	if !v.do(app.Job{ConnectionID: u.key, Method: "runtime.tools.inspect", Input: in, Apply: func(_ *app.Model, b json.RawMessage, err error) {
-		if !v.workspaceToolsCurrent(u) || u.request != request || v.workspaceToolSessionContext(u) != sourceContext {
+		if !v.workspaceToolsCurrent(u) || u.request != request {
+			return
+		}
+		if v.workspaceToolSessionContext(u) != sourceContext {
+			u.phase = toolServiceIdle
+			u.catalog.RuntimeKnown = false
+			v.queryWorkspaceTools(u)
 			return
 		}
 		var result domain.ToolServiceInspection

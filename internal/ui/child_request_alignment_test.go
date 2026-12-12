@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/domain"
@@ -28,6 +29,7 @@ func TestChildDetailStatusIconAlignsToItsCaptionInk(t *testing.T) {
 						d.Requests[0].Kind = tc.kind
 					}
 					v.Model.Details["s"] = d
+					v.Sync()
 					ui.Frame()
 					ui.Advance(time.Second)
 					if err := ui.Click("查看子 Agent：检查边界条件"); err != nil {
@@ -84,6 +86,7 @@ func TestChildWorkListMarkerAlignsToFirstLineInk(t *testing.T) {
 				d := v.Model.Details["s"]
 				d.Works[0].Title = name
 				v.Model.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				row, ok := ui.Find("查看子 Agent：" + name)
@@ -133,11 +136,12 @@ func TestChildWorkStatusKeepsOneColumnAcrossStates(t *testing.T) {
 			d.Requests = []domain.PendingRequest{{WorkID: w.ID, State: "pending", Kind: "questions"}}
 			v.Model.Details["s"] = d
 		}
-		ui := n.NewTester(func(c *n.Context) {
+		ui := n.NewTester(func() {
+			c := n.Current()
 			theme := c.Theme()
-			n.Row(c).Padding(20).Gap(6).AlignItems(n.Baseline).Children(func() {
-				v.workStatus(c, theme, w, "国", n.Font{Family: theme.Font, Size: 11, Weight: 400})
-				n.Text(c, "国").FontSize(11).FixedLineHeight(20).Label("状态文字")
+			n.Row().Style(s.Padding(20), s.Gap(6), s.Align(s.Baseline)).Children(func() {
+				v.workStatus(theme, w, "国", n.Font{Family: theme.Font, Size: 11, Weight: 400})
+				n.Text("国").Style(s.FontSize(11), s.FixedLineHeight(20)).Label("状态文字")
 			})
 		}, 200, 80)
 		text, _ := ui.Find("状态文字")

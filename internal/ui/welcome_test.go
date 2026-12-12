@@ -69,6 +69,7 @@ func TestWelcomeAgentConfigurationAndAdmissionStayDeviceScoped(t *testing.T) {
 	}
 	body, _ := json.Marshal(domain.Readiness{Harnesses: setupCatalog()})
 	catalog.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("配置 Custom Agent"); err != nil {
@@ -100,6 +101,7 @@ func TestWelcomeAgentConfigurationAndAdmissionStayDeviceScoped(t *testing.T) {
 	}
 	body, _ = json.Marshal(protocol.AgentSetupResult{Ready: true, Catalog: setupCatalog()})
 	accepted.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("添加工作区") || !m.FirstRun {
@@ -120,6 +122,7 @@ func TestWelcomeWorkspaceWaitsForOwningWorkerAndPreservesDraft(t *testing.T) {
 	f.directory = "/Users/remote/red-black-tree"
 	f.directories = []welcomeDirectory{{id: 1, path: "/Users/remote/shared"}}
 	ui := n.NewTester(v.View, 1100, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("下一步"); err != nil {
 		t.Fatal(err)
@@ -134,6 +137,7 @@ func TestWelcomeWorkspaceWaitsForOwningWorkerAndPreservesDraft(t *testing.T) {
 		t.Fatal("created empty session or completed before worker")
 	}
 	job.Apply(m, nil, fmt.Errorf("路径不可用"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !m.FirstRun || f.directory != "/Users/remote/red-black-tree" || !ui.HasText("路径不可用") {
@@ -144,6 +148,7 @@ func TestWelcomeWorkspaceWaitsForOwningWorkerAndPreservesDraft(t *testing.T) {
 	job = welcomeJob(t, c, "workspace.create")
 	body, _ := json.Marshal(domain.Workspace{ID: "created", DeviceID: "B", Name: "算法", Folders: in.Folders})
 	job.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !m.FirstRun || !ui.HasText("导入会话") {
@@ -174,6 +179,7 @@ func TestAbandonedWelcomeWorkspaceCannotStealNavigation(t *testing.T) {
 	m.WorkspaceID = "w"
 	body, _ := json.Marshal(domain.Workspace{ID: "late", DeviceID: "A", Name: "Late"})
 	job.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	if m.WorkspaceID != "w" || m.FirstRun {
 		t.Fatal("late callback stole navigation")
@@ -211,6 +217,7 @@ func TestWelcomeNavigationSlidesWithoutFadingAndRespectsReduceMotion(t *testing.
 		m.Preferences.ReduceMotion = reduced
 		v := New(m, nil, "")
 		ui := n.NewTester(v.View, 1100, 800)
+		v.Sync()
 		ui.Advance(time.Second)
 		ui.Click("通过 SSH 连接")
 		ui.Advance(80 * time.Millisecond)
@@ -247,6 +254,7 @@ func TestSSHAgentAdmissionFailureRemainsVisibleAndSelected(t *testing.T) {
 	v.sshTarget = "remote@air"
 	v.sshSetup.Info = transport.WorkerInfo{DeviceID: "B", Directory: "/worker-state", Worker: "/worker", Minor: 18}
 	ui := n.NewTester(v.View, 1100, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	v.completeSSHDevice()
 	job := welcomeJob(t, c, "$device.complete")
@@ -254,6 +262,7 @@ func TestSSHAgentAdmissionFailureRemainsVisibleAndSelected(t *testing.T) {
 	catalog[0].Installation.Issue = domain.RuntimeAuthenticationExpired
 	body, _ := json.Marshal(protocol.AgentSetupResult{Ready: false, Error: "需要重新登录", Catalog: catalog})
 	job.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("需要重新登录") || !f.agents.catalog[0].Configured {
@@ -283,12 +292,13 @@ func TestSSHSetupBoundsRetainCloseWithManyEnvironmentVariables(t *testing.T) {
 		f.agents.draft.environment = append(f.agents.draft.environment, runtimeEnvironmentDraft{id: i + 1})
 	}
 	ui := n.NewTester(v.View, 850, 600)
+	v.Sync()
 	ui.Advance(time.Second)
 	r, ok := ui.Find("取消添加设备")
 	if !ok || r.Y < 0 || r.Y+r.H > 600 {
 		t.Fatal("modal lost close outside viewport", r, ui.Texts())
 	}
-	ui.Scroll(600, 300, 0, 2000)
+	ui.Scroll(n.Point{X: 600, Y: 300}, 0, 2000)
 	ui.Advance(time.Second)
 	save, ok := ui.Find("保存")
 	if !ok || save.Y < 0 || save.Y+save.H > 600 {
@@ -348,7 +358,7 @@ func TestWelcomeLongModelCatalogKeepsActionsVisibleWhileListScrolls(t *testing.T
 		f.agents = agentEditor(catalog)
 		f.agents.edit(catalog[0])
 		f.agents.tab = "模型"
-		ui := n.NewTester(v.View, size[0], size[1])
+		ui := n.NewTester(v.View, float32(size[0]), float32(size[1]))
 		ui.Advance(time.Second)
 		save, ok := ui.Find("保存")
 		cancel, _ := ui.Find("取消")
@@ -361,10 +371,11 @@ func TestWelcomeLongModelCatalogKeepsActionsVisibleWhileListScrolls(t *testing.T
 		}
 		third, _ := ui.Find("模型：Model 3")
 		fourth, _ := ui.Find("模型：Model 4")
-		if math.Abs(float64(content.H-140)) > 1 || third.Y+third.H > content.Y+content.H || math.Abs(float64(fourth.H-20)) > 1 || math.Abs(float64(fourth.Y+fourth.H-content.Y-content.H)) > 1 {
+		visibleFourthH := min(fourth.Y+fourth.H, content.Y+content.H) - max(fourth.Y, content.Y)
+		if math.Abs(float64(content.H-140)) > 1 || third.Y+third.H > content.Y+content.H || math.Abs(float64(visibleFourthH-20)) > 1 || math.Abs(float64(fourth.Y+visibleFourthH-content.Y-content.H)) > 1 {
 			t.Fatal("catalog should show three full rows and half of the fourth", content, third, fourth)
 		}
-		ui.Scroll(content.X+content.W/2, content.Y+content.H/2, 0, 2400)
+		ui.Scroll(n.Point{X: content.X + content.W/2, Y: content.Y + content.H/2}, 0, 2400)
 		ui.Advance(time.Second)
 		after, _ := ui.Find("保存")
 		last, _ := ui.Find("模型：Model 24")
@@ -394,6 +405,7 @@ func TestWelcomeWorkspaceDefaultsBlankNameAndValidatesInline(t *testing.T) {
 	}
 	f.directory = "/Users/local/my-repo"
 	f.error = ""
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("下一步"); err != nil {
@@ -418,6 +430,7 @@ func TestWelcomeWorkspaceSkipsImportWhenUnsupported(t *testing.T) {
 	f.name = "Project"
 	f.directory = "/Users/remote/project"
 	ui := n.NewTester(v.View, 1100, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	if ui.HasText("导入") {
 		t.Fatal("unsupported import step should not appear in breadcrumb", ui.Texts())
@@ -428,6 +441,7 @@ func TestWelcomeWorkspaceSkipsImportWhenUnsupported(t *testing.T) {
 	job := welcomeJob(t, c, "workspace.create")
 	body, _ := json.Marshal(domain.Workspace{ID: "w-new", DeviceID: "B", Name: "Project", Folders: []string{"/Users/remote/project"}})
 	job.Apply(m, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if m.FirstRun || m.WorkspaceID != "w-new" {

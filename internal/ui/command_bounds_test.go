@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -20,10 +21,11 @@ func TestCommandTitleAndOutputStayInsideTheirColumn(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/dark=%v", name, dark), func(t *testing.T) {
 				v := New(layoutModel(), nil, "")
 				item := domain.Item{ID: "long", Kind: "tool", Presentation: "command", Name: "/bin/zsh -lc '" + strings.Repeat("long command argument ", 60) + "'", Text: output, Final: true, Status: "completed"}
-				ui := n.NewTester(func(c *n.Context) {
-					theme := applyAppearance(c, v.Model.Preferences)
-					n.Column(c).Fill().Background(theme.Background).Children(func() {
-						n.Column(c).Width(420).Padding(12).Gap(8).Label("bounded command column").Children(func() { v.item(c, theme, item) })
+				ui := n.NewTester(func() {
+					theme := applyAppearance(v.Model.Preferences)
+					// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.Background)).Children(func() {
+						n.Column().Style(s.Width(420), s.Padding(12), s.Gap(8)).Label("bounded command column").Children(func() { v.item(theme, item) })
 					})
 				}, 760, 300)
 				ui.SetDark(dark)
@@ -103,13 +105,15 @@ func TestChildAndBackgroundLongCommandsStayInsidePanel(t *testing.T) {
 				d.Work = w
 				d.Items = []domain.WorkItem{{Item: domain.Item{ID: "long-output", Kind: "tool", Presentation: "command", Name: strings.Repeat("long_command_", 100), Text: strings.Repeat("escaped_replace('\\t\\tfile.Path','replacement-value-without-breaks');", 100), Final: true}}}
 				v.Model.WorkDetails[key] = d
-				ui := n.NewTester(func(c *n.Context) {
-					theme := applyAppearance(c, v.Model.Preferences)
-					n.Column(c).Fill().Background(theme.Background).Children(func() {
-						n.Column(c).Width(420).FillHeight().Children(func() { v.sessionWorkDetail(c, theme, kind, v.workPanel(kind), w, 420) })
+				ui := n.NewTester(func() {
+					theme := applyAppearance(v.Model.Preferences)
+					// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.Background)).Children(func() {
+						n.Column().Style(s.Width(420), s.Height(s.Fill)).Children(func() { v.sessionWorkDetail(theme, kind, v.workPanel(kind), w, 420) })
 					})
 				}, 760, 450)
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Advance(time.Second)
 				saveNativeSkillImage(t, ui, fmt.Sprintf("%s-%v.png", kind, dark))
 				im := ui.Image()

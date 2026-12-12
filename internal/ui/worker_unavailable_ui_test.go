@@ -151,6 +151,7 @@ func TestWorkerUnavailableConversationBlockerStrip(t *testing.T) {
 	v.Model.SessionID = "s1"
 
 	ui := n.NewTester(v.View, 1240, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	if !ui.HasText("MacBook Air 执行服务未就绪") {
@@ -179,6 +180,7 @@ func TestWorkerUnavailableSessionLoadingOverlayOffersTerminal(t *testing.T) {
 	v.Model.SessionID = "s1"
 
 	ui := n.NewTester(v.View, 1240, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 
 	if !ui.HasText("MacBook Air 执行服务未就绪") {
@@ -336,6 +338,7 @@ func TestWorkerUnavailableVerificationScreenshots(t *testing.T) {
 		ui.SetDark(dark)
 		ui.SetScale(scale)
 		ui.SetPreferences(n.Preferences{ReduceMotion: true})
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		saveVerifyPNG(t, dir, "device-details-"+themeTag+".png", ui)

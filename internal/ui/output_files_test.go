@@ -21,6 +21,7 @@ func TestToolFileOpensNativeReadOnlyPreviewFromItsOwnRow(t *testing.T) {
 	defer v.Saver.Close()
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.Click("1 次工具调用")
+	v.Sync()
 	ui.Advance(300 * time.Millisecond)
 	ui.Click("生成示例文件")
 	ui.Advance(300 * time.Millisecond)
@@ -36,6 +37,7 @@ func TestToolFileOpensNativeReadOnlyPreviewFromItsOwnRow(t *testing.T) {
 	loaded := *v.attachmentPreview
 	loaded.Loading, loaded.Text, loaded.Error = false, "package hello\n", ""
 	v.attachmentPreview = &loaded
+	v.Sync()
 	ui.Advance(500 * time.Millisecond)
 	if box, ok := ui.Find("文件内容：hello.go"); !ok || box.H > 200 {
 		t.Fatal("missing native text/code reader", ui.Texts())
@@ -54,6 +56,7 @@ func TestImageSaveFailureRemainsVisibleAboveTheImage(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	v.attachmentPreview = &attachmentPreview{Attachment: domain.Attachment{ID: "image", Name: "image.png", MIME: "image/png"}, presence: previewOpening, Source: n.Rect{X: 600, Y: 600, W: 100, H: 200}, Image: n.NewBitmap(image.NewRGBA(image.Rect(0, 0, 100, 200))), SaveError: "无法保存文件"}
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	preview, ok := ui.Find("图片预览内容")
 	message, found := ui.Find("无法保存文件")
@@ -72,6 +75,7 @@ func TestFilePreviewBlendsItsCardContentsBeforeTheLastFrame(t *testing.T) {
 	defer v.Saver.Close()
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.Click("1 次工具调用")
+	v.Sync()
 	ui.Advance(300 * time.Millisecond)
 	ui.Click("生成文件")
 	ui.Advance(300 * time.Millisecond)
@@ -88,6 +92,7 @@ func TestFilePreviewBlendsItsCardContentsBeforeTheLastFrame(t *testing.T) {
 	loaded := *v.attachmentPreview
 	loaded.Loading, loaded.Text, loaded.Error = false, "package result\n", ""
 	v.attachmentPreview = &loaded
+	v.Sync()
 	ui.Frame()
 	if cardCopies() < 2 {
 		t.Fatal("preview loses the compact card contents at its first frame", ui.Texts())

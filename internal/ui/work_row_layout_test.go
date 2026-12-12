@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -31,12 +32,13 @@ func TestWorkRowsDoNotReserveMissingSummarySpace(t *testing.T) {
 					d.Works = works
 					d.Requests = []domain.PendingRequest{{ID: "question", WorkID: "question", Kind: "question", State: "pending", Questions: []domain.Question{{Text: "请选择接下来的检查范围"}}}}
 					v.Model.Details["s"] = d
-					ui := n.NewTester(func(c *n.Context) {
-						theme := applyAppearance(c, v.Model.Preferences)
-						n.Column(c).Fill().Background(theme.Background).Children(func() { v.sessionWorkBody(c, theme, kind, works, width) })
-					}, int(width), 320)
+					ui := n.NewTester(func() {
+						theme := applyAppearance(v.Model.Preferences)
+						n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() { v.sessionWorkBody(theme, kind, works, width) })
+					}, width, 320)
 					ui.SetDark(dark)
 					ui.SetPreferences(n.Preferences{ReduceMotion: true})
+					v.Sync()
 					ui.Advance(time.Second)
 					for i, work := range works {
 						row, ok := ui.Find("查看" + inspectorWorkName(kind) + "：" + work.Title)
@@ -62,6 +64,8 @@ func TestWorkRowsDoNotReserveMissingSummarySpace(t *testing.T) {
 					// A late subagent summary grows its row without moving the title.
 					before, _ := ui.Find(works[0].Title)
 					works[0].Latest = "稍后到达的完成摘要"
+					v.Sync()
+					v.bump(v.signals().orchestrationRev)
 					ui.Frame()
 					ui.Advance(time.Second)
 					grown, _ := ui.Find("查看" + inspectorWorkName(kind) + "：" + works[0].Title)
@@ -73,6 +77,8 @@ func TestWorkRowsDoNotReserveMissingSummarySpace(t *testing.T) {
 						t.Errorf("unexpected late output visibility or row height: %v", grown)
 					}
 					works[0].Latest = ""
+					v.Sync()
+					v.bump(v.signals().orchestrationRev)
 					ui.Frame()
 					ui.Advance(time.Second)
 					shrunk, _ := ui.Find("查看" + inspectorWorkName(kind) + "：" + works[0].Title)
@@ -95,9 +101,9 @@ func TestWorkSummaryHeightChangeKeepsFirstLineStable(t *testing.T) {
 				source = "background"
 			}
 			works := []domain.WorkActivity{{ID: "work", Kind: source, Title: "Review parser · 检查边界", State: "completed"}}
-			ui := n.NewTester(func(c *n.Context) {
-				theme := applyAppearance(c, v.Model.Preferences)
-				n.Column(c).Fill().Background(theme.Background).Children(func() { v.sessionWorkBody(c, theme, kind, works, 380) })
+			ui := n.NewTester(func() {
+				theme := applyAppearance(v.Model.Preferences)
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() { v.sessionWorkBody(theme, kind, works, 380) })
 			}, 380, 180)
 			ui.Advance(time.Second)
 			label := "查看" + inspectorWorkName(kind) + "：" + works[0].Title
@@ -109,6 +115,8 @@ func TestWorkSummaryHeightChangeKeepsFirstLineStable(t *testing.T) {
 			} else {
 				works[0].Latest = "检查通过，稍后到达摘要"
 			}
+			v.Sync()
+			v.bump(v.signals().orchestrationRev)
 			ui.Frame()
 			ui.Advance(60 * time.Millisecond)
 			middle, _ := ui.Find(label)
@@ -120,6 +128,8 @@ func TestWorkSummaryHeightChangeKeepsFirstLineStable(t *testing.T) {
 			d.Requests = nil
 			v.Model.Details["s"] = d
 			works[0].Latest = ""
+			v.Sync()
+			v.bump(v.signals().orchestrationRev)
 			ui.Frame()
 			ui.Advance(60 * time.Millisecond)
 			middle, _ = ui.Find(label)

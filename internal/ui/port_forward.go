@@ -103,12 +103,14 @@ func (v *View) submitPortForward(d *portForwardDraft) {
 		cancel()
 		if err != nil {
 			d.error = err.Error()
+			v.bump(v.signals().overlayRev)
 			return
 		}
 		v.portForward = nil
 		var item portforward.Mapping
 		json.Unmarshal(body, &item)
 		v.revealForward(item.ID)
+		v.bump(v.signals().overlayRev)
 	}}) {
 		cancel()
 		d.busy = false
@@ -324,13 +326,15 @@ func (v *View) quickPorts(t *n.Theme) {
 				} else {
 					destination = n.Row().Key("forward-destination").Label("端口转发：" + item.LocalAddress())
 				}
-				destination.Style(s.Grow(1), s.MinWidth(0), s.Height(36)).Tooltip(title + "\n" + item.Name + "\n" + item.Error).Children(func() {
-					n.Column().Style(s.Width(s.Fill)).Children(func() {
+				destination.Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Height(36)).Tooltip(title + "\n" + item.Name + "\n" + item.Error).Children(func() {
+					n.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Shrink(1)).Children(func() {
 						n.Text(title).Style(s.FontSize(12), s.FixedLineHeight(18), s.SingleLine(true), s.Ellipsis("…"), s.Width(s.Fill))
 						n.Text(detail).Style(s.FontSize(11), s.FixedLineHeight(16), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.Width(s.Fill))
 					})
 				})
 				destination.ContextMenu(func(menu *n.Menu) {
+					v.quickUI().menuOpen = true
+					v.quickUI().menuEvent = true
 					menu.Item("打开").Disabled(item.State != "available").OnClick(func() {
 						v.forwardAction("open", item, openForwardURL)
 					})
@@ -360,7 +364,7 @@ func (v *View) quickPorts(t *n.Theme) {
 						v.forwardAction("retry", item, nil)
 					})
 				}
-				iconButton(closeIcon, "关闭转发："+item.Name+" · "+strconv.Itoa(item.LocalPort)).Style(s.AlignSelf(s.Center)).Disabled(item.State == "closing").OnClick(func() {
+				iconButton(closeIcon, "关闭转发："+item.Name+" · "+strconv.Itoa(item.LocalPort)).Style(s.NoShrink(true), s.AlignSelf(s.Center)).Disabled(item.State == "closing").OnClick(func() {
 					v.forwardAction("close", item, nil)
 				})
 			})

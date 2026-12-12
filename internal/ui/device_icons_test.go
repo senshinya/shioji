@@ -16,6 +16,7 @@ func TestDeviceIconItselfOpensMenuAndChangesExistingDevice(t *testing.T) {
 	v.devices = true
 	v.deviceSelected = "air"
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("设备图标"); err != nil {
 		t.Fatal(err)
@@ -51,6 +52,7 @@ func TestDeviceIconPaletteContainsOnlyFiveCompactIcons(t *testing.T) {
 	v.devices = true
 	v.deviceSelected = "air"
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	ui.Click("设备图标")
 	ui.Advance(time.Second)
@@ -90,6 +92,7 @@ func TestCollectionDeviceRowSelectsDeviceWithoutNestedIconMenu(t *testing.T) {
 	v.devices = true
 	v.deviceSelected = "local"
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if _, ok := ui.Find("设备图标：MacBook Air"); ok {
 		t.Fatal("sidebar row still exposes nested icon picker button")
@@ -110,6 +113,7 @@ func TestAddingDeviceIconStaysInDraftUntilAccepted(t *testing.T) {
 	v.deviceSelected = "local"
 	v.beginWelcomeSSH()
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("添加设备图标"); err != nil {
 		t.Fatal(err)
@@ -152,6 +156,7 @@ func TestTailnetRegisteredNameRemainsSeparateFromDisplayAlias(t *testing.T) {
 	v.devices = true
 	v.deviceSelected = "tailnet"
 	ui := n.NewTester(v.View, 1240, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("控制机") || !ui.HasText("shioji-node") {
 		t.Fatal("local alias and registered name not separated", ui.Texts())
@@ -166,6 +171,7 @@ func TestTailnetRegisteredNameRemainsSeparateFromDisplayAlias(t *testing.T) {
 	if err := m.RenameDevice(m.Connections[0].ID, "家中 Air"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if m.Tailnet.Peers[0].Name != "mba-registered" || !ui.HasText("家中 Air") || !ui.HasText("mba-registered") {
@@ -186,16 +192,17 @@ func TestDeviceIconsNativeAppearance(t *testing.T) {
 		v.deviceSelected = "air"
 		ui := n.NewTester(v.View, 1240, 820)
 		ui.SetDark(dark)
+		v.Sync()
 		ui.Advance(time.Second)
 		saveNativeSkillImage(t, ui, "device-icons-detail-"+theme+".png")
 		ui.Click("设备图标")
-		ui.Move(5, 100)
+		ui.MoveTo(n.Point{X: 5, Y: 100})
 		ui.Advance(time.Second)
 		saveNativeSkillImage(t, ui, "device-icons-menu-"+theme+".png")
 		ui.Click("手机")
 		ui.Advance(time.Second)
-		ui.SetSize(850, 720)
-		ui.Move(5, 100)
+		ui.Resize(850, 720)
+		ui.MoveTo(n.Point{X: 5, Y: 100})
 		ui.Advance(time.Second)
 		saveNativeSkillImage(t, ui, "device-icons-narrow-"+theme+".png")
 		m2 := deviceUIModel()
@@ -207,7 +214,7 @@ func TestDeviceIconsNativeAppearance(t *testing.T) {
 		adding.SetDark(dark)
 		adding.Advance(time.Second)
 		adding.Click("添加设备图标")
-		adding.Move(5, 100)
+		adding.MoveTo(n.Point{X: 5, Y: 100})
 		adding.Advance(time.Second)
 		saveNativeSkillImage(t, adding, "device-icons-add-"+theme+".png")
 	}

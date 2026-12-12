@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/app"
@@ -27,6 +28,7 @@ func TestArchiveMenuOpensFullListAndDirectHistoryPreservesDraft(t *testing.T) {
 	if err := ui.Click("归档"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("归档工作区列") || !ui.HasText("1 个会话") {
 		t.Fatal("full archive list not shown", ui.Texts())
@@ -65,10 +67,11 @@ func TestArchiveLastRowRemainsReachableAfterResize(t *testing.T) {
 			ID: fmt.Sprintf("archive-%d", i), WorkspaceID: "w", Title: fmt.Sprintf("归档会话 %02d", i), Archived: true,
 		})
 	}
+	v.Sync()
 	ui.SetDark(true)
 	for _, size := range []struct{ width, height int }{{1240, 806}, {1240, 760}, {850, 600}} {
 		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
-			ui.SetSize(size.width, size.height)
+			ui.Resize(float32(size.width), float32(size.height))
 			ui.Advance(time.Second)
 			heading, ok := ui.Find("已归档")
 			if !ok || heading.Y != 24 {
@@ -78,8 +81,8 @@ func TestArchiveLastRowRemainsReachableAfterResize(t *testing.T) {
 			if !ok {
 				t.Fatal("archive list is missing")
 			}
-			ui.Scroll(list.X+100, list.Y+40, 0, -2000)
-			ui.Scroll(list.X+100, list.Y+40, 0, 2000)
+			ui.Scroll(n.Point{X: list.X + 100, Y: list.Y + 40}, 0, -2000)
+			ui.Scroll(n.Point{X: list.X + 100, Y: list.Y + 40}, 0, 2000)
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("archive-bottom-%d.png", size.height))
 			row, ok := ui.Find("查看归档会话：归档会话 14")
@@ -97,7 +100,8 @@ func TestArchiveDeleteConfirmationTargetsStableObjectAndRestoresFailure(t *testi
 	if !ok {
 		t.Fatal("missing archive row")
 	}
-	ui.Move(r.X+20, r.Y+r.H/2)
+	ui.MoveTo(n.Point{X: r.X + 20, Y: r.Y + r.H/2})
+	v.Sync()
 	ui.Frame()
 	if err := ui.Click("彻底删除会话：Layout"); err != nil {
 		t.Fatal(err)
@@ -111,7 +115,7 @@ func TestArchiveDeleteConfirmationTargetsStableObjectAndRestoresFailure(t *testi
 	if len(v.Model.Snapshot.Sessions) != 1 {
 		t.Fatal("cancel deleted session")
 	}
-	ui.Move(r.X+20, r.Y+r.H/2)
+	ui.MoveTo(n.Point{X: r.X + 20, Y: r.Y + r.H/2})
 	ui.Frame()
 	ui.Click("彻底删除会话：Layout")
 	ui.Advance(time.Second)
@@ -132,6 +136,7 @@ func TestArchiveDeleteConfirmationTargetsStableObjectAndRestoresFailure(t *testi
 		t.Fatal("delete did not capture revision", in)
 	}
 	job.Apply(v.Model, nil, errors.New("revision changed"))
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("revision changed") {
 		t.Fatal("failed deletion hid confirmation error")
@@ -151,6 +156,7 @@ func TestArchiveDeleteConfirmationTargetsStableObjectAndRestoresFailure(t *testi
 	if len(v.Model.Snapshot.Sessions) != 0 {
 		t.Fatalf("receipt did not remove session: job=%s body=%s dialog=%+v", job.Method, body, v.archive.deletion)
 	}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if len(v.Model.Snapshot.Sessions) != 0 || !ui.HasText("没有已归档的会话") || v.Model.Drafts["home"] != "keep home" {
@@ -164,6 +170,7 @@ func TestArchivedWorkspaceDrilldownAndSearchKeepAllRows(t *testing.T) {
 	for i := 0; i < 75; i++ {
 		v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, domain.Session{ID: fmt.Sprint("old-", i), WorkspaceID: "old", Title: fmt.Sprint("历史会话 ", i), Status: "completed"})
 	}
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("76 个会话") {
 		t.Fatal("global archive truncated", ui.Texts())
@@ -201,6 +208,7 @@ func TestArchiveSettingUsesFourChoicesAndPersistsNever(t *testing.T) {
 	if err := ui.Click("对话"); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Advance(200 * time.Millisecond)
 	if err := ui.Click("设置归档保留期 · 这台 Mac"); err != nil {
 		t.Fatal(err)
@@ -222,6 +230,8 @@ func TestArchiveSettingUsesFourChoicesAndPersistsNever(t *testing.T) {
 	if err := m.ApplyEvent(domain.Event{Sequence: 1, Type: "archive.policy", ArchivePolicy: policy}); err != nil {
 		t.Fatal(err)
 	}
+	s.Sync()
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("永久保留") || ui.HasText("待同步") {
@@ -250,14 +260,16 @@ func TestArchiveRetentionChangesOnlySelectedDevice(t *testing.T) {
 				}}
 			}
 			s := NewSettings(v)
-			ui := n.NewTester(s.View, size.width, size.height)
+			ui := n.NewTester(s.View, float32(size.width), float32(size.height))
 			ui.SetDark(size.dark)
 			v.OpenSettings = func() {}
+			v.Sync()
 			main.Frame()
 			main.Advance(time.Second)
 			if err := main.Click("归档保留设置"); err != nil {
 				t.Fatal(err)
 			}
+			s.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("archive-retention-%d.png", size.width))
@@ -280,6 +292,8 @@ func TestArchiveRetentionChangesOnlySelectedDevice(t *testing.T) {
 			}
 			body, _ := json.Marshal(domain.ArchivePolicy{DeviceID: "work-mac", Days: 14, Revision: 3})
 			m.ApplyDeviceUpdate("work", func(p *app.Model) { jobs[0].Apply(p, body, nil) })
+			s.Sync()
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if size.width == 760 {
@@ -289,9 +303,12 @@ func TestArchiveRetentionChangesOnlySelectedDevice(t *testing.T) {
 				t.Fatalf("mixed policies lack device-specific values: %v", ui.Texts())
 			}
 			m.DeviceStates["mini"].Connected = false
+			s.Sync()
+			ui.Frame()
 			if err := ui.Click("设置归档保留期 · MacMini at Home"); err != nil {
 				t.Fatal(err)
 			}
+			v.Sync()
 			ui.Advance(time.Second)
 			if err := ui.Click("30 天"); err != nil {
 				t.Fatal(err)
@@ -314,8 +331,9 @@ func TestArchiveColumnsShareStableNativeBaselines(t *testing.T) {
 				for i, title := range []string{"check gyp", "design", "中文工作区", "English 与中文"} {
 					v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, domain.Session{ID: fmt.Sprint(i), WorkspaceID: "w", Title: title, Archived: true, Status: "completed"})
 				}
-				ui := n.NewTester(v.View, width, 820)
+				ui := n.NewTester(v.View, float32(width), 820)
 				ui.SetDark(dark)
+				v.Sync()
 				ui.Advance(time.Second)
 				header, _ := ui.Find("归档工作区列")
 				var firstX float32
@@ -335,7 +353,7 @@ func TestArchiveColumnsShareStableNativeBaselines(t *testing.T) {
 						t.Fatal("archive columns drifted", title, name, metadata, header)
 					}
 					baseline := func(r n.Rect, size float32, label string) float32 {
-						line := n.ShapeText(label, n.Font{Family: "system-ui", Size: size}, 0).Lines()[0]
+						line := n.ShapeText(label, style.Of(style.Font("system-ui"), style.FontSize(size)), 0).Lines[0]
 						return r.Y + (20-line.Ascent-line.Descent)/2 + line.Ascent
 					}
 					if delta := baseline(name, 13, title) - baseline(metadata, 12, "Example"); math.Abs(float64(delta)) > 1 {
@@ -350,6 +368,7 @@ func TestArchiveColumnsShareStableNativeBaselines(t *testing.T) {
 func TestArchivePageLeavesForWorkspaceSettings(t *testing.T) {
 	v, ui := archiveViewFixture()
 	v.editWorkspace(v.Model.Snapshot.Workspaces[0])
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("1 个会话") || !ui.HasText("工作区名称") {

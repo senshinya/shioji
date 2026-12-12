@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"errors"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"shioji/internal/app"
@@ -20,9 +21,11 @@ func TestDeviceAgentMCPIsIndependentConfigurationTab(t *testing.T) {
 	info.Capabilities.ToolServices = true
 	e := agentEditor([]domain.HarnessInfo{info})
 	e.edit(info)
-	ui := n.NewTester(func(c *n.Context) {
-		n.Column(c).Width(700).Height(600).Children(func() { v.agentConfiguration(c, c.Theme(), "local", true, e, info, false, func() {}) })
+	ui := n.NewTester(func() {
+		c := n.Current()
+		n.Column().Style(s.Width(700), s.Height(600)).Children(func() { v.agentConfiguration(c.Theme(), "local", true, e, info, false, func() {}) })
 	}, 850, 800)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("MCP"); err != nil {
 		t.Fatal("missing independent MCP tab", err, ui.Texts())
@@ -42,6 +45,7 @@ func TestToolSaveReturnsBeforeRefreshAndKeepsRecoveryVisible(t *testing.T) {
 	service := domain.ToolService{ID: "files", Name: "Files", Editable: true, State: domain.ToolServiceReady, Configuration: &domain.ToolServiceConfiguration{Name: "files", Transport: "command", Enabled: true, Command: "files"}}
 	body, _ := json.Marshal(domain.ToolServiceCatalog{CanAdd: true, CanRefresh: true, Revision: "one", Services: []domain.ToolService{service}})
 	welcomeJob(t, v.Controller, "runtime.tools.list").Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("编辑 MCP：Files"); err != nil {
@@ -57,12 +61,14 @@ func TestToolSaveReturnsBeforeRefreshAndKeepsRecoveryVisible(t *testing.T) {
 	welcomeJob(t, v.Controller, "runtime.tools.change").Apply(v.Model, body, nil)
 	check := welcomeJob(t, v.Controller, "runtime.tools.refresh")
 	oldCheck.Apply(v.Model, nil, errors.New("pre-save check failed"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("MCP 执行命令") || !ui.HasText("已保存，正在检查连接") {
 		t.Fatal("confirmed save still waits in the editor", ui.Texts())
 	}
 	check.Apply(v.Model, nil, errors.New("offline"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("配置已保存，连接检查未完成，请刷新核对") {
@@ -79,6 +85,7 @@ func TestToolSaveReturnsBeforeRefreshAndKeepsRecoveryVisible(t *testing.T) {
 	refresh := welcomeJob(t, v.Controller, "runtime.tools.refresh")
 	body, _ = json.Marshal(domain.ToolServiceCatalog{CanAdd: true, CanRefresh: true, Revision: "two", Services: []domain.ToolService{service}})
 	refresh.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("编辑 MCP：Files"); err != nil {
@@ -93,6 +100,7 @@ func TestToolEditorSavesTypedArgumentsAndRetainsPrivateValues(t *testing.T) {
 	service := domain.ToolService{ID: "opaque/service", Name: "Files", Editable: true, Transport: "command", State: domain.ToolServiceReady, Configuration: &domain.ToolServiceConfiguration{Name: "files", Transport: "command", Enabled: true, Command: "mcp-files", Arguments: []string{"a value with spaces"}, Environment: []domain.ToolServiceValue{{Name: "TOKEN", Retained: true}}}}
 	body, _ := json.Marshal(domain.ToolServiceCatalog{CanAdd: true, CanRefresh: true, Revision: "revision-one", Services: []domain.ToolService{service}})
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("编辑 MCP：Files"); err != nil {
@@ -124,6 +132,7 @@ func TestToolEditorSavesTypedArgumentsAndRetainsPrivateValues(t *testing.T) {
 	}
 	body, _ = json.Marshal(domain.ToolServiceChangeResult{Saved: true})
 	job.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("正在检查连接") {
 		t.Fatal("save does not hand off to connection check", ui.Texts())
@@ -131,6 +140,7 @@ func TestToolEditorSavesTypedArgumentsAndRetainsPrivateValues(t *testing.T) {
 	refresh := welcomeJob(t, v.Controller, "runtime.tools.refresh")
 	body, _ = json.Marshal(domain.ToolServiceCatalog{CanAdd: true, Revision: "revision-two", Services: []domain.ToolService{service}})
 	refresh.Apply(v.Model, body, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("已保存，下轮生效") || ui.HasText("MCP 执行命令") {
@@ -146,6 +156,7 @@ func TestNativeFileMCPReportsSavedConfigurationWithoutClaimingRuntimeAdoption(t 
 	catalog := domain.ToolServiceCatalog{CanAdd: true, BasicEditing: true, Revision: "one", Services: []domain.ToolService{service}}
 	data, _ := json.Marshal(catalog)
 	welcomeJob(t, v.Controller, "runtime.tools.list").Apply(v.Model, data, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	feedbackClick(t, ui, "编辑 MCP：Native")
@@ -163,6 +174,7 @@ func TestNativeFileMCPReportsSavedConfigurationWithoutClaimingRuntimeAdoption(t 
 	catalog.Revision = "two"
 	data, _ = json.Marshal(catalog)
 	welcomeJob(t, v.Controller, "runtime.tools.list").Apply(v.Model, data, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("已保存到设备配置，当前会话生效状态未知") {

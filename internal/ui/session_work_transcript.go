@@ -90,7 +90,7 @@ func (v *View) projectChildWorkRows(w domain.WorkActivity, u *workDetailUI, entr
 		u.toolMotions = map[string]*toolDisclosureMotion{}
 	}
 	now := c.Now()
-	reduce := c.Preferences().ReduceMotion
+	reduce := n.Untrack(c.Preferences).ReduceMotion
 	rows := make([]childTranscriptRow, 0, len(raw)+2*len(spans)+1)
 	delegatedLive := false
 	for i := 0; i < len(raw); {
@@ -331,7 +331,7 @@ func (v *View) childToolGroupTitle(t *n.Theme, w domain.WorkActivity, u *workDet
 			if ridingDisclose && phase != "" {
 				tailW := v.singleLineTextWidth(phase, font) + toolSummaryGap
 				if w.StartedAt != nil && !w.StartedAt.IsZero() {
-					clockFont := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
+					clockFont := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
 					tailW += 6 + v.singleLineTextWidth(elapsedActivityLabel(*w.StartedAt, c.Now()), clockFont)
 				}
 				discloseTailSpacer = tailW * (1 - row.toolReveal)
@@ -339,7 +339,7 @@ func (v *View) childToolGroupTitle(t *n.Theme, w domain.WorkActivity, u *workDet
 				v.toolProgressCaption(t, phase, w.StartedAt, inline, true)
 			}
 			angle := -90 * (1 - row.toolReveal)
-			if c.Preferences().ReduceMotion {
+			if n.Untrack(c.Preferences).ReduceMotion {
 				angle = -90
 				if opened {
 					angle = 0
@@ -413,12 +413,13 @@ func (v *View) childCommandItem(t *n.Theme, workID string, item domain.Item, tit
 		key := v.commandOutputKey(item.ID, workID)
 		display := conversationui.CommandOutputTextFor(item, titleInfo)
 		hasBody := commandHasBodyText(item, display)
-		heading := v.activityHeading(t, item, v.Model.Collapsed[key], hasBody, titleInfo)
+		openSig := v.disclosureOpenSig(key, hasBody && !v.Model.Collapsed[key])
+		heading := v.activityHeadingReactive(t, item, openSig, hasBody, titleInfo)
 		if hasBody {
 			heading.OnClick(func() {
 				v.Model.Collapsed[key] = !v.Model.Collapsed[key]
+				v.setDisclosureOpen(key, hasBody && !v.Model.Collapsed[key])
 				v.Sync()
-				v.bump(v.signals().orchestrationRev)
 			})
 		}
 		v.commandOutputForWork(t, item, heading, workID, display, hasBody)
@@ -447,7 +448,7 @@ func (v *View) childWorkEntry(t *n.Theme, w domain.WorkActivity, u *workDetailUI
 		return
 	}
 	stream := u.streams[item.ID]
-	if item.Kind == "assistant" && stream != nil && stream.live() && !c.Preferences().ReduceMotion && c.Now().Before(stream.revealAfter) {
+	if item.Kind == "assistant" && stream != nil && stream.live() && !n.Untrack(c.Preferences).ReduceMotion && c.Now().Before(stream.revealAfter) {
 		cancel := c.After(stream.revealAfter.Sub(c.Now()), func() {
 			v.bump(v.signals().orchestrationRev)
 		})
@@ -478,8 +479,8 @@ func (v *View) childWorkEntry(t *n.Theme, w domain.WorkActivity, u *workDetailUI
 			if stream != nil {
 				stream.mount()
 			}
-			opts := u.markdown
-			if c.Preferences().ReduceMotion || stream == nil || !stream.live() {
+			opts := cloneMarkdownOptions(&u.markdown)
+			if n.Untrack(c.Preferences).ReduceMotion || stream == nil || !stream.live() {
 				opts.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 			} else {
 				opts.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true}
@@ -701,7 +702,7 @@ func (v *View) childReplyFooter(t *n.Theme, w domain.WorkActivity, itemID, copyT
 func (v *View) childReturnToLatest(t *n.Theme, w domain.WorkActivity, u *workDetailUI, liveWork bool, animation n.Animation) {
 	c := n.Current()
 	motionAttr := fadeStyle(160 * time.Millisecond)
-	if !c.Preferences().ReduceMotion {
+	if !n.Untrack(c.Preferences).ReduceMotion {
 		motionAttr = liftFadeStyle(160*time.Millisecond, 160*time.Millisecond, 4, 4)
 	}
 	n.Column().Key("child-return-to-latest-slot").Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(8), s.Align(s.Center)).PassThrough(true).Children(func() {

@@ -27,12 +27,14 @@ func TestExistingSessionSendSettlesAtNaturalEnd(t *testing.T) {
 					d.Items = append(d.Items, domain.Item{ID: fmt.Sprint("earlier-", i), Kind: "assistant", Text: strings.Repeat("Earlier conversation. ", 8), Final: true})
 				}
 				v.Model.Details["s"] = d
+				v.Sync()
 				ui.Frame()
 				ui.Advance(time.Second)
 				if eventFirst {
 					in := job.Input.(domain.Submission)
 					op := domain.Operation{ID: in.OperationID, SessionID: "s", State: "confirmed"}
 					v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "submission", SessionID: "s", Operation: &op, Item: &domain.Item{ID: "input:" + in.OperationID, TurnID: "new", Kind: "user", Text: in.Text, Final: true}})
+					v.Sync()
 					ui.Frame()
 					ui.Advance(700 * time.Millisecond)
 					acceptSend(t, v, job, false)
@@ -47,7 +49,7 @@ func TestExistingSessionSendSettlesAtNaturalEnd(t *testing.T) {
 				if !ok || message.Y < 200 || message.Y+message.H > dock.Y || !v.lists["s"].AtEnd() {
 					t.Fatalf("existing conversation retains artificial top space: message=%+v dock=%+v", message, dock)
 				}
-				ui.Scroll(800, 350, 0, -1)
+				ui.Scroll(n.Point{X: 800, Y: 350}, 0, -1)
 				ui.Frame()
 				ui.Advance(400 * time.Millisecond)
 				after, ok := ui.Find("Explain a tree rotation.")
@@ -140,6 +142,7 @@ func TestFollowUpAfterFirstReplySettlesAboveTheComposer(t *testing.T) {
 	}
 	v.Model.Details[id] = detail
 	feedbackJob(t, v, "git.status").Apply(v.Model, []byte(`{}`), nil)
+	v.Sync()
 	ui.Frame()
 
 	detail.Items = append(detail.Items, domain.Item{ID: "first-reply", TurnID: "first-turn", Kind: "assistant", Text: "上一轮回复已结束。", Final: true})
@@ -151,6 +154,7 @@ func TestFollowUpAfterFirstReplySettlesAboveTheComposer(t *testing.T) {
 			v.Model.Snapshot.Sessions[i] = detail.Session
 		}
 	}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(10 * time.Second)
 

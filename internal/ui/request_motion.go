@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
 	"shioji/internal/domain"
 )
 
@@ -42,7 +44,7 @@ func approvalPresentation(r domain.PendingRequest, items []domain.Item) domain.P
 }
 
 func (p requestPage) key() string {
-	if p.question >= 0 {
+	if p.question >= 0 && p.question < len(p.request.Questions) {
 		return p.request.ID + "/" + p.request.Questions[p.question].ID
 	}
 	return p.request.ID
@@ -92,13 +94,49 @@ type requestStatusMotion struct {
 	started       time.Time
 }
 
-func (v *View) requestStatusProgress(statusFn func() string) func() float32 {
+var requestStatusTracker struct {
+	mu      sync.Mutex
+	byModel map[*app.Model]map[string]requestStatusMotion
+}
+
+func (v *View) recordRequestStatus(key, status, epoch string) (requestStatusMotion, bool) {
+	if v == nil || v.Model == nil || key == "" {
+		return requestStatusMotion{}, false
+	}
+	requestStatusTracker.mu.Lock()
+	defer requestStatusTracker.mu.Unlock()
+	if requestStatusTracker.byModel == nil {
+		requestStatusTracker.byModel = make(map[*app.Model]map[string]requestStatusMotion)
+	}
+	if len(requestStatusTracker.byModel) > 64 {
+		clear(requestStatusTracker.byModel)
+	}
+	m := requestStatusTracker.byModel[v.Model]
+	if m == nil {
+		m = make(map[string]requestStatusMotion)
+		requestStatusTracker.byModel[v.Model] = m
+	}
+	prev, ok := m[key]
+	m[key] = requestStatusMotion{status: status, epoch: epoch}
+	return prev, ok
+}
+
+func (v *View) requestStatusProgress(key string, statusFn func() string) func() float32 {
 	c := n.Current()
 	epoch := v.Model.ConnectionEpoch
 	lastStatus := statusFn()
-	progAnim := n.NewAnimated(float32(1), n.Animation{Duration: receiptEntranceDuration, Ease: n.EaseOut})
+	prev, seen := v.recordRequestStatus(key, lastStatus, epoch)
+	initial := float32(1)
+	if seen && prev.epoch == epoch && prev.status != lastStatus && lastStatus != "" && !n.Untrack(c.Preferences).ReduceMotion {
+		initial = 0
+	}
+	progAnim := n.NewAnimated(initial, n.Animation{Duration: receiptEntranceDuration, Ease: n.EaseOut})
+	if initial == 0 {
+		progAnim.Animate(1, n.Animation{Duration: receiptEntranceDuration, Ease: n.EaseOut})
+	}
 	n.Watch(statusFn, func(next, _ string) {
 		curEpoch := v.Model.ConnectionEpoch
+		v.recordRequestStatus(key, next, curEpoch)
 		if next == "" || curEpoch != epoch || c.Preferences().ReduceMotion {
 			epoch = curEpoch
 			lastStatus = next
@@ -123,12 +161,15 @@ func requestStatusText(text n.Element, progress func() float32) {
 
 func (v *View) pendingBody(
 	t *n.Theme,
+	heightAnim *n.Animated,
+	presenceAnim *n.Animated,
+	bodyMeasured *n.Signal[bool],
 	currentFn func() (requestPage, int),
 	expandedOptions map[string]bool,
 	expandedRev *n.Signal[uint64],
 	collapsedFn func() bool,
 	enteringFn func() bool,
-) func() float32 {
+) {
 	c := n.Current()
 	sig := v.signals()
 
@@ -139,14 +180,23 @@ func (v *View) pendingBody(
 	lastIndex := initIndex
 	measuredH := n.NewSignal(float32(0))
 	slideAnim := n.NewAnimated(float32(1), motionAnimation(240*time.Millisecond))
-	heightAnim := n.NewAnimated(float32(0), motionAnimation(240*time.Millisecond))
 	immediateFirst := v.dockHeight == 0 || enteringFn()
+	pendingSlide := false
+
+	useAuto := func() bool {
+		return immediateFirst && !bodyMeasured.Get() && !collapsedFn() && presenceAnim.Get() >= 0.999
+	}
 
 	var frame n.Element
 	frame = n.Column().Ref(&frame).Key("request-body").Style(
 		style.Width(style.Fill),
 		style.Overflow(style.Clip),
-		style.Height(func() style.Length { return style.Px(heightAnim.Get()) }),
+		style.Height(func() style.Length {
+			if useAuto() {
+				return style.Auto
+			}
+			return style.Px(heightAnim.Get())
+		}),
 	).Label("请求内容区域").IgnoreInput(collapsedFn).Disabled(collapsedFn)
 
 	n.Watch(func() string {
@@ -164,11 +214,12 @@ func (v *View) pendingBody(
 			activePageSig.Set(p)
 			lastIndex = idx
 			if c.Preferences().ReduceMotion {
+				pendingSlide = false
 				slideAnim.Jump(1)
 				prevPageSig.Set(requestPage{})
 			} else {
+				pendingSlide = true
 				slideAnim.Jump(0)
-				slideAnim.Animate(1, motionAnimation(240*time.Millisecond))
 			}
 		} else {
 			lastIndex = idx
@@ -176,7 +227,7 @@ func (v *View) pendingBody(
 	})
 
 	n.Watch(func() bool { return slideAnim.Settled() && slideAnim.Get() >= 0.999 }, func(done, _ bool) {
-		if done && prevPageSig.Peek().key() != "" {
+		if done && !pendingSlide && prevPageSig.Peek().key() != "" {
 			prevPageSig.Set(requestPage{})
 		}
 	})
@@ -186,14 +237,21 @@ func (v *View) pendingBody(
 		if collapsedFn() {
 			target = 0
 		}
-		if immediateFirst && heightAnim.Peek() == 0 && target > 0 && !collapsedFn() {
+		if immediateFirst && !bodyMeasured.Peek() && target > 0 {
 			immediateFirst = false
-			heightAnim.Jump(target)
-		} else {
-			heightAnim.Animate(target, motionAnimation(240*time.Millisecond))
+			bodyMeasured.Set(true)
+			if !collapsedFn() {
+				heightAnim.Jump(target)
+				return
+			}
 		}
+		heightAnim.Animate(target, motionAnimation(240*time.Millisecond))
 	}
-	n.Watch(measuredH.Get, func(_, _ float32) { updateTargetHeight() })
+	n.Watch(measuredH.Get, func(_, _ float32) {
+		if !pendingSlide {
+			updateTargetHeight()
+		}
+	})
 	n.Watch(collapsedFn, func(_, _ bool) { updateTargetHeight() })
 
 	distanceOf := func() float32 {
@@ -287,9 +345,25 @@ func (v *View) pendingBody(
 			})
 		})
 		if !old {
-			content.DrawOver(func(_ *n.Painter, r n.Rect) {
-				if r.H > 0 && math.Abs(float64(r.H-measuredH.Peek())) > .5 {
-					measuredH.Set(r.H)
+			contentSize := content.Size()
+			n.Watch(contentSize.Get, func(sz, _ n.Size) {
+				if sz.Height <= 0 {
+					return
+				}
+				if pendingSlide && page.key() == activePageSig.Peek().key() {
+					pendingSlide = false
+					measuredH.Set(sz.Height)
+					anim := motionAnimation(240 * time.Millisecond)
+					slideAnim.Animate(1, anim)
+					target := sz.Height
+					if collapsedFn() {
+						target = 0
+					}
+					heightAnim.Animate(target, anim)
+					return
+				}
+				if math.Abs(float64(sz.Height-measuredH.Peek())) > .5 {
+					measuredH.Set(sz.Height)
 				}
 			})
 		}
@@ -307,8 +381,6 @@ func (v *View) pendingBody(
 			}
 		})
 	})
-
-	return heightAnim.Get
 }
 
 // Keep the keyed card mounted while its actual dock height closes. Snapshot
@@ -390,7 +462,7 @@ func (v *View) pending(t *n.Theme, detail domain.SessionDetail) {
 		expandedRev := n.NewSignal(uint64(0))
 		activeSig := n.NewSignal(len(initPages) > 0)
 
-		reduceMotion := c.Preferences().ReduceMotion
+		reduceMotion := n.Untrack(c.Preferences).ReduceMotion
 		presenceMotion := n.Animation{Duration: 320 * time.Millisecond, Ease: n.CubicBezier(.2, 0, 0, 1)}
 		if reduceMotion {
 			presenceMotion = n.Animation{}
@@ -408,6 +480,8 @@ func (v *View) pending(t *n.Theme, detail domain.SessionDetail) {
 			initPad = processingPanelFoldedDisclosureInset
 		}
 		paddingAnim := n.NewAnimated(initPad, motionAnimation(240*time.Millisecond))
+		heightAnim := n.NewAnimated(float32(0), motionAnimation(240*time.Millisecond))
+		bodyMeasured := n.NewSignal(false)
 
 		var noticeCancel func()
 		stopNoticeTimer := func() {
@@ -519,7 +593,9 @@ func (v *View) pending(t *n.Theme, detail domain.SessionDetail) {
 			stateRev.Set(stateRev.Peek() + 1)
 		}
 
-		n.Watch(sig.requestsRev.Get, func(_, _ uint64) { syncState() })
+		n.Watch(func() uint64 {
+			return sig.requestsRev.Get() + v.transcriptRev(sid).Get()
+		}, func(_, _ uint64) { syncState() })
 		n.Watch(func() bool {
 			return noticeWidthAnim.Settled() && noticeWidthAnim.Get() <= 0.001
 		}, func(done, _ bool) {
@@ -543,11 +619,12 @@ func (v *View) pending(t *n.Theme, detail domain.SessionDetail) {
 			if hid && !activeSig.Peek() {
 				state.pages = nil
 				state.presence = requestCardHidden
+				heightAnim.Jump(0)
+				bodyMeasured.Set(false)
 				stateRev.Set(stateRev.Peek() + 1)
 			}
 		})
 
-		bodyHeightFn := func() float32 { return 0 }
 		card := processingPanelSurface(
 			n.Column().Key("pending:"+sid).Style(style.Width(style.Fill), style.MaxWidth(768)).Label("待处理请求卡片"),
 			t,
@@ -577,7 +654,10 @@ func (v *View) pending(t *n.Theme, detail domain.SessionDetail) {
 					if len(state.pages) == 0 || isHidden() {
 						return style.Px(0)
 					}
-					return style.Px((2*processingPanelBorder + processingPanelHeadingRow + 2*paddingAnim.Get() + bodyHeightFn()) * presenceAnim.Get())
+					if !bodyMeasured.Get() && !v.Model.Collapsed[sid] && presenceAnim.Get() >= 0.999 {
+						return style.Auto
+					}
+					return style.Px((2*processingPanelBorder + processingPanelHeadingRow + 2*paddingAnim.Get() + heightAnim.Get()) * presenceAnim.Get())
 				}),
 			)
 
@@ -604,11 +684,11 @@ func (v *View) pending(t *n.Theme, detail domain.SessionDetail) {
 				content = n.Column().Ref(&content).Key("request-card-content").Style(
 					style.Width(style.Fill),
 					style.NoShrink(true),
-					style.Padding(func() style.Edges {
+					style.Dynamic(func() style.Attr {
 						pad := paddingAnim.Get()
 						prog := (pad - processingPanelFoldedDisclosureInset) / (processingPanelExpandedDisclosureInset - processingPanelFoldedDisclosureInset)
 						shift := processingPanelDisclosureShift * prog
-						return style.Pad(pad-shift, contentInset, pad+shift, contentInset)
+						return style.Padding(style.Pad(pad-shift, contentInset, pad+shift, contentInset))
 					}),
 				)
 				content.Children(func() {
@@ -637,7 +717,7 @@ func (v *View) pending(t *n.Theme, detail domain.SessionDetail) {
 							})
 						title.Children(func() {
 							n.Row().Style(style.MinWidth(0), style.Gap(processingPanelIconGap), style.Align(style.Baseline)).Children(func() {
-								font := n.Font{Family: c.Theme().Font, Size: 13, Weight: 500}
+								font := n.Font{Family: n.Untrack(c.Theme).Font, Size: 13, Weight: 500}
 								n.DynamicOn(func() bool {
 									_, _, r := headerTitleOf()
 									return r.Kind == "approval" || r.Kind == "permissions"
@@ -738,8 +818,11 @@ func (v *View) pending(t *n.Theme, detail domain.SessionDetail) {
 						)
 					})
 
-					bodyHeightFn = v.pendingBody(
+					v.pendingBody(
 						t,
+						heightAnim,
+						presenceAnim,
+						bodyMeasured,
 						currentPageOf,
 						state.expandedOptions,
 						expandedRev,

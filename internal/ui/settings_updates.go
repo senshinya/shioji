@@ -54,9 +54,11 @@ func (s *Settings) appUpdateSettings(t *n.Theme) {
 		})
 		s.row("自动检查更新", func() {
 			onSig := n.NewSignal(u.Enabled() && u.AutomaticChecks())
-			n.Effect(func() {
+			n.Watch(func() bool {
 				s.rev.Get()
-				onSig.Set(u.Enabled() && u.AutomaticChecks())
+				return u.Enabled() && u.AutomaticChecks()
+			}, func(on, _ bool) {
+				onSig.Set(on)
 			})
 			configurationSwitch(onSig).Label("自动检查 App 更新").Disabled(func() bool {
 				s.rev.Get()
@@ -65,6 +67,7 @@ func (s *Settings) appUpdateSettings(t *n.Theme) {
 				s.error = ""
 				if err := u.SetAutomaticChecks(onSig.Peek()); err != nil {
 					s.error = "无法保存更新设置：" + err.Error()
+					onSig.Set(u.Enabled() && u.AutomaticChecks())
 				}
 				s.Sync()
 			})

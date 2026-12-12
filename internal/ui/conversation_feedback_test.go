@@ -31,6 +31,7 @@ func TestConversationFeedbackLateJobKeepsOriginalSession(t *testing.T) {
 	m.SessionID = "other"
 	m.Drafts["session:other"] = "keep"
 	job.Apply(m, nil, errors.New("late failure"))
+	v.Sync()
 	ui.Frame()
 	messages := v.feedbackState().messages
 	if len(messages) == 0 || messages[len(messages)-1].SessionID != "s" {
@@ -47,6 +48,7 @@ func TestConversationFeedbackBackgroundWaitStaysInlineWithoutToast(t *testing.T)
 	token := v.attachmentPreparationKey(m.DraftKey())
 	v.attachmentPreparing = map[string]int{token: 1}
 	ui := n.NewTester(v.View, 1100, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("准备附件…") {
 		t.Fatal("expected inline preparation indicator in composer attachment strip")
@@ -55,6 +57,7 @@ func TestConversationFeedbackBackgroundWaitStaysInlineWithoutToast(t *testing.T)
 		t.Fatal("attachment preparation should stay inline instead of popping an upper-right toast")
 	}
 	v.attachmentPreparing[token] = 0
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("准备附件…") {
@@ -82,11 +85,13 @@ func TestConversationFeedbackConnectionFailureClearsSilently(t *testing.T) {
 	m.ConnectionPhase, m.Connected = app.ConnectionReconnecting, false
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1100, 820)
+	v.Sync()
 	ui.Advance(6 * time.Second)
 	if !ui.HasText("正在重连") || ui.HasText("弹出消息") || ui.HasText("暂时连不上 这台 Mac") {
 		t.Fatal("an in-progress reconnect was promoted to an error")
 	}
 	m.ConnectionPhase = app.ConnectionUnavailable
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	note, ok := ui.Find("暂时连不上 这台 Mac")
@@ -95,6 +100,7 @@ func TestConversationFeedbackConnectionFailureClearsSilently(t *testing.T) {
 		t.Fatalf("connection failure did not stay with the composer: %v", ui.Texts())
 	}
 	m.Connected, m.ConnectionPhase = true, app.ConnectionIdle
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("暂时连不上 这台 Mac") || ui.HasText("弹出消息") || len(v.feedbackState().messages) != 0 {
@@ -111,6 +117,7 @@ func TestConversationFeedbackUnknownSubmissionQueriesOriginalOperation(t *testin
 	controller := app.NewController("")
 	v := New(m, controller, "")
 	ui := n.NewTester(v.View, 1100, 820)
+	v.Sync()
 	ui.Advance(2 * time.Second)
 	if err := ui.Click("查看发送结果"); err != nil {
 		t.Fatal("unknown submit has no query action", err)
@@ -141,12 +148,14 @@ func TestConversationFeedbackDoesNotWarnDuringOrdinarySubmit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ui := n.NewTester(New(m, nil, "").View, 1100, 820)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1100, 820)
 	ui.Advance(time.Second)
 	if ui.HasText("消息是否送达仍待确认") {
 		t.Fatal("ordinary in-flight submission is presented as an unknown outcome")
 	}
 	m.SubmissionError(in, errors.New("connection interrupted"))
+	v.Sync()
 	ui.Frame()
 	ui.Advance(500 * time.Millisecond)
 	if ui.HasText("消息是否送达仍待确认") {
@@ -164,10 +173,12 @@ func TestConversationFeedbackRepeatedReceiptDoesNotExtendSuccess(t *testing.T) {
 	ui := n.NewTester(v.View, 1100, 820)
 	f := app.Feedback{ID: "stable", ConnectionID: "local", Title: "已复制", Kind: app.FeedbackSuccess}
 	m.ReportFeedback(f)
+	v.Sync()
 	ui.Frame()
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(3 * time.Second)
 	m.ReportFeedback(f)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(2 * time.Second)
 	if ui.HasText("已复制") {
@@ -186,6 +197,7 @@ func TestConversationFeedbackRecoverySharesStatePager(t *testing.T) {
 	v := New(m, nil, "")
 	v.draftSaveError = "save failed"
 	ui := n.NewTester(v.View, 1100, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if ui.HasText("草稿尚未保存") && ui.HasText("无法确认上次回复结果") {
 		t.Fatal("two state panels expanded at once")
@@ -208,6 +220,7 @@ func TestConversationFeedbackNewStateDoesNotReplaceManuallySelectedStatus(t *tes
 	m.Readiness.State = "unavailable"
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1100, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("下一个状态"); err != nil {
 		t.Fatal(err)
@@ -217,6 +230,7 @@ func TestConversationFeedbackNewStateDoesNotReplaceManuallySelectedStatus(t *tes
 		t.Fatal("did not select archive status")
 	}
 	v.draftSaveError = "save failed"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("会话已归档") {
@@ -231,11 +245,13 @@ func TestConversationFeedbackNewStateKeepsQuestionInForeground(t *testing.T) {
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1100, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("回执"); err != nil {
 		t.Fatal(err)
 	}
 	v.draftSaveError = "save failed"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("本次修改仍保留在当前窗口，请重试保存，或先复制草稿。") {
@@ -313,18 +329,19 @@ func TestConversationFeedbackHoverPausesSuccess(t *testing.T) {
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1100, 820)
 	m.ReportFeedback(app.Feedback{Title: "已复制", Kind: app.FeedbackSuccess})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(200 * time.Millisecond)
 	r, ok := ui.Find("弹出消息")
 	if !ok {
 		t.Fatal("missing toast")
 	}
-	ui.Move(r.X+r.W/2, r.Y+r.H/2)
+	ui.MoveTo(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	ui.Advance(5 * time.Second)
 	if !ui.HasText("已复制") {
 		t.Fatal("hover did not pause expiry")
 	}
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(5 * time.Second)
 	if ui.HasText("已复制") {
 		t.Fatal("expiry did not resume")
@@ -338,6 +355,7 @@ func TestConversationFeedbackToastTopInset(t *testing.T) {
 		ui := n.NewTester(v.View, 1100, 820)
 		ui.SetDark(dark)
 		m.ReportFeedback(app.Feedback{ConnectionID: "local", WorkspaceID: "w", SessionID: "s", Title: "操作未完成", Body: "原有内容已保留。"})
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		card, _ := ui.Find("弹出消息")
@@ -405,6 +423,7 @@ func TestConversationFeedbackRecoveryCheckingKeepsPager(t *testing.T) {
 	v := New(m, nil, "")
 	v.draftSaveError = "save failed"
 	ui := n.NewTester(v.View, 1100, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("下一个状态"); err != nil {
 		t.Fatal(err)
@@ -425,6 +444,7 @@ func TestConversationFeedbackBackgroundHistoryDoesNotHideCurrentFailure(t *testi
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1100, 820)
 	m.Error = "current operation failed"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if !ui.HasText("current operation failed") {
@@ -437,9 +457,11 @@ func TestConversationFeedbackSplitErrorDismissalSticks(t *testing.T) {
 	m.SecondarySessionID = "other"
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1600, 900)
+	v.Sync()
 	ui.Advance(time.Second)
 	v.secondary.Model.Error = ""
 	m.Error = "primary failure"
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("关闭消息"); err != nil {
@@ -498,6 +520,7 @@ func TestConversationFeedbackSaveFailureVisibleInNarrowSecondary(t *testing.T) {
 		t.Fatal("fixture did not fail to persist")
 	}
 	ui := n.NewTester(v.View, 1000, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if !ui.HasText("草稿尚未保存") {
 		t.Fatal("focused pane hid the shared save failure")
@@ -517,9 +540,10 @@ func TestConversationFeedbackActionTextSharesBodyColumn(t *testing.T) {
 		ui := n.NewTester(v.View, 1100, 820)
 		ui.SetDark(dark)
 		m.ReportFeedback(app.Feedback{Title: "操作未完成", Body: "原有内容已保留", Details: strings.Repeat("test detail\n", 20)})
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
-		ui.Move(0, 0)
+		ui.MoveTo(n.Point{X: 0, Y: 0})
 		card, _ := ui.Find("弹出消息")
 		body, _ := ui.Find("test detail…\n原有内容已保留")
 		action, _ := ui.Find("查看消息详情")
@@ -547,10 +571,12 @@ func TestConversationFeedbackCoveredToastExpiresWithoutReplay(t *testing.T) {
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1100, 820)
 	m.ReportFeedback(app.Feedback{ID: "first", Title: "第一条提示", Kind: app.FeedbackSuccess})
+	v.Sync()
 	ui.Frame()
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(1 * time.Second)
 	m.ReportFeedback(app.Feedback{ID: "second", Title: "第二条提示", Kind: app.FeedbackInformation})
+	v.Sync()
 	ui.Frame()
 	// Advance past the first toast's remaining lifetime while covered by the second.
 	ui.Advance(4 * time.Second)
@@ -572,8 +598,9 @@ func TestConversationFeedbackAutoDismissFailureRetainsRecentHistory(t *testing.T
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1100, 820)
 	m.ReportFeedback(app.Feedback{ID: "light-err", Title: "无法在编辑器中打开", Body: "应用未安装", Kind: app.FeedbackFailure, AutoDismiss: true})
+	v.Sync()
 	ui.Frame()
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(500 * time.Millisecond)
 	if !ui.HasText("无法在编辑器中打开") {
 		t.Fatal("auto-dismiss failure toast did not appear")
@@ -596,8 +623,9 @@ func TestConversationFeedbackEphemeralOmittedFromRecentHistory(t *testing.T) {
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1100, 820)
 	m.ReportFeedback(app.Feedback{ID: "transient", Title: "临时状态提示", Kind: app.FeedbackInformation, Ephemeral: true})
+	v.Sync()
 	ui.Frame()
-	ui.Move(0, 0)
+	ui.MoveTo(n.Point{X: 0, Y: 0})
 	ui.Advance(500 * time.Millisecond)
 	if !ui.HasText("临时状态提示") {
 		t.Fatal("ephemeral toast did not show")
@@ -624,6 +652,7 @@ func TestConversationFeedbackCopyActionUsesInlineCheckWithoutToast(t *testing.T)
 	v := New(m, nil, "")
 	v.draftSaveError = "disk full"
 	ui := n.NewTester(v.View, 1100, 820)
+	v.Sync()
 	ui.Advance(time.Second)
 	if err := ui.Click("复制草稿"); err != nil {
 		t.Fatal(err)

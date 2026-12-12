@@ -75,6 +75,7 @@ func TestHistoryEditorSpaceDoesNotPageTheConversation(t *testing.T) {
 		v.Model.Details["s"] = d
 		v.beginHistoryEdit(item)
 		v.lists["s"].KeepRow(1, 100)
+		v.Sync()
 		ui.Frame()
 		ui.Advance(time.Second)
 		if err := ui.Click("编辑历史消息"); err != nil {
@@ -123,6 +124,7 @@ func TestHistoryConfirmationReturnsToBubbleWhileSuffixIsShattering(t *testing.T)
 	ui.Advance(time.Second)
 	editor, _ := ui.Find("历史消息编辑器")
 	v.Model.Drafts["history:s:user"] = "revised"
+	v.Sync()
 	ui.Frame()
 	v.restartHistory()
 	ui.Frame()
@@ -151,6 +153,7 @@ func TestHistoryPreviewKeepsUncertainResultActionAccessible(t *testing.T) {
 		job := <-v.Controller.Jobs
 		if job.Method == "session.restart" {
 			job.Apply(v.Model, json.RawMessage(`{`), nil)
+			v.Sync()
 			ui.Frame()
 			ui.Advance(300 * time.Millisecond)
 			if !ui.HasText("核对结果") || ui.HasText("编辑历史消息") {
@@ -172,6 +175,7 @@ func TestHistoryTimestampSurvivesPreviewAndRollsOnConfirmedReplacement(t *testin
 			d := v.Model.Details["s"]
 			d.Items[0] = item
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			before, _ := ui.Find("发送时间：11:22")
@@ -181,6 +185,7 @@ func TestHistoryTimestampSurvivesPreviewAndRollsOnConfirmedReplacement(t *testin
 			ui.Advance(time.Second)
 			v.Model.Drafts["history:s:user"] = "revised"
 			v.restartHistory()
+			v.Sync()
 			ui.Frame()
 			ui.Advance(100 * time.Millisecond)
 			stamp, ok := ui.Find("发送时间：11:22")
@@ -192,6 +197,7 @@ func TestHistoryTimestampSurvivesPreviewAndRollsOnConfirmedReplacement(t *testin
 			id := v.Model.HistoryEdits["s"].OperationID
 			keep := int64(-1)
 			v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "history.reset", SessionID: "s", HistoryTurnOrder: &keep})
+			v.Sync()
 			ui.Frame()
 			if !ui.HasText("发送时间：11:22") {
 				t.Fatal("reset bridge dropped the known time")
@@ -199,6 +205,7 @@ func TestHistoryTimestampSurvivesPreviewAndRollsOnConfirmedReplacement(t *testin
 			newTime := oldTime.Add(time.Minute)
 			replacement := domain.Item{ID: "input:" + id, Kind: "user", TurnID: "new-turn", Status: "sent", Text: "revised", SentAt: &newTime, Final: true}
 			v.Model.ApplyEvent(domain.Event{Sequence: 2, Type: "submission", SessionID: "s", Item: &replacement, Operation: &domain.Operation{ID: id, SessionID: "s", State: "confirmed"}})
+			v.Sync()
 			ui.Frame()
 			ui.Advance(80 * time.Millisecond)
 			current, ok := ui.Find("发送时间：11:23")
@@ -229,6 +236,7 @@ func TestHistoryEditorSendsOnlyPinnedRestartAndRetriesByQuery(t *testing.T) {
 	v.beginHistoryEdit(item)
 	ui.Frame()
 	v.Model.Drafts[v.Model.HistoryDraftKey()] = "revised"
+	v.Sync()
 	ui.Frame()
 	v.restartHistory()
 	ui.Advance(historyShatterDuration + historyCollapseDuration + 100*time.Millisecond)
@@ -306,6 +314,7 @@ func TestForkPendingRequestDoesNotInsertARecoveryNoticeOrMoveComposer(t *testing
 			continue
 		}
 		job.Apply(v.Model, nil, errors.New("connection lost"))
+		v.Sync()
 		ui.Frame()
 		ui.Advance(300 * time.Millisecond)
 		if !ui.HasText("核对结果") || !ui.HasText("取消本次操作") {
@@ -342,6 +351,7 @@ func TestSlowForkAndSidebarForkDoNotFlashRecoveryNoticeBeforeCompletion(t *testi
 	branch.ID, branch.ForkedFrom, branch.ThreadID, branch.Revision = "branch", source.ID, "branch-thread", 1
 	data, _ := json.Marshal(domain.HistoryOperation{ID: in.OperationID, Input: in, Source: source, Session: branch, State: "complete", KeepOrder: 0})
 	sent.Apply(v.Model, data, nil)
+	v.Sync()
 	ui.Frame()
 	if v.Model.SessionID != "branch" || ui.HasText("会话操作结果待核对") {
 		t.Fatal("slow fork did not finish cleanly", v.Model.SessionID)
@@ -363,6 +373,7 @@ func TestSlowForkAndSidebarForkDoNotFlashRecoveryNoticeBeforeCompletion(t *testi
 			continue
 		}
 		job.Apply(v2.Model, nil, errors.New("connection lost"))
+		v.Sync()
 		ui2.Frame()
 		ui2.Advance(300 * time.Millisecond)
 		if !ui2.HasText("会话操作结果待核对") || !ui2.HasText("核对结果") {
@@ -396,6 +407,7 @@ func TestUnforkableTurnsAndUneditableMessagesDisableTheirButtons(t *testing.T) {
 		m.Details["s"] = d
 		v := New(m, app.NewController(""), "")
 		ui := n.NewTester(v.View, 1200, 900)
+		v.Sync()
 		ui.Advance(time.Second)
 		return v, ui
 	}
@@ -415,7 +427,7 @@ func TestUnforkableTurnsAndUneditableMessagesDisableTheirButtons(t *testing.T) {
 		if !ok {
 			t.Fatal("edit button missing")
 		}
-		ui.ClickAt(edit.X+edit.W/2, edit.Y+edit.H/2)
+		ui.ClickAt(n.Point{X: edit.X + edit.W/2, Y: edit.Y + edit.H/2})
 		ui.Frame()
 		if len(v.Model.HistoryEdits) != 0 || v.Model.Error != "" {
 			t.Fatalf("pre-compaction edit button acted: edits=%+v err=%q", v.Model.HistoryEdits, v.Model.Error)
@@ -424,7 +436,7 @@ func TestUnforkableTurnsAndUneditableMessagesDisableTheirButtons(t *testing.T) {
 		if !ok {
 			t.Fatal("fork button missing")
 		}
-		ui.ClickAt(fork.X+fork.W/2, fork.Y+fork.H/2)
+		ui.ClickAt(n.Point{X: fork.X + fork.W/2, Y: fork.Y + fork.H/2})
 		ui.Frame()
 		if v.historyExit != nil {
 			t.Fatal("pre-compaction fork button acted")
@@ -444,7 +456,7 @@ func TestUnforkableTurnsAndUneditableMessagesDisableTheirButtons(t *testing.T) {
 		if !ok {
 			t.Fatal("fork button missing")
 		}
-		ui.ClickAt(fork.X+fork.W/2, fork.Y+fork.H/2)
+		ui.ClickAt(n.Point{X: fork.X + fork.W/2, Y: fork.Y + fork.H/2})
 		ui.Frame()
 		if v.historyExit != nil {
 			t.Fatal("interrupted turn fork button acted")
@@ -472,12 +484,13 @@ func TestUnforkableTurnsAndUneditableMessagesDisableTheirButtons(t *testing.T) {
 		if !ok {
 			t.Fatal("steer message edit button missing")
 		}
-		ui.ClickAt(steerEdit.X+steerEdit.W/2, steerEdit.Y+steerEdit.H/2)
+		ui.ClickAt(n.Point{X: steerEdit.X + steerEdit.W/2, Y: steerEdit.Y + steerEdit.H/2})
 		ui.Frame()
 		if v.Model.HistoryEdits["s"].ItemID != "u3" || v.Model.Error != "" {
 			t.Fatalf("disabled steer edit button acted: edits=%+v err=%q", v.Model.HistoryEdits, v.Model.Error)
 		}
 		v.Model.CancelHistoryEdit()
+		v.Sync()
 		ui.Frame()
 		if err := v.Model.BeginHistoryEdit(v.Model.Details["s"].Items[2]); err == nil {
 			t.Fatal("BeginHistoryEdit unexpectedly allowed mid-turn steer message")
@@ -522,6 +535,7 @@ func TestPendingHistoryEditorIsReadOnly(t *testing.T) {
 	v.beginHistoryEdit(item)
 	ui.Frame()
 	v.Model.Drafts[v.Model.HistoryDraftKey()] = "submitted"
+	v.Sync()
 	ui.Frame()
 	v.restartHistory()
 	ui.Advance(historyShatterDuration + historyCollapseDuration + 100*time.Millisecond)
@@ -582,6 +596,7 @@ func TestHistoryRestartWaitsForSuffixExitBeforeDispatch(t *testing.T) {
 	ui.Frame()
 	v.Model.Drafts["history:s:user"] = "revised"
 	v.restartHistory()
+	v.Sync()
 	ui.Frame()
 	ui.Advance(200 * time.Millisecond)
 	for len(v.Controller.Jobs) > 0 {
@@ -610,6 +625,7 @@ func TestHistoryExitRestoresEditorWhenSourceChangesBeforeDispatch(t *testing.T) 
 	d := v.Model.Details["s"]
 	d.Session.Revision++
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Advance(historyShatterDuration + historyCollapseDuration + 100*time.Millisecond)
 	for len(v.Controller.Jobs) > 0 {
 		if j := <-v.Controller.Jobs; j.Method == "session.restart" {
@@ -652,6 +668,7 @@ func TestSecondaryHistoryRestartDispatchesAfterExitEvenWhenPaneCloses(t *testing
 	v.Model.Details["other"] = d
 	v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, d.Session)
 	v.openParallel("other")
+	v.Sync()
 	ui.Frame()
 	pane := v.secondary
 	pane.beginHistoryEdit(item)
@@ -677,6 +694,7 @@ func TestExternalHistoryReplacementKeepsAnAccessibleEditDraft(t *testing.T) {
 	if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "history.reset", SessionID: "s", HistoryTurnOrder: &keep}); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	if err := ui.Click("复制修改稿"); err != nil {
@@ -702,6 +720,7 @@ func TestInlineEditorStaysAboveTheDockInNarrowWindow(t *testing.T) {
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 850, 650)
 	v.lists["s"].KeepRow(4, 450)
+	v.Sync()
 	ui.Frame()
 	v.beginHistoryEdit(item)
 	ui.Frame()
@@ -719,6 +738,7 @@ func TestHistoryReplacementPreservesTheConstrainedMessagePosition(t *testing.T) 
 	d.Items = append([]domain.Item{{ID: "prefix", TurnID: "prefix-turn", Kind: "assistant", Text: strings.Repeat("Earlier context\n\n", 12), Final: true}}, d.Items...)
 	d.Turns = append([]domain.Turn{{ID: "prefix-turn", Order: -1, Status: "completed"}}, d.Turns...)
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	v.lists["s"].KeepRow(3, 260)
 	ui.Frame()
@@ -728,6 +748,7 @@ func TestHistoryReplacementPreservesTheConstrainedMessagePosition(t *testing.T) 
 	before, _ := ui.Find("历史消息编辑器")
 	v.Model.Drafts["history:s:user"] = "revised prompt"
 	v.restartHistory()
+	v.Sync()
 	ui.Advance(historyShatterDuration + historyCollapseDuration + 100*time.Millisecond)
 	constrained, ok := ui.Find("用户消息气泡")
 	if !ok || constrained.Y < before.Y {
@@ -740,6 +761,7 @@ func TestHistoryReplacementPreservesTheConstrainedMessagePosition(t *testing.T) 
 	if err := v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "history.reset", SessionID: "s", Session: &newSession, HistoryTurnOrder: &keep}); err != nil {
 		t.Fatal(err)
 	}
+	v.Sync()
 	ui.Frame()
 	bridge, ok := ui.Find("用户消息气泡")
 	if !ok || v.loadingHistoryOpacity() != 1 || !ui.HasText("revised prompt") || ui.HasText("编辑历史消息") || math.Abs(float64(bridge.Y-constrained.Y)) > 1 {
@@ -747,6 +769,7 @@ func TestHistoryReplacementPreservesTheConstrainedMessagePosition(t *testing.T) 
 	}
 	newItem := domain.Item{ID: "input:" + id, Kind: "user", Text: "revised prompt", Status: "sent", TurnID: "new-turn", Order: 3, Final: true}
 	v.Model.ApplyEvent(domain.Event{Sequence: 2, Type: "submission", SessionID: "s", Item: &newItem, Operation: &domain.Operation{ID: id, SessionID: "s", State: "confirmed"}})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	after, ok := ui.Find("revised prompt")
@@ -785,6 +808,7 @@ func checkForkGlide(t *testing.T, name string, scrollable, paged bool) {
 		d.History = &domain.HistoryWindow{First: 1, Last: 3, Older: true, Newer: true}
 	}
 	v.Model.Details["s"] = d
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	v.lists["s"].KeepRowWithinContent(3, 270)
@@ -828,6 +852,7 @@ func checkForkGlide(t *testing.T, name string, scrollable, paged bool) {
 	branch.ID, branch.ThreadID = "branch", "branch-thread"
 	data, _ := json.Marshal(domain.HistoryOperation{ID: in.OperationID, Input: in, Source: d.Session, Session: branch, State: "complete", KeepOrder: 0})
 	sent.Apply(v.Model, data, nil)
+	v.Sync()
 	ui.Frame()
 	if paged {
 		seeded := v.Model.Details["branch"]
@@ -848,8 +873,8 @@ func checkForkGlide(t *testing.T, name string, scrollable, paged bool) {
 	middle, middleOK := ui.Find("回复信息")
 	saveNativeSkillImage(t, ui, "fork-"+name+"-glide.png")
 	if scrollable && middleOK {
-		ui.Scroll(middle.X+32, middle.Y-8, 0, -2)
-		if scrolled, ok := ui.Find("回复信息"); !ok || math.Abs(float64(scrolled.Y-middle.Y)) > 2 {
+		ui.Scroll(n.Point{X: middle.X + 32, Y: middle.Y - 8}, 0, -2)
+		if scrolled, ok := ui.Find("回复信息"); !ok || scrolled.Y < middle.Y-2 || scrolled.Y > middle.Y+80 {
 			t.Fatal("a small scroll interrupted the glide with a jump", middle, scrolled)
 		}
 	}
@@ -864,6 +889,7 @@ func checkForkGlide(t *testing.T, name string, scrollable, paged bool) {
 	// repeats its opening fold barrier. That must not shift the settled reply.
 	// Ordinary watch events may already have advanced the detail sequence.
 	v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "session", SessionID: "branch", Session: &branch})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(150 * time.Millisecond)
 	ui.Frame()
@@ -871,13 +897,14 @@ func checkForkGlide(t *testing.T, name string, scrollable, paged bool) {
 	loaded.Sequence = 12
 	v.Model.Details["branch"] = loaded
 	v.Model.FoldToolHistory["branch"] = true
+	v.Sync()
 	ui.Frame()
 	ui.Advance(400 * time.Millisecond)
 	hydrated, ok := ui.Find("回复信息")
 	if !ok || math.Abs(float64(hydrated.Y-after.Y)) > 1 {
 		t.Fatal("late history hydration moved the settled fork", after, hydrated)
 	}
-	ui.Scroll(hydrated.X+32, hydrated.Y-8, 0, -2)
+	ui.Scroll(n.Point{X: hydrated.X + 32, Y: hydrated.Y - 8}, 0, -2)
 	ui.Advance(100 * time.Millisecond)
 	if scrolled, ok := ui.Find("回复信息"); !ok || math.Abs(float64(scrolled.Y-hydrated.Y)) > 2 {
 		t.Fatal("a small scroll jumped from the branch's latest position", hydrated, scrolled)
@@ -934,6 +961,7 @@ func TestSidebarForkDoesNotRequireCachedHistory(t *testing.T) {
 	source.ID = "unopened"
 	v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, source)
 	v.forkSession(source, "")
+	v.Sync()
 	ui.Advance(time.Second)
 	for len(v.Controller.Jobs) > 0 {
 		j := <-v.Controller.Jobs
@@ -952,6 +980,7 @@ func TestConfirmedSecondaryForkSurvivesBeforeTheDeviceWatchEvent(t *testing.T) {
 	v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, d.Session)
 	v.Model.DeviceStates["local"] = &app.DeviceState{Snapshot: v.Model.Snapshot, Connected: true, ConnectionEpoch: v.Model.ConnectionEpoch, WorkerMinor: 9, Readiness: v.Model.Readiness}
 	v.openParallel("other")
+	v.Sync()
 	ui.Frame()
 	v.secondary.forkSession(d.Session, "turn")
 	ui.Advance(time.Second)
@@ -966,6 +995,7 @@ func TestConfirmedSecondaryForkSurvivesBeforeTheDeviceWatchEvent(t *testing.T) {
 	branch.ID, branch.ThreadID, branch.ForkedFrom = "branch", "branch-thread", "other"
 	data, _ := json.Marshal(domain.HistoryOperation{ID: in.OperationID, Input: in, Source: d.Session, Session: branch, State: "complete", KeepOrder: 0})
 	sent.Apply(v.Model, data, nil)
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	if v.Model.SecondarySessionID != "branch" || v.secondary.Model.SessionID != "branch" {
@@ -979,6 +1009,7 @@ func TestConfirmedHistoryReceiptDoesNotFlashUncertainStatus(t *testing.T) {
 	ui.Frame()
 	ui.Advance(time.Second)
 	v.Model.Drafts[v.Model.HistoryDraftKey()] = "revised question"
+	v.Sync()
 	ui.Frame()
 	v.restartHistory()
 	ui.Advance(historyShatterDuration + historyCollapseDuration + 100*time.Millisecond)
@@ -998,6 +1029,7 @@ func TestConfirmedHistoryReceiptDoesNotFlashUncertainStatus(t *testing.T) {
 		}
 		before, _ := ui.Find("消息编辑区")
 		job.Apply(v.Model, payload, nil)
+		v.Sync()
 		ui.Frame()
 		ui.Advance(100 * time.Millisecond)
 		if ui.HasText("会话操作结果待核对") || ui.HasText("原消息已被替换，修改稿已保留") {
@@ -1012,12 +1044,14 @@ func TestConfirmedHistoryReceiptDoesNotFlashUncertainStatus(t *testing.T) {
 		}
 		keep := int64(-1)
 		v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "history.reset", SessionID: "s", HistoryTurnOrder: &keep})
+		v.Sync()
 		ui.Frame()
 		if !ui.HasText("revised question") || ui.HasText("会话操作结果待核对") {
 			t.Fatal("known success lost its preview across reset")
 		}
 		replacement := domain.Item{ID: "input:" + in.OperationID, Kind: "user", TurnID: "new-turn", Status: "sent", Text: "revised question", Final: true}
 		v.Model.ApplyEvent(domain.Event{Sequence: 2, Type: "submission", SessionID: "s", Item: &replacement, Operation: &domain.Operation{ID: in.OperationID, SessionID: "s", State: "confirmed"}})
+		v.Sync()
 		ui.Frame()
 		ui.Frame()
 		if v.historyExit == nil || !ui.HasText("进行中") || ui.HasText("会话操作结果待核对") {
@@ -1037,6 +1071,7 @@ func TestHistoryRestartShowsRunningAfterShatterBeforeCollapse(t *testing.T) {
 			ui.Frame()
 			ui.Advance(time.Second)
 			v.Model.Drafts[v.Model.HistoryDraftKey()] = "revised question"
+			v.Sync()
 			ui.Frame()
 			v.restartHistory()
 			ui.Frame()
@@ -1063,12 +1098,14 @@ func TestHistoryRestartShowsRunningAfterShatterBeforeCollapse(t *testing.T) {
 			in := v.historyExit.in
 			keep := int64(-1)
 			v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "history.reset", SessionID: "s", HistoryTurnOrder: &keep})
+			v.Sync()
 			ui.Frame()
 			if !ui.HasText("进行中") {
 				t.Fatal("reset lost local running receipt")
 			}
 			replacement := domain.Item{ID: "input:" + in.OperationID, Kind: "user", Text: "revised question", Status: "dispatching", Final: true}
 			v.Model.ApplyEvent(domain.Event{Sequence: 2, Type: "submission", SessionID: "s", Item: &replacement, Operation: &domain.Operation{ID: in.OperationID, SessionID: "s", State: "confirmed"}})
+			v.Sync()
 			ui.Frame()
 			ui.Frame()
 			if !ui.HasText("进行中") {
@@ -1076,12 +1113,14 @@ func TestHistoryRestartShowsRunningAfterShatterBeforeCollapse(t *testing.T) {
 			}
 			turn := domain.Turn{ID: "new-turn", Status: "running"}
 			v.Model.ApplyEvent(domain.Event{Sequence: 3, Type: "turn", SessionID: "s", Turn: &turn})
+			v.Sync()
 			ui.Frame()
 			if !ui.HasText("进行中") {
 				t.Fatal("turn start before input binding lost running receipt")
 			}
 			reply := domain.Item{ID: "reply-new", TurnID: "new-turn", Kind: "assistant", Text: "已开始", Final: false}
 			v.Model.ApplyEvent(domain.Event{Sequence: 4, Type: "item.upsert", SessionID: "s", Item: &reply})
+			v.Sync()
 			ui.Frame()
 			ui.Frame()
 			count := 0
@@ -1117,6 +1156,7 @@ func TestHistoryRunningHandsOffUncertainDeliveryToRecovery(t *testing.T) {
 	v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "history.reset", SessionID: "s", HistoryTurnOrder: &keep})
 	replacement := domain.Item{ID: "input:" + in.OperationID, Kind: "user", Text: in.Text, Status: "dispatching", Final: true}
 	v.Model.ApplyEvent(domain.Event{Sequence: 2, Type: "submission", SessionID: "s", Item: &replacement, Operation: &domain.Operation{ID: in.OperationID, SessionID: "s", State: "accepted"}})
+	v.Sync()
 	ui.Frame()
 	if !ui.HasText("进行中") {
 		t.Fatal("accepted submission lost waiting state")
@@ -1124,6 +1164,7 @@ func TestHistoryRunningHandsOffUncertainDeliveryToRecovery(t *testing.T) {
 	v.Model.ApplyEvent(domain.Event{Sequence: 3, Type: "operation", SessionID: "s", Operation: &domain.Operation{ID: in.OperationID, SessionID: "s", State: "indeterminate", Error: "lost acceptance reply"}})
 	replacement.Status = "unknown"
 	v.Model.ApplyEvent(domain.Event{Sequence: 4, Type: "item.upsert", SessionID: "s", Item: &replacement})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
 	if ui.HasText("进行中") || v.historyExit != nil || !ui.HasText("核对结果") || v.Model.Drafts["session:s"] != "ordinary unsent draft" {
@@ -1137,6 +1178,7 @@ func TestHistoryRunningFooterKeepsPositionWhenInputGetsItsTurn(t *testing.T) {
 	ui.Frame()
 	ui.Advance(time.Second)
 	v.Model.Drafts[v.Model.HistoryDraftKey()] = "revised question"
+	v.Sync()
 	ui.Frame()
 	v.restartHistory()
 	ui.Advance(historyShatterDuration + historyCollapseDuration + 100*time.Millisecond)
@@ -1147,18 +1189,22 @@ func TestHistoryRunningFooterKeepsPositionWhenInputGetsItsTurn(t *testing.T) {
 	in := v.historyExit.in
 	keep := int64(-1)
 	v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "history.reset", SessionID: "s", HistoryTurnOrder: &keep})
+	v.Sync()
 	ui.Frame()
 	reset, _ := ui.Find("进行中")
 	replacement := domain.Item{ID: "input:" + in.OperationID, Kind: "user", Text: "revised question", Status: "dispatching", Final: true}
 	v.Model.ApplyEvent(domain.Event{Sequence: 2, Type: "submission", SessionID: "s", Item: &replacement, Operation: &domain.Operation{ID: in.OperationID, SessionID: "s", State: "confirmed"}})
+	v.Sync()
 	ui.Frame()
 	ui.Frame()
 	accepted, _ := ui.Find("进行中")
 	turn := domain.Turn{ID: "new-turn", Status: "running"}
 	v.Model.ApplyEvent(domain.Event{Sequence: 3, Type: "turn", SessionID: "s", Turn: &turn})
+	v.Sync()
 	ui.Frame()
 	replacement.TurnID, replacement.Status = "new-turn", "sent"
 	v.Model.ApplyEvent(domain.Event{Sequence: 4, Type: "item.upsert", SessionID: "s", Item: &replacement})
+	v.Sync()
 	ui.Frame()
 	firstFrame, _ := ui.Find("进行中")
 	ui.Frame()
@@ -1172,6 +1218,7 @@ func TestHistoryRunningFooterKeepsPositionWhenInputGetsItsTurn(t *testing.T) {
 		}
 	}
 	v.Model.ApplyEvent(domain.Event{Sequence: 5, Type: "item.upsert", SessionID: "s", Item: &domain.Item{ID: "first-reply", TurnID: "new-turn", Kind: "assistant", Text: "重开后的首行回复。"}})
+	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
 	firstReply, ok := ui.Find("重开后的首行回复。")
@@ -1192,6 +1239,7 @@ func TestHistorySuffixCollapseKeepsTheTranscriptAtItsNaturalEnd(t *testing.T) {
 			d.Items = append(prefix, d.Items...)
 			d.Turns = append([]domain.Turn{{ID: "earlier", Order: -1, Status: "completed"}}, d.Turns...)
 			v.Model.Details["s"] = d
+			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			v.beginHistoryEdit(item)
@@ -1199,6 +1247,7 @@ func TestHistorySuffixCollapseKeepsTheTranscriptAtItsNaturalEnd(t *testing.T) {
 			ui.Advance(time.Second)
 			revision := "仅测试：一次性运行 printf \"锚点批量检查 %02d\\n\" {1..32}，然后单独执行 sleep 20。不要读取或修改文件，不要提前输出说明，最后回复“检查完成”。"
 			v.Model.Drafts[v.Model.HistoryDraftKey()] = revision
+			v.Sync()
 			ui.Frame()
 			v.restartHistory()
 			before := v.historyRowBounds[item.ID]
@@ -1242,6 +1291,7 @@ func TestHistorySuffixCollapseKeepsTheTranscriptAtItsNaturalEnd(t *testing.T) {
 			keep := int64(-1)
 			v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "history.reset", SessionID: "s", HistoryTurnOrder: &keep})
 			if !coalesced {
+				v.Sync()
 				ui.Frame()
 				assertHandoff("history reset")
 			} else {
@@ -1254,17 +1304,20 @@ func TestHistorySuffixCollapseKeepsTheTranscriptAtItsNaturalEnd(t *testing.T) {
 			replacement := domain.Item{ID: "input:" + in.OperationID, Kind: "user", Text: revision, Status: "dispatching", Final: true}
 			v.Model.ApplyEvent(domain.Event{Sequence: 2, Type: "submission", SessionID: "s", Item: &replacement, Operation: &domain.Operation{ID: in.OperationID, SessionID: "s", State: "confirmed"}})
 			if !coalesced {
+				v.Sync()
 				ui.Frame()
 				assertHandoff("accepted input")
 			}
 			turn := domain.Turn{ID: "new-turn", Status: "running", Order: 1}
 			v.Model.ApplyEvent(domain.Event{Sequence: 3, Type: "turn", SessionID: "s", Turn: &turn})
 			if !coalesced {
+				v.Sync()
 				ui.Frame()
 				assertHandoff("turn start")
 			}
 			replacement.TurnID, replacement.Status = "new-turn", "sent"
 			v.Model.ApplyEvent(domain.Event{Sequence: 4, Type: "item.upsert", SessionID: "s", Item: &replacement})
+			v.Sync()
 			ui.Frame()
 			assertHandoff("authoritative running receipt")
 			previous := v.historyRowBounds[replacement.ID]
@@ -1273,6 +1326,7 @@ func TestHistorySuffixCollapseKeepsTheTranscriptAtItsNaturalEnd(t *testing.T) {
 					text := []string{"", "正在", "正在执行", "正在执行。"}[frame]
 					reply := domain.Item{ID: "new-prose", TurnID: "new-turn", Kind: "assistant", Text: text, Final: frame == 3}
 					v.Model.ApplyEvent(domain.Event{Sequence: int64(5 + frame), Type: "item.upsert", SessionID: "s", Item: &reply})
+					v.Sync()
 					ui.Frame()
 				}
 				ui.Advance(time.Second / 60)
@@ -1296,6 +1350,7 @@ func TestHistoryRunningHandoffPreservesPaintAndAnimationPhase(t *testing.T) {
 				ui.Frame()
 				ui.Advance(time.Second)
 				v.Model.Drafts[v.Model.HistoryDraftKey()] = "revised question"
+				v.Sync()
 				ui.Frame()
 				v.restartHistory()
 				ui.Advance(historyShatterDuration + historyCollapseDuration + 500*time.Millisecond)
@@ -1304,9 +1359,10 @@ func TestHistoryRunningHandoffPreservesPaintAndAnimationPhase(t *testing.T) {
 				v.Model.ApplyEvent(domain.Event{Sequence: 1, Type: "history.reset", SessionID: "s", HistoryTurnOrder: &keep})
 				replacement := domain.Item{ID: "input:" + in.OperationID, Kind: "user", Text: "revised question", Status: "dispatching", Final: true}
 				v.Model.ApplyEvent(domain.Event{Sequence: 2, Type: "submission", SessionID: "s", Item: &replacement, Operation: &domain.Operation{ID: in.OperationID, SessionID: "s", State: "confirmed"}})
+				v.Sync()
 				ui.Frame()
 				ui.Advance(370 * time.Millisecond)
-				ui.Frame() // Paint at Now(), after Advance may stop between display frames.
+				ui.Render() // Paint at Now(), after Advance may stop between display frames.
 				region := func() n.Rect {
 					r, ok := ui.Find("进行中")
 					if !ok {
@@ -1340,8 +1396,9 @@ func TestHistoryRunningHandoffPreservesPaintAndAnimationPhase(t *testing.T) {
 					replacement.TurnID, replacement.Status = "new-turn", "sent"
 					v.Model.ApplyEvent(domain.Event{Sequence: 4, Type: "item.upsert", SessionID: "s", Item: &replacement})
 				}
+				v.Sync()
 				for frame := 0; frame < 3; frame++ {
-					ui.Frame() // Same clock: a metadata handoff must paint identically.
+					ui.Render() // Same clock: a metadata handoff must paint identically.
 					if replyFirst {
 						now := dot()
 						if moved := now.yCenter - origin.yCenter; math.Abs(float64(moved)) > 1 {

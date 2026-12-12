@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -81,9 +82,10 @@ func TestCaptureClaudeSubscriptionVerifyScreenshots(t *testing.T) {
 		if openLogin {
 			e.draft.login = true
 		}
-		ui := n.NewTester(func(c *n.Context) {
-			n.Column(c).FillWidth().FillHeight().Background(c.Theme().Surface).Children(func() {
-				v.deviceAgentPage(c, c.Theme(), "local", "Work Mac", state, e, info)
+		ui := n.NewTester(func() {
+			c := n.Current()
+			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() {
+				v.deviceAgentPage(c.Theme(), "local", "Work Mac", state, e, info)
 			})
 		}, 920, 640)
 		ui.SetScale(2)
@@ -227,9 +229,10 @@ func TestCaptureClaudeSubscriptionVerifyScreenshots(t *testing.T) {
 				},
 			}
 		}
-		ui := n.NewTester(func(c *n.Context) {
-			n.Column(c).FillWidth().FillHeight().Background(c.Theme().Surface).Children(func() {
-				v.deviceProfilePage(c, c.Theme(), "local", "Work Mac", state, e, p)
+		ui := n.NewTester(func() {
+			c := n.Current()
+			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() {
+				v.deviceProfilePage(c.Theme(), "local", "Work Mac", state, e, p)
 			})
 		}, 920, 640)
 		ui.SetScale(2)

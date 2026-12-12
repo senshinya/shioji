@@ -42,6 +42,7 @@ type attachmentPreview struct {
 	Saving                                  bool
 	SaveError                               string
 	Origin                                  *attachmentPreviewOrigin
+	onClose                                 func()
 }
 
 // Retain the actual compact presentation while the reader comes and goes.
@@ -86,6 +87,9 @@ func (p *attachmentPreview) close() {
 		p.presence = previewClosingUnmeasured
 	case previewShown:
 		p.presence = previewClosing
+	}
+	if p.onClose != nil {
+		p.onClose()
 	}
 }
 
@@ -424,7 +428,14 @@ func (v *View) uploadDraft(key string, index int) {
 func (v *View) draftAttachmentStrip(t *n.Theme) float32 {
 	return v.draftAttachmentStripFor(t, v.Model.DraftKey(), 4)
 }
+func (v *View) draftAttachmentStripReactive(t *n.Theme, key string, gap float32) func() float32 {
+	return v.draftAttachmentStripForReactive(t, key, gap)
+}
 func (v *View) draftAttachmentStripFor(t *n.Theme, key string, gap float32) float32 {
+	fn := v.draftAttachmentStripForReactive(t, key, gap)
+	return n.Untrack(fn)
+}
+func (v *View) draftAttachmentStripForReactive(t *n.Theme, key string, gap float32) func() float32 {
 	sig := v.signals()
 	currentDrafts := func() ([]app.DraftAttachment, int, bool) {
 		drafts := v.composerAttachments(key, v.composerDocuments[key])
@@ -675,7 +686,7 @@ func (v *View) draftAttachmentStripFor(t *n.Theme, key string, gap float32) floa
 			})
 		})
 	})
-	return (76 + gap) * presenceAnim.Peek()
+	return func() float32 { return (76 + gap) * presenceAnim.Get() }
 }
 
 func (v *View) draftAttachmentContents(t *n.Theme, a domain.Attachment, workspace, label string) n.Element {
@@ -759,7 +770,7 @@ func (v *View) attachmentThumbnail(t *n.Theme, a domain.Attachment, workspace st
 				s.Height(size),
 				s.Radius(5),
 				fadeStyle(160*time.Millisecond),
-				s.Opacity(func() float32 {
+				n.LiveOpacity(func() float32 {
 					_ = sig.overlayRev.Get()
 					if thumbnail.Valid() && v.previewOwnsThumbnail(a.ID, thumbnail.Bounds()) {
 						return 0
@@ -774,10 +785,17 @@ func (v *View) attachmentThumbnail(t *n.Theme, a domain.Attachment, workspace st
 // Keep the source node mounted, but let the opaque moving image own its ink.
 // Match the clicked box too: the same attachment can occur elsewhere on screen.
 func (v *View) previewOwnsThumbnail(id string, source n.Rect) bool {
-	c := n.Current()
+	c := n.TryCurrent()
+	if c == nil {
+		c = v.uiContext()
+	}
+	reduce := v.reduceMotion
+	if c != nil {
+		reduce = c.Preferences().ReduceMotion
+	}
 	p := v.attachmentPreview
 	return p != nil && p.visible() && p.Attachment.ID == id && p.Image != nil &&
-		!c.Preferences().ReduceMotion && p.Source.W > 0 && p.Source.H > 0 && p.Source == source &&
+		!reduce && p.Source.W > 0 && p.Source.H > 0 && p.Source == source &&
 		(p.Origin == nil || p.Origin.Content == nil)
 }
 
@@ -889,6 +907,7 @@ func (v *View) openAttachment(a domain.Attachment, workspace string, source n.Re
 			if err != nil {
 				p.Error = err.Error()
 			}
+			v.bump(v.signals().overlayRev)
 		}
 	})
 }
@@ -896,27 +915,57 @@ func (v *View) attachmentDialog(t *n.Theme) {
 	c := n.Current()
 	sig := v.signals()
 
-	n.DynamicOn(func() *attachmentPreview {
+	type attachmentPreviewKey struct {
+		visible       bool
+		id            string
+		localPath     string
+		sourceSession string
+		sourceEpoch   string
+		name          string
+		kind          string
+		mime          string
+	}
+	n.DynamicOn(func() attachmentPreviewKey {
 		_ = sig.overlayRev.Get()
 		_ = sig.activeSessionID.Get()
+		_ = sig.composerRev.Get()
 		p := v.attachmentPreview
 		if p == nil || !p.visible() {
-			return nil
+			return attachmentPreviewKey{}
 		}
 		if (p.LocalPath != "" || p.SourceSessionID != "" || p.SourceEpoch != "") &&
 			(v.Model.SessionID != p.SourceSessionID || v.Model.ConnectionEpoch != p.SourceEpoch || v.parent != nil && v.parent.Model.SecondarySessionID != p.SourceSessionID) {
 			p.releaseMarkdown()
 			p.presence = previewHidden
-			return nil
+			return attachmentPreviewKey{}
 		}
-		return p
-	}, func(p *attachmentPreview) {
+		return attachmentPreviewKey{
+			visible:       true,
+			id:            p.Attachment.ID,
+			localPath:     p.LocalPath,
+			sourceSession: p.SourceSessionID,
+			sourceEpoch:   p.SourceEpoch,
+			name:          p.Attachment.Name,
+			kind:          string(p.Attachment.Kind),
+			mime:          p.Attachment.MIME,
+		}
+	}, func(key attachmentPreviewKey) {
+		if !key.visible {
+			return
+		}
+		p := v.attachmentPreview
 		if p == nil {
 			return
 		}
+		cur := func() *attachmentPreview {
+			if v.attachmentPreview != nil {
+				return v.attachmentPreview
+			}
+			return p
+		}
 		isImage := strings.HasPrefix(p.Attachment.MIME, "image/")
 		isMarkdown := p.isMarkdown()
-		reduce := c.Preferences().ReduceMotion
+		reduce := n.Untrack(c.Preferences).ReduceMotion
 		hasSource := p.Source.W > 0 && p.Source.H > 0
 		cardMorph := !reduce && hasSource && p.Origin != nil && p.Origin.Content != nil
 		morph := isImage && !reduce && hasSource && !cardMorph
@@ -926,21 +975,34 @@ func (v *View) attachmentDialog(t *n.Theme) {
 		naturalHeightSig := n.NewSignal(p.NaturalHeight)
 
 		closePreview := func() {
-			p.close()
+			cp := cur()
+			cp.close()
 			if reduce {
-				p.presence = previewHidden
-				p.releaseMarkdown()
+				cp.presence = previewHidden
+				cp.releaseMarkdown()
 				openSig.Set(false)
 			}
 			v.bump(sig.overlayRev)
 		}
+		onCloseFn := func() {
+			cp := cur()
+			if reduce {
+				cp.presence = previewHidden
+				cp.releaseMarkdown()
+				openSig.Set(false)
+			}
+			v.bump(sig.overlayRev)
+		}
+		p.onClose = onCloseFn
+		n.OnCleanup(func() { cur().onClose = nil })
 
 		n.Watch(openSig.Get, func(on, was bool) {
 			if was && !on {
-				p.close()
+				cp := cur()
+				cp.close()
 				if reduce || (isImage && !morph && !cardMorph) {
-					p.presence = previewHidden
-					p.releaseMarkdown()
+					cp.presence = previewHidden
+					cp.releaseMarkdown()
 				} else {
 					openSig.Set(true)
 				}
@@ -952,7 +1014,7 @@ func (v *View) attachmentDialog(t *n.Theme) {
 
 		panelWidthOf := func() float32 {
 			w := c.Size().Get().Width
-			if p.Attachment.Kind == domain.PathAttachmentResource {
+			if cur().Attachment.Kind == domain.PathAttachmentResource {
 				return min(float32(440), w-48)
 			}
 			return min(float32(840), w-48)
@@ -963,17 +1025,18 @@ func (v *View) attachmentDialog(t *n.Theme) {
 			if isMarkdown {
 				return min(float32(688), h-96) - 70
 			}
-			return min(min(float32(580), h-160), max(float32(120), float32(strings.Count(p.Text, "\n")+1)*18+16))
+			return min(min(float32(580), h-160), max(float32(120), float32(strings.Count(cur().Text, "\n")+1)*18+16))
 		}
 		targetPanelHeight := func() float32 {
 			_ = sig.overlayRev.Get()
+			cp := cur()
 			h := c.Size().Get().Height
 			ph := float32(86)
-			imageAvailable := p.Loading || p.Image != nil || p.LoadedImage != nil
+			imageAvailable := cp.Loading || cp.Image != nil || cp.LoadedImage != nil
 			if isImage && imageAvailable {
 				ph = min(580, h-160) + toolbarActionSize + contentGap + panelChrome
 			}
-			if !isImage && !p.Loading && p.Error == "" {
+			if !isImage && !cp.Loading && cp.Error == "" {
 				ph = fileHeightOf() + 66
 			}
 			if nh := naturalHeightSig.Get(); nh > 0 {
@@ -1000,7 +1063,11 @@ func (v *View) attachmentDialog(t *n.Theme) {
 		}
 
 		n.Watch(sig.overlayRev.Get, func(_, _ uint64) {
-			if p.open() {
+			cp := cur()
+			if cp.onClose == nil {
+				cp.onClose = onCloseFn
+			}
+			if cp.open() {
 				progressAnim.Animate(1, openAnim)
 			} else {
 				progressAnim.Animate(0, openAnim)
@@ -1008,17 +1075,18 @@ func (v *View) attachmentDialog(t *n.Theme) {
 		})
 
 		n.Watch(func() float32 { return progressAnim.Get() }, func(prog, _ float32) {
-			if p.open() && prog >= 0.999 && p.LoadedImage != nil {
-				p.Image = p.LoadedImage
-				p.LoadedImage = nil
+			cp := cur()
+			if cp.open() && prog >= 0.999 && cp.LoadedImage != nil {
+				cp.Image = cp.LoadedImage
+				cp.LoadedImage = nil
 				v.bump(sig.overlayRev)
 			}
-			if !p.open() && progressAnim.Settled() && prog <= 0.001 {
-				p.presence = previewHidden
-				if p.Thumbnail != nil {
-					p.Image = p.Thumbnail
+			if !cp.open() && progressAnim.Settled() && prog <= 0.001 {
+				cp.presence = previewHidden
+				if cp.Thumbnail != nil {
+					cp.Image = cp.Thumbnail
 				}
-				p.releaseMarkdown()
+				cp.releaseMarkdown()
 				openSig.Set(false)
 				v.bump(sig.overlayRev)
 			}
@@ -1040,7 +1108,7 @@ func (v *View) attachmentDialog(t *n.Theme) {
 			dialogSurface(panel, t).Key("attachment-preview:"+p.Attachment.ID).
 				IgnoreInput(func() bool {
 					_ = sig.overlayRev.Get()
-					return !p.open() || (isImage && !reduce && hasSource && progressAnim.Get() < 1)
+					return !cur().open() || (isImage && !reduce && hasSource && progressAnim.Get() < 1)
 				}).
 				Style(
 					s.Width(func() s.Length {
@@ -1143,10 +1211,11 @@ func (v *View) attachmentDialog(t *n.Theme) {
 
 			previewImageOf := func() n.ImageSource {
 				_ = sig.overlayRev.Get()
-				if p.Image != nil {
-					return p.Image
+				cp := cur()
+				if cp.Image != nil {
+					return cp.Image
 				}
-				return p.LoadedImage
+				return cp.LoadedImage
 			}
 
 			var imageSlot n.Element
@@ -1175,8 +1244,9 @@ func (v *View) attachmentDialog(t *n.Theme) {
 					var content n.Element
 					content = n.Column().Ref(&content).Key("preview-content").Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(contentGap))
 					content.DrawOver(func(_ *n.Painter, r n.Rect) {
-						if content.Valid() && p.NaturalHeight != r.H {
-							p.NaturalHeight = r.H
+						cp := cur()
+						if content.Valid() && cp.NaturalHeight != r.H {
+							cp.NaturalHeight = r.H
 							naturalHeightSig.Set(r.H)
 						}
 					})
@@ -1185,12 +1255,12 @@ func (v *View) attachmentDialog(t *n.Theme) {
 							iconButton(queueRemoveIcon, "关闭附件预览").OnClick(closePreview)
 							n.Text(p.Attachment.Name).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…")).TooltipTruncated()
 							if isMarkdown {
-								p.markdownTabs()
+								cur().markdownTabs()
 							}
 							if isImage {
 								if draftKey, ok := v.isDraftImageAttachment(p.Attachment.ID); ok {
 									iconButton(markupAnnotateIcon, "标注图片").OnClick(func() {
-										att := p.Attachment
+										att := cur().Attachment
 										closePreview()
 										v.openImageMarkupEditor(draftKey, att)
 									})
@@ -1198,28 +1268,28 @@ func (v *View) attachmentDialog(t *n.Theme) {
 								iconButton(rotatePreviewIcon, "逆时针旋转 90°").
 									Disabled(func() bool { return previewImageOf() == nil }).
 									OnClick(func() {
-										p.imageView.quarterTurns = (p.imageView.quarterTurns + 1) % 4
+										cur().imageView.quarterTurns = (cur().imageView.quarterTurns + 1) % 4
 										imageViewRev.Set(imageViewRev.Peek() + 1)
 									})
 							}
 							iconButton(saveAttachmentIcon, "另存到本机").
 								Disabled(func() bool {
 									_ = sig.overlayRev.Get()
-									return p.Saving
+									return cur().Saving
 								}).
 								OnClick(func() {
-									v.saveAttachment(p)
+									v.saveAttachment(cur())
 									v.bump(sig.overlayRev)
 								})
 						})
 
 						n.Show(func() bool {
 							_ = sig.overlayRev.Get()
-							return p.SaveError != ""
+							return cur().SaveError != ""
 						}, func() {
 							n.Text(func() string {
 								_ = sig.overlayRev.Get()
-								return p.SaveError
+								return cur().SaveError
 							}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 						})
 
@@ -1235,17 +1305,18 @@ func (v *View) attachmentDialog(t *n.Theme) {
 						)
 						modeOf := func() bodyMode {
 							_ = sig.overlayRev.Get()
-							imageAvailable := p.Loading || p.Image != nil || p.LoadedImage != nil
+							cp := cur()
+							imageAvailable := cp.Loading || cp.Image != nil || cp.LoadedImage != nil
 							switch {
 							case isImage && imageAvailable:
 								return bodyImage
-							case p.Loading:
+							case cp.Loading:
 								return bodyLoading
-							case p.Error != "":
+							case cp.Error != "":
 								return bodyError
-							case p.Image != nil:
+							case cp.Image != nil:
 								return bodyFallbackImage
-							case p.Attachment.Kind == domain.PathAttachmentResource:
+							case cp.Attachment.Kind == domain.PathAttachmentResource:
 								return bodyPathResource
 							case isMarkdown:
 								return bodyMarkdown
@@ -1270,8 +1341,9 @@ func (v *View) attachmentDialog(t *n.Theme) {
 													if img == nil {
 														return
 													}
-													clip, draw := p.imageView.geometry(n.Rect{}, r, img, 1)
-													p.imageView.paint(painter, img, clip, draw, 0, 1)
+													cp := cur()
+													clip, draw := cp.imageView.geometry(n.Rect{}, r, img, 1)
+													cp.imageView.paint(painter, img, clip, draw, 0, 1)
 												})
 											n.Watch(func() uint64 { return imageViewRev.Get() + sig.overlayRev.Get() }, func(_, _ uint64) {
 												if imgEl.Valid() {
@@ -1285,11 +1357,11 @@ func (v *View) attachmentDialog(t *n.Theme) {
 									}
 									n.Show(func() bool {
 										_ = sig.overlayRev.Get()
-										return p.Error != ""
+										return cur().Error != ""
 									}, func() {
 										n.Text(func() string {
 											_ = sig.overlayRev.Get()
-											return p.Error
+											return cur().Error
 										}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 									})
 								})
@@ -1298,7 +1370,7 @@ func (v *View) attachmentDialog(t *n.Theme) {
 							case bodyError:
 								n.Text(func() string {
 									_ = sig.overlayRev.Get()
-									return p.Error
+									return cur().Error
 								}).Style(s.FontSize(12))
 							case bodyFallbackImage:
 								n.Image(previewImageOf).Fit(n.Contain).Style(
@@ -1308,12 +1380,12 @@ func (v *View) attachmentDialog(t *n.Theme) {
 							case bodyPathResource:
 								n.Text(func() string {
 									_ = sig.overlayRev.Get()
-									return p.Text
+									return cur().Text
 								}).Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted)).Selectable()
 							case bodyMarkdown:
-								v.markdownPreviewContent(t, p, fileHeightOf())
+								v.markdownPreviewContent(t, cur(), fileHeightOf())
 							case bodySource:
-								v.previewSource(t, p).Style(s.Height(func() s.Length { return s.Px(fileHeightOf()) }))
+								v.previewSource(t, cur()).Style(s.Height(func() s.Length { return s.Px(fileHeightOf()) }))
 							}
 						})
 					})
