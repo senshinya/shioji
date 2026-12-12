@@ -184,6 +184,12 @@ type nodeExt struct {
 	onHover   func(bool)
 	onPointer func(PointerEvent)
 	onPress   func(bool)
+	// fingerPans says onPointer only selects text, as a Selectable text's
+	// or container's does, or opens a menu button's menu as a mouse
+	// presses it: a finger pans over it rather than following it
+	// (touch.go), as before 1.0. Any other handler given it (OnPointer,
+	// Draggable) clears it.
+	fingerPans bool
 	// onMove hears the pointer move over it, not pressed.
 	onMove   func(x, y float32)
 	onFocus      func(bool)
@@ -748,6 +754,9 @@ func (e *engine) recycle() {
 		if hasKeys {
 			delete(e.keys, id)
 		}
+		if x := e.ext[id]; x != nil {
+			letGoOfLayers(x)
+		}
 		e.ext[id] = nil
 		e.free = append(e.free, id)
 	}
@@ -1117,6 +1126,7 @@ func (e *engine) restyle(id nodeID) {
 		// Own layout-affecting style (including inherited text metrics) changed:
 		// its box in its parent may change.
 		n.tight = false
+		defer e.reslot(id)
 	}
 	if d&(dirtyInherit|dirtyText) != 0 {
 		e.bumpTextStyle()
@@ -1141,6 +1151,17 @@ func (e *engine) restyle(id nodeID) {
 		d = d&^dirtyPaint | dirtyRedraw
 	}
 	e.mark(id, d)
+}
+
+// reslot has the parent of id, whose style changed what places it
+// among its siblings (its margins, its alignment, its offsets), lay out
+// all its children as id is laid out next, not id alone in its place
+// (tryFastArrange): id's own layout bit tells this from a change of
+// what is in it, as a text's words.
+func (e *engine) reslot(id nodeID) {
+	if p := e.n(id).parent; p != 0 && layoutDirty(e.n(p)) {
+		e.n(p).dirtyKid = dirtyKidMany
+	}
 }
 
 // reposes reports whether a change of style from a to b changes the

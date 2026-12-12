@@ -499,25 +499,34 @@ func (st *viewState) update(text string, streaming bool) {
 		// it arrives and at the frame after.
 		st.reveal.last = now
 	}
-	shown, revealing := st.reveal.step(now, text, streaming, st.o.Reveal)
+	// Whether text extends what arrived before, compared once here: step and
+	// the document need the same verdict, and checking st.reveal.src ensures
+	// replacing an unrevealed tail resets the stream backlog immediately.
+	edited := !strings.HasPrefix(text, st.reveal.src)
+	shown, revealing := st.reveal.step(now, text, streaming, st.o.Reveal, edited)
 	if freshSeed && shown > st.blockSeeded {
 		st.blockSeeded = shown
 	}
 	static := !streaming && !revealing && shown == len(text)
-	edited := false
+	docEdited := false
 	if static {
-		if st.doc != nil && !st.sharedDoc && strings.HasPrefix(text, st.doc.Source()) {
-			st.doc.SetStreaming(false)
-			st.doc.Set(text)
-		} else if st.doc == nil || st.doc.Source() != text {
+		if st.doc != nil && !st.sharedDoc {
+			old := st.doc.Source()
+			if len(old) <= len(text) && (!edited || strings.HasPrefix(text, old)) {
+				st.doc.SetStreaming(false)
+				st.doc.Append(text[len(old):])
+				goto afterDoc
+			}
+		}
+		if st.doc == nil || st.doc.Source() != text {
 			old := ""
 			if st.doc != nil {
 				old = st.doc.Source()
 			}
 			st.doc = cachedDocument(text, st.ext)
 			st.sharedDoc = true
-			if old != "" && !strings.HasPrefix(text, old) {
-				edited = true
+			if old != "" && (len(old) > len(text) || edited && !strings.HasPrefix(text, old)) {
+				docEdited = true
 				if text == "" || text[0] != old[0] {
 					st.gen++
 				}
@@ -528,20 +537,28 @@ func (st *viewState) update(text string, streaming bool) {
 		if st.doc != nil {
 			old = st.doc.Source()
 		}
+		detached := false
 		if st.doc == nil || st.sharedDoc {
 			st.doc, st.sharedDoc = parser.New(st.ext), false
+			detached = true
 		}
 		st.doc.SetStreaming(true)
 		cur := text[:shown]
-		if old != "" && !strings.HasPrefix(cur, old) {
-			edited = true
+		extended := old == "" || (len(old) <= len(cur) && (!edited || strings.HasPrefix(cur, old)))
+		if !extended {
+			docEdited = true
 			if cur == "" || cur[0] != old[0] {
 				st.gen++
 			}
+			st.doc.Set(cur)
+		} else if detached || old == "" {
+			st.doc.Set(cur)
+		} else {
+			st.doc.Append(cur[len(old):])
 		}
-		st.doc.Set(cur)
 	}
-	if edited && st.o.Anchor != nil {
+afterDoc:
+	if docEdited && st.o.Anchor != nil {
 		// The anchor, in the new document.
 		st.anchor = ui.Untrack(st.o.Anchor)
 	}
@@ -647,7 +664,10 @@ type blockRow struct {
 	number *ui.Signal[int]
 	task   *ui.Signal[parser.Task]
 	label  *ui.Signal[string]
-	line   int
+	// taskRev and taskEnd key the label cache above: the revision
+	// and end of the item's first paragraph when it was taken.
+	taskRev uint32
+	taskEnd int
 	// A list's markers' width.
 	width *ui.Signal[float32]
 	// The text of HTML and math blocks.
@@ -1437,9 +1457,18 @@ func (st *viewState) syncList(r *blockRow, j int, base spanStyle) {
 		ib := d.Block(k)
 		item.number.Set(n)
 		item.task.Set(ib.Task)
-		item.line = lineAt(d.Source(), ib.Start)
 		if ib.Task != parser.NoTask {
-			item.label.Set(st.taskName(k))
+			// The label is its first paragraph's plain text, kept
+			// until that paragraph changes, as syncPara keeps spans.
+			rev, end := uint32(0), 0
+			if k+1 < ib.Next && d.Block(k+1).Kind == parser.Paragraph {
+				d.Inlines(k + 1)
+				rev, end = d.Block(k+1).Revision(), d.Block(k+1).End
+			}
+			if rev != item.taskRev || end != item.taskEnd {
+				item.taskRev, item.taskEnd = rev, end
+				item.label.Set(st.taskName(k))
+			}
 		}
 		st.syncKids(item, k, b.Tight, base)
 		items.add(item)
@@ -1544,7 +1573,7 @@ func (st *viewState) checkBox(item *blockRow) {
 		if onTask := st.o.OnTask; onTask != nil {
 			// A control, which asks the app for the other state: the
 			// source decides what it shows.
-			cb.Focusable().OnClick(func() { onTask(item.line, item.task.Peek() != parser.Checked) })
+			cb.Focusable().OnClick(func() { onTask(lineAt(st.doc.Source(), item.key.start), item.task.Peek() != parser.Checked) })
 		} else {
 			cb.ReadOnly(true)
 		}

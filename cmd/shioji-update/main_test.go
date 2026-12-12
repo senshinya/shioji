@@ -100,8 +100,9 @@ func TestPublishedArchiveHasMyGoCompatibleSignatureAndBundleLayout(t *testing.T)
 	}
 	digest := sha256.Sum256(archive)
 	signature, _ := base64.StdEncoding.DecodeString(m.Signature)
+	signature2, _ := base64.StdEncoding.DecodeString(m.Signature2)
 	public, _ := base64.StdEncoding.DecodeString(string(pub))
-	if !ed25519.Verify(public, digest[:], signature) || m.Size != int64(len(archive)) || m.Version != "1.2.3" || m.Notes != "Release notes" || m.URL != "https://github.com/senshinya/shioji/releases/download/v1.2.3/Shioji-1.2.3-darwin-arm64-"+hex.EncodeToString(digest[:])+".tar.gz" {
+	if !ed25519.Verify(public, digest[:], signature) || !ed25519.Verify(public, updateFileStatement("1.2.3", digest[:]), signature2) || m.Size != int64(len(archive)) || m.Version != "1.2.3" || m.Notes != "Release notes" || m.URL != "https://github.com/senshinya/shioji/releases/download/v1.2.3/Shioji-1.2.3-darwin-arm64-"+hex.EncodeToString(digest[:])+".tar.gz" {
 		t.Fatal("invalid update manifest", m)
 	}
 	f, _ := os.Open(filepath.Join(out, filepath.Base(asset.Path)))

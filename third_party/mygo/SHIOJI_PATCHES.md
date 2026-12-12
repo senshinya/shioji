@@ -1,6 +1,6 @@
 # MyGo native presentation extensions
 
-Upstream: `github.com/egoist/mygo` v1.0.0-beta.11 (`391364077e27fa38b3fc1030569aca603e18cd5c`). The upstream LICENSE is retained.
+Upstream: `github.com/egoist/mygo` v1.0.0-beta.12 (`72c2188ea9563fe1d226d68a096395be4a1d74c9`). The upstream LICENSE is retained.
 
 Client settings additionally use `ui.Context.ReduceMotion` to request less
 motion for the current frame, including native scrolling and Markdown. It
@@ -333,5 +333,8 @@ following 1.0-specific adjustments are carried:
   double-reporting labeled text nodes in `Texts()`, and advance the test clock
   before pointer events in `ClickAt` so `OnClick` timestamps match the rendered
   frame.
+- `ui/markdown/view.go`: compare `!strings.HasPrefix(text, st.reveal.src)` once
+  per frame so replacing an unrevealed streaming tail resets the reveal backlog
+  immediately while keeping beta.12's single prefix-proof per token.
 - `internal/text/layout.go`: keep `line.Height = max(m.lineHeight, line.Ascent+line.Descent)`
   consistent with Shioji's native single-line and wrapped typography metrics.

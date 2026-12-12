@@ -26,7 +26,7 @@ if [[ "${SHIOJI_RELEASE_UPDATES:-0}" == 1 ]]; then
   [[ "$SHIOJI_UPDATE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo 'Invalid update public key.' >&2; exit 1; }
   [[ "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo 'Invalid Developer ID team.' >&2; exit 1; }
   build_ldflags="-s -w $build_ldflags"
-  app_ldflags="$build_ldflags -X github.com/egoist/mygo.production=1 -X github.com/egoist/mygo.packageUpdateFeed=https://github.com/senshinya/shioji/releases/latest/download/update-darwin-arm64.json -X github.com/egoist/mygo.packageUpdateKey=$SHIOJI_UPDATE_PUBLIC_KEY -X shioji/internal/appupdate.TeamID=$APPLE_TEAM_ID"
+  app_ldflags="$build_ldflags -X github.com/egoist/mygo.production=1 -X github.com/egoist/mygo.packageIdentifier=dev.shioji.app -X github.com/egoist/mygo.packageUpdateTarget=darwin-arm64 -X github.com/egoist/mygo.packageUpdateFeed=https://github.com/senshinya/shioji/releases/latest/download/update-darwin-arm64.json -X github.com/egoist/mygo.packageUpdateKey=$SHIOJI_UPDATE_PUBLIC_KEY -X shioji/internal/appupdate.TeamID=$APPLE_TEAM_ID"
 fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Library/LaunchAgents" "$app/Contents/Resources"
 rm -f "$app/Contents/MacOS/shioji-runtime"

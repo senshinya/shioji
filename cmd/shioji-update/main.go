@@ -23,13 +23,23 @@ import (
 	"time"
 )
 
+const (
+	appIdentifier = "dev.shioji.app"
+	updateTarget  = "darwin-arm64"
+)
+
 type manifest struct {
-	Version   string `json:"version"`
-	Notes     string `json:"notes,omitempty"`
-	Date      string `json:"date"`
-	URL       string `json:"url"`
-	Size      int64  `json:"size"`
-	Signature string `json:"signature"`
+	Version    string `json:"version"`
+	Notes      string `json:"notes,omitempty"`
+	Date       string `json:"date"`
+	URL        string `json:"url"`
+	Size       int64  `json:"size"`
+	Signature  string `json:"signature"`
+	Signature2 string `json:"signature2"`
+}
+
+func updateFileStatement(version string, digest []byte) []byte {
+	return fmt.Appendf(nil, "mygo-update-file-2\napp %s\nkind archive\ntarget %s\nversion %s\nfrom \nsha256 %x\n", appIdentifier, updateTarget, version, digest)
 }
 
 func main() {
@@ -167,8 +177,17 @@ func publish(app, version, base, notes, out, public string) error {
 		return err
 	}
 	// Keep every advertised archive immutable, including workflow reruns.
-	name := fmt.Sprintf("Shioji-%s-darwin-arm64-%x.tar.gz", version, h.Sum(nil))
-	m := manifest{Version: version, Notes: notes, Date: time.Now().UTC().Format(time.RFC3339), URL: strings.TrimRight(base, "/") + "/" + name, Size: st.Size(), Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(key, h.Sum(nil)))}
+	digest := h.Sum(nil)
+	name := fmt.Sprintf("Shioji-%s-darwin-arm64-%x.tar.gz", version, digest)
+	m := manifest{
+		Version:    version,
+		Notes:      notes,
+		Date:       time.Now().UTC().Format(time.RFC3339),
+		URL:        strings.TrimRight(base, "/") + "/" + name,
+		Size:       st.Size(),
+		Signature:  base64.StdEncoding.EncodeToString(ed25519.Sign(key, digest)),
+		Signature2: base64.StdEncoding.EncodeToString(ed25519.Sign(key, updateFileStatement(version, digest))),
+	}
 	if err := os.Rename(f.Name(), filepath.Join(out, name)); err != nil {
 		return err
 	}

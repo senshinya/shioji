@@ -44,7 +44,8 @@ func TestUpdateValidationRejectsBeforeStaging(t *testing.T) {
 	}
 	pub, key, _ := ed25519.GenerateKey(rand.Reader)
 	digest := sha256.Sum256(archive.Bytes())
-	m := update.Manifest{Version: "1.2.3", URL: "archive", Size: int64(archive.Len()), Signature: update.Sign(key, digest[:])}
+	file := update.File{App: packageIdentifier, Kind: "archive", Target: updateTarget(), Version: "1.2.3"}
+	m := update.Manifest{Version: "1.2.3", URL: "archive", Size: int64(archive.Len()), Signature2: update.SignFile(key, file, digest[:])}
 	target := filepath.Join(root, "Shioji.app")
 	os.Mkdir(target, 0755)
 	os.WriteFile(filepath.Join(target, "original"), []byte("old"), 0644)
@@ -78,7 +79,7 @@ func TestUpdateValidationRejectsBeforeStaging(t *testing.T) {
 		t.Fatal("rejected update left staging files", left)
 	}
 	called = false
-	m.Signature = base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))
+	m.Signature2 = base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))
 	if err := installUpdate(context.Background(), get, m, base64.StdEncoding.EncodeToString(pub), "1.0.0", target, nil); err == nil || called {
 		t.Fatal("unsigned archive reached validation")
 	}
@@ -109,7 +110,8 @@ func TestAcceptedBundleWaitsForAppExitThenReplacesOnlyItsTarget(t *testing.T) {
 	}
 	pub, key, _ := ed25519.GenerateKey(rand.Reader)
 	digest := sha256.Sum256(archive.Bytes())
-	m := update.Manifest{Version: "1.2.3", URL: "archive", Size: int64(archive.Len()), Signature: update.Sign(key, digest[:])}
+	file := update.File{App: packageIdentifier, Kind: "archive", Target: updateTarget(), Version: "1.2.3"}
+	m := update.Manifest{Version: "1.2.3", URL: "archive", Size: int64(archive.Len()), Signature2: update.SignFile(key, file, digest[:])}
 	target := filepath.Join(root, "Shioji.app")
 	os.Mkdir(target, 0755)
 	os.WriteFile(filepath.Join(target, "original"), []byte("old"), 0644)
@@ -192,7 +194,8 @@ func TestUpdaterRetainsOldBundleWhileRuntimeIsRunningThenCleansAfterExit(t *test
 	}
 	pub, key, _ := ed25519.GenerateKey(rand.Reader)
 	digest := sha256.Sum256(archive.Bytes())
-	m := update.Manifest{Version: "1.2.4", URL: "archive", Size: int64(archive.Len()), Signature: update.Sign(key, digest[:])}
+	file := update.File{App: packageIdentifier, Kind: "archive", Target: updateTarget(), Version: "1.2.4"}
+	m := update.Manifest{Version: "1.2.4", URL: "archive", Size: int64(archive.Len()), Signature2: update.SignFile(key, file, digest[:])}
 
 	target := filepath.Join(root, "Shioji.app")
 	oldRuntime := filepath.Join(target, "Contents", "MacOS", "shioji-runtime")
@@ -378,7 +381,8 @@ func TestNativeUpdateHelperAtomicSwapAndRetainedCleanup(t *testing.T) {
 	}
 	pub, key, _ := ed25519.GenerateKey(rand.Reader)
 	digest := sha256.Sum256(archive.Bytes())
-	m := update.Manifest{Version: "2.0.0", URL: "archive", Size: int64(archive.Len()), Signature: update.Sign(key, digest[:])}
+	file := update.File{App: packageIdentifier, Kind: "archive", Target: updateTarget(), Version: "2.0.0"}
+	m := update.Manifest{Version: "2.0.0", URL: "archive", Size: int64(archive.Len()), Signature2: update.SignFile(key, file, digest[:])}
 
 	target := filepath.Join(root, "Shioji.app")
 	oldRuntime := filepath.Join(target, "Contents", "MacOS", "shioji")

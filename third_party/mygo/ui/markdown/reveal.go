@@ -79,8 +79,10 @@ type revealMark struct {
 }
 
 // step returns how much of src shows this frame, and whether more is to
-// come in.
-func (rs *revealState) step(now time.Time, src string, streaming bool, r *Reveal) (int, bool) {
+// come in. edited, computed by the caller from rs, says src does not
+// extend what showed; step trusts it rather than scanning the shown
+// prefix a second time.
+func (rs *revealState) step(now time.Time, src string, streaming bool, r *Reveal, edited bool) (int, bool) {
 	if r == nil {
 		r = &DefaultReveal
 	}
@@ -94,7 +96,6 @@ func (rs *revealState) step(now time.Time, src string, streaming bool, r *Reveal
 	rs.seeded = true
 	// Text a stream left to reveal still comes in once it is done; other
 	// text a finished view is given shows at once, as does an edit.
-	edited := !strings.HasPrefix(src, rs.src)
 	pending := rs.revealing && rs.shown < len(rs.src) && !edited
 	rs.src = src
 	if !streaming && !pending || r.Unit == AtOnce || edited {

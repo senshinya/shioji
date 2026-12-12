@@ -34,6 +34,12 @@ type heights struct {
 	keys  [heightBlock]any
 	known uint64
 	sum   float64
+	// gen and width stamp per row when its height was measured:
+	// items generation and view width. Recorded heights from another
+	// epoch still serve top() estimates, but only a current stamp
+	// counts as measured.
+	gen   [heightBlock]uint32
+	width [heightBlock]float32
 }
 
 // block returns where block b is or would go among the blocks, and
@@ -62,6 +68,37 @@ func (hs *rowHeights) estimate() float64 {
 		return hs.psum[len(hs.blocks)] / float64(k)
 	}
 	return hs.def
+}
+
+// localEstimate returns the average height of the measured rows near
+// row i (within sixteen blocks either side), or the global estimate
+// where none are measured nearby. A walk stepping through a bulk of
+// one height reads that bulk's height, not the whole list's average.
+func (hs *rowHeights) localEstimate(i int) float64 {
+	hs.index()
+	b := i / heightBlock
+	lo, _ := hs.block(b - 16)
+	hi, _ := hs.block(b + 16)
+	sum, count := 0.0, 0
+	for k := lo; k < hi && k < len(hs.blocks); k++ {
+		sum += hs.blocks[k].sum
+		count += bits.OnesCount64(hs.blocks[k].known)
+	}
+	if count > 0 {
+		return sum / float64(count)
+	}
+	return hs.estimate()
+}
+
+// knownHeight returns row i's measured height, if it was measured
+// under the given items generation and width.
+func (hs *rowHeights) knownHeight(i int, gen uint32, width float32) (float64, bool) {
+	if k, ok := hs.block(i / heightBlock); ok {
+		if blk := hs.blocks[k]; blk.known&(1<<(i%heightBlock)) != 0 && blk.gen[i%heightBlock] == gen && blk.width[i%heightBlock] == width {
+			return float64(blk.h[i%heightBlock]), true
+		}
+	}
+	return 0, false
 }
 
 // naturalHeight returns the unclipped height of row i, measured or estimated.
@@ -133,13 +170,27 @@ func (hs *rowHeights) knownFor(i int, key any) bool {
 	return false
 }
 
-// set records that row i measured h.
+// set records that row i measured h under no epoch: knownHeight
+// never trusts it as current (its stamp is a sentinel no generation
+// or width reaches in practice).
 func (hs *rowHeights) set(i int, h float32) {
-	hs.setKey(i, h, nil)
+	hs.setKeyE(i, h, nil, ^uint32(0), 0)
 }
 
-// setKey records that row i with identity key measured h.
+// setKey records that row i with identity key measured h under no epoch.
 func (hs *rowHeights) setKey(i int, h float32, key any) {
+	hs.setKeyE(i, h, key, ^uint32(0), 0)
+}
+
+// setE records that row i measured h under items generation gen at
+// view width width.
+func (hs *rowHeights) setE(i int, h float32, gen uint32, width float32) {
+	hs.setKeyE(i, h, nil, gen, width)
+}
+
+// setKeyE records that row i with identity key measured h under items
+// generation gen at view width width.
+func (hs *rowHeights) setKeyE(i int, h float32, key any, gen uint32, width float32) {
 	if i < 0 || i >= hs.n {
 		return
 	}
@@ -151,12 +202,13 @@ func (hs *rowHeights) setKey(i int, h float32, key any) {
 	}
 	blk := hs.blocks[k]
 	bit := uint64(1) << j
-	if blk.known&bit != 0 && blk.h[j] == h && blk.keys[j] == key {
+	if blk.known&bit != 0 && blk.h[j] == h && blk.keys[j] == key && blk.gen[j] == gen && blk.width[j] == width {
 		return
 	}
 	blk.known |= bit
 	blk.h[j] = h
 	blk.keys[j] = key
+	blk.gen[j], blk.width[j] = gen, width
 	blk.total()
 	hs.dirty = true
 }
@@ -197,7 +249,7 @@ func (hs *rowHeights) shift(d int) {
 	for k, blk := range blocks {
 		for at := range heightBlock {
 			if blk.known&(1<<at) != 0 {
-				hs.setKey(ids[k]*heightBlock+at+d, blk.h[at], blk.keys[at])
+				hs.setKeyE(ids[k]*heightBlock+at+d, blk.h[at], blk.keys[at], ^uint32(0), 0)
 			}
 		}
 	}
