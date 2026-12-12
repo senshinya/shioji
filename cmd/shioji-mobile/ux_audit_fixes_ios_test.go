@@ -181,6 +181,48 @@ func TestMobileRequestPanelPinsFooterOutsideScroll(t *testing.T) {
 	}
 }
 
+func TestMobileRequestPanelEditsLegacyOtherAnswerOnPhone(t *testing.T) {
+	const question = "上游 github.com/egoist/mygo 尚未发布正式 v1.0.0 tag。此次升级希望使用哪个上游版本？"
+	a := &mobileApp{mobileShared: newMobileShared(), model: app.NewModel()}
+	a.model.Connected = true
+	requests := []domain.PendingRequest{{
+		ID: "question", SessionID: "session", Title: "Antigravity 提问",
+		Revision: 1, Kind: "form", State: domain.RequestPending,
+		Fields: []domain.FormField{
+			{ID: "q1", Title: question, Type: "string", Options: []domain.FormOption{
+				{Value: "1", Label: "使用最新 tag"}, {Value: "2", Label: "使用 main"},
+			}},
+			{ID: "q1_other", Title: "其他答案 · " + question, Type: "string"},
+		},
+	}}
+	pager := mobileRequestPager{}
+	tester := ui.NewTester(func(c *ui.Context) {
+		c.SetZoom(mobileBaselineZoom)
+		ui.Column(c).Fill().Padding(16).Children(func() {
+			a.renderRequestPanel(c, nil, "session", "", false, requests, 0, -1, &pager)
+		})
+	}, 390, 844)
+	tester.Advance(time.Second)
+
+	if tester.HasText("其他答案 · " + question) {
+		t.Error("custom answer label repeated the question")
+	}
+	option, found := tester.AccessByRole(ui.RoleButton, "使用 main")
+	if !found || option.Bounds.W == 0 {
+		t.Fatalf("the question's options are missing or clipped: %+v", option)
+	}
+	field, ok := tester.AccessByRole(ui.RoleTextField, "其他答案")
+	if !ok || field.Bounds.W < option.Bounds.W-1 || field.Bounds.H < 32 {
+		t.Fatalf("custom answer is not a visible full-width editor: %+v", field)
+	}
+	tester.ClickAt(field.Bounds.X+field.Bounds.W/2, field.Bounds.Y+field.Bounds.H/2)
+	tester.Type("使用指定提交")
+	field, ok = tester.AccessByRole(ui.RoleTextField, "其他答案")
+	if !ok || field.Value != "使用指定提交" {
+		t.Fatalf("editor did not retain typed answer: %+v", field)
+	}
+}
+
 func TestSessionArchiveAlertContent(t *testing.T) {
 	active := domain.Session{ID: "s1", Title: "测试断线重连"}
 	title, detail, confirm := sessionArchiveAlertContent(active, "Shioji iOS")

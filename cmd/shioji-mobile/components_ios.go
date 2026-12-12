@@ -622,11 +622,15 @@ func formField(c *ui.Context, title, placeholder string, value *string) ui.Eleme
 }
 
 func formInput(c *ui.Context, title, placeholder string, value *string) ui.Element {
+	return formInputBase(c, title, placeholder, value).WidthPercent(58).MaxWidth(245).TextAlign(ui.End)
+}
+
+func formInputBase(c *ui.Context, title, placeholder string, value *string) ui.Element {
 	p := palette(c)
-	input := ui.TextInputBase(c, value).WidthPercent(58).MaxWidth(245).MinWidth(0).MinHeight(mobileTapSize(c)).
+	input := ui.TextInputBase(c, value).MinWidth(0).MinHeight(mobileTapSize(c)).
 		PaddingX(10).Radius(8).Background(p.inset).
 		Label(title).Placeholder(placeholder).TextColor(p.ink).PlaceholderColor(p.secondary).
-		FontSize(bodyTextSize * c.Preferences().TextScale).TextAlign(ui.End)
+		FontSize(bodyTextSize * c.Preferences().TextScale)
 	if input.Focused() {
 		input.Border(1, p.secondary)
 	}

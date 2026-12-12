@@ -856,8 +856,9 @@ func requestFields(c *ui.Context, request domain.PendingRequest, state *requestP
 			}
 		})
 	}
-	for _, field := range request.Fields {
+	for i, field := range request.Fields {
 		row := c.Key(field.ID)
+		field.Title = conversationui.FormFieldTitle(request.Fields, i)
 		if field.Description != "" {
 			label(row, field.Description, 12, p.secondary)
 		}
@@ -891,9 +892,21 @@ func requestFields(c *ui.Context, request domain.PendingRequest, state *requestP
 		}
 		if len(field.Options) == 0 {
 			text := state.text[field.ID]
-			formRow(row, field.Title, func() {
-				formInput(row, field.Title, "", &text).
-					OnChange(func() { state.text[field.ID] = text; delete(state.values, field.ID) })
+			ui.Column(row).FillWidth().Gap(4).Children(func() {
+				label(row.Key("title"), field.Title, 13, p.ink).FontWeight(600)
+				input := formInputBase(row.Key("input"), field.Title, "输入答案", &text).
+					FillWidth().Background(p.canvas).
+					OnChange(func() {
+						state.text[field.ID] = text
+						delete(state.values, field.ID)
+					})
+				// Focusing reveals the field before the keyboard shrinks the viewport.
+				_, _, bottom, _ := c.SafeArea()
+				lastBottom := ui.Local(input, "keyboard-inset", func() float32 { return bottom })
+				if input.Focused() && bottom > *lastBottom {
+					input.ScrollIntoView()
+				}
+				*lastBottom = bottom
 			})
 			continue
 		}
