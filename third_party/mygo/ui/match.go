@@ -311,7 +311,7 @@ func (e *engine) fromRetained(id nodeID, b *cstyle, tr *Transition) bool {
 		return false
 	}
 	m := e.motionOf(id)
-	ms := &matchState{from: matchRec{box: *tr.From}, start: true, retained: true, lift: tr.Lift}
+	ms := &matchState{from: matchRec{box: *tr.From}, start: true, retained: true, lift: tr.Lift, scaled: tr.Size}
 	m.match = ms
 	e.n(id).flags |= flagEntering
 	if tr.Lift {
@@ -345,7 +345,7 @@ func (ms *matchState) retainedBox(r Rect) Rect {
 func (e *engine) retainedMatrix(id nodeID, ms *matchState, r Rect) (scene.Affine, bool) {
 	to := ms.retainedBox(r)
 	var a scene.Affine
-	if r.W > 0 && r.H > 0 && (to.W != r.W || to.H != r.H) {
+	if ms.scaled && r.W > 0 && r.H > 0 && (to.W != r.W || to.H != r.H) {
 		a = scene.Translation(to.X, to.Y).Mul(scene.Scaling(to.W/r.W, to.H/r.H)).Mul(scene.Translation(-r.X, -r.Y))
 	} else {
 		a = scene.Translation(to.X-r.X, to.Y-r.Y)
@@ -544,6 +544,9 @@ func (e *engine) arrived(ms *matchState) bool {
 // stepMatch reports whether the Match of id, of state ms, rests, its
 // tracks moved to now.
 func (e *engine) stepMatch(id nodeID, ms *matchState, now time.Time) bool {
+	if e.reduceMotion {
+		return true
+	}
 	switch {
 	case ms.lead != nil:
 		return e.arrived(ms)

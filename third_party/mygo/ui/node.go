@@ -186,8 +186,9 @@ type nodeExt struct {
 	onPress   func(bool)
 	// onMove hears the pointer move over it, not pressed.
 	onMove   func(x, y float32)
-	onFocus  func(bool)
-	onScroll func(dx, dy float32) bool
+	onFocus      func(bool)
+	onScroll     func(dx, dy float32) bool
+	userOnScroll func(dx, dy float32) bool
 	// onMenu opens the node's context menu at a point of the window;
 	// menuPress runs as a click opens one on the node or inside it, as a
 	// row of a collection is then chosen.
@@ -643,6 +644,16 @@ func (e *engine) retire(id nodeID) {
 		c = next
 	}
 	n := e.n(id)
+	if n.flags&flagMoving != 0 {
+		n.flags &^= flagMoving
+		keep := e.moving[:0]
+		for _, r := range e.moving {
+			if r.id != id || r.gen != n.gen {
+				keep = append(keep, r)
+			}
+		}
+		e.moving = keep
+	}
 	n.flags |= flagRemoved
 	if e.groups != nil {
 		e.groups.retired(e, id)

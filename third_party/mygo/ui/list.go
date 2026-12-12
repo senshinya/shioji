@@ -304,7 +304,7 @@ func newList[T any, K comparable](c *Context, key func(T) K, style, rowStyle sty
 		// The list takes the keyboard focus, as Finder's and Explorer's
 		// do, so the keys act on the rows the menu acts on, as the paste
 		// key on what the menu cut.
-		if e := c.e; !e.within(e.focused, el.id) {
+		if e := c.e; !e.within(e.focused, el.id) && !e.focusComposing() {
 			e.setFocus(el.id, false)
 		}
 		if rx := c.e.ext[r.node]; rx != nil && rx.menuPress != nil {
@@ -961,13 +961,13 @@ func (l *ListElement[T, K]) EndOverlay(el Element) *ListElement[T, K] {
 	}
 	v := l.v
 	e := l.c.e
-	if old := v.endOverlay.node(); old != 0 {
+	if old := v.endOverlay.node(); old != 0 && int(old) < len(e.ext) {
 		if x := e.ext[old]; x != nil && x.endOverlayFor == v.id {
 			x.endOverlayFor, x.endOverlayGen = 0, 0
 		}
 	}
 	v.endOverlay = el
-	if id := el.node(); id != 0 {
+	if id := el.node(); id != 0 && el.c != nil && el.c.e == e && int(id) < len(e.nodes) {
 		x := e.x(id)
 		x.endOverlayFor, x.endOverlayGen = v.id, e.n(v.id).gen
 	}

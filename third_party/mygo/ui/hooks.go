@@ -485,13 +485,18 @@ func (el Element) OnScroll(fn func(ScrollEvent) bool) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
 		x := e.x(id)
-		x.appScroll = true
-		x.onScroll = func(dx, dy float32) bool {
+		wrapped := func(dx, dy float32) bool {
 			ev := e.wheel
 			r := e.absRect(id)
 			ev.X -= r.X
 			ev.Y -= r.Y
 			return fn(ev)
+		}
+		if x.virt != nil {
+			x.userOnScroll = wrapped
+		} else {
+			x.appScroll = true
+			x.onScroll = wrapped
 		}
 	}
 	return el

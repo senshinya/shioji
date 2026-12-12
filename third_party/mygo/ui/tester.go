@@ -248,7 +248,7 @@ func newTester(setup func(h *testHost), view func(), width, height float32, o Te
 		e.enableTouch()
 	}
 	e.setSize(width, height, e.scale)
-	t := &Tester{e: e, h: h, now: time.Unix(1_000_000, 0), from: len(untrackedReads), writesFrom: len(ownedWrites), staticFrom: len(staticEffects), storeFrom: len(storeWrites)}
+	t := &Tester{e: e, h: h, now: time.Now(), from: len(untrackedReads), writesFrom: len(ownedWrites), staticFrom: len(staticEffects), storeFrom: len(storeWrites)}
 	if !o.Now.IsZero() {
 		t.now = o.Now
 	}
@@ -359,7 +359,15 @@ func (t *Tester) StaticEffects() []string { return staticEffects[t.staticFrom:] 
 // Release, Key, Type, Resize…) ends with one, so each moves the clock
 // on by 16 ms: a drag of five moves takes 80 ms, which a velocity
 // measured from it reflects.
+// Now returns the Tester's current virtual clock timestamp.
+func (t *Tester) Now() time.Time { return t.now }
+
+// Frame renders one frame at the next refresh interval.
 func (t *Tester) Frame() { t.frameAt(t.now.Add(refresh)) }
+
+// Render runs posted callbacks and renders one frame at the current virtual clock
+// timestamp without advancing time (useful when verifying zero-delta handoffs).
+func (t *Tester) Render() { t.frameAt(t.now) }
 
 // refresh is the time between a Tester's frames.
 const refresh = 16 * time.Millisecond
@@ -465,7 +473,12 @@ func (t *Tester) walkLabeled(s string, fn func(nodeID) bool) {
 		if n.flags&(flagHidden|flagExiting) != 0 && !e.runShown(id) {
 			return false
 		}
-		if x := e.ext[id]; x != nil && x.label == s || (n.kind == kindText || n.kind == kindRun) && e.texts[id] == s {
+		x := e.ext[id]
+		if x != nil && x.label != "" {
+			if x.label == s && fn(id) {
+				return true
+			}
+		} else if (n.kind == kindText || n.kind == kindRun) && e.texts[id] == s {
 			if fn(id) {
 				return true
 			}
@@ -477,13 +490,32 @@ func (t *Tester) walkLabeled(s string, fn func(nodeID) bool) {
 		}
 		return false
 	}
-	// The layers on top first: what shows above is what a user reaches.
+	// Interactive layers on top first (dialogs, menus, popovers, toasts),
+	// then the root view, and passive hover tooltips last so a tooltip sharing
+	// its trigger's label or text never shadows the real element.
+	var tipLayer *layer
+	if tips, ok := e.tips.(*tipState); ok {
+		tipLayer = &tips.l
+	}
 	for i := len(e.layers) - 1; i >= 0; i-- {
+		if e.layers[i] == tipLayer {
+			continue
+		}
 		if walk(e.layers[i].root) {
 			return
 		}
 	}
-	walk(e.root)
+	if walk(e.root) {
+		return
+	}
+	if tipLayer != nil && tipLayer.root != 0 {
+		for _, l := range e.layers {
+			if l == tipLayer {
+				walk(tipLayer.root)
+				return
+			}
+		}
+	}
 }
 
 // Find returns the box of the element labeled or showing s, in the
@@ -643,11 +675,13 @@ func (e *engine) pressTarget(id nodeID) nodeID {
 
 // ClickAt presses and releases the pointer at p.
 func (t *Tester) ClickAt(p Point) {
+	t.now = t.now.Add(refresh)
+	t.h.clock = t.now
 	m := platform.Modifiers(t.held)
 	t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(p.X), Y: float64(p.Y), Mods: m})
 	t.pev(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(p.X), Y: float64(p.Y), Clicks: 1, Mods: m})
 	t.pev(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(p.X), Y: float64(p.Y), Mods: m})
-	t.Frame()
+	t.frameAt(t.now)
 }
 
 // Hover moves the pointer over the element labeled or showing s.
@@ -904,10 +938,12 @@ func (t *Tester) Texts() []string {
 		if n.flags&(flagHidden|flagExiting) != 0 {
 			return
 		}
+		hasLabel := false
 		if x := e.ext[id]; x != nil && x.label != "" && !t.labelShown(id, x) {
 			out = append(out, x.label)
+			hasLabel = true
 		}
-		if n.kind == kindText {
+		if n.kind == kindText && !hasLabel {
 			out = append(out, e.texts[id])
 		}
 		for c := n.first; c != 0; c = e.n(c).next {

@@ -755,6 +755,8 @@ func (e *engine) rehover() {
 		// The hovered node went, the pointer elsewhere or pressing: what
 		// held it is left.
 		e.setHover(e.hovered)
+	} else if e.tips != nil {
+		e.tips.update()
 	}
 }
 
@@ -832,6 +834,18 @@ func hoverHas(chain []movingRef, r movingRef) bool {
 // one.
 func (e *engine) updateCursor() {
 	c := style.CursorDefault
+	if d, ok := e.gesture.(*dragger); ok && d.active != nil && !d.active.native {
+		if cur := e.style(d.active.src).Cursor; cur != 0 {
+			c = cur
+		} else {
+			c = style.CursorGrabbing
+		}
+		if c != e.cursor {
+			e.cursor = c
+			e.host.setCursor(c)
+		}
+		return
+	}
 	// Over a scroll bar, the arrow.
 	e.chain(e.hovered, func(a nodeID) bool {
 		if e.barOver != 0 {
@@ -1555,12 +1569,21 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 	// move only where no handler took it, so that a handler around one,
 	// as a canvas zooming with Ctrl and the wheel, hears it first.
 	for id := hit; id != 0; id = e.n(id).parent {
-		if x := e.ext[id]; x != nil && x.onScroll != nil && x.virt == nil {
-			took := false
-			fn := x.onScroll
-			e.handle(func() { took = fn(hdx, hdy) })
-			if took {
-				return true, true
+		if x := e.ext[id]; x != nil {
+			if fn := x.userOnScroll; fn != nil {
+				took := false
+				e.handle(func() { took = fn(hdx, hdy) })
+				if took {
+					return true, true
+				}
+			}
+			if x.onScroll != nil && x.virt == nil {
+				took := false
+				fn := x.onScroll
+				e.handle(func() { took = fn(hdx, hdy) })
+				if took {
+					return true, true
+				}
 			}
 		}
 	}

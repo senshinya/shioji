@@ -644,6 +644,9 @@ func (p *Painter) paintSelf(id nodeID, x, y float32, childPrev, start [3]int32, 
 			return
 		}
 		if m, ok := e.matrixOf(id, box); ok {
+			if xe != nil && xe.transformFn != nil {
+				prevOK = false
+			}
 			outer := p.xf
 			p.xf = p.xf.Mul(m.Pixels(p.scale))
 			p.clip = posedClip(p.clip, m)

@@ -1599,11 +1599,22 @@ func (e *engine) leaveLayer(l *layer) bool {
 		return false
 	}
 	root := l.root
-	stays := e.leaveChildren(root)
 	if e.startExit(root) {
-		stays = true
+		// root itself is exiting as a subtree: start any descendant exits
+		// (e.g. a dialog's panel inside a fading backdrop) without deleting
+		// ordinary content children that must remain painted while root exits.
+		for c := e.n(root).first; c != 0; {
+			next := e.n(c).next
+			if e.n(c).flags&flagExiting == 0 && e.hasExits(c) {
+				e.leave(c)
+			}
+			c = next
+		}
+		e.n(root).flags |= flagExiting
+		e.gone(root)
+		return true
 	}
-	if !stays {
+	if !e.leaveChildren(root) {
 		return false
 	}
 	e.n(root).flags |= flagExiting

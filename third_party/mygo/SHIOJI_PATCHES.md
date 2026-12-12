@@ -1,6 +1,6 @@
 # MyGo native presentation extensions
 
-Upstream: `github.com/egoist/mygo` v0.11.1 (a6b1443). The upstream LICENSE is retained.
+Upstream: `github.com/egoist/mygo` v1.0.0-beta.11 (`391364077e27fa38b3fc1030569aca603e18cd5c`). The upstream LICENSE is retained.
 
 Client settings additionally use `ui.Context.ReduceMotion` to request less
 motion for the current frame, including native scrolling and Markdown. It
@@ -270,4 +270,63 @@ dropping tall or zoomed diagrams on 3x displays. Covered by
 `Element.TransformFunc` evaluates a post-layout transform callback with the
 element's current-frame border box before commit/paint, letting cross-row
 indicator glides compute exact Frame 0 offsets without 1-frame lag or
-hardcoded height guesses. Covered by `ui/transform_func_test.go`.
+hardcoded height guesses. Under dynamic `TransformFunc`, `paintSelf` disables
+previous-frame child op reuse (`prevOK = false`) so static children inside a
+moving container do not copy stale window-space coordinates across frames.
+Covered by `ui/transform_func_test.go` and Shioji's `tool_footer_handoff_test.go`.
+
+## MyGo 1.0 retained-mode extensions & fixes
+
+In addition to porting the retained Shioji extensions above onto MyGo 1.0's
+retained signal/node engine (`ui/virtual.go`, `ui/list.go`, `ui/match.go`,
+`ui/transition.go`, `ui/markdown/stream.go`, `ui/richtext/editor.go`), the
+following 1.0-specific adjustments are carried:
+
+- `ui/engine.go`: `ui.TryCurrent()` returns the active window context or `nil`
+  outside a window; `(*Context).Batch(fn)` runs synchronous batched signal
+  updates on the main thread without tracking reads.
+- `ui/node.go`: `engine.retire(id)` removes retired nodes from `e.moving` so
+  retiring an animating node does not leave a phantom animation frame pending.
+- `ui/effect.go`: `Painter.paintLayer` binds `p.at = id` around custom
+  `PaintEffect` callbacks so per-node repaint bookkeeping attributes shader
+  redraws to the effect owner.
+- `ui/hooks.go`, `ui/input.go`, `ui/touch.go`: preserve user `OnScroll`
+  handlers attached to virtual lists (`userOnScroll`) instead of overwriting
+  the list's internal wheel/pan scrolling; refresh drag cursor on drag start
+  and end (`ui/dragdrop.go`); refresh tooltips on `rehover`.
+- `ui/list.go`: guard right-click list focus takeover against active IME
+  composition (`!e.focusComposing()`); validate `EndOverlay` node ownership and
+  bounds before wiring `endOverlayFor`.
+- `ui/menu.go`: apply custom `MenuStyle` and per-menu `Panel`/`Item`/`Separator`
+  overrides via `.Style(...)` on top of base menu styles so Shioji's menu
+  density and geometry stay authoritative over default bundle tokens.
+- `ui/richtext/editor.go`: apply explicit unstyled editor `Theme.Padding` via
+  `.Style(...)` so custom padding overrides base defaults cleanly.
+- `ui/match.go`: honor `Transition.Size` (`ms.scaled`) when computing retained
+  match matrices so position-only `From`/`Lift` handoffs do not stretch content
+  dimensions; complete active matches immediately when `reduceMotion` is on.
+- `ui/transition.go`: in `leaveLayer`, when the layer root itself starts an
+  exit transition, start descendant exits without detaching ordinary content
+  children that must remain painted while the backdrop exits.
+- `ui/virtual.go`:
+  - Sync `followingEndSig` inside `e.handle` when triggered outside a window
+    context.
+  - Retain `wantEnd` across `count(n)` updates before layout so appended tail
+    rows stay targeted by an active `ScrollToEnd`.
+  - Pre-measure newly appended tail rows before starting `listAnchorEndPending`
+    and viewport rows around `pinStartRow` before `scrollToEndFromRow` so
+    estimated heights do not dip or produce negative offsets.
+  - Retain `premeasured` `ListReveal` rows whose `MaxHeight == 0` via `putRow`
+    (zero visible clip) rather than dropping and remounting them on the next
+    frame.
+  - Reset `ends` / `endsWas` tracking on explicit `keepRow` / `scrollToEnd` /
+    paused-follow transitions, and advance `v.endsFrom = i` only while
+    accumulated height `acc < H` so bulk appends virtualize off-screen rows
+    immediately without keeping row 0 mounted for an extra frame.
+- `ui/tester.go`: expose `Tester.Now()` and zero-delta `Tester.Render()`, keep
+  passive tooltips after interactive layers and root during `Find`, avoid
+  double-reporting labeled text nodes in `Texts()`, and advance the test clock
+  before pointer events in `ClickAt` so `OnClick` timestamps match the rendered
+  frame.
+- `internal/text/layout.go`: keep `line.Height = max(m.lineHeight, line.Ascent+line.Descent)`
+  consistent with Shioji's native single-line and wrapped typography metrics.

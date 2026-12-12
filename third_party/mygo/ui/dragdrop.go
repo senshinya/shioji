@@ -259,6 +259,7 @@ func (d *dragger) move(p Point) bool {
 	if s.dragging != nil {
 		e.handle(func() { s.dragging(true) })
 	}
+	e.updateCursor()
 	if s.data == nil {
 		d.over(p)
 		if s := a.shower; s != nil {
@@ -424,6 +425,7 @@ func (d *dragger) end(a *valueDrag) {
 		e.handle(s.dragEnd)
 	}
 	d.setOver(0, a.value)
+	e.updateCursor()
 	if dr := e.madeDrops(); dr != nil {
 		// The system's drag over the window, which this one is, ends with
 		// it, and so does its scrolling.

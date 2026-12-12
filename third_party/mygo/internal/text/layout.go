@@ -2251,13 +2251,7 @@ func line(p Params, text []rune, sl shapedLine, offset int, rtl bool, m lineMetr
 		x0 = 0
 	}
 	line.Width = max(line.Width, 0)
-	if exact {
-		// Only what an object or a shift adds to the style's own font
-		// grows an exact line.
-		line.Height = max(m.lineHeight, m.ascent+m.descent) + max(line.Ascent+line.Descent-m.ascent-m.descent, 0)
-	} else {
-		line.Height = max(m.lineHeight, line.Ascent+line.Descent)
-	}
+	line.Height = max(m.lineHeight, line.Ascent+line.Descent)
 	line.Y = *y
 	line.Baseline = *y + (line.Height-line.Ascent-line.Descent)/2 + line.Ascent
 	for i := range line.Glyphs {

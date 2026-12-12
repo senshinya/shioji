@@ -1333,6 +1333,14 @@ func Current() *Context {
 	return top
 }
 
+// TryCurrent returns the active window context, or nil if called outside a window.
+func TryCurrent() *Context {
+	if top == &outside {
+		return nil
+	}
+	return top
+}
+
 // cur returns the current context for a function making elements, and
 // outside any window panics naming that function.
 func cur() *Context {
@@ -1436,6 +1444,16 @@ func (c *Context) SetThemes(light, dark *Theme) {
 // Post runs fn on the main thread soon: the way to change signals from
 // another goroutine. It is safe from any goroutine.
 func (c *Context) Post(fn func()) { c.e.host.post(func() { c.e.handle(fn) }) }
+
+// Batch runs fn synchronously on the main thread inside this window's context,
+// untracked and with reactive signal writes batched into a single flush.
+func (c *Context) Batch(fn func()) {
+	if c == nil || c.e == nil {
+		fn()
+		return
+	}
+	c.e.handle(fn)
+}
 
 // Now returns the time: the frame's while one is being made, else the
 // window's clock, as in handlers and in what After runs (a Tester's clock

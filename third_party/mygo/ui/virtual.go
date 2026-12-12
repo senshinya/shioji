@@ -177,6 +177,7 @@ type virtual[T any, K comparable] struct {
 	// wantPart, when set, shows the part of row want from wantY down,
 	// wantH high, rather than the row (reveal).
 	wantPart     bool
+	wantEnd      bool
 	wantY, wantH float32
 	// stale says the items changed since the rows were placed, and
 	// entering that the rows being placed are so, which come in with
@@ -333,7 +334,11 @@ func (v *virtual[T, K]) isFollowingEnd() bool {
 }
 func (v *virtual[T, K]) syncFollowingEndNow() {
 	if v.followingEndSig != nil {
-		v.followingEndSig.Set(v.isFollowingEnd())
+		if top == &outside && v.e != nil {
+			v.e.handle(func() { v.followingEndSig.Set(v.isFollowingEnd()) })
+		} else {
+			v.followingEndSig.Set(v.isFollowingEnd())
+		}
 	}
 }
 func (v *virtual[T, K]) followLagActive() bool {
@@ -404,6 +409,9 @@ func (v *virtual[T, K]) count(n int) {
 	v.n = n
 	v.gen++
 	v.stale = true
+	if v.wantEnd && n > 0 {
+		v.want, v.wantAlign, v.wantPart = n-1, style.End, false
+	}
 }
 
 // naturalTotal returns the height of the rows alone, excluding EndOverlay and
@@ -822,7 +830,7 @@ func (v *virtual[T, K]) landed() {
 func (v *virtual[T, K]) show(i int, align style.Alignment) {
 	v.anchorMode = listAnchorNone
 	v.extraBottom = 0
-	v.want, v.wantAlign, v.wantPart = i, align, false
+	v.want, v.wantAlign, v.wantPart, v.wantEnd = i, align, false, false
 	v.takeOver()
 	v.syncFollowingEndNow()
 	v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
@@ -840,7 +848,9 @@ func (v *virtual[T, K]) keepRow(row int, y float32) {
 	}
 	v.following = false
 	v.followLag = track{}
-	v.want, v.wantPart = -1, false
+	v.ends.seen = false
+	v.endsWas.seen = false
+	v.want, v.wantPart, v.wantEnd = -1, false, false
 	v.takeOver()
 	v.syncFollowingEndNow()
 	v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
@@ -911,10 +921,13 @@ func (v *virtual[T, K]) scrollToEnd(anim []Animation) {
 	v.followPaused = false
 	v.following = v.follow
 	v.followLag = track{}
+	v.ends.seen = false
+	v.endsWas.seen = false
 	v.syncFollowingEndNow()
 	if v.n > 0 {
 		v.show(v.n-1, style.End)
 	}
+	v.wantEnd = true
 }
 
 func (v *virtual[T, K]) scrollToEndFromRow(row int, y float32, anim Animation) {
@@ -923,7 +936,7 @@ func (v *virtual[T, K]) scrollToEndFromRow(row int, y float32, anim Animation) {
 		return
 	}
 	v.scrollToEnd([]Animation{anim})
-	v.want, v.wantPart = -1, false
+	v.want, v.wantPart, v.wantEnd = -1, false, false
 	v.pinStartRow, v.pinY, v.pinWithinContent = row, float64(y), false
 }
 
@@ -1451,6 +1464,7 @@ func (v *virtual[T, K]) layout(full bool) {
 	boxH := float64(n.h)
 	effH := max(0, H-float64(v.endOverlayH))
 	// Pre-measure reveal ranges up to their active height cap once per row key.
+	var premeasured []*vrow[T, K]
 	if v.fixed == 0 && len(v.hs.reveals) > 0 && v.n > 0 {
 		for _, reveal := range v.hs.reveals {
 			first := max(0, min(reveal.First, v.n))
@@ -1469,6 +1483,9 @@ func (v *virtual[T, K]) layout(full bool) {
 				if !skipCached || !v.hs.knownFor(i, v.keyOf(v.at(i))) {
 					if row := v.row(i); row != nil {
 						v.size(row)
+						if reveal.MaxHeight == 0 {
+							premeasured = append(premeasured, row)
+						}
 					} else {
 						break
 					}
@@ -1493,6 +1510,19 @@ func (v *virtual[T, K]) layout(full bool) {
 			v.pinRow = max(0, v.n-1)
 		}
 		a := max(0, min(v.pinRow, v.n-1))
+		if v.anchorMode == listAnchorEndPending && v.fixed == 0 && v.laid {
+			// Measure newly appended tail rows before capturing the start
+			// offset so an unmeasured tall tail row does not underestimate
+			// from and cause the end glide to dip downward on frame 1.
+			fromTail := max(0, a-8)
+			for i := fromTail; i <= a; i++ {
+				if !v.hs.knownFor(i, v.keyOf(v.at(i))) {
+					if row := v.row(i); row != nil {
+						v.size(row)
+					}
+				}
+			}
+		}
 		if row := v.row(a); row != nil {
 			v.size(row)
 		}
@@ -1501,6 +1531,26 @@ func (v *virtual[T, K]) layout(full bool) {
 			startRow = min(v.pinStartRow, v.n-1)
 			if row := v.row(startRow); row != nil {
 				v.size(row)
+			}
+			if v.fixed == 0 {
+				// Measure rows covering the viewport above startRow and down to a
+				// so estimated heights do not put scrollOff < 0 on a fresh list.
+				acc := 0.0
+				for i := startRow - 1; i >= 0 && acc < v.pinY+padTop; i-- {
+					if !v.hs.knownFor(i, v.keyOf(v.at(i))) {
+						if row := v.row(i); row != nil {
+							v.size(row)
+						}
+					}
+					acc += v.height(i) + gap
+				}
+				for i := startRow + 1; i < a; i++ {
+					if !v.hs.knownFor(i, v.keyOf(v.at(i))) {
+						if row := v.row(i); row != nil {
+							v.size(row)
+						}
+					}
+				}
 			}
 		}
 		if v.animatedAnchor() {
@@ -1686,7 +1736,7 @@ func (v *virtual[T, K]) layout(full bool) {
 			}
 		}
 	}
-	v.want, v.wantPart = -1, false
+	v.want, v.wantPart, v.wantEnd = -1, false, false
 	v.pass++
 	if v.coverFor != nil {
 		v.coverFor(t)
@@ -1869,6 +1919,14 @@ func (v *virtual[T, K]) layout(full bool) {
 			}
 		}
 	}
+	for _, row := range premeasured {
+		if row.pass == v.pass || row.i < 0 || row.i >= v.n {
+			continue
+		}
+		row.pass = v.pass
+		rh := v.size(row)
+		v.putRow(row, x0, t, lead+v.top(row.i)-v.top(v.anchor)-v.off, rh)
+	}
 	// The rows not placed go, but for one holding the focus, kept where it
 	// would be.
 	v.order = v.order[:0]
@@ -2010,6 +2068,7 @@ func (v *virtual[T, K]) followEnd(justify style.Alignment) float64 {
 	if !v.following || v.followPaused || v.anchored() || v.userMoved || v.want >= 0 || v.n == 0 {
 		v.followLag = track{}
 		v.ends.seen = false
+		v.endsWas.seen = false
 		return 0
 	}
 	v.want, v.wantAlign, v.wantPart = v.n-1, style.End, false
@@ -2017,6 +2076,7 @@ func (v *virtual[T, K]) followEnd(justify style.Alignment) float64 {
 	if e.reduceMotion || e.instant {
 		v.followLag = track{}
 		v.ends.seen = false
+		v.endsWas.seen = false
 		return 0
 	}
 	if v.glide == nil {
@@ -2025,6 +2085,7 @@ func (v *virtual[T, K]) followEnd(justify style.Alignment) float64 {
 		if !v.followLagActive() {
 			v.followLag = track{}
 			v.ends.seen = false
+			v.endsWas.seen = false
 			return 0
 		}
 		if !e.now.Equal(v.frameAt) {
@@ -2100,12 +2161,12 @@ func (v *virtual[T, K]) followEnd(justify style.Alignment) float64 {
 		}
 		if acc < H {
 			lo = i
+			v.endsFrom = i
 		}
 		if r := v.row(i); r != nil {
 			v.size(r)
 			acc += v.step(i)
 		}
-		v.endsFrom = i
 	}
 	C := v.naturalTotal() + float64(v.endOverlayH)
 	hugs := math.Abs(H-C) < 0.5

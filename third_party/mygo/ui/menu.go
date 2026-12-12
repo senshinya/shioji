@@ -1084,7 +1084,7 @@ func (dm *drawnMenu) build() {
 	if w := dm.maxWidth(); w > 0 {
 		width = style.MaxWidth(w)
 	}
-	panel.baseStyle(menuStyle(), dm.c.e.menuStyle.Panel, width, dm.m.style).OnKey(dm.key).OnPointerMove(func(float32, float32) { dm.moved() })
+	panel.baseStyle(menuStyle(), width).Style(dm.c.e.menuStyle.Panel, dm.m.style).OnKey(dm.key).OnPointerMove(func(float32, float32) { dm.moved() })
 	panel.Role(RoleMenu).Focusable()
 	if name := dm.name; name != "" {
 		// A submenu is named by its item.
@@ -1279,17 +1279,17 @@ func (dm *drawnMenu) rowIn(i int, it *MenuItem) nodeID {
 	c, e := dm.c, dm.c.e
 	sel, marks, icons := dm.sel, dm.marks, dm.icons
 	if it.kind == platform.MenuItemSeparator {
-		sepStyle := style.Of(menuSeparatorStyle(), e.menuStyle.Separator)
+		sep := c.add(kindBox).baseStyle(menuSeparatorStyle()).Style(e.menuStyle.Separator)
 		if dm.m.sepStyled {
-			sepStyle = style.Of(sepStyle, dm.m.sepStyle)
+			sep.Style(dm.m.sepStyle)
 		}
-		return c.add(kindBox).baseStyle(sepStyle).Role(RoleSeparator).id
+		return sep.Role(RoleSeparator).id
 	}
-	rowStyle := style.Of(menuRowStyle(), e.menuStyle.Item)
+	row := c.add(kindBox).baseStyle(menuRowStyle()).Style(e.menuStyle.Item)
 	if dm.m.itemStyled {
-		rowStyle = style.Of(rowStyle, dm.m.itemStyle)
+		row.Style(dm.m.itemStyle)
 	}
-	row := c.add(kindBox).baseStyle(rowStyle).Role(dm.role(it)).Label(it.label)
+	row.Role(dm.role(it)).Label(it.label)
 	if it.id != "" {
 		row.Key(it.id)
 	}

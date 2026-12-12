@@ -846,13 +846,30 @@ func (f *fingers) state(id nodeID) *overState {
 func (f *fingers) pan(target nodeID, axes panAxes, x, y, dx, dy float32, momentum bool) (moved bool, edges panAxes) {
 	e := f.e
 	for id := e.deepHit(Point{x, y}); id != 0 && id != target; id = e.n(id).parent {
-		if xe := e.ext[id]; xe != nil && xe.onScroll != nil && xe.virt == nil && e.n(id).flags&flagDisabled == 0 {
-			took := false
-			fn := xe.onScroll
-			e.handle(func() { took = fn(dx, dy) })
-			if took {
-				return true, 0
+		if xe := e.ext[id]; xe != nil && e.n(id).flags&flagDisabled == 0 {
+			if fn := xe.userOnScroll; fn != nil {
+				took := false
+				e.handle(func() { took = fn(dx, dy) })
+				if took {
+					return true, 0
+				}
 			}
+			if xe.onScroll != nil && xe.virt == nil {
+				took := false
+				fn := xe.onScroll
+				e.handle(func() { took = fn(dx, dy) })
+				if took {
+					return true, 0
+				}
+			}
+		}
+	}
+	if xe := e.ext[target]; xe != nil && xe.userOnScroll != nil && e.n(target).flags&flagDisabled == 0 {
+		took := false
+		fn := xe.userOnScroll
+		e.handle(func() { took = fn(dx, dy) })
+		if took {
+			return true, 0
 		}
 	}
 	if target == 0 || int(target) >= len(e.nodes) || e.n(target).flags&flagRemoved != 0 {

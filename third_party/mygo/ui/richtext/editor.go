@@ -304,19 +304,23 @@ func build(c *ui.Context, doc *Document, options []EditorOptions, styled bool) u
 	el := ed.list.Element
 	ed.el = el
 	st := baseEditorStyle
+	var explicitPad style.Attr
 	if styled {
 		st = editorStyle
 		th := &ed.look.Theme
 		st = style.Of(st, style.Padding(th.Padding[1], th.Padding[0]))
 		ed.padY = 2*th.Padding[1] + 2*editorBorder
 	} else if th := ed.opts.Theme; th != nil && (th.Padding[0] != 0 || th.Padding[1] != 0) {
-		st = style.Of(st, style.Padding(th.Padding[1], th.Padding[0]))
+		explicitPad = style.Padding(th.Padding[1], th.Padding[0])
 		ed.padY = 2 * th.Padding[1]
 	}
 	if ed.opts.MaxLines > 0 {
 		st = style.Of(st, style.Grow(0), style.MinHeight(0))
 	}
 	el.BaseStyle(st)
+	if explicitPad != (style.Attr{}) {
+		el.Style(explicitPad)
+	}
 	if ed.opts.MaxLines > 0 {
 		ed.heightSig = ui.NewSignal(ed.computeMaxLinesHeight(0)).OwnedWrite()
 		el.Style(style.Height(ed.heightSig))
