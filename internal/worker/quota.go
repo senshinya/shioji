@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	quotaCacheTTL     = 15 * time.Second
-	quotaQueryTimeout = 20 * time.Second
+	quotaCacheTTL          = 15 * time.Second
+	quotaQueryTimeout      = 20 * time.Second
+	maxActiveQuotaAttempts = 2
 )
 
 type quotaFlight struct {
@@ -120,9 +121,9 @@ func (s *Server) readQuota(in protocol.QuotaQuery) (protocol.QuotaResult, error)
 		return protocol.QuotaResult{Error: unsupported, Unsupported: true}, nil
 	}
 	provider, hasProvider := adapter.(harness.QuotaProvider)
-	activeRuntime := s.activeQuotaRuntime(id)
+	activeRuntimes := s.activeQuotaRuntimes(id)
 	catalogRuntime := s.catalogQuotaRuntime(id)
-	if !hasProvider && activeRuntime == nil && catalogRuntime == nil {
+	if !hasProvider && len(activeRuntimes) == 0 && catalogRuntime == nil {
 		return protocol.QuotaResult{Error: "此 Agent 不支持额度查询", Unsupported: true}, nil
 	}
 
@@ -163,16 +164,30 @@ func (s *Server) readQuota(in protocol.QuotaQuery) (protocol.QuotaResult, error)
 	defer cancel()
 
 	var (
-		snap domain.QuotaSnapshot
-		err  error
+		snap   domain.QuotaSnapshot
+		err    error
+		probed bool
 	)
-	switch {
-	case activeRuntime != nil:
-		snap, err = activeRuntime.ReadQuota(ctx)
-	case catalogRuntime != nil:
-		snap, err = catalogRuntime.ReadQuota(ctx)
-	default:
-		snap, err = provider.Quota(ctx, nil)
+	for i, rt := range activeRuntimes {
+		if i >= maxActiveQuotaAttempts || ctx.Err() != nil {
+			break
+		}
+		snap, err = rt.ReadQuota(ctx)
+		probed = true
+		if err == nil || !isQuotaAuthUnavailable(err) {
+			break
+		}
+	}
+	// A long-lived session runtime may hold stale credentials after the device
+	// login was refreshed. Confirm the profile's current credentials via one
+	// fresh probe without interrupting any running session.
+	if (!probed || (ctx.Err() == nil && isQuotaAuthUnavailable(err))) && (catalogRuntime != nil || hasProvider) {
+		switch {
+		case catalogRuntime != nil:
+			snap, err = catalogRuntime.ReadQuota(ctx)
+		case hasProvider:
+			snap, err = provider.Quota(ctx, nil)
+		}
 	}
 
 	if err != nil {
@@ -257,21 +272,41 @@ func (s *Server) quotaEligibilityError(id string, adapter harness.Adapter) strin
 	}
 }
 
-func (s *Server) activeQuotaRuntime(harnessID string) harness.QuotaRuntime {
+func (s *Server) activeQuotaRuntimes(harnessID string) []harness.QuotaRuntime {
 	s.runtimeMu.RLock()
 	defer s.runtimeMu.RUnlock()
-	for _, r := range s.runtimes {
+	current := s.catalogs[harnessID]
+	if harnessID == s.config.DefaultHarnessID || harnessID == "" {
+		current = s.runtime
+	}
+	var matched, fallback []harness.QuotaRuntime
+	for sid, r := range s.runtimes {
 		if r == nil || r.Stopped() {
 			continue
 		}
 		if r.Readiness().HarnessID != harnessID {
 			continue
 		}
-		if qr, ok := r.(harness.QuotaRuntime); ok {
-			return qr
+		qr, ok := r.(harness.QuotaRuntime)
+		if !ok {
+			continue
+		}
+		origin := s.runtimeCatalogs[sid]
+		switch {
+		case current != nil && origin == current:
+			matched = append(matched, qr)
+		case current == nil || origin == nil:
+			fallback = append(fallback, qr)
+		default:
+			// Belongs to a superseded catalog generation (pre-upgrade or pre-relogin).
 		}
 	}
-	return nil
+	return append(matched, fallback...)
+}
+
+func isQuotaAuthUnavailable(err error) bool {
+	var qe *harness.QuotaError
+	return errors.As(err, &qe) && qe.AuthUnavailable
 }
 
 func (s *Server) catalogQuotaRuntime(harnessID string) harness.QuotaRuntime {

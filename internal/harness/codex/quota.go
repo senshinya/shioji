@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -71,15 +72,27 @@ func (r *Runtime) harnessID() string {
 	return domain.QuotaKindCodex
 }
 
-// ReadQuota queries Codex rate limits on a running app-server.
-// Only subscription ("chatgpt") accounts are supported; API Key mode is skipped.
-func (r *Runtime) ReadQuota(ctx context.Context) (domain.QuotaSnapshot, error) {
-	if r.apiPreset != nil {
-		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "此 Agent 请通过适配器接口查询余额", Unsupported: true}
+func isCodexAuthExpired(err error) bool {
+	var setup *harness.SetupError
+	return errors.As(err, &setup) && setup.Issue == domain.RuntimeAuthenticationExpired
+}
+
+func codexQuotaError(prefix string, err error) error {
+	var qe *harness.QuotaError
+	if errors.As(err, &qe) {
+		return err
 	}
+	var setup *harness.SetupError
+	if errors.As(err, &setup) && (setup.Issue == domain.RuntimeAuthenticationExpired || setup.Issue == domain.RuntimeSignInRequired) {
+		return &harness.QuotaError{Message: prefix + err.Error(), AuthUnavailable: true}
+	}
+	return &harness.QuotaError{Message: prefix + err.Error()}
+}
+
+func (r *Runtime) readQuotaAccount(ctx context.Context, refreshToken bool) (string, error) {
 	var account accountStatus
-	if err := r.call(ctx, "account/read", map[string]any{"refreshToken": false}, &account); err != nil {
-		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "无法读取 Codex 账号状态：" + err.Error()}
+	if err := r.call(ctx, "account/read", map[string]any{"refreshToken": refreshToken}, &account); err != nil {
+		return "", err
 	}
 	var public struct {
 		Type     string `json:"type"`
@@ -88,20 +101,52 @@ func (r *Runtime) ReadQuota(ctx context.Context) (domain.QuotaSnapshot, error) {
 	_ = json.Unmarshal(account.Account, &public)
 	switch strings.ToLower(strings.TrimSpace(public.Type)) {
 	case "chatgpt":
+		return public.PlanType, nil
 	case "apikey", "api_key", "api":
-		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "API Key 模式不支持额度查询", Unsupported: true}
+		return "", &harness.QuotaError{Message: "API Key 模式不支持额度查询", Unsupported: true}
 	default:
 		if account.RequiresOpenAIAuth || public.Type == "" {
-			return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "尚未登录 Codex 订阅账号", AuthUnavailable: true}
+			return "", &harness.QuotaError{Message: "尚未登录 Codex 订阅账号", AuthUnavailable: true}
 		}
-		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "当前账号模式不支持额度查询", Unsupported: true}
+		return "", &harness.QuotaError{Message: "当前账号模式不支持额度查询", Unsupported: true}
+	}
+}
+
+// ReadQuota queries Codex rate limits on a running app-server.
+// Only subscription ("chatgpt") accounts are supported; API Key mode is skipped.
+func (r *Runtime) ReadQuota(ctx context.Context) (domain.QuotaSnapshot, error) {
+	if r.apiPreset != nil {
+		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "此 Agent 请通过适配器接口查询余额", Unsupported: true}
+	}
+	refreshed := false
+	planType, err := r.readQuotaAccount(ctx, false)
+	if err != nil {
+		if ctx.Err() == nil && isCodexAuthExpired(err) {
+			refreshed = true
+			planType, err = r.readQuotaAccount(ctx, true)
+		}
+		if err != nil {
+			return domain.QuotaSnapshot{}, codexQuotaError("无法读取 Codex 账号状态：", err)
+		}
 	}
 	if !r.supports("account/rateLimits/read") {
 		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "当前 Codex 版本不支持额度查询", Unsupported: true}
 	}
 	var resp codexGetRateLimitsResponse
 	if err := r.call(ctx, "account/rateLimits/read", map[string]any{}, &resp); err != nil {
-		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "获取 Codex 额度失败：" + err.Error()}
+		if !refreshed && ctx.Err() == nil && isCodexAuthExpired(err) {
+			refreshedPlan, refreshErr := r.readQuotaAccount(ctx, true)
+			if refreshErr != nil {
+				return domain.QuotaSnapshot{}, codexQuotaError("无法读取 Codex 账号状态：", refreshErr)
+			}
+			planType = refreshedPlan
+			resp = codexGetRateLimitsResponse{}
+			if retryErr := r.call(ctx, "account/rateLimits/read", map[string]any{}, &resp); retryErr != nil {
+				return domain.QuotaSnapshot{}, codexQuotaError("获取 Codex 额度失败：", retryErr)
+			}
+		} else {
+			return domain.QuotaSnapshot{}, codexQuotaError("获取 Codex 额度失败：", err)
+		}
 	}
 	if resp.RateLimits != nil {
 		r.quotaMu.Lock()
@@ -109,7 +154,7 @@ func (r *Runtime) ReadQuota(ctx context.Context) (domain.QuotaSnapshot, error) {
 		r.lastRateLimits = copied
 		r.quotaMu.Unlock()
 	}
-	snap := convertCodexRateLimits(r.harnessID(), resp, public.PlanType, domain.QuotaSourcePoll, time.Now().UTC())
+	snap := convertCodexRateLimits(r.harnessID(), resp, planType, domain.QuotaSourcePoll, time.Now().UTC())
 	return snap, nil
 }
 
@@ -379,7 +424,10 @@ func (c *catalogRuntime) ReadQuota(ctx context.Context) (domain.QuotaSnapshot, e
 	}
 	p, err := c.acquire(ctx)
 	if err != nil {
-		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "无法启动 Codex 探测进程：" + err.Error()}
+		if errors.Is(err, errCatalogVersionChanged) && ctx.Err() == nil {
+			return c.adapter.Quota(ctx, nil)
+		}
+		return domain.QuotaSnapshot{}, codexQuotaError("无法启动 Codex 探测进程：", err)
 	}
 	defer c.release(p)
 	return p.runtime.ReadQuota(ctx)
@@ -401,7 +449,7 @@ func (a Adapter) Quota(ctx context.Context, scope *managedexec.Scope) (domain.Qu
 	}
 	r, err := a.startNative(ctx, harness.StartOptions{Scope: scope})
 	if err != nil {
-		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "无法连接 Codex 探测进程：" + err.Error()}
+		return domain.QuotaSnapshot{}, codexQuotaError("无法连接 Codex 探测进程：", err)
 	}
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -10,6 +10,8 @@ import (
 	"shioji/internal/harness"
 )
 
+var errCatalogVersionChanged = errors.New("Agent 安装已变化，请重新检测")
+
 // A catalog owns cached discovery, never a resident Agent. Native service
 // operations get separate probes, retained here until physical cleanup succeeds.
 type catalogRuntime struct {
@@ -122,7 +124,11 @@ func (c *catalogRuntime) acquire(ctx context.Context) (*catalogProbe, error) {
 	if closing || query.Err() != nil || r.version != c.version {
 		cause := query.Err()
 		if cause == nil {
-			cause = errors.New("Agent 安装已变化，请重新检测")
+			if closing {
+				cause = errors.New("目录已关闭")
+			} else {
+				cause = errCatalogVersionChanged
+			}
 		}
 		return nil, errors.Join(cause, c.release(p))
 	}

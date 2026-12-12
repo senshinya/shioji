@@ -13,7 +13,163 @@ import (
 
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/harness/codex/wire"
 )
+
+func TestReadQuotaRefreshesExpiredTokenInPlace(t *testing.T) {
+	var refreshCalls []bool
+	rateLimitCalls := 0
+	r := &Runtime{
+		protocol: &protocolSupport{methods: map[string]bool{"account/rateLimits/read": true}},
+		pending:  map[string]chan wire.Message{},
+		done:     make(chan struct{}),
+	}
+	r.stdin = workInputWriter{write: func(data []byte) (int, error) {
+		var req wire.Message
+		if err := json.Unmarshal(data, &req); err != nil {
+			return 0, err
+		}
+		var response wire.Message
+		switch req.Method {
+		case "account/read":
+			var params struct {
+				RefreshToken bool `json:"refreshToken"`
+			}
+			if err := json.Unmarshal(req.Params, &params); err != nil {
+				t.Fatalf("decode account/read params: %v", err)
+			}
+			refreshCalls = append(refreshCalls, params.RefreshToken)
+			response.Result = json.RawMessage(`{"account":{"type":"chatgpt","planType":"pro"},"requiresOpenaiAuth":true}`)
+		case "account/rateLimits/read":
+			rateLimitCalls++
+			if rateLimitCalls == 1 {
+				response.Error = &wire.RPCError{Code: -32603, Message: "HTTP 401 Unauthorized: token_expired"}
+			} else {
+				response.Result = json.RawMessage(`{"rateLimits":{"primary":{"usedPercent":5,"windowDurationMins":300}}}`)
+			}
+		default:
+			t.Fatalf("unexpected request %q", req.Method)
+		}
+		r.pending[string(req.ID)] <- response
+		return len(data), nil
+	}}
+
+	snap, err := r.ReadQuota(context.Background())
+	if err != nil {
+		t.Fatalf("ReadQuota failed after refresh: %v", err)
+	}
+	if len(refreshCalls) != 2 || refreshCalls[0] || !refreshCalls[1] || rateLimitCalls != 2 {
+		t.Fatalf("unexpected RPC sequence: refreshCalls=%v rateLimitCalls=%d", refreshCalls, rateLimitCalls)
+	}
+	if len(snap.Windows) != 1 || snap.Windows[0].RemainingPercent == nil || *snap.Windows[0].RemainingPercent != 95 {
+		t.Fatalf("unexpected refreshed snapshot: %+v", snap)
+	}
+}
+
+func TestReadQuotaReturnsAuthUnavailableAfterFailedRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		refreshErr     *wire.RPCError
+		retryRateError *wire.RPCError
+	}{
+		{
+			name:       "refresh rejected with reused token",
+			refreshErr: &wire.RPCError{Code: -32603, Message: "refresh_token_reused"},
+		},
+		{
+			name:           "retry still returns 401",
+			retryRateError: &wire.RPCError{Code: -32603, Message: "HTTP 401 Unauthorized: token_expired"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var refreshCalls []bool
+			r := &Runtime{
+				protocol: &protocolSupport{methods: map[string]bool{"account/rateLimits/read": true}},
+				pending:  map[string]chan wire.Message{},
+				done:     make(chan struct{}),
+			}
+			r.stdin = workInputWriter{write: func(data []byte) (int, error) {
+				var req wire.Message
+				if err := json.Unmarshal(data, &req); err != nil {
+					return 0, err
+				}
+				var response wire.Message
+				switch req.Method {
+				case "account/read":
+					var params struct {
+						RefreshToken bool `json:"refreshToken"`
+					}
+					_ = json.Unmarshal(req.Params, &params)
+					refreshCalls = append(refreshCalls, params.RefreshToken)
+					if params.RefreshToken && tc.refreshErr != nil {
+						response.Error = tc.refreshErr
+					} else {
+						response.Result = json.RawMessage(`{"account":{"type":"chatgpt","planType":"pro"},"requiresOpenaiAuth":true}`)
+					}
+				case "account/rateLimits/read":
+					if len(refreshCalls) == 1 {
+						response.Error = &wire.RPCError{Code: -32603, Message: "HTTP 401 Unauthorized: token_expired"}
+					} else {
+						response.Error = tc.retryRateError
+					}
+				default:
+					t.Fatalf("unexpected request %q", req.Method)
+				}
+				r.pending[string(req.ID)] <- response
+				return len(data), nil
+			}}
+
+			_, err := r.ReadQuota(context.Background())
+			var qe *harness.QuotaError
+			if !errors.As(err, &qe) || !qe.AuthUnavailable {
+				t.Fatalf("expected AuthUnavailable QuotaError, got %#v (%v)", qe, err)
+			}
+			if len(refreshCalls) != 2 || refreshCalls[0] || !refreshCalls[1] {
+				t.Fatalf("expected one proactive refresh attempt, got %v", refreshCalls)
+			}
+		})
+	}
+}
+
+func TestReadQuotaDoesNotRefreshOnNonAuthError(t *testing.T) {
+	var refreshCalls []bool
+	r := &Runtime{
+		protocol: &protocolSupport{methods: map[string]bool{"account/rateLimits/read": true}},
+		pending:  map[string]chan wire.Message{},
+		done:     make(chan struct{}),
+	}
+	r.stdin = workInputWriter{write: func(data []byte) (int, error) {
+		var req wire.Message
+		if err := json.Unmarshal(data, &req); err != nil {
+			return 0, err
+		}
+		var response wire.Message
+		switch req.Method {
+		case "account/read":
+			var params struct {
+				RefreshToken bool `json:"refreshToken"`
+			}
+			_ = json.Unmarshal(req.Params, &params)
+			refreshCalls = append(refreshCalls, params.RefreshToken)
+			response.Result = json.RawMessage(`{"account":{"type":"chatgpt","planType":"pro"},"requiresOpenaiAuth":true}`)
+		case "account/rateLimits/read":
+			response.Error = &wire.RPCError{Code: -32603, Message: "HTTP 503 Service Unavailable"}
+		default:
+			t.Fatalf("unexpected request %q", req.Method)
+		}
+		r.pending[string(req.ID)] <- response
+		return len(data), nil
+	}}
+
+	_, err := r.ReadQuota(context.Background())
+	var qe *harness.QuotaError
+	if !errors.As(err, &qe) || qe.AuthUnavailable {
+		t.Fatalf("expected non-auth QuotaError, got %#v (%v)", qe, err)
+	}
+	if len(refreshCalls) != 1 || refreshCalls[0] {
+		t.Fatalf("unexpected refresh attempt on non-auth error: %v", refreshCalls)
+	}
+}
 
 func TestConvertCodexRateLimitsStrictlyDynamic(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
