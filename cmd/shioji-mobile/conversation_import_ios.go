@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -30,12 +31,13 @@ type mobileImportPicker struct {
 	harnesses           []domain.HarnessInfo
 	harness             string
 	window              *mygo.Window
-	list                ui.ListState
 	catalog             mobileRequest
 	items               []domain.ConversationCandidate
 	cursor              string
 	seen                map[string]bool
-	filter, search      string
+	searchSig           *ui.Signal[string]
+	filterSig           *ui.Signal[string]
+	revSig              *ui.Signal[uint64]
 	selected            map[string]bool
 	failures            map[string]string
 	batch               []domain.ConversationCandidate
@@ -45,12 +47,24 @@ type mobileImportPicker struct {
 	started             bool
 }
 
+type mobileImportRow struct {
+	footer bool
+	item   domain.ConversationCandidate
+}
+
+func (u *mobileImportPicker) bump() {
+	if u.revSig != nil {
+		u.revSig.Set(u.revSig.Peek() + 1)
+	}
+}
+
 func (a *mobileApp) openConversationImport(parent *mygo.Window, workspace domain.Workspace) {
 	if current := a.workspace(workspace.ID); current.ID != "" {
 		workspace = current
 	}
 	u := &mobileImportPicker{
-		model: a.model, workspace: workspace, filter: importAll,
+		model: a.model, workspace: workspace,
+		searchSig: ui.NewSignal(""), filterSig: ui.NewSignal(importAll), revSig: ui.NewSignal(uint64(0)),
 		selected: map[string]bool{}, failures: map[string]string{}, seen: map[string]bool{},
 	}
 	for _, h := range a.model.Readiness.Harnesses {
@@ -68,7 +82,7 @@ func (a *mobileApp) openConversationImport(parent *mygo.Window, workspace domain
 			{SourceRef: "check", Title: "改进连接检查", HarnessID: u.harness, Directory: "/Users/shinya/work/Shioji", UpdatedAt: time.Date(2026, 11, 17, 9, 0, 0, 0, time.Local)},
 		}
 	}
-	u.window = a.page("导入会话", func(c *ui.Context) { u.draw(a, c) })
+	u.window = a.page("导入会话", func() { u.draw(a) })
 	if !a.preview && u.valid(a) {
 		u.load(a, "")
 	}
@@ -142,102 +156,149 @@ func (u *mobileImportPicker) load(a *mobileApp, cursor string) {
 				u.load(a, u.cursor)
 			}
 		}
+		u.bump()
 		return nil
 	}))
+	u.bump()
 }
 
-func (u *mobileImportPicker) draw(a *mobileApp, c *ui.Context) {
-	p := palette(c)
-	live := u.valid(a)
-	if live && !a.preview && !u.started {
-		u.load(a, "")
-	}
-	if u.busy && (!live || a.model.ConnectionEpoch != u.batchEpoch) {
-		u.stopBatch()
-	}
-	disabled := !live || u.busy
-	term := strings.ToLower(strings.TrimSpace(u.search))
-	ui.Column(c).Fill().Background(p.canvas).Children(func() {
-		mobilePageContent(c.Key("import-controls"), 8).Gap(6).Children(func() {
-			mobilePageContext(c, u.workspace.Name, a.deviceName())
+func (u *mobileImportPicker) draw(a *mobileApp) {
+	sig := a.signals()
+	ui.Effect(func() {
+		sig.devicesRev.Get()
+		sig.sessionsRev.Get()
+		u.revSig.Get()
+		live := u.valid(a)
+		if live && !a.preview && !u.started {
+			u.load(a, "")
+		}
+		if u.busy && (!live || a.model.ConnectionEpoch != u.batchEpoch) {
+			u.stopBatch()
+		}
+	})
+
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas)).Children(func() {
+		mobilePageContent(8).Key("import-header").Style(s.Gap(6)).Children(func() {
+			mobilePageContext(u.workspace.Name, a.deviceName())
 			if len(u.harnesses) > 1 {
-				name := u.harness
-				for _, agent := range u.harnesses {
-					if agent.ID == u.harness {
-						name = agent.Name
-					}
-				}
-				formChoice(c, "来源 Agent", name, func(menu *ui.Menu) {
+				ui.Dynamic(func() {
+					sig.devicesRev.Get()
+					u.revSig.Get()
+					u.catalog.signal().Get()
+					disabled := !u.valid(a) || u.busy
+					name := u.harness
 					for _, agent := range u.harnesses {
-						menuChoice(menu, agent.Name, agent.ID == u.harness, func() {
-							if agent.ID != u.harness {
-								u.harness = agent.ID
-								u.items, u.cursor, u.message = nil, "", ""
-								u.imported = 0
-								clear(u.selected)
-								clear(u.failures)
-								u.load(a, "")
-							}
-						})
+						if agent.ID == u.harness {
+							name = agent.Name
+						}
 					}
-				}).Disabled(disabled || u.catalog.busy)
+					formChoice("来源 Agent", name, func(menu *ui.Menu) {
+						for _, agent := range u.harnesses {
+							agent := agent
+							menuChoice(menu, agent.Name, agent.ID == u.harness, func() {
+								if agent.ID != u.harness {
+									u.harness = agent.ID
+									u.items, u.cursor, u.message = nil, "", ""
+									u.imported = 0
+									clear(u.selected)
+									clear(u.failures)
+									u.bump()
+									u.load(a, "")
+								}
+							})
+						}
+					}).Disabled(disabled || u.catalog.busy)
+				})
 			}
-			mobileSearchField(c.Key("import-search"), ui.Row(c), &u.search, "搜索导入会话", "搜索会话", nil)
-			mobileSegments(c, []mobileSegment{{title: importAll}, {title: importAvailable}, {title: importedOnly}}, u.filter,
-				func(title string) { u.filter = title })
+			mobileSearchField(ui.Row().Key("import-search"), u.searchSig, "搜索导入会话", "搜索会话", nil)
+			mobileSegments([]mobileSegment{{title: importAll}, {title: importAvailable}, {title: importedOnly}}, u.filterSig.Get,
+				func(title string) { u.filterSig.Set(title) })
 		})
-		shown := make([]domain.ConversationCandidate, 0, len(u.items))
-		for _, item := range u.items {
-			if (u.filter == importAvailable && item.ImportedSessionID != "") ||
-				(u.filter == importedOnly && item.ImportedSessionID == "") ||
-				!strings.Contains(strings.ToLower(item.Title), term) {
-				continue
+
+		rowsFn := func() []mobileImportRow {
+			sig.devicesRev.Get()
+			sig.sessionsRev.Get()
+			u.revSig.Get()
+			u.catalog.signal().Get()
+			filter := u.filterSig.Get()
+			term := strings.ToLower(strings.TrimSpace(u.searchSig.Get()))
+			rows := make([]mobileImportRow, 0, len(u.items)+1)
+			for _, item := range u.items {
+				if (filter == importAvailable && item.ImportedSessionID != "") ||
+					(filter == importedOnly && item.ImportedSessionID == "") ||
+					!strings.Contains(strings.ToLower(item.Title), term) {
+					continue
+				}
+				rows = append(rows, mobileImportRow{item: item})
 			}
-			shown = append(shown, item)
+			if u.cursor != "" || u.catalog.err != "" || len(rows) == 0 {
+				rows = append(rows, mobileImportRow{footer: true})
+			}
+			return rows
 		}
-		count := len(shown)
-		footer := u.cursor != "" || u.catalog.err != "" || count == 0
-		rows := count
-		if footer {
-			rows++
-		}
-		ui.List(c.Key(u.filter+":"+term), &u.list, rows, func(index int) {
-			if index == count {
-				mobileContent(c.Key("catalog-end"), contentMaxWidth).PaddingX(pageInset).Children(func() {
-					switch {
-					case u.catalog.err != "":
-						u.catalog.status(c)
-						action(c, "重新读取", func() { u.load(a, u.cursor) }).Disabled(disabled || u.catalog.busy).AlignSelf(ui.Start)
-					case u.catalog.busy:
-						mobileMessage(c, "正在读取会话…")
-					case u.cursor != "":
-						action(c, "更多会话", func() { u.load(a, u.cursor) }).Disabled(disabled).AlignSelf(ui.Start)
-					case !live:
-						mobileMessage(c, "连接所属设备并确认 Agent 支持导入后再试。")
-					default:
-						mobileMessage(c, "没有匹配的会话")
-					}
+
+		ui.List(rowsFn, func(r mobileImportRow) string {
+			if r.footer {
+				return "\x00footer"
+			}
+			return r.item.SourceRef
+		}, func(r mobileImportRow, _ ui.ListRow) {
+			if r.footer {
+				ui.Dynamic(func() {
+					sig.devicesRev.Get()
+					u.revSig.Get()
+					u.catalog.signal().Get()
+					live := u.valid(a)
+					disabled := !live || u.busy
+					mobileContent(contentMaxWidth).Key("import-footer").Style(s.Padding(0, pageInset, 0, pageInset)).Children(func() {
+						switch {
+						case u.catalog.err != "":
+							u.catalog.status()
+							action("重新读取", func() { u.load(a, u.cursor) }).Disabled(disabled || u.catalog.busy).Style(s.AlignSelf(s.Start))
+						case u.catalog.busy:
+							mobileMessage("正在读取会话…")
+						case u.cursor != "":
+							action("更多会话", func() { u.load(a, u.cursor) }).Disabled(disabled).Style(s.AlignSelf(s.Start))
+						case !live:
+							mobileMessage("连接所属设备并确认 Agent 支持导入后再试。")
+						default:
+							mobileMessage("没有匹配的会话")
+						}
+					})
 				})
 				return
 			}
-			item := shown[index]
-			row := c.Key(item.SourceRef)
-			mobileContent(row, contentMaxWidth).PaddingX(pageInset).Children(func() { u.row(a, row, item, disabled) })
-		}).Grow(1).Basis(0).MinHeight(0)
-		mobilePageFooter(c, func() {
-			if u.message != "" {
-				mobileMessage(c, u.message)
-			}
-			name := "导入所选会话"
-			switch {
-			case u.busy:
-				name = "正在导入…"
-			case len(u.selected) != 0 && len(u.selected) == len(u.failures):
-				name = fmt.Sprintf("重试 %d 个", len(u.selected))
-			case len(u.selected) != 0:
-				name = fmt.Sprintf("导入 %d 个", len(u.selected))
-			}
-			primaryAction(c, name, func() { u.begin(a) }).Disabled(disabled || u.catalog.busy || len(u.selected) == 0 || a.preview)
+			item := r.item
+			ui.Dynamic(func() {
+				sig.devicesRev.Get()
+				u.revSig.Get()
+				disabled := !u.valid(a) || u.busy
+				mobileContent(contentMaxWidth).Key(item.SourceRef).Style(s.Padding(0, pageInset, 0, pageInset)).Children(func() {
+					u.row(a, item, disabled)
+				})
+			})
+		}).Key("import-list").Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
+
+		mobilePageFooter(func() {
+			ui.Dynamic(func() {
+				sig.devicesRev.Get()
+				u.revSig.Get()
+				u.catalog.signal().Get()
+				disabled := !u.valid(a) || u.busy
+				if u.message != "" {
+					mobileMessage(u.message)
+				}
+				name := "导入所选会话"
+				switch {
+				case u.busy:
+					name = "正在导入…"
+				case len(u.selected) != 0 && len(u.selected) == len(u.failures):
+					name = fmt.Sprintf("重试 %d 个", len(u.selected))
+				case len(u.selected) != 0:
+					name = fmt.Sprintf("导入 %d 个", len(u.selected))
+				}
+				primaryAction(name, func() { u.begin(a) }).Disabled(disabled || u.catalog.busy || len(u.selected) == 0 || a.preview)
+			})
 		})
 	})
 }
@@ -245,7 +306,7 @@ func (u *mobileImportPicker) draw(a *mobileApp, c *ui.Context) {
 var importSquare = mobileSymbol(`<rect x="4" y="4" width="16" height="16" rx="3"/>`)
 var importChecked = mobileSymbol(`<rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/>`)
 
-func (u *mobileImportPicker) row(a *mobileApp, c *ui.Context, item domain.ConversationCandidate, disabled bool) {
+func (u *mobileImportPicker) row(a *mobileApp, item domain.ConversationCandidate, disabled bool) {
 	subtitle := item.Directory
 	if !item.UpdatedAt.IsZero() {
 		subtitle = item.UpdatedAt.Local().Format("1月2日") + " · " + subtitle
@@ -253,25 +314,25 @@ func (u *mobileImportPicker) row(a *mobileApp, c *ui.Context, item domain.Conver
 	if failure := u.failures[item.SourceRef]; failure != "" {
 		subtitle = failure
 	}
-	rowDivider(ui.Row(c).AlignItems(ui.Center), palette(c).line).Children(func() {
+	rowDivider(ui.Row().Style(s.Align(s.Center)), mobilePalette.line).Children(func() {
 		if item.ImportedSessionID == "" {
 			glyph := importSquare
 			if u.selected[item.SourceRef] {
 				glyph = importChecked
 			}
-			iconButton(c.Key("select"), "选择会话："+item.Title, glyph, 18, func() { u.toggle(item) }).
+			iconButton("选择会话："+item.Title, glyph, 18, func() { u.toggle(item) }).
 				AccessSelected(u.selected[item.SourceRef]).Disabled(disabled)
 		} else {
-			ui.Box(c).Size(mobileTapSize(c), mobileTapSize(c)).AlignItems(ui.Center).Justify(ui.Center).Shrink(0).Children(func() {
-				ui.Icon(c, checkSymbol).Size(16, 16).TextColor(palette(c).secondary).PassThrough()
+			ui.Box().Style(s.Width(mobileTapSize()), s.Height(mobileTapSize()), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+				ui.Icon(checkSymbol).Style(s.Width(16), s.Height(16), s.TextColor(mobilePalette.secondary)).PassThrough(true)
 			})
 		}
-		mobileDetailRow(c.Key("open"), item.Title, subtitle, item.Title, nil,
+		mobileDetailRow(item.Title, subtitle, item.Title, nil,
 			func() { u.preview(a, item) }, func() {
 				if item.ImportedSessionID != "" {
-					oneLine(c, "已导入", captionTextSize, palette(c).secondary)
+					oneLine("已导入", captionTextSize, mobilePalette.secondary)
 				}
-			}).Grow(1).MinWidth(0).Disabled(disabled)
+			}).Style(s.Grow(1), s.MinWidth(0)).Disabled(disabled)
 	})
 }
 
@@ -282,6 +343,7 @@ func (u *mobileImportPicker) toggle(item domain.ConversationCandidate) {
 	} else {
 		u.selected[item.SourceRef] = true
 	}
+	u.bump()
 }
 
 func (u *mobileImportPicker) preview(a *mobileApp, item domain.ConversationCandidate) {
@@ -310,48 +372,58 @@ func (u *mobileImportPicker) preview(a *mobileApp, item domain.ConversationCandi
 			Items: []domain.Item{{ID: "prompt", Kind: "user", Text: "核对之前的连接配置。"},
 				{ID: "reply", Kind: "assistant", Text: "已找到这台设备上的连接记录。"}}}
 	}
-	page = a.page(item.Title, func(c *ui.Context) {
-		mobilePageWithFooter(c, func() {
-			if result == nil {
-				req.status(c)
-				if req.err != "" {
-					action(c, "重新读取", load).AlignSelf(ui.Start).Disabled(!u.valid(a))
+	sig := a.signals()
+	page = a.page(item.Title, func() {
+		mobilePageWithFooter(func() {
+			ui.Dynamic(func() {
+				req.signal().Get()
+				sig.devicesRev.Get()
+				if result == nil {
+					req.status()
+					if req.err != "" {
+						action("重新读取", load).Style(s.AlignSelf(s.Start)).Disabled(!u.valid(a))
+					}
+					return
 				}
-				return
-			}
-			for index, message := range result.Items {
-				a.importPreviewItem(c.Key(index), message)
-			}
-			if len(result.Items) == 0 {
-				mobileMessage(c, "没有可预览的消息")
-			}
+				for index, message := range result.Items {
+					a.importPreviewItem(message, index)
+				}
+				if len(result.Items) == 0 {
+					mobileMessage("没有可预览的消息")
+				}
+			})
 		}, func() {
-			if result != nil {
-				note, detail := "可接续", result.Reason
-				if result.ResumeRef == "" {
-					note = "仅查看"
+			ui.Dynamic(func() {
+				req.signal().Get()
+				u.revSig.Get()
+				sig.devicesRev.Get()
+				sig.sessionsRev.Get()
+				if result != nil {
+					note, detail := "可接续", result.Reason
+					if result.ResumeRef == "" {
+						note = "仅查看"
+					}
+					if result.Truncated && a.model.WorkerMinor >= importCompletionMinor {
+						note, detail = "导入时完整读取", "这里只显示部分历史。导入时会核对能否继续对话。"
+					}
+					remoteStatus(infoSymbol, note, detail)
 				}
-				if result.Truncated && a.model.WorkerMinor >= importCompletionMinor {
-					note, detail = "导入时完整读取", "这里只显示部分历史。导入时会核对能否继续对话。"
+				if item.ImportedSessionID != "" {
+					primaryAction("打开已导入会话", func() { a.openSessionFrom(page, item.ImportedSessionID) }).
+						Disabled(a.sessionByID(item.ImportedSessionID).ID == "")
+					return
 				}
-				remoteStatus(c, infoSymbol, note, detail)
-			}
-			if item.ImportedSessionID != "" {
-				primaryAction(c, "打开已导入会话", func() { a.openSessionFrom(page, item.ImportedSessionID) }).
-					Disabled(a.sessionByID(item.ImportedSessionID).ID == "")
-				return
-			}
-			selection := "选择此会话"
-			if u.selected[item.SourceRef] {
-				selection = "取消选择"
-			}
-			primaryAction(c, selection, func() {
-				if u.valid(a) {
-					u.toggle(item)
-					u.window.Invalidate()
-					page.Pop()
+				selection := "选择此会话"
+				if u.selected[item.SourceRef] {
+					selection = "取消选择"
 				}
-			}).Disabled(result == nil || !u.valid(a))
+				primaryAction(selection, func() {
+					if u.valid(a) {
+						u.toggle(item)
+						page.Pop()
+					}
+				}).Disabled(result == nil || !u.valid(a))
+			})
 		})
 	})
 	page.OnClosed(cancel)
@@ -361,65 +433,66 @@ func (u *mobileImportPicker) preview(a *mobileApp, item domain.ConversationCandi
 	a.pushNative(u.window, page)
 }
 
-func (a *mobileApp) importPreviewItem(c *ui.Context, item domain.Item) {
+func (a *mobileApp) importPreviewItem(item domain.Item, idx int) {
+	c := ui.Current()
 	if domain.HookNotice(item) {
 		return
 	}
-	p := palette(c)
-	ui.Column(c).FillWidth().Gap(4).PaddingY(7).Children(func() {
+	ui.Column().Key(idx).Style(s.Width(s.Fill), s.Gap(4), s.Padding(7, 0, 7, 0)).Children(func() {
 		switch item.Kind {
 		case "user":
-			mobileUserBubble(c).Children(func() {
-				label(c, sentMessageText(mobileclient.SentMessageRuns(item)), bodyTextSize, p.ink).Selectable()
+			mobileUserBubble().Children(func() {
+				label(sentMessageText(mobileclient.SentMessageRuns(item)), bodyTextSize, mobilePalette.ink).Selectable()
 			})
 		case "assistant":
 			if item.Text != "" {
-				markdown.View(c, item.Text, &markdown.Options{WrapCode: true,
-					Theme: &markdown.Theme{FontSize: bodyTextSize * c.Preferences().TextScale, CodeFont: a.codeFont()}}).Selectable()
+				markdown.View(item.Text, &markdown.Options{WrapCode: true,
+					Theme: &markdown.Theme{FontSize: bodyTextSize * ui.Untrack(c.Preferences).TextScale, CodeFont: a.codeFont()}}).Selectable()
 			}
 		default:
 			if item.Name != "" {
-				label(c, item.Name, controlTextSize, p.ink).FontWeight(560).Selectable()
+				label(item.Name, controlTextSize, mobilePalette.ink).Style(s.FontWeight(560)).Selectable()
 			}
 			if item.Text != "" {
 				if item.Presentation == "command" {
-					toolResultText(c, item.Text, nil)
+					toolResultText(item.Text, nil)
 				} else if domain.ReasoningSummary(item) {
-					font := mobileStatusFont(c, controlTextSize)
-					a.reasoningMarkdown(c.Key("reasoning-text"), nil, domain.Session{}, nil, item.Text, false, false, p.secondary, font, mobileStatusLineHeight(font), nil)
+					font := mobileStatusFont(controlTextSize)
+					a.reasoningMarkdown(nil, domain.Session{}, nil, item.Text, false, false, mobilePalette.secondary, font, mobileStatusLineHeight(font), nil)
 				} else {
-					label(c, item.Text, controlTextSize, p.secondary).Selectable()
+					label(item.Text, controlTextSize, mobilePalette.secondary).Selectable()
 				}
 			}
 		}
 		// References in a preview are source metadata. Their bytes and scope
 		// belong to the imported session, once the worker admits it.
 		for index, part := range item.Parts {
-			row := c.Key(index)
-			if part.Attachment != nil {
-				mobileDetailRow(row, part.Attachment.Name, part.Label, "", fileCodeSymbol, nil, nil)
-				continue
-			}
-			if part.Label != "" {
-				label(row, part.Label, captionTextSize, p.secondary)
-			}
-			switch part.Kind {
-			case "markdown":
-				markdown.View(row, part.Text, &markdown.Options{WrapCode: true,
-					Theme: &markdown.Theme{CodeFont: a.codeFont()}}).Selectable()
-			case "code":
-				a.codeResult(row, part.Text)
-			default:
-				if domain.ReasoningSummary(item) {
-					font := mobileStatusFont(c, controlTextSize)
-					a.reasoningMarkdown(row.Key("reasoning-part"), nil, domain.Session{}, nil, part.Text, false, false, p.secondary, font, mobileStatusLineHeight(font), nil)
-				} else {
-					label(row, part.Text, controlTextSize, p.ink).Selectable()
+			ui.Column().Key(index).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				if part.Attachment != nil {
+					mobileDetailRow(part.Attachment.Name, part.Label, "", fileCodeSymbol, nil, nil)
+					return
 				}
-			}
+				if part.Label != "" {
+					label(part.Label, captionTextSize, mobilePalette.secondary)
+				}
+				switch part.Kind {
+				case "markdown":
+					markdown.View(part.Text, &markdown.Options{WrapCode: true,
+						Theme: &markdown.Theme{CodeFont: a.codeFont()}}).Selectable()
+				case "code":
+					a.codeResult(part.Text)
+				default:
+					if domain.ReasoningSummary(item) {
+						font := mobileStatusFont(controlTextSize)
+						a.reasoningMarkdown(nil, domain.Session{}, nil, part.Text, false, false, mobilePalette.secondary, font, mobileStatusLineHeight(font), nil)
+					} else {
+						label(part.Text, controlTextSize, mobilePalette.ink).Selectable()
+					}
+				}
+			})
 		}
 		for index, file := range item.Attachments {
-			mobileDetailRow(c.Key("attachment").Key(index), file.Name, "", "", fileCodeSymbol, nil, nil)
+			mobileDetailRow(file.Name, "", "", fileCodeSymbol, nil, nil).Key(index)
 		}
 	})
 }
@@ -444,7 +517,7 @@ func (u *mobileImportPicker) begin(a *mobileApp) {
 }
 
 func (u *mobileImportPicker) importNext(a *mobileApp) {
-	defer u.window.Invalidate()
+	defer u.bump()
 	if !u.valid(a) || a.model.ConnectionEpoch != u.batchEpoch {
 		u.stopBatch()
 		return
@@ -509,4 +582,5 @@ func (u *mobileImportPicker) importNext(a *mobileApp) {
 func (u *mobileImportPicker) stopBatch() {
 	u.batch = nil
 	u.busy, u.message = false, "连接或工作区已变化，请核对导入结果。"
+	u.bump()
 }

@@ -25,45 +25,49 @@ func (a *mobileApp) currentTailnetPeer(id string) (tailnet.Peer, bool) {
 
 func (a *mobileApp) openTailnetPeer(parent *mygo.Window, id string) {
 	var w *mygo.Window
-	w = a.page("Tailnet 设备", func(c *ui.Context) {
-		n := a.tailnetStatus
-		peer, visible := tailnetPeerByID(n.Peers, id)
-		if !visible && n.State != "Running" {
-			peer, visible = tailnetPeerByID(a.tailnetLastPeers, id)
-		}
-		if !visible {
-			mobilePageBody(c, func() { mobileMessage(c, "此设备已离开当前可见范围。") })
-			return
-		}
-		active := n.State == "Running"
-		status := "状态未知"
-		if active {
-			status = "离线"
-			if peer.Online {
-				status = "在线"
+	w = a.page("Tailnet 设备", func() {
+		ui.Dynamic(func() {
+			_ = a.signals().devicesRev.Get()
+			c := ui.Current()
+			n := a.tailnetStatus
+			peer, visible := tailnetPeerByID(n.Peers, id)
+			if !visible && n.State != "Running" {
+				peer, visible = tailnetPeerByID(a.tailnetLastPeers, id)
 			}
-		}
-		seen := mobileclient.TailnetPeerObservation(peer, active, c.Now())
-		var footer func()
-		if _, available := a.currentTailnetPeer(id); available {
-			footer = func() {
-				primaryAction(c.Key("pair-tailnet-peer"), "添加设备", func() {
-					if current, allowed := a.currentTailnetPeer(id); allowed {
-						a.openPair(w, mobileclient.Endpoint{Address: net.JoinHostPort(current.Address, "22"), TailnetPeerID: current.ID})
-					}
-				})
+			if !visible {
+				mobilePageBody(func() { mobileMessage("此设备已离开当前可见范围。") })
+				return
 			}
-		}
-		mobilePageWithFooter(c, func() {
-			mobilePageContext(c, peer.Name, status)
-			mobileMetadataField(c.Key("peer-address"), "Tailnet 地址", peer.Address, "复制 Tailnet 设备地址")
-			if peer.DNSName != "" && peer.DNSName != peer.Name {
-				mobileMetadataField(c.Key("dns-name"), "Tailnet 名称", peer.DNSName, "")
+			active := n.State == "Running"
+			status := "状态未知"
+			if active {
+				status = "离线"
+				if peer.Online {
+					status = "在线"
+				}
 			}
-			mobileMetadataField(c.Key("path"), "连接路径", seen.Path, "")
-			mobileMetadataField(c.Key("latency"), "往返延迟", seen.Latency, "")
-			mobileMetadataField(c.Key("system"), "系统", peer.OS, "")
-		}, footer)
+			seen := mobileclient.TailnetPeerObservation(peer, active, c.Now())
+			var footer func()
+			if _, available := a.currentTailnetPeer(id); available {
+				footer = func() {
+					primaryAction("添加设备", func() {
+						if current, allowed := a.currentTailnetPeer(id); allowed {
+							a.openPair(w, mobileclient.Endpoint{Address: net.JoinHostPort(current.Address, "22"), TailnetPeerID: current.ID})
+						}
+					}).Key("add-tailnet-device")
+				}
+			}
+			mobilePageWithFooter(func() {
+				mobilePageContext(peer.Name, status)
+				mobileMetadataField("Tailnet 地址", peer.Address, "复制 Tailnet 设备地址")
+				if peer.DNSName != "" && peer.DNSName != peer.Name {
+					mobileMetadataField("Tailnet 名称", peer.DNSName, "")
+				}
+				mobileMetadataField("连接路径", seen.Path, "")
+				mobileMetadataField("往返延迟", seen.Latency, "")
+				mobileMetadataField("系统", peer.OS, "")
+			}, footer)
+		})
 	})
 	a.pushNative(parent, w)
 }

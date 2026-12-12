@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -22,61 +23,70 @@ func (a *mobileApp) openInterfaceFont(parent *mygo.Window, commit func()) {
 		}
 	}
 	var w *mygo.Window
-	var list ui.ListState
-	query := ""
-	reset := func() { list = ui.ListState{} }
-	w = a.page("界面字体", func(c *ui.Context) {
-		p := palette(c)
-		selected := a.preferences.Normalized().InterfaceFont
-		matches := families
-		if needle := strings.ToLower(strings.TrimSpace(query)); needle != "" {
-			matches = nil
-			for _, family := range families {
-				if strings.Contains(strings.ToLower(interfaceFontName(family)), needle) {
-					matches = append(matches, family)
-				}
+	querySig := ui.NewSignal("")
+	var listEl *ui.ListElement[string, string]
+	reset := func() {
+		if listEl != nil {
+			listEl.ScrollTo(0, s.Start)
+		}
+	}
+	matches := func() []string {
+		needle := strings.ToLower(strings.TrimSpace(querySig.Get()))
+		if needle == "" {
+			return families
+		}
+		var out []string
+		for _, family := range families {
+			if strings.Contains(strings.ToLower(interfaceFontName(family)), needle) {
+				out = append(out, family)
 			}
 		}
-		ui.Column(c).Fill().Background(p.canvas).Children(func() {
-			mobilePageContent(c, 0).Grow(1).Basis(0).MinHeight(0).Children(func() {
-				search := c.Key("font-search")
-				mobileSearchField(search, ui.Row(search).Margin(0, 0, searchResultsGap), &query, "搜索字体", "搜索字体", func() {
-					if query != "" {
-						iconButton(search.Key("clear"), "清除搜索", closeSymbol, 13, func() {
-							query = ""
+		return out
+	}
+	selectedSig := ui.NewMemo(func() string {
+		a.signals().settingsRev.Get()
+		return a.preferences.Normalized().InterfaceFont
+	})
+	w = a.page("界面字体", func() {
+		p := mobilePalette
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.canvas)).Children(func() {
+			mobilePageContent(0).Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
+				mobileSearchField(ui.Row().Key("font-search").Style(s.Margin(0, 0, searchResultsGap)), querySig, "搜索字体", "搜索字体", func() {
+					ui.Show(func() bool { return querySig.Get() != "" }, func() {
+						iconButton("清除搜索", closeSymbol, 13, func() {
+							querySig.Set("")
 							reset()
 						}).KeepFocus()
-					}
-				}).OnChange(reset)
-				if len(matches) == 0 {
-					label(c, "没有匹配的字体", controlTextSize, p.secondary).Padding(10, 0).Role(ui.RoleStatus)
-					return
-				}
-				list.Key = func(i int) any { return matches[i] }
-				ui.List(c.Key("installed-fonts"), &list, len(matches), func(i int) {
-					family := matches[i]
-					row := c.Key(family)
-					name := interfaceFontName(family)
-					button := mobileButton(row, name, func() {
-						if !a.pageCurrent(parent) || !a.pageCurrent(w) {
-							return
-						}
-						if family != selected {
-							a.preferences.InterfaceFont = family
-							commit()
-						}
-						w.Pop()
-					}).FillWidth().MinHeight(max(contentRowHeight, mobileTapSize(c))).AlignItems(ui.Center).Padding(5, 0).Gap(8).
-						AccessSelected(family == selected)
-					button.Children(func() {
-						font := mobileStatusFont(row, bodyTextSize)
-						font.Family = family + ", system-ui"
-						oneLine(row, name, bodyTextSize, p.ink).Font(font.Family).Grow(1).PassThrough()
-						if family == selected {
-							alignedSymbol(row, checkSymbol, name, font, inlineIconSize, p.ink)
-						}
 					})
-				}).Grow(1).Basis(0).MinHeight(0)
+				}).OnChange(reset)
+				ui.Show(func() bool { return len(matches()) == 0 }, func() {
+					label("没有匹配的字体", controlTextSize, p.secondary).Style(s.Padding(10, 0)).Role(ui.RoleStatus)
+				}, func() {
+					listEl = ui.List(matches, func(family string) string { return family }, func(family string, _ ui.ListRow) {
+						name := interfaceFontName(family)
+						isSelected := func() bool { return selectedSig.Get() == family }
+						button := mobileButton(name, func() {
+							if !a.pageCurrent(parent) || !a.pageCurrent(w) {
+								return
+							}
+							if family != selectedSig.Peek() {
+								a.preferences.InterfaceFont = family
+								commit()
+							}
+							w.Pop()
+						}).Key(family).Style(s.Width(s.Fill), s.MinHeight(max(contentRowHeight, mobileTapSize())), s.Align(s.Center), s.Padding(5, 0), s.Gap(8)).
+							AccessSelected(isSelected)
+						button.Children(func() {
+							font := mobileStatusFont(bodyTextSize)
+							font.Family = family + ", system-ui"
+							oneLine(name, bodyTextSize, p.ink).Style(s.Font(font.Family), s.Grow(1)).PassThrough(true)
+							ui.Show(isSelected, func() {
+								alignedSymbol(checkSymbol, name, font, inlineIconSize, p.ink)
+							})
+						})
+					})
+					listEl.Key("installed-fonts").Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
+				})
 			})
 		})
 	})

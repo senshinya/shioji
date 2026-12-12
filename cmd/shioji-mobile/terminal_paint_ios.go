@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/terminalvt"
@@ -107,18 +108,18 @@ func (tr *mobileTerminalRenderer) shapeCached(text string, variant uint8, glyphS
 	return g
 }
 
-func resolveCellColors(st terminalvt.Style, dark bool) (fg, bg ui.Color, hasBG bool) {
+func resolveCellColors(st terminalvt.Style, dark bool) (fg, bg s.Color, hasBG bool) {
 	fgR, fgG, fgB, _ := st.FG.ResolveRGB(dark, true)
 	bgR, bgG, bgB, bgDefault := st.BG.ResolveRGB(dark, false)
 	if st.Inverse {
 		fgR, fgG, fgB, bgR, bgG, bgB = bgR, bgG, bgB, fgR, fgG, fgB
 		bgDefault = false
 	}
-	fg = ui.RGB(fgR, fgG, fgB)
+	fg = s.RGB(fgR, fgG, fgB)
 	if st.Dim {
 		fg = fg.Alpha(0.58)
 	}
-	bg = ui.RGB(bgR, bgG, bgB)
+	bg = s.RGB(bgR, bgG, bgB)
 	return fg, bg, !bgDefault
 }
 
@@ -143,7 +144,7 @@ func (tr *mobileTerminalRenderer) paint(
 	fontSize float32,
 	padTop float32,
 	dark bool,
-	termBG ui.Color,
+	termBG s.Color,
 	activeCursor bool,
 	scrollOffset int,
 	highlightedRow int,
@@ -170,9 +171,9 @@ func (tr *mobileTerminalRenderer) paint(
 	oy := float32(math.Round(float64((r.Y+padTop)*scale))) / scale
 	cw, ch, base := tr.cellW, tr.cellH, tr.baseline
 
-	cursorColor := ui.Hex("#252525")
+	cursorColor := s.Hex("#252525")
 	if dark {
-		cursorColor = ui.Hex("#e4e4e7")
+		cursorColor = s.Hex("#e4e4e7")
 	}
 	lineThick := max(1/scale, float32(1))
 
@@ -190,7 +191,7 @@ func (tr *mobileTerminalRenderer) paint(
 		// 1. Coalesced non-default cell background spans.
 		var bgActive bool
 		var bgStart, bgEnd int
-		var bgColor ui.Color
+		var bgColor s.Color
 		flushBG := func() {
 			if bgActive && bgEnd > bgStart {
 				p.Fill(ui.Rect{
@@ -238,7 +239,7 @@ func (tr *mobileTerminalRenderer) paint(
 			if activeCursor {
 				p.Fill(curRect, cursorColor, 1.5)
 			} else {
-				p.Stroke(curRect, cursorColor.Alpha(0.72), 1.5, 1.25)
+				p.Border(curRect, cursorColor.Alpha(0.72), 1.25, 1.5)
 			}
 		}
 
@@ -246,7 +247,7 @@ func (tr *mobileTerminalRenderer) paint(
 		tr.runRunes = tr.runRunes[:0]
 		tr.runCols = tr.runCols[:0]
 		tr.runWidths = tr.runWidths[:0]
-		var runFG ui.Color
+		var runFG s.Color
 		var runVariant uint8
 
 		flushRun := func() {
@@ -316,9 +317,9 @@ func (tr *mobileTerminalRenderer) paint(
 		}
 		ratio := 1 - float32(scrollOffset)/float32(snap.ScrollbackLen)
 		thumbY := trackTop + (trackH-thumbH)*ratio
-		thumbColor := ui.RGBA(0, 0, 0, 0.24)
+		thumbColor := s.RGBA(0, 0, 0, 0.24)
 		if dark {
-			thumbColor = ui.RGBA(255, 255, 255, 0.28)
+			thumbColor = s.RGBA(255, 255, 255, 0.28)
 		}
 		p.Fill(ui.Rect{X: r.X + r.W - 5, Y: thumbY, W: 3, H: thumbH}, thumbColor, 1.5)
 	}
@@ -329,7 +330,7 @@ func (tr *mobileTerminalRenderer) paint(
 func (tr *mobileTerminalRenderer) drawCellRun(
 	p *ui.Painter,
 	ox, ry, cw, ch, base float32,
-	fg ui.Color,
+	fg s.Color,
 	variant uint8,
 ) {
 	shaped := tr.shapeCached(string(tr.runRunes), variant, 1)

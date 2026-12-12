@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -168,7 +168,7 @@ func TestTailnetRowStatusLabels(t *testing.T) {
 	cases := []struct {
 		state string
 		want  string
-		ink   ui.Color
+		ink   style.Color
 	}{
 		{"Starting", "连接中", p.secondary},
 		{"Running", "已连接", p.active},

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -16,17 +17,17 @@ import (
 )
 
 func TestMobileHistoryMessageHeightAnimatesFromPreEditBaseline(t *testing.T) {
-	editing := false
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			mobileHistoryMessageHeight(c, editing, false, func(body *ui.Context, _ bool) {
+	editing := ui.NewSignal(false)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			mobileHistoryMessageHeightReactive(editing.Get, func() bool { return false }, func(active bool) {
 				h := float32(44)
-				if editing {
+				if active {
 					h = 148
 				}
-				ui.Box(body.Key("body")).FillWidth().Height(h)
+				ui.Box().Key("body").Style(style.Width(style.Fill), style.Height(h))
 			})
-			label(c.Key("below"), "below", 13, ui.Hex("#111111"))
+			label("below", 13, style.Hex("#111111"))
 		})
 	}, 320, 320)
 
@@ -38,8 +39,8 @@ func TestMobileHistoryMessageHeightAnimatesFromPreEditBaseline(t *testing.T) {
 
 	// Opening inline edit must start animating from the pre-edit 44pt baseline,
 	// not snap immediately to 148pt on the first frame.
-	editing = true
-	tester.Frame()
+	editing.Set(true)
+	tester.Render()
 	firstEdit, ok := tester.Find("below")
 	if !ok {
 		t.Fatal("missing below marker on first edit frame")
@@ -87,13 +88,13 @@ func TestMobileHistoryEditorOmitsImpactHint(t *testing.T) {
 		t.Fatalf("BeginSessionHistoryEdit: %v", err)
 	}
 
-	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*mobileTranscriptList)}
 	w := &mygo.Window{}
 	a.chat = w
 	a.windows[w] = true
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
-			a.historyEditor(c, w, sess, m.Details["s1"].Items[0])
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
+			a.historyEditor(w, sess, m.Details["s1"].Items[0])
 		})
 	}, 390, 320)
 	tester.Frame()
@@ -126,13 +127,13 @@ func TestMobileHistoryStatusSuppressesTransientDockNoticesDuringRestart(t *testi
 		History: &domain.HistoryWindow{First: 1, Last: 1},
 	}
 
-	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*mobileTranscriptList)}
 	key := m.WorkKey("s1", "")
 	req := a.historyRequest(key)
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
-			a.historyStatus(c, nil, sess)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
+			a.historyStatus(nil, sess)
 		})
 	}, 390, 200)
 
@@ -145,6 +146,7 @@ func TestMobileHistoryStatusSuppressesTransientDockNoticesDuringRestart(t *testi
 		epoch: "epoch-1",
 		sent:  true,
 	}
+	a.Sync()
 	tester.Frame()
 	if _, ok := tester.Find("正在处理…"); ok {
 		t.Fatalf("dock flashed unnecessary 正在处理… during normal restart visual: %v", tester.Texts())
@@ -155,6 +157,7 @@ func TestMobileHistoryStatusSuppressesTransientDockNoticesDuringRestart(t *testi
 	// Dock must NOT flash recovery buttons ("核对重开回执" / "取消本次操作").
 	req.busy = false
 	req.visual.confirmed = true
+	a.Sync()
 	tester.Frame()
 	if _, ok := tester.Find("核对重开回执"); ok {
 		t.Fatalf("dock flashed 核对重开回执 between RPC return and journal confirmation: %v", tester.Texts())
@@ -163,6 +166,7 @@ func TestMobileHistoryStatusSuppressesTransientDockNoticesDuringRestart(t *testi
 	// Phase 3: Real recovery case (e.g., HistoryForked or relaunched app with visual == nil).
 	// Dock MUST show recovery buttons.
 	req.visual = nil
+	a.Sync()
 	tester.Frame()
 	tester.Advance(220 * time.Millisecond)
 	if _, ok := tester.Find("核对重开回执"); !ok {
@@ -179,6 +183,7 @@ func TestMobileHistoryStatusSuppressesTransientDockNoticesDuringRestart(t *testi
 		t.Fatalf("BeginSessionHistoryEdit: %v", err)
 	}
 	req.err = "当前会话无法修改这条历史消息"
+	a.Sync()
 	tester.Frame()
 	tester.Advance(220 * time.Millisecond)
 	if _, ok := tester.Find(req.err); ok {
@@ -218,7 +223,7 @@ func TestMobileHistoryRestartKeepsRunningIndicatorContinuousAcrossInputAndTurnSt
 		t.Fatalf("BeginSessionHistoryEdit: %v", err)
 	}
 
-	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*mobileTranscriptList)}
 	w := &mygo.Window{}
 	a.chat = w
 	a.windows[w] = true
@@ -238,10 +243,10 @@ func TestMobileHistoryRestartKeepsRunningIndicatorContinuousAcrossInputAndTurnSt
 		m.HistoryActions["s1"] = in
 	})
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 
@@ -280,6 +285,7 @@ func TestMobileHistoryRestartKeepsRunningIndicatorContinuousAcrossInputAndTurnSt
 		Sequence: 2,
 		History:  &domain.HistoryWindow{Invalidated: true},
 	}
+	a.Sync()
 	tester.Frame()
 	if _, ok := tester.Find("进行中"); !ok {
 		t.Fatalf("进行中 vanished after history.reset: %v", tester.Texts())
@@ -302,6 +308,7 @@ func TestMobileHistoryRestartKeepsRunningIndicatorContinuousAcrossInputAndTurnSt
 		},
 		History: &domain.HistoryWindow{Invalidated: true},
 	}
+	a.Sync()
 	tester.Frame()
 	runningAfterInput, ok := tester.Find("进行中")
 	if !ok {
@@ -328,6 +335,7 @@ func TestMobileHistoryRestartKeepsRunningIndicatorContinuousAcrossInputAndTurnSt
 		},
 		History: &domain.HistoryWindow{Invalidated: true},
 	}
+	a.Sync()
 	tester.Frame()
 	runningAfterTurn, ok := tester.Find("进行中")
 	if !ok {
@@ -353,6 +361,7 @@ func TestMobileHistoryRestartKeepsRunningIndicatorContinuousAcrossInputAndTurnSt
 		},
 		History: &domain.HistoryWindow{First: 1, Last: 1, Invalidated: false},
 	}
+	a.Sync()
 	tester.Frame()
 	if !tester.HasText("修改后的消息") || tester.HasText("旧消息") || tester.HasText("旧回复") {
 		t.Fatalf("history refresh should keep the revised conversation visible: %v", tester.Texts())
@@ -365,12 +374,16 @@ func TestMobileContextUsageStripCollapsesWhenEmptyAndAnimatesAcrossTransitions(t
 		ID:          "s1",
 		WorkspaceID: "w1",
 	}
+	rev := ui.NewSignal(0)
 	a := &mobileApp{mobileShared: newMobileShared(), model: m}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Gap(composerPanelGap).Children(func() {
-			a.mobileContextUsageStrip(c.Key("context-quota"), sess)
-			label(c.Key("below"), "composer", 13, ui.Hex("#111111"))
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(composerPanelGap)).Children(func() {
+			a.mobileContextUsageStripReactive(func() domain.Session {
+				rev.Get()
+				return sess
+			})
+			label("composer", 13, style.Hex("#111111"))
 		})
 	}, 360, 200)
 
@@ -389,6 +402,7 @@ func TestMobileContextUsageStripCollapsesWhenEmptyAndAnimatesAcrossTransitions(t
 	// Context data arrives: strip expands smoothly and label appears.
 	used, limit := int64(42000), int64(200000)
 	sess.ContextUsage = &domain.ContextUsage{UsedTokens: &used, LimitTokens: &limit}
+	rev.Set(rev.Peek() + 1)
 	tester.Frame()
 	tester.Advance(60 * time.Millisecond)
 	expanding, _ := tester.Find("composer")
@@ -404,6 +418,7 @@ func TestMobileContextUsageStripCollapsesWhenEmptyAndAnimatesAcrossTransitions(t
 	// Clearing ContextUsage without quota (e.g., harness switch): smoothly collapses
 	// back to zero height so no phantom empty gap remains above the composer.
 	sess.ContextUsage = nil
+	rev.Set(rev.Peek() + 1)
 	tester.Frame()
 	tester.Advance(60 * time.Millisecond)
 	mid, _ := tester.Find("composer")
@@ -426,6 +441,7 @@ func TestMobileContextUsageStripCollapsesWhenEmptyAndAnimatesAcrossTransitions(t
 	// New turn reports ContextUsage: strip smoothly expands again.
 	used2 := int64(24000)
 	sess.ContextUsage = &domain.ContextUsage{UsedTokens: &used2, LimitTokens: &limit}
+	rev.Set(rev.Peek() + 1)
 	tester.Frame()
 	tester.Advance(200 * time.Millisecond)
 	afterNew, _ := tester.Find("composer")
@@ -462,12 +478,16 @@ func TestMobileContextUsageFadesOutWithoutSnapWhenQuotaRemains(t *testing.T) {
 		HarnessID:    "codex",
 		ContextUsage: &domain.ContextUsage{UsedTokens: &used, LimitTokens: &limit},
 	}
+	rev := ui.NewSignal(0)
 	a := &mobileApp{mobileShared: newMobileShared(), model: m}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Gap(composerPanelGap).Children(func() {
-			a.mobileContextUsageStrip(c.Key("context-quota"), sess)
-			label(c.Key("below"), "composer", 13, ui.Hex("#111111"))
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(composerPanelGap)).Children(func() {
+			a.mobileContextUsageStripReactive(func() domain.Session {
+				rev.Get()
+				return sess
+			})
+			label("composer", 13, style.Hex("#111111"))
 		})
 	}, 360, 200)
 
@@ -483,6 +503,7 @@ func TestMobileContextUsageFadesOutWithoutSnapWhenQuotaRemains(t *testing.T) {
 	// Clearing ContextUsage on history.reset while quota remains must keep composer Y steady
 	// AND fade out the context label smoothly instead of vanishing on frame 1.
 	sess.ContextUsage = nil
+	rev.Set(rev.Peek() + 1)
 	tester.Frame()
 	tester.Advance(60 * time.Millisecond)
 	midComposer, _ := tester.Find("composer")
@@ -529,9 +550,9 @@ func TestMobileStoppedReplyFooterFitsSingleLineOnPhone(t *testing.T) {
 	parent := &mygo.Window{}
 
 	// 316pt matches a 390pt iPhone at 1.12 baseline zoom after 2*16pt horizontal insets.
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			a.replyFooter(c, parent, sess.ID, turn, receipt, true, "已停止", false)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.replyFooter(parent, sess.ID, turn, receipt, true, "已停止", false)
 		})
 	}, 316, 120)
 
@@ -586,9 +607,9 @@ func TestMobileBoundarySystemNoticeCentersAndAnimatesOnHarnessSwitch(t *testing.
 
 	// Verify centered horizontal alignment of boundary notice text.
 	a := &mobileApp{mobileShared: newMobileShared(), model: app.NewModel()}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			a.mobileSystemNoticeItem(c, noticeItem)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.mobileSystemNoticeItem(noticeItem)
 		})
 	}, 320, 120)
 	tester.Frame()
@@ -612,9 +633,9 @@ func TestMobileBoundarySystemNoticeCentersAndAnimatesOnHarnessSwitch(t *testing.
 			Level:    "info",
 		},
 	}
-	handoffTester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			a.mobileSystemNoticeItem(c, handoffItem)
+	handoffTester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.mobileSystemNoticeItem(handoffItem)
 		})
 	}, 460, 120)
 	handoffTester.Frame()

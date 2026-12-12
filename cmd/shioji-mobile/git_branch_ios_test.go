@@ -43,7 +43,7 @@ func newGitBranchTestApp(t *testing.T, connected bool, epoch string) (*mobileApp
 		model:        m,
 		controller:   c,
 		directory:    t.TempDir(),
-		history:      make(map[string]*ui.ListState),
+		history:      make(map[string]*mobileTranscriptList),
 	}
 	a.stateWriter = a.newDraftWriter()
 	t.Cleanup(a.stateWriter.Close)
@@ -103,8 +103,8 @@ func TestMobileNewSessionGitRowExpandsWhenStatusArrives(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, controller := newGitBranchTestApp(t, true, "epoch-1")
-			tester := ui.NewTester(func(c *ui.Context) {
-				a.newConversationView(c, false)
+			tester := ui.NewTester(func() {
+				a.newConversationView(false)
 			}, 390, 640)
 			tester.SetPreferences(ui.Preferences{ReduceMotion: tc.reduceMotion})
 			workspaceY := func() float32 {
@@ -141,8 +141,8 @@ func TestMobileNewSessionGitRowExpandsWhenStatusArrives(t *testing.T) {
 func TestMobileNewSessionWithoutBranchChoiceDoesNotBlockOnCheckingBranch(t *testing.T) {
 	a, c := newGitBranchTestApp(t, true, "epoch-1")
 	a.model.Drafts[a.model.DraftKey()] = "hello mobile"
-	tester := ui.NewTester(func(c *ui.Context) {
-		a.newConversationView(c, false)
+	tester := ui.NewTester(func() {
+		a.newConversationView(false)
 	}, 390, 640)
 	tester.Frame()
 
@@ -174,8 +174,8 @@ func TestMobileCachedBranchDraftChecksAndRecoversAfterReconnect(t *testing.T) {
 	a.model.GitDrafts["w1"] = domain.GitChoice{Branch: "main"}
 	a.model.Drafts[a.model.DraftKey()] = "continue on main"
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		a.newConversationView(c, false)
+	tester := ui.NewTester(func() {
+		a.newConversationView(false)
 	}, 390, 640)
 	tester.Frame()
 	assertNoMobileJob(t, c, "git.status")
@@ -183,6 +183,7 @@ func TestMobileCachedBranchDraftChecksAndRecoversAfterReconnect(t *testing.T) {
 	// Device connects on epoch-1; draft automatically checks the branch.
 	a.model.Connected = true
 	a.model.ConnectionEpoch = "epoch-1"
+	a.Sync()
 	tester.Frame()
 	first := drainMobileJob(t, c, "git.status")
 	if !tester.HasText("正在核对当前分支…") {
@@ -202,6 +203,7 @@ func TestMobileCachedBranchDraftChecksAndRecoversAfterReconnect(t *testing.T) {
 	// Reconnect transitions to epoch-2 before epoch-1 settles.
 	a.model.ConnectionEpoch = "epoch-2"
 	a.gitSendWait = ""
+	a.Sync()
 	tester.Frame()
 	second := drainMobileJob(t, c, "git.status")
 
@@ -238,8 +240,8 @@ func TestMobileCachedBranchDraftChecksAndRecoversAfterReconnect(t *testing.T) {
 
 func TestMobileFailedBranchReadShowsRetryAndRecoversInPlace(t *testing.T) {
 	a, c := newGitBranchTestApp(t, true, "epoch-1")
-	tester := ui.NewTester(func(c *ui.Context) {
-		a.newConversationView(c, false)
+	tester := ui.NewTester(func() {
+		a.newConversationView(false)
 	}, 390, 640)
 	tester.Frame()
 
@@ -265,7 +267,7 @@ func TestMobileFailedBranchReadShowsRetryAndRecoversInPlace(t *testing.T) {
 	if retry.Input != failed.Input {
 		t.Fatalf("retry targeted different workspace: got %#v want %#v", retry.Input, failed.Input)
 	}
-	tester.Frame()
+	tester.Render()
 	if !tester.HasText("正在读取分支…") {
 		t.Fatalf("expected loading status after tapping retry, got %v", tester.Texts())
 	}
@@ -279,7 +281,7 @@ func TestMobileFailedBranchReadShowsRetryAndRecoversInPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	retry.Apply(a.model, raw, nil)
-	tester.Frame()
+	tester.Render()
 	if tester.HasText("无法读取分支") || !tester.HasText("新建 worktree") {
 		t.Fatalf("expected branch controls restored after retry, got %v", tester.Texts())
 	}
@@ -294,8 +296,8 @@ func TestMobileSubmitOnFailedBranchReadForcesRetryAndRecovers(t *testing.T) {
 	a.model.GitDrafts["w1"] = domain.GitChoice{Branch: "main"}
 	a.model.Drafts[a.model.DraftKey()] = "ship fix"
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		a.newConversationView(c, false)
+	tester := ui.NewTester(func() {
+		a.newConversationView(false)
 	}, 390, 640)
 	tester.Frame()
 
@@ -337,8 +339,8 @@ func TestMobileNewSessionOptionAEqualHeightGitTrackTransitions(t *testing.T) {
 	a, c := newGitBranchTestApp(t, true, "epoch-1")
 	a.model.GitDrafts["w1"] = domain.GitChoice{Branch: "main"}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		a.newConversationView(c, false)
+	tester := ui.NewTester(func() {
+		a.newConversationView(false)
 	}, 390, 640)
 	tester.Frame()
 
@@ -377,6 +379,7 @@ func TestMobileNewSessionOptionAEqualHeightGitTrackTransitions(t *testing.T) {
 
 	// 3. Reconnect triggers cached recheck: single equal-height row with inline whisper (no dual-row stacking).
 	a.model.ConnectionEpoch = "epoch-2"
+	a.Sync()
 	tester.Frame()
 	recheckJob := drainMobileJob(t, c, "git.status")
 	if !tester.HasText("main") || !tester.HasText("正在核对当前分支…") {
@@ -396,7 +399,7 @@ func TestMobileNewSessionOptionAEqualHeightGitTrackTransitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	recheckJob.Apply(a.model, nonGitRaw, nil)
-	tester.Frame()
+	tester.Render()
 	collapseStart := workspaceY()
 	tester.Advance(80 * time.Millisecond)
 	collapseMid := workspaceY()
@@ -412,8 +415,8 @@ func TestMobileNewSessionOptionAEqualHeightGitTrackTransitions(t *testing.T) {
 
 func TestMobileNewSessionOmitsDirtyWorkspaceNotice(t *testing.T) {
 	a, c := newGitBranchTestApp(t, true, "epoch-1")
-	tester := ui.NewTester(func(c *ui.Context) {
-		a.newConversationView(c, false)
+	tester := ui.NewTester(func() {
+		a.newConversationView(false)
 	}, 390, 640)
 	tester.Frame()
 	job := drainMobileJob(t, c, "git.status")
@@ -447,8 +450,8 @@ func TestMobileNewSessionContextCardEqualHeightsAndHairline(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, c := newGitBranchTestApp(t, true, "epoch-1")
-			tester := ui.NewTester(func(c *ui.Context) {
-				a.newConversationView(c, false)
+			tester := ui.NewTester(func() {
+				a.newConversationView(false)
 			}, 390, 640)
 			tester.SetScale(2)
 			tester.SetZoom(tc.zoom)

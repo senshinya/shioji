@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
@@ -17,6 +18,8 @@ import (
 type mobileToolServices struct {
 	harness, epoch            string
 	search                    string
+	searchSig                 *ui.Signal[string]
+	rev                       *ui.Signal[uint64]
 	catalog                   domain.ToolServiceCatalog
 	read, write, authRequest  mobileRequest
 	draft                     *mobileToolEditor
@@ -25,6 +28,26 @@ type mobileToolServices struct {
 	stopForward               func()
 	forwardRoute              string
 	opening, visible          bool
+}
+
+func (s *mobileToolServices) signal() *ui.Signal[uint64] {
+	if s.rev == nil {
+		s.rev = ui.NewSignal(uint64(0))
+	}
+	return s.rev
+}
+
+func (s *mobileToolServices) bump() {
+	if s != nil && s.rev != nil {
+		s.rev.Set(s.rev.Peek() + 1)
+	}
+}
+
+func (s *mobileToolServices) searchSignal() *ui.Signal[string] {
+	if s.searchSig == nil {
+		s.searchSig = ui.NewSignal(s.search)
+	}
+	return s.searchSig
 }
 
 func (s *mobileToolServices) available(a *mobileApp, w *mygo.Window) bool {
@@ -68,6 +91,7 @@ func (s *mobileToolServices) load(a *mobileApp, w *mygo.Window, refresh bool) {
 		}
 		s.catalog, s.loaded, s.needsCheck = catalog, true, false
 		s.write.err = ""
+		s.bump()
 		return nil
 	}))
 }
@@ -89,7 +113,7 @@ func (s *mobileToolServices) change(a *mobileApp, w *mygo.Window, change domain.
 		s.discardDraft()
 		s.saved = true
 		s.load(a, w, true)
-		w.Invalidate()
+		s.bump()
 	}
 	if a.preview {
 		s.previewChange(change)
@@ -110,95 +134,104 @@ func (s *mobileToolServices) change(a *mobileApp, w *mygo.Window, change domain.
 		}))
 }
 
-func (s *mobileToolServices) view(a *mobileApp, c *ui.Context, w *mygo.Window, unsaved bool) {
-	p := palette(c)
-	if s.epoch != a.model.ConnectionEpoch {
-		s.closeForward()
-		s.epoch = a.model.ConnectionEpoch
-		s.loaded = false
-		s.read.err = ""
-	}
-	if s.available(a, w) && !unsaved {
-		if !s.loaded && !s.read.busy && s.read.err == "" {
-			s.load(a, w, false)
+func (s *mobileToolServices) view(a *mobileApp, w *mygo.Window, unsaved bool) {
+	ui.Dynamic(func() {
+		_ = s.signal().Get()
+		_ = s.read.signal().Get()
+		_ = s.write.signal().Get()
+		_ = s.authRequest.signal().Get()
+		if s.epoch != a.model.ConnectionEpoch {
+			s.closeForward()
+			s.epoch = a.model.ConnectionEpoch
+			s.loaded = false
+			s.read.err = ""
 		}
-		s.pollAuthorization(a, c, w)
-	}
-	ui.Column(c.Key("mcp")).Fill().Background(p.canvas).Children(func() {
-		if a.model.WorkerMinor < 22 || unsaved {
-			message := "请先升级执行服务以管理 MCP"
-			if unsaved {
-				message = "保存 Agent 配置后查看 MCP 服务"
-			} else if !a.model.Connected {
-				message = "连接执行设备后查看 MCP 服务"
+		if s.available(a, w) && !unsaved {
+			if !s.loaded && !s.read.busy && s.read.err == "" {
+				s.load(a, w, false)
 			}
-			mobileContent(c, contentMaxWidth).PaddingX(pageInset).Children(func() { mobileMessage(c, message) })
-			return
+			s.pollAuthorization(a, w)
 		}
-		ui.Column(c.Key("mcp-tab-content")).Grow(1).Basis(0).MinHeight(0).Clip().Children(func() {
-			if s.draft == nil {
-				s.list(a, c.Key("list"), w)
-			} else {
-				s.editor(a, c.Key("editor"), w)
+		ui.Column().Key("mcp").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(mobilePalette.canvas)).Children(func() {
+			if a.model.WorkerMinor < 22 || unsaved {
+				message := "请先升级执行服务以管理 MCP"
+				if unsaved {
+					message = "保存 Agent 配置后查看 MCP 服务"
+				} else if !a.model.Connected {
+					message = "连接执行设备后查看 MCP 服务"
+				}
+				mobileContent(contentMaxWidth).Style(style.Padding(0, pageInset, 0, pageInset)).Children(func() { mobileMessage(message) })
+				return
 			}
+			ui.Column().Key("mcp-tab-content").Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
+				if s.draft == nil {
+					s.list(a, w)
+				} else {
+					s.editor(a, w)
+				}
+			})
 		})
 	})
 }
 
-func (s *mobileToolServices) list(a *mobileApp, c *ui.Context, w *mygo.Window) {
-	p := palette(c)
-	mobileContent(c.Key("mcp-list"), contentMaxWidth).FillHeight().Padding(0, pageInset, pageInset).
-		Transition(mobileHorizontalTransition(-100)).
+func (s *mobileToolServices) list(a *mobileApp, w *mygo.Window) {
+	searchSig := s.searchSignal()
+	ui.Watch(searchSig.Get, func(next, _ string) { s.search = next })
+	mobileContent(contentMaxWidth).Key("list").Style(style.Height(style.Fill), style.Padding(0, pageInset, pageInset, pageInset), mobileHorizontalStyle(-100)).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-				label(c, "工具服务", 13, p.secondary).FontWeight(600).Grow(1)
-				action(c, "刷新 MCP", func() { s.load(a, w, true) }).
+			ui.Row().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
+				label("工具服务", 13, mobilePalette.secondary).Style(style.FontWeight(600), style.Grow(1))
+				action("刷新 MCP", func() { s.load(a, w, true) }).
 					Disabled(!s.available(a, w) || s.read.busy || s.write.busy || s.authorizationActive())
 				if s.catalog.CanAdd && a.model.WorkerMinor >= 24 {
-					iconButton(c, "添加 MCP 服务", plusSymbol, 17, func() {
+					iconButton("添加 MCP 服务", plusSymbol, 17, func() {
 						s.saved = false
 						s.draft = newMobileToolEditor(s.catalog, nil)
-					}).Margin(0, -13, 0, 0).Disabled(!s.authorizedWrite(a, w))
+						s.bump()
+					}).Style(style.Margin(0, -13, 0, 0)).Disabled(!s.authorizedWrite(a, w))
 				}
 			})
 			if len(s.catalog.Services) > 0 || s.search != "" {
-				key := c.Key("mcp-search")
-				ui.Row(key).Margin(2, 0, 6).Children(func() {
-					mobileSearchField(key, ui.Row(key).Grow(1), &s.search, "搜索 MCP", "搜索 MCP", func() {
-						if s.search != "" {
-							iconButton(key.Key("clear"), "清除 MCP 搜索", closeSymbol, 13, func() { s.search = "" }).KeepFocus().Margin(0, -9, 0, 0)
-						}
+				ui.Row().Key("mcp-search").Style(style.Margin(2, 0, 6, 0)).Children(func() {
+					mobileSearchField(ui.Row().Style(style.Grow(1)), searchSig, "搜索 MCP", "搜索 MCP", func() {
+						ui.Show(func() bool { return searchSig.Get() != "" }, func() {
+							iconButton("清除 MCP 搜索", closeSymbol, 13, func() {
+								s.search = ""
+								searchSig.Set("")
+							}).KeepFocus().Style(style.Margin(0, -9, 0, 0))
+						})
 					})
 				})
 			}
-			ui.Scroll(c.Key("service-scroll")).Grow(1).Basis(0).MinHeight(0).Label("MCP 服务列表").Children(func() {
-				query := strings.ToLower(strings.TrimSpace(s.search))
-				shown := 0
-				for _, service := range s.catalog.Services {
-					if query != "" {
-						haystack := strings.ToLower(service.Name + " " + service.Transport + " " + mobileToolLabel(service))
-						if service.Configuration != nil {
-							haystack += " " + strings.ToLower(service.Configuration.Command+" "+service.Configuration.URL)
+			ui.ScrollView().Key("service-scroll").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Label("MCP 服务列表").Children(func() {
+				ui.Dynamic(func() {
+					query := strings.ToLower(strings.TrimSpace(searchSig.Get()))
+					shown := 0
+					for _, service := range s.catalog.Services {
+						if query != "" {
+							haystack := strings.ToLower(service.Name + " " + service.Transport + " " + mobileToolLabel(service))
+							if service.Configuration != nil {
+								haystack += " " + strings.ToLower(service.Configuration.Command+" "+service.Configuration.URL)
+							}
+							if !strings.Contains(haystack, query) {
+								continue
+							}
 						}
-						if !strings.Contains(haystack, query) {
-							continue
-						}
+						shown++
+						s.serviceRow(a, w, service)
 					}
-					shown++
-					s.serviceRow(a, c.Key(service.ID), w, service)
-				}
-				if s.loaded && len(s.catalog.Services) == 0 {
-					mobileMessage(c, "暂无 MCP 服务")
-				} else if s.loaded && shown == 0 && query != "" {
-					mobileMessage(c, "没有匹配的 MCP 服务")
-				}
+					if s.loaded && len(s.catalog.Services) == 0 {
+						mobileMessage("暂无 MCP 服务")
+					} else if s.loaded && shown == 0 && query != "" {
+						mobileMessage("没有匹配的 MCP 服务")
+					}
+				})
 			})
-			s.feedback(c, a.model.Connected)
+			s.feedback(a.model.Connected)
 		})
 }
 
-func (s *mobileToolServices) serviceRow(a *mobileApp, c *ui.Context, w *mygo.Window, service domain.ToolService) {
-	p := palette(c)
+func (s *mobileToolServices) serviceRow(a *mobileApp, w *mygo.Window, service domain.ToolService) {
 	glyph := terminalSymbol
 	if service.Transport == "http" {
 		glyph = linkSymbol
@@ -208,61 +241,62 @@ func (s *mobileToolServices) serviceRow(a *mobileApp, c *ui.Context, w *mygo.Win
 		edit = func() {
 			s.saved = false
 			s.draft = newMobileToolEditor(s.catalog, &service)
+			s.bump()
 		}
 	}
-	rowDivider(ui.Row(c).AlignItems(ui.Center).MinHeight(max(contentRowHeight, mobileTapSize(c))).Gap(6), p.line).Children(func() {
+	rowDivider(ui.Row().Key("mcp-row:"+service.ID).Style(style.Align(style.Center), style.MinHeight(max(contentRowHeight, mobileTapSize())), style.Gap(6)), mobilePalette.line).Children(func() {
 		status := mobileToolLabel(service)
-		mobileDetailRow(c, service.Name, status, "编辑 MCP："+service.Name, glyph, edit, nil).
-			Grow(1).MinWidth(0).Value(status)
+		mobileDetailRow(service.Name, status, "编辑 MCP："+service.Name, glyph, edit, nil).
+			Style(style.Grow(1), style.MinWidth(0)).Value(status)
 		if service.Editable && service.Configuration != nil && a.model.WorkerMinor >= 24 {
-			enabled := service.Configuration.Enabled
-			mobileSwitch(c, "启用 MCP："+service.Name, &enabled, func() {
+			enabledSig := ui.NewSignal(service.Configuration.Enabled)
+			mobileSwitch("启用 MCP："+service.Name, enabledSig, func() {
 				s.change(a, w, domain.ToolServiceChange{
-					ServiceID: service.ID, Revision: s.catalog.Revision, Action: "setEnabled", Enabled: enabled,
+					ServiceID: service.ID, Revision: s.catalog.Revision, Action: "setEnabled", Enabled: enabledSig.Peek(),
 				})
 			}).Disabled(!s.authorizedWrite(a, w))
 		}
 	})
 	if status := s.catalog.Authorization; status != nil && status.ServiceID == service.ID && (status.Phase.Active() || status.Message != "") {
-		s.authorizationView(a, c, w, status)
+		s.authorizationView(a, w, status)
 	}
 	if service.CanAuthorize && service.State != domain.ToolServiceDisabled && (s.catalog.Authorization == nil ||
 		s.catalog.Authorization.ServiceID != service.ID || !s.authorizationActive()) &&
 		(service.State == domain.ToolServiceAuthorizationRequired || service.State == domain.ToolServiceFailed) {
-		action(c, "授权 "+service.Name, func() { s.startAuthorization(a, w, service.ID) }).AlignSelf(ui.Start).
+		action("授权 "+service.Name, func() { s.startAuthorization(a, w, service.ID) }).Style(style.AlignSelf(style.Start)).
 			Disabled(!s.available(a, w) || !s.loaded || s.needsCheck || s.read.busy || s.write.busy || s.authRequest.busy || s.authorizationActive())
 	}
 }
 
-func (s *mobileToolServices) feedback(c *ui.Context, connected bool) {
+func (s *mobileToolServices) feedback(connected bool) {
 	switch {
 	case s.write.busy:
-		mobileMessage(c, "正在保存…")
+		mobileMessage("正在保存…")
 	case s.write.err != "":
-		s.write.status(c)
+		s.write.status()
 	case s.read.err != "":
 		if s.saved {
 			message := "配置已保存，连接检查未完成"
 			if s.catalog.BasicEditing {
 				message = "配置已保存，读取未完成，请刷新核对"
 			}
-			mobileMessage(c, message)
+			mobileMessage(message)
 		}
-		s.read.status(c)
+		s.read.status()
 	case s.read.busy:
 		message := "正在检查 MCP…"
 		if s.catalog.BasicEditing {
 			message = "正在读取 MCP 配置…"
 		}
-		mobileMessage(c, message)
+		mobileMessage(message)
 	case !connected:
-		mobileMessage(c, "连接执行设备后再试")
+		mobileMessage("连接执行设备后再试")
 	case s.saved:
 		message := "已保存，下轮生效"
 		if s.catalog.BasicEditing {
 			message = "已保存到设备配置，当前会话生效状态未知"
 		}
-		mobileMessage(c, message)
+		mobileMessage(message)
 	}
 }
 

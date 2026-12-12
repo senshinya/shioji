@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -19,7 +20,7 @@ type mobileSubmissionProgress struct {
 	caption          string
 }
 
-func (s *mobileSubmissionProgress) update(c *ui.Context, a *mobileApp, draft *mobileDraftEditor, detail domain.SessionDetail, items []domain.Item) {
+func (s *mobileSubmissionProgress) update(a *mobileApp, draft *mobileDraftEditor, detail domain.SessionDetail, items []domain.Item) {
 	m := a.model
 	send := &draft.sendScroll
 	generation := m.ConversationGeneration()
@@ -149,29 +150,34 @@ func (a *mobileApp) acceptedInputProgress(session domain.Session, detail domain.
 	return "正在发送"
 }
 
-func (a *mobileApp) disconnectedReplyProgress(c *ui.Context) {
-	font := mobileStatusFont(c, mobileToolTextSize)
+func (a *mobileApp) disconnectedReplyProgress() {
+	a.capturePost()
+	font := mobileStatusFont(mobileToolTextSize)
 	lineHeight := mobileStatusLineHeight(font)
-	row := ui.Row(c.Key("disconnected-progress")).MinHeight(lineHeight).AlignItems(ui.Center)
-	// The top banner reports recovery. Keep the footer's height until the connection settles.
-	if a.connectionPresentation(c).recovering() {
-		return
-	}
+	row := ui.Row().Key("disconnected-progress").Style(style.MinHeight(lineHeight), style.Align(style.Center))
 	row.Children(func() {
-		oneLine(c, "暂时无法查看回复进度", mobileToolTextSize, palette(c).secondary).Font(font.Family).FixedLineHeight(lineHeight).Role(ui.RoleStatus)
+		ui.Dynamic(func() {
+			_ = a.signals().devicesRev.Get()
+			_ = a.signals().detailRev.Get()
+			a.scheduleRecoveryExpiry(ui.Current())
+			// The top banner reports recovery. Keep the footer's height until the connection settles.
+			if a.connectionPresentation().recovering() {
+				return
+			}
+			oneLine("暂时无法查看回复进度", mobileToolTextSize, mobilePalette.secondary).Style(style.Font(font.Family), style.FixedLineHeight(lineHeight)).Role(ui.RoleStatus)
+		})
 	})
 }
 
 // Sending, preparation and execution reuse the exact status typography, height,
 // dot slot and sweep phase as toolGroupStatus (matching macOS progressStatus)
 // so handoff into a live tool group has zero height, font or shimmer jump.
-func mobileTranscriptProgress(c *ui.Context, caption string, started *time.Time, sweepPhase time.Time, live, sweeping bool) {
-	mobileTranscriptProgressWithGlide(c, nil, nil, caption, started, sweepPhase, live, sweeping, "", nil, 1, 0, 0, 0, "", 1)
+func mobileTranscriptProgress(caption string, started *time.Time, sweepPhase time.Time, live, sweeping bool) {
+	mobileTranscriptProgressWithGlide(nil, nil, caption, started, sweepPhase, live, sweeping, "", nil, 1, 0, 0, 0, "", 1)
 }
 
 func mobileTranscriptProgressWithGlide(
-	c *ui.Context,
-	list *ui.ListState,
+	list *mobileTranscriptList,
 	timeline *mobileToolTimeline,
 	caption string,
 	started *time.Time,
@@ -183,18 +189,29 @@ func mobileTranscriptProgressWithGlide(
 	originY, originScrollY, originX float32,
 	glideFromLabel string,
 	glideU float32,
+	reactive ...any,
 ) {
+	c := ui.Current()
+	var captionFn func() string
+	var liveFn func() bool
+	for _, r := range reactive {
+		switch v := r.(type) {
+		case func() string:
+			captionFn = v
+		case func() bool:
+			liveFn = v
+		}
+	}
 	if caption == "" {
 		return
 	}
-	p := palette(c)
-	font := mobileStatusFont(c, mobileToolTextSize)
+	reduce := ui.Untrack(c.Preferences).ReduceMotion
+	p := palette()
+	font := mobileStatusFont(mobileToolTextSize)
 	lineHeight := mobileStatusLineHeight(font)
-	ui.Row(c).MinHeight(lineHeight).AlignItems(ui.Center).Children(func() {
-		line := c.Key("line")
-		row := ui.Row(line).MinWidth(0).MinHeight(lineHeight).AlignSelf(ui.Start).Shrink(1).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
-		ink := p.secondary
-		phase := *ui.Local(row, "progress-sweep-start", c.Now)
+	ui.Row().Style(style.MinHeight(lineHeight), style.Align(style.Center)).Children(func() {
+		row := ui.Row().Key("line").Style(style.MinWidth(0), style.MinHeight(lineHeight), style.AlignSelf(style.Start), style.Shrink(1), style.Gap(mobileToolSummaryGap), style.Align(style.Baseline))
+		phase := c.Now()
 		if !sweepPhase.IsZero() {
 			phase = sweepPhase
 		} else if timeline != nil && !timeline.indicatorState.VisualPhase.IsZero() {
@@ -202,32 +219,40 @@ func mobileTranscriptProgressWithGlide(
 		} else if started != nil && !started.IsZero() {
 			phase = *started
 		}
-		gliding := glideU < 1 && originY > 0 && !c.Preferences().ReduceMotion
+		gliding := glideU < 1 && originY > 0 && !reduce
 		var sweep *mobileToolSweep
 		if sweeping {
-			sweep = mobileSmoothedToolSweep(line, row, timeline, phase, 1, gliding)
+			sweep = mobileSmoothedToolSweep(row, timeline, phase, 1, gliding)
 		}
-		if live {
-			ink = p.active
-		} else if caption == waitingForRequest {
-			ink = p.warning
-		}
-		if !c.Preferences().ReduceMotion {
-			ink = row.AnimateColor("progress-color", ink, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
-		}
-		var dotGlideFn, metaGlideFn func(ui.Rect) ui.Transform
+		var dotGlideFn, metaGlideFn func(ui.Rect) style.Transform
 		if gliding {
-			dotGlideFn = mobileIndicatorGlideTransformFunc(list, timeline, originY, originScrollY, 0, glideU, false, c.Preferences().ReduceMotion)
-			metaGlideFn = mobileIndicatorGlideTransformFunc(list, timeline, originY, originScrollY, originX, glideU, true, c.Preferences().ReduceMotion)
+			dotGlideFn = mobileIndicatorGlideTransformFunc(list, timeline, originY, originScrollY, 0, glideU, false, reduce)
+			metaGlideFn = mobileIndicatorGlideTransformFunc(list, timeline, originY, originScrollY, originX, glideU, true, reduce)
 		}
 		row.Children(func() {
-			dot := transcriptGlyph(line.Key("status-dot"), caption, font, transcriptGlyphSlot, 6, func(p *ui.Painter, bounds ui.Rect) {
-				p.Fill(bounds, mobileBreathingInkAt(p, sweep.color(p, bounds, ink), live && !c.Preferences().ReduceMotion, phase), 3)
+			dot := transcriptGlyph(caption, font, transcriptGlyphSlot, 6, func(painter *ui.Painter, bounds ui.Rect) {
+				curLive := live
+				curCap := caption
+				if liveFn != nil {
+					curLive = ui.Untrack(liveFn)
+				}
+				if captionFn != nil {
+					if v := ui.Untrack(captionFn); v != "" {
+						curCap = v
+					}
+				}
+				curInk := p.secondary
+				if curLive {
+					curInk = p.active
+				} else if curCap == waitingForRequest {
+					curInk = p.warning
+				}
+				painter.Fill(bounds, mobileBreathingInkAt(painter, sweep.color(painter, bounds, curInk), curLive && !reduce, phase), 3)
 			})
 			if gliding && dotGlideFn != nil {
 				dot.TransformFunc(dotGlideFn)
 			}
-			meta := ui.Row(line.Key("activity-metadata")).MinWidth(0).Shrink(1).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
+			meta := ui.Row().Key("activity-metadata").Style(style.MinWidth(0), style.Shrink(1), style.Gap(mobileToolSummaryGap), style.Align(style.Baseline))
 			if gliding && metaGlideFn != nil {
 				meta.TransformFunc(metaGlideFn)
 			}
@@ -249,31 +274,29 @@ func mobileTranscriptProgressWithGlide(
 				}
 				settled := true
 				if effectiveFrom != "" {
-					mobileIndicatorCrossfadeLabel(line.Key("status"), effectiveFrom, caption, mobileToolTextSize, effectiveU, sweep)
+					mobileIndicatorCrossfadeLabel(effectiveFrom, caption, mobileToolTextSize, effectiveU, sweep)
 				} else {
 					transition := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
-					settled = sweep.captionSized(line.Key("status"), caption, mobileToolTextSize, ui.ContentTransition{Animation: &transition})
+					if captionFn != nil {
+						settled = sweep.captionSizedReactive(func() string {
+							if v := captionFn(); v != "" {
+								return v
+							}
+							return caption
+						}, mobileToolTextSize, ui.ContentTransition{Animation: transition})
+					} else {
+						settled = sweep.captionSized(caption, mobileToolTextSize, ui.ContentTransition{Animation: transition})
+					}
 				}
 				if started != nil && !started.IsZero() {
 					// Match macOS running_activity.go: wait for a shrinking preparation
 					// caption to settle before fading the newly available clock in over 120ms.
-					clockVisible := ui.Local(row, "clock-visible", func() bool { return false })
-					if settled || fh != nil || gliding || c.Preferences().ReduceMotion {
-						*clockVisible = true
+					clockSlot := ui.Row().Key("elapsed").Style(style.Align(style.Baseline))
+					if fh == nil && !gliding && !reduce && !settled {
+						clockSlot.Style(mobileFeedbackFade(120 * time.Millisecond))
 					}
-					alpha := float32(0)
-					if *clockVisible {
-						alpha = 1
-					}
-					clockKey := line.Key("elapsed")
-					clockSlot := ui.Row(clockKey).AlignItems(ui.Baseline)
-					if fh != nil || gliding || c.Preferences().ReduceMotion {
-						clockSlot.Jump("entrance", alpha)
-					} else {
-						alpha = clockSlot.AnimateTo("entrance", alpha, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
-					}
-					clockSlot.Opacity(alpha).Children(func() {
-						mobileClock(clockKey.Key("value"), *started, nil, font, sweep)
+					clockSlot.Children(func() {
+						mobileClock(*started, nil, font, sweep)
 					})
 				}
 			})

@@ -26,23 +26,23 @@ func TestMobileImageMarkupUsesFingerPositions(t *testing.T) {
 				activeTool: markup.ToolArrow, activeColor: markup.Palette[0], strokeWidth: .009,
 			}
 			a := &mobileApp{}
-			tester := ui.NewTester(func(c *ui.Context) { a.mobileImageMarkupView(c, st, nil) }, 390, 740)
+			tester := ui.NewTester(func() { a.mobileImageMarkupView(st, nil) }, 390, 740)
 			tester.SetInsets(58, 0, 32, 0)
 			tool, ok := tester.Find(tc.name)
 			if !ok {
 				t.Fatalf("tool %q is missing", tc.name)
 			}
-			tester.ClickAt(tool.X+tool.W/2, tool.Y+tool.H/2)
+			tester.ClickAt(ui.Point{X: tool.X + tool.W/2, Y: tool.Y + tool.H/2})
 			canvas, ok := tester.Find("图片标注画布")
 			if !ok {
 				t.Fatal("markup canvas is missing")
 			}
 			imageH := canvas.W / 2
 			originY := canvas.Y + (canvas.H-imageH)/2
-			tester.FingerDown(canvas.X+canvas.W*.25, originY+imageH*.25)
-			tester.FingerMove(canvas.X+canvas.W*.50, originY+imageH*.35)
-			tester.FingerMove(canvas.X+canvas.W*.75, originY+imageH*.75)
-			tester.FingerUp(canvas.X+canvas.W*.75, originY+imageH*.75)
+			tester.FingerDown(ui.Point{X: canvas.X + canvas.W*.25, Y: originY + imageH*.25})
+			tester.FingerMove(ui.Point{X: canvas.X + canvas.W*.50, Y: originY + imageH*.35})
+			tester.FingerMove(ui.Point{X: canvas.X + canvas.W*.75, Y: originY + imageH*.75})
+			tester.FingerUp(ui.Point{X: canvas.X + canvas.W*.75, Y: originY + imageH*.75})
 			if len(st.doc.Annotations) != 1 {
 				t.Fatalf("expected one committed annotation after drag, got %+v", st.doc.Annotations)
 			}
@@ -56,14 +56,14 @@ func TestMobileImageMarkupUsesFingerPositions(t *testing.T) {
 				}
 			}
 
-			tester.FingerDown(canvas.X+canvas.W*.25, originY+imageH*.25)
-			tester.FingerMove(canvas.X+canvas.W*.50, originY+imageH*.60)
+			tester.FingerDown(ui.Point{X: canvas.X + canvas.W*.25, Y: originY + imageH*.25})
+			tester.FingerMove(ui.Point{X: canvas.X + canvas.W*.50, Y: originY + imageH*.60})
 			tester.FingerCancel()
 			if st.drawing != nil || len(st.doc.Annotations) != 1 {
 				t.Fatal("cancelled drag left an annotation or a preview")
 			}
 
-			tester.ClickAt(canvas.X+canvas.W*.5, canvas.Y+10)
+			tester.ClickAt(ui.Point{X: canvas.X + canvas.W*.5, Y: canvas.Y + 10})
 			if len(st.doc.Annotations) != 1 {
 				t.Fatal("tap in the letterbox created an annotation")
 			}
@@ -77,7 +77,7 @@ func TestMobileImageMarkupStepAndTextPlacement(t *testing.T) {
 		activeTool: markup.ToolArrow, activeColor: markup.Palette[0], strokeWidth: .009,
 	}
 	a := &mobileApp{}
-	tester := ui.NewTester(func(c *ui.Context) { a.mobileImageMarkupView(c, st, nil) }, 390, 740)
+	tester := ui.NewTester(func() { a.mobileImageMarkupView(st, nil) }, 390, 740)
 	tester.SetInsets(58, 0, 32, 0)
 
 	canvas, ok := tester.Find("图片标注画布")
@@ -92,14 +92,14 @@ func TestMobileImageMarkupStepAndTextPlacement(t *testing.T) {
 	if !ok {
 		t.Fatal("step tool is missing")
 	}
-	tester.ClickAt(stepBtn.X+stepBtn.W/2, stepBtn.Y+stepBtn.H/2)
+	tester.ClickAt(ui.Point{X: stepBtn.X + stepBtn.W/2, Y: stepBtn.Y + stepBtn.H/2})
 	beforeBmp := st.renderBitmap()
-	tester.FingerDown(canvas.X+canvas.W*.30, originY+imageH*.40)
-	tester.FingerMove(canvas.X+canvas.W*.45, originY+imageH*.55)
+	tester.FingerDown(ui.Point{X: canvas.X + canvas.W*.30, Y: originY + imageH*.40})
+	tester.FingerMove(ui.Point{X: canvas.X + canvas.W*.45, Y: originY + imageH*.55})
 	if st.renderBitmap() != beforeBmp {
 		t.Fatal("active drag should keep the committed bitmap cached instead of re-rasterizing per move")
 	}
-	tester.FingerUp(canvas.X+canvas.W*.45, originY+imageH*.55)
+	tester.FingerUp(ui.Point{X: canvas.X + canvas.W*.45, Y: originY + imageH*.55})
 	if len(st.doc.Annotations) != 1 {
 		t.Fatalf("expected one step annotation, got %+v", st.doc.Annotations)
 	}
@@ -116,9 +116,9 @@ func TestMobileImageMarkupStepAndTextPlacement(t *testing.T) {
 	if !ok {
 		t.Fatal("text tool is missing")
 	}
-	tester.ClickAt(textBtn.X+textBtn.W/2, textBtn.Y+textBtn.H/2)
-	tester.FingerDown(canvas.X+canvas.W*.65, originY+imageH*.25)
-	tester.FingerUp(canvas.X+canvas.W*.65, originY+imageH*.25)
+	tester.ClickAt(ui.Point{X: textBtn.X + textBtn.W/2, Y: textBtn.Y + textBtn.H/2})
+	tester.FingerDown(ui.Point{X: canvas.X + canvas.W*.65, Y: originY + imageH*.25})
+	tester.FingerUp(ui.Point{X: canvas.X + canvas.W*.65, Y: originY + imageH*.25})
 	if st.pendingTextPos == nil {
 		t.Fatal("expected pendingTextPos after tapping with text tool")
 	}

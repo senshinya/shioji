@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -86,7 +87,7 @@ func (d *mobileAgentSettingsDraft) input(harnessID string) (protocol.RuntimeSett
 	return in, nil
 }
 
-func (d *mobileAgentSettingsDraft) titleModel(c *ui.Context, models []domain.Model, disabled bool) {
+func (d *mobileAgentSettingsDraft) titleModel(models []domain.Model, disabled bool) {
 	value := "自动"
 	if d.options.TitleModel != "" {
 		value = d.options.TitleModel
@@ -96,7 +97,7 @@ func (d *mobileAgentSettingsDraft) titleModel(c *ui.Context, models []domain.Mod
 			}
 		}
 	}
-	formChoice(c, "标题生成", value, func(menu *ui.Menu) {
+	formChoice("标题生成", value, func(menu *ui.Menu) {
 		menuChoice(menu, "自动", d.options.TitleModel == "", func() { d.options.TitleModel = "" })
 		for _, model := range models {
 			name := model.Name
@@ -108,22 +109,25 @@ func (d *mobileAgentSettingsDraft) titleModel(c *ui.Context, models []domain.Mod
 	}).Disabled(disabled)
 }
 
-func (a *mobileApp) runtimeSettingsFields(c *ui.Context, w *mygo.Window, harnessID string, d *mobileAgentSettingsDraft, disabled bool) {
+func (a *mobileApp) runtimeSettingsFields(w *mygo.Window, harnessID string, d *mobileAgentSettingsDraft, disabled bool) {
 	supported := d.base.Support
 	if supported.Arguments {
-		formField(c, "启动参数", "默认", &d.arguments).Disabled(disabled)
+		argsSig := a.stringSignal("runtime-args:"+harnessID, &d.arguments)
+		formField("启动参数", "默认", argsSig).Disabled(disabled)
 	}
 	if supported.Directory {
-		formField(c, "配置目录", "默认", &d.options.Directory).Disabled(disabled)
+		dirSig := a.stringSignal("runtime-dir:"+harnessID, &d.options.Directory)
+		formField("配置目录", "默认", dirSig).Disabled(disabled)
 	}
 	if supported.Instructions {
-		mobileGroupHeading(c, "自定义提示词")
-		mobileTextArea(c, &d.options.Instructions, "自定义提示词输入").Placeholder("可选的默认提示词").MinHeight(96).Disabled(disabled)
+		mobileGroupHeading("自定义提示词")
+		instSig := a.stringSignal("runtime-instructions:"+harnessID, &d.options.Instructions)
+		mobileTextArea(instSig, "自定义提示词输入").Placeholder("可选的默认提示词").Style(s.MinHeight(96)).Disabled(disabled)
 	}
 	if supported.Environment {
-		ui.Row(c.Key("environment-heading")).Margin(17, 0, 0).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).Children(func() { mobileSection(c, "环境变量") })
-			action(c, "添加变量", func() { a.openRuntimeVariable(w, harnessID, d, nil) }).PaddingX(0).Disabled(disabled)
+		ui.Row().Key("environment-heading").Style(s.Margin(17, 0, 0, 0), s.Align(s.Center)).Children(func() {
+			ui.Column().Style(s.Grow(1)).Children(func() { mobileSection("环境变量") })
+			action("添加变量", func() { a.openRuntimeVariable(w, harnessID, d, nil) }).Style(s.Padding(0, 0, 0, 0)).Disabled(disabled)
 		})
 		for _, variable := range d.variables {
 			status := "已保存"
@@ -132,10 +136,10 @@ func (a *mobileApp) runtimeSettingsFields(c *ui.Context, w *mygo.Window, harness
 			} else if variable.value != nil || variable.previous != variable.name {
 				status = "待保存"
 			}
-			rowDivider(mobileDetailRow(c.Key(variable.id), variable.name, "", variable.name, nil,
+			rowDivider(mobileDetailRow(variable.name, "", variable.name, nil,
 				func() { a.openRuntimeVariable(w, harnessID, d, variable) }, func() {
-					oneLine(c, status, captionTextSize, palette(c).secondary).PassThrough()
-				}), palette(c).line).Disabled(disabled)
+					oneLine(status, captionTextSize, mobilePalette.secondary).PassThrough(true)
+				}), mobilePalette.line).Key(fmt.Sprintf("env-%d", variable.id)).Disabled(disabled)
 		}
 	}
 }
@@ -154,17 +158,21 @@ func (a *mobileApp) openRuntimeVariable(parent *mygo.Window, harnessID string, d
 		value = *edit.value
 	}
 	req := mobileRequest{}
+	nameSig := ui.NewSignal(edit.name)
+	valueSig := ui.NewSignal(value)
+	showValueSig := ui.NewSignal(showValue)
+	editingValueSig := ui.NewSignal(editingValue)
 	var w *mygo.Window
 	complete := func() {
-		name := strings.TrimSpace(edit.name)
+		name := strings.TrimSpace(nameSig.Peek())
 		if name == "" {
 			req.err = "请填写变量名"
-			w.Invalidate()
+			req.bump()
 			return
 		}
 		if slices.ContainsFunc(draft.variables, func(other *mobileRuntimeVariable) bool { return other != target && other.name == name }) {
 			req.err = "环境变量名称重复"
-			w.Invalidate()
+			req.bump()
 			return
 		}
 		edit.name = name
@@ -179,64 +187,75 @@ func (a *mobileApp) openRuntimeVariable(parent *mygo.Window, harnessID string, d
 		} else {
 			*target = edit
 		}
-		parent.Invalidate()
+		a.bump(a.signals().devicesRev)
 		w.Pop()
 	}
-	w = a.page("环境变量", func(c *ui.Context) {
-		mobilePageBody(c, func() {
-			formField(c, "变量名", "", &edit.name).Disabled(req.busy)
-			formRow(c, "变量值", func() {
-				placeholder := "可留空"
-				if !editingValue && target != nil {
-					placeholder = "保留已保存的值"
-					if edit.needsValue {
-						placeholder = "请重新填写值"
+	w = a.page("环境变量", func() {
+		ui.Watch(nameSig.Get, func(next, _ string) { edit.name = next })
+		mobilePageBody(func() {
+			formField("变量名", "", nameSig).Disabled(func() bool { req.signal().Get(); return req.busy })
+			ui.Dynamic(func() {
+				_ = req.signal().Get()
+				curShow := showValueSig.Get()
+				curEditing := editingValueSig.Get()
+				formRow("变量值", func() {
+					placeholder := "可留空"
+					if !curEditing && target != nil {
+						placeholder = "保留已保存的值"
+						if edit.needsValue {
+							placeholder = "请重新填写值"
+						}
 					}
-				}
-				visible := &value
-				if showValue && !editingValue && edit.previous != "" {
-					visible = &revealed
-				}
-				field := formInput(c, "变量值", placeholder, visible).Disabled(req.busy)
-				if !showValue {
-					field.Password()
-				}
-				if field.Changed() {
-					editingValue = true
-					if visible == &revealed {
-						value, revealed = revealed, ""
+					field := formInput("变量值", placeholder, valueSig)
+					if !curShow {
+						field.Password(true)
 					}
-				}
-			})
-			ui.Row(c).Wrap().Gap(4).Children(func() {
-				title := "显示变量值"
-				if showValue {
-					title = "隐藏变量值"
-				}
-				action(c, title, func() {
-					if showValue || editingValue || edit.previous == "" {
-						showValue = !showValue
+					field.OnChange(func() {
+						value = valueSig.Peek()
 						revealed = ""
-						return
+						if !editingValue {
+							editingValue = true
+							editingValueSig.Set(true)
+						}
+					}).Disabled(req.busy)
+				})
+				ui.Row().Style(s.Wrap(true), s.Gap(4)).Children(func() {
+					title := "显示变量值"
+					if curShow {
+						title = "隐藏变量值"
 					}
-					input := protocol.RuntimeSettingsQuery{HarnessID: harnessID, Revision: draft.base.Revision, Name: edit.previous}
-					a.pageJob(w, &req, "runtime.settings.environment", input, decodePage(func(result protocol.RuntimePrivateValue) error {
-						revealed, showValue = result.Value, true
-						return nil
-					}))
-				}).Disabled(req.busy || !showValue && !editingValue && edit.previous != "" && !a.model.Connected)
-				if target != nil {
-					action(c, "清空变量值", func() {
-						value, revealed, editingValue, showValue = "", "", true, false
-					}).Disabled(req.busy)
-					action(c, "删除变量", func() {
-						draft.variables = slices.DeleteFunc(draft.variables, func(other *mobileRuntimeVariable) bool { return other == target })
-						parent.Invalidate()
-						w.Pop()
-					}).Disabled(req.busy)
-				}
+					action(title, func() {
+						if showValue || editingValue || edit.previous == "" {
+							showValue = !showValue
+							revealed = ""
+							valueSig.Set(value)
+							showValueSig.Set(showValue)
+							return
+						}
+						input := protocol.RuntimeSettingsQuery{HarnessID: harnessID, Revision: draft.base.Revision, Name: edit.previous}
+						a.pageJob(w, &req, "runtime.settings.environment", input, decodePage(func(result protocol.RuntimePrivateValue) error {
+							revealed, showValue = result.Value, true
+							valueSig.Set(revealed)
+							showValueSig.Set(true)
+							return nil
+						}))
+					}).Disabled(req.busy || !curShow && !curEditing && edit.previous != "" && !a.model.Connected)
+					if target != nil {
+						action("清空变量值", func() {
+							value, revealed, editingValue, showValue = "", "", true, false
+							valueSig.Set("")
+							editingValueSig.Set(true)
+							showValueSig.Set(false)
+						}).Disabled(req.busy)
+						action("删除变量", func() {
+							draft.variables = slices.DeleteFunc(draft.variables, func(other *mobileRuntimeVariable) bool { return other == target })
+							a.bump(a.signals().devicesRev)
+							w.Pop()
+						}).Disabled(req.busy)
+					}
+				})
 			})
-			req.status(c)
+			req.status()
 		})
 	})
 	w.OnClosed(func() { value, revealed = "", "" })
@@ -251,7 +270,7 @@ func (a *mobileApp) saveRuntimeSettings(w *mygo.Window, req *mobileRequest, harn
 	in, err := draft.input(harnessID)
 	if err != nil {
 		req.err = err.Error()
-		w.Invalidate()
+		req.bump()
 		return
 	}
 	epoch := a.model.ConnectionEpoch

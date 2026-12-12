@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -25,20 +26,23 @@ func TestMobileConversationTopOverlayDoesNotShiftBodyBounds(t *testing.T) {
 		DeviceID: "dev-mac",
 		Sessions: []domain.Session{{ID: "s1", WorkspaceID: "w1", Title: "Demo"}},
 	}
+	// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 	a := &mobileApp{
 		mobileShared: newMobileShared(),
 		model:        m,
 		endpoint:     mobileclient.Endpoint{DeviceID: "dev-mac", Address: "mac.local"},
-		history:      map[string]*ui.ListState{},
+		history:      map[string]*mobileTranscriptList{},
 	}
-	showNotice := false
+	showNotice := ui.NewSignal(false)
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Box(c.Key("stage")).FillWidth().Grow(1).MinHeight(0).Children(func() {
-			ui.Column(c.Key("body")).Fill().Children(func() {
-				ui.Text(c, "transcript content")
+	tester := ui.NewTester(func() {
+		ui.Box().Key("stage").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Column().Key("body").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				ui.Text("transcript content")
 			})
-			a.conversationTopOverlay(c, nil, domain.Session{ID: "s1"}, domain.SessionDetail{}, nil, false, showNotice, true)
+			ui.Dynamic(func() {
+				a.conversationTopOverlay(nil, domain.Session{ID: "s1"}, domain.SessionDetail{}, nil, false, showNotice.Get(), true)
+			})
 		})
 	}, 390, 844)
 	tester.Advance(time.Second)
@@ -47,7 +51,7 @@ func TestMobileConversationTopOverlayDoesNotShiftBodyBounds(t *testing.T) {
 		t.Fatal("expected transcript content before overlay")
 	}
 
-	showNotice = true
+	showNotice.Set(true)
 	tester.Frame()
 	tester.Advance(time.Second)
 
@@ -70,13 +74,15 @@ func TestMobileParallelHistoryShowsOneLoadingOrFailureNotice(t *testing.T) {
 	m.HistoryReads[session.ID] = &app.HistoryRead{Pending: true}
 	controller := app.NewController(t.TempDir())
 	page := &mygo.Window{}
-	a := &mobileApp{mobileShared: newMobileShared(), model: m, controller: controller, history: make(map[string]*ui.ListState)}
+	// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, controller: controller, history: make(map[string]*mobileTranscriptList)}
 	a.detail, a.parallel = page, session.ID
 	a.windows[page] = true
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Box(c).Fill().Children(func() {
-			a.conversationBody(c.Key("body"), page, session, domain.SessionDetail{}, nil, nil, true, firstSubmissionView{})
-			a.conversationTopOverlay(c, page, session, domain.SessionDetail{}, nil, true, false, false)
+	tester := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			// TODO(mygo 1.0): conversationBody no longer takes a context: give the key to the element it makes with .Key
+			a.conversationBody(page, session, domain.SessionDetail{}, nil, nil, true, firstSubmissionView{})
+			a.conversationTopOverlay(page, session, domain.SessionDetail{}, nil, true, false, false)
 		})
 	}, 390, 640)
 	tester.Advance(250 * time.Millisecond)
@@ -85,6 +91,7 @@ func TestMobileParallelHistoryShowsOneLoadingOrFailureNotice(t *testing.T) {
 	}
 
 	m.HistoryReads[session.ID] = &app.HistoryRead{Error: "connection reset"}
+	a.Sync()
 	tester.Frame()
 	if texts := tester.Texts(); !slices.Contains(texts, "无法读取会话历史") || slices.Contains(texts, "connection reset") {
 		t.Fatalf("expected one history failure in the right pane: %v", texts)
@@ -102,10 +109,11 @@ func TestMobileParallelHistoryShowsOneLoadingOrFailureNotice(t *testing.T) {
 }
 
 func TestMobileForegroundResumeTriggers3sStaleSocketRebuildOnPathChange(t *testing.T) {
+	// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 	root := &mobileApp{
 		mobileShared: newMobileShared(),
 		model:        app.NewModel(),
-		history:      map[string]*ui.ListState{},
+		history:      map[string]*mobileTranscriptList{},
 	}
 	t0 := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
 	root.handleNetworkPathChanged(mygo.NetworkStatus{Online: true, Metered: false})
@@ -214,12 +222,13 @@ func TestMobileFeatureAcceptanceScreenshots(t *testing.T) {
 			},
 		}
 		ep := mobileclient.Endpoint{DeviceID: "dev-mac", Address: "mbp.local:22"}
+		// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 		a := &mobileApp{
 			mobileShared: newMobileShared(),
 			model:        m,
 			controller:   &app.Controller{},
 			endpoint:     ep,
-			history:      map[string]*ui.ListState{},
+			history:      map[string]*mobileTranscriptList{},
 		}
 		a.savedDevices.Devices = []savedMobileDevice{
 			{Slot: "dev-mac", Name: "MacBook Pro", Endpoint: ep},
@@ -248,8 +257,8 @@ func TestMobileFeatureAcceptanceScreenshots(t *testing.T) {
 				theme = "dark"
 			}
 			a := makeApp(mode)
-			tester := ui.NewTester(func(c *ui.Context) {
-				a.conversation(c, nil, true)
+			tester := ui.NewTester(func() {
+				a.conversation(nil, true)
 			}, 390, 844)
 			tester.SetDark(dark)
 			tester.SetScale(2)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -71,10 +72,10 @@ func (p *transcriptPrefetch) stop() {
 	}
 }
 
-func (a *mobileApp) historyRefreshNotice(c *ui.Context, session domain.Session, detail domain.SessionDetail, interactive bool) {
+func (a *mobileApp) historyRefreshNotice(session domain.Session, detail domain.SessionDetail, interactive bool) {
 	sid := session.ID
 	if sid == "" || (!a.preview && a.controller == nil) || !a.model.Connected ||
-		a.connectionPresentation(c).recovering() ||
+		a.connectionPresentation().recovering() ||
 		a.latestSessionEntry == sid || a.sessionLoadingTarget == sid ||
 		len(detail.Items) == 0 || hasFreshLatestSessionHistory(detail, session) {
 		return
@@ -83,20 +84,20 @@ func (a *mobileApp) historyRefreshNotice(c *ui.Context, session domain.Session, 
 	if read == nil || read.Pending || read.Error == "" {
 		return
 	}
-	p := palette(c)
+	p := palette()
 	reason := friendlyMobileError(read.Error)
 	mobileOverlayCardStyle(
-		ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).AlignItems(ui.Center),
+		ui.Row().Style(s.Margin(3, pageInset), s.Padding(0, 10, 0, 10), s.MinHeight(mobileTapSize()), s.Gap(7), s.Align(s.Center)),
 		p,
 	).Children(func() {
-		ui.Icon(c, wifiOffSymbol).Size(15, 15).TextColor(p.secondary).PassThrough()
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).PaddingY(5).Children(func() {
-			label(c, "会话历史同步失败", captionTextSize, p.warning).Role(ui.RoleStatus)
+		ui.Icon(wifiOffSymbol).Style(s.Width(15), s.Height(15), s.TextColor(mobilePalette.secondary)).PassThrough(true)
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2), s.Padding(5, 0, 5, 0)).Children(func() {
+			label("会话历史同步失败", captionTextSize, mobilePalette.warning).Role(ui.RoleStatus)
 			if reason != "" {
-				label(c, reason, captionTextSize, p.secondary).MaxLines(2).Ellipsis("…")
+				label(reason, captionTextSize, mobilePalette.secondary).Style(s.MaxLines(2), s.Ellipsis("…"))
 			}
 		})
-		action(c.Key("retry-history"), "重试", func() {
+		action("重试", func() {
 			if a.controller == nil || !a.model.Connected {
 				return
 			}
@@ -107,7 +108,7 @@ func (a *mobileApp) historyRefreshNotice(c *ui.Context, session domain.Session, 
 				a.readTranscriptHistory(sid, detail, domain.HistoryQuery{})
 			}
 			a.refresh()
-		}).PaddingX(2)
+		}).Style(s.Padding(0, 2, 0, 2))
 	})
 }
 
@@ -130,9 +131,10 @@ func (a *mobileApp) reloadInvalidatedTranscript(parent *mygo.Window, detail doma
 	p.cancel = a.beginTranscriptHistory(sid, detail, domain.HistoryQuery{}, parent, current, func(error) { p.cancel = nil })
 }
 
-func (a *mobileApp) prefetchTranscript(c *ui.Context, list ui.Element, state *ui.ListState, p *transcriptPrefetch,
+func (a *mobileApp) prefetchTranscript(list ui.Element, state *mobileTranscriptList, p *transcriptPrefetch,
 	parent *mygo.Window, detail domain.SessionDetail, current func() bool, allow bool) {
-	list.OnUnmount(p.stop)
+	c := ui.Current()
+	ui.OnCleanup(p.stop)
 	h := detail.History
 	// A refresh of the displayed page owns the read until it completes.
 	if h != nil && h.Invalidated && p.edge == transcriptRefresh && a.model.Connected {
@@ -143,16 +145,22 @@ func (a *mobileApp) prefetchTranscript(c *ui.Context, list ui.Element, state *ui
 		return
 	}
 	sid := detail.Session.ID
-	list.HandleInput(func(event ui.InputEvent) bool {
+	list.OnScroll(func(event ui.ScrollEvent) bool {
 		read := a.model.HistoryReads[sid]
-		if event.Kind == ui.InputScroll && event.DY != 0 && (read == nil || !read.Pending && read.Error == "") {
-			p.direction, p.inputAt = event.DY, event.Time
-			parent.Invalidate()
+		if event.DY != 0 && (read == nil || !read.Pending && read.Error == "") {
+			p.direction, p.inputAt = event.DY, c.Now()
+			a.bump(a.transcriptRev(sid))
 		}
 		return false
 	})
 	before, after := state.ScrollEdges()
-	height := state.Bounds(c).H
+	var height float32
+	if state != nil && state.el != nil && state.el.Valid() {
+		height = state.el.LayoutBounds().H
+	}
+	if height <= 0 && list.Valid() {
+		height = list.LayoutBounds().H
+	}
 	read := a.model.HistoryReads[sid]
 	if height <= 0 || p.direction == 0 || c.Now().Sub(p.inputAt) > 350*time.Millisecond || read != nil && (read.Pending || read.Error != "") {
 		return
@@ -177,7 +185,7 @@ func (a *mobileApp) startTranscriptPage(p *transcriptPrefetch, parent *mygo.Wind
 	p.cancel = a.beginTranscriptHistory(detail.Session.ID, detail, query, parent, current, func(error) { p.cancel = nil })
 }
 
-func (a *mobileApp) transcriptHistoryControl(c *ui.Context, parent *mygo.Window, detail domain.SessionDetail,
+func (a *mobileApp) transcriptHistoryControl(parent *mygo.Window, detail domain.SessionDetail,
 	p *transcriptPrefetch, edge transcriptEdge, current func() bool) {
 	sid := detail.Session.ID
 	read := a.model.HistoryReads[sid]
@@ -188,27 +196,27 @@ func (a *mobileApp) transcriptHistoryControl(c *ui.Context, parent *mygo.Window,
 		failedEdge = transcriptOlder
 	}
 	if read != nil && read.Pending && edge == p.edge {
-		mobileContent(c.Key(edge), contentMaxWidth).Padding(6, pageInset).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Spinner(c).Size(14, 14).TextColor(palette(c).secondary).PassThrough()
+		mobileContent(contentMaxWidth).Style(s.Padding(6, pageInset)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Spinner().Style(s.Width(14), s.Height(14), s.TextColor(mobilePalette.secondary)).PassThrough(true)
 				text := "正在加载更早历史…"
 				if edge == transcriptNewer {
 					text = "正在加载更新历史…"
 				}
-				label(c, text, captionTextSize, palette(c).secondary).Role(ui.RoleStatus)
+				label(text, captionTextSize, mobilePalette.secondary).Role(ui.RoleStatus)
 			})
 		})
 		return
 	}
-	if read == nil || read.Pending || read.Error == "" || edge != failedEdge || a.connectionPresentation(c).recovering() {
-		ui.Spacer(c.Key(edge)).Height(0)
+	if read == nil || read.Pending || read.Error == "" || edge != failedEdge || a.connectionPresentation().recovering() {
+		ui.Spacer().Key(edge).Style(s.Height(0))
 		return
 	}
-	control := mobileContent(c.Key(edge), contentMaxWidth).Padding(0, pageInset)
+	control := mobileContent(contentMaxWidth).Style(s.Padding(0, pageInset))
 	control.Children(func() {
-		label(c, read.Error, captionTextSize, palette(c).warning)
-		action(c, "重试加载历史", func() { a.startTranscriptPage(p, parent, detail, edge, current) }).
-			AlignSelf(ui.Start).PaddingX(0).Disabled(!a.model.Connected)
+		label(read.Error, captionTextSize, mobilePalette.warning)
+		action("重试加载历史", func() { a.startTranscriptPage(p, parent, detail, edge, current) }).
+			Style(s.AlignSelf(s.Start), s.Padding(0, 0, 0, 0)).Disabled(!a.model.Connected)
 	})
 }
 

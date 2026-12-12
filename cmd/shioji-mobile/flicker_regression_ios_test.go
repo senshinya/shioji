@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
 
@@ -40,11 +41,11 @@ func TestMobileEmptyLiveReasoningMergesIntoToolGroupWithoutRowSwapOrHeightJump(t
 		History: &domain.HistoryWindow{First: 1, Last: 2},
 	}
 
-	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*mobileTranscriptList)}
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	tester.Frame()
@@ -63,6 +64,7 @@ func TestMobileEmptyLiveReasoningMergesIntoToolGroupWithoutRowSwapOrHeightJump(t
 	})
 	detail.History = &domain.HistoryWindow{First: 1, Last: 3}
 	m.Details["s1"] = detail
+	a.Sync()
 
 	tester.Frame()
 	tl := a.toolTimeline(sess)
@@ -130,11 +132,11 @@ func TestMobileExpandedReasoningMergesIntoToolGroupWithoutGeometryJump(t *testin
 		History: &domain.HistoryWindow{First: 1, Last: 2},
 	}
 
-	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*mobileTranscriptList)}
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	tester.Frame()
@@ -158,6 +160,7 @@ func TestMobileExpandedReasoningMergesIntoToolGroupWithoutGeometryJump(t *testin
 	})
 	detail.History = &domain.HistoryWindow{First: 1, Last: 3}
 	m.Details["s1"] = detail
+	a.Sync()
 
 	tester.Frame()
 	afterHeading, ok := tester.AccessByRole(ui.RoleButton, "1 次工具调用")
@@ -247,15 +250,15 @@ func TestMobileStaleCachedSessionDisplaysWhileRevalidatingAndWaitsOnThreadChange
 	a := &mobileApp{
 		mobileShared:       newMobileShared(),
 		model:              m,
-		history:            make(map[string]*ui.ListState),
+		history:            make(map[string]*mobileTranscriptList),
 		latestSessionEntry: sess.ID,
 	}
 	m.SessionID = sess.ID
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 
@@ -269,6 +272,7 @@ func TestMobileStaleCachedSessionDisplaysWhileRevalidatingAndWaitsOnThreadChange
 
 	// Fresh history arrives from worker and replaces the stale tail smoothly.
 	m.Details[sess.ID] = freshDetail
+	a.Sync()
 	tester.Frame()
 	if !tester.HasText("最新记录") || tester.HasText("旧缓存记录") {
 		t.Fatalf("expected latest history only after refresh, got %v", tester.Texts())
@@ -283,6 +287,7 @@ func TestMobileStaleCachedSessionDisplaysWhileRevalidatingAndWaitsOnThreadChange
 		Items:         []domain.Item{{ID: "th0-1", Order: 1, Kind: "assistant", Text: "旧线程记录", Final: true}},
 	}
 	a.latestSessionEntry = sess.ID
+	a.Sync()
 	tester.Frame()
 	if tester.HasText("旧线程记录") {
 		t.Fatal("different-thread cache flashed before current thread history arrived")
@@ -291,6 +296,7 @@ func TestMobileStaleCachedSessionDisplaysWhileRevalidatingAndWaitsOnThreadChange
 		t.Fatal("latestSessionEntry cleared prematurely for a mismatched thread")
 	}
 	m.Details[sess.ID] = freshDetail
+	a.Sync()
 	tester.Frame()
 	if a.latestSessionEntry != "" || !tester.HasText("最新记录") {
 		t.Fatalf("expected current thread history after reload, got %v", tester.Texts())
@@ -379,13 +385,14 @@ func TestOpenConversationShowsHistoryRefreshErrorBannerWhenInvalidated(t *testin
 		mobileShared: newMobileShared(),
 		model:        m,
 		controller:   ctrl,
-		history:      make(map[string]*ui.ListState),
+		history:      make(map[string]*mobileTranscriptList),
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.historyRefreshNotice(c.Key("history-refresh"), s, a.model.Details[s.ID], true)
+			// TODO(mygo 1.0): historyRefreshNotice no longer takes a context: give the key to the element it makes with .Key
+			a.historyRefreshNotice(s, a.model.Details[s.ID], true)
 		})
 	}, 390, 640)
 	tester.Frame()
@@ -419,13 +426,13 @@ func TestDisconnectedSessionEntryShowsRetryWhenUnavailableOrTimedOut(t *testing.
 		mobileShared:       newMobileShared(),
 		model:              m,
 		controller:         ctrl,
-		history:            make(map[string]*ui.ListState),
+		history:            make(map[string]*mobileTranscriptList),
 		latestSessionEntry: sess.ID,
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 
@@ -437,6 +444,7 @@ func TestDisconnectedSessionEntryShowsRetryWhenUnavailableOrTimedOut(t *testing.
 
 	// Once connection transitions to unavailable -> shows problem + retry action.
 	m.ConnectionPhase = app.ConnectionUnavailable
+	a.Sync()
 	tester.Frame()
 	if !tester.HasText("暂时连不上所属设备") || !tester.HasText("重试") {
 		t.Fatalf("expected unavailable problem with retry action, got %v", tester.Texts())
@@ -491,20 +499,23 @@ func TestMobileResumeDoesNotFlashConnectionAgentOrLiveTurnErrors(t *testing.T) {
 		model:        m,
 		controller:   ctrl,
 		endpoint:     mobileclient.Endpoint{DeviceID: "dev", Address: "100.64.0.1:22", TailnetPeerID: "peer-1"},
-		history:      make(map[string]*ui.ListState),
+		history:      make(map[string]*mobileTranscriptList),
 	}
 	var editor mobileDraftEditor
 	editor.Doc = richtext.NewDocument(richtext.NewText(""))
 
 	var frameNow time.Time
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		frameNow = c.Now()
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
-			a.connectionNotice(c.Key("connection"), nil)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
+			// TODO(mygo 1.0): connectionNotice no longer takes a context: give the key to the element it makes with .Key
+			a.connectionNotice(nil)
 			s := a.session()
 			editor.model = a.model
 			editor.target = a.draftTarget()
-			a.conversationBody(c.Key("body"), nil, s, a.model.Details[s.ID], nil, &editor, false, firstSubmissionView{})
+			// TODO(mygo 1.0): conversationBody no longer takes a context: give the key to the element it makes with .Key
+			a.conversationBody(nil, s, a.model.Details[s.ID], nil, &editor, false, firstSubmissionView{})
 		})
 	}, 390, 740)
 
@@ -515,10 +526,11 @@ func TestMobileResumeDoesNotFlashConnectionAgentOrLiveTurnErrors(t *testing.T) {
 	}
 
 	// Step 1: Foreground resume starts reconnect within backgroundCatalogGrace.
-	a.backgroundResyncAt = frameNow
+	a.backgroundResyncAt = tester.Now()
 	m.Connected = false
 	m.ConnectionEpoch = ""
 	m.ConnectionPhase = app.ConnectionReconnecting
+	a.Sync()
 	tester.Frame()
 	tester.Advance(1500 * time.Millisecond)
 	for _, forbidden := range []string{"连接不可用", "正在重连", "正在连接 Tailnet", "执行状态待核对", "状态待确认", "暂时无法查看回复进度", "当前 Agent 尚未就绪", "下一轮 Agent 尚未就绪"} {
@@ -534,6 +546,7 @@ func TestMobileResumeDoesNotFlashConnectionAgentOrLiveTurnErrors(t *testing.T) {
 	m.Connected = true
 	m.ConnectionPhase = app.ConnectionSyncing
 	m.Readiness = domain.Readiness{}
+	a.Sync()
 	tester.Frame()
 	for _, forbidden := range []string{"正在同步会话", "当前 Agent 尚未就绪", "下一轮 Agent 尚未就绪", "执行状态待核对"} {
 		if tester.HasText(forbidden) {
@@ -549,16 +562,18 @@ func TestMobileResumeDoesNotFlashConnectionAgentOrLiveTurnErrors(t *testing.T) {
 		HarnessID: "codex",
 		Harnesses: []domain.HarnessInfo{{ID: "codex", Name: "Codex", State: domain.RuntimeReady}},
 	}
+	a.Sync()
 	tester.Frame()
 	if !tester.HasText("正在回复") || tester.HasText("当前 Agent 尚未就绪") || tester.HasText("下一轮 Agent 尚未就绪") {
 		t.Fatalf("unexpected post-resume state: %v", tester.Texts())
 	}
 
 	// A failed connection is reported in the header, even if the cached turn was active.
-	a.backgroundResyncAt = frameNow
+	a.backgroundResyncAt = tester.Now()
 	m.Connected = false
 	m.ConnectionEpoch = ""
 	m.ConnectionPhase = app.ConnectionUnavailable
+	a.Sync()
 	tester.Frame()
 	if !tester.HasText("连接不可用") || tester.HasText("执行状态待核对") {
 		t.Fatalf("expected the unavailable banner alone, got %v", tester.Texts())
@@ -568,13 +583,15 @@ func TestMobileResumeDoesNotFlashConnectionAgentOrLiveTurnErrors(t *testing.T) {
 	m.Connected = true
 	m.ConnectionEpoch = "epoch-3"
 	m.ConnectionPhase = app.ConnectionIdle
+	a.Sync()
 	tester.Frame()
-	a.backgroundResyncAt = frameNow
+	a.backgroundResyncAt = tester.Now()
 	a.savedDevices.Devices = []savedMobileDevice{{Slot: "dev", Endpoint: a.endpoint}}
 	a.tailnetStatus.State = "Starting"
 	m.Connected = false
 	m.ConnectionEpoch = ""
 	m.ConnectionPhase = app.ConnectionReconnecting
+	a.Sync()
 	tester.Frame()
 	tester.Advance(backgroundCatalogGrace + 100*time.Millisecond)
 	if !tester.HasText("正在连接 Tailnet") || tester.HasText("执行状态待核对") || tester.HasText("暂时无法查看回复进度") || tester.HasText("正在回复") {
@@ -582,6 +599,7 @@ func TestMobileResumeDoesNotFlashConnectionAgentOrLiveTurnErrors(t *testing.T) {
 	}
 	// The last device dial can fail while the Tailnet node is still starting.
 	m.ConnectionPhase = app.ConnectionUnavailable
+	a.Sync()
 	tester.Frame()
 	if !tester.HasText("正在连接 Tailnet") || tester.HasText("暂时无法查看回复进度") {
 		t.Fatalf("expected Tailnet startup to own the notice after a failed dial, got %v", tester.Texts())
@@ -589,6 +607,7 @@ func TestMobileResumeDoesNotFlashConnectionAgentOrLiveTurnErrors(t *testing.T) {
 
 	m.Connected = true
 	m.ConnectionPhase = app.ConnectionSyncing
+	a.Sync()
 	tester.Frame()
 	tester.Advance(backgroundCatalogGrace + 100*time.Millisecond)
 	count := 0
@@ -613,13 +632,16 @@ func TestMobileResumeDoesNotFlashConnectionAgentOrLiveTurnErrors(t *testing.T) {
 		HarnessID: "codex",
 		Harnesses: []domain.HarnessInfo{{ID: "codex", Name: "Codex", State: domain.RuntimeUnavailable}},
 	}
+	a.Sync()
 	tester.Frame()
 	if !tester.HasText("下一轮 Agent 尚未就绪") || !tester.HasText("正在回复") {
 		t.Fatalf("expected real RuntimeUnavailable banner when idle, got %v", tester.Texts())
 	}
 	m.Readiness.State = domain.RuntimeRefreshing
 	m.Readiness.Harnesses[0].State = domain.RuntimeRefreshing
+	a.Sync()
 	tester.Frame()
+	_ = frameNow
 	if !tester.HasText("正在刷新运行配置…") {
 		t.Fatalf("expected RuntimeRefreshing banner to remain visible, got %v", tester.Texts())
 	}
@@ -643,10 +665,10 @@ func TestMobileResumeUpdatesTranscriptWithoutFading(t *testing.T) {
 		},
 	}
 	m.Details[session.ID] = cached
-	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
-			a.renderTranscript(c, nil, session, m.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*mobileTranscriptList)}
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
+			a.renderTranscript(nil, session, m.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	ink := func(text string) uint8 {
@@ -670,6 +692,7 @@ func TestMobileResumeUpdatesTranscriptWithoutFading(t *testing.T) {
 		snapshot := m.Snapshot
 		snapshot.Sequence = last
 		m.ApplySnapshot(snapshot)
+		a.Sync()
 		tester.Frame()
 
 		fresh := cached
@@ -680,6 +703,7 @@ func TestMobileResumeUpdatesTranscriptWithoutFading(t *testing.T) {
 		if err := m.MergeHistoryPage(fresh, read, true, domain.HistoryQuery{SessionID: session.ID}); err != nil {
 			t.Fatal(err)
 		}
+		a.Sync()
 		tester.Frame()
 	}
 	assertSteady := func(text string) {
@@ -730,11 +754,12 @@ func TestMobileReconnectHistoryRefreshKeepsVisibleTailPosition(t *testing.T) {
 	a := newAlignmentTestApp(session, cached)
 	m := a.model
 	a.endpoint = mobileclient.Endpoint{DeviceID: m.Snapshot.DeviceID, Address: "fixture.local"}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Box(c).Fill().Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			detail := m.Details[session.ID]
-			a.renderTranscript(c.Key("body"), nil, session, detail, true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
-			a.conversationTopOverlay(c, nil, session, detail, nil, false, true, true)
+			// TODO(mygo 1.0): renderTranscript no longer takes a context: give the key to the element it makes with .Key
+			a.renderTranscript(nil, session, detail, true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			a.conversationTopOverlay(nil, session, detail, nil, false, true, true)
 		})
 	}, 390, 420)
 	tester.Advance(time.Second)
@@ -744,6 +769,7 @@ func TestMobileReconnectHistoryRefreshKeepsVisibleTailPosition(t *testing.T) {
 	}
 
 	m.Connected, m.ConnectionEpoch, m.ConnectionPhase = false, "", app.ConnectionUnavailable
+	a.Sync()
 	tester.Frame()
 	tester.Advance(time.Second)
 	if !tester.HasText("连接不可用") {
@@ -762,6 +788,7 @@ func TestMobileReconnectHistoryRefreshKeepsVisibleTailPosition(t *testing.T) {
 	if err := m.MergeHistoryPage(fresh, read, true, domain.HistoryQuery{SessionID: session.ID}); err != nil {
 		t.Fatal(err)
 	}
+	a.Sync()
 	tester.Frame()
 	for _, step := range []time.Duration{0, 16 * time.Millisecond, 80 * time.Millisecond, time.Second} {
 		tester.Advance(step)
@@ -796,21 +823,20 @@ func TestMobileInvalidatedTranscriptCompletesItsBackgroundRead(t *testing.T) {
 	page := &mygo.Window{}
 	a := &mobileApp{
 		mobileShared: newMobileShared(), model: m, controller: controller,
-		history: make(map[string]*ui.ListState),
+		history: make(map[string]*mobileTranscriptList),
 	}
 	a.chat = page
 	a.windows[page] = true
-	var mounted bool
-	tester := ui.NewTester(func(c *ui.Context) {
-		if !mounted {
-			return
-		}
-		ui.Column(c).Fill().Children(func() {
-			a.renderTranscript(c, page, session, m.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+	mounted := ui.NewSignal(false)
+	tester := ui.NewTester(func() {
+		ui.Show(mounted.Get, func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				a.renderTranscript(page, session, m.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			})
 		})
 	}, 390, 640)
 	tester.SetWindowActive(false)
-	mounted = true
+	mounted.Set(true)
 	tester.Frame()
 	var read app.Job
 	select {
@@ -837,6 +863,7 @@ func TestMobileInvalidatedTranscriptCompletesItsBackgroundRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	read.Apply(m, data, nil)
+	a.Sync()
 	tester.Frame()
 	if !tester.HasText("Cached reply") || !tester.HasText("Recovered reply") {
 		t.Fatalf("background read did not update the visible history: %v", tester.Texts())
@@ -908,8 +935,14 @@ func TestMobileTransientPresentationConnectedMatchesGrace(t *testing.T) {
 		model:        m,
 	}
 	var connected bool
-	tester := ui.NewTester(func(c *ui.Context) {
-		connected = a.presentationConnected(c)
+	tester := ui.NewTester(func() {
+		a.capturePost()
+		sig := a.signals()
+		ui.Effect(func() {
+			sig.devicesRev.Get()
+			sig.detailRev.Get()
+			connected = a.presentationConnected()
+		})
 	}, 390, 200)
 	tester.Frame()
 	if !connected {
@@ -918,6 +951,7 @@ func TestMobileTransientPresentationConnectedMatchesGrace(t *testing.T) {
 
 	m.Connected = false
 	m.ConnectionPhase = app.ConnectionReconnecting
+	a.Sync()
 	tester.Frame()
 	tester.Advance(200 * time.Millisecond)
 	if !connected {
@@ -932,9 +966,11 @@ func TestMobileTransientPresentationConnectedMatchesGrace(t *testing.T) {
 	// Hard ConnectionUnavailable drops presentationConnected immediately.
 	m.Connected = true
 	m.ConnectionPhase = app.ConnectionIdle
+	a.Sync()
 	tester.Frame()
 	m.Connected = false
 	m.ConnectionPhase = app.ConnectionUnavailable
+	a.Sync()
 	tester.Frame()
 	if connected {
 		t.Fatal("expected presentationConnected=false immediately on ConnectionUnavailable")
@@ -1027,8 +1063,8 @@ func TestMobileResumeReconnectDelegatedTailDoesNotShiftTranscript(t *testing.T) 
 			}
 
 			const marker = "User prompt 15 with enough text to wrap nicely"
-			tester := ui.NewTester(func(c *ui.Context) {
-				a.conversation(c, nil, false)
+			tester := ui.NewTester(func() {
+				a.conversation(nil, false)
 			}, 390, 760)
 			tester.Advance(time.Second)
 			base, ok := tester.Find(marker)
@@ -1059,6 +1095,7 @@ func TestMobileResumeReconnectDelegatedTailDoesNotShiftTranscript(t *testing.T) 
 			m.ConnectionPhase = app.ConnectionReconnecting
 			a.connectionPhaseChanged(prev)
 			a.replyActivation++
+			a.Sync()
 			tester.Frame()
 			assertSteady("reconnecting_f0")
 			for step := 1; step <= 15; step++ {
@@ -1074,6 +1111,7 @@ func TestMobileResumeReconnectDelegatedTailDoesNotShiftTranscript(t *testing.T) 
 			m.Connected = true
 			m.ConnectionPhase = app.ConnectionSyncing
 			a.connectionPhaseChanged(prev)
+			a.Sync()
 			tester.Frame()
 			assertSteady("syncing_f0")
 			tester.Advance(100 * time.Millisecond)
@@ -1088,6 +1126,7 @@ func TestMobileResumeReconnectDelegatedTailDoesNotShiftTranscript(t *testing.T) 
 			m.ApplySnapshot(snap)
 			a.connectionPhaseChanged(prev)
 			read := m.BeginHistoryRead(session.ID)
+			a.Sync()
 			tester.Frame()
 			assertSteady("snapshot_f0")
 			tester.Advance(100 * time.Millisecond)
@@ -1099,6 +1138,7 @@ func TestMobileResumeReconnectDelegatedTailDoesNotShiftTranscript(t *testing.T) 
 			if err := m.MergeHistoryPage(fresh, read, true, domain.HistoryQuery{SessionID: session.ID}); err != nil {
 				t.Fatal(err)
 			}
+			a.Sync()
 			tester.Frame()
 			assertSteady("merged_f0")
 			tester.Advance(500 * time.Millisecond)
@@ -1110,6 +1150,7 @@ func TestMobileResumeReconnectDelegatedTailDoesNotShiftTranscript(t *testing.T) 
 			m.ConnectionEpoch = ""
 			m.ConnectionPhase = app.ConnectionUnavailable
 			a.connectionPhaseChanged(prev)
+			a.Sync()
 			tester.Frame()
 			tester.Advance(500 * time.Millisecond)
 			if !tester.HasText("暂时无法查看回复进度") {
@@ -1247,8 +1288,8 @@ func TestMobileResumeReconnectAllContentTypesKeepPosition(t *testing.T) {
 			}
 
 			const marker = "User prompt 15 with enough text to wrap nicely"
-			tester := ui.NewTester(func(c *ui.Context) {
-				a.conversation(c, nil, false)
+			tester := ui.NewTester(func() {
+				a.conversation(nil, false)
 			}, 390, 760)
 			tester.Advance(time.Second)
 			if tc.name == "expanded_session_goal" {

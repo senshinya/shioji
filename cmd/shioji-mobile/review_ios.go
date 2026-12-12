@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -49,6 +50,20 @@ type reviewState struct {
 	previous     *reviewState
 	mode         string // ""/"changes" or "files"
 	fileBrowser  *mobileReviewFileBrowser
+	rev          *ui.Signal[uint64]
+}
+
+func (r *reviewState) signal() *ui.Signal[uint64] {
+	if r.rev == nil {
+		r.rev = ui.NewSignal(uint64(0))
+	}
+	return r.rev
+}
+
+func (r *reviewState) bump() {
+	if r != nil && r.rev != nil {
+		r.rev.Set(r.rev.Peek() + 1)
+	}
 }
 
 type reviewRangeFailure struct {
@@ -96,7 +111,7 @@ func (a *mobileApp) openReview(parent *mygo.Window, session domain.Session, draf
 	if a.wide && parent == a.detail {
 		a.replaceReview(r)
 	} else {
-		page := a.page("改动", func(c *ui.Context) { a.reviewContent(c, r, nil) })
+		page := a.page("改动", func() { a.reviewContent(r, nil) })
 		r.parent = page
 		mygo.SetBarItems(page,
 			mygo.BarItem{Title: "选择比较范围", Symbol: "arrow.triangle.branch", OnClick: func() { a.openDiffComparison(r) }},
@@ -115,7 +130,7 @@ func (a *mobileApp) showReviewFile(r *reviewState, file string) *reviewState {
 	}
 	detail := &reviewState{session: r.session, list: r, comparison: r.comparison, files: r.files, filesLoaded: r.filesLoaded,
 		draftPage: r.draftPage, draft: r.draft}
-	page := a.page(path.Base(file), func(c *ui.Context) { a.reviewContent(c, detail, nil) })
+	page := a.page(path.Base(file), func() { a.reviewContent(detail, nil) })
 	detail.parent = page
 	page.OnClosed(func() { detail.request++ })
 	mygo.SetBarItems(page,
@@ -130,212 +145,208 @@ func (a *mobileApp) reviewRefreshBarItem(r *reviewState) mygo.BarItem {
 	return mygo.BarItem{Title: "刷新改动", Symbol: "arrow.clockwise", OnClick: func() { a.refreshReview(r) }}
 }
 
-func (a *mobileApp) reviewContent(c *ui.Context, r *reviewState, close func()) {
+func (a *mobileApp) reviewContent(r *reviewState, close func()) {
 	if r.comment != nil {
-		a.savedDiffCommentView(c, r, close)
+		a.savedDiffCommentView(r, close)
 		return
 	}
 	if r.linked != nil {
-		a.linkedFileView(c, r, close)
+		a.linkedFileView(r, close)
 		return
 	}
-	p := palette(c)
-	ui.Column(c).Fill().MinWidth(0).Background(p.canvas).Children(func() {
-		if close != nil {
-			ui.Row(c).MinHeight(mobileHeaderSize(c)).PaddingX(8).AlignItems(ui.Center).Gap(8).Children(func() {
-				if r.path != "" {
-					iconButton(c, "返回文件列表", backSymbol, toolbarIconSize, func() {
-						r.path, r.diff, r.err, r.loading = "", nil, "", false
-						r.pendingRange, r.note = nil, nil
-						r.request++
-					})
-					oneLine(c, path.Base(r.path), 16, p.ink).Grow(1).FontWeight(650)
-				} else {
-					oneLine(c, "改动", 17, p.ink).FontWeight(650).Grow(1).PaddingX(8)
-				}
-				iconButton(c, "选择比较范围", compareSymbol, toolbarIconSize, func() { a.openDiffComparison(r) })
-				iconButton(c, "刷新改动", refreshSymbol, toolbarIconSize, func() { a.refreshReview(r) }).Disabled(r.loading)
-				iconButton(c, "关闭改动", closeSymbol, toolbarIconSize, close)
-			})
-		}
-		mode := r.mode
-		if mode == "" {
-			mode = "改动"
-		}
-		if r.path == "" {
-			ui.Column(c.Key("review-mode-seg")).FillWidth().Padding(2, pageInset, 8, pageInset).Shrink(0).Children(func() {
-				a.reviewModeSwitcher(c.Key("review-mode"), mode, func(next string) {
-					r.mode = next
-					if next == "文件" {
-						a.loadReviewWorkspaceFiles(r)
-					}
-					a.refresh()
-				})
-			})
-			if mode == "文件" {
-				ui.Box(c.Key("review-mode-stage")).FillWidth().Grow(1).MinHeight(0).Basis(0).Clip().Children(func() {
-					pane := ui.Column(c.Key("review-pane-files")).Absolute().Fill().Background(p.canvas)
-					if c.Preferences().ReduceMotion {
-						pane.Transition(mobileFeedbackFade(100 * time.Millisecond))
-					} else {
-						pose := ui.Motion{XPercent: 100, Opacity: 1}
-						pane.Transition(ui.ElementTransition{
-							Duration: mobileTabDuration, Ease: ui.EaseOut, Colors: true,
-							Enter: &pose, Exit: &pose,
-						})
-					}
-					pane.Children(func() {
-						a.reviewWorkspaceFilesView(c, r)
-					})
-				})
-				return
-			}
-		}
-		changesBody := func(c *ui.Context) {
-			mobileDisclosureBody(c.Key("review-range-disclosure"), r.showRange, func(c *ui.Context) {
-				a.reviewRange(c, r)
-			})
-			if r.showRange && r.refPicker != nil {
-				a.reviewRefOptions(c, r, r.refPicker)
-				return
-			}
-			hasContent := r.path == "" && r.filesLoaded || r.path != "" && r.diff != nil
-			if failure := r.failedRange; failure != nil && (r.path == "" || r.path == failure.path) {
-				ui.Row(c).Padding(0, pageInset).Gap(8).AlignItems(ui.Center).Children(func() {
-					label(c, failure.err, captionTextSize, p.warning).Grow(1).MinWidth(0).Role(ui.RoleStatus)
-					action(c, "重试比较", func() {
-						a.compareReview(r, failure.pair)
-						a.refresh()
-					}).Shrink(0)
-				})
-			} else if r.loading && hasContent {
-				oneLine(c, "正在刷新…", captionTextSize, p.secondary).Padding(8, pageInset).Role(ui.RoleStatus)
-			}
-			if r.err != "" {
-				label(c, r.err, 13, p.warning).Padding(12)
-				action(c, "重试", func() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.Background(mobilePalette.canvas)).Children(func() {
+		ui.Dynamic(func() {
+			_ = r.signal().Get()
+			_ = a.signals().reviewRev.Get()
+			_ = r.rangeJob.signal().Get()
+			if close != nil {
+				ui.Row().Style(s.MinHeight(mobileHeaderSize()), s.Padding(0, 8, 0, 8), s.Align(s.Center), s.Gap(8)).Children(func() {
 					if r.path != "" {
-						a.loadReviewFile(r, r.path)
-					} else {
-						a.loadReview(r)
-					}
-				}).AlignSelf(ui.Start)
-			}
-			drawFiles := func(c *ui.Context) {
-				switch {
-				case r.loading && !r.filesLoaded:
-					oneLine(c, "正在读取…", 13, p.secondary).Padding(12)
-				case r.filesLoaded && len(r.files) == 0:
-					oneLine(c, "暂无改动", 13, p.secondary).Padding(16)
-				case r.filesLoaded:
-					scroll := ui.Scroll(c.Key("review-files-scroll")).Grow(1).Basis(0).Padding(pageTopInset, pageInset, 40)
-					mobilePullToRefresh(c, scroll, "review-files", r.loading, func() { a.refreshReview(r) })
-					scroll.Children(func() {
-						ui.Row(c).Gap(10).MinHeight(32).AlignItems(ui.Center).Children(func() {
-							oneLine(c, fmt.Sprintf("%d 个文件", len(r.files)), 13, p.secondary)
-							add, del, added, deleted := 0, 0, false, false
-							for _, file := range r.files {
-								if file.Added != nil {
-									add += *file.Added
-									added = true
-								}
-								if file.Removed != nil {
-									del += *file.Removed
-									deleted = true
-								}
-							}
-							diffCounts(c, add, del, added, deleted)
+						iconButton("返回文件列表", backSymbol, toolbarIconSize, func() {
+							r.path, r.diff, r.err, r.loading = "", nil, "", false
+							r.pendingRange, r.note = nil, nil
+							r.request++
+							r.bump()
 						})
-						for _, file := range r.files {
-							row := c.Key(file.Path)
-							subtitle := path.Dir(file.Path)
-							if subtitle == "." {
-								subtitle = ""
-							}
-							mobileDetailRow(row, path.Base(file.Path), subtitle, file.Path, fileCodeSymbol, func() {
-								if !r.loading {
-									a.showReviewFile(r, file.Path)
-								}
-							}, func() {
-								add, del := 0, 0
-								if file.Added != nil {
-									add = *file.Added
-								}
-								if file.Removed != nil {
-									del = *file.Removed
-								}
-								diffCounts(row, add, del, file.Added != nil, file.Removed != nil)
-							}).Disabled(r.loading)
-						}
-					})
-				}
-			}
-			drawDiff := func(c *ui.Context) {
-				switch {
-				case r.diff != nil:
-					a.reviewDiff(c, r)
-				case r.loading:
-					oneLine(c, "正在读取…", 13, p.secondary).Padding(12)
-				}
-			}
-			stage := ui.Box(c.Key("review-stage")).FillWidth().Grow(1).MinHeight(0).Basis(0).Clip()
-			stage.Children(func() {
-				// Keep the Changes list mounted underneath so scroll state is preserved
-				// and the file diff cleanly slides over/away on both iPhone and iPad.
-				listLayer := ui.Column(c.Key("review-files-layer")).Absolute().Fill().Background(p.canvas)
-				ui.Inert(listLayer, r.path != "")
-				listLayer.Children(func() { drawFiles(c.Key("review-files-body")) })
-				if r.path != "" {
-					page := c.Key("review-file:" + r.path)
-					panel := ui.Column(page).Absolute().Fill().Background(p.canvas)
-					if c.Preferences().ReduceMotion {
-						panel.Transition(mobileFeedbackFade(100 * time.Millisecond))
+						oneLine(path.Base(r.path), 16, mobilePalette.ink).Style(s.Grow(1), s.FontWeight(650))
 					} else {
-						pose := ui.Motion{XPercent: 100, Opacity: 1}
-						panel.Transition(ui.ElementTransition{Colors: true, Duration: 260 * time.Millisecond, Ease: ui.EaseOut, Enter: &pose, Exit: &pose})
+						oneLine("改动", 17, mobilePalette.ink).Style(s.FontWeight(650), s.Grow(1), s.Padding(0, 8, 0, 8))
 					}
-					panel.Children(func() { drawDiff(page) })
-				}
-			})
-		}
-		ui.Box(c.Key("review-mode-stage")).FillWidth().Grow(1).MinHeight(0).Basis(0).Clip().Children(func() {
-			pane := ui.Column(c.Key("review-pane-changes")).Absolute().Fill().Background(p.canvas)
-			if c.Preferences().ReduceMotion {
-				pane.Transition(mobileFeedbackFade(100 * time.Millisecond))
-			} else {
-				pose := ui.Motion{XPercent: -100, Opacity: 1}
-				pane.Transition(ui.ElementTransition{
-					Duration: mobileTabDuration, Ease: ui.EaseOut, Colors: true,
-					Enter: &pose, Exit: &pose,
+					iconButton("选择比较范围", compareSymbol, toolbarIconSize, func() { a.openDiffComparison(r) })
+					iconButton("刷新改动", refreshSymbol, toolbarIconSize, func() { a.refreshReview(r) }).Disabled(r.loading)
+					iconButton("关闭改动", closeSymbol, toolbarIconSize, close)
 				})
 			}
-			pane.Children(func() { changesBody(c) })
+			mode := r.mode
+			if mode == "" {
+				mode = "改动"
+			}
+			if r.path == "" {
+				ui.Column().Key("review-mode-seg").Style(s.Width(s.Fill), s.Padding(2, pageInset, 8, pageInset), s.NoShrink(true)).Children(func() {
+					a.reviewModeSwitcher(func() string {
+						_ = r.signal().Get()
+						_ = a.signals().reviewRev.Get()
+						if r.mode == "" {
+							return "改动"
+						}
+						return r.mode
+					}, func(next string) {
+						r.mode = next
+						if next == "文件" {
+							a.loadReviewWorkspaceFiles(r)
+						}
+						r.bump()
+						a.refresh()
+					})
+				})
+				if mode == "文件" {
+					ui.Box().Key("review-mode-stage").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Basis(0), s.Overflow(s.Clip)).Children(func() {
+						ui.Column().Key("review-pane-files").Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas), mobileHorizontalStyle(100)).Children(func() {
+							a.reviewWorkspaceFilesView(r)
+						})
+					})
+					return
+				}
+			}
+			changesBody := func() {
+				mobileDisclosureBody(func() bool {
+					_ = r.signal().Get()
+					_ = a.signals().reviewRev.Get()
+					return r.showRange
+				}, func() {
+					a.reviewRange(r)
+				})
+				if r.showRange && r.refPicker != nil {
+					a.reviewRefOptions(r, r.refPicker)
+					return
+				}
+				hasContent := r.path == "" && r.filesLoaded || r.path != "" && r.diff != nil
+				if failure := r.failedRange; failure != nil && (r.path == "" || r.path == failure.path) {
+					ui.Row().Style(s.Padding(0, pageInset), s.Gap(8), s.Align(s.Center)).Children(func() {
+						label(failure.err, captionTextSize, mobilePalette.warning).Style(s.Grow(1), s.MinWidth(0)).Role(ui.RoleStatus)
+						action("重试比较", func() {
+							a.compareReview(r, failure.pair)
+							r.bump()
+							a.refresh()
+						}).Style(s.NoShrink(true))
+					})
+				} else if r.loading && hasContent {
+					oneLine("正在刷新…", captionTextSize, mobilePalette.secondary).Style(s.Padding(8, pageInset)).Role(ui.RoleStatus)
+				}
+				if r.err != "" {
+					label(r.err, 13, mobilePalette.warning).Style(s.Padding(12))
+					action("重试", func() {
+						if r.path != "" {
+							a.loadReviewFile(r, r.path)
+						} else {
+							a.loadReview(r)
+						}
+					}).Style(s.AlignSelf(s.Start))
+				}
+				drawFiles := func() {
+					switch {
+					case r.loading && !r.filesLoaded:
+						oneLine("正在读取…", 13, mobilePalette.secondary).Style(s.Padding(12))
+					case r.filesLoaded && len(r.files) == 0:
+						oneLine("暂无改动", 13, mobilePalette.secondary).Style(s.Padding(16))
+					case r.filesLoaded:
+						scroll := ui.ScrollView().Key("review-files-scroll").Style(s.Grow(1), s.Basis(0), s.Padding(pageTopInset, pageInset, 40, pageInset))
+						mobilePullToRefresh(scroll, func() bool {
+							_ = r.signal().Get()
+							_ = a.signals().reviewRev.Get()
+							return r.loading
+						}, func() { a.refreshReview(r) })
+						scroll.Children(func() {
+							ui.Row().Style(s.Gap(10), s.MinHeight(32), s.Align(s.Center)).Children(func() {
+								oneLine(fmt.Sprintf("%d 个文件", len(r.files)), 13, mobilePalette.secondary)
+								add, del, added, deleted := 0, 0, false, false
+								for _, file := range r.files {
+									if file.Added != nil {
+										add += *file.Added
+										added = true
+									}
+									if file.Removed != nil {
+										del += *file.Removed
+										deleted = true
+									}
+								}
+								diffCounts(add, del, added, deleted)
+							})
+							for _, file := range r.files {
+								file := file
+								subtitle := path.Dir(file.Path)
+								if subtitle == "." {
+									subtitle = ""
+								}
+								mobileDetailRow(path.Base(file.Path), subtitle, file.Path, fileCodeSymbol, func() {
+									if !r.loading {
+										a.showReviewFile(r, file.Path)
+									}
+								}, func() {
+									add, del := 0, 0
+									if file.Added != nil {
+										add = *file.Added
+									}
+									if file.Removed != nil {
+										del = *file.Removed
+									}
+									diffCounts(add, del, file.Added != nil, file.Removed != nil)
+								}).Key(file.Path).Disabled(r.loading)
+							}
+						})
+					}
+				}
+				drawDiff := func() {
+					switch {
+					case r.diff != nil:
+						a.reviewDiff(r)
+					case r.loading:
+						oneLine("正在读取…", 13, mobilePalette.secondary).Style(s.Padding(12))
+					}
+				}
+				stage := ui.Box().Key("review-stage").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Basis(0), s.Overflow(s.Clip))
+				stage.Children(func() {
+					// Keep the Changes list mounted underneath so scroll state is preserved
+					// and the file diff cleanly slides over/away on both iPhone and iPad.
+					listLayer := ui.Column().Key("review-files-layer").Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas))
+					listLayer.IgnoreInput(r.path != "").AccessHidden(r.path != "")
+					listLayer.Children(func() { drawFiles() })
+					if r.path != "" {
+						ui.Column().Key("review-file:"+r.path).Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas), mobileHorizontalStyle(100)).Children(func() {
+							drawDiff()
+						})
+					}
+				})
+			}
+			ui.Box().Key("review-mode-stage").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Basis(0), s.Overflow(s.Clip)).Children(func() {
+				ui.Column().Key("review-pane-changes").Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas), mobileHorizontalStyle(-100)).Children(func() {
+					changesBody()
+				})
+			})
 		})
 	})
 }
 
-func diffCounts(c *ui.Context, add, del int, added, deleted bool) {
-	p := palette(c)
+func diffCounts(add, del int, added, deleted bool) {
 	if added {
-		oneLine(c, fmt.Sprintf("+%d", add), 11.5, p.active).Font("monospace").PassThrough()
+		oneLine(fmt.Sprintf("+%d", add), 11.5, mobilePalette.active).Style(s.Font("monospace")).PassThrough(true)
 	}
 	if deleted {
-		oneLine(c, fmt.Sprintf("−%d", del), 11.5, p.diffRemoved).Font("monospace").PassThrough()
+		oneLine(fmt.Sprintf("−%d", del), 11.5, mobilePalette.diffRemoved).Style(s.Font("monospace")).PassThrough(true)
 	}
 }
 
-func (a *mobileApp) reviewDiff(c *ui.Context, r *reviewState) {
-	p := palette(c)
+func (a *mobileApp) reviewDiff(r *reviewState) {
 	if r.versions.Unchanged || r.versions.Old == r.versions.New {
 		message := "此文件在当前比较中没有差异"
 		if !r.versions.Unchanged {
 			message = "此文件没有文本差异"
 		}
-		ui.Column(c).Grow(1).AlignItems(ui.Center).Justify(ui.Center).Padding(pageInset).Children(func() {
-			label(c, message, controlTextSize, p.secondary).Role(ui.RoleStatus)
+		ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(pageInset)).Children(func() {
+			label(message, controlTextSize, mobilePalette.secondary).Role(ui.RoleStatus)
 		})
 		if r.note != nil {
-			a.reviewCommentFooter(c, r)
+			a.reviewCommentFooter(r)
 		}
 		return
 	}
@@ -343,12 +354,12 @@ func (a *mobileApp) reviewDiff(c *ui.Context, r *reviewState) {
 	if folder == "." {
 		folder = r.path
 	}
-	ui.Column(c).Grow(1).Basis(0).MinHeight(0).Padding(pageTopInset, pageInset, 8).Gap(6).Children(func() {
-		ui.Row(c).Gap(8).MinHeight(30).AlignItems(ui.Center).Children(func() {
-			mobileButton(c.Key("copy-path"), "复制路径 "+r.path, func() {
-				copyTextWithFeedback(c, "review-path-copied", r.path, "已复制文件路径")
-			}).Grow(1).MinWidth(0).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Justify(ui.Start).Children(func() {
-				oneLine(c, folder, 11.5, p.secondary).Font("monospace").Shrink(1).Ellipsis("…").PassThrough()
+	ui.Column().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Gap(6), s.Padding(pageTopInset, pageInset, 8, pageInset)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.MinHeight(30), s.Align(s.Center)).Children(func() {
+			mobileButton("复制路径 "+r.path, func() {
+				copyTextWithFeedback("review-path-copied", r.path, "已复制文件路径")
+			}).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(mobileTapSize()), s.Align(s.Center), s.Justify(s.Start)).Children(func() {
+				oneLine(folder, 11.5, mobilePalette.secondary).Style(s.Font("monospace"), s.Shrink(1), s.Ellipsis("…")).PassThrough(true)
 			})
 			for _, file := range r.files {
 				if file.Path == r.path {
@@ -359,7 +370,7 @@ func (a *mobileApp) reviewDiff(c *ui.Context, r *reviewState) {
 					if file.Removed != nil {
 						del = *file.Removed
 					}
-					diffCounts(c, add, del, file.Added != nil, file.Removed != nil)
+					diffCounts(add, del, file.Added != nil, file.Removed != nil)
 					break
 				}
 			}
@@ -367,15 +378,16 @@ func (a *mobileApp) reviewDiff(c *ui.Context, r *reviewState) {
 			if r.noWrap {
 				wrapLabel = "自动换行"
 			}
-			action(c.Key("toggle-wrap"), wrapLabel, func() {
+			action(wrapLabel, func() {
 				r.noWrap = !r.noWrap
+				r.bump()
 				a.refresh()
-			}).PaddingX(4).Shrink(0)
+			}).Style(s.Padding(0, 4, 0, 4), s.NoShrink(true))
 		})
-		a.styleMobileDiff(c, r.diff, !r.noWrap)
-		ui.Column(c).Grow(1).Basis(0).MinHeight(0).Radius(cardRadius).Background(p.inset).Clip().Children(func() {
-			oneLine(c, "@@ · "+path.Base(r.path), 11, p.secondary).Font("monospace").Padding(9, 11)
-			editor.DiffView(c, r.diff).Grow(1).Basis(0).MinHeight(0).Label("文件差异：" + r.path)
+		a.styleMobileDiff(r.diff, !r.noWrap)
+		ui.Column().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Radius(cardRadius), s.Background(mobilePalette.inset), s.Overflow(s.Clip)).Children(func() {
+			oneLine("@@ · "+path.Base(r.path), 11, mobilePalette.secondary).Style(s.Font("monospace"), s.Padding(9, 11))
+			editor.DiffView(r.diff).Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Label("文件差异：" + r.path)
 		})
 		if len(r.files) > 1 {
 			pos := -1
@@ -386,35 +398,36 @@ func (a *mobileApp) reviewDiff(c *ui.Context, r *reviewState) {
 				}
 			}
 			if pos >= 0 {
-				ui.Row(c.Key("file-stepper")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-					action(c.Key("prev-file"), "上一文件", func() {
+				ui.Row().Key("file-stepper").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					action("上一文件", func() {
 						next := r.files[pos-1].Path
 						a.loadReviewFile(r, next)
 						if r.parent != nil && r.parent != a.detail {
 							r.parent.SetTitle(path.Base(next))
 						}
-					}).PaddingX(4).Disabled(pos == 0 || r.loading)
-					ui.Spacer(c)
-					oneLine(c, fmt.Sprintf("%d / %d", pos+1, len(r.files)), captionTextSize, p.secondary)
-					ui.Spacer(c)
-					action(c.Key("next-file"), "下一文件", func() {
+					}).Style(s.Padding(0, 4, 0, 4)).Disabled(pos == 0 || r.loading)
+					ui.Spacer()
+					oneLine(fmt.Sprintf("%d / %d", pos+1, len(r.files)), captionTextSize, mobilePalette.secondary)
+					ui.Spacer()
+					action("下一文件", func() {
 						next := r.files[pos+1].Path
 						a.loadReviewFile(r, next)
 						if r.parent != nil && r.parent != a.detail {
 							r.parent.SetTitle(path.Base(next))
 						}
-					}).PaddingX(4).Disabled(pos+1 >= len(r.files) || r.loading)
+					}).Style(s.Padding(0, 4, 0, 4)).Disabled(pos+1 >= len(r.files) || r.loading)
 				})
 			}
 		}
 	})
 	if r.note != nil || r.versions.Snapshot.ID != "" && (r.draft != nil || a.preview) {
-		a.reviewCommentFooter(c, r)
+		a.reviewCommentFooter(r)
 	}
 }
 
-func (a *mobileApp) styleMobileDiff(c *ui.Context, diff *editor.DiffState, wrap bool) {
-	p := palette(c)
+func (a *mobileApp) styleMobileDiff(diff *editor.DiffState, wrap bool) {
+	c := ui.Current()
+	p := palette()
 	theme := editor.DefaultTheme(c.Theme())
 	theme.Background, theme.Text = p.inset, p.ink
 	theme.LineNumber, theme.ActiveLineNumber = p.secondary, p.secondary
@@ -425,7 +438,7 @@ func (a *mobileApp) styleMobileDiff(c *ui.Context, diff *editor.DiffState, wrap 
 	diff.Wrap = wrap
 	const codeFontSize = 12
 	const codeRowHeight = 20
-	diff.Font = ui.Font{Family: a.codeFont(), Size: codeFontSize * c.Preferences().TextScale}
+	diff.Font = editor.Font{Family: a.codeFont(), Size: codeFontSize * c.Preferences().TextScale}
 	diff.LineHeight = float32(codeRowHeight) / codeFontSize
 }
 
@@ -471,7 +484,7 @@ func (r *reviewState) acceptReviewFiles(comparison *domain.DiffComparison, files
 	r.comparison, r.files, r.filesLoaded = comparison, files, true
 	if r.list != nil {
 		r.list.comparison, r.list.files, r.list.filesLoaded = comparison, files, true
-		r.list.parent.Invalidate()
+		r.list.bump()
 	}
 }
 
@@ -541,7 +554,9 @@ func (r *reviewState) installReviewFile(versions domain.FileVersions) {
 	}
 	d := r.diff
 	d.TextSelection, d.LineSelection = true, true
-	d.OnTextSelection = func(_ editor.DiffTextSelection) { r.parent.Invalidate() }
+	d.OnTextSelection = func(_ editor.DiffTextSelection) {
+		r.bump()
+	}
 	d.OnLineSelection = func(lines editor.DiffLineRange) {
 		buffer := d.New
 		if lines.Side == editor.DiffOld {
@@ -550,7 +565,7 @@ func (r *reviewState) installReviewFile(versions domain.FileVersions) {
 		view := buffer.Snapshot()
 		d.SetTextSelection(editor.DiffTextPoint{Side: lines.Side, Offset: view.LineStart(lines.Start)},
 			editor.DiffTextPoint{Side: lines.Side, Offset: view.LineEnd(lines.End)})
-		r.parent.Invalidate()
+		r.bump()
 	}
 }
 
@@ -559,11 +574,14 @@ func (a *mobileApp) reviewCommand(r *reviewState, method string, input any, appl
 	r.request++
 	request := r.request
 	r.loading, r.err = true, ""
+	r.bump()
 	finish := func(data json.RawMessage, err error) {
 		r.loading = false
 		if err := apply(data, err); err != nil {
 			r.err = err.Error()
 		}
+		r.bump()
+		a.bump(a.signals().reviewRev)
 	}
 	if a.preview {
 		files := []domain.ChangedFile{{Path: "internal/ui/composer.go", Kind: "modified"}}
@@ -659,6 +677,7 @@ func comparisonEndpointName(ep domain.DiffEndpoint) string {
 func (a *mobileApp) openDiffComparison(r *reviewState) {
 	r.showRange = !r.showRange
 	r.refPicker = nil
+	r.bump()
 	a.refresh()
 }
 
@@ -676,37 +695,36 @@ func (r *reviewState) requestedRange() domain.DiffComparison {
 	return r.confirmedRange()
 }
 
-func (a *mobileApp) reviewRange(c *ui.Context, r *reviewState) {
+func (a *mobileApp) reviewRange(r *reviewState) {
 	comparison := r.confirmedRange()
-	p := palette(c)
-	ui.Column(c).Padding(4, 16).Children(func() {
-		rowDivider(ui.Row(c).MinHeight(65).AlignItems(ui.Center).Gap(6), p.line).
+	ui.Column().Style(s.Padding(4, 16)).Children(func() {
+		rowDivider(ui.Row().Style(s.MinHeight(65), s.Align(s.Center), s.Gap(6)), mobilePalette.line).
 			Label("比较范围").Children(func() {
 			choice := func(labelText string, base bool, endpoint domain.DiffEndpoint) {
-				col := c.Key(labelText)
-				ui.Column(col).Grow(1).Basis(0).MinWidth(0).Children(func() {
-					oneLine(col, labelText, 12, p.secondary)
+				ui.Column().Key(labelText).Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+					oneLine(labelText, 12, mobilePalette.secondary)
 					name := comparisonEndpointName(endpoint)
-					iconAction(col, name, labelText, nil, 0, pickerSymbol, 12, 14, 500, func() {
+					iconAction(name, labelText, nil, 0, pickerSymbol, 12, 14, 500, func() {
 						a.toggleReviewRefPicker(r, base)
-					}).PaddingX(0).Value(name).AccessSelected(r.refPicker != nil && r.refPicker.base == base)
+						r.bump()
+					}).Style(s.Padding(0, 0, 0, 0)).Value(name).AccessSelected(r.refPicker != nil && r.refPicker.base == base)
 				})
 			}
 			choice("基准", true, comparison.Base)
-			iconButton(c, "交换基准与目标", swapSymbol, 17, func() {
+			iconButton("交换基准与目标", swapSymbol, 17, func() {
 				r.refPicker = nil
 				next := r.requestedRange()
 				next.Base, next.Target = next.Target, next.Base
 				a.compareReview(r, next)
+				r.bump()
 				a.refresh()
 			})
 			choice("目标", false, comparison.Target)
 		})
 		if r.pendingRange != nil || r.rangeJob.busy {
-			ui.Row(c.Key("range-loading")).Gap(6).Padding(4, 0).AlignItems(ui.Center).
-				Transition(mobileLiftFade(c, 160*time.Millisecond, 4)).Children(func() {
-				ui.Spinner(c).Size(13, 13).TextColor(p.secondary).PassThrough()
-				oneLine(c, "正在更新比较范围…", captionTextSize, p.secondary).Role(ui.RoleStatus)
+			ui.Row().Key("range-loading").Style(s.Gap(6), s.Padding(4, 0), s.Align(s.Center), mobileLiftFadeStyle(160*time.Millisecond, 4)).Children(func() {
+				ui.Spinner().Style(s.Width(13), s.Height(13), s.TextColor(mobilePalette.secondary)).PassThrough(true)
+				oneLine("正在更新比较范围…", captionTextSize, mobilePalette.secondary).Role(ui.RoleStatus)
 			})
 		}
 	})
@@ -718,23 +736,23 @@ func (a *mobileApp) reviewDraftCurrent(r *reviewState) bool {
 		(r.parent != a.detail || a.review == r) && !a.sessionByID(r.session.ID).Archived && !a.workspace(r.session.WorkspaceID).Archived
 }
 
-func (a *mobileApp) reviewCommentFooter(c *ui.Context, r *reviewState) {
+func (a *mobileApp) reviewCommentFooter(r *reviewState) {
 	if r.diff == nil {
 		return
 	}
-	p := palette(c)
 	selection, selected := r.diff.SelectedText()
 	if r.note == nil {
-		ui.Column(c.Key("review-comment-prompt")).FillWidth().Padding(6, pageInset, 4, pageInset).Gap(4).Shrink(0).
-			Transition(mobilePanelTransition).Children(func() {
+		ui.Column().Key("review-comment-prompt").Style(s.Width(s.Fill), s.Padding(6, pageInset, 4, pageInset), s.Gap(4), s.NoShrink(true), mobilePanelStyle).Children(func() {
 			title := "点按行号选择代码"
 			if r.noteAdded {
 				title = "已加入当前会话草稿"
 			}
-			ui.Row(c).AlignItems(ui.Center).Children(func() {
-				oneLine(c, title, 12, p.secondary).Grow(1)
-				action(c, "评论选区", func() { r.note = &diffCommentDraft{selection: selection, versions: r.versions} }).
-					Disabled(!selected || selection.Dragging)
+			ui.Row().Style(s.Align(s.Center)).Children(func() {
+				oneLine(title, 12, mobilePalette.secondary).Style(s.Grow(1))
+				action("评论选区", func() {
+					r.note = &diffCommentDraft{selection: selection, versions: r.versions}
+					r.bump()
+				}).Disabled(!selected || selection.Dragging)
 			})
 		})
 		return
@@ -764,8 +782,7 @@ func (a *mobileApp) reviewCommentFooter(c *ui.Context, r *reviewState) {
 			subtitle = "· 刷新前"
 		}
 	}
-	canSubmit := strings.TrimSpace(note.text) != "" && len(note.selection.Fragments) > 0
-	a.mobileCodeCommentCard(c, mobileCodeCommentConfig{
+	a.mobileCodeCommentCard(mobileCodeCommentConfig{
 		key:         "diff-comment",
 		badge:       badge,
 		subtitle:    subtitle,
@@ -774,19 +791,24 @@ func (a *mobileApp) reviewCommentFooter(c *ui.Context, r *reviewState) {
 		fieldLabel:  "代码选区评论",
 		closeLabel:  "取消代码评论",
 		submitLabel: "加入当前草稿",
-		canSubmit:   canSubmit,
-		busy:        note.request.busy,
-		extraStatus: func(c *ui.Context) { note.request.status(c) },
+		canSubmit: func(text string) bool {
+			return strings.TrimSpace(text) != "" && len(note.selection.Fragments) > 0
+		},
+		busy:        func() bool { note.request.signal().Get(); return note.request.busy },
+		extraStatus: func() { note.request.status() },
 		onClose: func() {
 			r.note = nil
+			r.bump()
 		},
 		onSubmit: func() {
 			if a.preview {
 				r.note, r.noteAdded = nil, true
+				r.bump()
 				return
 			}
 			if !a.reviewDraftCurrent(r) {
 				note.request.err = "会话草稿或比较范围已改变"
+				note.request.bump()
 				return
 			}
 			draft, target := r.draft, r.draft.target
@@ -798,9 +820,10 @@ func (a *mobileApp) reviewCommentFooter(c *ui.Context, r *reviewState) {
 			}
 			if comments >= 8 {
 				note.request.err = "最多添加 8 条代码评论"
+				note.request.bump()
 				return
 			}
-			chip := draft.chipMaker(c)
+			chip := draft.chipMaker()
 			epoch := a.model.ConnectionEpoch
 			in := protocol.DiffCommentInput{GitQuery: protocol.GitQuery{WorkspaceID: r.session.WorkspaceID,
 				SessionID: r.session.ID, Comparison: &versions.Comparison}, Snapshot: versions.Snapshot, Comment: strings.TrimSpace(note.text)}
@@ -823,6 +846,7 @@ func (a *mobileApp) reviewCommentFooter(c *ui.Context, r *reviewState) {
 				}
 				a.save()
 				r.note, r.noteAdded = nil, true
+				r.bump()
 				return nil
 			}))
 		},

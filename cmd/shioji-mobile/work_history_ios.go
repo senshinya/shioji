@@ -1,10 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
@@ -19,11 +21,12 @@ const (
 	workHistoryLive
 )
 
-func (a *mobileApp) workHistoryList(c *ui.Context, parent *mygo.Window, session domain.Session, list *ui.ListState, dock ui.Element,
+func (a *mobileApp) workHistoryList(parent *mygo.Window, session domain.Session, list *mobileTranscriptList, dock ui.Element,
 	history *domain.HistoryWindow, items []domain.Item, timeline *mobileToolTimeline, work domain.WorkActivity,
 	liveWork bool, workCaption string, workStart *time.Time, sweepStart time.Time,
-	read *mobileRequest, connected bool, load func(int64), header func(*ui.Context), entry func(*ui.Context, domain.Item),
+	read *mobileRequest, connected bool, load func(int64), header func(), entry func(domain.Item),
 	freshReasoning func(string) bool) {
+	c := ui.Current()
 	transcript := mobileclient.WorkTranscriptRows(items, history)
 	groups := timeline.WorkGroups(items, transcript, work.Active(), liveWork, a.model.Preferences.CollapseLatestTools)
 	toolsShowProgress := false
@@ -44,7 +47,7 @@ func (a *mobileApp) workHistoryList(c *ui.Context, parent *mygo.Window, session 
 	// Force fresh build each frame since work details do not use session projection stamps.
 	timeline.displayValid = false
 	displayRows, _, toolReveals := timeline.buildDisplayRows(
-		c, nil, transcript, items, groups, list, dock, workCaption, workStart, sweepStart,
+		nil, transcript, items, groups, list, dock, workCaption, workStart, sweepStart,
 		toolsShowProgress, "", "", false, first, false, nil, 0, 0,
 	)
 	showLiveRow := liveWork && !toolsShowProgress && len(items) > 0
@@ -52,10 +55,7 @@ func (a *mobileApp) workHistoryList(c *ui.Context, parent *mygo.Window, session 
 	if showLiveRow {
 		end++
 	}
-	list.EndOverlay = dock
-	list.EndOverlayRelease = 0
-	list.Reveals = append(list.Reveals[:0], toolReveals...)
-	list.Key = func(index int) any {
+	rowKeyAt := func(index int) any {
 		switch {
 		case index == 0:
 			return workHistoryHeader
@@ -78,41 +78,45 @@ func (a *mobileApp) workHistoryList(c *ui.Context, parent *mygo.Window, session 
 			return workHistoryLive
 		}
 	}
-	list.SkipAnchor = func(index int) bool {
+	skipAnchor := func(index int) bool {
 		if index < first || index-first >= len(displayRows) {
 			return true
 		}
 		d := displayRows[index-first]
 		return d.kind == mobileRowToolStatus || d.kind == mobileRowToolGap
 	}
-	timeline.applyPendingToolReveal(c, list, displayRows, first, startGap, false)
-	p := palette(c)
-	ui.List(c, list, end, func(index int) {
-		row := c.Key(list.Key(index))
+	timeline.applyPendingToolReveal(list, displayRows, first, startGap, false)
+	listItems := make([]mobileTranscriptItem, end)
+	for i := 0; i < end; i++ {
+		k := rowKeyAt(i)
+		listItems[i] = mobileTranscriptItem{key: fmt.Sprintf("%T:%v", k, k), idx: i}
+	}
+	listEl := ui.List(listItems, func(it mobileTranscriptItem) string { return it.key }, func(it mobileTranscriptItem, _ ui.ListRow) {
+		index := it.idx
 		switch {
 		case index == 0:
-			mobileContent(row, contentMaxWidth).Padding(0, pageInset, transcriptItemGap/2).Children(func() {
-				header(row)
+			mobileContent(contentMaxWidth).Style(s.Padding(0, pageInset, transcriptItemGap/2)).Children(func() {
+				header()
 			})
 		case index < first:
-			mobileContent(row, contentMaxWidth).PaddingX(pageInset).Children(func() {
-				control := ui.Column(row).AlignSelf(ui.Start)
+			mobileContent(contentMaxWidth).Style(s.Padding(0, pageInset, 0, pageInset)).Children(func() {
+				control := ui.Column().Style(s.AlignSelf(s.Start))
 				control.Children(func() {
-					read.status(row)
-					action(row, "加载更早消息", func() {
+					read.status()
+					action("加载更早消息", func() {
 						bounds := control.Bounds()
 						// The recent page can be shorter than the viewport. Retain
 						// its trailing reading space when prepending older rows.
-						list.KeepRow(first, bounds.Y+bounds.H-list.Bounds(c).Y)
+						list.KeepRow(first, bounds.Y+bounds.H-mobileTranscriptListBounds(list).Y)
 						load(history.First)
-					}).PaddingX(0).Disabled(!connected || read.busy)
+					}).Style(s.Padding(0, 0, 0, 0)).Disabled(!connected || read.busy)
 				})
 			})
 		case index-first < len(displayRows):
 			displayIdx := index - first
 			d := displayRows[displayIdx]
 			if d.kind == mobileRowToolGap {
-				ui.Box(row).FillWidth().Height(transcriptTurnGap - transcriptItemGap).PassThrough()
+				ui.Box().Style(s.Width(s.Fill), s.Height(transcriptTurnGap-transcriptItemGap)).PassThrough(true)
 				return
 			}
 			if d.kind == mobileRowToolHeading || d.kind == mobileRowToolItem || d.kind == mobileRowToolStatus {
@@ -149,15 +153,15 @@ func (a *mobileApp) workHistoryList(c *ui.Context, parent *mygo.Window, session 
 						bottomPad = groupBottom
 					}
 				}
-				content := mobileContent(row, contentMaxWidth).Padding(topPad, pageInset, bottomPad)
+				content := mobileContent(contentMaxWidth).Style(s.Padding(topPad, pageInset, bottomPad))
 				content.Children(func() {
 					switch d.kind {
 					case mobileRowToolHeading:
-						a.toolGroupHeading(row, d, timeline, list, dock, index, startGap, workCaption, workStart, toolsShowProgress)
+						a.toolGroupHeading(d, timeline, list, dock, index, startGap, workCaption, workStart, toolsShowProgress)
 					case mobileRowToolItem:
-						a.toolGroupItem(row, parent, session, items[d.itemIndex], d, lastInGroup, timeline, list, index, topPad, "", "", false, freshReasoning, nil)
+						a.toolGroupItem(parent, session, items[d.itemIndex], d, lastInGroup, timeline, list, index, topPad, "", "", false, freshReasoning, nil)
 					case mobileRowToolStatus:
-						a.toolGroupStatus(row, d, timeline)
+						a.toolGroupStatus(d, timeline)
 					}
 				})
 				return
@@ -171,15 +175,20 @@ func (a *mobileApp) workHistoryList(c *ui.Context, parent *mygo.Window, session 
 			if item.Kind == "user" || item.Kind == "command" {
 				bottom = transcriptTurnGap - transcriptItemGap/2
 			}
-			mobileContent(row, contentMaxWidth).Padding(top, pageInset, bottom).Children(func() {
-				entry(row, item)
+			mobileContent(contentMaxWidth).Style(s.Padding(top, pageInset, bottom)).Children(func() {
+				entry(item)
 			})
 		default:
-			mobileContent(row, contentMaxWidth).Padding(transcriptItemGap/2, pageInset, transcriptItemGap/2).Children(func() {
-				mobileReplyProgress(row, workCaption, workStart, nil, true, sweepStart)
+			mobileContent(contentMaxWidth).Style(s.Padding(transcriptItemGap/2, pageInset, transcriptItemGap/2)).Children(func() {
+				mobileReplyProgress(workCaption, workStart, nil, true, sweepStart)
 			})
 		}
-	}).Grow(1).Basis(0).MinHeight(0).Background(p.canvas).Padding(startGap, 0, endGap)
+	})
+	list.attach(listEl)
+	listEl.SkipAnchor(skipAnchor)
+	list.SetEndOverlay(dock)
+	list.SetReveals(toolReveals)
+	listEl.Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Background(mobilePalette.canvas), s.Padding(startGap, 0, endGap))
 }
 
 // Child history includes fragments and can lack turn IDs. Group final reply

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/crypto/ssh"
 
@@ -149,7 +150,7 @@ func (a *mobileApp) authenticatedPaths(device savedMobileDevice, signer ssh.Sign
 		ep := endpoint
 		paths = append(paths, app.AuthenticatedDevicePath{
 			ID: ep.RouteID(), Endpoint: transport.SSHEndpoint{User: ep.User, Host: host, Port: number},
-			Dial:    func(ctx context.Context) (net.Conn, error) { return pool.DialRoute(ctx, ep, signer, route) },
+			Dial: func(ctx context.Context) (net.Conn, error) { return pool.DialRoute(ctx, ep, signer, route) },
 			DialTCP: func(ctx context.Context, targetHost string, targetPort int) (net.Conn, error) {
 				return pool.DialTCP(ctx, ep, signer, route, targetHost, targetPort)
 			},
@@ -479,7 +480,7 @@ func (a *mobileApp) tailnetLocalPhase() tailnetLocalPhase {
 	}
 }
 
-func (a *mobileApp) tailnetRowStatus(p colors) (string, ui.Color) {
+func (a *mobileApp) tailnetRowStatus(p colors) (string, s.Color) {
 	root := a.splitRoot()
 	switch root.tailnetStatus.State {
 	case "Running":
@@ -574,7 +575,7 @@ func (a *mobileApp) deviceTailnetState(device savedMobileDevice) deviceTailnetAv
 	}
 }
 
-func (a *mobileApp) deviceRowPresentation(saved savedMobileDevice, p colors, now time.Time) (name, subtitle, status string, statusInk ui.Color) {
+func (a *mobileApp) deviceRowPresentation(saved savedMobileDevice, p colors, now time.Time) (name, subtitle, status string, statusInk s.Color) {
 	ep := saved.Endpoint
 	live := a.poolDevice(ep.DeviceID)
 	name = mobileDeviceName(saved.Name, ep.Address)
@@ -652,7 +653,9 @@ func (a *mobileApp) openTailnetPage(parent *mygo.Window, selectPeer func(tailnet
 	if selectPeer != nil {
 		title = "选择 Tailnet 设备"
 	}
-	message := ""
+	messageSig := ui.NewSignal("")
+	revSig := ui.NewSignal(uint64(0))
+	bump := func() { revSig.Update(func(v uint64) uint64 { return v + 1 }) }
 	refreshID := ""
 	autoOpenOp := ""
 	var w *mygo.Window
@@ -665,10 +668,9 @@ func (a *mobileApp) openTailnetPage(parent *mygo.Window, selectPeer func(tailnet
 			hostname = "shioji-ipad"
 		}
 		id := domain.NewID()
-		message = ""
+		messageSig.Set("")
 		if !a.preview && !a.tailnetNode.Do(tailnet.Action{Kind: kind, Hostname: hostname, ID: id}) {
-			message = "网络操作繁忙，请重试"
-			w.Invalidate()
+			messageSig.Set("网络操作繁忙，请重试")
 			return
 		}
 		a.tailnetPending = id
@@ -680,10 +682,10 @@ func (a *mobileApp) openTailnetPage(parent *mygo.Window, selectPeer func(tailnet
 		if kind == "refresh" {
 			refreshID = id
 			time.AfterFunc(10*time.Second, func() {
-				mygo.RunOnMain(func() {
+				a.post(func() {
 					if a.tailnetPending == id {
 						a.tailnetPending = ""
-						message = "刷新未确认，请重试"
+						messageSig.Set("刷新未确认，请重试")
 						a.refresh()
 					}
 				})
@@ -691,7 +693,7 @@ func (a *mobileApp) openTailnetPage(parent *mygo.Window, selectPeer func(tailnet
 		}
 		if a.preview {
 			time.AfterFunc(170*time.Millisecond, func() {
-				mygo.RunOnMain(func() {
+				a.post(func() {
 					if a.tailnetPending == id {
 						updated := a.tailnetStatus
 						updated.OperationID = id
@@ -700,356 +702,385 @@ func (a *mobileApp) openTailnetPage(parent *mygo.Window, selectPeer func(tailnet
 				})
 			})
 		}
-		w.Invalidate()
+		bump()
 	}
-	w = a.page(title, func(c *ui.Context) {
-		n := a.tailnetStatus
-		busy := a.tailnetPending != ""
-		refreshing := busy && a.tailnetPending == refreshID
-		if autoOpenOp != "" && n.Authorizing && n.AuthURL != "" && n.State != "NeedsMachineAuth" &&
-			(n.OperationID == autoOpenOp || a.tailnetPending == "") {
-			authURL := n.AuthURL
-			autoOpenOp = ""
-			mygo.RunOnMain(func() {
-				if !a.pageCurrent(w) {
-					return
-				}
-				if err := mygo.Shell.OpenExternal(authURL); err != nil {
-					message = "无法自动打开浏览器，请点击下方按钮手动授权"
-					w.Invalidate()
-				}
-			})
-		}
-		mobilePageWithFooter(c, func() {
-			deviceLabel := "Shioji iPhone"
-			if isTablet() {
-				deviceLabel = "Shioji iPad"
-			}
-			mobilePageContext(c, deviceLabel, "应用内节点")
-			state := map[string]string{"Running": "已连接", "Stopped": "已暂停", "Offline": "网络离线",
-				"NeedsLogin": "等待授权", "NeedsMachineAuth": "等待管理员批准", "Starting": "正在连接"}[n.State]
-			if state == "" {
-				state = "等待加入网络"
-			}
-			detail := "在浏览器完成授权后，将返回 Shioji 查看可见设备。"
-			if n.State == "NeedsMachineAuth" {
-				detail = "网络管理员批准这台设备后即可连接。"
-			} else if n.Authorizing {
-				detail = "在浏览器授权后，返回 Shioji 查看连接状态。"
-			} else if n.Address != "" {
-				detail = strings.Trim(n.Network+" · "+n.Hostname, " ·")
-			}
-			remoteStatus(c, networkSymbol, state, detail)
-			if selectPeer == nil {
-				mobileMetadataField(c.Key("local-tailnet-address"), "Tailnet 地址", n.Address, "复制本机 Tailnet 地址")
-			}
-			if n.State == "Running" || n.State == "Stopped" {
-				active := n.State == "Running"
-				mobileToggle(c, "保持连接", &active, func() {
-					if active {
-						send("resume")
-					} else {
-						send("pause")
+	w = a.page(title, func() {
+		a.capturePost()
+		ui.Watch(a.signals().devicesRev.Get, func(_, _ uint64) {
+			n := a.tailnetStatus
+			if autoOpenOp != "" && n.Authorizing && n.AuthURL != "" && n.State != "NeedsMachineAuth" &&
+				(n.OperationID == autoOpenOp || a.tailnetPending == "") {
+				authURL := n.AuthURL
+				autoOpenOp = ""
+				a.post(func() {
+					if !a.pageCurrent(w) {
+						return
+					}
+					if err := mygo.Shell.OpenExternal(authURL); err != nil {
+						messageSig.Set("无法自动打开浏览器，请点击下方按钮手动授权")
 					}
 				})
 			}
-			if n.Error != "" {
-				mobileMessage(c, friendlyMobileError(n.Error))
-			}
-			if message != "" {
-				mobileMessage(c, friendlyMobileError(message))
-			}
-			if n.State == "Running" {
-				ui.Row(c.Key("network-peers-heading")).MinHeight(mobileTapSize(c)).Margin(10, 0, 0).AlignItems(ui.Center).Children(func() {
-					oneLine(c, "可见设备", captionTextSize, palette(c).secondary).FontWeight(640).Grow(1)
-					button := iconButton(c.Key("refresh-peers"), "刷新网络设备", refreshSymbol, inlineIconSize, func() { send("refresh") }).
-						Disabled(busy || a.tailnetNode == nil && !a.preview)
-					if refreshing {
-						button.Value("刷新中")
-					}
-				})
-				if len(n.Peers) == 0 {
-					mobileMessage(c, "当前网络没有可见设备。")
+		})
+		mobilePageWithFooter(func() {
+			ui.Dynamic(func() {
+				_ = a.signals().devicesRev.Get()
+				_ = revSig.Get()
+				c := ui.Current()
+				n := a.tailnetStatus
+				busy := a.tailnetPending != ""
+				refreshing := busy && a.tailnetPending == refreshID
+				message := messageSig.Get()
+				deviceLabel := "Shioji iPhone"
+				if isTablet() {
+					deviceLabel = "Shioji iPad"
 				}
-				now := c.Now()
-				for _, peer := range n.Peers {
-					subtitle, status := peer.Address, "离线"
-					var open func()
-					if selectPeer == nil {
-						open = func() { a.openTailnetPeer(w, peer.ID) }
+				mobilePageContext(deviceLabel, "应用内节点")
+				state := map[string]string{"Running": "已连接", "Stopped": "已暂停", "Offline": "网络离线",
+					"NeedsLogin": "等待授权", "NeedsMachineAuth": "等待管理员批准", "Starting": "正在连接"}[n.State]
+				if state == "" {
+					state = "等待加入网络"
+				}
+				detail := "在浏览器完成授权后，将返回 Shioji 查看可见设备。"
+				if n.State == "NeedsMachineAuth" {
+					detail = "网络管理员批准这台设备后即可连接。"
+				} else if n.Authorizing {
+					detail = "在浏览器授权后，返回 Shioji 查看连接状态。"
+				} else if n.Address != "" {
+					detail = strings.Trim(n.Network+" · "+n.Hostname, " ·")
+				}
+				remoteStatus(networkSymbol, state, detail)
+				if selectPeer == nil {
+					mobileMetadataField("Tailnet 地址", n.Address, "复制本机 Tailnet 地址")
+				}
+				if n.State == "Running" || n.State == "Stopped" {
+					activeSig := ui.NewSignal(n.State == "Running")
+					mobileToggle("保持连接", activeSig, func() {
+						if activeSig.Get() {
+							send("resume")
+						} else {
+							send("pause")
+						}
+					})
+				}
+				if n.Error != "" {
+					mobileMessage(friendlyMobileError(n.Error))
+				}
+				if message != "" {
+					mobileMessage(friendlyMobileError(message))
+				}
+				if n.State == "Running" {
+					ui.Row().Key("network-peers-heading").Style(s.MinHeight(mobileTapSize), s.Align(s.Center), s.Margin(10, 0, 0)).Children(func() {
+						oneLine("可见设备", captionTextSize, mobilePalette.secondary).Style(s.FontWeight(640), s.Grow(1))
+						button := iconButton("刷新网络设备", refreshSymbol, inlineIconSize, func() { send("refresh") }).Key("refresh-peers").
+							Disabled(busy || a.tailnetNode == nil && !a.preview)
+						if refreshing {
+							button.Value("刷新中")
+						}
+					})
+					if len(n.Peers) == 0 {
+						mobileMessage("当前网络没有可见设备。")
 					}
-					if peer.Online {
-						status = "在线"
-						if selectPeer != nil {
-							open = func() {
-								if current, allowed := a.currentTailnetPeer(peer.ID); allowed {
-									selectPeer(current)
-									w.Pop()
+					now := c.Now()
+					for _, peer := range n.Peers {
+						peer := peer
+						subtitle, status := peer.Address, "离线"
+						var open func()
+						if selectPeer == nil {
+							open = func() { a.openTailnetPeer(w, peer.ID) }
+						}
+						if peer.Online {
+							status = "在线"
+							if selectPeer != nil {
+								open = func() {
+									if current, allowed := a.currentTailnetPeer(peer.ID); allowed {
+										selectPeer(current)
+										w.Pop()
+									}
 								}
 							}
 						}
+						observed := mobileclient.TailnetPeerObservation(peer, true, now)
+						if observed.Current {
+							status = observed.Latency
+							subtitle += " · " + observed.Path
+						} else if observed.Measured {
+							subtitle += " · " + observed.Latency
+						}
+						mobileDetailRow(peer.Name, subtitle, peer.Name, deviceSymbol, open, func() {
+							label(status, captionTextSize, mobilePalette.secondary).PassThrough(true)
+						}).Key("peer-" + peer.ID).Value(subtitle + "，" + status)
 					}
-					observed := mobileclient.TailnetPeerObservation(peer, true, now)
-					if observed.Current {
-						status = observed.Latency
-						subtitle += " · " + observed.Path
-					} else if observed.Measured {
-						subtitle += " · " + observed.Latency
-					}
-					mobileDetailRow(c.Key(peer.ID), peer.Name, subtitle, peer.Name, deviceSymbol, open, func() {
-						label(c, status, captionTextSize, palette(c).secondary).PassThrough()
-					}).Value(subtitle + "，" + status)
 				}
-			}
+			})
 		}, func() {
-			switch {
-			case busy && !refreshing:
-				ui.Row(c.Key("tailnet-busy")).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Spinner(c).Size(15, 15).TextColor(palette(c).secondary)
-					label(c, "正在准备授权…", controlTextSize, palette(c).secondary).Role(ui.RoleStatus)
-				})
-			case n.Authorizing:
-				if n.AuthURL == "" && n.State != "NeedsMachineAuth" {
-					ui.Row(c.Key("tailnet-auth-loading")).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(8).Children(func() {
-						ui.Spinner(c).Size(15, 15).TextColor(palette(c).secondary)
-						label(c, "正在获取授权链接…", controlTextSize, palette(c).secondary).Role(ui.RoleStatus)
+			ui.Dynamic(func() {
+				_ = a.signals().devicesRev.Get()
+				_ = revSig.Get()
+				n := a.tailnetStatus
+				busy := a.tailnetPending != ""
+				refreshing := busy && a.tailnetPending == refreshID
+				switch {
+				case busy && !refreshing:
+					ui.Row().Key("tailnet-busy").Style(s.MinHeight(mobileTapSize), s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Spinner().Style(s.Width(15), s.Height(15), s.TextColor(mobilePalette.secondary))
+						label("正在准备授权…", controlTextSize, mobilePalette.secondary).Role(ui.RoleStatus)
 					})
-				} else if n.AuthURL != "" && n.State != "NeedsMachineAuth" {
-					primaryAction(c, "在浏览器授权", func() {
-						current := a.tailnetStatus
-						if current.OperationID != n.OperationID || !current.Authorizing || current.AuthURL == "" || a.tailnetPending != "" {
-							return
-						}
-						if err := mygo.Shell.OpenExternal(current.AuthURL); err != nil {
-							message = "无法打开授权页面"
-							w.Invalidate()
-						}
-					})
-				}
-				action(c, "取消加入", func() { send("cancel") }).Disabled(a.tailnetNode == nil)
-			case n.State == "Running" || n.State == "Stopped":
-				secondaryAction(c, "退出当前 Tailnet", func() {
-					go func() {
-						result, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: w, Type: mygo.MessageWarning,
-							Message: "退出 Tailnet？", Detail: "通过 Tailnet 建立的连接会断开。重新加入时需要授权。",
-							Buttons: []string{"取消", "退出网络"}, DestructiveButtons: []int{1}})
-						mygo.RunOnMain(func() {
-							if err == nil && result.Button == 1 && a.pageCurrent(w) &&
-								(a.tailnetStatus.State == "Running" || a.tailnetStatus.State == "Stopped") {
-								send("logout")
+				case n.Authorizing:
+					if n.AuthURL == "" && n.State != "NeedsMachineAuth" {
+						ui.Row().Key("tailnet-auth-loading").Style(s.MinHeight(mobileTapSize), s.Align(s.Center), s.Gap(8)).Children(func() {
+							ui.Spinner().Style(s.Width(15), s.Height(15), s.TextColor(mobilePalette.secondary))
+							label("正在获取授权链接…", controlTextSize, mobilePalette.secondary).Role(ui.RoleStatus)
+						})
+					} else if n.AuthURL != "" && n.State != "NeedsMachineAuth" {
+						primaryAction("在浏览器授权", func() {
+							current := a.tailnetStatus
+							if current.OperationID != n.OperationID || !current.Authorizing || current.AuthURL == "" || a.tailnetPending != "" {
+								return
+							}
+							if err := mygo.Shell.OpenExternal(current.AuthURL); err != nil {
+								messageSig.Set("无法打开授权页面")
 							}
 						})
-					}()
-				}).Disabled(a.tailnetNode == nil)
-			case n.State == "Offline" && a.tailnetNode == nil:
-				primaryAction(c, "重新启动节点", a.startTailnet)
-			case n.State == "Offline":
-				primaryAction(c, "恢复连接", func() { send("resume") }).Disabled(a.tailnetNode == nil)
-			case n.State == "Starting" || n.State == "NeedsMachineAuth":
-				action(c, "暂停连接", func() { send("pause") }).Disabled(a.tailnetNode == nil)
-			default:
-				primaryAction(c, "在浏览器授权", func() {
-					if a.tailnetNode == nil {
-						return
 					}
-					prefs := mygo.Secrets.Service("ai.shioji.mobile")
-					key, err := prefs.Get("tailnet-identity-key")
-					clear(key)
-					if errors.Is(err, mygo.ErrSecretNotFound) {
-						key := make([]byte, 32)
-						if _, err := rand.Read(key); err != nil {
-							message = "无法生成节点密钥"
+					action("取消加入", func() { send("cancel") }).Disabled(a.tailnetNode == nil)
+				case n.State == "Running" || n.State == "Stopped":
+					secondaryAction("退出当前 Tailnet", func() {
+						go func() {
+							result, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: w, Type: mygo.MessageWarning,
+								Message: "退出 Tailnet？", Detail: "通过 Tailnet 建立的连接会断开。重新加入时需要授权。",
+								Buttons: []string{"取消", "退出网络"}, DestructiveButtons: []int{1}})
+							a.post(func() {
+								if err == nil && result.Button == 1 && a.pageCurrent(w) &&
+									(a.tailnetStatus.State == "Running" || a.tailnetStatus.State == "Stopped") {
+									send("logout")
+								}
+							})
+						}()
+					}).Disabled(a.tailnetNode == nil)
+				case n.State == "Offline" && a.tailnetNode == nil:
+					primaryAction("重新启动节点", a.startTailnet)
+				case n.State == "Offline":
+					primaryAction("恢复连接", func() { send("resume") }).Disabled(a.tailnetNode == nil)
+				case n.State == "Starting" || n.State == "NeedsMachineAuth":
+					action("暂停连接", func() { send("pause") }).Disabled(a.tailnetNode == nil)
+				default:
+					primaryAction("在浏览器授权", func() {
+						if a.tailnetNode == nil {
 							return
 						}
-						err = prefs.Set("tailnet-identity-key", key)
+						prefs := mygo.Secrets.Service("ai.shioji.mobile")
+						key, err := prefs.Get("tailnet-identity-key")
 						clear(key)
-						if err != nil {
-							message = "无法保存节点密钥"
+						if errors.Is(err, mygo.ErrSecretNotFound) {
+							key := make([]byte, 32)
+							if _, err := rand.Read(key); err != nil {
+								messageSig.Set("无法生成节点密钥")
+								return
+							}
+							err = prefs.Set("tailnet-identity-key", key)
+							clear(key)
+							if err != nil {
+								messageSig.Set("无法保存节点密钥")
+								return
+							}
+						} else if err != nil {
+							messageSig.Set("无法读取节点密钥")
 							return
 						}
-					} else if err != nil {
-						message = "无法读取节点密钥"
-						return
-					}
-					send("join")
-				}).Disabled(a.tailnetNode == nil && !a.preview)
-			}
+						send("join")
+					}).Disabled(a.tailnetNode == nil && !a.preview)
+				}
+			})
 		})
 	})
 	a.pushNative(parent, w)
 }
 
 func (a *mobileApp) openPair(parent *mygo.Window, draft mobileclient.Endpoint) {
-	host, port, _ := net.SplitHostPort(draft.Address)
+	initialHost, initialPort, _ := net.SplitHostPort(draft.Address)
 	directHost := ""
 	if draft.TailnetPeerID == "" {
-		directHost = host
+		directHost = initialHost
 	}
-	if port == "" {
-		port = "22"
+	if initialPort == "" {
+		initialPort = "22"
 	}
 	if draft.WorkerPath == "" {
 		draft.WorkerPath = mobileclient.DefaultWorkerPath
 	}
-	message := ""
-	editingWorkerPath := draft.WorkerPath != mobileclient.DefaultWorkerPath
+	hostSig := ui.NewSignal(initialHost)
+	portSig := ui.NewSignal(initialPort)
+	userSig := ui.NewSignal(draft.User)
+	workerPathSig := ui.NewSignal(draft.WorkerPath)
+	tailnetPeerSig := ui.NewSignal(draft.TailnetPeerID)
+	messageSig := ui.NewSignal("")
+	editingWorkerPathSig := ui.NewSignal(draft.WorkerPath != mobileclient.DefaultWorkerPath)
 	var w *mygo.Window
 	check := func() {
 		in := draft
-		address, service := strings.TrimSpace(host), strings.TrimSpace(port)
+		in.TailnetPeerID = tailnetPeerSig.Get()
+		address, service := strings.TrimSpace(hostSig.Get()), strings.TrimSpace(portSig.Get())
 		in.Address = net.JoinHostPort(address, service)
-		in.User, in.WorkerPath = strings.TrimSpace(in.User), strings.TrimSpace(in.WorkerPath)
+		in.User, in.WorkerPath = strings.TrimSpace(userSig.Get()), strings.TrimSpace(workerPathSig.Get())
 		n, _ := strconv.Atoi(service)
 		if address == "" || in.User == "" || n < 1 || n > 65535 {
-			message = "请填写主机、端口和 SSH 用户名"
-			w.Invalidate()
+			messageSig.Set("请填写主机、端口和 SSH 用户名")
 			return
 		}
-		message = ""
+		messageSig.Set("")
 		a.openHostVerification(w, in)
 	}
-	pairInput := func(c *ui.Context, title, placeholder string, value *string) ui.Element {
-		return formInput(c, title, placeholder, value).Capitalize(ui.CapitalizeNone).Autocorrect(false)
+	pairInput := func(title, placeholder string, value *ui.Signal[string]) *ui.TextInputElement {
+		return formInput(title, placeholder, value).Capitalize(ui.CapitalizeNone).Autocorrect(false)
 	}
-	w = a.page("添加设备", func(c *ui.Context) {
-		mobilePageWithFooter(c, func() {
-			p := palette(c)
-			transport := "直接 SSH"
-			if draft.TailnetPeerID != "" {
-				transport = "Tailnet"
-			}
-			formChoice(c, "连接方式", transport, func(m *ui.Menu) {
-				menuChoice(m, "直接 SSH", draft.TailnetPeerID == "", func() {
-					if draft.TailnetPeerID != "" {
-						draft.TailnetPeerID, host = "", directHost
-					}
-				})
-				menuChoice(m, "通过 Tailnet 连接", draft.TailnetPeerID != "", func() {
-					a.openTailnetPage(w, func(peer tailnet.Peer) {
-						if draft.TailnetPeerID == "" {
-							directHost = host
+	w = a.page("添加设备", func() {
+		mobilePageWithFooter(func() {
+			ui.Dynamic(func() {
+				peerID := tailnetPeerSig.Get()
+				transportLabel := "直接 SSH"
+				if peerID != "" {
+					transportLabel = "Tailnet"
+				}
+				formChoice("连接方式", transportLabel, func(m *ui.Menu) {
+					menuChoice(m, "直接 SSH", peerID == "", func() {
+						if tailnetPeerSig.Get() != "" {
+							tailnetPeerSig.Set("")
+							hostSig.Set(directHost)
 						}
-						draft.TailnetPeerID, host = peer.ID, peer.Address
-						w.Invalidate()
 					})
-				})
-			}).MinHeight(49)
-			if draft.TailnetPeerID == "" {
-				formRow(c, "主机", func() {
-					pairInput(c, "主机", "mac.local", &host).ReturnKey(ui.ReturnNext)
-				}).MinHeight(49)
-			} else {
-				formRow(c, "主机", func() { oneLine(c, host, 15, p.secondary).MaxWidthPercent(58) }).MinHeight(49)
-			}
-			formRow(c, "端口", func() {
-				pairInput(c, "端口", "22", &port).ReturnKey(ui.ReturnNext)
-			}).MinHeight(49)
-			formRow(c, "用户名", func() {
-				pairInput(c, "用户名", "设备上的用户名", &draft.User).ReturnKey(ui.ReturnGo).OnSubmit(check)
-			}).MinHeight(49)
-			if editingWorkerPath {
-				formRow(c, "执行服务路径", func() {
-					pairInput(c, "执行服务路径", mobileclient.DefaultWorkerPath, &draft.WorkerPath).
+					menuChoice(m, "通过 Tailnet 连接", peerID != "", func() {
+						a.openTailnetPage(w, func(peer tailnet.Peer) {
+							if tailnetPeerSig.Get() == "" {
+								directHost = hostSig.Get()
+							}
+							tailnetPeerSig.Set(peer.ID)
+							hostSig.Set(peer.Address)
+						})
+					})
+				}).Style(s.MinHeight(49))
+			})
+			ui.Dynamic(func() {
+				if tailnetPeerSig.Get() == "" {
+					formRow("主机", func() {
+						pairInput("主机", "mac.local", hostSig).ReturnKey(ui.ReturnNext)
+					}).Style(s.MinHeight(49))
+				} else {
+					formRow("主机", func() {
+						oneLineDyn(hostSig.Get, 15, mobilePalette.secondary).Style(s.MaxWidth(s.Percent(58)))
+					}).Style(s.MinHeight(49))
+				}
+			})
+			formRow("端口", func() {
+				pairInput("端口", "22", portSig).ReturnKey(ui.ReturnNext)
+			}).Style(s.MinHeight(49))
+			formRow("用户名", func() {
+				pairInput("用户名", "设备上的用户名", userSig).ReturnKey(ui.ReturnGo).OnSubmit(check)
+			}).Style(s.MinHeight(49))
+			ui.Show(editingWorkerPathSig.Get, func() {
+				formRow("执行服务路径", func() {
+					pairInput("执行服务路径", mobileclient.DefaultWorkerPath, workerPathSig).
 						ReturnKey(ui.ReturnGo).OnSubmit(check)
 				})
-			}
-			label(c, "连接前核对主机的 SSH 公钥指纹。", 13, p.secondary).Padding(10, 0)
-			if message != "" {
-				mobileMessage(c, message)
-			}
+			})
+			label("连接前核对主机的 SSH 公钥指纹。", 13, mobilePalette.secondary).Style(s.Padding(10, 0))
+			ui.Show(func() bool { return messageSig.Get() != "" }, func() {
+				labelDyn(messageSig.Get, controlTextSize, mobilePalette.secondary).Style(s.Padding(10, 0))
+			})
 		}, func() {
-			primaryAction(c, "检查连接", check)
+			primaryAction("检查连接", check)
 		})
 	})
 	mygo.SetBarItems(w, mygo.BarItem{Title: "执行服务路径", Icon: toolbarImage(moreSymbol), OnClick: func() {
-		editingWorkerPath = !editingWorkerPath
-		w.Invalidate()
+		editingWorkerPathSig.Set(!editingWorkerPathSig.Get())
 	}})
 	a.pushNative(parent, w)
 }
 
 func (a *mobileApp) openHostVerification(parent *mygo.Window, draft mobileclient.Endpoint) {
-	var key mobileclient.HostKeyInfo
-	problem := ""
-	busy := false
+	keySig := ui.NewSignal(mobileclient.HostKeyInfo{})
+	problemSig := ui.NewSignal("")
+	busySig := ui.NewSignal(false)
 	var w *mygo.Window
 	route := a.routeDial()
 	scan := func() {
-		if busy {
+		if busySig.Get() {
 			return
 		}
 		if a.preview {
-			key = mobileclient.HostKeyInfo{Fingerprint: "SHA256:mS6bQ1EiR4uJvWRbUZYqASfMJgzeoLaM98ib5qEqOg8", Type: "ssh-ed25519"}
-			w.Invalidate()
+			keySig.Set(mobileclient.HostKeyInfo{Fingerprint: "SHA256:mS6bQ1EiR4uJvWRbUZYqASfMJgzeoLaM98ib5qEqOg8", Type: "ssh-ed25519"})
 			return
 		}
-		busy, problem = true, ""
-		w.Invalidate()
+		busySig.Set(true)
+		problemSig.Set("")
 		go func(in mobileclient.Endpoint) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			value, err := in.InspectHostKey(ctx, route)
-			mygo.RunOnMain(func() {
+			a.post(func() {
 				if !a.windows[w] {
 					return
 				}
-				busy = false
+				busySig.Set(false)
 				if err != nil {
-					problem = err.Error()
-					key = mobileclient.HostKeyInfo{}
+					problemSig.Set(err.Error())
+					keySig.Set(mobileclient.HostKeyInfo{})
 				} else {
-					key = value
+					keySig.Set(value)
 				}
-				w.Invalidate()
 			})
 		}(draft)
 	}
 	proceed := func() {
-		if busy || key.Fingerprint == "" {
+		key := keySig.Get()
+		if busySig.Get() || key.Fingerprint == "" {
 			return
 		}
 		in := draft
 		in.HostFingerprint = key.Fingerprint
 		if err := in.Validate(); err != nil {
-			problem = err.Error()
-			w.Invalidate()
+			problemSig.Set(err.Error())
 			return
 		}
-		problem = ""
+		problemSig.Set("")
 		a.openSSHCredentials(w, in, key.Type)
 	}
-	w = a.page("核对主机身份", func(c *ui.Context) {
-		mobilePageWithFooter(c, func() {
-			p := palette(c)
-			mobileDetailRow(c, "主机", "", "主机", deviceSymbol, nil, func() {
-				oneLine(c, draft.Address, 11.5, p.secondary).Font("monospace").MaxWidthPercent(64)
+	w = a.page("核对主机身份", func() {
+		a.capturePost()
+		mobilePageWithFooter(func() {
+			mobileDetailRow("主机", "", "主机", deviceSymbol, nil, func() {
+				oneLine(draft.Address, 11.5, mobilePalette.secondary).Style(s.Font("monospace"), s.MaxWidth(s.Percent(64)))
 			})
-			keyType := "—"
-			if key.Type != "" {
-				keyType = strings.ToUpper(strings.TrimPrefix(key.Type, "ssh-"))
-			}
-			mobileRow(c, "密钥类型", "", keyType, permissionSymbol, nil)
-			label(c, "在目标 Mac 上核对 SSH 主机指纹，一致后点击「信任并继续」。", 13, p.secondary).Padding(10, 0, 18)
-			if key.Fingerprint != "" {
-				label(c, key.Fingerprint, 13, p.ink).Font("monospace").Selectable().
-					Padding(10, 12).Radius(10).Background(p.inset)
-				action(c, "复制核对命令", func() {
-					copyTextWithFeedback(c, "copy-host-verify-cmd", `for file in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$file" -E sha256; done`, "已复制核对命令")
-				})
-			}
-			if busy {
-				mobileMessage(c, "正在检查连接…")
-			}
-			if problem != "" {
-				mobileMessage(c, problem)
-			}
-			if !busy && key.Fingerprint == "" {
-				action(c, "重新读取指纹", scan)
-			}
+			ui.Dynamic(func() {
+				key := keySig.Get()
+				busy := busySig.Get()
+				problem := problemSig.Get()
+				keyType := "—"
+				if key.Type != "" {
+					keyType = strings.ToUpper(strings.TrimPrefix(key.Type, "ssh-"))
+				}
+				mobileRow("密钥类型", "", keyType, permissionSymbol, nil)
+				label("在目标 Mac 上核对 SSH 主机指纹，一致后点击「信任并继续」。", 13, mobilePalette.secondary).Style(s.Padding(10, 0, 18))
+				if key.Fingerprint != "" {
+					label(key.Fingerprint, 13, mobilePalette.ink).Style(s.Font("monospace"), s.Padding(10, 12), s.Radius(10), s.Background(mobilePalette.inset)).Selectable()
+					action("复制核对命令", func() {
+						copyTextWithFeedback("copy-host-verify-cmd", `for file in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$file" -E sha256; done`, "已复制核对命令")
+					})
+				}
+				if busy {
+					mobileMessage("正在检查连接…")
+				}
+				if problem != "" {
+					mobileMessage(problem)
+				}
+				if !busy && key.Fingerprint == "" {
+					action("重新读取指纹", scan)
+				}
+			})
 		}, func() {
-			ui.Column(c).Gap(8).Children(func() {
-				primaryAction(c, "信任并继续", proceed).Disabled(busy || key.Fingerprint == "")
-				secondaryAction(c, "取消", func() { w.Pop() })
+			ui.Column().Style(s.Gap(8)).Children(func() {
+				primaryAction("信任并继续", proceed).Disabled(func() bool { return busySig.Get() || keySig.Get().Fingerprint == "" })
+				secondaryAction("取消", func() { w.Pop() })
 			})
 		})
 	})

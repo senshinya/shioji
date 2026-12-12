@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -115,21 +116,36 @@ func moveMobileRow[T comparable](rows []T, from, to T) []T {
 	return slices.Insert(moved, last, from)
 }
 
-func mobileOrderDrop[T comparable](c *ui.Context, row ui.Element, target T, move func(T)) {
-	if source, over := ui.DragOver[T](row); over && source != target {
-		row.Background(palette(c).selected)
-	}
-	if source, dropped := ui.Drop[T](row); dropped && source != target {
-		move(source)
-	}
+func mobileOrderDrop[T comparable](row ui.Element, target T, move func(T)) {
+	overSig := ui.NewSignal(false)
+	row.Style(s.Dynamic(func() s.Attr {
+		if overSig.Get() {
+			return s.Background(mobilePalette.selected)
+		}
+		return s.Of()
+	}))
+	row.OnDragOver(func(source T, over bool) {
+		overSig.Set(over && source != target)
+	})
+	row.OnDrop(func(source T, _ ui.Point) {
+		overSig.Set(false)
+		if source != target {
+			move(source)
+		}
+	})
 }
 
-func mobileOrderGrip[T comparable](c *ui.Context, title string, source T) ui.Element {
-	grip := iconButton(c, title, reorderGripSymbol, 14, nil).KeepFocus().Drag(source).Cursor(ui.CursorGrab)
-	if grip.Dragging() {
-		grip.Opacity(.4)
-	}
-	return grip
+func mobileOrderGrip[T comparable](title string, source T) ui.Element {
+	dragging := ui.NewSignal(false)
+	return iconButton(title, reorderGripSymbol, 14, nil).KeepFocus().Drag(source).OnDragging(dragging.Set).Style(
+		s.Cursor(s.CursorGrab),
+		ui.LiveOpacity(func() float32 {
+			if dragging.Get() {
+				return .4
+			}
+			return 1
+		}),
+	)
 }
 
 func (a *mobileApp) moveWorkspace(from, to mobileclient.WorkspaceLocation) {

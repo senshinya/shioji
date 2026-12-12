@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -23,11 +24,33 @@ type mobileSideChatState struct {
 	open          bool
 	collapsed     bool
 	draft         string
+	draftSig      *ui.Signal[string]
 	busy          bool
 	err           string
 	messages      []protocol.SideChatMessage
-	scroll        ui.ScrollState
+	scroll        *ui.ScrollState
 	lastScrollSig int
+}
+
+func (st *mobileSideChatState) scrollState() *ui.ScrollState {
+	if st.scroll == nil {
+		st.scroll = ui.NewScrollState()
+	}
+	return st.scroll
+}
+
+func (st *mobileSideChatState) draftSignal() *ui.Signal[string] {
+	if st.draftSig == nil {
+		st.draftSig = ui.NewSignal(st.draft)
+	}
+	return st.draftSig
+}
+
+func (st *mobileSideChatState) setDraft(text string) {
+	st.draft = text
+	if st.draftSig != nil {
+		st.draftSig.Set(text)
+	}
 }
 
 func (a *mobileApp) sideChatFor(sid string) *mobileSideChatState {
@@ -51,10 +74,11 @@ func (a *mobileApp) openSideChat(sid, initialQuestion string) {
 	st.open = true
 	st.collapsed = false
 	if q := strings.TrimSpace(initialQuestion); q != "" {
-		st.draft = q
+		st.setDraft(q)
 		a.sendSideChat(sid)
 		return
 	}
+	a.bump(a.signals().overlayRev)
 	a.refresh()
 }
 
@@ -66,7 +90,7 @@ func (a *mobileApp) sendSideChat(sid string) {
 	}
 	history := slices.Clone(st.messages)
 	st.messages = append(st.messages, protocol.SideChatMessage{Role: "user", Text: q})
-	st.draft = ""
+	st.setDraft("")
 	st.err = ""
 	if a.preview {
 		st.messages = append(st.messages, protocol.SideChatMessage{
@@ -125,188 +149,276 @@ func (a *mobileApp) sendSideChat(sid string) {
 // directly above the message composer, aligned with Shioji iOS's clean floating
 // monochrome chrome: pure white surface in light mode without nested gray fills,
 // compact 34pt header, native Markdown replies, and a slim 38pt integrated input.
-func (a *mobileApp) mobileSideChatPanel(c *ui.Context, sid string) {
+func (a *mobileApp) mobileSideChatPanel(sid string) {
 	if sid == "" {
 		return
 	}
 	root := a.splitRoot()
-	st := root.sideChats[sid]
-	present := st != nil && st.open
-	shell := ui.Column(c.Key("mobile-side-chat-presence:" + sid)).FillWidth().Clip().Shrink(0)
-	retained := ui.Local(shell, "state", func() *mobileSideChatState { return nil })
-	if present {
-		*retained = st
+	var retained *mobileSideChatState
+	visibleFn := func() bool {
+		_ = a.signals().overlayRev.Get()
+		st := root.sideChats[sid]
+		if st != nil && st.open {
+			retained = st
+			return true
+		}
+		return false
 	}
-	mobilePanelPresence(c, shell, present, mobileReplyFade, func(c *ui.Context) {
-		st := *retained
-		if st == nil {
-			return
-		}
-		p := palette(c)
-		dark := c.Theme().Dark
-		surfaceBg := p.canvas
-		bubbleBg := p.panel
-		borderCol := p.line
-		if dark {
-			surfaceBg = p.panel
-			bubbleBg = p.inset
-			borderCol = p.floatingEdge
-		}
+	shell := ui.Column().Key("mobile-side-chat-presence:"+sid).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
+	mobilePanelPresenceReactive(shell, visibleFn, mobileReplyFade, func() {
+		c := ui.Current()
+		surfaceBg := style.LightDark(lightColors.canvas, darkColors.panel)
+		bubbleBg := style.LightDark(lightColors.panel, darkColors.inset)
+		borderCol := style.LightDark(lightColors.line, darkColors.floatingEdge)
 
 		compactIconBtn := func(key, title string, sym *ui.SVG, symSize float32, onClick func()) {
-			btn := ui.ButtonBase(c.Key(key)).Size(28, 28).Radius(14).
-				AlignItems(ui.Center).Justify(ui.Center).
+			btn := ui.ButtonBase().Key(key).Style(style.Width(28), style.Height(28), style.Radius(14), style.Align(style.Center), style.Justify(style.Center)).
 				Role(ui.RoleButton).Label(title).OnClick(func() {
 				mygo.Haptics.Light()
 				onClick()
 			})
 			applyButtonPress(btn)
 			btn.Children(func() {
-				ui.Icon(c, sym).Size(symSize, symSize).TextColor(p.secondary).PassThrough()
+				ui.Icon(sym).Style(style.Width(symSize), style.Height(symSize), style.TextColor(mobilePalette.secondary)).PassThrough(true)
 			})
 		}
 
-		panel := ui.Column(c.Key("mobile-side-chat:"+sid)).FillWidth().Radius(18).
-			Background(surfaceBg).Border(1, borderCol).
-			Shadow(0, 2, 10, 0, p.floatingShadow).Clip().Shrink(0)
+		panel := ui.Column().Key("mobile-side-chat:"+sid).Style(
+			style.Width(style.Fill),
+			style.Radius(18),
+			style.Background(surfaceBg),
+			style.BorderWidth(1),
+			style.BorderColor(borderCol),
+			style.Shadow(func() style.BoxShadow {
+				return style.BoxShadow{X: 0, Y: 2, Blur: 10, Spread: 0, Color: palette().floatingShadow}
+			}),
+			style.Overflow(style.Clip),
+			style.NoShrink(true),
+		)
 		panel.Children(func() {
-			// Compact 34pt header
-			ui.Row(c.Key("sc-head")).FillWidth().Height(34).Padding(0, 6, 0, 12).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, sideChatSymbol).Size(13, 13).TextColor(p.secondary).PassThrough()
-				oneLine(c, "旁聊", 13, p.ink).FontWeight(600)
-				oneLine(c, "/btw", 11, p.secondary).Font("monospace")
-				if st.collapsed && len(st.messages) > 0 {
-					rounds := (len(st.messages) + 1) / 2
-					oneLine(c, fmt.Sprintf("· %d 轮", rounds), 11.5, p.secondary)
+			initialAngle := float32(0)
+			if retained != nil && retained.collapsed {
+				initialAngle = 180
+			}
+			chevAnim := ui.NewAnimated(initialAngle, ui.Animation{Duration: mobileToolDisclosureDuration, Ease: ui.EaseOut})
+			ui.Watch(a.signals().overlayRev.Get, func(_, _ uint64) {
+				if retained == nil {
+					return
 				}
-				ui.Spacer(c).Grow(1)
-				if !st.collapsed && len(st.messages) > 0 && !st.busy {
-					clearBtn := ui.ButtonBase(c.Key("sc-clear")).Height(26).PaddingX(6).Radius(8).
-						AlignItems(ui.Center).Justify(ui.Center).Role(ui.RoleButton).Label("清空旁聊").OnClick(func() {
+				target := float32(0)
+				if retained.collapsed {
+					target = 180
+				}
+				if ui.Untrack(c.Preferences).ReduceMotion {
+					chevAnim.Jump(target)
+				} else {
+					chevAnim.Animate(target, ui.Animation{Duration: mobileToolDisclosureDuration, Ease: ui.EaseOut})
+				}
+			})
+
+			// Compact 34pt header
+			ui.Row().Key("sc-head").Style(style.Width(style.Fill), style.Height(34), style.Padding(0, 6, 0, 12), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Icon(sideChatSymbol).Style(style.Width(13), style.Height(13), style.TextColor(mobilePalette.secondary)).PassThrough(true)
+				oneLine("旁聊", 13, mobilePalette.ink).Style(style.FontWeight(600))
+				oneLine("/btw", 11, mobilePalette.secondary).Style(style.Font("monospace"))
+				ui.Show(func() bool {
+					_ = a.signals().overlayRev.Get()
+					return retained != nil && retained.collapsed && len(retained.messages) > 0
+				}, func() {
+					oneLineDyn(func() string {
+						_ = a.signals().overlayRev.Get()
+						if retained == nil {
+							return ""
+						}
+						rounds := (len(retained.messages) + 1) / 2
+						return fmt.Sprintf("· %d 轮", rounds)
+					}, 11.5, mobilePalette.secondary)
+				})
+				ui.Spacer().Style(style.Grow(1))
+				ui.Show(func() bool {
+					_ = a.signals().overlayRev.Get()
+					return retained != nil && !retained.collapsed && len(retained.messages) > 0 && !retained.busy
+				}, func() {
+					clearBtn := ui.ButtonBase().Key("sc-clear").Style(style.Height(26), style.Padding(0, 6, 0, 6), style.Radius(8), style.Align(style.Center), style.Justify(style.Center)).Role(ui.RoleButton).Label("清空旁聊").OnClick(func() {
+						if retained == nil {
+							return
+						}
 						mygo.Haptics.Light()
-						st.messages = nil
-						st.err = ""
-						a.refresh()
+						retained.messages = nil
+						retained.err = ""
+						a.bump(a.signals().overlayRev)
 					})
 					applyButtonPress(clearBtn)
 					clearBtn.Children(func() {
-						oneLine(c, "清空", 12, p.secondary).PassThrough()
+						oneLine("清空", 12, mobilePalette.secondary).PassThrough(true)
 					})
-				}
-				foldLabel := "收起旁聊"
-				targetAngle := float32(0)
-				if st.collapsed {
-					foldLabel = "展开旁聊"
-					targetAngle = 180
-				}
-				foldBtn := ui.ButtonBase(c.Key("sc-fold")).Size(28, 28).Radius(14).
-					AlignItems(ui.Center).Justify(ui.Center).
-					Role(ui.RoleButton).Label(foldLabel).OnClick(func() {
-					mygo.Haptics.Light()
-					st.collapsed = !st.collapsed
-					a.refresh()
 				})
-				angle := foldBtn.AnimateTo("sc-chev", targetAngle, ui.Animation{Duration: mobileToolDisclosureDuration, Ease: ui.EaseOut})
+				foldBtn := ui.ButtonBase().Key("sc-fold").Style(style.Width(28), style.Height(28), style.Radius(14), style.Align(style.Center), style.Justify(style.Center)).
+					Role(ui.RoleButton).Label(func() string {
+					_ = a.signals().overlayRev.Get()
+					if retained != nil && retained.collapsed {
+						return "展开旁聊"
+					}
+					return "收起旁聊"
+				}).OnClick(func() {
+					if retained == nil {
+						return
+					}
+					mygo.Haptics.Light()
+					retained.collapsed = !retained.collapsed
+					a.bump(a.signals().overlayRev)
+				})
 				applyButtonPress(foldBtn)
 				foldBtn.Children(func() {
-					ui.Icon(c, downSymbol).Size(13, 13).TextColor(p.secondary).Transform(ui.Rotation(angle)).PassThrough()
+					ui.Icon(downSymbol).Style(style.Width(13), style.Height(13), style.TextColor(mobilePalette.secondary), style.Rotate(chevAnim.Get)).PassThrough(true)
 				})
 				compactIconBtn("sc-close", "关闭旁聊", closeSymbol, 12, func() {
-					st.open = false
-					a.refresh()
+					if retained == nil {
+						return
+					}
+					retained.open = false
+					a.bump(a.signals().overlayRev)
 				})
 			})
-			mobileDisclosureBody(c.Key("sc-body-disclosure:"+sid), !st.collapsed, func(c *ui.Context) {
-				ui.Column(c.Key("sc-body-inner")).FillWidth().Children(func() {
-					ui.Row(c).FillWidth().Height(1).Background(p.line).Shrink(0)
-					// Scrollable Q&A body with native Markdown rendering
-					mdOpts := &markdown.Options{
-						WrapCode: true,
-						Theme: &markdown.Theme{
-							FontSize:     13.5 * c.Preferences().TextScale,
-							CodeFont:     a.codeFont(),
-							BlockSpacing: 0.35,
-							ItemSpacing:  0.15,
-						},
-					}
-					scrollSig := len(st.messages) * 2
-					if st.busy {
-						scrollSig++
-					}
-					if scrollSig > st.lastScrollSig {
-						st.lastScrollSig = scrollSig
-						if c.Preferences().ReduceMotion {
-							st.scroll.ScrollTo(0, 1e9, ui.Animation{})
-						} else {
-							st.scroll.ScrollTo(0, 1e9, ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut})
+			mobileDisclosureBody(func() bool {
+				_ = a.signals().overlayRev.Get()
+				return retained != nil && !retained.collapsed
+			}, func() {
+				ui.Column().Key("sc-body-inner").Style(style.Width(style.Fill)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Height(1), style.Background(mobilePalette.line), style.NoShrink(true))
+					ui.Dynamic(func() {
+						_ = a.signals().overlayRev.Get()
+						st := retained
+						if st == nil {
+							return
 						}
-					} else if scrollSig < st.lastScrollSig {
-						st.lastScrollSig = scrollSig
-					}
-					ui.Scroll(c.Key("sc-scroll")).TrackScroll(&st.scroll).FillWidth().MaxHeight(256).Padding(8, 12, 8, 12).Children(func() {
-						ui.Column(c.Key("sc-msgs")).FillWidth().Gap(8).Children(func() {
-							if len(st.messages) == 0 && !st.busy {
-								oneLine(c, "输入临时问题，随时提问", captionTextSize, p.secondary)
+						dark := c.Theme().Dark
+						mdOpts := &markdown.Options{
+							WrapCode: true,
+							Theme: &markdown.Theme{
+								FontSize:     13.5 * c.Preferences().TextScale,
+								CodeFont:     a.codeFont(),
+								BlockSpacing: 0.35,
+								ItemSpacing:  0.15,
+							},
+						}
+						scroll := st.scrollState()
+						scrollSig := len(st.messages) * 2
+						if st.busy {
+							scrollSig++
+						}
+						if scrollSig > st.lastScrollSig {
+							st.lastScrollSig = scrollSig
+							if ui.Untrack(c.Preferences).ReduceMotion {
+								scroll.ScrollTo(0, 1e9, ui.Animation{})
+							} else {
+								scroll.ScrollTo(0, 1e9, ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut})
 							}
-							for i, msg := range st.messages {
-								rowKey := fmt.Sprintf("sc-msg-%d", i)
-								if msg.Role == "user" {
-									ui.Row(c.Key(rowKey)).FillWidth().Justify(ui.End).Transition(mobileLiftFade(c, mobileReplyFade, 6)).Children(func() {
-										b := ui.Column(c.Key(rowKey+":b")).MaxWidthPercent(86).Padding(6, 10).Radius(14).Background(bubbleBg)
-										if !dark {
-											b.Border(0.5, p.line)
-										}
-										b.Children(func() {
-											label(c, msg.Text, 13, p.ink)
+						} else if scrollSig < st.lastScrollSig {
+							st.lastScrollSig = scrollSig
+						}
+						ui.ScrollView().Key("sc-scroll").TrackScroll(scroll).Style(style.Width(style.Fill), style.MaxHeight(256), style.Padding(8, 12, 8, 12)).Children(func() {
+							ui.Column().Key("sc-msgs").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+								if len(st.messages) == 0 && !st.busy {
+									oneLine("输入临时问题，随时提问", captionTextSize, mobilePalette.secondary)
+								}
+								for i, msg := range st.messages {
+									rowKey := fmt.Sprintf("sc-msg-%d", i)
+									if msg.Role == "user" {
+										ui.Row().Key(rowKey).Style(style.Width(style.Fill), style.Justify(style.End), mobileLiftFadeStyle(mobileReplyFade, 6)).Children(func() {
+											b := ui.Column().Key(rowKey+":b").Style(style.MaxWidth(style.Percent(86)), style.Padding(6, 10), style.Radius(14), style.Background(bubbleBg))
+											if !dark {
+												b.Style(style.BorderWidth(0.5), style.BorderColor(mobilePalette.line))
+											}
+											b.Children(func() {
+												label(msg.Text, 13, mobilePalette.ink)
+											})
 										})
-									})
-								} else {
-									ui.Column(c.Key(rowKey)).FillWidth().Padding(1, 0).Transition(mobileLiftFade(c, mobileReplyFade, 5)).Children(func() {
-										markdown.View(c.Key(rowKey+":md"), msg.Text, mdOpts).FillWidth().Selectable()
+									} else {
+										ui.Column().Key(rowKey).Style(style.Width(style.Fill), style.Padding(1, 0), mobileLiftFadeStyle(mobileReplyFade, 5)).Children(func() {
+											segOpts := cloneMobileMarkdownOptions(mdOpts)
+											markdown.View(msg.Text, &segOpts).Key(rowKey + ":md").Style(style.Width(style.Fill)).Selectable()
+										})
+									}
+								}
+								if st.busy {
+									ui.Row().Key("sc-busy").Style(style.Gap(6), style.Align(style.Center), mobileLiftFadeStyle(160*time.Millisecond, 4)).Children(func() {
+										ui.Spinner().Style(style.Width(12), style.Height(12), style.TextColor(mobilePalette.secondary)).PassThrough(true)
+										oneLine("思考中…", captionTextSize, mobilePalette.secondary)
 									})
 								}
-							}
-							if st.busy {
-								ui.Row(c.Key("sc-busy")).Gap(6).AlignItems(ui.Center).Transition(mobileLiftFade(c, 160*time.Millisecond, 4)).Children(func() {
-									ui.Spinner(c).Size(12, 12).TextColor(p.secondary).PassThrough()
-									oneLine(c, "思考中…", captionTextSize, p.secondary)
-								})
-							}
-							if st.err != "" {
-								label(c, st.err, captionTextSize, p.warning).Transition(mobileLiftFade(c, 160*time.Millisecond, 4))
-							}
+								if st.err != "" {
+									label(st.err, captionTextSize, mobilePalette.warning).Style(mobileLiftFadeStyle(160*time.Millisecond, 4))
+								}
+							})
 						})
 					})
-					ui.Row(c).FillWidth().Height(1).Background(p.line).Shrink(0)
+					ui.Row().Style(style.Width(style.Fill), style.Height(1), style.Background(mobilePalette.line), style.NoShrink(true))
 					// Slim 38pt integrated input footer (transparent input, no nested gray fill)
-					ui.Row(c.Key("sc-input-row")).FillWidth().Height(38).Padding(0, 6, 0, 12).Gap(8).AlignItems(ui.Center).Children(func() {
-						in := ui.TextInputBase(c.Key("sc-input"), &st.draft).Placeholder("输入旁聊问题…").
-							FontSize(13.5*c.Preferences().TextScale).
-							TextColor(p.ink).PlaceholderColor(p.secondary).
-							Height(28).Padding(0, 0).Grow(1).MinWidth(0).Disabled(st.busy).Label("旁聊问题")
-						if in.Submitted() {
-							a.sendSideChat(sid)
+					ui.Dynamic(func() {
+						_ = a.signals().overlayRev.Get()
+						st := retained
+						if st == nil {
+							return
 						}
-						canSend := !st.busy && strings.TrimSpace(st.draft) != ""
-						btnBg := p.ink
-						btnFg := p.canvas
-						if !canSend {
-							btnBg = p.selected
-							btnFg = p.secondary
-						}
-						sendBtn := ui.ButtonBase(c.Key("sc-send")).Size(28, 28).Radius(14).
-							Disabled(!canSend).AlignItems(ui.Center).Justify(ui.Center).
-							Role(ui.RoleButton).Label("发送旁聊").OnClick(func() {
-							if canSend {
-								mygo.Haptics.Light()
-								a.sendSideChat(sid)
+						draftSig := st.draftSignal()
+						ui.Row().Key("sc-input-row").Style(style.Width(style.Fill), style.Height(38), style.Padding(0, 6, 0, 12), style.Gap(8), style.Align(style.Center)).Children(func() {
+							in := ui.TextInputBase(draftSig).Placeholder("输入旁聊问题…").
+								OnChange(func() { st.draft = draftSig.Peek() }).
+								OnSubmit(func() {
+									a.sendSideChat(sid)
+								})
+							in.Key("sc-input").
+								Style(
+									style.FontSize(mobileScaledSize(13.5)),
+									style.TextColor(mobilePalette.ink),
+									style.PlaceholderColor(mobilePalette.secondary),
+									style.Height(28),
+									style.Padding(0, 0),
+									style.Grow(1),
+									style.MinWidth(0),
+								).Disabled(func() bool {
+								_ = a.signals().overlayRev.Get()
+								return st.busy
+							}).Label("旁聊问题")
+							canSend := func() bool {
+								_ = a.signals().overlayRev.Get()
+								return !st.busy && strings.TrimSpace(draftSig.Get()) != ""
 							}
-						})
-						sendBtn.Background(sendBtn.AnimateColor("sc-send-bg", btnBg, mobileNonMotion(140*time.Millisecond)))
-						fg := sendBtn.AnimateColor("sc-send-fg", btnFg, mobileNonMotion(140*time.Millisecond))
-						applyButtonPress(sendBtn)
-						sendBtn.Children(func() {
-							ui.Icon(c, sendSymbol).Size(13, 13).TextColor(fg).PassThrough()
+							sendBtn := ui.ButtonBase().Key("sc-send").Style(
+								style.Width(28),
+								style.Height(28),
+								style.Radius(14),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Background(func() style.Color {
+									if canSend() {
+										return mobilePalette.ink
+									}
+									return mobilePalette.selected
+								}),
+								ui.Animate(&ui.Transition{Animation: mobileNonMotion(140 * time.Millisecond), Colors: true}),
+							).Disabled(func() bool { return !canSend() }).
+								Role(ui.RoleButton).Label("发送旁聊").OnClick(func() {
+								if canSend() {
+									mygo.Haptics.Light()
+									a.sendSideChat(sid)
+								}
+							})
+							applyButtonPress(sendBtn)
+							sendBtn.Children(func() {
+								ui.Icon(sendSymbol).Style(
+									style.Width(13),
+									style.Height(13),
+									style.TextColor(func() style.Color {
+										if canSend() {
+											return mobilePalette.canvas
+										}
+										return mobilePalette.secondary
+									}),
+									ui.Animate(&ui.Transition{Animation: mobileNonMotion(140 * time.Millisecond), Colors: true}),
+								).PassThrough(true)
+							})
 						})
 					})
 				})
@@ -355,7 +467,7 @@ func (a *mobileApp) locateDraftQuote(parent *mygo.Window, sessionID, sourcePath 
 	a.openConversationFrom(parent, sessionID, jump)
 }
 
-func (a *mobileApp) draftQuoteLabel(c *ui.Context, parent *mygo.Window, editor *mobileDraftEditor, entry app.DraftAttachment) {
+func (a *mobileApp) draftQuoteLabel(parent *mygo.Window, editor *mobileDraftEditor, entry app.DraftAttachment) {
 	status := ""
 	if legacyMobileQuote(entry.Attachment) {
 		status = "需重新引用"
@@ -367,106 +479,131 @@ func (a *mobileApp) draftQuoteLabel(c *ui.Context, parent *mygo.Window, editor *
 			status = "上传失败"
 		}
 	}
-	button := ui.ButtonBase(c).Grow(1).MinWidth(0).MinHeight(28).KeepFocus().
+	button := ui.ButtonBase().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(28)).KeepFocus().
 		Label("定位引用原文").OnClick(func() {
 		a.locateDraftQuote(parent, editor.target.session, entry.Attachment.SourcePath)
 	})
 	button.Children(func() {
-		oneLine(c, entry.Attachment.Name, 12.5, palette(c).ink).Grow(1).MinWidth(0).Ellipsis("…")
+		oneLine(entry.Attachment.Name, 12.5, mobilePalette.ink).Style(style.Grow(1), style.MinWidth(0), style.Ellipsis("…"))
 		if status != "" {
-			oneLine(c, status, captionTextSize, palette(c).secondary)
+			oneLine(status, captionTextSize, mobilePalette.secondary)
 		}
 	})
 	if canRetryDraftAttachment(entry, editor.target) && a.model.Connected && a.draftAttachmentUploads[draftUploadKey(editor.target, entry.Attachment.ID)] == nil {
-		action(c.Key("retry"), "重试", func() { a.uploadDraftAttachment(editor.target, entry.Attachment) }).KeepFocus()
+		action("重试", func() { a.uploadDraftAttachment(editor.target, entry.Attachment) }).KeepFocus()
 	}
 }
 
 // mobileQuoteTray renders staged reply/selection quotes right above the
 // composer. Single quote displays inline with a left accent bar; multiple
 // quotes collapse into a compact multi-quote tray with expand/collapse/clear.
-func (a *mobileApp) mobileQuoteTray(c *ui.Context, parent *mygo.Window, editor *mobileDraftEditor) {
-	m, target := a.model, editor.target
-	var quotes []app.DraftAttachment
-	for _, entry := range editor.VisibleAttachments(m, target.key) {
-		if isMobileSelectionQuote(entry.Attachment) {
-			quotes = append(quotes, entry)
+func (a *mobileApp) mobileQuoteTray(parent *mygo.Window, editor *mobileDraftEditor) {
+	target := editor.target
+	var retained []app.DraftAttachment
+	currentQuotes := func() []app.DraftAttachment {
+		_ = a.signals().composerRev.Get()
+		var quotes []app.DraftAttachment
+		for _, entry := range editor.VisibleAttachments(a.model, target.key) {
+			if isMobileSelectionQuote(entry.Attachment) {
+				quotes = append(quotes, entry)
+			}
 		}
-	}
-	present := len(quotes) > 0
-	shell := ui.Column(c.Key("mobile-quote-tray-presence:" + target.key)).FillWidth().Clip().Shrink(0)
-	retained := ui.Local(shell, "quotes", func() []app.DraftAttachment { return nil })
-	if present {
-		*retained = quotes
-	}
-	mobilePanelPresence(c, shell, present, mobileReplyFade, func(c *ui.Context) {
-		quotes := *retained
-		if len(quotes) == 0 {
-			return
+		if len(quotes) > 0 {
+			retained = quotes
 		}
+		return quotes
+	}
+	shell := ui.Column().Key("mobile-quote-tray-presence:"+target.key).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
+	mobilePanelPresenceReactive(shell, func() bool { return len(currentQuotes()) > 0 }, mobileReplyFade, func() {
 		root := a.splitRoot()
 		if root.quoteTrayExpanded == nil {
 			root.quoteTrayExpanded = map[string]bool{}
 		}
-		expanded := root.quoteTrayExpanded[target.key]
-		p := palette(c)
-		accent := p.ink.Alpha(0.32)
-
-		ui.Column(c.Key("mobile-quote-tray:"+target.key)).FillWidth().Radius(12).
-			Background(p.panel).Border(1, p.line).Padding(8, 10).Gap(6).Shrink(0).Children(func() {
-			if len(quotes) == 1 {
-				q := quotes[0]
-				ui.Row(c.Key("quote-single")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Column(c).Width(2.5).Height(26).Radius(2).Background(accent).Shrink(0)
-					ui.Column(c.Key("quote-single-text")).Grow(1).MinWidth(0).Gap(1).Children(func() {
-						oneLine(c, "引用回复片段", 11, p.secondary)
-						a.draftQuoteLabel(c.Key("quote-single-link"), parent, editor, q)
-					})
-					iconButton(c.Key("quote-single-remove"), "移除引用", closeSymbol, 12, func() {
-						a.removeDraftAttachment(parent, editor, q)
-					}).MinWidth(30).MinHeight(30).KeepFocus()
-				})
+		accent := style.LightDark(lightColors.ink.Alpha(0.32), darkColors.ink.Alpha(0.32))
+		ui.Dynamic(func() {
+			quotes := currentQuotes()
+			if len(quotes) == 0 {
+				quotes = retained
+			}
+			if len(quotes) == 0 {
 				return
 			}
-			// Multi-quote tray header
-			ui.Row(c.Key("quote-multi-head")).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, quoteSymbol).Size(13, 13).TextColor(p.secondary).PassThrough()
-				oneLine(c, fmt.Sprintf("已引用 %d 段内容", len(quotes)), 12.5, p.ink).FontWeight(500)
-				ui.Spacer(c).Grow(1)
-				toggleLabel := "展开"
-				if expanded {
-					toggleLabel = "收起"
-				}
-				action(c.Key("quote-toggle"), toggleLabel, func() {
-					root.quoteTrayExpanded[target.key] = !expanded
-					a.refresh()
-				}).PaddingX(6).MinHeight(28).KeepFocus()
-				action(c.Key("quote-clear"), "清空", func() {
-					for _, q := range quotes {
-						a.removeDraftAttachment(parent, editor, q)
-					}
-				}).PaddingX(6).MinHeight(28).KeepFocus()
-			})
-			mobileDisclosureBody(c.Key("quote-collapsed-disclosure:"+target.key), !expanded, func(c *ui.Context) {
-				latest := quotes[len(quotes)-1]
-				ui.Row(c.Key("quote-collapsed-preview")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Column(c).Width(2.5).Height(18).Radius(2).Background(accent).Shrink(0)
-					oneLine(c, latest.Attachment.Name, 12.5, p.secondary).Grow(1).MinWidth(0).Ellipsis("…")
-				})
-			})
-			mobileDisclosureBody(c.Key("quote-multi-disclosure:"+target.key), expanded, func(c *ui.Context) {
-				ui.Column(c.Key("quote-multi-list")).FillWidth().Gap(6).Children(func() {
-					for idx, q := range quotes {
-						rowKey := fmt.Sprintf("quote-item-%d", idx)
-						ui.Row(c.Key(rowKey)).FillWidth().Gap(8).Padding(5, 8).Radius(8).Background(p.inset).
-							AlignItems(ui.Center).Transition(mobilePanelTransition).Children(func() {
-							ui.Column(c).Width(2.5).Height(18).Radius(2).Background(accent).Shrink(0)
-							a.draftQuoteLabel(c.Key(rowKey+":link"), parent, editor, q)
-							iconButton(c.Key(rowKey+":rm"), "移除引用", closeSymbol, 11, func() {
-								a.removeDraftAttachment(parent, editor, q)
-							}).MinWidth(28).MinHeight(28).KeepFocus()
+			ui.Column().Key("mobile-quote-tray:"+target.key).Style(
+				style.Width(style.Fill),
+				style.Radius(12),
+				style.Background(mobilePalette.panel),
+				style.BorderWidth(1),
+				style.BorderColor(mobilePalette.line),
+				style.Padding(8, 10),
+				style.Gap(6),
+				style.NoShrink(true),
+			).Children(func() {
+				if len(quotes) == 1 {
+					q := quotes[0]
+					ui.Row().Key("quote-single").Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Column().Style(style.Width(2.5), style.Height(26), style.Radius(2), style.Background(accent), style.NoShrink(true))
+						ui.Column().Key("quote-single-text").Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+							oneLine("引用回复片段", 11, mobilePalette.secondary)
+							a.draftQuoteLabel(parent, editor, q)
 						})
+						iconButton("移除引用", closeSymbol, 12, func() {
+							a.removeDraftAttachment(parent, editor, q)
+						}).Style(style.MinWidth(30), style.MinHeight(30)).KeepFocus()
+					})
+					return
+				}
+				isExpanded := func() bool {
+					_ = a.signals().composerRev.Get()
+					return root.quoteTrayExpanded[target.key]
+				}
+				// Multi-quote tray header
+				ui.Row().Key("quote-multi-head").Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Icon(quoteSymbol).Style(style.Width(13), style.Height(13), style.TextColor(mobilePalette.secondary)).PassThrough(true)
+					oneLine(fmt.Sprintf("已引用 %d 段内容", len(quotes)), 12.5, mobilePalette.ink).Style(style.FontWeight(500))
+					ui.Spacer().Style(style.Grow(1))
+					toggleLabel := "展开"
+					if isExpanded() {
+						toggleLabel = "收起"
 					}
+					action(toggleLabel, func() {
+						root.quoteTrayExpanded[target.key] = !root.quoteTrayExpanded[target.key]
+						a.bump(a.signals().composerRev)
+					}).Style(style.Padding(0, 6, 0, 6), style.MinHeight(28)).KeepFocus()
+					action("清空", func() {
+						for _, q := range quotes {
+							a.removeDraftAttachment(parent, editor, q)
+						}
+					}).Style(style.Padding(0, 6, 0, 6), style.MinHeight(28)).KeepFocus()
+				})
+				mobileDisclosureBody(func() bool { return !isExpanded() }, func() {
+					latest := quotes[len(quotes)-1]
+					ui.Row().Key("quote-collapsed-preview").Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Column().Style(style.Width(2.5), style.Height(18), style.Radius(2), style.Background(accent), style.NoShrink(true))
+						oneLine(latest.Attachment.Name, 12.5, mobilePalette.secondary).Style(style.Grow(1), style.MinWidth(0), style.Ellipsis("…"))
+					})
+				})
+				mobileDisclosureBody(isExpanded, func() {
+					ui.Column().Key("quote-multi-list").Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+						for idx, q := range quotes {
+							rowKey := fmt.Sprintf("quote-item-%d", idx)
+							qCopy := q
+							ui.Row().Key(rowKey).Style(
+								style.Width(style.Fill),
+								style.Gap(8),
+								style.Padding(5, 8),
+								style.Radius(8),
+								style.Background(mobilePalette.inset),
+								style.Align(style.Center),
+								mobilePanelStyle,
+							).Children(func() {
+								ui.Column().Style(style.Width(2.5), style.Height(18), style.Radius(2), style.Background(accent), style.NoShrink(true))
+								a.draftQuoteLabel(parent, editor, qCopy)
+								iconButton("移除引用", closeSymbol, 11, func() {
+									a.removeDraftAttachment(parent, editor, qCopy)
+								}).Style(style.MinWidth(28), style.MinHeight(28)).KeepFocus()
+							})
+						}
+					})
 				})
 			})
 		})

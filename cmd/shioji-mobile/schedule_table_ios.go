@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
@@ -35,11 +36,12 @@ func mobileScheduleKey(task domain.Schedule) [2]string {
 }
 
 // The header and the body use identical column weights at both sizes.
-func mobileScheduleColumns(c *ui.Context, withWorkspace bool, task, owner, next, result func(*ui.Context)) {
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).PassThrough().Children(func() {
-		column := func(key string, weight float32, draw func(*ui.Context)) {
-			cell := c.Key(key)
-			ui.Column(cell).Basis(0).Grow(weight).MinWidth(0).Gap(4).PassThrough().Children(func() { draw(cell) })
+func mobileScheduleColumns(withWorkspace bool, task, owner, next, result func()) {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).PassThrough(true).Children(func() {
+		column := func(key string, weight float32, draw func()) {
+			ui.Column().Key(key).Style(s.Basis(0), s.Grow(weight), s.MinWidth(0), s.Gap(4)).PassThrough(true).Children(func() {
+				draw()
+			})
 		}
 		column("task", 1.64, task)
 		if withWorkspace {
@@ -50,76 +52,76 @@ func mobileScheduleColumns(c *ui.Context, withWorkspace bool, task, owner, next,
 	})
 }
 
-func mobileScheduleTableHeader(c *ui.Context, withWorkspace bool) {
-	p := palette(c)
-	heading := func(title string, alignRight bool) func(*ui.Context) {
-		return func(c *ui.Context) {
-			text := oneLine(c, title, captionTextSize, p.secondary)
+func mobileScheduleTableHeader(withWorkspace bool) {
+	heading := func(title string, alignRight bool) func() {
+		return func() {
+			text := oneLine(title, captionTextSize, mobilePalette.secondary)
 			if alignRight {
-				text.AlignSelf(ui.End)
+				text.Style(s.AlignSelf(s.End))
 			}
 		}
 	}
-	ui.Column(c).FillWidth().Margin(12, 0, 4).Padding(6, 6, 5).BorderWidth(0, 0, .5, 0).BorderColor(p.line).Children(func() {
-		mobileScheduleColumns(c, withWorkspace, heading("任务", false), heading("工作区", false),
+	ui.Column().Style(s.Width(s.Fill), s.BorderColor(mobilePalette.line), s.BorderWidth(0, 0, .5, 0), s.Margin(12, 0, 4, 0), s.Padding(6, 6, 5, 6)).Children(func() {
+		mobileScheduleColumns(withWorkspace, heading("任务", false), heading("工作区", false),
 			heading("下一次", false), heading("最近一次", true))
 	})
 }
 
-func drawMobileScheduleRow(c *ui.Context, row mobileScheduleTableRow, withWorkspace, selected, disabled bool, open func()) {
+func drawMobileScheduleRow(row mobileScheduleTableRow, withWorkspace, selected, disabled bool, open func()) {
 	task := row.Task
 	next, cadence := mobileScheduleTiming(row)
-	result, glyph, ink := mobileScheduleOutcome(c, task.Latest)
-	p := palette(c)
-	button := mobileButton(c, task.Name, open).FillWidth().MinHeight(max(64, mobileTapSize(c))).
-		Padding(9, 6).Radius(6).AlignItems(ui.Center).Disabled(disabled).
-		Value(strings.Join([]string{row.Workspace.Name, row.device, next, cadence, result}, "，"))
+	result, glyph, ink := mobileScheduleOutcome(task.Latest)
+	bg := s.Transparent
 	if selected {
-		button.Background(p.selected)
+		bg = mobilePalette.selected
 	}
+	button := mobileButton(task.Name, open).Key(mobileScheduleKey(task)).Style(
+		s.Width(s.Fill), s.MinHeight(max(64, mobileTapSize())), s.Padding(9, 6), s.Radius(6), s.Align(s.Center), s.Background(bg),
+	).Disabled(disabled).
+		Value(strings.Join([]string{row.Workspace.Name, row.device, next, cadence, result}, "，"))
 	if !withWorkspace {
-		rowDivider(button, p.line).Children(func() {
-			ui.Column(c.Key("card")).Grow(1).MinWidth(0).Gap(5).PassThrough().Children(func() {
-				ui.Row(c.Key("top")).FillWidth().AlignItems(ui.Center).Gap(8).PassThrough().Children(func() {
-					oneLine(c, task.Name, bodyTextSize, p.ink).Grow(1).MinWidth(0)
-					ui.Row(c.Key("outcome")).Shrink(0).Gap(4).AlignItems(ui.Baseline).PassThrough().Children(func() {
-						alignedSymbol(c, glyph, result, mobileStatusFont(c, captionTextSize), 11, ink)
-						oneLine(c, result, captionTextSize, ink).Shrink(0)
+		rowDivider(button, mobilePalette.line).Children(func() {
+			ui.Column().Key("card").Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).PassThrough(true).Children(func() {
+				ui.Row().Key("top").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).PassThrough(true).Children(func() {
+					oneLine(task.Name, bodyTextSize, mobilePalette.ink).Style(s.Grow(1), s.MinWidth(0))
+					ui.Row().Key("outcome").Style(s.NoShrink(true), s.Gap(4), s.Align(s.Baseline)).PassThrough(true).Children(func() {
+						alignedSymbol(glyph, result, mobileStatusFont(captionTextSize), 11, ink)
+						oneLine(result, captionTextSize, ink).Style(s.NoShrink(true))
 					})
 				})
-				ui.Row(c.Key("meta")).FillWidth().AlignItems(ui.Center).Gap(8).PassThrough().Children(func() {
-					oneLine(c, row.Workspace.Name+" · "+row.device, captionTextSize, p.secondary).Grow(1).MinWidth(0)
+				ui.Row().Key("meta").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).PassThrough(true).Children(func() {
+					oneLine(row.Workspace.Name+" · "+row.device, captionTextSize, mobilePalette.secondary).Style(s.Grow(1), s.MinWidth(0))
 					timing := next
 					if cadence != "" && cadence != "—" {
 						timing += " · " + cadence
 					}
-					oneLine(c, timing, captionTextSize, p.secondary).Shrink(0)
+					oneLine(timing, captionTextSize, mobilePalette.secondary).Style(s.NoShrink(true))
 				})
 			})
 		})
 		return
 	}
 	button.Children(func() {
-		text := func(c *ui.Context, title, subtitle string) {
-			oneLine(c, title, controlTextSize, p.ink).MinWidth(0)
+		text := func(title, subtitle string) {
+			oneLine(title, controlTextSize, mobilePalette.ink).Style(s.MinWidth(0))
 			if subtitle != "" {
-				oneLine(c, subtitle, captionTextSize, p.secondary).MinWidth(0)
+				oneLine(subtitle, captionTextSize, mobilePalette.secondary).Style(s.MinWidth(0))
 			}
 		}
-		mobileScheduleColumns(c, withWorkspace, func(c *ui.Context) {
+		mobileScheduleColumns(withWorkspace, func() {
 			ownership := ""
 			if !withWorkspace {
 				ownership = row.Workspace.Name + " · " + row.device
 			}
-			text(c, task.Name, ownership)
-		}, func(c *ui.Context) {
-			text(c, row.Workspace.Name, row.device)
-		}, func(c *ui.Context) {
-			text(c, next, cadence)
-		}, func(c *ui.Context) {
-			ui.Row(c).AlignSelf(ui.End).MinWidth(0).Gap(4).AlignItems(ui.Baseline).PassThrough().Children(func() {
-				alignedSymbol(c, glyph, result, mobileStatusFont(c, captionTextSize), 11, ink)
-				oneLine(c, result, captionTextSize, ink).MinWidth(0)
+			text(task.Name, ownership)
+		}, func() {
+			text(row.Workspace.Name, row.device)
+		}, func() {
+			text(next, cadence)
+		}, func() {
+			ui.Row().Style(s.AlignSelf(s.End), s.MinWidth(0), s.Gap(4), s.Align(s.Baseline)).PassThrough(true).Children(func() {
+				alignedSymbol(glyph, result, mobileStatusFont(captionTextSize), 11, ink)
+				oneLine(result, captionTextSize, ink).Style(s.MinWidth(0))
 			})
 		})
 	})
@@ -181,24 +183,23 @@ func mobileScheduleCadence(rule domain.ScheduleRule) string {
 	return "—"
 }
 
-func mobileScheduleOutcome(c *ui.Context, run *domain.ScheduleRun) (string, *ui.SVG, ui.Color) {
-	p := palette(c)
+func mobileScheduleOutcome(run *domain.ScheduleRun) (string, *ui.SVG, s.Color) {
 	if run == nil {
-		return "未运行", scheduleMinusSymbol, p.secondary
+		return "未运行", scheduleMinusSymbol, mobilePalette.secondary
 	}
 	switch run.State {
 	case domain.ScheduleCompleted:
-		return "已完成", checkSymbol, p.secondary
+		return "已完成", checkSymbol, mobilePalette.secondary
 	case domain.ScheduleApproval:
-		return "待审批", infoSymbol, p.warning
+		return "待审批", infoSymbol, mobilePalette.warning
 	case domain.ScheduleFailed:
-		return "已失败", infoSymbol, p.diffRemoved
+		return "已失败", infoSymbol, mobilePalette.diffRemoved
 	case domain.ScheduleMissed:
-		return "已错过", scheduleMinusSymbol, p.secondary
+		return "已错过", scheduleMinusSymbol, mobilePalette.secondary
 	default:
 		if label := scheduleRunLabel(run.State); label != "" {
-			return label, clockSymbol, p.secondary
+			return label, clockSymbol, mobilePalette.secondary
 		}
-		return "待核对", infoSymbol, p.secondary
+		return "待核对", infoSymbol, mobilePalette.secondary
 	}
 }

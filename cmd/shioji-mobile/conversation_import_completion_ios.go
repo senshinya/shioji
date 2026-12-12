@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -22,7 +23,7 @@ type mobileImportCompletion struct {
 	confirmed  bool
 }
 
-func (a *mobileApp) importedHistoryFooter(c *ui.Context, parent *mygo.Window, s domain.Session, detail domain.SessionDetail) bool {
+func (a *mobileApp) importedHistoryFooter(parent *mygo.Window, s domain.Session, detail domain.SessionDetail) bool {
 	if s.Origin == nil || s.Archived || a.workspace(s.WorkspaceID).Archived {
 		return false
 	}
@@ -78,15 +79,22 @@ func (a *mobileApp) importedHistoryFooter(c *ui.Context, parent *mygo.Window, s 
 			}
 		}
 	}
-	c = c.Key("imported-history")
-	mobileContent(c, conversationComposerWidth).Padding(4, conversationComposerInset, 8).Transition(mobilePanelTransition).Children(func() {
-		ui.Column(c).FillWidth().Padding(1, 11, 2).Radius(cardRadius).Background(palette(c).inset).Children(func() {
-			remoteStatus(c, readOnlySymbol, title, description)
+	mobileContent(conversationComposerWidth).Key("imported-history").Style(
+		style.Padding(4, conversationComposerInset, 8),
+		mobilePanelStyle,
+	).Children(func() {
+		ui.Column().Style(
+			style.Width(style.Fill),
+			style.Radius(cardRadius),
+			style.Background(mobilePalette.inset),
+			style.Padding(1, 11, 2),
+		).Children(func() {
+			remoteStatus(readOnlySymbol, title, description)
 			if failure != "" {
-				label(c, failure, captionTextSize, palette(c).warning).Padding(0, 0, 2, 24)
+				label(failure, captionTextSize, mobilePalette.warning).Style(style.Padding(0, 0, 2, 24))
 			}
 			if activate != nil {
-				action(c, next, activate).Disabled(disabled).AlignSelf(ui.Start).Margin(0, 0, 0, 12)
+				action(next, activate).Disabled(disabled).Style(style.AlignSelf(style.Start), style.Margin(0, 0, 0, 12))
 			}
 		})
 	})

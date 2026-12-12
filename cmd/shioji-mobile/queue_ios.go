@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -22,214 +23,322 @@ type mobileQueueDrag struct {
 	id       string
 }
 
-func (a *mobileApp) queueRequest(c *ui.Context, sid string) *mobileRequest {
-	return ui.Local(c.Root(), a.model.WorkKey(sid, "queue-action"), func() mobileRequest { return mobileRequest{} })
+var mobileQueueRequests = map[app.WorkKey]*mobileRequest{}
+
+func (a *mobileApp) queueRequest(sid string) *mobileRequest {
+	key := a.model.WorkKey(sid, "queue-action")
+	req := mobileQueueRequests[key]
+	if req == nil {
+		req = &mobileRequest{}
+		mobileQueueRequests[key] = req
+	}
+	return req
 }
 
-func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Session, editor *mobileDraftEditor, req *mobileRequest, compact bool) {
-	p := palette(c)
+func (a *mobileApp) queue(parent *mygo.Window, session domain.Session, editor *mobileDraftEditor, req *mobileRequest, compact bool) {
+	sig := a.signals()
 	sid := session.ID
-	workerQueue := a.model.Details[sid].Queue
-	if slices.ContainsFunc(workerQueue.Items, domain.IsOrchestrationWakeupQueueItem) {
-		workerQueue.Items = slices.DeleteFunc(slices.Clone(workerQueue.Items), domain.IsOrchestrationWakeupQueueItem)
-	}
 	motion := &editor.queueMotion
-	a.queueEditRecovery(c, parent, editor, req, workerQueue)
-	arriving := motion.syncArrivals(c, a.model, workerQueue)
-	q := motion.projectQueue(sid, workerQueue)
-	panel := ui.Column(c.Key("queue:"+sid)).Background(p.panel).Radius(16).Border(1, p.line).Clip().Shrink(0)
-	present := q.SessionID == sid && len(q.Items) > 0
-	if present {
-		motion.display = q
-	} else if motion.display.SessionID != sid {
-		// Keep the layout channel mounted at zero before the first queued input.
-		panel.Jump("queue-height", 0)
-		panel.Hidden(true)
-		return
-	}
 
-	rowHeight := max(mobileclient.QueueRowHeight, mobileTapSize(c))
-	viewport := func(count int) float32 {
+	editInk := ui.AnimateTo(func() float32 {
+		sig.queueRev.Get()
+		if a.model.ActiveQueueEdit(sid).ID != "" {
+			return .58
+		}
+		return 1
+	}, mobileNonMotion(mobileReplyFade))
+
+	heightAnim := ui.NewAnimated(0, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
+
+	type queueRenderSnap struct {
+		workerQueue  domain.QueueState
+		q            domain.QueueState
+		shown        domain.QueueState
+		present      bool
+		visible      bool
+		lifting      bool
+		arriving     bool
+		reduceMotion bool
+		rowHeight    float32
+		headerHeight float32
+		full         float32
+	}
+	snapSig := ui.NewSignalFunc(queueRenderSnap{}, nil)
+	viewportFor := func(rowHeight float32, count int) float32 {
 		height := mobileclient.QueueViewport(count) / mobileclient.QueueRowHeight * rowHeight
 		if compact {
 			return min(height, 1.25*rowHeight)
 		}
 		return height
 	}
-	headerHeight := max(float32(24), captionTextSize*c.Preferences().TextScale+10)
-	if motion.display.Paused {
-		headerHeight = mobileTapSize(c)
-	}
-	shown := motion.display
-	full := viewport(len(shown.Items)) + headerHeight
-	target := float32(0)
-	if present {
-		target = viewport(len(q.Items)) + headerHeight
-	}
-	arriving = arriving && present
-	height := float32(0)
-	var remaining float32
-	var lifting, departing bool
-	if !present {
-		remaining, lifting, departing = motion.departure(c, &editor.sendScroll, session.Status.Active())
-	}
-	if departing {
-		height = panel.Jump("queue-height", full*remaining)
-	} else if arriving {
-		var rowsHeight float32
-		maxP := float32(0)
-		arrivingCount := 0
-		for _, entry := range q.Items {
-			p := float32(1)
-			if arr := motion.arrivalForItem(entry); arr != nil {
-				p = arr.progress(c)
-				if p < 1 {
-					arrivingCount++
+
+	motionRev := motion.rev()
+	ui.WatchFunc(func() [3]uint64 {
+		return [3]uint64{sig.queueRev.Get(), sig.composerRev.Get(), motionRev.Get()}
+	}, func(_, _ [3]uint64) {
+		c := ui.TryCurrent()
+		scale := float32(1)
+		reduceMotion := false
+		if c != nil {
+			scale = ui.Untrack(func() float32 { return c.Preferences().TextScale })
+			reduceMotion = ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
+		}
+
+		workerQueue := a.model.Details[sid].Queue
+		if slices.ContainsFunc(workerQueue.Items, domain.IsOrchestrationWakeupQueueItem) {
+			workerQueue.Items = slices.DeleteFunc(slices.Clone(workerQueue.Items), domain.IsOrchestrationWakeupQueueItem)
+		}
+		arriving := motion.syncArrivals(a.model, workerQueue)
+		q := motion.projectQueue(sid, workerQueue)
+		present := q.SessionID == sid && len(q.Items) > 0
+		if present {
+			motion.display = q
+		} else if motion.display.SessionID != sid {
+			heightAnim.Jump(0)
+			snapSig.Set(queueRenderSnap{workerQueue: workerQueue})
+			return
+		}
+
+		rowHeight := max(mobileclient.QueueRowHeight, mobileTapSize())
+		headerHeight := max(float32(24), captionTextSize*scale+10)
+		if motion.display.Paused {
+			headerHeight = mobileTapSize()
+		}
+		shown := motion.display
+		full := viewportFor(rowHeight, len(shown.Items)) + headerHeight
+		target := float32(0)
+		if present {
+			target = viewportFor(rowHeight, len(q.Items)) + headerHeight
+		}
+		arriving = arriving && present
+		var remaining float32
+		var lifting, departing bool
+		if !present {
+			remaining, lifting, departing = motion.departure(&editor.sendScroll, session.Status.Active())
+		}
+		if departing {
+			heightAnim.Jump(full * remaining)
+		} else if arriving {
+			var rowsHeight float32
+			maxP := float32(0)
+			arrivingCount := 0
+			for _, entry := range q.Items {
+				pr := float32(1)
+				if arr := motion.arrivalForItem(entry); arr != nil {
+					pr = arr.progress()
+					if pr < 1 {
+						arrivingCount++
+					}
+					if pr > maxP {
+						maxP = pr
+					}
 				}
-				if p > maxP {
-					maxP = p
-				}
+				rowsHeight += rowHeight * pr
 			}
-			rowsHeight += rowHeight * p
-		}
-		headerScale := float32(1)
-		if len(q.Items) == arrivingCount {
-			headerScale = maxP
-		}
-		desired := min(viewport(len(q.Items)), rowsHeight) + headerHeight*headerScale
-		height = panel.Jump("queue-height", desired)
-	} else if c.Preferences().ReduceMotion {
-		height = panel.Jump("queue-height", target)
-	} else {
-		height = panel.AnimateTo("queue-height", target, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
-	}
-	if !present && height <= 0 {
-		motion.display = domain.QueueState{}
-		panel.Hidden(true)
-		return
-	}
-	exposed := min(1, height/max(1, full))
-	if lifting {
-		if list := a.history[sid]; list != nil {
-			// The panel's negative margin cancels the unoccupied share of its gap.
-			list.EndOverlayRelease += height + composerPanelGap*exposed
-		}
-	}
-	panel.Height(height).MinHeight(0).Margin(0, 0, -composerPanelGap*(1-exposed)).
-		IgnoreInput(!present).AccessHidden(!present)
-	editing := a.model.ActiveQueueEdit(sid).ID != ""
-	ink := panel.AnimateTo("queue-edit-content", map[bool]float32{true: .58, false: 1}[editing],
-		ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
-	panel.Children(func() {
-		ui.Column(c.Key("queue-stack")).Opacity(ink).Absolute().Left(0).Right(0).Top(0).Children(func() {
-			available, reserved, _, activeTurn := a.queueAvailability(session, req, q)
-			ui.Row(c.Key("queue-header")).Height(headerHeight).Shrink(0).PaddingX(12).AlignItems(ui.Center).Gap(8).Children(func() {
-				heading := fmt.Sprintf("待发队列 · %d 条", len(shown.Items))
-				if shown.Paused {
-					heading += " · 已暂停"
-				}
-				oneLine(c, heading, captionTextSize, p.secondary).FontWeight(550).Grow(1).MinWidth(0)
-				if shown.Paused {
-					action(c, "恢复", func() {
-						a.mutateQueue(parent, session, req, "queue.continue", protocol.QueueInput{SessionID: sid, Revision: q.Revision})
-					}).KeepFocus().Disabled(!available || reserved)
-				}
+			headerScale := float32(1)
+			if len(q.Items) == arrivingCount {
+				headerScale = maxP
+			}
+			desired := min(viewportFor(rowHeight, len(q.Items)), rowsHeight) + headerHeight*headerScale
+			heightAnim.Jump(desired)
+			ui.OnFrame(func(_ ui.Frame) bool {
+				motion.bump()
+				return false
 			})
-			ui.Box(c).FillWidth().Height(1).Background(p.line).PassThrough()
-			list := ui.Scroll(c.Key("queue-items")).WidthPercent(100).Height(viewport(len(shown.Items))).Shrink(0).
-				Clip().Label("待发消息列表")
-			list.Children(func() {
-				for index, entry := range shown.Items {
-					row := c.Key(entry.ID)
-					input := queueItemMessage(entry.Input)
-					title := strings.Join(strings.Fields(sentMessageText(mobileclient.SentMessageRuns(input))), " ")
-					if title == "" {
-						title = "附件"
+		} else if reduceMotion {
+			heightAnim.Jump(target)
+		} else {
+			heightAnim.Set(target)
+		}
+
+		if !present && heightAnim.Peek() <= 0 {
+			motion.display = domain.QueueState{}
+			snapSig.Set(queueRenderSnap{workerQueue: workerQueue})
+			return
+		}
+
+		snapSig.Set(queueRenderSnap{
+			workerQueue:  workerQueue,
+			q:            q,
+			shown:        shown,
+			present:      present,
+			visible:      true,
+			lifting:      lifting,
+			arriving:     arriving,
+			reduceMotion: reduceMotion,
+			rowHeight:    rowHeight,
+			headerHeight: headerHeight,
+			full:         full,
+		})
+	}, nil)
+
+	ui.Watch(func() float32 {
+		snap := snapSig.Get()
+		if !snap.visible || !snap.lifting {
+			return 0
+		}
+		h := heightAnim.Get()
+		exposed := min(1, h/max(1, snap.full))
+		return h + composerPanelGap*exposed
+	}, func(px, _ float32) {
+		if list := a.history[sid]; list != nil {
+			list.SetQueueOverlayRelease(px)
+		}
+	})
+
+	ui.Dynamic(func() {
+		snap := snapSig.Get()
+		workerQueue := snap.workerQueue
+		a.queueEditRecovery(parent, editor, req, workerQueue)
+		if !snap.visible {
+			return
+		}
+		q := snap.q
+		shown := snap.shown
+		present := snap.present
+		lifting := snap.lifting
+		arriving := snap.arriving
+		reduceMotion := snap.reduceMotion
+		rowHeight := snap.rowHeight
+		headerHeight := snap.headerHeight
+		full := snap.full
+		viewport := func(count int) float32 { return viewportFor(rowHeight, count) }
+
+		panel := ui.Column().Key("queue:"+sid).Style(
+			s.Width(s.Fill),
+			s.Background(mobilePalette.panel),
+			s.Radius(16),
+			s.BorderWidth(1),
+			s.BorderColor(mobilePalette.line),
+			s.Overflow(s.Clip),
+			s.NoShrink(true),
+			s.MinHeight(0),
+			s.Height(func() s.Length { return s.Px(heightAnim.Get()) }),
+			s.Dynamic(func() s.Attr {
+				h := heightAnim.Get()
+				exposed := min(1, h/max(1, full))
+				return s.Margin(0, 0, -composerPanelGap*(1-exposed), 0)
+			}),
+		).IgnoreInput(!present).AccessHidden(!present)
+
+		panel.Children(func() {
+			ui.Column().Key("queue-stack").Style(
+				s.Opacity(editInk.Get),
+				s.Position(s.Absolute),
+				s.Left(0),
+				s.Right(0),
+				s.Top(0),
+			).Children(func() {
+				available, reserved, _, activeTurn := a.queueAvailability(session, req, q)
+				ui.Row().Key("queue-header").Style(s.Height(headerHeight), s.NoShrink(true), s.Padding(0, 12, 0, 12), s.Align(s.Center), s.Gap(8)).Children(func() {
+					heading := fmt.Sprintf("待发队列 · %d 条", len(shown.Items))
+					if shown.Paused {
+						heading += " · 已暂停"
 					}
-					slotHeight := rowHeight
-					arr := motion.arrivalForItem(entry)
-					local := arr != nil && arr.provisional
-					newRow := arriving && arr != nil
-					if newRow {
-						slotHeight *= arr.progress(c)
+					oneLine(heading, captionTextSize, mobilePalette.secondary).Style(s.FontWeight(550), s.Grow(1), s.MinWidth(0))
+					if shown.Paused {
+						action("恢复", func() {
+							a.mutateQueue(parent, session, req, "queue.continue", protocol.QueueInput{SessionID: sid, Revision: q.Revision})
+						}).KeepFocus().Disabled(!available || reserved)
 					}
-					slot := ui.Column(row).Height(slotHeight).Shrink(0)
-					if lifting {
-						slot.Invisible()
-					}
-					if newRow {
-						slot.Clip()
-					} else if !arriving && !c.Preferences().ReduceMotion {
-						slot.Transition(ui.ElementTransition{Position: true, Duration: mobileReplyFade, Ease: ui.EaseOut})
-					}
-					slot.Children(func() {
-						ui.Row(row.Key("row-wrap")).FillWidth().Height(rowHeight).Shrink(0).AlignItems(ui.Center).Children(func() {
-							if index > 0 {
-								ui.Box(row).Absolute().Top(0).Left(12).Right(12).Height(1).Background(p.line).PassThrough()
-							}
-							item := ui.ButtonBase(row).Grow(1).MinWidth(0).Height(rowHeight).
-								Padding(0, 4, 0, 12).AlignItems(ui.Center).KeepFocus().Label(title).Role(ui.RoleButton).
-								Description("长按预览完整消息和操作")
-							if present && !local {
-								key := fmt.Sprintf("queue:%q:%q:%q:%q:%d", a.model.Snapshot.DeviceID, sid, entry.ID, a.model.ConnectionEpoch, q.Revision)
-								menu := a.queueContextTarget(parent, session, editor, req, q, index, input)
-								queueContextMenuFrame(c).add(item, key, menu, panel, list, slot)
-							}
-							item.Children(func() {
-								preview := ui.Column(row).Grow(1).MinWidth(0).Gap(2).PassThrough()
-								if newRow && arr.source.W > 0 && !c.Preferences().ReduceMotion {
-									preview.Transition(ui.ElementTransition{From: &arr.source, Duration: mobileQueueArrivalDuration,
-										Ease: mobileComposerMotionEase, Position: true, Lift: true})
+				})
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(mobilePalette.line)).PassThrough(true)
+				list := ui.ScrollView().Key("queue-items").Style(s.Width(s.Percent(100)), s.Height(viewport(len(shown.Items))), s.NoShrink(true), s.Overflow(s.Clip)).Label("待发消息列表")
+				list.Children(func() {
+					for index, entry := range shown.Items {
+						index := index
+						entry := entry
+						input := queueItemMessage(entry.Input)
+						title := strings.Join(strings.Fields(sentMessageText(mobileclient.SentMessageRuns(input))), " ")
+						if title == "" {
+							title = "附件"
+						}
+						slotHeight := rowHeight
+						arr := motion.arrivalForItem(entry)
+						local := arr != nil && arr.provisional
+						newRow := arriving && arr != nil
+						if newRow {
+							slotHeight *= arr.progress()
+						}
+						slot := ui.Column().Key(entry.ID).Style(s.Height(slotHeight), s.NoShrink(true))
+						if lifting {
+							slot.Style(s.Invisible(true))
+						}
+						if newRow {
+							slot.Style(s.Overflow(s.Clip))
+						} else if !arriving && !reduceMotion {
+							slot.Style(ui.Animate(&ui.Transition{Position: true, Animation: ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}}))
+						}
+						slot.Children(func() {
+							ui.Row().Key("row-wrap").Style(s.Width(s.Fill), s.Height(rowHeight), s.NoShrink(true), s.Align(s.Center)).Children(func() {
+								if index > 0 {
+									ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Left(12), s.Right(12), s.Height(1), s.Background(mobilePalette.line)).PassThrough(true)
 								}
-								preview.DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
-									if present && !local {
-										motion.remember(entry, activeTurn, bounds)
+								item := ui.ButtonBase().Style(s.Grow(1), s.MinWidth(0), s.Height(rowHeight), s.Padding(0, 4, 0, 12), s.Align(s.Center)).KeepFocus().Label(title).Role(ui.RoleButton).
+									Description("长按预览完整消息和操作")
+								if present && !local {
+									key := fmt.Sprintf("queue:%q:%q:%q:%q:%d", a.model.Snapshot.DeviceID, sid, entry.ID, a.model.ConnectionEpoch, q.Revision)
+									menu := a.queueContextTarget(parent, session, editor, req, q, index, input)
+									queueContextMenuFrame().add(item, key, menu, panel, list, slot)
+								}
+								item.Children(func() {
+									preview := ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).PassThrough(true)
+									if newRow && arr.source.W > 0 && !reduceMotion {
+										preview.Style(
+											s.Enter(s.Y(12), s.Opacity(0)),
+											ui.Animate(&ui.Transition{Position: true, Animation: ui.Animation{Duration: mobileQueueArrivalDuration, Ease: mobileComposerMotionEase}}),
+										)
 									}
-								}).Children(func() {
-									queueMessagePreview(row, entry.Input)
-									var firstAttachment string
-									attachmentCount := 0
-									for _, attachment := range entry.Input.Attachments {
-										if !attachment.InlineReference() {
-											if firstAttachment == "" {
-												firstAttachment = attachment.Name
-											}
-											attachmentCount++
+									preview.DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
+										if present && !local {
+											motion.remember(entry, activeTurn, bounds)
 										}
-									}
-									if attachmentCount == 1 {
-										oneLine(row, firstAttachment, captionTextSize, p.secondary).Ellipsis("…")
-									} else if attachmentCount > 1 {
-										oneLine(row, fmt.Sprintf("%s 等 %d 个附件", firstAttachment, attachmentCount), captionTextSize, p.secondary).Ellipsis("…")
-									}
-								})
-							})
-							if present && !local && available && !entry.State.Reserved() {
-								if a.splitRoot().wide && !reserved && len(workerQueue.Items) > 1 {
-									target := mobileQueueDrag{key: a.model.WorkKey(sid, "queue-order"), revision: workerQueue.Revision, id: entry.ID}
-									mobileOrderGrip(row.Key("reorder"), "拖动待发消息排序", target)
-									mobileOrderDrop(row, item, target, func(from mobileQueueDrag) {
-										a.moveQueuedMessage(parent, session, req, from, target)
+									}).Children(func() {
+										queueMessagePreview(entry.Input)
+										var firstAttachment string
+										attachmentCount := 0
+										for _, attachment := range entry.Input.Attachments {
+											if !attachment.InlineReference() {
+												if firstAttachment == "" {
+													firstAttachment = attachment.Name
+												}
+												attachmentCount++
+											}
+										}
+										if attachmentCount == 1 {
+											oneLine(firstAttachment, captionTextSize, mobilePalette.secondary).Style(s.Ellipsis("…"))
+										} else if attachmentCount > 1 {
+											oneLine(fmt.Sprintf("%s 等 %d 个附件", firstAttachment, attachmentCount), captionTextSize, mobilePalette.secondary).Style(s.Ellipsis("…"))
+										}
 									})
+								})
+								if present && !local && available && !entry.State.Reserved() {
+									if a.splitRoot().wide && !reserved && len(workerQueue.Items) > 1 {
+										target := mobileQueueDrag{key: a.model.WorkKey(sid, "queue-order"), revision: workerQueue.Revision, id: entry.ID}
+										mobileOrderGrip("拖动待发消息排序", target)
+										mobileOrderDrop(item, target, func(from mobileQueueDrag) {
+											a.moveQueuedMessage(parent, session, req, from, target)
+										})
+									}
+									editBtn := iconButton("编辑待发消息", pencilSymbol, 14, func() {
+										a.beginQueueEdit(parent, session, editor, req, entry.ID)
+									}).KeepFocus()
+									delBtn := iconButton("删除待发消息", trashSymbol, 14, func() {
+										a.mutateQueue(parent, session, req, "queue.remove", protocol.QueueInput{SessionID: sid, Revision: q.Revision, ID: entry.ID})
+									}).KeepFocus()
+									queueContextMenuFrame().exclude(editBtn)
+									queueContextMenuFrame().exclude(delBtn)
 								}
-								editBtn := iconButton(row.Key("quick-edit"), "编辑待发消息", pencilSymbol, 14, func() {
-									a.beginQueueEdit(parent, session, editor, req, entry.ID)
-								}).KeepFocus()
-								delBtn := iconButton(row.Key("quick-delete"), "删除待发消息", trashSymbol, 14, func() {
-									a.mutateQueue(parent, session, req, "queue.remove", protocol.QueueInput{SessionID: sid, Revision: q.Revision, ID: entry.ID})
-								}).KeepFocus()
-								queueContextMenuFrame(c).exclude(editBtn)
-								queueContextMenuFrame(c).exclude(delBtn)
-							}
+							})
 						})
-					})
-				}
+					}
+				})
 			})
 		})
+		if req.err != "" {
+			label(req.err, captionTextSize, mobilePalette.warning).Key("queue-error").Role(ui.RoleStatus).Style(mobileLiftFadeStyle(160*time.Millisecond, 4))
+		}
 	})
-	if req.err != "" {
-		label(c.Key("queue-error"), req.err, captionTextSize, p.warning).Role(ui.RoleStatus).Transition(mobileLiftFade(c, 160*time.Millisecond, 4))
-	}
 }
 
 func (a *mobileApp) moveQueuedMessage(parent *mygo.Window, session domain.Session, req *mobileRequest, from, to mobileQueueDrag) {
@@ -305,7 +414,7 @@ func (a *mobileApp) queueContextTarget(parent *mygo.Window, source domain.Sessio
 				latest := m.Details[source.ID].Queue
 				if latest.Revision != q.Revision {
 					req.err = "待发队列已更新，请重试"
-					parent.Invalidate()
+					a.bump(a.signals().queueRev)
 					return
 				}
 				available, reserved, canSend, currentTurn := a.queueAvailability(a.sessionByID(source.ID), req, latest)
@@ -370,38 +479,38 @@ func (a *mobileApp) queueSavePending(sid string) bool {
 	return saving
 }
 
-func (a *mobileApp) queueEditRecovery(c *ui.Context, parent *mygo.Window, editor *mobileDraftEditor, req *mobileRequest, q domain.QueueState) {
+func (a *mobileApp) queueEditRecovery(parent *mygo.Window, editor *mobileDraftEditor, req *mobileRequest, q domain.QueueState) {
 	m, sid := a.model, editor.target.session
 	edit := m.QueueEdits[sid]
 	if edit.Submitted == nil {
 		if edit.ID != "" && !editableQueueItem(q, edit.ID) {
-			mobileInlinePanel(c.Key("queue-edit-stale")).Padding(2, panelInset).Shrink(0).Children(func() {
-				ui.Row(c).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Wrap().Gap(6).Children(func() {
-					label(c, "待发消息已发送或变更，当前不可保存修改", captionTextSize, palette(c).warning).Grow(1).MinWidth(0).Role(ui.RoleStatus)
+			mobileInlinePanel().Key("queue-edit-conflict").Style(s.Padding(2, panelInset), s.NoShrink(true)).Children(func() {
+				ui.Row().Style(s.MinHeight(mobileTapSize()), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
+					label("待发消息已发送或变更，当前不可保存修改", captionTextSize, mobilePalette.warning).Style(s.Grow(1), s.MinWidth(0)).Role(ui.RoleStatus)
 					if draft := strings.TrimSpace(editor.VisibleText(m, editor.target.key)); draft != "" {
-						action(c.Key("copy-queue-edit"), "复制内容", func() {
-							copyTextWithFeedback(c, "copy-queue-edit", draft, "已复制修改内容")
-						}).PaddingX(4).KeepFocus()
+						action("复制内容", func() {
+							copyTextWithFeedback("copy-queue-edit", draft, "已复制修改内容")
+						}).Key("copy-queue-edit").Style(s.Padding(0, 4, 0, 4)).KeepFocus()
 					}
-					action(c.Key("discard-queue-edit"), "放弃编辑", func() {
+					action("放弃编辑", func() {
 						m.CancelQueueEdit(sid)
 						a.save()
 						a.refresh()
-					}).PaddingX(4).KeepFocus()
+					}).Key("discard-queue-edit").Style(s.Padding(0, 4, 0, 4)).KeepFocus()
 				})
 			})
 		}
 		return
 	}
 	if a.queueSavePending(sid) {
-		label(c, "正在保存待发消息…", captionTextSize, palette(c).secondary).Role(ui.RoleStatus)
+		label("正在保存待发消息…", captionTextSize, mobilePalette.secondary).Role(ui.RoleStatus)
 		return
 	}
 	canResume := func() bool {
 		return !req.busy && !a.queueSavePending(sid) && !editor.pending() &&
 			!m.HasPendingInputForSession(sid) && m.HistoryEdits[sid].ItemID == ""
 	}
-	action(c.Key("resume-queue-edit"), "恢复待发编辑", func() {
+	action("恢复待发编辑", func() {
 		if !editor.current(a, parent) || !canResume() || m.QueueEdits[sid].Token != edit.Token {
 			return
 		}
@@ -414,7 +523,8 @@ func (a *mobileApp) queueEditRecovery(c *ui.Context, parent *mygo.Window, editor
 		}
 		m.ResumeQueueEdit(sid, revision)
 		a.save()
-	}).AlignSelf(ui.Start).PaddingX(2).KeepFocus().Disabled(!canResume())
+		a.bump(a.signals().queueRev, a.signals().composerRev)
+	}).Key("resume-queue-edit").Style(s.AlignSelf(s.Start), s.Padding(0, 2, 0, 2)).KeepFocus().Disabled(!canResume())
 }
 
 func (a *mobileApp) reconcileQueueEdits() {
@@ -441,7 +551,7 @@ func (a *mobileApp) beginQueueEdit(parent *mygo.Window, session domain.Session, 
 		req.err = err.Error()
 	}
 	a.save()
-	parent.Invalidate()
+	a.bump(a.signals().queueRev, a.signals().composerRev)
 }
 
 func (a *mobileApp) mutateQueue(parent *mygo.Window, session domain.Session, req *mobileRequest, method string, in protocol.QueueInput, onFail ...func()) {
@@ -482,8 +592,10 @@ func (a *mobileApp) mutateQueue(parent *mygo.Window, session domain.Session, req
 		if err != nil {
 			rollback()
 		}
+		a.bump(a.signals().queueRev)
 		return err
 	})
+	a.bump(a.signals().queueRev)
 }
 
 func (a *mobileApp) saveQueueEdit(parent *mygo.Window, session domain.Session, editor *mobileDraftEditor, req *mobileRequest) {
@@ -497,6 +609,7 @@ func (a *mobileApp) saveQueueEdit(parent *mygo.Window, session domain.Session, e
 	in, err := m.QueueEditInput(sid)
 	if err != nil {
 		req.err = err.Error()
+		a.bump(a.signals().queueRev)
 		return
 	}
 	edit := m.ActiveQueueEdit(sid)
@@ -511,6 +624,7 @@ func (a *mobileApp) saveQueueEdit(parent *mygo.Window, session domain.Session, e
 	if err := a.save(); err != nil {
 		m.ResumeQueueEdit(sid, edit.Revision)
 		req.err = err.Error()
+		a.bump(a.signals().queueRev)
 		return
 	}
 	var prepare func() error
@@ -547,6 +661,7 @@ func (a *mobileApp) saveQueueEdit(parent *mygo.Window, session domain.Session, e
 				req.err = mobileclient.RedactOperationDiagnostics(err.Error())
 			}
 		}
+		a.bump(a.signals().queueRev, a.signals().composerRev)
 	}
 	if !owner.Do(app.Job{Method: "queue.edit", Input: in, Prepare: prepare, ConnectionEpoch: m.ConnectionEpoch, Apply: finish}) {
 		finish(m, nil, &protocol.RemoteError{Code: "notSent", Message: "请求繁忙，请稍后重试"})

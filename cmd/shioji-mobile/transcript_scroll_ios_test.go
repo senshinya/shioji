@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -35,19 +36,21 @@ func TestMobileMarkdownStreamingIsIndependentOfEndFollowing(t *testing.T) {
 				}
 			}
 			a := newAlignmentTestApp(session, detail)
-			var find *mobileConversationFind
+			findSig := ui.NewSignal[*mobileConversationFind](nil)
 			if mode == "search" {
-				find = &mobileConversationFind{run: &transcriptFindRun{}}
+				findSig.Set(&mobileConversationFind{run: &transcriptFindRun{}})
 			}
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() {
-					a.renderTranscript(c, nil, session, a.model.Details[session.ID], mode != "parallel", find, nil, nil, ui.Element{}, firstSubmissionView{})
+			tester := ui.NewTester(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					ui.DynamicOn(findSig.Get, func(find *mobileConversationFind) {
+						a.renderTranscript(nil, session, a.model.Details[session.ID], mode != "parallel", find, nil, nil, ui.Element{}, firstSubmissionView{})
+					})
 				})
 			}, 393, 700)
 			tester.Advance(time.Second)
 			state := a.history[session.ID]
 			if mode == "reading" {
-				tester.Scroll(180, 300, 0, -48)
+				tester.Scroll(ui.Point{X: 180, Y: 300}, 0, -48)
 				tester.Frame()
 				if state.FollowingEnd() {
 					t.Fatal("fixture did not leave end following")
@@ -62,6 +65,7 @@ func TestMobileMarkdownStreamingIsIndependentOfEndFollowing(t *testing.T) {
 			detail.Items[live].Text += "\n\n" + strings.Repeat("New text arrives in the visible reply. ", 3) + suffix
 			a.model.Details[session.ID] = detail
 			a.model.Sequence++
+			a.Sync()
 			tester.Frame()
 			if !tester.HasText(prefix) || tester.HasText(suffix) != (mode == "search") {
 				t.Fatalf("unexpected first frame for %s: %v", mode, tester.Texts())
@@ -86,7 +90,7 @@ func TestMobileMarkdownStreamingIsIndependentOfEndFollowing(t *testing.T) {
 			if mode == "reading" {
 				checkReadingPosition()
 			} else if mode == "parallel" {
-				state.ScrollTo(0, ui.Start)
+				state.ScrollTo(0, s.Start)
 				tester.Frame()
 				if tester.HasText(prefix) {
 					t.Fatal("fixture did not move the streaming reply offscreen")
@@ -98,7 +102,7 @@ func TestMobileMarkdownStreamingIsIndependentOfEndFollowing(t *testing.T) {
 					t.Fatal("returning to the right pane's end replayed received text")
 				}
 			} else if mode == "search" {
-				find = nil
+				findSig.Set(nil)
 				tester.Frame()
 				if !tester.HasText(suffix) {
 					t.Fatal("closing search replayed text shown in the results")
@@ -121,11 +125,12 @@ func cachedMobileTranscript(t *testing.T) (*mobileApp, *ui.Tester, domain.Sessio
 			Kind: "assistant", Text: fmt.Sprintf("缓存消息 %02d", i)})
 	}
 	m.Details[session.ID] = cached
-	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
+	// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*mobileTranscriptList)}
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			session := a.session()
-			a.renderTranscript(c, nil, session, m.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, session, m.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 393, 700)
 	return a, tester, cached
@@ -135,7 +140,7 @@ func TestMobileReopenPositionsCompletedCachedSessionAtLatest(t *testing.T) {
 	a, tester, detail := cachedMobileTranscript(t)
 	tester.Frame()
 	state := a.history[detail.Session.ID]
-	state.ScrollTo(4, ui.Start)
+	state.ScrollTo(4, s.Start)
 	tester.Frame()
 	if state.FollowingEnd() {
 		t.Fatal("fixture is still following the end")
@@ -164,7 +169,7 @@ func TestMobileCachedTranscriptRefreshFollowsOnlyAtEnd(t *testing.T) {
 				t.Fatal("cached transcript did not open at its end")
 			}
 			if mode == "reading" {
-				tester.Scroll(180, 300, 0, -130)
+				tester.Scroll(ui.Point{X: 180, Y: 300}, 0, -130)
 				tester.Frame()
 				if state.FollowingEnd() {
 					t.Fatal("upward scroll did not leave end following")
@@ -176,6 +181,7 @@ func TestMobileCachedTranscriptRefreshFollowsOnlyAtEnd(t *testing.T) {
 			}
 			a.model.Connected, a.model.ConnectionEpoch = true, "connected"
 			read := a.model.BeginHistoryRead(sid)
+			a.Sync()
 			tester.Frame()
 			tester.Advance(100 * time.Millisecond)
 
@@ -191,6 +197,7 @@ func TestMobileCachedTranscriptRefreshFollowsOnlyAtEnd(t *testing.T) {
 			if mode == "opening" {
 				a.model.FoldToolHistory[sid] = true
 			}
+			a.Sync()
 			tester.Frame()
 			first, firstVisible := tester.Find(marker)
 			tester.Advance(80 * time.Millisecond)

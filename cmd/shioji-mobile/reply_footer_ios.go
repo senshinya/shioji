@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/conversationui"
@@ -11,8 +12,9 @@ import (
 	"shioji/internal/mobileclient"
 )
 
-func (a *mobileApp) replyFooter(c *ui.Context, parent *mygo.Window, sid string, turn domain.Turn,
+func (a *mobileApp) replyFooter(parent *mygo.Window, sid string, turn domain.Turn,
 	receipt mobileclient.ReplyReceipt, historyActions bool, status string, previewTail bool) {
+	c := ui.Current()
 	session := a.sessionByID(sid)
 	intermediate := receipt.BeforeInput != ""
 	if intermediate {
@@ -28,77 +30,81 @@ func (a *mobileApp) replyFooter(c *ui.Context, parent *mygo.Window, sid string, 
 		elapsed = strings.ReplaceAll(mobileElapsed(*turn.DurationMS), " ", "")
 	}
 
-	var row ui.Element
-	if c.Preferences().TextScale >= 1.35 {
-		row = ui.Column(c).FillWidth().AlignItems(ui.Start).Gap(4)
-	} else {
-		row = ui.Row(c).FillWidth().Wrap().GapX(8).AlignItems(ui.Center)
-	}
-	anchor := ui.Local(row, "fork-anchor", func() ui.Rect { return ui.Rect{} })
-	row.DrawOver(func(_ *ui.Painter, r ui.Rect) { *anchor = r }).Children(func() {
-		p := palette(c)
-		ink := p.secondary
-		switch turn.Status {
-		case domain.ExecutionFailed:
-			ink = p.danger
-		case domain.ExecutionUnknown, domain.ExecutionAbandoned:
-			ink = p.warning
+	ui.DynamicOn(func() bool {
+		return c.Preferences().TextScale >= 1.35
+	}, func(largeText bool) {
+		var row ui.Element
+		if largeText {
+			row = ui.Column().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(4))
+		} else {
+			row = ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.GapX(8), s.Align(s.Center))
 		}
-		ui.Row(c.Key("metadata")).Grow(1).Gap(6).Wrap().AlignItems(ui.Baseline).Children(func() {
-			if status != "" {
-				label(c.Key("status"), status, captionTextSize, ink).PassThrough()
-				oneLine(c.Key("separator"), "·", captionTextSize, p.secondary).AccessHidden(true).PassThrough()
+		var anchor ui.Rect
+		row.DrawOver(func(_ *ui.Painter, r ui.Rect) { anchor = r }).Children(func() {
+			ink := mobilePalette.secondary
+			switch turn.Status {
+			case domain.ExecutionFailed:
+				ink = mobilePalette.danger
+			case domain.ExecutionUnknown, domain.ExecutionAbandoned:
+				ink = mobilePalette.warning
 			}
-			oneLine(c.Key("duration"), elapsed, captionTextSize, p.secondary).Shrink(0).FontFeatures("tnum").
-				Label("用时 " + elapsed).PassThrough()
-		})
-		if previewTail {
-			return
-		}
+			ui.Row().Key("metadata").Style(s.Grow(1), s.Gap(6), s.Wrap(true), s.Align(s.Baseline)).Children(func() {
+				if status != "" {
+					label(status, captionTextSize, ink).Key("status").PassThrough(true)
+					oneLine("·", captionTextSize, mobilePalette.secondary).Key("dot").AccessHidden(true).PassThrough(true)
+				}
+				oneLine(elapsed, captionTextSize, mobilePalette.secondary).Key("elapsed").Style(s.NoShrink(true), s.FontFeatures("tnum")).
+					Label("用时 " + elapsed).PassThrough(true)
+			})
+			if previewTail {
+				return
+			}
 
-		copyText := strings.Join(receipt.Reply, "\n\n")
-		copyTitle := "复制回复"
-		quoteItem := receipt.ReplyItem
-		if toolText := strings.Join(receipt.ToolOutput, "\n\n"); copyText == "" && toolText != "" {
-			copyTitle, copyText = "复制工具输出", toolText
-			quoteItem = receipt.ToolItem
-		}
-		if copyText == "" {
-			copyTitle = "没有可复制的回复"
-		}
-		copy := copyFooterAction(copyTitle, copyText)
-		copy.disabled = copyText == ""
-		detail := a.model.Details[sid]
-		forkReason := detail.ForkTurnRestriction(turn, a.model.SessionReadiness(session).Capabilities)
-		fork := footerAction{title: "从这里分叉", icon: forkSymbol,
-			disabled: intermediate || !historyActions || parent == nil || forkReason != "" || !a.forkAvailable(session),
-			click: func() {
-				var y *float32
-				if list := a.history[sid]; list != nil && anchor.H > 0 {
-					value := anchor.Y - list.Bounds(c).Y
-					y = &value
-				}
-				a.confirmFork(parent, session, turn.ID, y)
-			},
-		}
-		if intermediate {
-			fork.title = "轮次中途无法分叉"
-		}
-		target := mobileTapSize(c)
-		ui.Row(c.Key("actions")).Shrink(0).Children(func() {
-			footerActionButton(c.Key("copy"), target, target, copy)
-			footerActionButton(c.Key("fork"), target, target, fork)
-			footerActionButton(c.Key("more"), target, target,
-				footerAction{title: "更多回执操作", icon: moreSymbol, disabled: parent == nil}).
-				KeepFocus().Menu(func(menu *ui.Menu) {
-				if menu.Item("引用此回复").Disabled(copyText == "" || quoteItem == "" || !historyActions).Chosen() &&
-					a.visibleLinkSource(parent, session) {
-					a.stageReplyQuote(parent, sid, quoteItem, copyText)
-				}
-				if menu.Item("本轮详情").Chosen() {
-					message := replyReceiptDetails(turn, status, elapsed, intermediate)
-					go mygo.Dialog.Message(mygo.MessageOptions{Parent: parent, Title: "本轮详情", Message: message, Buttons: []string{"好"}})
-				}
+			copyText := strings.Join(receipt.Reply, "\n\n")
+			copyTitle := "复制回复"
+			quoteItem := receipt.ReplyItem
+			if toolText := strings.Join(receipt.ToolOutput, "\n\n"); copyText == "" && toolText != "" {
+				copyTitle, copyText = "复制工具输出", toolText
+				quoteItem = receipt.ToolItem
+			}
+			if copyText == "" {
+				copyTitle = "没有可复制的回复"
+			}
+			copyAct := copyFooterAction(copyTitle, copyText)
+			copyAct.disabled = copyText == ""
+			detail := a.model.Details[sid]
+			forkReason := detail.ForkTurnRestriction(turn, a.model.SessionReadiness(session).Capabilities)
+			fork := footerAction{title: "从这里分叉", icon: forkSymbol,
+				disabled: intermediate || !historyActions || parent == nil || forkReason != "" || !a.forkAvailable(session),
+				click: func() {
+					var y *float32
+					if list := a.history[sid]; list != nil && list.el != nil && anchor.H > 0 {
+						value := anchor.Y - list.el.LayoutBounds().Y
+						y = &value
+					}
+					a.confirmFork(parent, session, turn.ID, y)
+				},
+			}
+			if intermediate {
+				fork.title = "轮次中途无法分叉"
+			}
+			target := mobileTapSize()
+			ui.Row().Key("actions").Style(s.NoShrink(true)).Children(func() {
+				footerActionButton(target, target, copyAct).Key("copy")
+				footerActionButton(target, target, fork).Key("fork")
+				footerActionButton(target, target,
+					footerAction{title: "更多回执操作", icon: moreSymbol, disabled: parent == nil}).Key("more").
+					KeepFocus().Menu(func(menu *ui.Menu) {
+					menu.Item("引用此回复").Disabled(copyText == "" || quoteItem == "" || !historyActions).OnClick(func() {
+						if a.visibleLinkSource(parent, session) {
+							a.stageReplyQuote(parent, sid, quoteItem, copyText)
+						}
+					})
+					menu.Item("本轮详情").OnClick(func() {
+						message := replyReceiptDetails(turn, status, elapsed, intermediate)
+						go mygo.Dialog.Message(mygo.MessageOptions{Parent: parent, Title: "本轮详情", Message: message, Buttons: []string{"好"}})
+					})
+				})
 			})
 		})
 	})

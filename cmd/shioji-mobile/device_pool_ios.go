@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -549,7 +548,7 @@ func (a *mobileApp) openPoolDevice(saved savedMobileDevice) (*mobileApp, error) 
 		directory:    path,
 		endpoint:     saved.Endpoint,
 		model:        root.model.NewDeviceSelection(),
-		history:      make(map[string]*ui.ListState),
+		history:      make(map[string]*mobileTranscriptList),
 	}
 	dev.loadDeviceFiles()
 	dev.model.Preferences = root.preferences.Normalized()
@@ -594,7 +593,7 @@ func (a *mobileApp) acquireDevice(id string, reason deviceAcquireReason) (*mobil
 				owner:        root,
 				endpoint:     saved.Endpoint,
 				model:        root.model.NewDeviceSelection(),
-				history:      make(map[string]*ui.ListState),
+				history:      make(map[string]*mobileTranscriptList),
 			}
 			dev.model.Preferences = root.preferences.Normalized()
 			if catalog, ok := root.sessionCatalogs[id]; ok && catalog.Snapshot.DeviceID == id {

@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/app"
@@ -36,8 +37,16 @@ type mobileConversationFind struct {
 	generation string
 	right      bool
 	query      string
+	querySig   *ui.Signal[string]
 	focus      bool
 	run        *transcriptFindRun
+}
+
+func (f *mobileConversationFind) querySignal() *ui.Signal[string] {
+	if f.querySig == nil {
+		f.querySig = ui.NewSignal(f.query)
+	}
+	return f.querySig
 }
 
 type transcriptFindRun struct {
@@ -191,7 +200,7 @@ func (f *mobileConversationFind) matchesScope(a *mobileApp, owner *mygo.Window, 
 		f.generation == a.model.Snapshot.Generation && a.findLocation(source) == f.location
 }
 
-func (a *mobileApp) resolveConversationFind(c *ui.Context, parent *mygo.Window, source domain.Session, detail domain.SessionDetail,
+func (a *mobileApp) resolveConversationFind(parent *mygo.Window, source domain.Session, detail domain.SessionDetail,
 	right bool, shortcut func(ui.Modifiers, ui.Key) bool) *mobileConversationFind {
 	slot := a.findSlot(right)
 	f := *slot
@@ -217,7 +226,7 @@ func (a *mobileApp) resolveConversationFind(c *ui.Context, parent *mygo.Window, 
 	if f == nil {
 		return nil
 	}
-	f.refresh(c, a, source.Revision, detail)
+	f.refresh(a, source.Revision, detail)
 	if shortcut(ui.Cmd, ui.KeyG) {
 		f.step(a, 1)
 	}
@@ -227,76 +236,101 @@ func (a *mobileApp) resolveConversationFind(c *ui.Context, parent *mygo.Window, 
 	return f
 }
 
-func (a *mobileApp) conversationFind(c *ui.Context, parent *mygo.Window, source domain.Session, detail domain.SessionDetail,
+func (a *mobileApp) conversationFind(parent *mygo.Window, source domain.Session, detail domain.SessionDetail,
 	right bool, shortcut func(ui.Modifiers, ui.Key) bool) *mobileConversationFind {
-	f := a.resolveConversationFind(c, parent, source, detail, right, shortcut)
+	f := a.resolveConversationFind(parent, source, detail, right, shortcut)
 	if f != nil {
-		a.renderConversationFindBar(c, parent, source, detail, right, f)
+		a.renderConversationFindBar(parent, source, detail, right, f)
 	}
 	return f
 }
 
-func (a *mobileApp) renderConversationFindBar(c *ui.Context, parent *mygo.Window, source domain.Session, detail domain.SessionDetail,
+func (a *mobileApp) renderConversationFindBar(parent *mygo.Window, source domain.Session, detail domain.SessionDetail,
 	right bool, f *mobileConversationFind) {
+	c := ui.Current()
 	if f == nil {
 		return
 	}
 	slot := a.findSlot(right)
-	closePanel := func() { closeFind(slot) }
+	closePanel := func() {
+		closeFind(slot)
+		a.bump(a.signals().findRev)
+	}
 	fieldLabel, closeLabel, buttonPrefix := inConversationFind, "关闭会话查找", ""
 	if right {
 		fieldLabel, closeLabel, buttonPrefix = inParallelFind, "关闭右栏查找", "右栏"
 	}
-	p := palette(c)
+	p := palette()
 	r := f.run
 	showCount := r.current >= 0
-	controls := mobileContent(c.Key("find"), contentMaxWidth).Padding(4, pageInset, 2).Gap(4).
-		Transition(mobileLiftFade(c, 180*time.Millisecond, -8))
+	qSig := f.querySignal()
+	controls := mobileContent(contentMaxWidth).Style(
+		style.Padding(4, pageInset, 2, pageInset),
+		style.Gap(4),
+		mobileLiftFadeStyle(180*time.Millisecond, -8),
+	)
 	controls.Children(func() {
 		row := mobileOverlayCardStyle(
-			ui.Row(c.Key("find-field")).FillWidth().MinHeight(mobileTapSize(c)).Padding(0, 1, 0, 10).AlignItems(ui.Center).Gap(6),
+			ui.Row().Key("find-field").Style(style.Width(style.Fill), style.MinHeight(mobileTapSize()), style.Padding(0, 1, 0, 10), style.Align(style.Center), style.Gap(6)),
 			p,
 		)
 		row.Children(func() {
-			ui.Icon(c, searchSymbol).Size(16, 16).TextColor(p.secondary).Shrink(0).PassThrough()
-			field := ui.TextInputBase(c.Key("find-query"), &f.query).Label(fieldLabel).Placeholder("查找…").
-				Grow(1).MinWidth(0).Height(mobileTapSize(c)).PaddingX(0).FontSize(controlTextSize * c.Preferences().TextScale).
-				TextColor(p.ink).PlaceholderColor(p.secondary).OnTextKey(func(key ui.TextKey) bool {
-				switch key.Key {
-				case ui.KeyEnter:
-					typed := strings.TrimSpace(key.Text())
-					if typed != r.term || !r.ready.IsZero() {
-						f.query = key.Text()
-						r.ready = time.Time{}
-						f.refresh(c, a, source.Revision, detail)
-						if f.run != nil && !f.run.ready.IsZero() {
-							f.run.ready = time.Time{}
-							f.refresh(c, a, source.Revision, detail)
+			ui.Icon(searchSymbol).Style(style.Width(16), style.Height(16), style.TextColor(mobilePalette.secondary), style.NoShrink(true)).PassThrough(true)
+			field := ui.TextInputBase(qSig).Placeholder("查找…").
+				OnChange(func() {
+					f.query = qSig.Peek()
+					a.bump(a.signals().findRev)
+				}).
+				OnTextKey(func(key ui.TextKey) bool {
+					switch key.Key {
+					case ui.KeyEnter:
+						typed := strings.TrimSpace(key.Text())
+						if typed != r.term || !r.ready.IsZero() {
+							f.query = key.Text()
+							qSig.Set(f.query)
+							r.ready = time.Time{}
+							f.refresh(a, source.Revision, detail)
+							if f.run != nil && !f.run.ready.IsZero() {
+								f.run.ready = time.Time{}
+								f.refresh(a, source.Revision, detail)
+							}
+							a.bump(a.signals().findRev, a.transcriptRev(source.ID))
+							return true
 						}
+						step := 1
+						if key.Mods&ui.Shift != 0 {
+							step = -1
+						}
+						f.step(a, step)
+						a.bump(a.signals().findRev, a.transcriptRev(source.ID))
+						return true
+					case ui.KeyEscape:
+						closePanel()
 						return true
 					}
-					step := 1
-					if key.Mods&ui.Shift != 0 {
-						step = -1
-					}
-					f.step(a, step)
-					return true
-				case ui.KeyEscape:
-					closePanel()
-					return true
-				}
-				return false
-			})
+					return false
+				}).Key("find-query").Label(fieldLabel).
+				Style(
+					style.Grow(1),
+					style.MinWidth(0),
+					style.Height(mobileTapSize()),
+					style.Padding(0, 0, 0, 0),
+					style.FontSize(mobileScaledSize(controlTextSize)),
+					style.TextColor(mobilePalette.ink),
+					style.PlaceholderColor(mobilePalette.secondary),
+				)
+
 			if f.focus {
-				field.Focus(ui.FocusOptions{PreventScroll: true})
+				field.AutoFocus()
 				f.focus = false
 			}
 			if f.query != "" {
-				iconButton(c.Key("clear-find"), "清除查找内容", closeSymbol, 13, func() {
+				iconButton("清除查找内容", closeSymbol, 13, func() {
 					f.query = ""
+					qSig.Set("")
 					f.focus = true
-					a.refresh()
-				}).Size(34, 34).MinWidth(34).MinHeight(34).KeepFocus()
+					a.bump(a.signals().findRev, a.transcriptRev(source.ID))
+				}).Style(style.Width(34), style.Height(34), style.MinWidth(34), style.MinHeight(34)).KeepFocus()
 			}
 			if showCount {
 				total := fmt.Sprint(r.total)
@@ -304,7 +338,7 @@ func (a *mobileApp) renderConversationFindBar(c *ui.Context, parent *mygo.Window
 					total += "+"
 				}
 				count := fmt.Sprintf("%d / %s", r.current+1, total)
-				oneLine(c.Key("match-count"), count, captionTextSize, p.secondary).Shrink(0)
+				oneLine(count, captionTextSize, mobilePalette.secondary).Style(style.NoShrink(true))
 			}
 			for _, delta := range []int{-1, 1} {
 				title, icon := "上一处匹配", upSymbol
@@ -313,9 +347,13 @@ func (a *mobileApp) renderConversationFindBar(c *ui.Context, parent *mygo.Window
 				}
 				index := r.current + delta
 				disabled := !showCount || r.more && (index < 0 || index >= r.total)
-				iconButton(c.Key(delta), buttonPrefix+title, icon, 15, func() { f.step(a, delta) }).Size(mobileHeaderSize(c), mobileHeaderSize(c)).MinWidth(mobileHeaderSize(c)).MinHeight(mobileHeaderSize(c)).KeepFocus().Disabled(disabled)
+				d := delta
+				iconButton(buttonPrefix+title, icon, 15, func() {
+					f.step(a, d)
+					a.bump(a.signals().findRev, a.transcriptRev(source.ID))
+				}).Style(style.Width(mobileHeaderSize()), style.Height(mobileHeaderSize()), style.MinWidth(mobileHeaderSize()), style.MinHeight(mobileHeaderSize())).KeepFocus().Disabled(disabled)
 			}
-			mobileHeaderButton(c.Key("close-find"), closeLabel, closeSymbol, closePanel)
+			mobileHeaderButton(closeLabel, closeSymbol, closePanel)
 		})
 		caption := r.message
 		switch {
@@ -335,11 +373,16 @@ func (a *mobileApp) renderConversationFindBar(c *ui.Context, parent *mygo.Window
 			caption += "仅查找已加载的消息"
 		}
 		if caption != "" {
-			ui.Row(c.Key("find-status")).MinHeight(20).PaddingX(10).Gap(6).AlignItems(ui.Center).
-				Transition(mobileLiftFade(c, 140*time.Millisecond, -4)).Children(func() {
-				label(c, caption, captionTextSize, p.secondary).Grow(1).MinWidth(0)
+			ui.Row().Key("find-status").Style(
+				style.MinHeight(20),
+				style.Padding(0, 10, 0, 10),
+				style.Gap(6),
+				style.Align(style.Center),
+				mobileLiftFadeStyle(140*time.Millisecond, -4),
+			).Children(func() {
+				label(caption, captionTextSize, mobilePalette.secondary).Style(style.Grow(1), style.MinWidth(0))
 				if r.message != "" && r.remote || r.readError != "" && r.item != "" {
-					action(c, "重试查找", func() {
+					action("重试查找", func() {
 						if r.readError != "" {
 							f.selectMatch(a, r.current)
 						} else if r.remote && len(r.matches) > 0 {
@@ -350,14 +393,17 @@ func (a *mobileApp) renderConversationFindBar(c *ui.Context, parent *mygo.Window
 							f.stop()
 							f.run = nil
 						}
+						a.bump(a.signals().findRev, a.transcriptRev(source.ID))
 					}).KeepFocus()
 				}
 			})
 		}
 	})
+	_ = c
 }
 
-func (f *mobileConversationFind) refresh(c *ui.Context, a *mobileApp, revision int64, detail domain.SessionDetail) {
+func (f *mobileConversationFind) refresh(a *mobileApp, revision int64, detail domain.SessionDetail) {
+	c := ui.Current()
 	term := strings.TrimSpace(f.query)
 	remote := a.model.Connected && a.model.WorkerMinor >= 37 && a.controller != nil
 	r := f.run
@@ -383,7 +429,9 @@ func (f *mobileConversationFind) refresh(c *ui.Context, a *mobileApp, revision i
 	}
 	if !r.ready.IsZero() {
 		if wait := r.ready.Sub(c.Now()); wait > 0 {
-			c.After(wait)
+			c.After(wait, func() {
+				a.bump(a.signals().findRev, a.transcriptRev(f.source.ID))
+			})
 			return
 		}
 		r.ready = time.Time{}
@@ -447,7 +495,7 @@ func (f *mobileConversationFind) readMatches(a *mobileApp, r *transcriptFindRun)
 			}
 			if err == nil && r.after > 0 && page.Revision != r.indexRevision {
 				r.busy, r.more, r.revision = false, false, -1
-				f.owner.Invalidate()
+				a.bump(a.signals().findRev, a.transcriptRev(f.source.ID))
 				return
 			}
 			after := r.after
@@ -460,7 +508,7 @@ func (f *mobileConversationFind) readMatches(a *mobileApp, r *transcriptFindRun)
 			}
 			if err != nil {
 				r.more, r.message = false, err.Error()
-				f.owner.Invalidate()
+				a.bump(a.signals().findRev)
 				return
 			}
 			r.after, r.more, r.indexRevision = after, page.More, page.Revision
@@ -476,13 +524,13 @@ func (f *mobileConversationFind) readMatches(a *mobileApp, r *transcriptFindRun)
 				}
 			}
 			f.selectInitialMatch(a, r)
-			f.owner.Invalidate()
+			a.bump(a.signals().findRev, a.transcriptRev(f.source.ID))
 		},
 	}) {
 		return
 	}
 	r.busy, r.more, r.message = false, false, "设备忙，请重试查找"
-	f.owner.Invalidate()
+	a.bump(a.signals().findRev)
 }
 
 func hiddenFindItems(detail domain.SessionDetail) map[string]bool {
@@ -624,28 +672,32 @@ func (f *mobileConversationFind) locateMatch(a *mobileApp, r *transcriptFindRun,
 	}
 }
 
-func (f *mobileConversationFind) decoration(c *ui.Context, item domain.Item, state *ui.ListState, bounds func() ui.Rect) *markdown.RangeDecoration {
+func (f *mobileConversationFind) decoration(item domain.Item, state *mobileTranscriptList, bounds func() ui.Rect) *markdown.RangeDecoration {
+	c := ui.Current()
 	mark := f.run.mark
 	if mark == nil || item.ID != mark.item || mark.text != item.Text || mark.start < 0 {
 		return nil
 	}
-	highlight := ui.RGBA(255, 212, 56, .58)
-	if c.Theme().Dark {
-		highlight = ui.RGBA(255, 201, 38, .37)
+	highlight := style.RGBA(255, 212, 56, .58)
+	if ui.Untrack(c.Theme).Dark {
+		highlight = style.RGBA(255, 201, 38, .37)
 	}
 	align := func(box ui.Rect) {
-		if f.run == nil || f.run.mark != mark || mark.aligned {
+		if f.run == nil || f.run.mark != mark || mark.aligned || state == nil {
 			return
 		}
-		viewport, row := state.Bounds(c), bounds()
+		var viewport ui.Rect
+		if state.el != nil && state.el.Valid() {
+			viewport = state.el.LayoutBounds()
+		}
+		row := bounds()
 		if viewport.H <= 0 || row.H <= 0 {
 			return
 		}
 		mark.aligned = true
 		if box.Y < viewport.Y+4 || box.Y+box.H > viewport.Y+viewport.H-4 {
 			y := max(8, viewport.H*.25) - (box.Y - row.Y)
-			state.ScrollToRowWithinContent(mark.row, y, mobilePositionMotion(c))
-			f.owner.Invalidate()
+			state.ScrollToRowWithinContent(mark.row, y, mobilePositionMotion())
 		}
 	}
 	return &markdown.RangeDecoration{Start: mark.start, End: mark.end, Locate: align, Draw: func(p *ui.Painter, box ui.Rect) {
@@ -657,7 +709,7 @@ func (f *mobileConversationFind) decoration(c *ui.Context, item domain.Item, sta
 	}}
 }
 
-func decorateTranscriptText(c *ui.Context, el ui.Element, text string, mark *markdown.RangeDecoration, displayOffset func(int, bool) int) {
+func decorateTranscriptText(el ui.Element, text string, mark *markdown.RangeDecoration, displayOffset func(int, bool) int) {
 	if mark == nil || mark.Start < 0 || mark.End > len(text) {
 		return
 	}
@@ -665,10 +717,8 @@ func decorateTranscriptText(c *ui.Context, el ui.Element, text string, mark *mar
 	if displayOffset != nil {
 		start, end = displayOffset(start, false), displayOffset(end, true)
 	}
-	handle := ui.Local(el, "find-text-handle", func() ui.Handle { return ui.Handle{} })
-	el.Bind(handle)
 	el.Draw(func(p *ui.Painter, _ ui.Rect) {
-		for _, box := range c.Resolve(*handle).TextRangeRects(start, end) {
+		for _, box := range el.TextRangeRects(start, end) {
 			mark.Draw(p, box)
 		}
 	})

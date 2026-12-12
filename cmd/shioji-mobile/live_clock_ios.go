@@ -5,49 +5,62 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// mobileLiveClock paints a locally advancing elapsed or countdown label on the
-// GPU via mobileInlineText without rebuilding the enclosing view on every tick.
-// Layout invalidates only when the shaped width actually changes.
+// mobileLiveClock renders a locally advancing elapsed or countdown label via a
+// dedicated signal and c.After timer, updating only this Text node on each tick
+// without waking or rebuilding any enclosing view.
 func mobileLiveClock(
-	c *ui.Context,
 	font ui.Font,
-	color ui.Color,
+	color s.Color,
 	alignRight bool,
 	format func(now time.Time) (text string, next time.Duration),
 ) ui.Element {
+	c := ui.Current()
 	if font.Features == "" {
 		font.Features = "tnum"
 	}
-	sample, _ := format(c.Now())
-	layout := ui.ShapeText(sample, font, 0)
-	width, _ := layout.Size()
-	glyphs := ui.Shape(sample, font)
-	value := sample
-	invalidate := c.Services().Invalidate
-	return mobileInlineText(c, sample, font, width, func(p *ui.Painter, r ui.Rect, rowBaseline float32) {
-		now := p.Now()
-		nextVal, nextWait := format(now)
-		if nextVal != value {
-			value = nextVal
-			layout = ui.ShapeText(value, font, 0)
-			glyphs = ui.Shape(value, font)
-			if measured, _ := layout.Size(); math.Abs(float64(measured-width)) > .5 {
-				invalidate()
-			}
+	initial, next := format(c.Now())
+	textSig := ui.NewSignal(initial)
+
+	var cancel func()
+	stop := func() {
+		if cancel != nil {
+			cancel()
+			cancel = nil
 		}
-		x := r.X
-		if alignRight {
-			actualW, _ := layout.Size()
-			x = r.X + r.W - actualW
+	}
+	var schedule func(time.Duration)
+	schedule = func(wait time.Duration) {
+		if wait <= 0 {
+			return
 		}
-		p.Glyphs(glyphs, x, rowBaseline, color)
-		if nextWait > 0 {
-			p.After(nextWait)
-		}
-	}).Shrink(0)
+		cancel = c.After(wait, func() {
+			cancel = nil
+			val, nextWait := format(c.Now())
+			textSig.Set(val)
+			schedule(nextWait)
+		})
+	}
+	schedule(next)
+	ui.OnCleanup(stop)
+
+	align := s.Start
+	if alignRight {
+		align = s.End
+	}
+	lineHeight := mobileStatusLineHeight(font)
+	return ui.Text(textSig).Style(
+		fontStyleAttr(font),
+		s.FixedLineHeight(lineHeight),
+		s.TextColor(color),
+		s.Height(lineHeight),
+		s.NoShrink(true),
+		s.SingleLine(true),
+		s.TextAlign(align),
+	).Label(textSig)
 }
 
 func mobileNextSecondTick(elapsed time.Duration) time.Duration {

@@ -3,6 +3,7 @@ package main
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
@@ -37,21 +38,45 @@ func (a mobileToolCallArrivals) progress(now time.Time, id string) float32 {
 	return ui.EaseOut(max(0, elapsed))
 }
 
-func mobileToolCallLayout(c *ui.Context, progress float32, build func(ui.Element)) {
-	slot := ui.Column(c).FillWidth().Shrink(0)
+func mobileToolCallLayout(progress float32, build func(ui.Element)) {
+	mobileToolCallLayoutReactive(func() float32 { return progress }, build)
+}
+
+func mobileToolCallLayoutReactive(progress func() float32, build func(ui.Element)) {
+	c := ui.Current()
+	slot := ui.Column().Style(s.Width(s.Fill), s.NoShrink(true))
 	slot.Children(func() {
-		content := ui.Column(c.Key("natural-call")).FillWidth().Shrink(0)
-		if progress < 1 {
-			if c.Preferences().ReduceMotion {
-				slot.Opacity(progress)
-			} else {
+		content := ui.Column().Key("natural-call").Style(
+			s.Width(s.Fill), s.NoShrink(true),
+			s.Dynamic(func() s.Attr {
+				if progress() < 1 && !c.Preferences().ReduceMotion {
+					return s.Of(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0))
+				}
+				return s.Of()
+			}),
+		)
+		slot.Style(
+			s.Dynamic(func() s.Attr {
+				p := progress()
+				if p >= 1 {
+					return s.Of()
+				}
+				if c.Preferences().ReduceMotion {
+					return s.Opacity(p)
+				}
 				// The outer virtual list measures this slot. Keep the call's text
 				// and controls at their natural size inside the animated clip.
-				slot.Height(content.LayoutBounds().H * progress).ClipY().Opacity(progress)
-				content.Absolute().Left(0).Top(0).Right(0)
-				ui.Inert(slot, progress == 0)
-			}
-		}
+				return s.Of(
+					s.Height(s.Px(content.Size().Get().Height*p)),
+					s.Overflow(s.ClipY),
+					s.Opacity(p),
+				)
+			}),
+		).IgnoreInput(func() bool {
+			return progress() == 0 && !c.Preferences().ReduceMotion
+		}).AccessHidden(func() bool {
+			return progress() == 0 && !c.Preferences().ReduceMotion
+		})
 		build(content)
 	})
 }

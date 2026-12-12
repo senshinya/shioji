@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
@@ -21,10 +22,24 @@ type mobileContentSearch struct {
 	pending, failed           int
 	results                   [][]mobileclient.DeviceSearchHit
 	cursor                    [2]string
-	list                      ui.ListState
+	listEl                    *ui.ListElement[mobileclient.DeviceSearchHit, [2]string]
 	opening                   *mobileclient.DeviceSearchHit
 	openDeadline              time.Time
 	openError                 string
+	rev                       *ui.Signal[uint64]
+}
+
+func (s *mobileContentSearch) signal() *ui.Signal[uint64] {
+	if s.rev == nil {
+		s.rev = ui.NewSignal(uint64(0))
+	}
+	return s.rev
+}
+
+func (s *mobileContentSearch) bump() {
+	if s != nil && s.rev != nil {
+		s.rev.Set(s.rev.Peek() + 1)
+	}
 }
 
 func searchHitKey(hit mobileclient.DeviceSearchHit) [2]string {
@@ -45,16 +60,19 @@ func (s *mobileContentSearch) change(query string) {
 		return
 	}
 	s.cancel()
-	*s = mobileContentSearch{query: query}
+	rev := s.rev
+	*s = mobileContentSearch{query: query, rev: rev}
 	if term != "" {
 		s.searchAt = time.Now().Add(220 * time.Millisecond)
 	}
+	s.bump()
 }
 
 func (s *mobileContentSearch) read(a *mobileApp, w *mygo.Window) {
-	defer w.Invalidate()
+	defer s.bump()
 	s.cancel()
-	*s = mobileContentSearch{query: s.query, submitted: strings.TrimSpace(s.query)}
+	rev := s.rev
+	*s = mobileContentSearch{query: s.query, submitted: strings.TrimSpace(s.query), rev: rev}
 	if s.submitted == "" {
 		return
 	}
@@ -121,7 +139,7 @@ func (s *mobileContentSearch) read(a *mobileApp, w *mygo.Window) {
 				} else {
 					s.results[index] = hits
 				}
-				w.Invalidate()
+				s.bump()
 			})
 		}()
 	}
@@ -131,7 +149,7 @@ func (s *mobileContentSearch) open(a *mobileApp, w *mygo.Window, hit mobileclien
 	if s.opening != nil || s.submitted == "" || s.submitted != strings.TrimSpace(s.query) {
 		return
 	}
-	defer w.Invalidate()
+	defer s.bump()
 	s.openError = ""
 	if a.preview {
 		a.focusDevice().finishContentSearch(w, hit.SearchResult)
@@ -153,10 +171,12 @@ func (a *mobileApp) finishContentSearch(w *mygo.Window, hit domain.SearchResult)
 	a.openHistoryMatch(w, hit)
 }
 
-func (s *mobileContentSearch) update(c *ui.Context, a *mobileApp, w *mygo.Window) {
+func (s *mobileContentSearch) update(a *mobileApp, w *mygo.Window) {
+	c := ui.Current()
 	if !s.searchAt.IsZero() {
 		if delay := s.searchAt.Sub(c.Now()); delay > 0 {
-			c.After(delay)
+			cancel := c.After(delay, func() { s.bump() })
+			ui.OnCleanup(cancel)
 		} else {
 			s.read(a, w)
 		}
@@ -179,7 +199,8 @@ func (s *mobileContentSearch) update(c *ui.Context, a *mobileApp, w *mygo.Window
 	case !c.Now().Before(s.openDeadline):
 		s.opening, s.openError = nil, "无法连接结果所属的设备"
 	default:
-		c.After(s.openDeadline.Sub(c.Now()))
+		cancel := c.After(s.openDeadline.Sub(c.Now()), func() { s.bump() })
+		ui.OnCleanup(cancel)
 	}
 }
 
@@ -201,7 +222,10 @@ func (s *mobileContentSearch) move(direction int, hits []mobileclient.DeviceSear
 	}
 	index = max(0, min(index+direction, len(hits)-1))
 	s.cursor = searchHitKey(hits[index])
-	s.list.ScrollIntoView(index)
+	if s.listEl != nil {
+		s.listEl.ScrollTo(index, 0)
+	}
+	s.bump()
 	return true
 }
 
@@ -220,7 +244,7 @@ func (s *mobileContentSearch) submit(a *mobileApp, w *mygo.Window) {
 	s.open(a, w, hits[max(index, 0)])
 }
 
-func (s *mobileContentSearch) status(c *ui.Context, a *mobileApp, w *mygo.Window, count int) {
+func (s *mobileContentSearch) status(a *mobileApp, w *mygo.Window, count int) {
 	if s.submitted == "" {
 		return
 	}
@@ -244,42 +268,44 @@ func (s *mobileContentSearch) status(c *ui.Context, a *mobileApp, w *mygo.Window
 		status = "没有匹配的会话"
 	}
 	if status != "" {
-		ui.Row(c.Key("search-status")).AlignItems(ui.Center).PaddingX(8).Gap(8).Shrink(0).Children(func() {
-			label(c, status, captionTextSize, palette(c).secondary).Role(ui.RoleStatus).Grow(1).MinWidth(0)
+		ui.Row().Key("search-status").Style(style.Align(style.Center), style.Padding(0, 8, 0, 8), style.Gap(8), style.NoShrink(true)).Children(func() {
+			label(status, captionTextSize, mobilePalette.secondary).Role(ui.RoleStatus).Style(style.Grow(1), style.MinWidth(0))
 			if s.pending == 0 && s.failed > 0 && s.opening == nil {
-				action(c, "重试搜索", func() { s.read(a, w) })
+				action("重试搜索", func() { s.read(a, w) })
 			}
 		})
 	}
 }
 
-func (s *mobileContentSearch) resultList(c *ui.Context, a *mobileApp, w *mygo.Window, hits []mobileclient.DeviceSearchHit, focused bool) {
-	p := palette(c)
-	s.list.Key = func(i int) any { return searchHitKey(hits[i]) }
-	ui.List(c.Key("search-results"), &s.list, len(hits), func(i int) {
-		hit := hits[i]
-		row := c.Key(searchHitKey(hit))
+func (s *mobileContentSearch) resultList(a *mobileApp, w *mygo.Window, hits []mobileclient.DeviceSearchHit, focused bool) {
+	p := mobilePalette
+	listEl := ui.List(hits, searchHitKey, func(hit mobileclient.DeviceSearchHit, _ ui.ListRow) {
 		metadata := hit.WorkspaceName + " · " + a.deviceLabel(hit.DeviceID, hit.DeviceAddress)
 		if hit.Archived {
 			metadata += " · 已归档"
 		}
 		selected := focused && searchHitKey(hit) == s.cursor
-		button := rowDivider(ui.ButtonBase(row).Column().AlignItems(ui.Start).FillWidth().Padding(8).Gap(4), p.line).
+		selStyle := style.Of()
+		if selected {
+			selStyle = style.Of(style.Background(p.selected), style.Radius(cardRadius))
+		}
+		button := rowDivider(ui.ButtonBase().Key(searchHitKey(hit)).Style(
+			style.Direction(style.Vertical), style.Align(style.Start), style.Width(style.Fill), style.Padding(8), style.Gap(4), selStyle,
+		), p.line).
 			Role(ui.RoleButton).Label(hit.Title).Value(metadata).Description(hit.Snippet).AccessSelected(selected).
 			Disabled(s.opening != nil).OnClick(func() { s.open(a, w, hit) })
-		if selected {
-			button.Background(p.selected).Radius(cardRadius)
-		}
 		button.Children(func() {
-			ui.Row(row.Key("heading")).FillWidth().AlignItems(ui.Baseline).Gap(8).PassThrough().Children(func() {
-				oneLine(row, hit.Title, bodyTextSize, p.ink).FontWeight(620).Grow(1).MinWidth(0).PassThrough()
-				oneLine(row, metadata, captionTextSize, p.secondary).MaxWidthPercent(55).MinWidth(0).Shrink(1).TextAlign(ui.End).PassThrough()
+			ui.Row().Key("heading").Style(style.Width(style.Fill), style.Align(style.Baseline), style.Gap(8)).PassThrough(true).Children(func() {
+				oneLine(hit.Title, bodyTextSize, p.ink).Style(style.FontWeight(620), style.Grow(1), style.MinWidth(0)).PassThrough(true)
+				oneLine(metadata, captionTextSize, p.secondary).Style(style.MaxWidth(style.Percent(55)), style.MinWidth(0), style.Shrink(1), style.TextAlign(style.End)).PassThrough(true)
 			})
 			if hit.Snippet != "" {
-				label(row, hit.Snippet, 13, p.secondary).MaxLines(2).Ellipsis("…").PassThrough()
+				label(hit.Snippet, 13, p.secondary).Style(style.MaxLines(2), style.Ellipsis("…")).PassThrough(true)
 			}
 		})
-	}).Grow(1).Basis(0).MinHeight(0)
+	})
+	listEl.Key("search-results").Style(style.Grow(1), style.Basis(0), style.MinHeight(0))
+	s.listEl = listEl
 }
 
 func (a *mobileApp) openContentSearch(parent *mygo.Window, initial string) {
@@ -288,24 +314,28 @@ func (a *mobileApp) openContentSearch(parent *mygo.Window, initial string) {
 	}
 	var w *mygo.Window
 	var search mobileContentSearch
-	query := initial
-	w = a.page("全文搜索", func(c *ui.Context) {
-		search.update(c, a, w)
-		hits := search.hits()
-		ui.Column(c).Fill().Background(palette(c).canvas).Children(func() {
-			mobilePageContent(c, 0).Grow(1).Basis(0).MinHeight(0).Children(func() {
-				var field ui.Element
-				ui.Column(c.Key("search-controls")).Padding(0, 0, searchResultsGap).Gap(4).Children(func() {
+	querySig := ui.NewSignal(initial)
+	focusedSig := ui.NewSignal(false)
+	w = a.page("全文搜索", func() {
+		sig := a.signals()
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(mobilePalette.canvas)).Children(func() {
+			mobilePageContent(0).Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+				ui.Column().Key("search-controls").Style(style.Padding(0, 0, searchResultsGap), style.Gap(4)).Children(func() {
 					const searchLabel = "搜索会话与对话内容"
-					field = mobileSearchField(c, ui.Row(c), &query, searchLabel, searchLabel, func() {
-						action(c, "搜索", func() { search.read(a, w) }).KeepFocus().Disabled(search.opening != nil)
-					}).Disabled(search.opening != nil).ReturnKey(ui.ReturnSearch).OnChange(func() {
-						search.change(query)
-						w.Invalidate()
+					opening := func() bool {
+						search.signal().Get()
+						return search.opening != nil
+					}
+					field := mobileSearchField(ui.Row(), querySig, searchLabel, searchLabel, func() {
+						action("搜索", func() { search.read(a, w) }).KeepFocus().Disabled(opening)
+					})
+					field.ReturnKey(ui.ReturnSearch).OnChange(func() {
+						search.change(querySig.Peek())
 					}).OnSubmit(func() { search.submit(a, w) }).OnTextKey(func(key ui.TextKey) bool {
 						if key.Mods != 0 || strings.TrimSpace(key.Text()) != search.submitted {
 							return false
 						}
+						hits := search.hits()
 						switch key.Key {
 						case ui.KeyDown:
 							return search.move(1, hits)
@@ -314,10 +344,19 @@ func (a *mobileApp) openContentSearch(parent *mygo.Window, initial string) {
 						default:
 							return false
 						}
+					}).OnFocus(focusedSig.Set).Disabled(opening)
+					ui.Dynamic(func() {
+						search.signal().Get()
+						sig.devicesRev.Get()
+						search.update(a, w)
+						search.status(a, w, len(search.hits()))
 					})
-					search.status(c, a, w, len(hits))
 				})
-				search.resultList(c, a, w, hits, field.Focused())
+				ui.Dynamic(func() {
+					search.signal().Get()
+					focused := focusedSig.Get()
+					search.resultList(a, w, search.hits(), focused)
+				})
 			})
 		})
 	})

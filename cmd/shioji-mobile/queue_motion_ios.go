@@ -38,6 +38,33 @@ type mobileQueueMotion struct {
 	composerHeightUntil time.Time
 	editID              string
 	manual              *mobileQueuedSend
+	revSig              *ui.Signal[uint64]
+	ctx                 *ui.Context
+	departureTimerStop  func()
+}
+
+func (m *mobileQueueMotion) rev() *ui.Signal[uint64] {
+	if m.revSig == nil {
+		m.revSig = ui.NewSignal(uint64(0))
+	}
+	if c := ui.TryCurrent(); c != nil {
+		m.ctx = c
+	}
+	return m.revSig
+}
+
+func (m *mobileQueueMotion) bump() {
+	if m.revSig == nil {
+		return
+	}
+	run := func() {
+		m.revSig.Set(m.revSig.Peek() + 1)
+	}
+	if m.ctx != nil && ui.TryCurrent() == nil {
+		m.ctx.Batch(run)
+		return
+	}
+	run()
 }
 
 type mobileQueuedSend struct {
@@ -56,8 +83,9 @@ func (m *mobileQueueMotion) beginManual(item domain.QueueItem, revision int64, t
 	source := m.sources[op]
 	delete(m.sources, op)
 	m.consumed, m.consumedRevision = op, revision
-	send.begin(op, generation, source.bounds, turn != "", true)
 	m.manual = &mobileQueuedSend{item: message, generation: generation}
+	send.begin(op, generation, source.bounds, turn != "", true)
+	m.bump()
 	return m.manual
 }
 
@@ -83,6 +111,7 @@ func (m *mobileQueueMotion) enqueue(operation string, source ui.Rect) {
 	for _, a := range m.arrivals {
 		if a.operation == operation {
 			a.source = source
+			m.bump()
 			return
 		}
 	}
@@ -90,6 +119,7 @@ func (m *mobileQueueMotion) enqueue(operation string, source ui.Rect) {
 		operation: operation,
 		source:    source,
 	})
+	m.bump()
 }
 
 func (m *mobileQueueMotion) enqueueSubmission(in domain.Submission, source ui.Rect) *mobileQueueArrival {
@@ -101,6 +131,7 @@ func (m *mobileQueueMotion) enqueueSubmission(in domain.Submission, source ui.Re
 			a.input = in
 			a.source = source
 			a.provisional = true
+			m.bump()
 			return a
 		}
 	}
@@ -111,6 +142,7 @@ func (m *mobileQueueMotion) enqueueSubmission(in domain.Submission, source ui.Re
 		provisional: true,
 	}
 	m.arrivals = append(m.arrivals, a)
+	m.bump()
 	return a
 }
 
@@ -169,12 +201,17 @@ func (m *mobileQueueMotion) projectQueue(sid string, q domain.QueueState) domain
 	return q
 }
 
-func (m *mobileQueueMotion) syncArrivals(c *ui.Context, model *app.Model, q domain.QueueState) bool {
+func (m *mobileQueueMotion) syncArrivals(model *app.Model, q domain.QueueState) bool {
+	c := ui.Current()
 	if len(m.arrivals) == 0 {
 		return false
 	}
-	now := c.Now()
-	reduce := c.Preferences().ReduceMotion
+	now := time.Now()
+	reduce := false
+	if c != nil {
+		now = c.Now()
+		reduce = ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
+	}
 	active := false
 	m.arrivals = slices.DeleteFunc(m.arrivals, func(a *mobileQueueArrival) bool {
 		if a == nil || a.operation == "" {
@@ -213,23 +250,29 @@ func (m *mobileQueueMotion) syncArrivals(c *ui.Context, model *app.Model, q doma
 		}
 		if !reduce && now.Sub(a.started) < mobileQueueArrivalDuration {
 			active = true
-			c.AnimationFrame()
 		}
 		return false
 	})
 	return active
 }
 
-func (a *mobileQueueArrival) progress(c *ui.Context) float32 {
-	if a == nil || a.started.IsZero() || c.Preferences().ReduceMotion {
+func (a *mobileQueueArrival) progress() float32 {
+	c := ui.Current()
+	if a == nil || a.started.IsZero() {
 		return 1
 	}
-	elapsed := c.Now().Sub(a.started)
+	now := time.Now()
+	if c != nil {
+		if ui.Untrack(func() bool { return c.Preferences().ReduceMotion }) {
+			return 1
+		}
+		now = c.Now()
+	}
+	elapsed := now.Sub(a.started)
 	if elapsed >= mobileQueueArrivalDuration {
 		return 1
 	}
 	p := max(float32(elapsed)/float32(mobileQueueArrivalDuration), 0)
-	c.AnimationFrame()
 	return mobileComposerMotionEase(p)
 }
 
@@ -245,7 +288,12 @@ func (m *mobileQueueMotion) remember(item domain.QueueItem, turn string, bounds 
 	m.sources[item.Input.OperationID] = source
 }
 
-func (m *mobileQueueMotion) observe(c *ui.Context, queue domain.QueueState, items []domain.Item, epoch string, send *mobileSendScroll, animate bool) {
+func (m *mobileQueueMotion) observe(queue domain.QueueState, items []domain.Item, epoch string, send *mobileSendScroll, animate bool) {
+	c := ui.Current()
+	now := time.Now()
+	if c != nil {
+		now = c.Now()
+	}
 	if m.epoch != epoch {
 		m.epoch, m.sources, m.consumed, m.arrivals = epoch, nil, "", nil
 	}
@@ -260,7 +308,6 @@ func (m *mobileQueueMotion) observe(c *ui.Context, queue domain.QueueState, item
 			(state == domain.QueueItemFailed || state == domain.QueueItemUnknown) {
 			if sentID := "input:" + m.consumed; m.manual != nil && m.manual.item.ID == sentID {
 				m.manual = nil
-				c.AnimationFrame()
 			}
 			if send.operation == m.consumed {
 				send.finishCurrent()
@@ -274,9 +321,9 @@ func (m *mobileQueueMotion) observe(c *ui.Context, queue domain.QueueState, item
 			continue
 		}
 		if source.left.IsZero() {
-			source.left = c.Now()
+			source.left = now
 			m.sources[operation] = source
-		} else if c.Now().Sub(source.left) >= queueSourceLifetime {
+		} else if now.Sub(source.left) >= queueSourceLifetime {
 			delete(m.sources, operation)
 		}
 	}
@@ -304,8 +351,15 @@ func (m *mobileQueueMotion) observe(c *ui.Context, queue domain.QueueState, item
 	}
 }
 
-func (m *mobileQueueMotion) departure(c *ui.Context, send *mobileSendScroll, active bool) (remaining float32, lifting, ok bool) {
-	if len(m.display.Items) != 1 || c.Preferences().ReduceMotion {
+func (m *mobileQueueMotion) departure(send *mobileSendScroll, active bool) (remaining float32, lifting, ok bool) {
+	c := ui.Current()
+	reduce := false
+	now := time.Now()
+	if c != nil {
+		reduce = ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
+		now = c.Now()
+	}
+	if len(m.display.Items) != 1 || reduce {
 		return 0, false, false
 	}
 	operation := m.display.Items[0].Input.OperationID
@@ -316,8 +370,13 @@ func (m *mobileQueueMotion) departure(c *ui.Context, send *mobileSendScroll, act
 	if source := m.sources[operation]; m.following && active && source.turn != "" && !source.left.IsZero() {
 		// The queue update can also arrive first. Keep the panel in place
 		// while the confirmed input is still on its way to the transcript.
-		if rem := queueSourceLifetime - c.Now().Sub(source.left); rem > 0 {
-			c.After(rem)
+		if rem := queueSourceLifetime - now.Sub(source.left); rem > 0 {
+			if c != nil && m.departureTimerStop == nil {
+				m.departureTimerStop = c.After(rem, func() {
+					m.departureTimerStop = nil
+					m.bump()
+				})
+			}
 			return 1, false, true
 		}
 	}

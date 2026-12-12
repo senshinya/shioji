@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -122,7 +123,7 @@ func newMobileIndicatorTestApp(collapseLatest bool) (*mobileApp, string, time.Ti
 			{ID: "u1", TurnID: "t1", Order: 1, Kind: "user", Text: "检查双端指示器交接", Status: "sent", SentAt: &started, Final: true},
 		},
 	}
-	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*mobileTranscriptList)}
 	return a, sid, started
 }
 
@@ -200,14 +201,15 @@ func TestMobileInPlaceIndicatorHandoffsKeepStationarySingleGreenDot(t *testing.T
 		for _, dark := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/dark=%v", tc.name, dark), func(t *testing.T) {
 				a, sid, _ := newMobileIndicatorTestApp(true)
-				tester := ui.NewTester(func(c *ui.Context) {
-					bg := ui.Hex("#ffffff")
+				tester := ui.NewTester(func() {
+					a.capturePost()
+					bg := style.Hex("#ffffff")
 					if dark {
-						bg = ui.Hex("#111113")
+						bg = style.Hex("#111113")
 					}
-					ui.Column(c).Fill().Background(bg).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(bg)).Children(func() {
 						s := a.session()
-						a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+						a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 					})
 				}, 390, 640)
 				tester.SetDark(dark)
@@ -217,6 +219,7 @@ func TestMobileInPlaceIndicatorHandoffsKeepStationarySingleGreenDot(t *testing.T
 
 				if tc.setup != nil {
 					tc.setup(a, sid)
+					a.Sync()
 					tester.Frame()
 					tester.Advance(600 * time.Millisecond)
 				}
@@ -228,7 +231,8 @@ func TestMobileInPlaceIndicatorHandoffsKeepStationarySingleGreenDot(t *testing.T
 				baseX, baseY := beforeDots[0].xCenter, beforeDots[0].yCenter
 
 				tc.trigger(a, sid)
-				tester.Frame()
+				a.Sync()
+				tester.Render()
 
 				for f := 0; f <= 18; f++ {
 					if f > 0 {
@@ -251,10 +255,11 @@ func TestMobileInPlaceIndicatorHandoffsKeepStationarySingleGreenDot(t *testing.T
 	// hands over to captionSized, "1 次工具调用" never flashes (opacity dip).
 	t.Run("folded_tool_title_no_post_handoff_flash", func(t *testing.T) {
 		a, sid, _ := newMobileIndicatorTestApp(true)
-		tester := ui.NewTester(func(c *ui.Context) {
-			ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+		tester := ui.NewTester(func() {
+			a.capturePost()
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 				s := a.session()
-				a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+				a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 			})
 		}, 390, 640)
 		tester.SetScale(scale)
@@ -269,6 +274,7 @@ func TestMobileInPlaceIndicatorHandoffsKeepStationarySingleGreenDot(t *testing.T
 		})
 		d.History.Last = 2
 		a.model.Details[sid] = d
+		a.Sync()
 		tester.Frame()
 
 		tester.Advance(183 * time.Millisecond)
@@ -322,14 +328,14 @@ func TestMobileLiveToolDisclosureContinuousGlideNoDeadZone(t *testing.T) {
 			d.History.Last = 4
 			a.model.Details[sid] = d
 
-			tester := ui.NewTester(func(c *ui.Context) {
-				bg := ui.Hex("#ffffff")
+			tester := ui.NewTester(func() {
+				bg := style.Hex("#ffffff")
 				if dark {
-					bg = ui.Hex("#111113")
+					bg = style.Hex("#111113")
 				}
-				ui.Column(c).Fill().Background(bg).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(bg)).Children(func() {
 					s := a.session()
-					a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+					a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 				})
 			}, 390, 640)
 			tester.SetDark(dark)
@@ -347,7 +353,7 @@ func TestMobileLiveToolDisclosureContinuousGlideNoDeadZone(t *testing.T) {
 			}
 
 			// 1. Expand click: must NEVER hit a 0.25 dead-zone or show 2 dots!
-			tester.ClickAt(headRect.X+20, headRect.Y+headRect.H/2)
+			tester.ClickAt(ui.Point{X: headRect.X + 20, Y: headRect.Y + headRect.H/2})
 			tester.Frame()
 			prevY := beforeDots[0].yCenter
 			for f := 0; f <= 16; f++ {
@@ -369,7 +375,7 @@ func TestMobileLiveToolDisclosureContinuousGlideNoDeadZone(t *testing.T) {
 
 			// 2. Collapse click, then reverse mid-flight at frame 4!
 			headRect, _ = tester.Find("3 次工具调用")
-			tester.ClickAt(headRect.X+20, headRect.Y+headRect.H/2)
+			tester.ClickAt(ui.Point{X: headRect.X + 20, Y: headRect.Y + headRect.H/2})
 			tester.Frame()
 			for f := 0; f <= 18; f++ {
 				if f > 0 {
@@ -377,7 +383,7 @@ func TestMobileLiveToolDisclosureContinuousGlideNoDeadZone(t *testing.T) {
 				}
 				if f == 4 {
 					hr, _ := tester.Find("3 次工具调用")
-					tester.ClickAt(hr.X+20, hr.Y+hr.H/2)
+					tester.ClickAt(ui.Point{X: hr.X + 20, Y: hr.Y + hr.H/2})
 					tester.Frame()
 				}
 				dots := detectMobileGreenDots2D(tester.Image(), 0, 390, 0, 640, scale)
@@ -501,14 +507,15 @@ func TestMobileCrossRowIndicatorGlidesSingleGreenDot(t *testing.T) {
 		for _, dark := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/dark=%v", tc.name, dark), func(t *testing.T) {
 				a, sid, _ := newMobileIndicatorTestApp(tc.collapseLatest)
-				tester := ui.NewTester(func(c *ui.Context) {
-					bg := ui.Hex("#ffffff")
+				tester := ui.NewTester(func() {
+					a.capturePost()
+					bg := style.Hex("#ffffff")
 					if dark {
-						bg = ui.Hex("#111113")
+						bg = style.Hex("#111113")
 					}
-					ui.Column(c).Fill().Background(bg).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(bg)).Children(func() {
 						s := a.session()
-						a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+						a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 					})
 				}, 390, 740)
 				tester.SetDark(dark)
@@ -517,6 +524,7 @@ func TestMobileCrossRowIndicatorGlidesSingleGreenDot(t *testing.T) {
 				tester.Advance(400 * time.Millisecond)
 
 				tc.setup(a, sid)
+				a.Sync()
 				tester.Frame()
 				tester.Advance(600 * time.Millisecond)
 
@@ -527,7 +535,8 @@ func TestMobileCrossRowIndicatorGlidesSingleGreenDot(t *testing.T) {
 				startY := beforeDots[0].yCenter
 
 				tc.trigger(a, sid)
-				tester.Frame()
+				a.Sync()
+				tester.Render()
 
 				endY := startY
 				for f := 0; f <= 18; f++ {
@@ -564,10 +573,10 @@ func TestMobileNarrowScreenDynamicTypePhaseLabelFit(t *testing.T) {
 	d.History.Last = 13
 	a.model.Details[sid] = d
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 375, 640)
 	tester.SetScale(2)
@@ -599,10 +608,10 @@ func TestMobileLongToolGroupFastPathCachesDisplayRowsDuringDisclosure(t *testing
 	d.History.Last = 61
 	a.model.Details[sid] = d
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	tester.SetScale(2)
@@ -613,7 +622,7 @@ func TestMobileLongToolGroupFastPathCachesDisplayRowsDuringDisclosure(t *testing
 	if !ok {
 		t.Fatalf("missing 60 次工具调用 heading")
 	}
-	tester.ClickAt(headRect.X+20, headRect.Y+headRect.H/2)
+	tester.ClickAt(ui.Point{X: headRect.X + 20, Y: headRect.Y + headRect.H/2})
 	tester.Frame()
 
 	tl := a.toolTimeline(a.session())

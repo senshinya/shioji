@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
 
@@ -17,6 +18,20 @@ import (
 	"shioji/internal/mobileclient"
 	"shioji/internal/protocol"
 )
+
+type mobileDraftEditorSlot struct {
+	model *app.Model
+	key   string
+}
+
+var mobileDraftEditors = map[mobileDraftEditorSlot]*mobileDraftEditor{}
+
+type mobileReferenceItem struct {
+	key     string
+	index   int
+	command string
+	choice  mobileReferenceChoice
+}
 
 type mobileDraftEditor struct {
 	mobileclient.DraftDocument
@@ -33,12 +48,13 @@ type mobileDraftEditor struct {
 	query               mobileclient.ReferenceQuery
 	dismissed           mobileclient.ReferenceQuery
 	queryAt             time.Time
+	queryTimerCancel    func()
 	search              *mobileRequest
 	insertion           *mobileRequest
 	choices             []mobileReferenceChoice
 	skillCatalog        []domain.Skill
 	active              int
-	referenceList       ui.ListState
+	referenceList       *ui.ListElement[mobileReferenceItem, string]
 	referenceListHeight float32
 	connection          string
 	chipColors          colors
@@ -84,27 +100,36 @@ func (r mobileReferenceChoice) detail() string {
 	return filepath.ToSlash(filepath.Join(filepath.Base(r.file.Root), filepath.Dir(r.file.Path)))
 }
 
-func (a *mobileApp) bindDraftEditor(c *ui.Context, target mobileDraftTarget) *mobileDraftEditor {
+func (a *mobileApp) bindDraftEditor(target mobileDraftTarget) *mobileDraftEditor {
+	c := ui.Current()
 	bindingKey := "draft-editor:" + target.device + ":" + target.key
 	if target.queueEdit != "" {
 		bindingKey += ":queue"
 	}
-	slot := ui.Local(c.Root(), bindingKey, func() *mobileDraftEditor { return nil })
-	if *slot == nil || (*slot).model != a.model ||
-		(*slot).target.device != target.device || (*slot).target.key != target.key ||
-		(*slot).target.queueEdit != target.queueEdit || (*slot).target.history != target.history {
-		*slot = &mobileDraftEditor{model: a.model, target: target}
-	} else if (*slot).target != target {
-		(*slot).target = target
-		(*slot).search = nil
-		(*slot).choices = nil
+	if target.history {
+		bindingKey += ":history"
 	}
-	b := *slot
-	b.chipColors = palette(c)
+	slotKey := mobileDraftEditorSlot{model: a.model, key: bindingKey}
+	b := mobileDraftEditors[slotKey]
+	if b == nil || b.model != a.model ||
+		b.target.device != target.device || b.target.key != target.key ||
+		b.target.queueEdit != target.queueEdit || b.target.history != target.history {
+		b = &mobileDraftEditor{model: a.model, target: target}
+		mobileDraftEditors[slotKey] = b
+	} else if b.target != target {
+		b.target = target
+		b.cancelQueryTimer()
+		b.search = nil
+		b.choices = nil
+	}
+	b.chipColors = ui.Untrack(palette)
 	b.chipColors.canvas = b.chipColors.inset
-	scale := c.Preferences().TextScale
+	scale := float32(1)
+	if c != nil {
+		scale = ui.Untrack(func() float32 { return c.Preferences().TextScale })
+	}
 	b.GoalChip = func() *richtext.Attachment { return b.draftChip(scale, mobileclient.GoalCommandText, goalSymbol) }
-	chip := b.chipMaker(c)
+	chip := b.chipMaker()
 	b.Sync(a.model, target.key, chip)
 	if b.AdoptPathUploads(a.model, target.key, target.device, target.workspace, chip) {
 		a.save()
@@ -112,8 +137,25 @@ func (a *mobileApp) bindDraftEditor(c *ui.Context, target mobileDraftTarget) *mo
 	return b
 }
 
-func (b *mobileDraftEditor) chipMaker(c *ui.Context) func(mobileclient.DraftReference) *richtext.Attachment {
-	scale := c.Preferences().TextScale
+func (b *mobileDraftEditor) cancelQueryTimer() {
+	if b.queryTimerCancel != nil {
+		b.queryTimerCancel()
+		b.queryTimerCancel = nil
+	}
+}
+
+func (b *mobileDraftEditor) scrollReferenceIntoView(index int, align style.Alignment) {
+	if b.referenceList != nil {
+		b.referenceList.ScrollTo(index, align)
+	}
+}
+
+func (b *mobileDraftEditor) chipMaker() func(mobileclient.DraftReference) *richtext.Attachment {
+	c := ui.TryCurrent()
+	scale := float32(1)
+	if c != nil {
+		scale = ui.Untrack(func() float32 { return c.Preferences().TextScale })
+	}
 	return func(ref mobileclient.DraftReference) *richtext.Attachment {
 		name, symbol := ref.File.Attachment.Name, filesSymbol
 		if ref.Skill.Reference.ID != "" {
@@ -145,10 +187,14 @@ func (b *mobileDraftEditor) chipMaker(c *ui.Context) func(mobileclient.DraftRefe
 func (b *mobileDraftEditor) draftChip(scale float32, name string, symbol *ui.SVG) *richtext.Attachment {
 	font := ui.Font{Size: bodyTextSize * scale}
 	tagFont := ui.Font{Size: (controlTextSize - 1) * scale}
-	span, draw := sentReferenceChip(name, font, tagFont, symbol)
+	chip := sentReferenceChip(name, font, tagFont, symbol)
 	return &richtext.Attachment{
-		Name: name, Width: span.ObjectWidth, Height: span.ObjectHeight + span.ObjectDescent, Descent: span.ObjectDescent,
-		Draw: func(p *ui.Painter, rect ui.Rect) { draw(p, rect, b.chipColors) },
+		Name: name, Width: chip.width, Height: chip.height, Descent: chip.descent,
+		Draw: func(p *ui.Painter, rect ui.Rect) {
+			cp := palette()
+			cp.canvas = cp.inset
+			chip.draw(p, rect, cp)
+		},
 	}
 }
 
@@ -169,7 +215,8 @@ func (b *mobileDraftEditor) current(a *mobileApp, parent *mygo.Window) bool {
 	return current == b.target
 }
 
-func (b *mobileDraftEditor) field(a *mobileApp, c *ui.Context, parent *mygo.Window, title, placeholder string, disabled bool, maxLines int, send func(steer bool)) ui.Element {
+func (b *mobileDraftEditor) field(a *mobileApp, parent *mygo.Window, title, placeholder string, disabled bool, maxLines int, send func(steer bool)) ui.Element {
+	c := ui.TryCurrent()
 	b.openFile = func(ref mobileclient.DraftReference) {
 		if !a.preview && b.current(a, parent) && draftAttachmentOwner(ref.File, b.target) {
 			a.previewDraftAttachment(parent, b, ref.File)
@@ -191,13 +238,42 @@ func (b *mobileDraftEditor) field(a *mobileApp, c *ui.Context, parent *mygo.Wind
 		a.model.Error = ""
 		a.save()
 	}
-	p, chip := palette(c), b.chipMaker(c)
-	size := bodyTextSize * c.Preferences().TextScale
-	e := richtext.EditorBase(c.Key("native-draft"), b.Doc, richtext.EditorOptions{
-		PlainText: true, NoMarkdown: true, ReadOnly: disabled, MaxLines: maxLines,
+	chip := b.chipMaker()
+	fontFamily := ui.Untrack(func() string {
+		if c == nil {
+			return ""
+		}
+		return c.Theme().Font
+	})
+	scale := ui.Untrack(func() float32 {
+		if c == nil {
+			return 1
+		}
+		return c.Preferences().TextScale
+	})
+	size := bodyTextSize * scale
+	lineH := ui.Untrack(composerLineHeight)
+	e := richtext.EditorBase(b.Doc, richtext.EditorOptions{
+		PlainText:           true,
+		NoMarkdown:          true,
+		ReadOnly:            disabled,
+		MaxLines:            maxLines,
+		ExactLineHeight:     true,
 		CaretScrollDuration: 140 * time.Millisecond,
-		Label:               title, Placeholder: placeholder, Font: ui.Font{Family: c.Theme().Font, Size: size}, LineHeight: composerLineHeight(c),
-		Theme: &richtext.Theme{Text: p.ink, Muted: p.secondary},
+		Label:               title,
+		Placeholder:         placeholder,
+		Font:                fontFamily,
+		FontSize:            size,
+		LineHeight:          lineH / max(1, size),
+		Theme:               &richtext.Theme{Text: mobilePalette.ink, Muted: mobilePalette.secondary},
+		OnChange: func() {
+			if b.current(a, parent) && b.Publish(a.model, b.target.key) {
+				a.model.Error = ""
+				a.save()
+			}
+			b.trackQuery(a, parent, disabled)
+			a.bump(a.signals().composerRev, a.signals().mentionRev)
+		},
 		OnPaste: func(text string) bool {
 			if b.target.history || disabled || b.pending() || !b.current(a, parent) {
 				return false
@@ -231,7 +307,6 @@ func (b *mobileDraftEditor) field(a *mobileApp, c *ui.Context, parent *mygo.Wind
 			if key != ui.KeyEnter || send == nil || disabled {
 				return false
 			}
-			// ReturnNewLine routes the on-screen Return straight to the document.
 			switch action := b.model.Preferences.MobileShortcutAction(mobileComposerBinding(mods)); action {
 			case "newline":
 				if mods == 0 || mods == ui.Shift {
@@ -241,7 +316,8 @@ func (b *mobileDraftEditor) field(a *mobileApp, c *ui.Context, parent *mygo.Wind
 				if b.Publish(a.model, b.target.key) {
 					a.save()
 				}
-				parent.Invalidate()
+				b.trackQuery(a, parent, disabled)
+				a.bump(a.signals().composerRev, a.signals().mentionRev)
 			case "send", "steer":
 				if mods == 0 {
 					if query := b.referenceQuery(); query.Marker != 0 && query != b.dismissed &&
@@ -258,20 +334,24 @@ func (b *mobileDraftEditor) field(a *mobileApp, c *ui.Context, parent *mygo.Wind
 			}
 			return true
 		},
-	}).ReturnKey(ui.ReturnNewLine).FillWidth()
-	e.DrawOver(func(_ *ui.Painter, r ui.Rect) { b.inputBounds = r })
+	}).Key("native-draft").Style(style.Width(style.Fill))
 	if maxLines == 0 {
-		e.FillHeight()
+		e.Style(style.Height(style.Fill))
 	}
+	e.DrawOver(func(_ *ui.Painter, r ui.Rect) { b.inputBounds = r })
+	e.OnFocus(func(focused bool) {
+		if b.focused == focused {
+			return
+		}
+		b.focused = focused
+		b.trackQuery(a, parent, disabled)
+		a.bump(a.signals().composerRev, a.signals().mentionRev)
+	})
 	if b.focusRequested && !disabled {
 		e.Focus(ui.FocusOptions{PreventScroll: true})
 		b.focusRequested = false
 	}
-	if now := e.Focused(); now != b.focused {
-		b.focused = now
-		c.AnimationFrame()
-	}
-	b.trackQuery(a, c, parent, disabled)
+	b.trackQuery(a, parent, disabled)
 	return e
 }
 
@@ -279,18 +359,18 @@ func (b *mobileDraftEditor) pending() bool {
 	return b.preparingAttachment || b.Doc.Composing() || b.insertion != nil && b.insertion.busy
 }
 
-func (a *mobileApp) draftSaveRecovery(c *ui.Context, parent *mygo.Window, editor *mobileDraftEditor) {
+func (a *mobileApp) draftSaveRecovery(parent *mygo.Window, editor *mobileDraftEditor) {
 	composing := editor.Doc.Composing()
-	mobileInlinePanel(c).PaddingX(panelInset).Shrink(0).Children(func() {
-		ui.Row(c).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Wrap().Children(func() {
-			label(c, "草稿尚未保存", captionTextSize, palette(c).warning).Grow(1).Role(ui.RoleStatus)
-			action(c.Key("retry"), "重试保存", func() {
+	mobileInlinePanel().Style(style.Padding(0, panelInset, 0, panelInset), style.NoShrink(true)).Children(func() {
+		ui.Row().Style(style.MinHeight(mobileTapSize()), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			label("草稿尚未保存", captionTextSize, mobilePalette.warning).Style(style.Grow(1)).Role(ui.RoleStatus)
+			action("重试保存", func() {
 				if editor.current(a, parent) && !editor.Doc.Composing() {
 					editor.Publish(a.model, editor.target.key)
 					a.save()
 				}
-			}).PaddingX(6).KeepFocus().Disabled(composing)
-			action(c.Key("copy"), "复制草稿", func() {
+			}).Key("retry-draft-save").Style(style.Padding(0, 6, 0, 6)).KeepFocus().Disabled(composing)
+			action("复制草稿", func() {
 				if !editor.current(a, parent) || editor.Doc.Composing() {
 					return
 				}
@@ -303,8 +383,8 @@ func (a *mobileApp) draftSaveRecovery(c *ui.Context, parent *mygo.Window, editor
 						clipboard.WriteString(run.Text)
 					}
 				}
-				copyTextWithFeedback(c, "copy-draft", clipboard.String(), "已复制草稿")
-			}).PaddingX(6).KeepFocus().Disabled(composing || editor.Doc.Text().Len() == 0)
+				copyTextWithFeedback("copy-draft", clipboard.String(), "已复制草稿")
+			}).Key("copy-draft").Style(style.Padding(0, 6, 0, 6)).KeepFocus().Disabled(composing || editor.Doc.Text().Len() == 0)
 		})
 	})
 }
@@ -329,17 +409,24 @@ func (b *mobileDraftEditor) openReferences(a *mobileApp, parent *mygo.Window, ch
 		if b.Publish(a.model, b.target.key) {
 			a.save()
 		}
+		a.bump(a.signals().composerRev, a.signals().mentionRev)
 		return nil
 	})
 }
 
-func (b *mobileDraftEditor) trackQuery(a *mobileApp, c *ui.Context, parent *mygo.Window, disabled bool) {
+func (b *mobileDraftEditor) trackQuery(a *mobileApp, parent *mygo.Window, disabled bool) {
+	c := ui.TryCurrent()
+	now := time.Now()
+	if c != nil {
+		now = c.Now()
+	}
 	var query mobileclient.ReferenceQuery
 	m := a.model
 	if b.focused && !disabled && b.current(a, parent) && !b.Doc.Composing() {
 		query = b.referenceQuery()
 	}
 	if query != b.query || b.connection != m.ConnectionEpoch {
+		b.cancelQueryTimer()
 		refilter := query.Marker == '/' && b.query.Marker == '/' && query.Start == b.query.Start &&
 			b.query != b.dismissed && b.connection == m.ConnectionEpoch && b.search != nil && b.search.err == ""
 		b.insertion = nil
@@ -350,20 +437,28 @@ func (b *mobileDraftEditor) trackQuery(a *mobileApp, c *ui.Context, parent *mygo
 			b.dismissed = mobileclient.ReferenceQuery{}
 		}
 		b.query, b.connection, b.active = query, m.ConnectionEpoch, 0
-		b.referenceList.ScrollTo(0, ui.Start)
+		b.scrollReferenceIntoView(0, style.Start)
 		if refilter {
 			b.filterReferenceSkills()
 		} else {
 			b.search, b.skillCatalog = nil, nil
 		}
-		b.queryAt = c.Now().Add(120 * time.Millisecond)
-		c.AnimationFrame()
+		b.queryAt = now.Add(120 * time.Millisecond)
 	}
 	if b.query.Marker == 0 || b.query == b.dismissed || b.search != nil {
 		return
 	}
-	if delay := b.queryAt.Sub(c.Now()); delay > 0 {
-		c.After(delay)
+	if delay := b.queryAt.Sub(now); delay > 0 && c != nil {
+		if b.queryTimerCancel == nil {
+			b.queryTimerCancel = c.After(delay, func() {
+				b.queryTimerCancel = nil
+				if b.query.Marker == 0 || b.query == b.dismissed || b.search != nil {
+					return
+				}
+				b.loadReferences(a, parent)
+				a.bump(a.signals().mentionRev)
+			})
+		}
 		return
 	}
 	b.loadReferences(a, parent)
@@ -404,7 +499,8 @@ func (b *mobileDraftEditor) loadReferences(a *mobileApp, parent *mygo.Window) {
 			b.choices = results
 			count := len(results) + len(b.slashCommands(b.query))
 			b.active = min(b.active, max(0, count-1))
-			b.referenceList.ScrollIntoView(b.active)
+			b.scrollReferenceIntoView(b.active, 0)
+			a.bump(a.signals().mentionRev)
 		}
 	}
 	files := func(catalog domain.FileSearchResult) error {
@@ -421,6 +517,7 @@ func (b *mobileDraftEditor) loadReferences(a *mobileApp, parent *mygo.Window) {
 		if current() {
 			b.skillCatalog = catalog.Skills
 			b.filterReferenceSkills()
+			a.bump(a.signals().mentionRev)
 		}
 		return nil
 	}
@@ -430,7 +527,7 @@ func (b *mobileDraftEditor) loadReferences(a *mobileApp, parent *mygo.Window) {
 		} else {
 			_ = files(a.previewReferenceFiles(needle))
 		}
-		parent.Invalidate()
+		a.bump(a.signals().mentionRev)
 		return
 	}
 	git := protocol.GitQuery{WorkspaceID: b.target.workspace, SessionID: b.target.session}
@@ -453,7 +550,7 @@ func (b *mobileDraftEditor) filterReferenceSkills() {
 		}
 	}
 	b.active = min(b.active, max(0, len(b.choices)+len(b.slashCommands(b.query))-1))
-	b.referenceList.ScrollIntoView(b.active)
+	b.scrollReferenceIntoView(b.active, 0)
 }
 
 func (b *mobileDraftEditor) readiness() domain.Readiness {
@@ -483,7 +580,8 @@ func (b *mobileDraftEditor) referenceKey(a *mobileApp, parent *mygo.Window, key 
 	}
 	if key == ui.KeyEscape {
 		b.dismissed, b.insertion = query, nil
-		parent.Invalidate()
+		b.cancelQueryTimer()
+		a.bump(a.signals().mentionRev)
 		return true
 	}
 	if query != b.query {
@@ -505,7 +603,7 @@ func (b *mobileDraftEditor) referenceKey(a *mobileApp, parent *mygo.Window, key 
 			delta = -1
 		}
 		b.active = min(count-1, max(0, b.active+delta))
-		b.referenceList.ScrollIntoView(b.active)
+		b.scrollReferenceIntoView(b.active, 0)
 	case ui.KeyEnter, ui.KeyTab:
 		if b.active < offset {
 			b.chooseSlashCommand(a, parent, commands[b.active], key == ui.KeyEnter)
@@ -513,177 +611,206 @@ func (b *mobileDraftEditor) referenceKey(a *mobileApp, parent *mygo.Window, key 
 		}
 		if b.active-offset < len(b.choices) && b.search != nil && !b.search.busy && b.search.err == "" {
 			b.chooseReference(a, parent, b.choices[b.active-offset], chip)
-			parent.Invalidate()
+			a.bump(a.signals().composerRev, a.signals().mentionRev)
 			return true
 		}
 		if key == ui.KeyEnter {
 			return false
 		}
 	}
-	parent.Invalidate()
+	a.bump(a.signals().mentionRev)
 	return true
 }
 
-type mobileReferenceExit struct {
-	marker             rune
-	commands           []string
-	choices            []mobileReferenceChoice
-	searching, visible bool
-	err                string
-	until              time.Time
-}
-
-func (b *mobileDraftEditor) referencePanel(a *mobileApp, c *ui.Context, parent *mygo.Window) {
-	present := b.query.Marker != 0 && b.query != b.dismissed
-	p, chip := palette(c), b.chipMaker(c)
-	marker := b.query.Marker
+func (b *mobileDraftEditor) referenceItems() []mobileReferenceItem {
 	commands := b.slashCommands(b.query)
 	choices := b.choices
-	rowHeight := mobileTapSize(c)
-	searching := b.search == nil || b.search.busy
-	err := ""
-	if b.search != nil {
-		err = b.search.err
-	}
-	if b.insertion != nil && b.insertion.err != "" {
-		err = b.insertion.err
-	}
-	key := c.Key("reference-candidates")
-	panel := ui.Column(key).Radius(14).Border(1, p.line).Background(p.panel).Clip().Shrink(0)
-	state := ui.Local(panel, "reference-exit", func() mobileReferenceExit { return mobileReferenceExit{} })
-	if state.visible && !present {
-		state.until = c.Now().Add(mobileReplyFade)
-	}
-	state.visible = present
-	if present {
-		state.marker, state.commands, state.choices, state.searching, state.err = marker, commands, choices, searching, err
-	} else {
-		if c.Preferences().ReduceMotion || !c.Now().Before(state.until) {
-			panel.Jump("ref-op", 0)
-			panel.Height(0).Hidden(true)
-			return
-		}
-		marker, commands, choices, searching, err = state.marker, state.commands, state.choices, state.searching, state.err
-		c.After(state.until.Sub(c.Now()))
-	}
-	targetOp := float32(0)
-	if present {
-		targetOp = 1
-	}
-	op := panel.AnimateTo("ref-op", targetOp, mobileNonMotion(140*time.Millisecond))
-	panel.Opacity(op)
-	if !c.Preferences().ReduceMotion {
-		panel.Transform(ui.Translation(0, 6*(1-op)))
+	items := make([]mobileReferenceItem, 0, len(commands)+len(choices))
+	for i, cmd := range commands {
+		items = append(items, mobileReferenceItem{
+			key:     "cmd:" + cmd,
+			index:   i,
+			command: cmd,
+		})
 	}
 	offset := len(commands)
-	count := len(choices) + offset
-	conversationui.AnimatedContentHeight(key, panel, present, false, mobileReplyFade, func() float32 {
-		ui.Row(c.Key("ref-header")).FillWidth().Padding(2, 4, 2, 12).AlignItems(ui.Center).Gap(6).Children(func() {
-			heading := "引用文件与会话"
-			if marker == '/' {
-				heading = "命令与 Skill"
-			}
-			oneLine(c, heading, captionTextSize, p.secondary)
-			if searching {
-				ui.Spinner(c).Size(12, 12).TextColor(p.secondary).PassThrough()
-			}
-			ui.Spacer(c)
-			iconButton(c.Key("dismiss-ref"), "关闭引用列表", closeSymbol, 13, func() {
-				b.dismissed, b.insertion = b.query, nil
-				parent.Invalidate()
-			}).KeepFocus()
+	for i, choice := range choices {
+		k := "file:" + choice.file.Root + "/" + choice.file.Path
+		if choice.skill.ID != "" {
+			k = "skill:" + choice.skill.ID + ":" + choice.skill.Name
+		} else if choice.session.ID != "" {
+			k = "session:" + choice.session.ID
+		}
+		items = append(items, mobileReferenceItem{
+			key:    k,
+			index:  offset + i,
+			choice: choice,
 		})
-		if err != "" {
-			label(c, err, 13, p.warning).Padding(0, 12, 9)
+	}
+	return items
+}
+
+func (b *mobileDraftEditor) referencePanel(a *mobileApp, parent *mygo.Window) {
+	sig := a.signals()
+	chip := b.chipMaker()
+	rowHeight := mobileTapSize()
+
+	isPresent := func() bool {
+		sig.mentionRev.Get()
+		return b.query.Marker != 0 && b.query != b.dismissed
+	}
+	panelOp := ui.AnimateTo(func() float32 {
+		if isPresent() {
+			return 1
 		}
-		if count == 0 {
-			status := "没有找到引用"
-			if searching {
-				status = "正在查找…"
+		return 0
+	}, mobileNonMotion(140*time.Millisecond))
+
+	panel := ui.Column().Key("reference-candidates").Style(
+		style.Width(style.Fill),
+		style.Radius(14),
+		style.BorderWidth(1),
+		style.BorderColor(mobilePalette.line),
+		style.Background(mobilePalette.panel),
+		style.Overflow(style.Clip),
+		style.NoShrink(true),
+		style.Opacity(panelOp.Get),
+		style.Y(func() float32 {
+			if c := ui.TryCurrent(); c != nil && c.Preferences().ReduceMotion {
+				return 0
 			}
-			if err == "" {
-				label(c, status, 13, p.secondary).Padding(0, 12, 9)
-			}
-			return 0
-		}
-		b.referenceList.Key = func(i int) any {
-			if i < offset {
-				return commands[i]
-			}
-			choice := choices[i-offset]
-			if choice.skill.ID != "" {
-				return choice.skill.SkillReference
-			}
-			if choice.session.ID != "" {
-				return "session:" + choice.session.ID
-			}
-			return choice.file
-		}
-		ui.List(c.Key("candidates"), &b.referenceList, count, func(i int) {
-			if i < offset {
-				command := commands[i]
-				title, access, symbol, reason := "设置目标", "设置目标", goalSymbol, ""
-				switch command {
-				case "/compact":
-					session := a.sessionByID(b.target.session)
-					title, access, symbol = "压缩上下文", "压缩上下文命令", compactSymbol
-					reason = a.compactionReason(session, a.compaction(session))
-				case "/btw":
-					title, access, symbol = "旁聊（只读上下文问答）", "打开旁聊", sideChatSymbol
-				}
-				row := rowDivider(mobileButton(c.Key(command), access, func() {
-					b.chooseSlashCommand(a, parent, command, true)
-				}).FillWidth().Height(rowHeight).AlignItems(ui.Center).Gap(8).KeepFocus().PaddingX(12), p.line).
-					Disabled(reason != "" || b.pending()).Value(reason)
-				b.referenceHighlight(row, i, p)
-				row.Children(func() {
-					ui.Icon(c, symbol).Size(15, 15).TextColor(p.secondary).PassThrough()
-					oneLine(c, title, 14, p.ink).Grow(1).MinWidth(0).PassThrough()
-					hint := command
-					if reason != "" {
-						hint = reason
-					}
-					oneLine(c, hint, 11, p.secondary).MaxWidthPercent(55).PassThrough()
-				})
+			return 6 * (1 - panelOp.Get())
+		}),
+	)
+
+	conversationui.AnimatedContentHeight(panel, isPresent, ui.Untrack(isPresent), mobileReplyFade, func() {
+		ui.Dynamic(func() {
+			sig.mentionRev.Get()
+			if b.query.Marker == 0 || b.query == b.dismissed {
 				return
 			}
-			choice := choices[i-offset]
-			part := c.Key(b.referenceList.Key(i))
-			name, role, symbol := choice.display()
-			detail := choice.detail()
-			row := ui.Row(part).Role(ui.RoleButton).Label(role + name).Height(rowHeight).
-				Shrink(0).AlignItems(ui.Center).PaddingX(12).Gap(8).KeepFocus().
-				Disabled(searching || b.pending()).Value(detail).OnClick(func() { b.chooseReference(a, parent, choice, chip) })
-			b.referenceHighlight(row, i, p)
-			row.Children(func() {
-				ui.Icon(part, symbol).Size(15, 15).Shrink(0).TextColor(p.secondary).PassThrough()
-				oneLine(part, name, 14, p.ink).Grow(1).MinWidth(0).Ellipsis("…").PassThrough()
-				if detail != "" {
-					oneLine(part, detail, captionTextSize, p.secondary).MaxWidthPercent(48).MinWidth(0).Ellipsis("…").PassThrough()
+			marker := b.query.Marker
+			searching := b.search == nil || b.search.busy
+			errText := ""
+			if b.search != nil {
+				errText = b.search.err
+			}
+			if b.insertion != nil && b.insertion.err != "" {
+				errText = b.insertion.err
+			}
+			items := b.referenceItems()
+
+			ui.Row().Key("ref-header").Style(style.Width(style.Fill), style.Padding(2, 4, 2, 12), style.Align(style.Center), style.Gap(6)).Children(func() {
+				heading := "引用文件与会话"
+				if marker == '/' {
+					heading = "命令与 Skill"
 				}
-			})
-		}).FillWidth().Height(float32(min(count, 3)) * rowHeight).MinHeight(rowHeight).
-			DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
-				if bounds.H != b.referenceListHeight {
-					// The keyboard and the other dock panels can resize the
-					// viewport after an arrow key requested the selected row.
-					b.referenceListHeight = bounds.H
-					b.referenceList.ScrollIntoView(b.active)
-					c.Services().Invalidate()
+				oneLine(heading, captionTextSize, mobilePalette.secondary)
+				if searching {
+					ui.Spinner().Style(style.Width(12), style.Height(12), style.TextColor(mobilePalette.secondary)).PassThrough(true)
 				}
+				ui.Spacer()
+				iconButton("关闭引用列表", closeSymbol, 13, func() {
+					b.dismissed, b.insertion = b.query, nil
+					b.cancelQueryTimer()
+					a.bump(sig.mentionRev)
+				}).Key("close-ref").KeepFocus()
 			})
-		return 0
+			if errText != "" {
+				label(errText, 13, mobilePalette.warning).Style(style.Padding(0, 12, 9))
+			}
+			if len(items) == 0 {
+				status := "没有找到引用"
+				if searching {
+					status = "正在查找…"
+				}
+				if errText == "" {
+					label(status, 13, mobilePalette.secondary).Style(style.Padding(0, 12, 9))
+				}
+				return
+			}
+
+			listEl := ui.List(items, func(it mobileReferenceItem) string { return it.key }, func(it mobileReferenceItem, _ ui.ListRow) {
+				if it.command != "" {
+					command := it.command
+					title, access, symbol, reason := "设置目标", "设置目标", goalSymbol, ""
+					switch command {
+					case "/compact":
+						session := a.sessionByID(b.target.session)
+						title, access, symbol = "压缩上下文", "压缩上下文命令", compactSymbol
+						reason = a.compactionReason(session, a.compaction(session))
+					case "/btw":
+						title, access, symbol = "旁聊（只读上下文问答）", "打开旁聊", sideChatSymbol
+					}
+					row := rowDivider(mobileButton(access, func() {
+						b.chooseSlashCommand(a, parent, command, true)
+					}).Style(style.Width(style.Fill), style.Height(rowHeight), style.Align(style.Center), style.Gap(8), style.Padding(0, 12, 0, 12)).KeepFocus(), mobilePalette.line).
+						Disabled(reason != "" || b.pending()).Value(reason)
+					b.referenceHighlight(row, it.index, sig)
+					row.Children(func() {
+						ui.Icon(symbol).Style(style.Width(15), style.Height(15), style.TextColor(mobilePalette.secondary)).PassThrough(true)
+						oneLine(title, 14, mobilePalette.ink).Style(style.Grow(1), style.MinWidth(0)).PassThrough(true)
+						hint := command
+						if reason != "" {
+							hint = reason
+						}
+						oneLine(hint, 11, mobilePalette.secondary).Style(style.MaxWidth(style.Percent(55))).PassThrough(true)
+					})
+					return
+				}
+				choice := it.choice
+				name, role, symbol := choice.display()
+				detail := choice.detail()
+				row := ui.Row().Role(ui.RoleButton).Label(role+name).Style(
+					style.Width(style.Fill),
+					style.Height(rowHeight),
+					style.NoShrink(true),
+					style.Align(style.Center),
+					style.Padding(0, 12, 0, 12),
+					style.Gap(8),
+				).KeepFocus().
+					Disabled(searching || b.pending()).Value(detail).OnClick(func() { b.chooseReference(a, parent, choice, chip) })
+				b.referenceHighlight(row, it.index, sig)
+				row.Children(func() {
+					ui.Icon(symbol).Style(style.Width(15), style.Height(15), style.NoShrink(true), style.TextColor(mobilePalette.secondary)).PassThrough(true)
+					oneLine(name, 14, mobilePalette.ink).Style(style.Grow(1), style.MinWidth(0), style.Ellipsis("…")).PassThrough(true)
+					if detail != "" {
+						oneLine(detail, captionTextSize, mobilePalette.secondary).Style(style.MaxWidth(style.Percent(48)), style.MinWidth(0), style.Ellipsis("…")).PassThrough(true)
+					}
+				})
+			}).RowHeight(rowHeight)
+			b.referenceList = listEl
+			listEl.Key("candidates").
+				Style(
+					style.Width(style.Fill),
+					style.Height(float32(min(len(items), 3))*rowHeight),
+					style.MinHeight(rowHeight),
+				).
+				DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
+					if bounds.H != b.referenceListHeight {
+						b.referenceListHeight = bounds.H
+						b.scrollReferenceIntoView(b.active, 0)
+					}
+				})
+		})
 	})
 }
 
-func (b *mobileDraftEditor) referenceHighlight(row ui.Element, index int, p colors) {
-	selected := index == b.active
-	row.AccessSelected(selected)
-	target := ui.Transparent
-	if selected {
-		target = p.selected
+func (b *mobileDraftEditor) referenceHighlight(row ui.Element, index int, sig *mobileSignals) {
+	isSelected := func() bool {
+		sig.mentionRev.Get()
+		return index == b.active
 	}
-	row.Background(row.AnimateColor("ref-bg", target, mobileNonMotion(110*time.Millisecond)))
+	row.AccessSelected(isSelected)
+	row.Style(
+		style.Background(func() style.Color {
+			if isSelected() {
+				return mobilePalette.selected
+			}
+			return style.Transparent
+		}),
+		ui.Animate(&ui.Transition{Colors: true, Animation: mobileNonMotion(110 * time.Millisecond)}),
+	)
 }
 
 func (b *mobileDraftEditor) slashCommands(q mobileclient.ReferenceQuery) []string {
@@ -713,6 +840,7 @@ func (b *mobileDraftEditor) chooseSlashCommand(a *mobileApp, parent *mygo.Window
 	if !b.current(a, parent) || b.pending() || !slices.Contains(b.slashCommands(b.query), command) {
 		return
 	}
+	sig := a.signals()
 	if command == "/btw" {
 		q := b.query
 		b.Doc.Edit(func(edit *richtext.Edit) { edit.Replace(q.Start, q.End, richtext.NewText("")) })
@@ -722,7 +850,7 @@ func (b *mobileDraftEditor) chooseSlashCommand(a *mobileApp, parent *mygo.Window
 			a.save()
 		}
 		a.openSideChat(b.target.session, "")
-		parent.Invalidate()
+		a.bump(sig.composerRev, sig.mentionRev, sig.overlayRev)
 		return
 	}
 	if command == mobileclient.GoalCommandText {
@@ -732,13 +860,13 @@ func (b *mobileDraftEditor) chooseSlashCommand(a *mobileApp, parent *mygo.Window
 			a.model.Error = ""
 			a.save()
 		}
-		parent.Invalidate()
+		a.bump(sig.composerRev, sig.mentionRev)
 		return
 	}
 	s := a.sessionByID(b.target.session)
 	if reason := a.compactionReason(s, a.compaction(s)); reason != "" {
 		a.model.Error = reason
-		parent.Invalidate()
+		a.bump(sig.composerRev, sig.detailRev)
 		return
 	}
 	q := b.query
@@ -751,13 +879,14 @@ func (b *mobileDraftEditor) chooseSlashCommand(a *mobileApp, parent *mygo.Window
 		b.dismissed, _ = mobileclient.ReadReferenceQuery(b.Doc.Text().String(), q.Start+len(command), true)
 		a.tryCompactionCommand(b)
 	}
-	parent.Invalidate()
+	a.bump(sig.composerRev, sig.mentionRev)
 }
 
 func (b *mobileDraftEditor) chooseReference(a *mobileApp, parent *mygo.Window, choice mobileReferenceChoice, chip func(mobileclient.DraftReference) *richtext.Attachment) {
 	if !b.current(a, parent) || b.pending() || b.search == nil || b.search.busy {
 		return
 	}
+	sig := a.signals()
 	query, version, epoch, target := b.query, b.Doc.Version(), b.connection, b.target
 	req := &mobileRequest{}
 	b.insertion = req
@@ -775,7 +904,7 @@ func (b *mobileDraftEditor) chooseReference(a *mobileApp, parent *mygo.Window, c
 			a.save()
 		}
 		b.query, b.insertion, b.search, b.choices = mobileclient.ReferenceQuery{}, nil, nil, nil
-		parent.Invalidate()
+		a.bump(sig.composerRev, sig.mentionRev)
 		return nil
 	}
 	file := func(item domain.Attachment) error {
@@ -787,6 +916,7 @@ func (b *mobileDraftEditor) chooseReference(a *mobileApp, parent *mygo.Window, c
 		if err := insert(mobileclient.DraftReference{Skill: app.DraftSkill{Reference: choice.skill.SkillReference, WorkspaceID: target.workspace,
 			DeviceID: target.device, HarnessID: target.harness}}); err != nil {
 			req.err = err.Error()
+			a.bump(sig.mentionRev)
 		}
 	} else if choice.session.ID != "" {
 		if a.preview {

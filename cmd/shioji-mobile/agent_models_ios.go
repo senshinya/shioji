@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -46,53 +47,72 @@ func mobileModelSubtitle(agent domain.HarnessInfo, model domain.Model) string {
 	return ctxLabel
 }
 
-func mobileProfileEfforts(c *ui.Context, agent domain.HarnessInfo, selected *string, drafts map[string]*app.ProfileEffortDraft, disabled bool, save func(protocol.ProfileEffortInput)) {
+func mobileProfileEfforts(agent domain.HarnessInfo, selected *string, drafts map[string]*app.ProfileEffortDraft, disabled bool, save func(protocol.ProfileEffortInput)) {
 	if agent.Profile == nil || !agent.Profile.Authorized || !agent.Profile.SupportsEffortOverrides() || len(agent.Models) == 0 {
 		return
 	}
-	i := slices.IndexFunc(agent.Models, func(model domain.Model) bool { return model.ID == *selected })
-	if i < 0 {
-		i = max(0, slices.IndexFunc(agent.Models, func(model domain.Model) bool { return model.Default }))
-	}
-	model := agent.Models[i]
-	disabled = disabled || agent.State != domain.RuntimeReady
-	draft := drafts[model.ID]
-	if draft == nil {
-		draft = &app.ProfileEffortDraft{}
-		drafts[model.ID] = draft
-	}
-	draft.Sync(agent, model)
-	if len(agent.Models) > 1 {
-		profileFormChoice(c, "配置模型", mobileModelName(model), func(menu *ui.Menu) {
-			for _, entry := range agent.Models {
-				menuChoice(menu, mobileModelName(entry), entry.ID == model.ID, func() { *selected = entry.ID })
+	selectedSig := ui.NewSignal(*selected)
+	ui.Dynamic(func() {
+		curSelected := selectedSig.Get()
+		i := slices.IndexFunc(agent.Models, func(model domain.Model) bool { return model.ID == curSelected })
+		if i < 0 {
+			i = max(0, slices.IndexFunc(agent.Models, func(model domain.Model) bool { return model.Default }))
+		}
+		model := agent.Models[i]
+		rowDisabled := disabled || agent.State != domain.RuntimeReady
+		draft := drafts[model.ID]
+		if draft == nil {
+			draft = &app.ProfileEffortDraft{}
+			drafts[model.ID] = draft
+		}
+		draft.Sync(agent, model)
+		textSig := ui.NewSignal(draft.Text)
+		ui.Watch(textSig.Get, func(next, _ string) { draft.Text = next })
+		if len(agent.Models) > 1 {
+			profileFormChoice("配置模型", mobileModelName(model), func(menu *ui.Menu) {
+				for _, entry := range agent.Models {
+					menuChoice(menu, mobileModelName(entry), entry.ID == model.ID, func() {
+						*selected = entry.ID
+						selectedSig.Set(entry.ID)
+					})
+				}
+			}).Disabled(rowDisabled)
+		}
+		plainFormRow("推理档位", func() {
+			profileFormInput("推理档位", "用逗号分隔", textSig).OnSubmit(func() {
+				if !rowDisabled && draft.Changed() {
+					save(draft.Input(agent.ID, model.ID, false))
+				}
+			}).Disabled(rowDisabled)
+		}).Key("effort-row:" + model.ID)
+		ui.Row().Key("effort-status:"+model.ID).Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+			mode := "自动"
+			if draft.Manual() {
+				mode = "手工配置"
 			}
-		}).Disabled(disabled)
-	}
-	var field ui.Element
-	plainFormRow(c.Key("effort-row:"+model.ID), "推理档位", func() {
-		field = profileFormInput(c.Key(model.ID), "推理档位", "用逗号分隔", &draft.Text).Disabled(disabled)
-	})
-	if !disabled && field.Submitted() && !field.Composing() && draft.Changed() {
-		save(draft.Input(agent.ID, model.ID, false))
-	}
-	ui.Row(c.Key("effort-status:" + model.ID)).AlignItems(ui.Center).Gap(6).Children(func() {
-		mode := "自动"
-		if draft.Manual() {
-			mode = "手工配置"
-		}
-		ui.Column(c).Grow(1).MinWidth(0).Children(func() { oneLine(c, mode, captionTextSize, palette(c).secondary) })
-		if draft.Changed() {
-			action(c, "撤销", func() { *draft = app.ProfileEffortDraft{} }).PaddingX(8).Disabled(disabled)
-		}
-		if draft.Manual() {
-			action(c, "恢复自动", func() { save(draft.Input(agent.ID, model.ID, true)) }).PaddingX(8).Disabled(disabled)
-		}
-		action(c, "保存档位", func() { save(draft.Input(agent.ID, model.ID, false)) }).PaddingX(8).Disabled(disabled || draft.Manual() && !draft.Changed())
+			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() { oneLine(mode, captionTextSize, mobilePalette.secondary) })
+			ui.Show(func() bool {
+				_ = textSig.Get()
+				return draft.Changed()
+			}, func() {
+				action("撤销", func() {
+					*draft = app.ProfileEffortDraft{}
+					draft.Sync(agent, model)
+					textSig.Set(draft.Text)
+				}).Style(s.Padding(0, 8, 0, 8)).Disabled(rowDisabled)
+			})
+			if draft.Manual() {
+				action("恢复自动", func() { save(draft.Input(agent.ID, model.ID, true)) }).Style(s.Padding(0, 8, 0, 8)).Disabled(rowDisabled)
+			}
+			action("保存档位", func() { save(draft.Input(agent.ID, model.ID, false)) }).Style(s.Padding(0, 8, 0, 8)).Disabled(func() bool {
+				_ = textSig.Get()
+				return rowDisabled || draft.Manual() && !draft.Changed()
+			})
+		})
 	})
 }
 
-func mobileProfileContextWindow(c *ui.Context, agent domain.HarnessInfo, selected *string, drafts map[string]*app.ProfileContextWindowDraft, errText *string, disabled bool, save func(protocol.ProfileContextWindowInput)) {
+func mobileProfileContextWindow(agent domain.HarnessInfo, selected *string, drafts map[string]*app.ProfileContextWindowDraft, errText *string, disabled bool, save func(protocol.ProfileContextWindowInput)) {
 	if agent.Profile == nil || !agent.Profile.Authorized || !agent.Profile.SupportsContextWindowOverrides() || len(agent.Models) == 0 {
 		return
 	}
@@ -108,64 +128,90 @@ func mobileProfileContextWindow(c *ui.Context, agent domain.HarnessInfo, selecte
 		drafts[model.ID] = draft
 	}
 	draft.Sync(agent, model)
+	textSig := ui.NewSignal(draft.Text)
+	errSig := ui.NewSignal(*errText)
+	ui.Watch(textSig.Get, func(next, _ string) { draft.Text = next })
 	submit := func() {
 		in, err := draft.Input(agent.ID, model.ID, false)
 		if err != nil {
 			*errText = err.Error()
+			errSig.Set(*errText)
 			return
 		}
 		*errText = ""
+		errSig.Set("")
 		save(in)
 	}
-	var field ui.Element
-	plainFormRow(c.Key("ctx-row:"+model.ID), "上下文窗口", func() {
-		field = profileFormInput(c.Key("ctx:"+model.ID), "上下文窗口", "200000 / 1M", &draft.Text).Disabled(disabled)
-	})
-	if !disabled && field.Submitted() && !field.Composing() && draft.Changed() {
-		submit()
-	}
-	ui.Row(c.Key("ctx-presets:"+model.ID)).AlignItems(ui.Center).Gap(6).Margin(2, 0, 0).Children(func() {
-		parsed, parsedErr := domain.ParseContextWindow(draft.Text)
-		for _, preset := range mobileContextWindowPresets {
-			label := domain.FormatContextWindow(preset)
-			btn := action(c.Key("preset:"+label), label, func() {
-				draft.Text = strconv.FormatInt(preset, 10)
-				*errText = ""
-			}).PaddingX(10).Disabled(disabled)
-			if parsedErr == nil && parsed == preset {
-				btn.Background(palette(c).inset).Radius(cardRadius)
+	plainFormRow("上下文窗口", func() {
+		profileFormInput("上下文窗口", "200000 / 1M", textSig).OnSubmit(func() {
+			if !disabled && draft.Changed() {
+				submit()
 			}
+		}).Disabled(disabled)
+	}).Key("ctx-row:" + model.ID)
+	ui.Row().Key("ctx-presets:"+model.ID).Style(s.Align(s.Center), s.Gap(6), s.Margin(2, 0, 0, 0)).Children(func() {
+		for _, preset := range mobileContextWindowPresets {
+			presetVal := preset
+			labelText := domain.FormatContextWindow(presetVal)
+			action(labelText, func() {
+				draft.Text = strconv.FormatInt(presetVal, 10)
+				textSig.Set(draft.Text)
+				*errText = ""
+				errSig.Set("")
+			}).Key("preset:"+labelText).Style(
+				s.Padding(0, 10, 0, 10),
+				s.Radius(cardRadius),
+				s.Background(func() s.Color {
+					parsed, parsedErr := domain.ParseContextWindow(textSig.Get())
+					if parsedErr == nil && parsed == presetVal {
+						return mobilePalette.inset
+					}
+					return s.Transparent
+				}),
+			).Disabled(disabled)
 		}
 	})
-	ui.Row(c.Key("ctx-status:" + model.ID)).AlignItems(ui.Center).Gap(6).Children(func() {
+	ui.Row().Key("ctx-status:"+model.ID).Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 		mode := "自动"
 		if draft.Manual() {
 			mode = "手工 · " + domain.FormatContextWindow(model.ContextWindow)
-		} else if label := domain.FormatContextWindow(model.ContextWindow); label != "" {
-			mode = "自动 · 网关 " + label
+		} else if labelText := domain.FormatContextWindow(model.ContextWindow); labelText != "" {
+			mode = "自动 · 网关 " + labelText
 		}
-		ui.Column(c).Grow(1).MinWidth(0).Children(func() { oneLine(c, mode, captionTextSize, palette(c).secondary) })
-		if draft.Changed() {
-			action(c, "撤销", func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() { oneLine(mode, captionTextSize, mobilePalette.secondary) })
+		ui.Show(func() bool {
+			_ = textSig.Get()
+			return draft.Changed()
+		}, func() {
+			action("撤销", func() {
 				*draft = app.ProfileContextWindowDraft{}
+				draft.Sync(agent, model)
+				textSig.Set(draft.Text)
 				*errText = ""
-			}).PaddingX(8).Disabled(disabled)
-		}
+				errSig.Set("")
+			}).Style(s.Padding(0, 8, 0, 8)).Disabled(disabled)
+		})
 		if draft.Manual() {
-			action(c, "恢复自动", func() {
+			action("恢复自动", func() {
 				*errText = ""
+				errSig.Set("")
 				in, _ := draft.Input(agent.ID, model.ID, true)
 				save(in)
-			}).PaddingX(8).Disabled(disabled)
+			}).Style(s.Padding(0, 8, 0, 8)).Disabled(disabled)
 		}
-		action(c, "保存窗口", submit).PaddingX(8).Disabled(disabled || !draft.Changed())
+		action("保存窗口", submit).Style(s.Padding(0, 8, 0, 8)).Disabled(func() bool {
+			_ = textSig.Get()
+			return disabled || !draft.Changed()
+		})
 	})
-	if *errText != "" {
-		mobileMessage(c, *errText)
-	}
+	ui.Dynamic(func() {
+		if msg := errSig.Get(); msg != "" {
+			mobileMessage(msg)
+		}
+	})
 }
 
-func (a *mobileApp) agentModels(c *ui.Context, w *mygo.Window, deviceID string, agent domain.HarnessInfo, busy bool, refresh func()) {
+func (a *mobileApp) agentModels(w *mygo.Window, deviceID string, agent domain.HarnessInfo, busy bool, refresh func()) {
 	m := a.model
 	pref := m.ModelPreference(deviceID, agent.ID)
 	models := pref.Ordered(agent.Models, false)
@@ -180,24 +226,21 @@ func (a *mobileApp) agentModels(c *ui.Context, w *mygo.Window, deviceID string, 
 		a.refresh()
 	}
 
-	ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-		ui.Column(c).Grow(1).Children(func() { mobileSection(c, "可用模型") })
+	ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+		ui.Column().Style(s.Grow(1)).Children(func() { mobileSection("可用模型") })
 		if stale && len(models) > 0 {
-			oneLine(c, "上次读取", captionTextSize, palette(c).secondary)
+			oneLine("上次读取", captionTextSize, mobilePalette.secondary)
 		}
-		action(c, "刷新模型", refresh).PaddingX(0).Disabled(busy || !m.Connected || m.WorkerMinor < 16 || a.preview)
+		action("刷新模型", refresh).Style(s.Padding(0, 0, 0, 0)).Disabled(busy || !m.Connected || m.WorkerMinor < 16 || a.preview)
 	})
 	if len(models) == 0 && !busy {
-		mobileMessage(c, "尚未读取模型")
+		mobileMessage("尚未读取模型")
 	}
 	if stale && agent.Error != "" {
-		mobileMessage(c, agent.Error)
+		mobileMessage(agent.Error)
 	}
 	for index, model := range models {
-		row := c.Key(model.ID)
-		p := palette(c)
-		line := rowDivider(ui.Row(row).MinHeight(max(contentRowHeight, mobileTapSize(c))).PaddingY(8).Gap(6).AlignItems(ui.Center).
-			Transition(ui.ElementTransition{Position: true, Duration: mobileToolDisclosureDuration, Ease: ui.EaseOut}), p.line)
+		line := rowDivider(ui.Row().Key(model.ID).Style(s.MinHeight(max(contentRowHeight, mobileTapSize())), s.Padding(8, 0, 8, 0), s.Gap(6), s.Align(s.Center), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: mobileToolDisclosureDuration, Ease: ui.EaseOut}, Position: true})), mobilePalette.line)
 		line.Children(func() {
 			name := mobileModelName(model)
 			favorite := slices.Contains(pref.Favorites, model.ID)
@@ -205,26 +248,27 @@ func (a *mobileApp) agentModels(c *ui.Context, w *mygo.Window, deviceID string, 
 			if favorite {
 				icon, favoriteLabel = modelFavoritedSymbol, "取消收藏 "+name
 			}
-			iconButton(row.Key("favorite"), favoriteLabel, icon, inlineIconSize, func() {
+			iconButton(favoriteLabel, icon, inlineIconSize, func() {
 				next := pref
 				next.Favorites = setMobileModelPreference(pref.Favorites, model.ID, !favorite)
 				save(next)
-			}).Margin(0, 0, 0, -14).AccessSelected(favorite).Disabled(disabled)
+			}).Style(s.Margin(0, 0, 0, -14)).AccessSelected(favorite).Disabled(disabled)
 
 			visible := !slices.Contains(pref.Hidden, model.ID)
-			ink := p.ink
+			visibleSig := ui.NewSignal(visible)
+			ink := mobilePalette.ink
 			if !visible || stale {
-				ink = p.secondary
+				ink = mobilePalette.secondary
 			}
-			ui.Column(row).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				label(row, name, bodyTextSize, ink)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				label(name, bodyTextSize, ink)
 				if sub := mobileModelSubtitle(agent, model); sub != "" {
-					oneLine(row, sub, captionTextSize, p.secondary)
+					oneLine(sub, captionTextSize, mobilePalette.secondary)
 				}
 			})
-			mobileSwitch(row.Key("visible"), "在模型菜单显示 "+name, &visible, func() {
+			mobileSwitch("在模型菜单显示 "+name, visibleSig, func() {
 				next := pref
-				next.Hidden = setMobileModelPreference(pref.Hidden, model.ID, !visible)
+				next.Hidden = setMobileModelPreference(pref.Hidden, model.ID, !visibleSig.Peek())
 				save(next)
 			}).Disabled(disabled)
 			if len(models) > 1 {
@@ -248,22 +292,22 @@ func (a *mobileApp) agentModels(c *ui.Context, w *mygo.Window, deviceID string, 
 				}
 				if a.splitRoot().wide && !disabled {
 					target := mobileModelDrag{device: deviceID, agent: agent.ID, model: model.ID}
-					mobileOrderGrip(row.Key("reorder"), "拖动模型排序", target)
-					mobileOrderDrop(row, line, target, func(from mobileModelDrag) {
+					mobileOrderGrip("拖动模型排序", target)
+					mobileOrderDrop(line, target, func(from mobileModelDrag) {
 						if from.device == target.device && from.agent == target.agent {
 							move(from.model, target.model)
 						}
 					})
 				}
 
-				iconButton(row.Key("order"), name+" 模型操作", moreSymbol, inlineIconSize, nil).
-					Margin(0, -14, 0, 0).Disabled(disabled).Menu(func(menu *ui.Menu) {
-					if menu.Item("上移").Disabled(index == 0).Chosen() {
+				iconButton(name+" 模型操作", moreSymbol, inlineIconSize, nil).
+					Style(s.Margin(0, -14, 0, 0)).Disabled(disabled).Menu(func(menu *ui.Menu) {
+					menu.Item("上移").Disabled(index == 0).OnClick(func() {
 						move(model.ID, models[index-1].ID)
-					}
-					if menu.Item("下移").Disabled(index == len(models)-1).Chosen() {
+					})
+					menu.Item("下移").Disabled(index == len(models)-1).OnClick(func() {
 						move(model.ID, models[index+1].ID)
-					}
+					})
 				})
 			}
 		})

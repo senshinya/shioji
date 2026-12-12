@@ -1,9 +1,11 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -48,6 +50,54 @@ type replyTail struct {
 	reasoningFresh       map[string]bool
 	receipts             map[string]time.Time
 	requests             map[string]bool
+	tick                 *ui.Signal[uint64]
+	frameRunning         bool
+	afterCancel          func()
+}
+
+func (s *replyTail) ensureTick() *ui.Signal[uint64] {
+	if s.tick == nil {
+		s.tick = ui.NewSignal(uint64(0))
+	}
+	return s.tick
+}
+
+func (s *replyTail) wake() {
+	if s != nil && s.tick != nil {
+		s.tick.Update(func(v uint64) uint64 { return v + 1 })
+	}
+}
+
+func (s *replyTail) scheduleWake(c *ui.Context, d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	if s.afterCancel != nil {
+		s.afterCancel()
+	}
+	s.afterCancel = c.After(d, func() {
+		s.afterCancel = nil
+		s.wake()
+	})
+}
+
+func (s *replyTail) requestFrame() {
+	if s == nil || s.frameRunning {
+		return
+	}
+	s.frameRunning = true
+	var done bool
+	ui.OnFrame(func(_ ui.Frame) bool {
+		done = true
+		s.frameRunning = false
+		s.wake()
+		return false
+	})
+	ui.OnCleanup(func() {
+		if !done {
+			s.frameRunning = false
+		}
+	})
 }
 
 type mobileReplyMotion struct {
@@ -244,53 +294,69 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 	s.scope, s.frame, s.order, s.motion = scope, now, order, motion
 }
 
-func (s *replyTail) holdReceipt(c *ui.Context, turnID, replyID string) bool {
+func (s *replyTail) holdReceipt(turnID, replyID string) bool {
 	if turnID == "" {
 		// A legacy reply without a turn owns its own receipt. Another
 		// unlinked reply can be streaming without changing this row.
-		return s.streams[replyID].holdsReceipt(c, s.previousFrame)
+		return s.streams[replyID].holdsReceipt(s, s.previousFrame)
 	}
 	for _, entry := range s.streams {
-		if entry.turn == turnID && entry.holdsReceipt(c, s.previousFrame) {
+		if entry.turn == turnID && entry.holdsReceipt(s, s.previousFrame) {
 			return true
 		}
 	}
 	return false
 }
 
-func (entry *mobileReplyPresentation) holdsReceipt(c *ui.Context, previousFrame time.Time) bool {
+func (entry *mobileReplyPresentation) holdsReceipt(tail *replyTail, previousFrame time.Time) bool {
+	c := ui.Current()
 	if entry == nil || !entry.revealing {
 		return false
 	}
 	if wait := entry.revealAfter.Sub(c.Now()); wait > 0 {
-		c.After(wait)
+		tail.scheduleWake(c, wait)
 		return true
 	}
 	if entry.drawnAt == c.Now() || !entry.drawnAt.IsZero() && entry.drawnAt == previousFrame || entry.stream.appendedAt == c.Now() {
-		c.AnimationFrame()
+		tail.requestFrame()
 		return true
 	}
 	return false
 }
 
-func (s *replyTail) receiptProgress(c *ui.Context, id string) float32 {
+func (s *replyTail) receiptProgress(id string) float32 {
+	c := ui.Current()
 	at := s.receipts[id]
-	if at.IsZero() || c.Preferences().ReduceMotion {
+	if at.IsZero() || ui.Untrack(c.Preferences).ReduceMotion {
 		return 1
 	}
 	progress := min(1, float32(c.Now().Sub(at))/float32(mobileReceiptEntrance))
 	if progress < 1 {
-		c.AnimationFrame()
+		s.requestFrame()
 	}
 	return ui.EaseOut(max(0, progress))
 }
 
-func (s *replyTail) draw(c *ui.Context, item domain.Item, options *markdown.Options, list *ui.ListState, embedDelta *float32) {
+func mobileAppendListReveals(list *mobileTranscriptList, more ...ui.ListReveal) {
+	if list == nil || len(more) == 0 {
+		return
+	}
+	var cur []ui.ListReveal
+	if list.reveals != nil {
+		cur = slices.Clone(list.reveals.Peek())
+	}
+	list.SetReveals(append(cur, more...))
+}
+
+func (s *replyTail) draw(item domain.Item, options *markdown.Options, list *mobileTranscriptList, embedDelta *float32, streamSig ...*mobileStreamItemSignals) {
+	c := ui.Current()
 	var stream replyStream
 	catchupOpacity := float32(1)
-	if entry := s.streams[item.ID]; entry != nil {
+	var catchupAt time.Time
+	entry := s.streams[item.ID]
+	if entry != nil {
 		if c.Now().Before(entry.revealAfter) {
-			c.After(entry.revealAfter.Sub(c.Now()))
+			s.scheduleWake(c, entry.revealAfter.Sub(c.Now()))
 			return
 		}
 		// Rows first displayed after their update and rows remounted after
@@ -308,55 +374,112 @@ func (s *replyTail) draw(c *ui.Context, item domain.Item, options *markdown.Opti
 		entry.drawnAt = c.Now()
 		stream = entry.stream
 		if !entry.catchupAt.IsZero() {
-			if c.Preferences().ReduceMotion {
+			if ui.Untrack(c.Preferences).ReduceMotion {
 				entry.catchupAt = time.Time{}
 			} else {
 				progress := float32(c.Now().Sub(entry.catchupAt)) / float32(mobileReplyFade)
 				if progress >= 1 {
 					entry.catchupAt = time.Time{}
 				} else {
+					catchupAt = entry.catchupAt
 					catchupOpacity = .25 + .75*ui.EaseOut(max(0, progress))
-					c.AnimationFrame()
 				}
 			}
 		}
-		options.OnRevealState = func(active bool) {
-			if entry.revealing != active {
-				entry.revealing = active
-				c.AnimationFrame()
+	}
+	frame := ui.Column().Key("reply-height").Style(style.Width(style.Fill), style.Overflow(style.Clip))
+	if !catchupAt.IsZero() {
+		opacitySig := ui.NewSignal(catchupOpacity)
+		frame.Style(ui.LiveOpacity(opacitySig.Get))
+		ui.OnFrame(func(f ui.Frame) bool {
+			progress := float32(f.Now.Sub(catchupAt)) / float32(mobileReplyFade)
+			if progress >= 1 {
+				opacitySig.Set(1)
+				if entry != nil {
+					entry.catchupAt = time.Time{}
+				}
+				return false
 			}
+			opacitySig.Set(.25 + .75*ui.EaseOut(max(0, progress)))
+			return true
+		})
+	}
+	var scrollState *ui.ScrollState
+	if list != nil {
+		scrollState = list.ScrollState()
+	}
+	var ch *conversationui.ContentHeight
+	animFn := func() *ui.Animation {
+		if !stream.live {
+			return nil
 		}
+		if !conversationui.TranscriptScrollable(scrollState) || ch.Pending() {
+			return &conversationui.TranscriptFollowAnimation
+		}
+		return nil
 	}
-	measured := c.Key("reply-height")
-	frame := ui.Column(measured).FillWidth().Clip()
-	if catchupOpacity < 1 {
-		frame.Opacity(catchupOpacity)
+	watchRevealed := func(md *markdown.ViewElement) {
+		if entry == nil || md == nil {
+			return
+		}
+		entry.revealing = !md.Revealed().Peek()
+		ui.Watch(md.Revealed().Get, func(revealed, _ bool) {
+			if entry.revealing != !revealed {
+				entry.revealing = !revealed
+				if revealed {
+					s.wake()
+				}
+			}
+		})
 	}
-	scrollable := conversationui.TranscriptScrollable(list)
-	var heightAnimation *ui.Animation
-	if stream.live && (!scrollable || conversationui.ContentHeightPending(frame)) {
-		heightAnimation = &conversationui.TranscriptFollowAnimation
+	var sig *mobileStreamItemSignals
+	if len(streamSig) > 0 {
+		sig = streamSig[0]
 	}
 	var childDelta float32
-	heightDelta := conversationui.AnimatedContentHeightWith(measured, frame, true, true, heightAnimation, func() float32 {
-		*embedDelta = 0
-		stream.draw(measured.Key("text"), item, options)
-		if item.Text == "" && options.OnRevealState != nil {
-			options.OnRevealState(false)
+	ch = conversationui.AnimatedContentHeightWith(frame, func() bool { return true }, true, animFn, func() {
+		if embedDelta != nil {
+			*embedDelta = 0
 		}
-		childDelta = *embedDelta
-		return childDelta
+		md := stream.draw(item, options, s.motion.stream && !ui.Untrack(c.Preferences).ReduceMotion, sig)
+		if md != nil {
+			watchRevealed(md)
+		} else if entry != nil && item.Text == "" {
+			entry.revealing = false
+		}
+		if embedDelta != nil {
+			childDelta = *embedDelta
+		}
 	})
-	if list != nil && (childDelta != 0 || (scrollable && heightAnimation != nil && heightDelta != 0)) {
-		list.FollowAnimation = nil
+	ch.OnDelta(func(delta float32) {
+		if list == nil || delta == 0 {
+			return
+		}
+		if conversationui.TranscriptScrollable(scrollState) && animFn() != nil {
+			list.ClearFollowAnimation()
+		}
+	})
+	if list != nil && childDelta != 0 {
+		list.ClearFollowAnimation()
 	}
+}
+
+func mobileRevealRowKey(displayRows []mobileTranscriptDisplayRow, displayIdx int, item domain.Item) any {
+	if displayIdx >= 0 && displayIdx < len(displayRows) && displayRows[displayIdx].kind == mobileRowToolHeading {
+		return displayRows[displayIdx].group.Key
+	}
+	if item.ID != "" {
+		return item.ID
+	}
+	return displayIdx
 }
 
 // New event rows get real space as they enter. Replies grow inside their own
 // measured clip, and accepted local inputs use the composer handoff.
-func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobileclient.TranscriptRow, items []domain.Item,
+func (s *replyTail) revealEvents(outReveals *[]ui.ListReveal, rows []mobileclient.TranscriptRow, items []domain.Item,
 	displayRows []mobileTranscriptDisplayRow, baseToDisplay []int, offset int, skip ...func(mobileclient.TranscriptRow) bool) map[any]float32 {
-	if !s.motion.arrivals || c.Preferences().ReduceMotion {
+	c := ui.Current()
+	if !s.motion.arrivals || ui.Untrack(c.Preferences).ReduceMotion {
 		clear(s.arrivals)
 		return nil
 	}
@@ -388,7 +511,7 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 			if index < len(baseToDisplay) {
 				displayIdx = baseToDisplay[index]
 			}
-			key := state.Key(displayIdx + offset)
+			key := mobileRevealRowKey(displayRows, displayIdx, item)
 			if _, entering := s.arrivals[key]; entering {
 				continue
 			}
@@ -430,7 +553,7 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 			displayIdx = baseToDisplay[index]
 		}
 		listIdx := displayIdx + offset
-		key := state.Key(listIdx)
+		key := mobileRevealRowKey(displayRows, displayIdx, item)
 		start, entering := s.arrivals[key]
 		if !entering {
 			if burstFresh {
@@ -485,17 +608,19 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 			if heading.keepStatus && bodyEnd > displayIdx+1 {
 				// When the status already has its full height, reveal the heading
 				// and tool body in parallel so the heading cannot consume the whole reveal.
-				state.Reveals = append(state.Reveals,
-					ui.ListReveal{First: listIdx, End: listIdx + 1, Progress: p},
-					ui.ListReveal{First: listIdx + 1, End: bodyEnd + offset, Progress: p},
-				)
-			} else {
-				state.Reveals = append(state.Reveals, ui.ListReveal{First: listIdx, End: bodyEnd + offset, Progress: p})
+				if outReveals != nil {
+					*outReveals = append(*outReveals,
+						ui.ListReveal{First: listIdx, End: listIdx + 1, Progress: p},
+						ui.ListReveal{First: listIdx + 1, End: bodyEnd + offset, Progress: p},
+					)
+				}
+			} else if outReveals != nil {
+				*outReveals = append(*outReveals, ui.ListReveal{First: listIdx, End: bodyEnd + offset, Progress: p})
 			}
-		} else {
-			state.Reveals = append(state.Reveals, ui.ListReveal{First: listIdx, End: listIdx + 1, Progress: p})
+		} else if outReveals != nil {
+			*outReveals = append(*outReveals, ui.ListReveal{First: listIdx, End: listIdx + 1, Progress: p})
 		}
-		c.AnimationFrame()
+		s.requestFrame()
 	}
 	for key, start := range s.arrivals {
 		if c.Now().Sub(start) >= max(mobileReplyFade, mobileReceiptEntrance) {
@@ -538,18 +663,77 @@ func (s *replyStream) prepare(now time.Time, item domain.Item, live, mounted, fr
 	return false
 }
 
-func (s replyStream) draw(c *ui.Context, item domain.Item, options *markdown.Options) {
-	if item.Text == "" {
-		return
+func (s replyStream) draw(item domain.Item, options *markdown.Options, allowStream bool, streamSig ...*mobileStreamItemSignals) *markdown.ViewElement {
+	if item.Text == "" && (len(streamSig) == 0 || streamSig[0] == nil || streamSig[0].text.Peek() == "") {
+		return nil
 	}
-	if !s.live {
-		options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
+	opts := cloneMobileMarkdownOptions(options)
+	if s.live {
+		opts.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: mobileReplyFade, Smooth: true, InitialShown: s.initialShown}
+	} else if allowStream && !item.Final && len(streamSig) > 0 && streamSig[0] != nil {
+		// Unfinished assistant items keep streaming via signal without rebuilding the row:
+		// show the initial prefix at once via InitialShown, then reveal appended deltas smoothly.
+		opts.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: mobileReplyFade, Smooth: true, InitialShown: len(item.Text)}
 	} else {
-		options.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: mobileReplyFade, Smooth: true, InitialShown: s.initialShown}
+		opts.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 	}
-	if s.live && (!item.Final || s.appendedAt == c.Now()) {
-		markdown.Stream(c, item.Text, options)
-	} else {
-		markdown.View(c, item.Text, options)
+	if len(streamSig) > 0 && streamSig[0] != nil {
+		sig := streamSig[0]
+		fallbackText := item.Text
+		fallbackDone := item.Final
+		md := markdown.Stream(func() string {
+			t := sig.text.Get()
+			if t == "" || (len(fallbackText) > len(t) && strings.HasPrefix(fallbackText, t)) {
+				return fallbackText
+			}
+			return t
+		}, func() bool {
+			return sig.done.Get() || fallbackDone
+		}, &opts)
+		md.Key("text")
+		return md
+	}
+	if s.live && (!item.Final || s.appendedAt == ui.Current().Now()) {
+		md := markdown.Stream(item.Text, item.Final, &opts)
+		md.Key("text")
+		return md
+	}
+	md := markdown.View(item.Text, &opts)
+	md.Key("text")
+	return md
+}
+
+func cloneMobileMarkdownOptions(src *markdown.Options) markdown.Options {
+	if src == nil {
+		return markdown.Options{}
+	}
+	return markdown.Options{
+		DecorateRange:      src.DecorateRange,
+		Theme:              src.Theme,
+		Extensions:         src.Extensions,
+		PreserveLineBreaks: src.PreserveLineBreaks,
+		OnLink:             src.OnLink,
+		LinkMenu:           src.LinkMenu,
+		Preview:            src.Preview,
+		LinkIcon:           src.LinkIcon,
+		LinkColor:          src.LinkColor,
+		OnTask:             src.OnTask,
+		Resolve:            src.Resolve,
+		CodeLink:           src.CodeLink,
+		Anchor:             src.Anchor,
+		AnchorBlock:        src.AnchorBlock,
+		LoadImage:          src.LoadImage,
+		Image:              src.Image,
+		CodeBlock:          src.CodeBlock,
+		Code:               src.Code,
+		WrapCode:           src.WrapCode,
+		TableExportCSV:     src.TableExportCSV,
+		Math:               src.Math,
+		InlineMath:         src.InlineMath,
+		HTML:               src.HTML,
+		Block:              src.Block,
+		Reveal:             src.Reveal,
+		OnRevealState:      src.OnRevealState,
+		ShareSelection:     src.ShareSelection,
 	}
 }

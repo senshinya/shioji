@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -55,7 +56,10 @@ func (f *contextMenuFrame) excludeRect(r ui.Rect) {
 	if r.W <= 0 || r.H <= 0 {
 		return
 	}
-	f.excluded = append(f.excluded, [4]float32{r.X, r.Y, r.W, r.H})
+	rect := [4]float32{r.X, r.Y, r.W, r.H}
+	if !slices.Contains(f.excluded, rect) {
+		f.excluded = append(f.excluded, rect)
+	}
 }
 
 func (f *contextMenuFrame) exclude(el ui.Element) {
@@ -91,8 +95,13 @@ func (f *contextMenuFrame) add(row ui.Element, key string, target contextMenuTar
 		if len(target.commands) > 0 || target.message != nil {
 			node = strconv.FormatUint(row.ID(), 10)
 		}
-		f.rows = append(f.rows, contextMenuRow{Node: node, Key: key, Rect: [4]float32{r.X, r.Y, r.W, r.H},
-			Preview: target.session.ID != "", Message: target.message, Commands: target.commands})
+		entry := contextMenuRow{Node: node, Key: key, Rect: [4]float32{r.X, r.Y, r.W, r.H},
+			Preview: target.session.ID != "", Message: target.message, Commands: target.commands}
+		if idx := slices.IndexFunc(f.rows, func(existing contextMenuRow) bool { return existing.Key == key }); idx >= 0 {
+			f.rows[idx] = entry
+		} else {
+			f.rows = append(f.rows, entry)
+		}
 	})
 }
 
@@ -238,17 +247,37 @@ func (m *mobileContextMenu) publish(a *mobileApp, w *mygo.Window, f contextMenuF
 	m.sendToUIKit(a, w, visible, excluded)
 }
 
-func queueContextMenuFrame(c *ui.Context) *contextMenuFrame {
-	return ui.Local(c.Root(), "queue-context-menus", func() contextMenuFrame { return contextMenuFrame{} })
+var queueContextMenuFrames sync.Map
+
+func queueContextMenuFrame() *contextMenuFrame {
+	c := ui.TryCurrent()
+	if c == nil {
+		return &contextMenuFrame{}
+	}
+	if v, ok := queueContextMenuFrames.Load(c); ok {
+		return v.(*contextMenuFrame)
+	}
+	frame := &contextMenuFrame{}
+	actual, loaded := queueContextMenuFrames.LoadOrStore(c, frame)
+	if !loaded {
+		ui.OnCleanup(func() {
+			queueContextMenuFrames.Delete(c)
+		})
+	}
+	return actual.(*contextMenuFrame)
 }
 
-func (m *mobileContextMenu) drawQueues(c *ui.Context, a *mobileApp, w *mygo.Window) {
-	frame := queueContextMenuFrame(c)
-	*frame = contextMenuFrame{zoom: c.Zoom()}
+func (m *mobileContextMenu) drawQueues(a *mobileApp, w *mygo.Window) {
+	c := ui.Current()
+	frame := queueContextMenuFrame()
+	*frame = contextMenuFrame{zoom: ui.Untrack(c.Zoom)}
 	c.Root().DrawOver(func(_ *ui.Painter, viewport ui.Rect) {
+		frame.zoom = ui.Untrack(c.Zoom)
 		if w != nil {
 			m.publish(a, w, *frame, viewport)
 		}
+		frame.rows = frame.rows[:0]
+		frame.excluded = frame.excluded[:0]
 	})
 }
 

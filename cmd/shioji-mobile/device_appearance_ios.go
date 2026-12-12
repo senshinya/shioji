@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -74,20 +75,21 @@ func (a *mobileApp) openDeviceAppearance(parent *mygo.Window, deviceID string) {
 	if entry.Endpoint.DeviceID != deviceID || deviceID == "" {
 		return
 	}
-	name, icon := entry.Name, entry.Icon
+	nameSig := ui.NewSignal(entry.Name)
+	icon := entry.Icon
 	if !icon.Valid() {
 		icon = app.DeviceIconAuto
 	}
+	iconSig := ui.NewSignal(icon)
+	messageSig := ui.NewSignal("")
 	var w *mygo.Window
-	var message string
-	var composing bool
+	var input *ui.TextInputElement
 	save := func() {
-		if composing || a.endpoint.DeviceID != deviceID || !a.pageCurrent(parent) || !a.pageCurrent(w) {
+		if (input != nil && input.Composing()) || a.endpoint.DeviceID != deviceID || !a.pageCurrent(parent) || !a.pageCurrent(w) {
 			return
 		}
-		if err := root.saveDeviceAppearance(deviceID, name, icon); err != nil {
-			message = "无法保存设备外观 · " + err.Error()
-			w.Invalidate()
+		if err := root.saveDeviceAppearance(deviceID, nameSig.Get(), iconSig.Get()); err != nil {
+			messageSig.Set("无法保存设备外观 · " + err.Error())
 			return
 		}
 		parent.SetTitle(a.deviceName())
@@ -95,29 +97,29 @@ func (a *mobileApp) openDeviceAppearance(parent *mygo.Window, deviceID string) {
 		root.refresh()
 		w.Pop()
 	}
-	w = a.page("编辑设备", func(c *ui.Context) {
-		mobilePageBody(c, func() {
-			formRow(c.Key("device-name"), "显示名称", func() {
-				input := formInput(c, "设备显示名称", deviceHost(entry.Endpoint), &name)
-				composing = input.Composing()
-				if input.Submitted() && !composing {
-					save()
-				}
-			})
-			iconName, glyph := mobileDeviceIcon(icon)
-			formRow(c.Key("device-icon"), "设备图标", func() {
-				iconAction(c, iconName, "设备图标", glyph, inlineIconSize, pickerSymbol, pickerIconSize, bodyTextSize, 400, nil).
-					PaddingX(0).MaxWidthPercent(62).Value(iconName).Menu(func(m *ui.Menu) {
-					for _, choice := range mobileDeviceIcons {
-						if m.Item(choice.name).Icon(mobileDeviceMenuIcon(choice.id)).Checked(choice.id == icon).Chosen() {
-							icon = choice.id
+	w = a.page("编辑设备", func() {
+		mobilePageBody(func() {
+			formRow("显示名称", func() {
+				input = formInput("设备显示名称", deviceHost(entry.Endpoint), nameSig).OnSubmit(save)
+			}).Key("device-appearance-name")
+			formRow("设备图标", func() {
+				ui.Dynamic(func() {
+					currentIcon := iconSig.Get()
+					iconName, glyph := mobileDeviceIcon(currentIcon)
+					iconAction(iconName, "设备图标", glyph, inlineIconSize, pickerSymbol, pickerIconSize, bodyTextSize, 400, nil).
+						Style(s.Padding(0, 0, 0, 0), s.MaxWidth(s.Percent(62))).Value(iconName).Menu(func(m *ui.Menu) {
+						for _, choice := range mobileDeviceIcons {
+							choiceID := choice.id
+							m.Item(choice.name).Icon(mobileDeviceMenuIcon(choiceID)).Checked(choiceID == currentIcon).OnClick(func() {
+								iconSig.Set(choiceID)
+							})
 						}
-					}
+					})
 				})
+			}).Key("device-appearance-icon")
+			ui.Show(func() bool { return messageSig.Get() != "" }, func() {
+				labelDyn(messageSig.Get, captionTextSize, mobilePalette.warning).Role(ui.RoleStatus).Style(s.Padding(6, 0, 0))
 			})
-			if message != "" {
-				label(c, message, captionTextSize, palette(c).warning).Role(ui.RoleStatus).Padding(6, 0, 0)
-			}
 		})
 	})
 	a.pushWithCommit(parent, w, "保存设备外观", save)

@@ -198,7 +198,7 @@ func makeMobileFeatureFixtureApp() *mobileApp {
 		model:        m,
 		controller:   &app.Controller{},
 		endpoint:     ep,
-		history:      map[string]*ui.ListState{},
+		history:      map[string]*mobileTranscriptList{},
 	}
 	a.preview = true
 	a.savedDevices.Devices = []savedMobileDevice{
@@ -208,7 +208,7 @@ func makeMobileFeatureFixtureApp() *mobileApp {
 	return a
 }
 
-func saveMobileTestPNG(t *testing.T, dir, name string, dark bool, render func(c *ui.Context)) {
+func saveMobileTestPNG(t *testing.T, dir, name string, dark bool, render func()) {
 	t.Helper()
 	theme := "light"
 	if dark {
@@ -277,7 +277,7 @@ func TestMobileAllNewFeatureScreenshots(t *testing.T) {
 
 	for _, dark := range []bool{false, true} {
 		// 10: #1 Multi-Quote Tray + #4 Large Paste (粘贴文本.txt) + #9 @ Session Reference
-		saveMobileTestPNG(t, dir, "10-ios-quote-paste-mention", dark, func(c *ui.Context) {
+		saveMobileTestPNG(t, dir, "10-ios-quote-paste-mention", dark, func() {
 			a := makeMobileFeatureFixtureApp()
 			key := a.model.DraftKey()
 			a.stageReplyQuote(nil, "s-mobile-main", "a1", "多段引用自动收敛为可展开的引用托盘，保留单条移除与一键清空")
@@ -298,11 +298,11 @@ func TestMobileAllNewFeatureScreenshots(t *testing.T) {
 				},
 			)
 			a.model.Drafts[key] = "结合 @Worktree APFS 克隆与清理策略 与日志，补充一下测试边界。"
-			a.conversation(c, nil, true)
+			a.conversation(nil, true)
 		})
 
 		// 11: #6 Docked Collapsible /btw Side-Chat Panel
-		saveMobileTestPNG(t, dir, "11-ios-btw-sidechat", dark, func(c *ui.Context) {
+		saveMobileTestPNG(t, dir, "11-ios-btw-sidechat", dark, func() {
 			a := makeMobileFeatureFixtureApp()
 			sc := a.sideChatFor("s-mobile-main")
 			sc.open = true
@@ -314,11 +314,11 @@ func TestMobileAllNewFeatureScreenshots(t *testing.T) {
 				{Role: "assistant", Text: "当 NWPathMonitor 检测到 Wi-Fi/5G 切换且后台挂起满 3 秒，回到前台会触发 `handleForegroundResume` 立即重建通道。"},
 			}
 			sc.draft = "如何单独测试滞回状态机？"
-			a.conversation(c, nil, true)
+			a.conversation(nil, true)
 		})
 
 		// 12: #5 Non-Destructive 5-Tool Image Markup Editor
-		saveMobileTestPNG(t, dir, "12-ios-image-markup", dark, func(c *ui.Context) {
+		saveMobileTestPNG(t, dir, "12-ios-image-markup", dark, func() {
 			a := makeMobileFeatureFixtureApp()
 			doc := markup.NewDocument("img-1")
 			doc.Annotations = []markup.Annotation{
@@ -341,11 +341,11 @@ func TestMobileAllNewFeatureScreenshots(t *testing.T) {
 				activeColor:  "#E5484D",
 				strokeWidth:  0.009,
 			}
-			a.mobileImageMarkupView(c, st, func() {})
+			a.mobileImageMarkupView(st, func() {})
 		})
 
 		// 13: #11 Idle Session Cross-Workspace Migration
-		saveMobileTestPNG(t, dir, "13-ios-session-migration", dark, func(c *ui.Context) {
+		saveMobileTestPNG(t, dir, "13-ios-session-migration", dark, func() {
 			a := makeMobileFeatureFixtureApp()
 			st := &mobileMigrationState{
 				session:       a.model.Snapshot.Sessions[0],
@@ -358,11 +358,11 @@ func TestMobileAllNewFeatureScreenshots(t *testing.T) {
 					{deviceID: "dev-mba", deviceName: "MBA at Home", workspaceID: "ws-mba-shioji", workspaceName: "shioji", sameDevice: false, connected: true},
 				},
 			}
-			a.mobileSessionMigrationView(c, st, func() {})
+			a.mobileSessionMigrationView(st, func() {})
 		})
 
 		// 14: #12 Read-Only Workspace File Browser & Line-Range Comments
-		saveMobileTestPNG(t, dir, "14-ios-review-files", dark, func(c *ui.Context) {
+		saveMobileTestPNG(t, dir, "14-ios-review-files", dark, func() {
 			a := makeMobileFeatureFixtureApp()
 			r := &reviewState{
 				session: a.model.Snapshot.Sessions[0],
@@ -374,29 +374,29 @@ func TestMobileAllNewFeatureScreenshots(t *testing.T) {
 				Path: "internal/mobileclient/reconnect_hysteresis.go",
 			})
 			r.fileBrowser.commentDraft = "确认最短驻留是否需要重置 disconnectedSince"
-			a.reviewContent(c, r, func() {})
+			a.reviewContent(r, func() {})
 		})
 
 		// 15: #14 Workspace Worktree Automation Settings
-		saveMobileTestPNG(t, dir, "15-ios-worktree-settings", dark, func(c *ui.Context) {
+		saveMobileTestPNG(t, dir, "15-ios-worktree-settings", dark, func() {
 			a := makeMobileFeatureFixtureApp()
 			ws := a.model.Snapshot.Workspaces[0]
 			st := &mobileWorktreeState{
 				showScriptDetail: true,
 				showCandidates:   true,
 			}
-			a.mobileWorkspaceWorktreeTab(c, nil, &ws, st, false)
+			a.mobileWorkspaceWorktreeTab(nil, &ws, st, false)
 		})
 
 		// 16: #21 Mobile Session List with Archive Undo Toast
-		saveMobileTestPNG(t, dir, "16-ios-undo-toast", dark, func(c *ui.Context) {
+		saveMobileTestPNG(t, dir, "16-ios-undo-toast", dark, func() {
 			a := makeMobileFeatureFixtureApp()
 			a.undoToast = &mobileUndoToast{
 				message:   "已归档「旧调试会话」",
 				expiresAt: time.Now().Add(time.Minute),
 				undo:      func() {},
 			}
-			a.sessionList(c)
+			a.sessionList()
 		})
 	}
 }

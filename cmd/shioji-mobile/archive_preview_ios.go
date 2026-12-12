@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -17,9 +18,9 @@ import (
 )
 
 const (
-	archivePreviewCacheLimit         = 24
-	archivePreviewInitialMaxRounds   = 3
-	archivePreviewFillMaxRounds      = 4
+	archivePreviewCacheLimit       = 24
+	archivePreviewInitialMaxRounds = 3
+	archivePreviewFillMaxRounds    = 4
 )
 
 type archivePreviewCacheKey struct {
@@ -132,19 +133,19 @@ type archiveConversationPreview struct {
 }
 
 type archiveTranscript struct {
-	list        ui.ListState
+	list        *mobileTranscriptList
 	timeline    mobileToolTimeline
 	compaction  mobileCompaction
 	fillEarlier func()
 	fitHeight   func(float32)
 }
 
-func (p *archiveTranscript) fitTail(c *ui.Context, row ui.Element) {
-	zoom := c.Zoom()
+func (p *archiveTranscript) fitTail(row ui.Element) {
+	c := ui.Current()
 	row.DrawOver(func(_ *ui.Painter, r ui.Rect) {
 		before, _ := p.list.ScrollEdges()
 		if before < .5 && p.list.AtEnd() {
-			p.fitHeight((r.Y + r.H) * zoom)
+			p.fitHeight((r.Y + r.H) * ui.Untrack(c.Zoom))
 		}
 	})
 }
@@ -160,10 +161,12 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 	ctx, cancel := context.WithCancel(context.Background())
 	preview := &archiveConversationPreview{cancel: cancel, request: request}
 	transcript := archiveTranscript{
-		list:       ui.ListState{FollowEnd: true},
+		list:       newMobileTranscriptList(),
 		timeline:   mobileToolTimeline{thread: session.ThreadID, bodies: make(map[string]*bool)},
 		compaction: mobileCompaction{thread: session.ThreadID},
 	}
+	previewRev := ui.NewSignal(uint64(0))
+	bumpPreview := func() { previewRev.Set(previewRev.Peek() + 1) }
 	history := app.NewModel()
 	status := "正在读取会话…"
 	poolDev := a.poolDevice(location.DeviceID)
@@ -268,9 +271,7 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 				a.previewHistoryCache().store(cacheKey, previewStamp, history.Details[session.ID])
 				transcript.list.ScrollToEnd()
 			}
-			if preview.window != nil {
-				preview.window.Invalidate()
-			}
+			bumpPreview()
 		}
 		if remote {
 			pool := a.splitRoot().sshPool
@@ -326,18 +327,25 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 	default:
 		needRead = true
 	}
-	preview.window = a.page(session.Title, func(c *ui.Context) {
-		p := palette(c)
+	preview.window = a.page(session.Title, func() {
+		c := ui.Current()
+		p := mobilePalette
 		zoom := c.Zoom()
-		ui.Column(c).Fill().Background(p.canvas).Children(func() {
-			label(c.Key("title"), session.Title, bodyTextSize, p.ink).FontWeight(640).MaxLines(2).Padding(14, pageInset, 8).
-				Role(ui.RoleHeading)
-			if detail, loaded := history.Details[session.ID]; loaded {
-				renderer.renderTranscript(c, preview.window, session, detail, false, nil, &transcript, nil, ui.Element{}, firstSubmissionView{})
-			} else {
-				label(c.Key("status"), status, controlTextSize, p.secondary).Padding(4, pageInset, transcriptItemGap).Role(ui.RoleStatus).
-					DrawOver(func(_ *ui.Painter, r ui.Rect) { transcript.fitHeight((r.Y + r.H) * zoom) })
-			}
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.canvas)).Children(func() {
+			label(session.Title, bodyTextSize, p.ink).Key("preview-title").Style(
+				s.FontWeight(640), s.MaxLines(2), s.Padding(14, pageInset, 8),
+			).Role(ui.RoleHeading)
+			ui.Dynamic(func() {
+				previewRev.Get()
+				if detail, loaded := history.Details[session.ID]; loaded {
+					renderer.renderTranscript(preview.window, session, detail, false, nil, &transcript, nil, ui.Element{}, firstSubmissionView{})
+				} else {
+					label(status, controlTextSize, p.secondary).Key("preview-status").Style(
+						s.Padding(4, pageInset, transcriptItemGap),
+					).Role(ui.RoleStatus).
+						DrawOver(func(_ *ui.Painter, r ui.Rect) { transcript.fitHeight((r.Y + r.H) * zoom) })
+				}
+			})
 		})
 	})
 	if needRead {

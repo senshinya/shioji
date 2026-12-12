@@ -14,15 +14,15 @@ import (
 	"shioji/internal/domain"
 )
 
-func (a *mobileApp) composerAttachmentMenu(c *ui.Context, parent *mygo.Window, editor *mobileDraftEditor, title string, size float32) ui.Element {
-	chip := editor.chipMaker(c)
-	zoom := c.Zoom()
+func (a *mobileApp) composerAttachmentMenu(parent *mygo.Window, editor *mobileDraftEditor, title string, size float32) ui.Element {
+	c := ui.Current()
+	chip := editor.chipMaker()
 	var button ui.Element
-	button = iconButton(c, title, plusSymbol, size, func() {
+	button = iconButton(title, plusSymbol, size, func() {
 		if editor.attachmentMenuOpen || editor.pending() || !editor.current(a, parent) {
 			return
 		}
-		rect := mobileWindowRect(button.LayoutBounds(), zoom)
+		rect := mobileWindowRect(button.LayoutBounds(), ui.Untrack(c.Zoom))
 		controller, epoch := a.controller, a.model.ConnectionEpoch
 		remaining := domain.MaxMessageAttachments
 		for _, file := range a.model.Attachments[editor.target.key] {

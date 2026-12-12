@@ -7,46 +7,47 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
 )
 
 func TestMobileToolCallReservesSpaceGraduallyAtTranscriptEnd(t *testing.T) {
-	var present bool
-	var progress float32
-	list := ui.ListState{FollowEnd: true}
-	view := ui.NewTester(func(c *ui.Context) {
-		ui.List(c, &list, 3, func(i int) {
+	present := ui.NewSignal(false)
+	progress := ui.NewSignal(float32(0))
+	rows := []int{0, 1, 2}
+	view := ui.NewTester(func() {
+		ui.List(rows, func(i int) int { return i }, func(i int, _ ui.ListRow) {
 			switch i {
 			case 0:
-				ui.Box(c).Height(220)
+				ui.Box().Style(s.Height(220))
 			case 1:
-				ui.Column(c).Children(func() {
-					ui.ButtonBase(c).Height(30).Label("Previous tool")
-					if present {
-						mobileToolCallLayout(c.Key("incoming-tool"), progress, func(call ui.Element) {
-							call.Children(func() { ui.Box(c).Height(40) })
+				ui.Column().Children(func() {
+					ui.ButtonBase().Style(s.Height(30)).Label("Previous tool")
+					ui.Show(present.Get, func() {
+						mobileToolCallLayoutReactive(progress.Get, func(call ui.Element) {
+							call.Children(func() { ui.Box().Style(s.Height(40)) })
 						})
-					}
+					})
 				})
 			case 2:
-				ui.Box(c).Height(30)
+				ui.Box().Style(s.Height(30))
 			}
-		}).Fill()
+		}).FollowEnd().Style(s.Width(s.Fill), s.Height(s.Fill))
 	}, 320, 180)
 	view.Frame()
 	before, ok := view.Find("Previous tool")
 	if !ok {
 		t.Fatal("previous tool should start in view")
 	}
-	present = true
+	present.Set(true)
 	for _, step := range []struct{ progress, offset float32 }{{0, 0}, {.5, 20}, {1, 40}} {
-		progress = step.progress
+		progress.Set(step.progress)
 		view.Frame()
 		row, found := view.Find("Previous tool")
 		if !found || math.Abs(float64(before.Y-row.Y-step.offset)) > .5 {
-			t.Fatalf("at progress %v, previous row moved %v points, want %v", progress, before.Y-row.Y, step.offset)
+			t.Fatalf("at progress %v, previous row moved %v points, want %v", step.progress, before.Y-row.Y, step.offset)
 		}
 	}
 }

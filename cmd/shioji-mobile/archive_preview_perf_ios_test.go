@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
@@ -58,6 +58,7 @@ func TestMobileToolTimelineCachesDisplayRowsAcrossScrollFrames(t *testing.T) {
 	)
 	detail.History.Last = 42
 	a.model.Details[detail.Session.ID] = detail
+	a.Sync()
 
 	tester.Frame()
 	tl := a.toolTimeline(detail.Session)
@@ -74,7 +75,7 @@ func TestMobileToolTimelineCachesDisplayRowsAcrossScrollFrames(t *testing.T) {
 
 	// Scrolling must reuse the exact cached display slice without rebuilding it.
 	state := a.history[detail.Session.ID]
-	state.ScrollTo(4, ui.Start)
+	state.ScrollTo(4, s.Start)
 	tester.Frame()
 	if !tl.displayValid || &tl.cachedDisplay[0] != firstSlicePtr {
 		t.Fatal("expected scroll frame to reuse cached displayRows slice without reallocating")
@@ -93,6 +94,7 @@ func TestMobileToolTimelineCachesDisplayRowsAcrossScrollFrames(t *testing.T) {
 	if tl.displayValid {
 		t.Fatal("expected Toggle to invalidate cached display rows")
 	}
+	a.bump(tl.tick)
 	tester.Frame()
 	// Disclosure animation settles after advancing past its duration, repopulating the cache.
 	tester.Advance(time.Second)

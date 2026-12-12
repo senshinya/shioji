@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -28,23 +29,26 @@ func TestMobileToolToProseHandoffReclaimsSlotAfterFade(t *testing.T) {
 		0: {Key: "group:1", Count: 2, Live: true},
 	}
 	foldedOwner := conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerFoldedTool, Key: "group:1"}
-	stage := 0
+	stage := ui.NewSignal(0)
 	var startedAt time.Time
-	tester := ui.NewTester(func(c *ui.Context) {
-		switch stage {
-		case 0:
-			// Folded live tool group owns live status (no prose yet).
-			tl.syncProgressHandoff(c, "group:1", "t1", "t1", foldedOwner, groups, true, "", false, true)
-		case 1:
-			// Assistant prose arrives in the same turn, gliding live status smoothly downward.
-			if startedAt.IsZero() {
-				startedAt = c.Now()
+	tester := ui.NewTester(func() {
+		c := ui.Current()
+		ui.Effect(func() {
+			switch stage.Get() {
+			case 0:
+				// Folded live tool group owns live status (no prose yet).
+				tl.syncProgressHandoff("group:1", "t1", "t1", foldedOwner, groups, true, "", false, true)
+			case 1:
+				// Assistant prose arrives in the same turn, gliding live status smoothly downward.
+				if startedAt.IsZero() {
+					startedAt = c.Now()
+				}
+				tl.runningGroup = ""
+				tl.syncProgressHandoff("group:1", "t1", "t1", foldedOwner, groups, false, "", true, true)
+			case 2:
+				tl.syncProgressHandoff("", "t1", "t1", conversationui.IndicatorOwner{}, groups, false, "", true, true)
 			}
-			tl.runningGroup = ""
-			tl.syncProgressHandoff(c, "group:1", "t1", "t1", foldedOwner, groups, false, "", true, true)
-		case 2:
-			tl.syncProgressHandoff(c, "", "t1", "t1", conversationui.IndicatorOwner{}, groups, false, "", true, true)
-		}
+		})
 	}, 320, 120)
 
 	tester.Frame()
@@ -52,7 +56,7 @@ func TestMobileToolToProseHandoffReclaimsSlotAfterFade(t *testing.T) {
 		t.Fatalf("did not expect handoff while tool still owns live status")
 	}
 
-	stage = 1
+	stage.Set(1)
 	tester.Frame()
 	if tl.handoff == nil {
 		t.Fatalf("expected tool->prose progress handoff to start")
@@ -71,8 +75,9 @@ func TestMobileToolToProseHandoffReclaimsSlotAfterFade(t *testing.T) {
 	}
 
 	// After glide completes, handoff clears cleanly.
-	stage = 2
 	tester.Advance(mobileProgressFadeDuration + mobileProgressReclaimDuration + 20*time.Millisecond)
+	stage.Set(2)
+	tester.Frame()
 	if tl.handoff != nil {
 		t.Fatalf("expected handoff to settle and clear after fade+reclaim")
 	}
@@ -100,11 +105,12 @@ func TestMobileFoldedToolGroupStopFadesInlineStatusAndExpandsFooter(t *testing.T
 		History: &domain.HistoryWindow{First: 1, Last: 2},
 	}
 
-	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*mobileTranscriptList)}
+	tester := ui.NewTester(func() {
+		a.capturePost()
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 
@@ -120,7 +126,7 @@ func TestMobileFoldedToolGroupStopFadesInlineStatusAndExpandsFooter(t *testing.T
 		if !ok {
 			t.Fatalf("expected tool group heading button, got texts=%v", tester.Texts())
 		}
-		tester.ClickAt(heading.Bounds.X+heading.Bounds.W/2, heading.Bounds.Y+heading.Bounds.H/2)
+		tester.ClickAt(ui.Point{X: heading.Bounds.X + heading.Bounds.W/2, Y: heading.Bounds.Y + heading.Bounds.H/2})
 		tester.Advance(300 * time.Millisecond)
 	}
 
@@ -138,8 +144,9 @@ func TestMobileFoldedToolGroupStopFadesInlineStatusAndExpandsFooter(t *testing.T
 			},
 		},
 	}
+	a.Sync()
 	tester.Frame()
-	if !tester.FramePending() {
+	if !tester.FrameRequested() {
 		t.Fatalf("expected folded tool stop transition to animate")
 	}
 	if tl.toolStop == nil || !tl.toolStop.folded {
@@ -179,14 +186,14 @@ func TestMobileSessionStopMatchesStartingToRunningTurnTransition(t *testing.T) {
 }
 
 func TestMobilePanelPresenceClipsFrameZeroOpen(t *testing.T) {
-	visible := false
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			frame := ui.Column(c.Key("panel")).FillWidth()
-			mobilePanelPresence(c, frame, visible, 180*time.Millisecond, func(body *ui.Context) {
-				ui.Box(body.Key("content")).FillWidth().Height(100)
+	visible := ui.NewSignal(false)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			frame := ui.Column().Key("panel").Style(style.Width(style.Fill))
+			mobilePanelPresenceReactive(frame, visible.Get, 180*time.Millisecond, func() {
+				ui.Box().Key("content").Style(style.Width(style.Fill), style.Height(100))
 			})
-			label(c.Key("below"), "below", 13, ui.Hex("#111111"))
+			label("below", 13, style.Hex("#111111"))
 		})
 	}, 320, 300)
 
@@ -197,8 +204,8 @@ func TestMobilePanelPresenceClipsFrameZeroOpen(t *testing.T) {
 	}
 
 	// Open the panel: on frame 0, cached height is 0 so below must NOT flash to Y>=100.
-	visible = true
-	tester.Frame()
+	visible.Set(true)
+	tester.Render()
 	openFrame0, ok := tester.Find("below")
 	if !ok {
 		t.Fatal("missing below marker on open frame 0")
@@ -237,33 +244,41 @@ func TestMobileSteerProseAfterToolPreservesOutgoingToolFadeAndEaseOut(t *testing
 	}
 
 	var easeAtQuarter float32
-	tester := ui.NewTester(func(c *ui.Context) {
-		if handoff.scope == (replyHistoryScope{}) {
-			handoff.project(c, scope, rowsBefore, itemsBefore, nil, true, nil, "")
-			handoff.observeDelegated("t1", "u1", &steerToolStatus{groupKey: "g1", phase: "正在执行工具", started: &started}, nil)
-		} else {
-			// Prose + accepted steer user message arrive in the same turn.
-			itemsAfter := []domain.Item{
-				{ID: "u1", TurnID: "t1", Order: 1, Kind: "user", Text: "first", Status: "sent", Final: true},
-				{ID: "cmd1", TurnID: "t1", Order: 2, Kind: "tool", Presentation: "command", Name: "Bash", Text: "ls", Status: "completed", Final: true},
-				{ID: "a1", TurnID: "t1", Order: 3, Kind: "assistant", Text: "interim prose", Final: true},
-				{ID: "input:op2", TurnID: "t1", Order: 4, Kind: "user", Text: "steer now", Status: "sent", Final: true},
+	stepSig := ui.NewSignal(0)
+	handoff.onTick = func() {
+		stepSig.Set(stepSig.Peek() + 1)
+	}
+	tester := ui.NewTester(func() {
+		ui.Effect(func() {
+			step := stepSig.Get()
+			if step == 0 {
+				handoff.project(scope, rowsBefore, itemsBefore, nil, true, nil, "")
+				handoff.observeDelegated("t1", "u1", &steerToolStatus{groupKey: "g1", phase: "正在执行工具", started: &started}, nil)
+			} else {
+				// Prose + accepted steer user message arrive in the same turn.
+				itemsAfter := []domain.Item{
+					{ID: "u1", TurnID: "t1", Order: 1, Kind: "user", Text: "first", Status: "sent", Final: true},
+					{ID: "cmd1", TurnID: "t1", Order: 2, Kind: "tool", Presentation: "command", Name: "Bash", Text: "ls", Status: "completed", Final: true},
+					{ID: "a1", TurnID: "t1", Order: 3, Kind: "assistant", Text: "interim prose", Final: true},
+					{ID: "input:op2", TurnID: "t1", Order: 4, Kind: "user", Text: "steer now", Status: "sent", Final: true},
+				}
+				rowsAfter := []mobileclient.TranscriptRow{
+					{First: 0, End: 1},
+					{First: 1, End: 2},
+					{First: 2, End: 3},
+					{Footer: "t1", Receipt: mobileclient.ReplyReceipt{AfterInput: "u1", BeforeInput: "input:op2", Reply: []string{"interim prose"}}},
+					{First: 3, End: 4},
+					{Footer: "t1", Receipt: mobileclient.ReplyReceipt{AfterInput: "input:op2"}},
+				}
+				handoff.project(scope, rowsAfter, itemsAfter, nil, true, nil, "")
+				easeAtQuarter = handoff.progress()
 			}
-			rowsAfter := []mobileclient.TranscriptRow{
-				{First: 0, End: 1},
-				{First: 1, End: 2},
-				{First: 2, End: 3},
-				{Footer: "t1", Receipt: mobileclient.ReplyReceipt{AfterInput: "u1", BeforeInput: "input:op2", Reply: []string{"interim prose"}}},
-				{First: 3, End: 4},
-				{Footer: "t1", Receipt: mobileclient.ReplyReceipt{AfterInput: "input:op2"}},
-			}
-			handoff.project(c, scope, rowsAfter, itemsAfter, nil, true, nil, "")
-			easeAtQuarter = handoff.progress(c)
-		}
+		})
 	}, 320, 200)
 
 	tester.Frame()
-	tester.Frame()
+	stepSig.Set(1)
+	tester.Render()
 	if handoff.insertion != "input:op2" {
 		t.Fatalf("expected prose steer handoff to activate for input:op2, got %q", handoff.insertion)
 	}
@@ -291,10 +306,10 @@ func TestMobileSendScrollFallbackEntranceWhenSourceUnmeasured(t *testing.T) {
 		source:    ui.Rect{}, // Unmeasured source (remote steer / auto-dispatched queue)
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			el := ui.Box(c.Key("bubble")).Size(200, 44)
-			send.bubble(c, el, "input:op-remote")
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			el := ui.Box().Key("bubble").Style(style.Width(200), style.Height(44))
+			send.bubble(el, "input:op-remote")
 		})
 	}, 320, 200)
 
@@ -337,10 +352,13 @@ func TestMobileRequestSourceStatusTransitionAndInlineReceiptChevron(t *testing.T
 		},
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			a.requestSource(c.Key("r1"), nil, "s1", reqItem, pending, true, 1, nil)
-			a.requestSource(c.Key("r2"), nil, "s1", receiptItem, nil, true, 1, nil)
+	reqRev := ui.NewSignal(0)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.DynamicOn(reqRev.Get, func(int) {
+				a.requestSource(nil, "s1", reqItem, pending, true, 1, nil)
+			})
+			a.requestSource(nil, "s1", receiptItem, nil, true, 1, nil)
 		})
 	}, 360, 400)
 
@@ -352,8 +370,9 @@ func TestMobileRequestSourceStatusTransitionAndInlineReceiptChevron(t *testing.T
 	// Transition pending request to resolved: must animate status change smoothly.
 	pending = nil
 	reqItem.Status = string(domain.RequestResolved)
+	reqRev.Set(1)
 	tester.Frame()
-	if !tester.FramePending() {
+	if !tester.FrameRequested() {
 		t.Fatalf("expected requestSource status transition to animate")
 	}
 	if _, ok := tester.Find("执行命令 · 已结束"); !ok {
@@ -366,9 +385,9 @@ func TestMobileRequestSourceStatusTransitionAndInlineReceiptChevron(t *testing.T
 	if !ok {
 		t.Fatalf("expected inline receipt disclosure button, got texts=%v", tester.Texts())
 	}
-	tester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	tester.ClickAt(ui.Point{X: btn.Bounds.X + btn.Bounds.W/2, Y: btn.Bounds.Y + btn.Bounds.H/2})
 	tester.Frame()
-	if !tester.FramePending() {
+	if !tester.FrameRequested() {
 		t.Fatalf("expected inline receipt chevron/body disclosure to animate")
 	}
 	tester.Advance(300 * time.Millisecond)
@@ -403,12 +422,17 @@ func TestMobileAsyncQuestionCardAnimatesHeightOnSubmit(t *testing.T) {
 			},
 		}},
 	}
-	statuses := map[string]string{}
+	q1Status := ui.NewSignal("")
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			a.asyncQuestionMessage(c.Key("aq"), w, sess, item, statuses, true)
-			label(c.Key("below"), "below", 13, ui.Hex("#111111"))
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.asyncQuestionMessageReactive(w, sess, item, func(qid string) string {
+				if qid == "q1" {
+					return q1Status.Get()
+				}
+				return ""
+			}, true)
+			label("below", 13, style.Hex("#111111"))
 		})
 	}, 360, 500)
 
@@ -419,8 +443,8 @@ func TestMobileAsyncQuestionCardAnimatesHeightOnSubmit(t *testing.T) {
 	}
 
 	// Mark question answered: card must animate height down smoothly instead of snapping on frame 0.
-	statuses = map[string]string{"q1": "sent"}
-	tester.Frame()
+	q1Status.Set("sent")
+	tester.Render()
 	tester.Advance(60 * time.Millisecond)
 	midBelow, _ := tester.Find("below")
 	tester.Advance(250 * time.Millisecond)
@@ -503,9 +527,10 @@ func TestMobileCompactionUnifiedRowStoppingTitle(t *testing.T) {
 		t.Fatalf("expected live compaction ID to clear while stopping, got %q", got)
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			a.compactionRow(c.Key("comp"), sess, m.Details["s1"].Items[0], true, m.Details["s1"].Turns[0], &started, true, nil, nil, nil, started, true)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			// TODO(mygo 1.0): compactionRow no longer takes a context: give the key to the element it makes with .Key
+			a.compactionRow(sess, m.Details["s1"].Items[0], true, m.Details["s1"].Turns[0], &started, true, nil, nil, nil, started, true)
 		})
 	}, 360, 120)
 	tester.Frame()
@@ -524,7 +549,7 @@ func TestMobileLeadingReasoningToolMergeCollapsesContinuouslyWithoutTwoStages(t 
 		for y := b.Min.Y; y < b.Max.Y; y++ {
 			for x := b.Min.X; x < min(b.Max.X, b.Min.X+160); x++ {
 				c := img.RGBAAt(x, y)
-				if int(c.G) > int(c.R)+35 && int(c.G) > int(c.B)+25 && c.G > 100 {
+				if int(c.G)-max(int(c.R), int(c.B)) >= 12 {
 					sumY += float64(y)
 					cnt++
 				}
@@ -557,14 +582,16 @@ func TestMobileLeadingReasoningToolMergeCollapsesContinuouslyWithoutTwoStages(t 
 				},
 			}
 			m.Details[session.ID] = detail
-			a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
+			a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*mobileTranscriptList)}
 			a.preferences.CollapseLatestTools = true
 
-			var invalidate func()
-			tester := ui.NewTester(func(c *ui.Context) {
-				invalidate = c.Services().Invalidate
-				ui.Column(c).Fill().Children(func() {
-					a.renderTranscript(c, nil, session, m.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			invalidate := func() {
+				a.Sync()
+			}
+			tester := ui.NewTester(func() {
+				a.capturePost()
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					a.renderTranscript(nil, session, m.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 				})
 			}, 390, 760)
 			tester.SetDark(true)

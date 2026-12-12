@@ -37,6 +37,15 @@ type steerFooterHandoff struct {
 	seen                map[string]bool
 	heldItems           map[string]bool
 	holdingDispatch     bool
+	tickCancel          func()
+	onTick              func()
+}
+
+func (s *steerFooterHandoff) clearTick() {
+	if s != nil && s.tickCancel != nil {
+		s.tickCancel()
+		s.tickCancel = nil
+	}
 }
 
 func (s *steerFooterHandoff) active(now time.Time) bool {
@@ -47,25 +56,28 @@ func (s *steerFooterHandoff) holding(now time.Time) bool {
 	return s != nil && (s.holdingDispatch || (s.active(now) && !s.toolOnly))
 }
 
-func (s *steerFooterHandoff) progress(c *ui.Context) float32 {
+func (s *steerFooterHandoff) progress() float32 {
+	c := ui.Current()
 	if s == nil || !s.active(c.Now()) {
 		return 1
 	}
-	return conversationui.SteerTransitionFraction(s.started, c.Now(), c.Preferences().ReduceMotion)
+	return conversationui.SteerTransitionFraction(s.started, c.Now(), ui.Untrack(c.Preferences).ReduceMotion)
 }
 
-func (s *steerFooterHandoff) outgoingOpacity(c *ui.Context) float32 {
+func (s *steerFooterHandoff) outgoingOpacity() float32 {
+	c := ui.Current()
 	if s == nil || !s.active(c.Now()) {
 		return 0
 	}
-	return conversationui.SteerOutgoingOpacity(s.progress(c), s.toolOnly)
+	return conversationui.SteerOutgoingOpacity(s.progress(), s.toolOnly)
 }
 
-func (s *steerFooterHandoff) incomingOpacity(c *ui.Context) float32 {
+func (s *steerFooterHandoff) incomingOpacity() float32 {
+	c := ui.Current()
 	if s == nil || !s.active(c.Now()) {
 		return 1
 	}
-	return conversationui.SteerIncomingOpacity(s.progress(c), s.toolOnly)
+	return conversationui.SteerIncomingOpacity(s.progress(), s.toolOnly)
 }
 
 func (s *steerFooterHandoff) itemHeld(id string) bool {
@@ -107,9 +119,12 @@ func (s *steerFooterHandoff) recordSeen(rows []mobileclient.TranscriptRow, items
 	}
 }
 
-func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, rows []mobileclient.TranscriptRow, items []domain.Item, uncertain map[string]bool, enabled bool, onHandoff func(insertionID string), localInput string) []mobileclient.TranscriptRow {
-	if !enabled || c.Preferences().ReduceMotion || !s.scope.sameSteerScope(scope) {
-		*s = steerFooterHandoff{scope: scope}
+func (s *steerFooterHandoff) project(scope replyHistoryScope, rows []mobileclient.TranscriptRow, items []domain.Item, uncertain map[string]bool, enabled bool, onHandoff func(insertionID string), localInput string) []mobileclient.TranscriptRow {
+	c := ui.Current()
+	if !enabled || ui.Untrack(c.Preferences).ReduceMotion || !s.scope.sameSteerScope(scope) {
+		s.clearTick()
+		onTick := s.onTick
+		*s = steerFooterHandoff{scope: scope, onTick: onTick}
 		s.recordSeen(rows, items)
 		return rows
 	}
@@ -214,7 +229,16 @@ func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, row
 			return row.Footer == "" && items[row.First].ID == s.insertion
 		})
 		if cut >= 0 {
-			c.AnimationFrame()
+			if s.onTick != nil && s.tickCancel == nil {
+				remaining := mobileReplyFade - c.Now().Sub(s.started)
+				if remaining > 0 {
+					wake := s.onTick
+					s.tickCancel = c.After(min(remaining, 16*time.Millisecond), func() {
+						s.tickCancel = nil
+						wake()
+					})
+				}
+			}
 			if s.toolOnly {
 				// Tool-only and empty-reasoning handoffs fade the old status out
 				// and the new footer in while the steered message mounts directly.

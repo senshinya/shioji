@@ -20,9 +20,9 @@ func zoomPercent(factor float32) int { return int(math.Round(float64(factor * 10
 
 func zoomLabel(percent int) string { return fmt.Sprintf("%d%%", percent) }
 
-func (a *mobileApp) interfaceZoom(c *ui.Context) ui.Element {
+func (a *mobileApp) interfaceZoom() ui.Element {
 	current := zoomPercent(a.preferences.InterfaceZoom)
-	return formChoice(c, "界面缩放", zoomLabel(current), func(menu *ui.Menu) {
+	return formChoice("界面缩放", zoomLabel(current), func(menu *ui.Menu) {
 		for percent := mobileMinZoom; percent <= mobileMaxZoom; percent += mobileZoomStep {
 			choice := percent
 			menuChoice(menu, zoomLabel(choice), choice == current, func() { a.setInterfaceZoom(choice, nil) })
@@ -62,14 +62,15 @@ func (a *mobileApp) handleZoomShortcut(action string, window uintptr) bool {
 	return true
 }
 
-func (a *mobileApp) showZoomFeedback(c *ui.Context, page *mygo.Window) {
+func (a *mobileApp) showZoomFeedback(page *mygo.Window) {
+	c := ui.Current()
 	if page != nil && a.zoomFeedback == page {
 		a.zoomFeedback = nil
 		c.AddToast(ui.Toast{ID: "interface-zoom", Title: "缩放 " + zoomLabel(zoomPercent(a.preferences.InterfaceZoom)), Timeout: 1500 * time.Millisecond})
 	}
 }
 
-func mobileTapSize(c *ui.Context) float32 { return tapSize / min(1, c.Zoom()) }
+func mobileTapSize() float32 { c := ui.Current(); return tapSize / min(1, c.Zoom()) }
 
 // UIKit popovers use the window's points while MyGo lays out in zoomed points.
 func mobileWindowRect(r ui.Rect, zoom float32) ui.Rect {

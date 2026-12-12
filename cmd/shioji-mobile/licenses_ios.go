@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -32,16 +33,17 @@ func loadMobileThirdPartyNotices() ([]mobileThirdPartyNotice, error) {
 func (a *mobileApp) openThirdPartyLicenses(parent *mygo.Window) {
 	notices, err := loadMobileThirdPartyNotices()
 	var w *mygo.Window
-	w = a.page("第三方许可", func(c *ui.Context) {
-		mobilePageBody(c, func() {
+	w = a.page("第三方许可", func() {
+		mobilePageBody(func() {
 			if err != nil || len(notices) == 0 {
-				mobileMessage(c, "无法读取第三方许可")
+				mobileMessage("无法读取第三方许可")
 				return
 			}
 			for _, notice := range notices {
-				mobileRow(c.Key(notice.Module), notice.Module, notice.Version, "", nil, func() {
+				notice := notice
+				mobileRow(notice.Module, notice.Version, "", nil, func() {
 					a.openThirdPartyNotice(w, notice)
-				})
+				}).Key(notice.Module)
 			}
 		})
 	})
@@ -49,15 +51,20 @@ func (a *mobileApp) openThirdPartyLicenses(parent *mygo.Window) {
 }
 
 func (a *mobileApp) openThirdPartyNotice(parent *mygo.Window, notice mobileThirdPartyNotice) {
-	w := a.page(notice.Module, func(c *ui.Context) {
-		p := palette(c)
-		mobilePageBody(c, func() {
-			ui.Row(c.Key("metadata")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				label(c.Key("version"), notice.Version, controlTextSize, p.secondary).Grow(1).MinWidth(0)
-				mobileCopyButton(c.Key("copy"), "复制许可", notice.Text)
+	w := a.page(notice.Module, func() {
+		c := ui.Current()
+		p := mobilePalette
+		mobilePageBody(func() {
+			ui.Row().Key("metadata").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				label(notice.Version, controlTextSize, p.secondary).Key("version").Style(s.Grow(1), s.MinWidth(0))
+				mobileCopyButton("复制许可", notice.Text)
 			})
-			label(c.Key("notice"), notice.Text, controlTextSize, p.ink).FillWidth().Selectable().
-				FixedLineHeight(controlTextSize * transcriptLeading * c.Preferences().TextScale)
+			label(notice.Text, controlTextSize, p.ink).Key("text").Style(
+				s.Width(s.Fill),
+				s.FixedLineHeight(func() float32 {
+					return controlTextSize * transcriptLeading * c.Preferences().TextScale
+				}),
+			).Selectable()
 		})
 	})
 	a.pushNative(parent, w)

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
@@ -82,6 +83,12 @@ func outlinePromptTitle(text string) string {
 	return "附件消息"
 }
 
+type mobileOutlineRow struct {
+	key    string
+	older  bool
+	prompt domain.HistoryPrompt
+}
+
 func (a *mobileApp) openConversationOutline(parent, conversation *mygo.Window, sid string) {
 	source := a.sessionByID(sid)
 	if source.ID == "" || !a.pageCurrent(conversation) {
@@ -95,7 +102,10 @@ func (a *mobileApp) openConversationOutline(parent, conversation *mygo.Window, s
 	readErr := ""
 	older, located := false, false
 	var anchorPromptID string
-	var list ui.ListState
+	outlineRev := ui.NewSignal(uint64(0))
+	bumpOutline := func() {
+		outlineRev.Update(func(v uint64) uint64 { return v + 1 })
+	}
 	current := func() bool {
 		s := a.sessionByID(sid)
 		return a.model == model && a.pageCurrent(conversation) && model.SessionID == sid &&
@@ -110,6 +120,7 @@ func (a *mobileApp) openConversationOutline(parent, conversation *mygo.Window, s
 		}
 		q := domain.HistoryQuery{SessionID: sid, ThreadID: source.ThreadID, Generation: model.Snapshot.Generation, Before: before, Limit: 100}
 		a.pageJob(page, &request, "session.outline", q, decodePage(func(out domain.HistoryOutline) error {
+			defer bumpOutline()
 			if !current() || out.SessionID != sid || out.ThreadID != source.ThreadID || model.Snapshot.Generation != q.Generation {
 				return errors.New("会话历史已改变，请重新打开")
 			}
@@ -130,6 +141,7 @@ func (a *mobileApp) openConversationOutline(parent, conversation *mygo.Window, s
 			}
 			return nil
 		}))
+		bumpOutline()
 	}
 	jump := func(prompt domain.HistoryPrompt) {
 		if !current() {
@@ -138,7 +150,7 @@ func (a *mobileApp) openConversationOutline(parent, conversation *mygo.Window, s
 		finish := func(err error) {
 			if err != nil {
 				readErr = err.Error()
-				page.Invalidate()
+				bumpOutline()
 				return
 			}
 			a.historyJump = transcriptJump{session: sid, thread: source.ThreadID, item: prompt.ID}
@@ -151,99 +163,164 @@ func (a *mobileApp) openConversationOutline(parent, conversation *mygo.Window, s
 			return
 		}
 		readErr = ""
+		bumpOutline()
 		detail.Session = source
 		a.requestTranscriptHistory(sid, detail, domain.HistoryQuery{AroundID: prompt.ID}, page, finish)
 	}
-	page = a.page("对话导航", func(c *ui.Context) {
-		p := palette(c)
-		ui.Column(c).Fill().Padding(pageTopInset, 0, 0).Background(p.canvas).Children(func() {
-			if !current() {
-				mobileContent(c, contentMaxWidth).PaddingX(pageInset).Children(func() { mobileMessage(c, "会话已切换，请返回重新打开。") })
-				return
-			}
-			detail := model.Details[sid]
-			rows := outlinePrompts(index, detail)
-			selected := ""
-			if anchor := model.HistoryAnchors[sid]; anchor != "" {
-				if i := slices.IndexFunc(detail.Items, func(item domain.Item) bool { return item.ID == anchor }); i >= 0 {
-					order := detail.Items[i].Order
-					for _, prompt := range rows {
-						if prompt.ID == anchor || order > 0 && prompt.Order > 0 && prompt.Order <= order {
-							selected = prompt.ID
+	page = a.page("对话导航", func() {
+		sig := a.signals()
+		tRev := a.transcriptRev(sid)
+		ui.Column().Style(
+			style.Width(style.Fill),
+			style.Height(style.Fill),
+			style.Background(mobilePalette.canvas),
+			style.Padding(pageTopInset, 0, 0, 0),
+		).Children(func() {
+			isCurrent := ui.NewMemo(func() bool {
+				_ = outlineRev.Get()
+				_ = tRev.Get()
+				_ = sig.detailRev.Get()
+				_ = sig.devicesRev.Get()
+				return current()
+			})
+			ui.Show(func() bool { return !isCurrent.Get() }, func() {
+				mobileContent(contentMaxWidth).Style(style.Padding(0, pageInset, 0, pageInset)).Children(func() {
+					mobileMessage("会话已切换，请返回重新打开。")
+				})
+			})
+			ui.Show(isCurrent.Get, func() {
+				type outlineSnap struct {
+					rows     []domain.HistoryPrompt
+					selected string
+					pending  bool
+					older    bool
+				}
+				snapMemo := ui.NewMemoFunc(func() outlineSnap {
+					_ = outlineRev.Get()
+					_ = tRev.Get()
+					_ = sig.detailRev.Get()
+					_ = sig.devicesRev.Get()
+					detail := model.Details[sid]
+					rows := outlinePrompts(index, detail)
+					selected := ""
+					if anchor := model.HistoryAnchors[sid]; anchor != "" {
+						if i := slices.IndexFunc(detail.Items, func(item domain.Item) bool { return item.ID == anchor }); i >= 0 {
+							order := detail.Items[i].Order
+							for _, prompt := range rows {
+								if prompt.ID == anchor || order > 0 && prompt.Order > 0 && prompt.Order <= order {
+									selected = prompt.ID
+								}
+							}
 						}
 					}
-				}
-			}
-			if selected == "" && len(rows) != 0 && (detail.History == nil || !detail.History.Newer) {
-				selected = rows[len(rows)-1].ID
-			}
-			read := model.HistoryReads[sid]
-			pending := read != nil && read.Pending
-			mobileContent(c.Key("status"), contentMaxWidth).PaddingX(pageInset).Children(func() {
-				recovery, recovering := a.inlineConnectionRecovery(c)
-				switch {
-				case recovering:
-					if recovery != "" {
-						mobileMessage(c, recovery)
+					if selected == "" && len(rows) != 0 && (detail.History == nil || !detail.History.Newer) {
+						selected = rows[len(rows)-1].ID
 					}
-				case request.busy || pending:
-					mobileMessage(c, "正在读取历史…")
-				case request.err != "":
-					request.status(c)
-					action(c, "重试读取提问", load).AlignSelf(ui.Start).Disabled(!model.Connected)
-				case !a.presentationConnected(c) && len(index) == 0:
-					label(c, "当前已离线，仅显示本地已加载的提问", captionTextSize, p.warning).Padding(6, 0)
-				case readErr != "":
-					label(c, readErr, captionTextSize, p.warning).Padding(6, 0)
-				case len(rows) == 0:
-					mobileMessage(c, "没有已发送的提问")
-				}
-			})
-			offset := 0
-			if older {
-				offset = 1
-			}
-			list.Key = func(i int) any {
-				if i < offset {
-					return transcriptOlder
-				}
-				return rows[i-offset].ID
-			}
-			if anchorPromptID != "" {
-				if i := slices.IndexFunc(rows, func(p domain.HistoryPrompt) bool { return p.ID == anchorPromptID }); i >= 0 {
-					list.ScrollTo(i+offset, ui.Start)
-				}
-				anchorPromptID = ""
-			} else if !located && len(rows) != 0 && !request.busy {
-				if i := slices.IndexFunc(rows, func(p domain.HistoryPrompt) bool { return p.ID == selected }); i >= 0 {
-					list.ScrollTo(i+offset, ui.Center)
-				}
-				located = true
-			}
-			ui.List(c.Key("outline"), &list, len(rows)+offset, func(i int) {
-				row := c.Key(list.Key(i))
-				mobileContent(row, contentMaxWidth).PaddingX(pageInset).Children(func() {
-					if i < offset {
-						action(row, "加载更早提问", load).AlignSelf(ui.Start).Disabled(request.busy || pending || !model.Connected)
-						return
+					read := model.HistoryReads[sid]
+					return outlineSnap{
+						rows:     rows,
+						selected: selected,
+						pending:  read != nil && read.Pending,
+						older:    older,
 					}
-					prompt := rows[i-offset]
-					title := outlinePromptTitle(prompt.Text)
-					button := mobileButton(row, title, func() { jump(prompt) }).FillWidth().Gap(10).AlignItems(ui.Center).
-						Padding(8, 7).AccessSelected(prompt.ID == selected).Disabled(request.busy || pending)
-					if prompt.ID == selected {
-						button.Background(p.selected).Radius(9)
-					} else {
-						rowDivider(button, p.line)
-					}
-					button.Children(func() {
-						label(row, title, controlTextSize, p.ink).Grow(1).MinWidth(0).MaxLines(2).Ellipsis("…").PassThrough()
-						if prompt.ID == selected {
-							ui.Icon(row, checkSymbol).Size(13, 13).TextColor(p.secondary).PassThrough()
+				}, nil)
+				ui.Dynamic(func() {
+					snap := snapMemo.Get()
+					mobileContent(contentMaxWidth).Style(style.Padding(0, pageInset, 0, pageInset)).Children(func() {
+						recovery, recovering := a.inlineConnectionRecovery()
+						switch {
+						case recovering:
+							if recovery != "" {
+								mobileMessage(recovery)
+							}
+						case request.busy || snap.pending:
+							mobileMessage("正在读取历史…")
+						case request.err != "":
+							request.status()
+							action("重试读取提问", load).Style(style.AlignSelf(style.Start)).Disabled(!model.Connected)
+						case !a.presentationConnected() && len(index) == 0:
+							label("当前已离线，仅显示本地已加载的提问", captionTextSize, mobilePalette.warning).Style(style.Padding(6, 0))
+						case readErr != "":
+							label(readErr, captionTextSize, mobilePalette.warning).Style(style.Padding(6, 0))
+						case len(snap.rows) == 0:
+							mobileMessage("没有已发送的提问")
 						}
 					})
 				})
-			}).Grow(1).Basis(0).MinHeight(0)
+				listItems := ui.NewMemoFunc(func() []mobileOutlineRow {
+					snap := snapMemo.Get()
+					out := make([]mobileOutlineRow, 0, len(snap.rows)+1)
+					if snap.older {
+						out = append(out, mobileOutlineRow{key: "older", older: true})
+					}
+					for _, prompt := range snap.rows {
+						out = append(out, mobileOutlineRow{key: prompt.ID, prompt: prompt})
+					}
+					return out
+				}, nil)
+				listEl := ui.List(listItems, func(it mobileOutlineRow) string { return it.key }, func(it mobileOutlineRow, _ ui.ListRow) {
+					mobileContent(contentMaxWidth).Style(style.Padding(0, pageInset, 0, pageInset)).Children(func() {
+						if it.older {
+							action("加载更早提问", load).Style(style.AlignSelf(style.Start)).Disabled(func() bool {
+								return request.busy || snapMemo.Get().pending || !model.Connected
+							})
+							return
+						}
+						prompt := it.prompt
+						title := outlinePromptTitle(prompt.Text)
+						isSelected := func() bool { return snapMemo.Get().selected == prompt.ID }
+						button := mobileButton(title, func() { jump(prompt) }).Style(
+							style.Width(style.Fill),
+							style.Gap(10),
+							style.Align(style.Center),
+							style.Padding(8, 7),
+							style.Dynamic(func() style.Attr {
+								if isSelected() {
+									return style.Of(style.Background(mobilePalette.selected), style.Radius(9))
+								}
+								return style.Attr{}
+							}),
+						).AccessSelected(isSelected).Disabled(func() bool {
+							return request.busy || snapMemo.Get().pending
+						})
+						button.DrawOver(func(painter *ui.Painter, bounds ui.Rect) {
+							if !isSelected() {
+								painter.Fill(ui.Rect{X: bounds.X, Y: bounds.Y + bounds.H - 0.5, W: bounds.W, H: 0.5}, palette().line, 0)
+							}
+						})
+						button.Children(func() {
+							label(title, controlTextSize, mobilePalette.ink).Style(
+								style.Grow(1),
+								style.MinWidth(0),
+								style.MaxLines(2),
+								style.Ellipsis("…"),
+							).PassThrough(true)
+							ui.Show(isSelected, func() {
+								ui.Icon(checkSymbol).Style(style.Width(13), style.Height(13), style.TextColor(mobilePalette.secondary)).PassThrough(true)
+							})
+						})
+					})
+				})
+				listEl.Key("outline").Style(style.Grow(1), style.Basis(0), style.MinHeight(0))
+				ui.Effect(func() {
+					snap := snapMemo.Get()
+					offset := 0
+					if snap.older {
+						offset = 1
+					}
+					if anchorPromptID != "" {
+						if i := slices.IndexFunc(snap.rows, func(p domain.HistoryPrompt) bool { return p.ID == anchorPromptID }); i >= 0 {
+							listEl.ScrollTo(i+offset, style.Start)
+						}
+						anchorPromptID = ""
+					} else if !located && len(snap.rows) != 0 && !request.busy {
+						if i := slices.IndexFunc(snap.rows, func(p domain.HistoryPrompt) bool { return p.ID == snap.selected }); i >= 0 {
+							listEl.ScrollTo(i+offset, style.Center)
+						}
+						located = true
+					}
+				})
+			})
 		})
 	})
 	if a.preview {

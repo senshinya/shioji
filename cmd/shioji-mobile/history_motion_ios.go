@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/conversationui"
@@ -177,13 +178,14 @@ func (m *mobileHistoryVisual) rowExits(row mobileclient.TranscriptRow, items []d
 	return item.ID != m.input.ItemID && item.ID != "input:"+m.input.OperationID && m.suffix[item.TurnID]
 }
 
-func (m *mobileHistoryVisual) paint(c *ui.Context, e ui.Element, key string, frame conversationui.HistoryExitFrame) {
-	ui.Inert(e, true)
-	e.Opacity(frame.Opacity)
+func (m *mobileHistoryVisual) paint(e ui.Element, key string, frame conversationui.HistoryExitFrame) {
+	c := ui.Current()
+	e.IgnoreInput(true).AccessHidden(true)
+	e.Style(s.Opacity(frame.Opacity))
 	if frame.Shatter > 0 {
-		scale := max(float32(1), c.Zoom())
+		scale := max(float32(1), ui.Untrack(c.Zoom))
 		if bounds := e.Bounds(); bounds.W > 0 && bounds.H > 0 && !conversationui.HistoryShatterFits(bounds.W, bounds.H, scale) {
-			e.Opacity(frame.Opacity * (1 - ui.EaseOut(max(0, min(1, frame.Shatter)))))
+			e.Style(s.Opacity(frame.Opacity * (1 - ui.EaseOut(max(0, min(1, frame.Shatter))))))
 			return
 		}
 		e.Effect(conversationui.HistoryShatter(frame.Shatter, key))
@@ -195,30 +197,62 @@ type mobileForkPosition struct {
 	y                     float32
 }
 
-var mobileHistoryBubbleMotion = ui.ElementTransition{Duration: 280 * time.Millisecond,
-	Ease: mobileComposerMotionEase, Size: true, Colors: true, Position: true}
+var mobileHistoryBubbleMotion = ui.Animate(&ui.Transition{
+	Animation: ui.Animation{Duration: 280 * time.Millisecond, Ease: mobileComposerMotionEase},
+	Size:      true,
+	Colors:    true,
+	Position:  true,
+})
 
-func mobileHistoryMessageHeight(c *ui.Context, editing, restarting bool, render func(*ui.Context, bool), list ...*ui.ListState) {
-	wrapper := ui.Column(c.Key("history-message-height")).FillWidth()
-	active := ui.Local(wrapper, "has-editor", func() bool { return false })
-	if editing || restarting {
-		*active = true
-	} else if *active && wrapper.Settled("height") {
-		*active = false
-	}
-	var animation *ui.Animation
-	if *active {
-		// Keep the ordinary send's lifted text free of an editor clip when inactive,
-		// while preserving the exact same natural-content parent tree across toggles.
-		wrapper.Clip()
-		anim := ui.Animation{Duration: 280 * time.Millisecond, Ease: ui.EaseOut}
-		animation = &anim
-	}
-	delta := conversationui.AnimatedContentHeightWith(c, wrapper, true, true, animation, func() float32 {
-		render(c.Key("history-message-body"), *active)
-		return 0
+func mobileHistoryMessageHeight(editing, restarting bool, render func(bool), list ...*mobileTranscriptList) {
+	mobileHistoryMessageHeightReactive(
+		func() bool { return editing },
+		func() bool { return restarting },
+		render,
+		list...,
+	)
+}
+
+func mobileHistoryMessageHeightReactive(editing, restarting func() bool, render func(bool), list ...*mobileTranscriptList) {
+	active := ui.NewMemo(func() bool {
+		return (editing != nil && editing()) || (restarting != nil && restarting())
 	})
-	if delta != 0 && len(list) > 0 && list[0] != nil {
-		list[0].FollowAnimation = nil
-	}
+	animating := ui.NewSignal(active.Peek())
+	ui.Watch(active.Get, func(next, _ bool) {
+		if next {
+			animating.Set(true)
+		}
+	})
+	wrapper := ui.Column().Key("history-message-height").Style(
+		s.Width(s.Fill),
+		s.Dynamic(func() s.Attr {
+			if animating.Get() {
+				// Keep the ordinary send's lifted text free of an editor clip when inactive,
+				// while preserving the exact same natural-content parent tree across toggles.
+				return s.Overflow(s.Clip)
+			}
+			return s.Of()
+		}),
+	)
+	anim := ui.Animation{Duration: 280 * time.Millisecond, Ease: ui.EaseOut}
+	h := conversationui.AnimatedContentHeightWith(wrapper, func() bool { return true }, true, func() *ui.Animation {
+		if animating.Get() {
+			return &anim
+		}
+		return nil
+	}, func() {
+		ui.DynamicOn(active.Get, render)
+	})
+	ui.Watch(func() bool {
+		return !active.Get() && !h.Pending()
+	}, func(settled, _ bool) {
+		if settled && animating.Peek() {
+			animating.Set(false)
+		}
+	})
+	h.OnDelta(func(delta float32) {
+		if delta != 0 && len(list) > 0 && list[0] != nil {
+			list[0].ClearFollowAnimation()
+		}
+	})
 }

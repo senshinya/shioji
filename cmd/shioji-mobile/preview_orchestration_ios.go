@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
+
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 )
@@ -305,14 +305,14 @@ func (a *mobileApp) openOrchestrationPreviewBoard(board string) bool {
 			pageTitle = "feature-team"
 		}
 		var w *mygo.Window
-		w = a.page(pageTitle, func(c *ui.Context) {
+		w = a.page(pageTitle, func() {
 			skills.scope = skills.currentScope(a, agent)
-			skills.view(a, c, w, agent, a.model.Readiness.Harnesses, false)
+			skills.view(a, w, agent, a.model.Readiness.Harnesses, false)
 		})
 		if board == "orch-team-skill-editor" {
 			mygo.SetBarItems(w, mygo.BarItem{Title: "取消", OnClick: func() {
 				skills.editingTeam = false
-				w.Invalidate()
+				a.bump(a.signals().skillsRev)
 			}})
 		}
 		a.pushNative(a.home, w)

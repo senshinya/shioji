@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -33,13 +34,14 @@ func TestMobileCommentaryRendersAsAssistantProse(t *testing.T) {
 				},
 			}
 			m.Details[session.ID] = detail
-			a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
+			// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
+			a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*mobileTranscriptList)}
 			a.preferences.CollapseLatestTools = true
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() {
-					a.renderTranscript(c, nil, session, detail, true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			tester := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					a.renderTranscript(nil, session, detail, true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 				})
-			}, width, 640)
+			}, float32(width), 640)
 			tester.Advance(time.Second)
 
 			p, foundProgress := tester.Find(progress)
@@ -75,15 +77,16 @@ func TestMobileReasoningStreamsAndAutoCollapses(t *testing.T) {
 			{ID: "r1", TurnID: "turn-1", Order: 2, Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Status: "running", ActivityOrder: 1},
 		},
 	}
+	// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 	a := &mobileApp{
 		mobileShared: newMobileShared(),
 		model:        m,
-		history:      make(map[string]*ui.ListState),
+		history:      make(map[string]*mobileTranscriptList),
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	tester.Advance(time.Second)
@@ -96,6 +99,7 @@ func TestMobileReasoningStreamsAndAutoCollapses(t *testing.T) {
 	m.Sequence++
 	d.Items[1].Text = chunk1 + "\n\n\n"
 	m.Details[sid] = d
+	a.Sync()
 	tester.Frame()
 	tester.Advance(32 * time.Millisecond)
 	if tester.HasText(chunk1) {
@@ -121,6 +125,7 @@ func TestMobileReasoningStreamsAndAutoCollapses(t *testing.T) {
 	m.Sequence++
 	d.Items[1].Text = chunk1 + "\n\n\n" + chunk2 + "\n\n\n"
 	m.Details[sid] = d
+	a.Sync()
 	tester.Frame()
 	tester.Advance(time.Second)
 	p1, has1 := tester.Find(chunk1)
@@ -134,6 +139,7 @@ func TestMobileReasoningStreamsAndAutoCollapses(t *testing.T) {
 	d.Items[1].Status = "completed"
 	d.Items[1].Final = true
 	m.Details[sid] = d
+	a.Sync()
 	tester.Frame()
 	tester.Advance(time.Second)
 	if !tester.HasText("思考摘要") || tester.HasText("正在思考") || tester.HasText(chunk1) || tester.HasText(chunk2) {
@@ -168,16 +174,17 @@ func TestMobileToolGroupRespectsCollapsePreferenceAndStreamsWhenExpanded(t *test
 			{ID: "u1", TurnID: "turn-1", Order: 1, Kind: "user", Text: "检查工具组默认折叠", Status: "sent", Final: true},
 		},
 	}
+	// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 	a := &mobileApp{
 		mobileShared: newMobileShared(),
 		model:        m,
-		history:      make(map[string]*ui.ListState),
+		history:      make(map[string]*mobileTranscriptList),
 	}
 	a.preferences.CollapseLatestTools = true
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	tester.Advance(200 * time.Millisecond)
@@ -190,6 +197,7 @@ func TestMobileToolGroupRespectsCollapsePreferenceAndStreamsWhenExpanded(t *test
 		domain.Item{ID: "r1", TurnID: "turn-1", Order: 3, Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Text: chunk1 + "\n\n\n", Status: "running", ActivityOrder: 2},
 	)
 	m.Details[sid] = d
+	a.Sync()
 	tester.Frame()
 	tester.Advance(200 * time.Millisecond)
 
@@ -213,6 +221,7 @@ func TestMobileToolGroupRespectsCollapsePreferenceAndStreamsWhenExpanded(t *test
 	d.Sequence++
 	d.Items[2].Text = chunk1 + "\n\n\n" + chunk2 + "\n\n\n"
 	m.Details[sid] = d
+	a.Sync()
 	tester.Frame()
 	tester.Advance(time.Second)
 	if !tester.HasText(chunk1) || !tester.HasText(chunk2) {
@@ -238,15 +247,16 @@ func TestMobileReasoningRendersMarkdown(t *testing.T) {
 			{ID: "r1", TurnID: "turn-1", Order: 2, Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Text: md, Status: "completed", Final: true, ActivityOrder: 1},
 		},
 	}
+	// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 	a := &mobileApp{
 		mobileShared: newMobileShared(),
 		model:        m,
-		history:      make(map[string]*ui.ListState),
+		history:      make(map[string]*mobileTranscriptList),
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	tester.SetPreferences(ui.Preferences{ReduceMotion: true})

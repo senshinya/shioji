@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -97,7 +98,8 @@ func (a *mobileApp) archiveChange(w *mygo.Window, req *mobileRequest, device mob
 		return
 	}
 	req.busy, req.err = true, ""
-	w.Invalidate()
+	req.bump()
+	a.bump(a.signals().archiveRev)
 	a.archiveCommand(device, method, input, func(data json.RawMessage, err error) {
 		req.busy = false
 		if err == nil {
@@ -106,6 +108,7 @@ func (a *mobileApp) archiveChange(w *mygo.Window, req *mobileRequest, device mob
 		if err != nil {
 			req.err = err.Error()
 		}
+		req.bump()
 		a.refreshSessionCatalogs()
 		a.refresh()
 	})
@@ -156,7 +159,7 @@ func (a *mobileApp) restoreArchiveSession(w *mygo.Window, req *mobileRequest, ro
 	}))
 }
 
-func (a *mobileApp) archiveRetention(c *ui.Context, w *mygo.Window, req *mobileRequest, busy bool, catalogs []mobileclient.DeviceCatalog) bool {
+func (a *mobileApp) archiveRetention(w *mygo.Window, req *mobileRequest, busy bool, catalogs []mobileclient.DeviceCatalog) bool {
 	showHeading := true
 	daysName := func(days int) string {
 		if days == 0 {
@@ -170,12 +173,13 @@ func (a *mobileApp) archiveRetention(c *ui.Context, w *mygo.Window, req *mobileR
 			continue
 		}
 		if showHeading {
-			mobileGroupHeading(c, "归档保留期")
+			mobileGroupHeading("归档保留期")
 			showHeading = false
 		}
 		device := catalog.ArchiveDevice()
-		formChoice(c.Key(device.ID), mobileDeviceName(device.Name, device.Address), daysName(policy.Days), func(menu *ui.Menu) {
+		formChoice(mobileDeviceName(device.Name, device.Address), daysName(policy.Days), func(menu *ui.Menu) {
 			for _, days := range []int{30, 7, 14, 0} {
+				days := days
 				menuChoice(menu, daysName(days), days == policy.Days, func() {
 					if busy || req.busy || days == policy.Days || !a.canUseArchiveDevice(device, 40) {
 						return
@@ -199,7 +203,7 @@ func (a *mobileApp) archiveRetention(c *ui.Context, w *mygo.Window, req *mobileR
 					}))
 				})
 			}
-		})
+		}).Key("retention:" + device.ID)
 	}
 	return !showHeading
 }
@@ -267,23 +271,23 @@ func (a *mobileApp) confirmArchiveDeletion(w *mygo.Window, targets []mobileArchi
 	}()
 }
 
-func (a *mobileApp) archiveDeletionStatus(c *ui.Context, d *mobileArchiveDeletion) {
+func (a *mobileApp) archiveDeletionStatus(d *mobileArchiveDeletion) {
 	if d == nil || d.running {
 		return
 	}
 	if len(d.failed) != 0 {
-		label(c, fmt.Sprintf("%d 项待核对 · %s", len(d.failed), d.message), captionTextSize, palette(c).warning)
-		action(c.Key("retry"), "重试失败项", func() {
+		label(fmt.Sprintf("%d 项待核对 · %s", len(d.failed), d.message), captionTextSize, mobilePalette.warning)
+		action("重试失败项", func() {
 			d.targets, d.failed = d.failed, nil
 			d.next, d.running, d.message = 0, true, ""
 			a.deleteNextArchive(d)
 			a.refresh()
-		}).AlignSelf(ui.Start)
+		}).Key("retry-archive-delete").Style(style.AlignSelf(style.Start))
 	}
 	if d.warning != "" {
-		label(c, d.warning, captionTextSize, palette(c).warning)
+		label(d.warning, captionTextSize, mobilePalette.warning)
 	}
-	action(c.Key("dismiss"), "关闭提示", func() { a.archiveDeletion = nil; a.refresh() }).AlignSelf(ui.Start)
+	action("关闭提示", func() { a.archiveDeletion = nil; a.refresh() }).Key("dismiss-archive-delete").Style(style.AlignSelf(style.Start))
 }
 
 func (a *mobileApp) deleteNextArchive(d *mobileArchiveDeletion) {

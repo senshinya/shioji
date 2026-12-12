@@ -3,6 +3,7 @@ package main
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -55,18 +56,21 @@ func (a *mobileApp) hasReadyLatestSessionHistory(id string, session domain.Sessi
 	return hasFreshLatestSessionHistory(a.model.Details[id], session)
 }
 
-func (a *mobileApp) disconnectedSessionLoadingState(c *ui.Context, host ui.Element) (caption, problem string, retry func()) {
+func (a *mobileApp) disconnectedSessionLoadingState(_ ui.Element) (caption, problem string, retry func()) {
+	c := ui.Current()
 	caption = "等待设备连接后读取会话"
-	waitStart := ui.Local(host, "disconnected-wait-start", c.Now)
+	if a.disconnectedWaitStart.IsZero() {
+		a.disconnectedWaitStart = c.Now()
+	}
 	retryFn := func() {
-		*waitStart = time.Now()
+		a.disconnectedWaitStart = time.Now()
 		a.retryConnection()
 	}
-	state := a.connectionPresentation(c)
+	state := a.connectionPresentation()
 	phase := state.phase
 	if phase == app.ConnectionWorkerUnavailable {
 		return caption, "所属设备执行服务未就绪", func() {
-			*waitStart = time.Now()
+			a.disconnectedWaitStart = time.Now()
 			a.checkWorkerService()
 		}
 	}
@@ -79,15 +83,19 @@ func (a *mobileApp) disconnectedSessionLoadingState(c *ui.Context, host ui.Eleme
 	if state.recovering() && phase != app.ConnectionOpening {
 		return caption, "", nil
 	}
-	elapsed := c.Now().Sub(*waitStart)
+	elapsed := c.Now().Sub(a.disconnectedWaitStart)
 	if elapsed >= sessionCatalogTimeout {
 		return caption, "暂时连不上所属设备", retryFn
 	}
-	c.After(sessionCatalogTimeout - elapsed)
+	cancel := c.After(sessionCatalogTimeout-elapsed, func() {
+		a.bump(a.signals().detailRev)
+	})
+	ui.OnCleanup(cancel)
 	return caption, "", nil
 }
 
-func (a *mobileApp) openingConversation(c *ui.Context, split bool) bool {
+func (a *mobileApp) openingConversation(split bool) bool {
+	c := ui.Current()
 	opening := a.sessionOpening
 	sid, title, scope, caption, problem := a.sessionLoadingTarget, "", "", "正在读取会话", ""
 	var retry func()
@@ -115,7 +123,7 @@ func (a *mobileApp) openingConversation(c *ui.Context, split bool) bool {
 		title, scope = session.Title, a.conversationHeaderScope(session)
 		if !a.model.Connected {
 			caption = "等待设备连接后读取会话"
-		} else if !a.connectionPresentation(c).recovering() && read != nil && read.Error != "" {
+		} else if !a.connectionPresentation().recovering() && read != nil && read.Error != "" {
 			problem = "无法读取会话历史"
 			retry = func() {
 				if a.controller != nil {
@@ -124,96 +132,109 @@ func (a *mobileApp) openingConversation(c *ui.Context, split bool) bool {
 			}
 		}
 	}
-	p := palette(c)
-	c.Root().Background(p.canvas)
-	container := ui.Column(c.Key("opening-session")).Fill().Background(p.canvas).Transition(mobileFeedbackFade(120 * time.Millisecond))
+	p := mobilePalette
+	c.Root().Style(s.Background(p.canvas))
+	container := ui.Column().Key("opening-session").Style(
+		s.Width(s.Fill), s.Height(s.Fill), s.Background(p.canvas),
+		mobileFeedbackFade(120*time.Millisecond),
+	)
 	if opening == nil && !a.model.Connected {
-		caption, problem, retry = a.disconnectedSessionLoadingState(c, container)
+		caption, problem, retry = a.disconnectedSessionLoadingState(container)
 	}
 	container.Children(func() {
 		if split {
-			a.conversationHeader(c, title, scope, nil, nil)
+			a.conversationHeader(title, scope, nil, nil)
 		}
-		mobileSessionLoading(c.Key(sid), caption, problem, opening == nil && a.model.Connected, retry)
+		mobileSessionLoading(caption, problem, opening == nil && a.model.Connected, retry)
 		if problem == "" {
 			const delay = 200 * time.Millisecond
-			started := ui.Local(container, "composer-skeleton-started:"+sid, c.Now)
-			elapsed := c.Now().Sub(*started)
-			if elapsed < delay {
-				c.After(delay - elapsed)
-			}
-			mobileContent(c, conversationComposerWidth).Padding(4, conversationComposerInset, 0).
+			skeletonReady := ui.NewSignal(false)
+			cancel := c.After(delay, func() { skeletonReady.Set(true) })
+			ui.OnCleanup(cancel)
+			mobileContent(conversationComposerWidth).Style(s.Padding(4, conversationComposerInset, 0)).
 				Children(func() {
-					frame := mobileComposerFrame(c, false).FillWidth().Height(mobileTapSize(c)).Role(ui.RoleNone)
-					if elapsed < delay {
-						frame.Opacity(0)
-					} else {
-						frame.Transition(mobileFeedbackFade(120 * time.Millisecond)).
-							DrawOver(func(painter *ui.Painter, box ui.Rect) {
-								painter.Fill(ui.Rect{X: box.X + 16, Y: box.Y + box.H/2 - 3, W: min(104, box.W/3), H: 6}, p.line, 3)
-							})
-					}
+					ui.Show(skeletonReady.Get, func() {
+						mobileComposerFrame(false).Style(
+							s.Width(s.Fill), s.Height(mobileTapSize()),
+							mobileFeedbackFade(120*time.Millisecond),
+						).Role(ui.RoleNone).DrawOver(func(painter *ui.Painter, box ui.Rect) {
+							painter.Fill(ui.Rect{X: box.X + 16, Y: box.Y + box.H/2 - 3, W: min(104, box.W/3), H: 6}, p.line, 3)
+						})
+					}, func() {
+						mobileComposerFrame(false).Style(
+							s.Width(s.Fill), s.Height(mobileTapSize()),
+							ui.LiveOpacity(float32(0)),
+						).Role(ui.RoleNone)
+					})
 				})
 		}
 	})
 	return true
 }
 
-func mobileSessionLoading(c *ui.Context, caption, problem string, reading bool, retry func()) {
-	p := palette(c)
-	stack := ui.Column(c).FillWidth().Grow(1).Basis(0).MinHeight(0).AlignItems(ui.Center).Justify(ui.Center).Clip().
-		Transition(mobileFeedbackFade(120 * time.Millisecond))
+func mobileSessionLoading(caption, problem string, reading bool, retry func()) {
+	c := ui.Current()
+	p := mobilePalette
+	stack := ui.Column().Key("session-loading").Style(
+		s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0),
+		s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip),
+		mobileFeedbackFade(120*time.Millisecond),
+	)
 	stack.Children(func() {
 		if problem != "" {
-			ui.Column(c).PaddingX(pageInset).Gap(8).AlignItems(ui.Center).Children(func() {
-				label(c, problem, captionTextSize, p.secondary).Role(ui.RoleStatus)
+			ui.Column().Style(s.Padding(0, pageInset, 0, pageInset), s.Gap(8), s.Align(s.Center)).Children(func() {
+				label(problem, captionTextSize, p.secondary).Role(ui.RoleStatus)
 				if retry != nil {
-					action(c, "重试", retry)
+					action("重试", retry)
 				}
 			})
 			return
 		}
 		const delay = 200 * time.Millisecond
-		started := ui.Local(stack, "started", c.Now)
-		elapsed := c.Now().Sub(*started)
-		if elapsed < delay {
-			c.After(delay - elapsed)
-		}
-		reduced := c.Preferences().ReduceMotion
-		ui.Column(c).FillWidth().MaxWidth(480).PaddingX(36).Gap(20).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Height(132 + 26).Gap(6).AlignItems(ui.Center).Children(func() {
-				if elapsed < delay {
-					return
-				}
-				ui.Box(c.Key("loading-curve")).Size(132, 132).Role(ui.RoleNone).
-					Transition(mobileFeedbackFade(120 * time.Millisecond)).Draw(func(painter *ui.Painter, r ui.Rect) {
-					conversationui.PaintSessionLoadingCurve(painter, r, p.ink, painter.Now().Sub(*started)-delay, reduced)
-					if !reduced && !mobileAppBackgrounded.Load() {
-						painter.AnimationFrameRate(60)
+		started := c.Now()
+		readySig := ui.NewSignal(false)
+		cancel := c.After(delay, func() { readySig.Set(true) })
+		ui.OnCleanup(cancel)
+		reduced := ui.Untrack(c.Preferences).ReduceMotion
+		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(480), s.Padding(0, 36, 0, 36), s.Gap(20), s.Align(s.Center)).Children(func() {
+			ui.Column().Style(s.Height(132+26), s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Show(readySig.Get, func() {
+					ui.Box().Key("loading-curve").Style(
+						s.Width(132), s.Height(132),
+						mobileFeedbackFade(120*time.Millisecond),
+					).Role(ui.RoleNone).Draw(func(painter *ui.Painter, r ui.Rect) {
+						conversationui.PaintSessionLoadingCurve(painter, r, p.ink, painter.Now().Sub(started)-delay, reduced)
+						if !reduced && !mobileAppBackgrounded.Load() {
+							painter.AnimationFrameRate(60)
+						}
+					})
+					text := oneLine(caption, captionTextSize, p.secondary).Key("loading-caption").Style(
+						mobileFeedbackFade(120 * time.Millisecond),
+					).Role(ui.RoleStatus)
+					if reading {
+						mobileShimmeredText(text, started.Add(delay))
 					}
 				})
-				text := oneLine(c.Key("loading-caption"), caption, captionTextSize, p.secondary).Role(ui.RoleStatus).
-					Transition(mobileFeedbackFade(120 * time.Millisecond))
-				if reading {
-					mobileShimmeredText(c, text, started.Add(delay))
-				}
 			})
-			ui.Column(c).FillWidth().Gap(12).Role(ui.RoleNone).Children(func() {
-				if elapsed < delay {
-					return
-				}
-				for i, width := range []float32{88, 100, 72, 42} {
-					pulse := reading && !reduced
-					bar := ui.Box(c.Key(i)).WidthPercent(width).Height(6).Radius(3).
-						Transition(mobileFeedbackFade(140 * time.Millisecond))
-					if pulse {
-						bar.Draw(func(painter *ui.Painter, r ui.Rect) {
-							painter.Fill(r, mobileBreathingInk(painter, p.line, true), 3)
-						})
-					} else {
-						bar.Background(p.line)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Role(ui.RoleNone).Children(func() {
+				ui.Show(readySig.Get, func() {
+					for i, width := range []float32{88, 100, 72, 42} {
+						pulse := reading && !reduced
+						bgAttr := s.Of()
+						if !pulse {
+							bgAttr = s.Background(p.line)
+						}
+						bar := ui.Box().Key(i).Style(
+							s.Width(s.Percent(width)), s.Height(6), s.Radius(3),
+							bgAttr, mobileFeedbackFade(140*time.Millisecond),
+						)
+						if pulse {
+							bar.Draw(func(painter *ui.Painter, r ui.Rect) {
+								painter.Fill(r, mobileBreathingInk(painter, p.line, true), 3)
+							})
+						}
 					}
-				}
+				})
 			})
 		})
 	})

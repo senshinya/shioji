@@ -113,12 +113,12 @@ func (a *mobileApp) setSessionGrouping(group sessionGrouping, global bool) {
 		data, _ := json.Marshal(settings)
 		if err := app.WriteState(a.groupingFile(), data); err != nil {
 			a.sessionListNotice = "无法保存会话分组"
-			a.home.Invalidate()
+			a.bump(a.signals().sessionsRev, a.signals().toastRev)
 			return
 		}
 	}
 	a.sessionGroupings = settings
-	a.home.Invalidate()
+	a.bump(a.signals().sessionsRev)
 }
 
 func (a *mobileApp) cacheSessionCatalog() {
@@ -304,16 +304,20 @@ func (a *mobileApp) applySessionCatalogResult(device savedMobileDevice, catalog 
 	root.sessionCatalogs[id] = last
 }
 
-func (a *mobileApp) maintainSessionCatalogs(c *ui.Context) {
+func (a *mobileApp) maintainSessionCatalogs() {
+	c := ui.Current()
 	root := a.splitRoot()
-	if root.preview || root.signer == nil || len(root.savedDevices.Devices) <= root.devicePool.Len() || !c.WindowActive() || !mygo.App.IsActive() {
+	if root.preview || root.signer == nil || len(root.savedDevices.Devices) <= root.devicePool.Len() || !ui.Untrack(c.WindowActive().Get) || !mygo.App.IsActive() {
 		return
 	}
 	if !c.Now().Before(root.catalogNextRefresh) {
 		root.refreshSessionCatalogs()
 	}
 	if delay := root.catalogNextRefresh.Sub(c.Now()); delay > 0 {
-		c.After(delay)
+		cancel := c.After(delay, func() {
+			root.bump(root.signals().devicesRev, root.signals().sessionsRev)
+		})
+		ui.OnCleanup(cancel)
 	}
 }
 
@@ -371,7 +375,7 @@ func (a *mobileApp) openSessionListTarget(target sessionListTarget) {
 	dev, err := root.acquireDevice(ref.DeviceID, acquireFocus)
 	if err != nil {
 		root.sessionListNotice = err.Error()
-		root.home.Invalidate()
+		root.bump(root.signals().sessionsRev, root.signals().toastRev)
 		return
 	}
 	canOpen := dev.model.Connected || root.preview || (!target.pinned && !waiting)
@@ -380,7 +384,7 @@ func (a *mobileApp) openSessionListTarget(target sessionListTarget) {
 	}
 	if ref.DeviceID == dev.model.Snapshot.DeviceID && canOpen {
 		dev.presentSessionListTarget(target)
-		root.home.Invalidate()
+		root.bump(root.signals().sessionsRev, root.signals().toastRev)
 		return
 	}
 	if ref.SessionID != "" && target.action == "" && target.notification == nil && target.attention == nil && root.chat == nil {

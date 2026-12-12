@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
@@ -49,7 +50,7 @@ func (a *mobileApp) confirmWorkspaceArchive(w *mygo.Window, req *mobileRequest, 
 			}
 			if err != nil {
 				req.err = err.Error()
-				w.Invalidate()
+				req.bump()
 				return
 			}
 			if confirmed {
@@ -66,7 +67,7 @@ func (a *mobileApp) changeWorkspaceArchive(w *mygo.Window, req *mobileRequest, s
 	current := a.workspace(source.ID)
 	if current.ID == "" || current.DeviceID != source.DeviceID || current.Revision != source.Revision || current.Archived == archived {
 		req.err = "工作区已改变，请重新载入后再试"
-		w.Invalidate()
+		req.bump()
 		return
 	}
 	if a.preview {
@@ -116,17 +117,17 @@ func (a *mobileApp) applyWorkspaceArchiveResult(result domain.Workspace) {
 	a.refresh()
 }
 
-func (a *mobileApp) archivedConversationFooter(c *ui.Context, parent *mygo.Window, session domain.Session, workspace domain.Workspace) {
-	p := palette(c)
+func (a *mobileApp) archivedConversationFooter(parent *mygo.Window, session domain.Session, workspace domain.Workspace) {
+	p := mobilePalette
 	kind := "会话"
 	if workspace.Archived {
 		kind = "工作区"
 	}
-	req := ui.Local(c.Root(), a.model.WorkKey(session.ID, "restore-archive"), func() mobileRequest { return mobileRequest{} })
-	mobileContent(c, conversationComposerWidth).Padding(4, pageInset, 6).Children(func() {
-		ui.Row(c).Padding(0, 10).Gap(8).AlignItems(ui.Center).Background(p.panel).Radius(panelRadius).Children(func() {
-			label(c, kind+"已归档 · 只读", captionTextSize, p.secondary).Grow(1).MinWidth(0).Role(ui.RoleStatus)
-			action(c, "恢复"+kind, func() {
+	req := &mobileRequest{}
+	mobileContent(conversationComposerWidth).Style(s.Padding(4, pageInset, 6)).Children(func() {
+		ui.Row().Style(s.Padding(0, 10), s.Gap(8), s.Align(s.Center), s.Background(p.panel), s.Radius(panelRadius)).Children(func() {
+			label(kind+"已归档 · 只读", captionTextSize, p.secondary).Style(s.Grow(1), s.MinWidth(0)).Role(ui.RoleStatus)
+			action("恢复"+kind, func() {
 				if !a.pageCurrent(parent) {
 					return
 				}
@@ -135,8 +136,12 @@ func (a *mobileApp) archivedConversationFooter(c *ui.Context, parent *mygo.Windo
 				} else {
 					a.confirmSessionArchive(parent, req, session)
 				}
-			}).Disabled(!a.model.Connected || req.busy || workspace.Archived && !a.canChangeWorkspaceArchive(workspace))
+			}).Disabled(func() bool {
+				req.signal().Get()
+				a.signals().detailRev.Get()
+				return !a.model.Connected || req.busy || workspace.Archived && !a.canChangeWorkspaceArchive(workspace)
+			})
 		})
-		req.status(c)
+		req.status()
 	})
 }

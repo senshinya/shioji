@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 )
@@ -74,7 +76,8 @@ type mobileGoalElapsedAnchor struct {
 	observedAt  time.Time
 }
 
-func (a *mobileApp) mobileGoalLiveOrigin(c *ui.Context, s domain.Session, goal domain.Goal, anchor *mobileGoalElapsedAnchor) (time.Time, bool) {
+func (a *mobileApp) mobileGoalLiveOrigin(s domain.Session, goal domain.Goal, anchor *mobileGoalElapsedAnchor) (time.Time, bool) {
+	c := ui.Current()
 	if !goal.Active() {
 		*anchor = mobileGoalElapsedAnchor{}
 		return time.Time{}, false
@@ -102,27 +105,27 @@ func (a *mobileApp) mobileGoalLiveOrigin(c *ui.Context, s domain.Session, goal d
 	return anchor.observedAt.Add(-time.Duration(anchor.baseSeconds) * time.Second), true
 }
 
-func goalContinuation(c *ui.Context, name string) {
+func goalContinuation(name string) {
 	if name == "" {
 		name = "目标自动续跑"
 	}
-	p := palette(c)
-	font := mobileStatusFont(c, captionTextSize)
-	ui.Row(c).AlignItems(ui.Baseline).MinHeight(24).Gap(6).Children(func() {
-		transcriptSymbol(c, goalSymbol, name, font, 14, p.secondary)
-		label(c, name, captionTextSize, p.secondary).Font(font.Family).FixedLineHeight(mobileStatusLineHeight(font)).Selectable()
+	p := mobilePalette
+	font := mobileStatusFont(captionTextSize)
+	ui.Row().Style(style.Align(style.Baseline), style.MinHeight(24), style.Gap(6)).Children(func() {
+		transcriptSymbol(goalSymbol, name, font, 14, p.secondary)
+		label(name, captionTextSize, p.secondary).Style(style.Font(font.Family), style.FixedLineHeight(mobileStatusLineHeight(font))).Selectable()
 	})
 }
 
-func workContinuation(c *ui.Context, name string) {
+func workContinuation(name string) {
 	if name == "" {
 		name = "后台任务已完成，自动继续"
 	}
-	p := palette(c)
-	font := mobileStatusFont(c, captionTextSize)
-	ui.Row(c).AlignItems(ui.Baseline).MinHeight(24).Gap(6).Children(func() {
-		transcriptSymbol(c, toolAgentsSymbol, name, font, 14, p.secondary)
-		label(c, name, captionTextSize, p.secondary).Font(font.Family).FixedLineHeight(mobileStatusLineHeight(font)).Selectable()
+	p := mobilePalette
+	font := mobileStatusFont(captionTextSize)
+	ui.Row().Style(style.Align(style.Baseline), style.MinHeight(24), style.Gap(6)).Children(func() {
+		transcriptSymbol(toolAgentsSymbol, name, font, 14, p.secondary)
+		label(name, captionTextSize, p.secondary).Style(style.Font(font.Family), style.FixedLineHeight(mobileStatusLineHeight(font))).Selectable()
 	})
 }
 
@@ -146,11 +149,27 @@ func (a *mobileApp) canResumeGoal(s domain.Session) bool {
 
 type mobileGoalPresence struct {
 	goal        domain.Goal
-	height      float32
 	clockAnchor mobileGoalElapsedAnchor
+	expanded    *ui.Signal[bool]
 }
 
-func (a *mobileApp) goalControl(c *ui.Context, parent *mygo.Window, s domain.Session) {
+func (a *mobileApp) goalPresenceFor(key app.WorkKey) *mobileGoalPresence {
+	if a.goalPresences == nil {
+		a.goalPresences = make(map[app.WorkKey]*mobileGoalPresence)
+	}
+	st := a.goalPresences[key]
+	if st == nil {
+		st = &mobileGoalPresence{expanded: ui.NewSignal(false)}
+		a.goalPresences[key] = st
+	}
+	if st.expanded == nil {
+		st.expanded = ui.NewSignal(false)
+	}
+	return st
+}
+
+func (a *mobileApp) goalControl(parent *mygo.Window, s domain.Session) {
+	c := ui.Current()
 	if s.ID == "" {
 		return
 	}
@@ -160,76 +179,51 @@ func (a *mobileApp) goalControl(c *ui.Context, parent *mygo.Window, s domain.Ses
 		delete(a.goalOperations, key)
 		operation = nil
 	}
-	scope := c.Key(key).Key(s.ThreadID).Key(a.model.ConversationGeneration())
-	frame := ui.Column(scope).FillWidth().Shrink(0).Clip()
-	presenceState := ui.Local(frame, "goal-presence", func() mobileGoalPresence { return mobileGoalPresence{} })
-	if a.goalEntranceSession == key {
-		// The worker may accept the first goal before its conversation mounts.
-		frame.Jump("presence", 0)
+	presenceState := a.goalPresenceFor(key)
+	animateEntrance := a.goalEntranceSession == key
+	if animateEntrance {
 		a.goalEntranceSession = app.WorkKey{}
 	}
 	goal := s.Goal
 	active := goal != nil && strings.TrimSpace(goal.Objective) != ""
 	showReceipt := operation != nil && operation.message != ""
-	target := float32(0)
+	present := active || showReceipt
 	if active {
 		presenceState.goal = *goal
-		target = 1
 	} else if showReceipt {
-		*presenceState = mobileGoalPresence{}
-		target = 1
+		presenceState.goal = domain.Goal{}
+		presenceState.clockAnchor = mobileGoalElapsedAnchor{}
 	}
-	presence := target
-	if c.Preferences().ReduceMotion || !active && presenceState.goal.Objective == "" {
-		frame.Jump("presence", target)
-	} else {
-		presence = frame.AnimateTo("presence", target, ui.Animation{Duration: 180 * time.Millisecond})
-	}
-	if presence == 0 {
-		if !active {
-			*presenceState = mobileGoalPresence{}
-		}
-		frame.Hidden(true)
+	if !present && presenceState.goal.Objective == "" {
 		return
 	}
 	if !active && !showReceipt {
 		goal = &presenceState.goal
 	}
-	height := presenceState.height
-	if height == 0 {
-		height = mobileTapSize(c)
-	}
-	if presence < 1 {
-		frame.Height(height*presence).Margin(0, 0, -composerPanelGap*(1-presence))
-	}
-	p := palette(c)
-	sectionKey := scope.Key("goal-content")
-	if goal != nil {
-		sectionKey = sectionKey.Key(goal.CreatedAt)
-	}
-	frame.Children(func() {
-		section := ui.Column(sectionKey).FillWidth()
-		if presence < 1 {
-			section.Absolute().Left(0).Right(0).Top(0).Opacity(presence).
-				Transform(ui.Translation(0, -height*(1-presence)/2))
+	p := mobilePalette
+	frame := ui.Column().Key(fmt.Sprintf("goal:%s:%s:%s", key.SessionID, s.ThreadID, a.model.ConversationGeneration())).
+		Style(style.Width(style.Fill), style.NoShrink(true), style.Overflow(style.Clip))
+	initialOpen := present && !animateEntrance
+	conversationui.AnimatedContentHeight(frame, func() bool { return present }, initialOpen, 180*time.Millisecond, func() {
+		sectionKey := "goal-content"
+		if goal != nil {
+			sectionKey = fmt.Sprintf("goal-content:%d", goal.CreatedAt)
 		}
-		if active {
-			section.DrawOver(func(_ *ui.Painter, bounds ui.Rect) { presenceState.height = bounds.H })
-		} else if !showReceipt {
+		section := ui.Column().Key(sectionKey).Style(style.Width(style.Fill))
+		if !active && !showReceipt {
 			section.Disabled(true).DimDisabled(false)
 		}
-		expanded := ui.Local(section, "objective-expanded", func() bool { return false })
+		expanded := presenceState.expanded
 		section.Children(func() {
 			if goal != nil && strings.TrimSpace(goal.Objective) != "" {
-				scope := sectionKey
 				canControl := a.canControlGoal(parent, s)
 				pending := operation != nil && operation.request.OperationID != ""
-				ui.Row(scope).FillWidth().MinHeight(mobileTapSize(c)).PaddingX(4).AlignItems(ui.Center).Gap(4).Children(func() {
+				ui.Row().Key("goal-bar").Style(style.Width(style.Fill), style.MinHeight(mobileTapSize()), style.Padding(0, 4, 0, 4), style.Align(style.Center), style.Gap(4)).Children(func() {
 					status := goalStatus(goal.State)
-					chip := mobileButton(scope.Key("summary"), "目标摘要", func() { *expanded = !*expanded }).KeepFocus().
-						Value(status + "，" + goal.Objective).MinHeight(mobileTapSize(c)).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(6)
+					chip := mobileButton("目标摘要", func() { expanded.Set(!expanded.Peek()) }).KeepFocus().
+						Value(status+"，"+goal.Objective).Style(style.MinHeight(mobileTapSize()), style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(6))
 					chip.Children(func() {
-						font := ui.Font{Size: captionTextSize * c.Preferences().TextScale}
+						font := ui.Font{Size: captionTextSize * ui.Untrack(c.Preferences).TextScale}
 						tint := p.secondary
 						switch goal.State {
 						case domain.GoalActive:
@@ -237,50 +231,53 @@ func (a *mobileApp) goalControl(c *ui.Context, parent *mygo.Window, s domain.Ses
 						case domain.GoalBlocked, domain.GoalUsageLimited, domain.GoalBudgetLimited:
 							tint = p.warning
 						}
-						alignedSymbol(scope, goalSymbol, status, font, 15, tint).Shrink(0).PassThrough()
-						oneLine(scope, status, captionTextSize, tint).Shrink(0).PassThrough()
-						oneLine(scope, goal.Objective, controlTextSize, p.ink).Grow(1).MinWidth(0).Ellipsis("…").PassThrough()
+						alignedSymbol(goalSymbol, status, font, 15, tint).Style(style.NoShrink(true)).PassThrough(true)
+						oneLine(status, captionTextSize, tint).Style(style.NoShrink(true)).PassThrough(true)
+						oneLine(goal.Objective, controlTextSize, p.ink).Style(style.Grow(1), style.MinWidth(0), style.Ellipsis("…")).PassThrough(true)
 					})
 					if active {
-						if origin, live := a.mobileGoalLiveOrigin(c, s, *goal, &presenceState.clockAnchor); live {
-							font := mobileStatusFont(c, captionTextSize)
-							mobileLiveClock(scope.Key("elapsed"), font, p.secondary, true, func(now time.Time) (string, time.Duration) {
+						if origin, live := a.mobileGoalLiveOrigin(s, *goal, &presenceState.clockAnchor); live {
+							font := mobileStatusFont(captionTextSize)
+							mobileLiveClock(font, p.secondary, true, func(now time.Time) (string, time.Duration) {
 								d := max(time.Duration(0), now.Sub(origin))
 								return goalElapsed(int64(d / time.Second)), mobileGoalElapsedTick(d)
 							})
 						} else {
-							oneLine(scope.Key("elapsed"), goalElapsed(goal.ElapsedSeconds), captionTextSize, p.secondary).FontFeatures("tnum").Shrink(0)
+							oneLine(goalElapsed(goal.ElapsedSeconds), captionTextSize, p.secondary).Style(style.FontFeatures("tnum"), style.NoShrink(true))
 						}
 					} else {
-						oneLine(scope.Key("elapsed"), goalElapsed(goal.ElapsedSeconds), captionTextSize, p.secondary).FontFeatures("tnum").Shrink(0)
+						oneLine(goalElapsed(goal.ElapsedSeconds), captionTextSize, p.secondary).Style(style.FontFeatures("tnum"), style.NoShrink(true))
 					}
 					if canControl && (goal.Active() || goal.CanResume()) {
 						name, control := "暂停", domain.PauseGoal
 						if !goal.Active() {
 							name, control = "恢复", domain.ResumeGoal
 						}
-						action(scope.Key(control), name, func() { a.controlGoal(parent, s, control) }).Label(name + "目标").KeepFocus().
+						action(name, func() { a.controlGoal(parent, s, control) }).Label(name + "目标").KeepFocus().
 							Disabled(pending || control == domain.ResumeGoal && !a.canResumeGoal(s))
 					}
 					if canControl {
-						iconButton(scope.Key("more"), "目标操作", moreSymbol, 15, nil).KeepFocus().Disabled(pending).Menu(func(menu *ui.Menu) {
-							if menu.Item("清除目标").Danger().Chosen() {
+						iconButton("目标操作", moreSymbol, 15, nil).KeepFocus().Disabled(pending).Menu(func(menu *ui.Menu) {
+							menu.Item("清除目标").Danger().OnClick(func() {
 								a.confirmClearGoal(parent, s)
-							}
+							})
 						})
 					}
 				})
-				mobileDisclosureBody(scope.Key("expanded"), *expanded, func(body *ui.Context) {
-					label(body.Key("objective"), goal.Objective, controlTextSize, p.ink).Padding(0, 8, 8, 25).Selectable()
+				mobileDisclosureBody(expanded.Get, func() {
+					label(goal.Objective, controlTextSize, p.ink).Key("goal-objective").Style(style.Padding(0, 8, 8, 25)).Selectable()
 				})
 			}
 			if operation != nil && operation.message != "" {
-				ui.Row(c.Key("goal-receipt")).AlignItems(ui.Center).PaddingX(4).Gap(6).Children(func() {
-					label(c, operation.message, captionTextSize, p.warning).Grow(1).MinWidth(0)
+				ui.Row().Key("goal-receipt").Style(style.Align(style.Center), style.Padding(0, 4, 0, 4), style.Gap(6)).Children(func() {
+					label(operation.message, captionTextSize, p.warning).Style(style.Grow(1), style.MinWidth(0))
 					if operation.request.OperationID != "" {
-						action(c, "核对目标操作", func() { a.sendGoal(parent, key, operation, true) }).KeepFocus().Disabled(operation.busy || !a.model.Connected)
+						action("核对目标操作", func() { a.sendGoal(parent, key, operation, true) }).KeepFocus().Disabled(operation.busy || !a.model.Connected)
 					} else {
-						iconButton(c, "关闭目标提示", closeSymbol, 14, func() { delete(a.goalOperations, key) })
+						iconButton("关闭目标提示", closeSymbol, 14, func() {
+							delete(a.goalOperations, key)
+							a.refresh()
+						})
 					}
 				})
 			}

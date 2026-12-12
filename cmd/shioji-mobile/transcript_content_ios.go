@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -16,36 +17,33 @@ import (
 	"shioji/internal/mobileclient"
 )
 
-func (a *mobileApp) transcriptMarkdown(c *ui.Context, parent *mygo.Window, source domain.Session, text string, size float32, mark *markdown.RangeDecoration) {
+func (a *mobileApp) transcriptMarkdown(parent *mygo.Window, source domain.Session, text string, size float32, mark *markdown.RangeDecoration) {
 	if text == "" {
 		return
 	}
-	a.drawTranscriptMarkdown(c, parent, source, size, mark, func(body *ui.Context, options *markdown.Options) {
-		markdown.View(body, text, options).Selectable()
+	a.drawTranscriptMarkdown(parent, source, size, mark, func(options *markdown.Options) {
+		markdown.View(text, options).Selectable()
 	})
 }
 
-func (a *mobileApp) drawTranscriptMarkdown(c *ui.Context, parent *mygo.Window, source domain.Session, size float32, mark *markdown.RangeDecoration, draw func(*ui.Context, *markdown.Options), heightOwner ...*float32) {
-	body := c.Key("transcript-markdown")
-	frame := ui.Column(body).FillWidth()
-	// Links are activated after Markdown has examined the current anchor.
-	// Keep that navigation request with this document until the next draw.
-	options := ui.Local(frame, "markdown-options", func() markdown.Options { return markdown.Options{} })
-	options.WrapCode, options.DecorateRange = true, mark
-	options.TableExportCSV = func(csvText string) {
-		body.WriteClipboard(csvText)
-		body.AddToast(ui.Toast{ID: "csv-export", Title: "已复制 CSV 表格数据", Timeout: 1600 * time.Millisecond})
-	}
-	options.Reveal, options.OnRevealState = nil, nil
-	options.AnchorScroll = ui.ScrollIntoViewOptions{Block: ui.ScrollStart}
-	if options.Theme == nil {
-		options.Theme = &markdown.Theme{}
-	}
-	*options.Theme = markdown.Theme{
-		FontSize:     size * c.Preferences().TextScale,
-		CodeFont:     a.codeFont(),
-		BlockSpacing: transcriptItemGap / float32(bodyTextSize),
-		ItemSpacing:  .15,
+func (a *mobileApp) drawTranscriptMarkdown(parent *mygo.Window, source domain.Session, size float32, mark *markdown.RangeDecoration, draw func(*markdown.Options), heightOwner ...*float32) {
+	c := ui.Current()
+	frame := ui.Column().Key("transcript-markdown").Style(s.Width(s.Fill))
+	options := &markdown.Options{
+		WrapCode: true,
+		DecorateRange: func() *markdown.RangeDecoration {
+			return mark
+		},
+		TableExportCSV: func(csvText string) {
+			c.WriteClipboard(csvText)
+			c.AddToast(ui.Toast{ID: "csv-export", Title: "已复制 CSV 表格数据", Timeout: 1600 * time.Millisecond})
+		},
+		Theme: &markdown.Theme{
+			FontSize:     size * ui.Untrack(c.Preferences).TextScale,
+			CodeFont:     a.codeFont(),
+			BlockSpacing: transcriptItemGap / float32(bodyTextSize),
+			ItemSpacing:  .15,
+		},
 	}
 	var delta *float32
 	if len(heightOwner) > 0 {
@@ -53,12 +51,15 @@ func (a *mobileApp) drawTranscriptMarkdown(c *ui.Context, parent *mygo.Window, s
 	}
 	a.bindMobileFileLinks(parent, source, "", options)
 	a.bindMobileMarkdownImages(parent, source, "", options, delta)
-	a.bindMobileDiagrams(body, c.Root(), "", options, delta)
-	frame.Children(func() { draw(body, options) })
+	a.bindMobileDiagrams(frame, "", options, delta)
+	frame.Children(func() { draw(options) })
 }
 
-func (a *mobileApp) contentParts(c *ui.Context, parent *mygo.Window, session domain.Session, parts []domain.ContentPart) {
-	p := palette(c)
+func (a *mobileApp) contentParts(parent *mygo.Window, session domain.Session, parts []domain.ContentPart) {
+	c := ui.Current()
+	scale := ui.Untrack(c.Preferences).TextScale
+	errBg := s.LightDark(lightColors.danger.Alpha(0.08), darkColors.danger.Alpha(0.08))
+	errBorder := s.LightDark(lightColors.danger.Alpha(0.28), darkColors.danger.Alpha(0.28))
 	type partKey struct {
 		kind, label, attachment string
 		occurrence              int
@@ -72,17 +73,16 @@ func (a *mobileApp) contentParts(c *ui.Context, parent *mygo.Window, session dom
 		occurrence := occurrences[key]
 		occurrences[key]++
 		key.occurrence = occurrence
-		row := c.Key(key)
-		result := ui.Column(row).FillWidth().Gap(4)
-		animateToolResultBlock(c, result)
+		result := ui.Column().Key(key).Style(s.Width(s.Fill), s.Gap(4))
+		animateToolResultBlock(result)
 		result.Children(func() {
 			if part.Label != "" && !(part.Kind == "audio" && part.Attachment != nil) {
-				label(row, part.Label, mobileToolTextSize, p.secondary).FixedLineHeight(18 * c.Preferences().TextScale).Selectable()
+				label(part.Label, mobileToolTextSize, mobilePalette.secondary).Style(s.FixedLineHeight(18 * scale)).Selectable()
 			}
 			if part.Attachment != nil {
 				item := *part.Attachment
 				if imageAttachment(item) {
-					a.transcriptImageAttachment(row, parent, session, item, false)
+					a.transcriptImageAttachment(parent, session, item, false)
 					return
 				}
 				name := item.Name
@@ -107,32 +107,24 @@ func (a *mobileApp) contentParts(c *ui.Context, parent *mygo.Window, session dom
 				if part.Kind == "audio" {
 					action = "播放 "
 				}
-				mobileDetailRow(row, name, subtitle, action+name, fileCodeSymbol, open, nil)
+				mobileDetailRow(name, subtitle, action+name, fileCodeSymbol, open, nil)
 				return
 			}
 			switch part.Kind {
 			case "markdown":
 				if part.Text != "" {
-					stream := ui.Local(result, "markdown-result", func() replyStream {
-						return replyStream{previous: part.Text}
-					})
-					item := domain.Item{Text: part.Text, Final: true}
-					stream.prepare(c.Now(), item, !c.Preferences().ReduceMotion, true, false)
-					a.drawTranscriptMarkdown(row, parent, session, captionTextSize, nil, func(body *ui.Context, options *markdown.Options) {
-						stream.draw(body, item, options)
+					a.drawTranscriptMarkdown(parent, session, captionTextSize, nil, func(options *markdown.Options) {
+						markdown.View(part.Text, options).Selectable()
 					})
 				}
 			case "code":
 				if part.Text != "" {
-					state := ui.Local(result, "code-result", func() mobileOutputText { return mobileOutputText{text: part.Text} })
-					state.update(c, part.Text, true)
-					a.codeViewportView(row, "", part.Text, structuredCodeHeight, state.spans(c, part.Text, p.ink), nil, nil)
+					a.codeViewportView("", part.Text, structuredCodeHeight, nil, nil, nil)
 				}
 			case "error":
 				if part.Text != "" {
-					ui.Column(row.Key("error-part")).FillWidth().Padding(6, 9).Radius(8).
-						Background(p.danger.Alpha(0.08)).Border(1, p.danger.Alpha(0.28)).Children(func() {
-						label(row.Key("error-text"), part.Text, captionTextSize, p.danger).Selectable()
+					ui.Column().Key("error-part").Style(s.Width(s.Fill), s.Padding(6, 9), s.Radius(8), s.Background(errBg), s.BorderWidth(1), s.BorderColor(errBorder)).Children(func() {
+						label(part.Text, captionTextSize, mobilePalette.danger).Selectable()
 					})
 				}
 			case "protected":
@@ -140,10 +132,9 @@ func (a *mobileApp) contentParts(c *ui.Context, parent *mygo.Window, session dom
 				if msg == "" {
 					msg = "受保护内容（已隐藏）"
 				}
-				ui.Row(row.Key("protected-part")).FillWidth().Gap(6).Padding(6, 9).Radius(8).
-					Background(p.inset).Border(1, p.line).AlignItems(ui.Center).Children(func() {
-					ui.Icon(row.Key("icon"), permissionSymbol).Size(12, 12).TextColor(p.secondary).Shrink(0).PassThrough()
-					label(row.Key("text"), msg, captionTextSize, p.secondary).Grow(1).MinWidth(0)
+				ui.Row().Key("protected-part").Style(s.Width(s.Fill), s.Gap(6), s.Padding(6, 9), s.Radius(8), s.Background(mobilePalette.inset), s.BorderWidth(1), s.BorderColor(mobilePalette.line), s.Align(s.Center)).Children(func() {
+					ui.Icon(permissionSymbol).Key("icon").Style(s.Width(12), s.Height(12), s.TextColor(mobilePalette.secondary), s.NoShrink(true)).PassThrough(true)
+					label(msg, captionTextSize, mobilePalette.secondary).Style(s.Grow(1), s.MinWidth(0))
 				})
 			case "resource", "image", "file", "audio":
 				text := strings.TrimSpace(part.Text)
@@ -158,49 +149,62 @@ func (a *mobileApp) contentParts(c *ui.Context, parent *mygo.Window, session dom
 						"file":     "文件",
 						"audio":    "音频",
 					}[part.Kind]
-					ui.Row(row.Key("resource-chip")).FillWidth().Gap(6).Padding(5, 8).Radius(8).
-						Background(p.inset).Border(1, p.line).AlignItems(ui.Center).Children(func() {
-						oneLine(row.Key("kind"), kindLabel, mobileToolTextSize, p.secondary).FontWeight(500).Shrink(0)
-						oneLine(row.Key("value"), text, mobileToolTextSize, p.ink).Font(a.codeFont()).Grow(1).MinWidth(0).Selectable()
+					ui.Row().Key("resource-chip").Style(s.Width(s.Fill), s.Gap(6), s.Padding(5, 8), s.Radius(8), s.Background(mobilePalette.inset), s.BorderWidth(1), s.BorderColor(mobilePalette.line), s.Align(s.Center)).Children(func() {
+						oneLine(kindLabel, mobileToolTextSize, mobilePalette.secondary).Style(s.FontWeight(500), s.NoShrink(true))
+						oneLine(text, mobileToolTextSize, mobilePalette.ink).Style(s.Font(func() string {
+							_ = a.signals().appearanceSig.Get()
+							return a.codeFont()
+						}), s.Grow(1), s.MinWidth(0)).Selectable()
 						if extURL != "" {
-							action(row.Key("open"), "打开", func() { mobileOpenExternalURL(extURL) }).MinHeight(28).Padding(2, 8)
+							action("打开", func() { mobileOpenExternalURL(extURL) }).Style(s.MinHeight(28), s.Padding(2, 8))
 						}
 					})
 				}
 			default:
 				if part.Text != "" {
-					toolResultText(row, part.Text, nil)
+					toolResultText(part.Text, nil)
 				}
 			}
 		})
 	}
 }
 
-func animateToolResultBlock(c *ui.Context, block ui.Element) {
-	if c.Preferences().ReduceMotion {
-		block.Transition(ui.ElementTransition{Duration: 100 * time.Millisecond, Ease: ui.EaseOut,
-			Enter: &ui.Motion{Opacity: 0}, Exit: &ui.Motion{Opacity: 0}})
+func animateToolResultBlock(block ui.Element) {
+	c := ui.Current()
+	if ui.Untrack(c.Preferences).ReduceMotion {
+		block.Style(
+			s.Enter(s.Opacity(0)),
+			s.Exit(s.Opacity(0)),
+			ui.Animate(&ui.Transition{
+				Animation: ui.Animation{Duration: 100 * time.Millisecond, Ease: ui.EaseOut},
+				Opacity:   true,
+			}),
+		)
 		return
 	}
-	block.Transition(ui.ElementTransition{Duration: mobilePanelTransition.Duration, Position: true,
-		Enter: &ui.Motion{Opacity: 0}, Exit: &ui.Motion{Opacity: 0}})
+	block.Style(
+		s.Enter(s.Opacity(0)),
+		s.Exit(s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation: ui.Animation{Duration: mobilePanelDuration, Ease: ui.EaseOut},
+			Position:  true,
+			Opacity:   true,
+		}),
+	)
 }
 
-func toolResultText(c *ui.Context, text string, mark *markdown.RangeDecoration) {
-	root := ui.Column(c).FillWidth()
-	state := ui.Local(root, "result-text", func() mobileOutputText { return mobileOutputText{text: text} })
-	state.update(c, text, true)
-	root.Children(func() {
-		scale := c.Preferences().TextScale
-		color := palette(c).secondary
-		spans := state.spans(c, text, color)
-		if len(spans) == 0 {
-			spans = []ui.Span{{Text: text}}
-		}
-		value := ui.RichText(c, spans...).FillWidth().Wrap().
-			FontSize(captionTextSize * scale).FixedLineHeight(20 * scale).
-			TextColor(color).Selectable().Label(text)
-		decorateTranscriptText(c, value, text, mark, nil)
+func toolResultText(text string, mark *markdown.RangeDecoration) {
+	c := ui.Current()
+	scale := ui.Untrack(c.Preferences).TextScale
+	ui.Column().Style(s.Width(s.Fill)).Children(func() {
+		value := ui.Text(text).Style(
+			s.Width(s.Fill),
+			s.Wrap(true),
+			s.FontSize(captionTextSize*scale),
+			s.FixedLineHeight(20*scale),
+			s.TextColor(mobilePalette.secondary),
+		).Selectable().Label(text)
+		decorateTranscriptText(value, text, mark, nil)
 	})
 }
 
@@ -211,20 +215,19 @@ func snapshotSize(size int64) string {
 	return fmt.Sprintf("%.1f KB", float64(size)/1024)
 }
 
-func (a *mobileApp) transcriptUserBubble(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Item, runs []mobileclient.SentMessageRun, mark *markdown.RangeDecoration, motion *mobileSendScroll, morphing bool) {
-	bubble := mobileUserBubble(c.Key("user-surface"))
+func (a *mobileApp) transcriptUserBubble(parent *mygo.Window, session domain.Session, item domain.Item, runs []mobileclient.SentMessageRun, mark *markdown.RangeDecoration, motion *mobileSendScroll, morphing bool) {
+	bubble := mobileUserBubble()
 	if item.Kind == "user" && item.Status == "failed" {
-		bubble.Border(1, palette(c).danger.Alpha(0.28)).Opacity(0.78)
+		bubble.Style(
+			s.BorderWidth(1),
+			s.BorderColor(s.LightDark(lightColors.danger.Alpha(0.28), darkColors.danger.Alpha(0.28))),
+			ui.LiveOpacity(0.78),
+		)
 	}
 	if motion != nil && motion.bubbleActive(item.ID) {
-		motion.bubble(c, bubble, item.ID)
+		motion.bubble(bubble, item.ID)
 	} else if morphing {
-		bubble.Transition(mobileHistoryBubbleMotion)
-	} else {
-		// Keep the shared user-surface transition record registered so entering
-		// inline edit still morphs from this bubble, without stacking a 280ms
-		// Position+Size ease on normal scroll, resize, or send/steer flight.
-		bubble.Transition(ui.ElementTransition{Colors: true, Duration: -1})
+		bubble.Style(mobileHistoryBubbleMotion)
 	}
 	bubble.Children(func() {
 		if item.Kind == "command" {
@@ -232,62 +235,158 @@ func (a *mobileApp) transcriptUserBubble(c *ui.Context, parent *mygo.Window, ses
 			if text == "" {
 				text = sentMessageText(runs)
 			}
-			label(c, text, float32(a.model.Preferences.ReplySize), palette(c).ink).LineHeight(transcriptLeading).Selectable().Font(a.codeFont())
+			label(text, float32(a.model.Preferences.ReplySize), mobilePalette.ink).Style(
+				s.LineHeight(transcriptLeading),
+				s.Font(func() string {
+					_ = a.signals().appearanceSig.Get()
+					return a.codeFont()
+				}),
+			).Selectable()
 		} else {
-			a.sentMessageBody(c, parent, session, runs, item.Text, mark)
+			a.sentMessageBody(parent, session, runs, item.Text, mark)
 		}
 		for _, attachment := range item.Attachments {
 			if parent == nil || attachment.InlineReference() {
 				continue
 			}
 			if imageAttachment(attachment) {
-				a.transcriptImageAttachment(c.Key(attachment.ID), parent, session, attachment, true)
+				a.transcriptImageAttachment(parent, session, attachment, true)
 				continue
 			}
-			action(c.Key(attachment.ID), attachment.Name, func() {
-				a.openAttachment(parent, a.sessionByID(session.ID), attachment)
+			att := attachment
+			action(att.Name, func() {
+				a.openAttachment(parent, a.sessionByID(session.ID), att)
 			})
 		}
 	})
 }
 
-func (a *mobileApp) codeResult(c *ui.Context, text string) {
+func (a *mobileApp) codeResult(text string) {
 	if text == "" {
 		return
 	}
-	a.codeViewportView(c, "", text, structuredCodeHeight, nil, nil, nil)
+	a.codeViewportView("", text, structuredCodeHeight, nil, nil, nil)
 }
 
-func (a *mobileApp) requestResult(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Item, progress float32) {
-	p := palette(c)
-	ui.Column(c).Gap(6).Padding(4, 0, 4, 10).Opacity(progress).Transform(ui.Translation(0, 6*(1-progress))).BorderStartWidth(1).BorderColor(p.line).Label("回答结果").Children(func() {
+func (a *mobileApp) requestResult(parent *mygo.Window, session domain.Session, item domain.Item, progress float32) {
+	ui.Column().Style(
+		s.Gap(6),
+		s.Padding(4, 0, 4, 10),
+		s.Opacity(progress),
+		s.Y(6*(1-progress)),
+		s.BorderWidth(s.Pad(0, 0, 0, 1).Logical()),
+		s.BorderColor(mobilePalette.line),
+	).Label("回答结果").Children(func() {
 		if len(item.Parts) == 0 && item.Text != "" {
-			label(c, item.Text, captionTextSize, p.secondary).Selectable()
+			label(item.Text, captionTextSize, mobilePalette.secondary).Selectable()
 		}
-		a.contentParts(c, parent, session, item.Parts)
+		a.contentParts(parent, session, item.Parts)
 	})
 }
 
 type toolResultBodyKey string
 
 type mobileReasoningLiveState struct {
-	phase   time.Time
-	caption string
-	started *time.Time
+	phase           time.Time
+	caption         string
+	started         *time.Time
+	liveAnim        *ui.Animated
+	settledIconAnim *ui.Animated
+	settledHeadAnim *ui.Animated
+	disposed        bool
+	liveVal         float32
+	settledIconVal  float32
+	settledHeadVal  float32
 }
 
 type mobileReasoningState struct {
 	presented       string
 	partPresented   map[int]string
 	wasLive         bool
+	wasEmptyLive    bool
 	collapsedByUser bool
 	expandedByUser  bool
 }
 
-type mobileReasoningMarkdownState struct {
-	options   markdown.Options
-	mounted   bool
-	streaming bool
+type mobileItemStateKey struct {
+	app *mobileApp
+	key string
+}
+
+var (
+	mobileToolOpenStates   = map[mobileItemStateKey]*bool{}
+	mobileReasoningStates  = map[mobileItemStateKey]*mobileReasoningState{}
+	mobileReasoningLives   = map[mobileItemStateKey]*mobileReasoningLiveState{}
+	mobileCommandOutputMap = map[mobileItemStateKey]*mobileCommandOutput{}
+)
+
+func (a *mobileApp) toolOpenStateFor(key string, initial bool) *bool {
+	sk := mobileItemStateKey{app: a, key: key}
+	if ptr := mobileToolOpenStates[sk]; ptr != nil {
+		return ptr
+	}
+	if len(mobileToolOpenStates) > 512 {
+		clear(mobileToolOpenStates)
+	}
+	v := initial
+	mobileToolOpenStates[sk] = &v
+	return &v
+}
+
+func (a *mobileApp) reasoningStateFor(key string) *mobileReasoningState {
+	sk := mobileItemStateKey{app: a, key: key}
+	if st := mobileReasoningStates[sk]; st != nil {
+		return st
+	}
+	if len(mobileReasoningStates) > 256 {
+		clear(mobileReasoningStates)
+	}
+	st := &mobileReasoningState{}
+	mobileReasoningStates[sk] = st
+	return st
+}
+
+func (a *mobileApp) reasoningLiveStateFor(key string, initialLive bool) *mobileReasoningLiveState {
+	sk := mobileItemStateKey{app: a, key: key}
+	anim := ui.Animation{Duration: mobileReasoningMorph, Ease: ui.EaseInOut}
+	headAnim := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
+	st := mobileReasoningLives[sk]
+	if st == nil {
+		if len(mobileReasoningLives) > 256 {
+			clear(mobileReasoningLives)
+		}
+		lv, sv := float32(0), float32(1)
+		if initialLive {
+			lv, sv = 1, 0
+		}
+		st = &mobileReasoningLiveState{
+			liveVal:        lv,
+			settledIconVal: sv,
+			settledHeadVal: sv,
+		}
+		mobileReasoningLives[sk] = st
+	} else if st.liveAnim != nil {
+		st.liveVal = st.liveAnim.Peek()
+		st.settledIconVal = st.settledIconAnim.Peek()
+		st.settledHeadVal = st.settledHeadAnim.Peek()
+	}
+	st.liveAnim = ui.NewAnimated(st.liveVal, anim)
+	st.settledIconAnim = ui.NewAnimated(st.settledIconVal, anim)
+	st.settledHeadAnim = ui.NewAnimated(st.settledHeadVal, headAnim)
+	return st
+}
+
+func (a *mobileApp) commandOutputStateFor(key string) *mobileCommandOutput {
+	sk := mobileItemStateKey{app: a, key: key}
+	if st := mobileCommandOutputMap[sk]; st != nil {
+		return st
+	}
+	if len(mobileCommandOutputMap) > 256 {
+		clear(mobileCommandOutputMap)
+	}
+	st := &mobileCommandOutput{}
+	mobileCommandOutputMap[sk] = st
+	return st
 }
 
 const mobileReasoningMorph = 260 * time.Millisecond
@@ -303,8 +402,9 @@ func mobileReasoningStatus(item domain.Item) string {
 	}[item.Status]
 }
 
-func (a *mobileApp) reasoningMarkdownTheme(c *ui.Context, color ui.Color, font ui.Font, lineHeight float32) *markdown.Theme {
-	scale := c.Preferences().TextScale
+func (a *mobileApp) reasoningMarkdownTheme(color s.Color, font ui.Font, lineHeight float32) *markdown.Theme {
+	c := ui.Current()
+	scale := ui.Untrack(c.Preferences).TextScale
 	if scale <= 0 {
 		scale = 1
 	}
@@ -356,85 +456,95 @@ func (a *mobileApp) reasoningMarkdownTheme(c *ui.Context, color ui.Color, font u
 	return th
 }
 
-func (a *mobileApp) reasoningMarkdown(c *ui.Context, parent *mygo.Window, session domain.Session, presented *string, text string, live, fresh bool, color ui.Color, font ui.Font, lineHeight float32, mark *markdown.RangeDecoration) ui.Element {
-	body := c.Key("reasoning-markdown")
-	frame := ui.Column(body).AlignSelf(ui.Stretch).MinWidth(0)
-	state := ui.Local(frame, "reasoning-md", func() mobileReasoningMarkdownState {
-		return mobileReasoningMarkdownState{options: markdown.Options{WrapCode: true}}
-	})
-	options := &state.options
-	options.WrapCode, options.DecorateRange = true, mark
-	options.OnRevealState = nil
-	options.AnchorScroll = ui.ScrollIntoViewOptions{Block: ui.ScrollStart}
-	options.Theme = a.reasoningMarkdownTheme(c, color, font, lineHeight)
+func (a *mobileApp) reasoningMarkdown(parent *mygo.Window, session domain.Session, presented *string, text string, live, fresh bool, color s.Color, font ui.Font, lineHeight float32, mark *markdown.RangeDecoration) ui.Element {
+	c := ui.Current()
+	frame := ui.Column().Key("reasoning-markdown").Style(s.AlignSelf(s.Stretch), s.MinWidth(0))
+	options := &markdown.Options{
+		WrapCode: true,
+		DecorateRange: func() *markdown.RangeDecoration {
+			return mark
+		},
+		Theme: a.reasoningMarkdownTheme(color, font, lineHeight),
+	}
 	a.bindMobileFileLinks(parent, session, "", options)
 	a.bindMobileMarkdownImages(parent, session, "", options, nil)
-	a.bindMobileDiagrams(body, c.Root(), "", options, nil)
+	a.bindMobileDiagrams(frame, "", options, nil)
 
-	reduceMotion := c.Preferences().ReduceMotion
-	inherited := !state.mounted && presented != nil && *presented != "" && strings.HasPrefix(text, *presented)
+	reduceMotion := ui.Untrack(c.Preferences).ReduceMotion
+	inherited := presented != nil && *presented != "" && strings.HasPrefix(text, *presented)
 	streamThisFrame := false
 	switch {
 	case reduceMotion:
 		options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
-		state.streaming = false
 	case live:
-		if !state.mounted && (!fresh || inherited) {
-			options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
-		} else {
-			options.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: mobileReplyFade, Smooth: true}
-			streamThisFrame = true
+		initialShown := 0
+		if !fresh || inherited {
+			if presented != nil && len(*presented) > 0 {
+				initialShown = len(*presented)
+			} else {
+				initialShown = len(text)
+			}
 		}
-		state.streaming = true
+		options.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: mobileReplyFade, Smooth: true, InitialShown: initialShown}
+		streamThisFrame = true
 	default:
-		if state.streaming {
-			options.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: mobileReplyFade, Smooth: true}
-		} else {
-			options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
-		}
+		options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 	}
 	frame.Children(func() {
-		var el ui.Element
 		if streamThisFrame {
-			el = markdown.Stream(body.Key("md"), text, options).FillWidth().Selectable()
+			markdown.Stream(text, !live, options).Key("md").Style(s.Width(s.Fill)).Selectable()
 		} else {
-			el = markdown.View(body.Key("md"), text, options).FillWidth().Selectable()
-		}
-		if !live && markdown.Revealed(el) {
-			state.streaming = false
+			markdown.View(text, options).Key("md").Style(s.Width(s.Fill)).Selectable()
 		}
 	})
-	state.mounted = true
 	if presented != nil {
 		*presented = text
 	}
 	return frame
 }
 
-func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Item, open *bool, mark *markdown.RangeDecoration, live bool, phaseLabel string, started *time.Time, list *ui.ListState, timeline *mobileToolTimeline, freshArg ...bool) {
+func (a *mobileApp) reasoningItem(parent *mygo.Window, session domain.Session, item domain.Item, open *bool, mark *markdown.RangeDecoration, live bool, phaseLabel string, started *time.Time, list *mobileTranscriptList, timeline *mobileToolTimeline, freshArg ...any) {
+	c := ui.Current()
 	item = conversationui.ReasoningForDisplay(item)
-	p := palette(c)
+	p := palette()
 	summaryName := item.Name
 	if summaryName == "" {
 		summaryName = "思考摘要"
 	}
-	font := mobileStatusFont(c, mobileToolTextSize)
+	font := mobileStatusFont(mobileToolTextSize)
 	lineHeight := mobileStatusLineHeight(font)
 	hasBody := item.Text != "" || len(item.Parts) != 0 || len(item.Files) != 0 || item.Truncated
 	streaming := live && hasBody
 	liveStatus := live && !hasBody
 	fresh := false
-	if len(freshArg) > 0 {
-		fresh = freshArg[0]
+	var liveCaptionFn func() string
+	var itemLiveFn func() (domain.Item, bool)
+	for _, arg := range freshArg {
+		switch v := arg.(type) {
+		case bool:
+			fresh = v
+		case func() string:
+			liveCaptionFn = v
+		case func() (domain.Item, bool):
+			itemLiveFn = v
+		}
 	}
+	stateKey := session.ID + ":" + item.ID
 	if open == nil {
-		open = ui.Local(c.Root(), "tool:"+session.ID+":"+item.ID, func() bool { return false })
+		open = a.toolOpenStateFor("tool:"+stateKey, false)
 	}
-	rs := ui.Local(c.Root(), "reasoning-state:"+session.ID+":"+item.ID, func() mobileReasoningState { return mobileReasoningState{} })
-	presentConnected := a.presentationConnected(c)
-	if streaming {
+	rs := a.reasoningStateFor(stateKey)
+	presentConnected := a.presentationConnected()
+	if liveStatus {
+		rs.wasEmptyLive = true
+	} else if streaming {
+		if rs.wasEmptyLive && rs.presented == "" {
+			fresh = true
+		}
+		rs.wasEmptyLive = false
 		rs.wasLive = true
 	} else if rs.wasLive && presentConnected {
+		rs.wasEmptyLive = false
 		rs.wasLive = false
 		rs.collapsedByUser = false
 		if !rs.expandedByUser {
@@ -442,16 +552,15 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 		}
 	}
 	visible := hasBody && *open
-	if streaming || (hasBody && rs.wasLive && !presentConnected && a.connectionPresentation(c).recovering()) {
+	if streaming || (hasBody && rs.wasLive && !presentConnected && a.connectionPresentation().recovering()) {
 		visible = !rs.collapsedByUser
 	}
-	header := c.Key("disclosure")
-	heading := transcriptDisclosure(ui.ButtonBase(header)).MinHeight(lineHeight).AlignItems(ui.Baseline)
-	liveState := ui.Local(heading, "reasoning-live-state", func() mobileReasoningLiveState { return mobileReasoningLiveState{} })
+	heading := transcriptDisclosure(ui.ButtonBase().Key("disclosure")).Style(s.MinHeight(lineHeight), s.Align(s.Baseline))
+	liveState := a.reasoningLiveStateFor(stateKey, liveStatus)
 	var fh *mobileIndicatorHandoff
 	var fhU float32 = 1
 	if liveStatus && timeline != nil {
-		fh, fhU = timeline.activeIndicatorHandoff(c, item.ID)
+		fh, fhU = timeline.activeIndicatorHandoff(item.ID)
 	}
 	if liveStatus {
 		if timeline != nil && !timeline.indicatorState.VisualPhase.IsZero() && timeline.indicatorState.TurnID == item.TurnID {
@@ -477,36 +586,38 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 		target = 1
 	}
 	morphAnim := ui.Animation{Duration: mobileReasoningMorph, Ease: ui.EaseInOut}
-	liveProgress := target
-	settledIconAlpha := float32(1)
-	settledHeadingAlpha := float32(1)
+	settledIconTarget := float32(1)
+	settledHeadTarget := float32(1)
 	if liveStatus {
-		settledIconAlpha = 0
-		settledHeadingAlpha = 0
+		settledIconTarget = 0
+		settledHeadTarget = 0
 	}
-	if c.Preferences().ReduceMotion {
-		heading.Jump("reasoning-live", target)
-		heading.Jump("reasoning-settled-icon", settledIconAlpha)
-		heading.Jump("reasoning-settled-heading", settledHeadingAlpha)
+	reduce := ui.Untrack(c.Preferences).ReduceMotion
+	if reduce {
+		liveState.liveAnim.Jump(target)
+		liveState.settledIconAnim.Jump(settledIconTarget)
+		liveState.settledHeadAnim.Jump(settledHeadTarget)
 	} else if liveStatus {
 		if fh != nil {
-			liveProgress = heading.Jump("reasoning-live", 1)
+			liveState.liveAnim.Jump(1)
 		} else {
-			liveProgress = heading.AnimateTo("reasoning-live", 1, morphAnim)
+			liveState.liveAnim.Animate(1, morphAnim)
 		}
-		settledIconAlpha = heading.Jump("reasoning-settled-icon", 0)
-		settledHeadingAlpha = heading.Jump("reasoning-settled-heading", 0)
+		liveState.settledIconAnim.Jump(0)
+		liveState.settledHeadAnim.Jump(0)
 	} else if streaming || turnStillActive {
 		// Both streaming reasoning and single-packet Final reasoning summaries
 		// immediately hand the live green dot down to the footer below.
-		liveProgress = heading.Jump("reasoning-live", 0)
-		settledIconAlpha = heading.Jump("reasoning-settled-icon", 1)
-		settledHeadingAlpha = heading.AnimateTo("reasoning-settled-heading", 1, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
+		liveState.liveAnim.Jump(0)
+		liveState.settledIconAnim.Jump(1)
+		liveState.settledHeadAnim.Animate(1, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
 	} else {
-		liveProgress = heading.AnimateTo("reasoning-live", 0, morphAnim)
-		settledIconAlpha = heading.Jump("reasoning-settled-icon", 1-liveProgress)
-		settledHeadingAlpha = heading.Jump("reasoning-settled-heading", 1)
+		liveState.liveAnim.Animate(0, morphAnim)
+		liveState.settledIconAnim.Jump(1 - liveState.liveAnim.Peek())
+		liveState.settledHeadAnim.Jump(1)
 	}
+	liveProgress := liveState.liveAnim.Peek()
+	settledIconAlpha := liveState.settledIconAnim.Peek()
 	displayName := summaryName
 	if liveStatus {
 		displayName = liveState.caption
@@ -530,58 +641,94 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 	if !streaming {
 		status = mobileReasoningStatus(item)
 	}
-	if hasBody && !liveStatus {
-		disclosure := "已折叠"
-		if visible {
-			disclosure = "已展开"
-		}
-		value := disclosure
-		if status != "" {
-			value = status + " · " + disclosure
-		}
-		heading.Role(ui.RoleButton).Label(summaryName).Value(value).OnClick(func() {
-			if streaming {
-				rs.collapsedByUser = !rs.collapsedByUser
-				if !rs.collapsedByUser {
-					rs.expandedByUser = true
-				} else {
-					rs.expandedByUser = false
+	openSig := ui.NewSignal(visible)
+	var curLiveMemo *ui.Memo[bool]
+	var curTextMemo *ui.Memo[string]
+	var curStatusMemo *ui.Memo[string]
+	if itemLiveFn != nil && hasBody {
+		curLiveMemo = ui.NewMemo(func() bool {
+			_, l := itemLiveFn()
+			return l
+		})
+		curTextMemo = ui.NewMemo(func() string {
+			it, _ := itemLiveFn()
+			return conversationui.ReasoningForDisplay(it).Text
+		})
+		curStatusMemo = ui.NewMemo(func() string {
+			it, l := itemLiveFn()
+			if l {
+				return ""
+			}
+			return mobileReasoningStatus(conversationui.ReasoningForDisplay(it))
+		})
+		ui.Watch(curLiveMemo.Get, func(nowLive, wasLive bool) {
+			if wasLive && !nowLive && a.presentationConnected() {
+				rs.wasEmptyLive = false
+				rs.wasLive = false
+				rs.collapsedByUser = false
+				if !rs.expandedByUser {
+					*open = false
+					openSig.Set(false)
 				}
+			}
+		})
+	}
+	if hasBody && !liveStatus {
+		valueFn := func() string {
+			disclosure := "已折叠"
+			if openSig.Get() {
+				disclosure = "已展开"
+			}
+			if status == "" {
+				return disclosure
+			}
+			return status + " · " + disclosure
+		}
+		heading.Role(ui.RoleButton).Label(summaryName).Value(valueFn).OnClick(func() {
+			isStreaming := streaming
+			if curLiveMemo != nil {
+				isStreaming = curLiveMemo.Peek()
+			}
+			if isStreaming {
+				rs.collapsedByUser = !rs.collapsedByUser
+				rs.expandedByUser = !rs.collapsedByUser
+				openSig.Set(!rs.collapsedByUser)
 			} else {
 				*open = !*open
 				rs.expandedByUser = *open
+				openSig.Set(*open)
 			}
+			a.bump(a.transcriptRev(session.ID))
 		})
 	} else {
 		heading.Label(displayName)
 	}
-	glideU := fh.GlideFraction(c.Now(), c.Preferences().ReduceMotion)
-	glidingDown := fh != nil && fh.Glide != nil && fh.Glide.OriginY > 0 && glideU < 1 && liveStatus && !c.Preferences().ReduceMotion
-	var glideFn func(ui.Rect) ui.Transform
+	glideU := fh.GlideFraction(c.Now(), reduce)
+	glidingDown := fh != nil && fh.Glide != nil && fh.Glide.OriginY > 0 && glideU < 1 && liveStatus && !reduce
+	var glideFn func(ui.Rect) s.Transform
 	if glidingDown {
-		glideFn = mobileIndicatorGlideTransformFunc(list, timeline, fh.Glide.OriginY, fh.Glide.OriginScrollY, 0, glideU, false, c.Preferences().ReduceMotion)
+		glideFn = mobileIndicatorGlideTransformFunc(list, timeline, fh.Glide.OriginY, fh.Glide.OriginScrollY, 0, glideU, false, reduce)
 	}
 	heading.Children(func() {
-		lineKey := header.Key("line")
-		line := ui.Row(lineKey).MinWidth(0).MinHeight(lineHeight).Shrink(1).AlignItems(ui.Baseline).Gap(mobileToolSummaryGap).PassThrough()
-		if (streaming || turnStillActive) && settledHeadingAlpha < 1 {
-			line.Opacity(settledHeadingAlpha)
+		line := ui.Row().Key("line").Style(s.MinWidth(0), s.MinHeight(lineHeight), s.Shrink(1), s.Align(s.Baseline), s.Gap(mobileToolSummaryGap)).PassThrough(true)
+		if streaming || turnStillActive {
+			line.Style(ui.LiveOpacity(liveState.settledHeadAnim.Get))
 		}
 		var sweep *mobileToolSweep
 		if liveProgress > 0 {
-			sweep = mobileSmoothedToolSweep(lineKey, line, timeline, liveState.phase, liveProgress, glidingDown)
+			sweep = mobileSmoothedToolSweep(line, timeline, liveState.phase, liveProgress, glidingDown)
 		}
 		line.Children(func() {
-			mobileIndicatorIconCrossfade(lineKey, toolThinkingSymbol, summaryName, font, settledIconAlpha, liveProgress, sweep, liveState.phase, glideFn)
+			mobileIndicatorIconCrossfade(toolThinkingSymbol, summaryName, font, settledIconAlpha, liveProgress, sweep, liveState.phase, glideFn)
 			if liveStatus {
-				metaRow := ui.Row(lineKey.Key("reasoning-live-meta")).MinWidth(0).Shrink(1).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
+				metaRow := ui.Row().Key("reasoning-live-meta").Style(s.MinWidth(0), s.Shrink(1), s.Gap(mobileToolSummaryGap), s.Align(s.Baseline))
 				if glidingDown && glideFn != nil {
 					metaRow.TransformFunc(glideFn)
 				}
 				metaRow.Children(func() {
 					fromLabel := fh.FromLabel()
 					if fh != nil && fromLabel != "" && fromLabel != displayName && fhU < 1 {
-						mobileIndicatorCrossfadeLabel(lineKey.Key("title"), fromLabel, displayName, mobileToolTextSize, fhU, sweep)
+						mobileIndicatorCrossfadeLabel(fromLabel, displayName, mobileToolTextSize, fhU, sweep)
 					} else {
 						if fh != nil && fromLabel == displayName {
 							fh.ClearLabel()
@@ -589,19 +736,28 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 								timeline.clearIndicatorHandoff(item.ID)
 							}
 						}
-						ui.Column(lineKey.Key("title-box")).MinWidth(0).Shrink(1).Children(func() {
-							sweep.captionSized(lineKey.Key("title"), displayName, mobileToolTextSize, ui.ContentTransition{Animation: &morphAnim})
+						ui.Column().Key("title-box").Style(s.MinWidth(0), s.Shrink(1)).Children(func() {
+							if liveCaptionFn != nil {
+								sweep.captionSizedReactive(func() string {
+									if label := liveCaptionFn(); label != "" {
+										return label
+									}
+									return "正在思考"
+								}, mobileToolTextSize, ui.ContentTransition{Animation: morphAnim})
+							} else {
+								sweep.captionSized(displayName, mobileToolTextSize, ui.ContentTransition{Animation: morphAnim})
+							}
 						})
 					}
 					if liveState.started != nil && !liveState.started.IsZero() {
-						clockKey := lineKey.Key("elapsed")
-						slot := ui.Row(clockKey).AlignItems(ui.Baseline)
-						slot.Children(func() { mobileClock(clockKey, *liveState.started, nil, font, sweep) })
+						ui.Row().Key("elapsed").Style(s.Align(s.Baseline)).Children(func() {
+							mobileClock(*liveState.started, nil, font, sweep)
+						})
 					}
 				})
 			} else {
-				ui.Column(lineKey.Key("title-box")).MinWidth(0).Shrink(1).Children(func() {
-					sweep.captionSized(lineKey.Key("title"), displayName, mobileToolTextSize, ui.ContentTransition{Animation: &morphAnim})
+				ui.Column().Key("title-box").Style(s.MinWidth(0), s.Shrink(1)).Children(func() {
+					sweep.captionSized(displayName, mobileToolTextSize, ui.ContentTransition{Animation: morphAnim})
 				})
 			}
 			if !liveStatus {
@@ -609,36 +765,51 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 				if liveProgress > 0 && liveState.started != nil && !liveState.started.IsZero() {
 					clockOpacity = max(0, (liveProgress-.45)/.55)
 				}
-				metaOpacity := float32(1)
-				if liveProgress > 0 {
-					metaOpacity = max(0, min(1, (.75-liveProgress)/.75))
-				}
 				if clockOpacity > 0 || status != "" || hasBody {
-					trailing := ui.Row(lineKey.Key("trailing-slot")).MinHeight(lineHeight).Shrink(0).AlignItems(ui.Baseline)
+					trailing := ui.Row().Key("trailing-slot").Style(s.MinHeight(lineHeight), s.NoShrink(true), s.Align(s.Baseline))
 					if clockOpacity > 0 {
 						clockFont := font
 						clockFont.Features = "tnum"
-						clockWidth, _ := ui.ShapeText(mobileElapsed(c.Now().Sub(*liveState.started).Milliseconds()), clockFont, 0).Size()
-						trailing.MinWidth(clockWidth + mobileToolSummaryGap)
+						clockWidth := ui.ShapeText(mobileElapsed(c.Now().Sub(*liveState.started).Milliseconds()), fontStyleAttr(clockFont), 0).Width
+						trailing.Style(s.MinWidth(clockWidth + mobileToolSummaryGap))
 					}
 					trailing.Children(func() {
 						if status != "" || hasBody {
-							meta := ui.Row(lineKey.Key("settled-meta")).Gap(mobileToolSummaryGap).Shrink(0).AlignItems(ui.Baseline).Opacity(metaOpacity)
+							meta := ui.Row().Key("settled-meta").Style(s.Gap(mobileToolSummaryGap), s.NoShrink(true), s.Align(s.Baseline), ui.LiveOpacity(func() float32 {
+								lp := liveState.liveAnim.Get()
+								if lp > 0 {
+									return max(0, min(1, (.75-lp)/.75))
+								}
+								return 1
+							}))
 							meta.Children(func() {
-								if status != "" {
-									oneLine(lineKey.Key("tool-outcome"), status, mobileToolTextSize, p.secondary).Font(font.Family).Shrink(0).FixedLineHeight(lineHeight).
-										ContentTransition(ui.ContentTransition{Animation: &mobileTitleMotion})
+								if curStatusMemo != nil {
+									ui.DynamicOn(curStatusMemo.Get, func(st string) {
+										if st != "" {
+											oneLine(st, mobileToolTextSize, mobilePalette.secondary).Style(s.Font(font.Family), s.NoShrink(true), s.FixedLineHeight(lineHeight)).
+												ContentTransition(ui.ContentTransition{Animation: mobileTitleMotion})
+										}
+									})
+								} else if status != "" {
+									oneLine(status, mobileToolTextSize, mobilePalette.secondary).Style(s.Font(font.Family), s.NoShrink(true), s.FixedLineHeight(lineHeight)).
+										ContentTransition(ui.ContentTransition{Animation: mobileTitleMotion})
 								}
 								if hasBody {
-									angle := -90 * (1 - mobileToolReveal(c, heading, visible, mark != nil))
-									paintMobileToolChevron(lineKey.Key("chevron"), summaryName, font, angle, sweep)
+									angle := -90 * (1 - mobileToolReveal(heading, visible, mark != nil))
+									paintMobileToolChevron(summaryName, font, angle, sweep)
 								}
 							})
 						}
 						if clockOpacity > 0 {
-							clockKey := lineKey.Key("elapsed")
-							slot := ui.Row(clockKey).Absolute().Left(0).Top(0).AlignItems(ui.Baseline).Opacity(clockOpacity)
-							slot.Children(func() { mobileClock(clockKey, *liveState.started, nil, font, sweep) })
+							ui.Row().Key("elapsed").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Align(s.Baseline), ui.LiveOpacity(func() float32 {
+								lp := liveState.liveAnim.Get()
+								if lp > 0 && liveState.started != nil && !liveState.started.IsZero() {
+									return max(0, (lp-.45)/.55)
+								}
+								return 0
+							})).Children(func() {
+								mobileClock(*liveState.started, nil, font, sweep)
+							})
 						}
 					})
 				}
@@ -647,20 +818,38 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 	})
 	bodyFont := font
 	bodyLineHeight := lineHeight
-	bodyKey := c.Key("body")
-	bodyFrame := ui.Column(bodyKey).FillWidth().Shrink(0).Clip()
+	bodyFrame := ui.Column().Key("body").Style(s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
 	bodyDur := mobileReasoningMorph
 	if mark != nil {
 		bodyDur = 0
 	}
-	if delta := conversationui.AnimatedContentHeight(bodyKey, bodyFrame, visible, visible, bodyDur, func() float32 {
-		ui.Column(bodyKey.Key("stack")).AlignSelf(ui.Stretch).MinWidth(0).Gap(7).Margin(0, 0, 0, mobileToolGlyphSlot/2).Padding(mobileToolRowGap, 0, 0, mobileToolGlyphSlot/2+6).BorderStartWidth(1).BorderColor(p.line).Children(func() {
-			if item.Text != "" {
-				row := bodyKey.Key("tool-summary")
-				block := ui.Column(row).FillWidth()
-				animateToolResultBlock(bodyKey, block)
+	bodyH := conversationui.AnimatedContentHeight(bodyFrame, openSig.Get, ui.Untrack(openSig.Get), bodyDur, func() {
+		ui.Column().Key("stack").Style(
+			s.AlignSelf(s.Stretch),
+			s.MinWidth(0),
+			s.Gap(7),
+			s.Margin(0, 0, 0, mobileToolGlyphSlot/2),
+			s.Padding(mobileToolRowGap, 0, 0, mobileToolGlyphSlot/2+6),
+			s.BorderWidth(s.Pad(0, 0, 0, 1).Logical()),
+			s.BorderColor(mobilePalette.line),
+		).Children(func() {
+			if curTextMemo != nil {
+				ui.DynamicOn(curTextMemo.Get, func(txt string) {
+					if txt == "" {
+						return
+					}
+					isLive := ui.Untrack(curLiveMemo.Get)
+					block := ui.Column().Key("tool-summary").Style(s.Width(s.Fill))
+					animateToolResultBlock(block)
+					block.Children(func() {
+						a.reasoningMarkdown(parent, session, &rs.presented, txt, isLive, fresh, p.secondary, bodyFont, bodyLineHeight, mark)
+					})
+				})
+			} else if item.Text != "" {
+				block := ui.Column().Key("tool-summary").Style(s.Width(s.Fill))
+				animateToolResultBlock(block)
 				block.Children(func() {
-					a.reasoningMarkdown(row, parent, session, &rs.presented, item.Text, live, fresh, p.secondary, bodyFont, bodyLineHeight, mark)
+					a.reasoningMarkdown(parent, session, &rs.presented, item.Text, live, fresh, p.secondary, bodyFont, bodyLineHeight, mark)
 				})
 			}
 			type fileKey struct {
@@ -669,11 +858,13 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 			}
 			files := make(map[string]int, len(item.Files))
 			for _, file := range item.Files {
-				row := bodyKey.Key(fileKey{file.Path, files[file.Path]})
+				fk := fileKey{file.Path, files[file.Path]}
 				files[file.Path]++
-				block := ui.Column(row)
-				animateToolResultBlock(bodyKey, block)
-				block.Children(func() { a.transcriptFile(row, file, false) })
+				block := ui.Column().Key(fk)
+				animateToolResultBlock(block)
+				block.Children(func() {
+					a.transcriptFile(file, false)
+				})
 			}
 			var nonTextParts []domain.ContentPart
 			var presentedParts []string
@@ -683,14 +874,13 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 						rs.partPresented = make(map[int]string)
 					}
 					prev := rs.partPresented[i]
-					row := bodyKey.Key(fmt.Sprintf("reasoning-part:%d", i))
-					block := ui.Column(row).FillWidth().Gap(3)
-					animateToolResultBlock(bodyKey, block)
+					block := ui.Column().Key(fmt.Sprintf("reasoning-part:%d", i)).Style(s.Width(s.Fill), s.Gap(3))
+					animateToolResultBlock(block)
 					block.Children(func() {
 						if part.Label != "" {
-							label(row, part.Label, captionTextSize, p.secondary).Selectable()
+							label(part.Label, captionTextSize, mobilePalette.secondary).Selectable()
 						}
-						a.reasoningMarkdown(row, parent, session, &prev, part.Text, live, fresh, p.secondary, bodyFont, bodyLineHeight, mark)
+						a.reasoningMarkdown(parent, session, &prev, part.Text, live, fresh, p.secondary, bodyFont, bodyLineHeight, mark)
 					})
 					rs.partPresented[i] = prev
 					if trimmed := strings.TrimSpace(prev); trimmed != "" {
@@ -703,23 +893,23 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 			if item.Text == "" && len(presentedParts) > 0 {
 				rs.presented = strings.Join(presentedParts, "\n\n")
 			}
-			a.contentParts(bodyKey, parent, session, nonTextParts)
+			a.contentParts(parent, session, nonTextParts)
 			if item.Truncated {
-				note := label(bodyKey.Key("tool-truncated"), "内容过长，已截断显示", captionTextSize, p.secondary)
-				animateToolResultBlock(bodyKey, note)
+				note := label("内容过长，已截断显示", captionTextSize, mobilePalette.secondary)
+				animateToolResultBlock(note)
 			}
 		})
-		return 0
-	}); delta != 0 && list != nil {
-		list.FollowAnimation = nil
-	}
-	if timeline != nil {
+	})
+	captureStandalone := func() {
+		if timeline == nil {
+			return
+		}
 		if snap, ok := timeline.standalone[item.ID]; ok {
-			bodyReported, bodyNatural, collapseStarted, collapseDuration := conversationui.ContentHeightCollapseState(bodyFrame)
+			bodyReported, bodyNatural, collapseStarted, collapseDuration := bodyH.CollapseState()
 			bodyFraction := float32(0)
 			if bodyNatural > 0 {
 				bodyFraction = min(1, max(0, bodyReported/bodyNatural))
-			} else if visible {
+			} else if ui.Untrack(openSig.Get) {
 				bodyFraction = 1
 			}
 			snap.openFraction = bodyFraction
@@ -729,17 +919,27 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 			snap.collapseDuration = collapseDuration
 			snap.capturedAt = c.Now()
 			snap.lineHeight = lineHeight
-			snap.wasOpen = visible || bodyReported > 0.5
+			snap.wasOpen = ui.Untrack(openSig.Get) || bodyReported > 0.5
 			timeline.standalone[item.ID] = snap
 		}
 	}
+	captureStandalone()
+	bodyFrame.DrawOver(func(_ *ui.Painter, _ ui.Rect) {
+		captureStandalone()
+	})
+	bodyH.OnDelta(func(delta float32) {
+		captureStandalone()
+		if delta != 0 && list != nil {
+			list.ClearFollowAnimation()
+		}
+	})
 }
 
 func isMobileInlineWait(item domain.Item) bool {
 	return item.Presentation == "wait" && item.Name != "Monitor"
 }
 
-func mobileToolStatus(item domain.Item, p colors) (string, ui.Color, bool) {
+func mobileToolStatus(item domain.Item, p colors) (string, s.Color, bool) {
 	if nonExec := mobileNonExecutionLabel(item.NonExecutionKind); nonExec != "" {
 		return nonExec, p.secondary, false
 	}
@@ -748,7 +948,7 @@ func mobileToolStatus(item domain.Item, p colors) (string, ui.Color, bool) {
 	}
 	switch item.Status {
 	case "", "completed":
-		return "", ui.Color{}, false
+		return "", s.Transparent, false
 	case "starting":
 		return "正在启动", p.secondary, false
 	case "running":
@@ -764,37 +964,38 @@ func mobileToolStatus(item domain.Item, p colors) (string, ui.Color, bool) {
 	case "unknown":
 		return "状态未知", p.secondary, false
 	default:
-		return "", ui.Color{}, false
+		return "", s.Transparent, false
 	}
 }
 
-func (a *mobileApp) toolItem(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Item, open *bool, mark *markdown.RangeDecoration, grouped bool, list *ui.ListState, anchors ...func()) ui.Element {
-	return a.toolItemWithTitle(c, parent, session, item, nil, open, mark, grouped, list, anchors...)
+func (a *mobileApp) toolItem(parent *mygo.Window, session domain.Session, item domain.Item, open *bool, mark *markdown.RangeDecoration, grouped bool, list *mobileTranscriptList, anchors ...func()) ui.Element {
+	return a.toolItemWithTitle(parent, session, item, nil, open, mark, grouped, list, anchors...)
 }
 
-func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Item, titleInfo *conversationui.ToolTitleInfo, open *bool, mark *markdown.RangeDecoration, grouped bool, list *ui.ListState, anchors ...func()) ui.Element {
+func (a *mobileApp) toolItemWithTitle(parent *mygo.Window, session domain.Session, item domain.Item, titleInfo *conversationui.ToolTitleInfo, open *bool, mark *markdown.RangeDecoration, grouped bool, list *mobileTranscriptList, anchors ...func()) ui.Element {
+	c := ui.Current()
 	if item.SystemNotice != nil {
-		row := ui.Column(c).FillWidth()
-		row.Children(func() { a.mobileSystemNoticeItem(c, item) })
+		row := ui.Column().Style(s.Width(s.Fill))
+		row.Children(func() { a.mobileSystemNoticeItem(item) })
 		return row
 	}
 	if item.AutoApprovalReview != nil {
-		row := ui.Column(c).FillWidth()
-		row.Children(func() { a.mobileAutoApprovalReviewCard(c, item) })
+		row := ui.Column().Style(s.Width(s.Fill))
+		row.Children(func() { a.mobileAutoApprovalReviewCard(item) })
 		return row
 	}
 	if item.PlanProposal != nil {
-		row := ui.Column(c).FillWidth()
-		row.Children(func() { a.mobileProposedPlanCard(c, parent, session, item, parent != nil) })
+		row := ui.Column().Style(s.Width(s.Fill))
+		row.Children(func() { a.mobileProposedPlanCard(parent, session, item, parent != nil) })
 		return row
 	}
 	if item.McpApp != nil && item.Kind != "tool" {
-		row := ui.Column(c).FillWidth()
-		row.Children(func() { a.mobileMcpAppSurfaceCard(c, item) })
+		row := ui.Column().Style(s.Width(s.Fill))
+		row.Children(func() { a.mobileMcpAppSurfaceCard(item) })
 		return row
 	}
 	item = conversationui.ToolForDisplay(conversationui.ReasoningForDisplay(item))
-	p := palette(c)
+	p := palette()
 	var info conversationui.ToolTitleInfo
 	if titleInfo != nil {
 		info = *titleInfo
@@ -821,10 +1022,10 @@ func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, sessio
 	if grouped {
 		size = mobileToolTextSize
 	}
-	font := mobileStatusFont(c, size)
+	font := mobileStatusFont(size)
 	lineHeight := mobileStatusLineHeight(font)
 	inlineWait := isMobileInlineWait(item)
-	status, statusColor, issue := mobileToolStatus(item, p)
+	status, statusColor, issue := mobileToolStatus(item, mobilePalette)
 	duration := ""
 	if inlineWait {
 		for _, part := range item.Parts {
@@ -842,170 +1043,191 @@ func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, sessio
 	hasBody := !inlineWait && (hasText || len(parts) != 0 || len(raw) != 0 || len(item.Files) != 0 ||
 		item.Cwd != "" || len(item.Locations) != 0 || len(item.SearchResults) != 0 || item.UserFeedback != "" ||
 		item.McpApp != nil || item.Truncated)
+	stateKey := session.ID + ":" + item.ID
 	if open == nil {
-		open = ui.Local(c.Root(), "tool:"+session.ID+":"+item.ID, func() bool {
-			return !item.Final && !a.model.Preferences.CollapseLatestTools
-		})
+		open = a.toolOpenStateFor("tool:"+stateKey, !item.Final && !a.model.Preferences.CollapseLatestTools)
 	}
-	compactWidth, _ := c.Size()
+	compactWidth := c.Size().Peek().Width
 	omitMeta := compactWidth > 0 && compactWidth < 430 && info.Target != ""
 	twoTone := item.Kind == "tool" && !inlineWait
-	verbColor := p.secondary
-	targetColor := p.ink
+	verbColor := mobilePalette.secondary
+	targetColor := mobilePalette.ink
 	if grouped {
-		targetColor = p.secondary
+		targetColor = mobilePalette.secondary
 	}
 	if twoTone {
-		verbColor = p.toolVerb
-		targetColor = p.toolTarget
+		verbColor = mobilePalette.toolVerb
+		targetColor = mobilePalette.toolTarget
 	}
 	var disclosureProgress float32
 	children := func() {
 		if !grouped {
-			mobileToolGlyph(c, symbol, name, font)
+			mobileToolGlyph(symbol, name, font)
 		}
 		var spans []ui.Span
+		singleColor := targetColor
+		hasCodeFont := false
 		if info.Verb != "" {
 			vColor := verbColor
 			if info.Target == "" {
 				vColor = targetColor
 			}
-			spans = append(spans, ui.Span{Text: info.Verb, Color: vColor})
+			singleColor = vColor
+			spans = append(spans, ui.Span{Text: info.Verb, Style: s.TextColor(vColor)})
 		}
 		if info.Verb != "" && info.Target != "" {
 			sep := info.Separator
 			if sep == "" {
 				sep = " "
 			}
-			spans = append(spans, ui.Span{Text: sep, Color: verbColor})
+			spans = append(spans, ui.Span{Text: sep, Style: s.TextColor(verbColor)})
 		}
 		if info.Target != "" {
-			targetSpan := ui.Span{Text: info.Target, Color: targetColor}
+			singleColor = targetColor
+			attr := s.TextColor(targetColor)
 			if twoTone && info.CodeTarget {
 				if cf := a.codeFont(); cf != "" {
-					targetSpan.Font = cf
+					attr = s.Of(attr, s.Font(cf))
+					hasCodeFont = true
 				}
 			}
-			spans = append(spans, targetSpan)
+			spans = append(spans, ui.Span{Text: info.Target, Style: attr})
 		}
 		if info.Meta != "" && !omitMeta {
 			prefix := " · "
 			if len(spans) == 0 {
 				prefix = ""
+				singleColor = verbColor
 			}
-			spans = append(spans, ui.Span{Text: prefix + info.Meta, Color: verbColor})
+			spans = append(spans, ui.Span{Text: prefix + info.Meta, Style: s.TextColor(verbColor)})
 		}
 		if len(spans) == 0 {
-			spans = []ui.Span{{Text: name, Color: targetColor}}
+			singleColor = targetColor
+			spans = []ui.Span{{Text: name, Style: s.TextColor(targetColor)}}
 		}
 		var title ui.Element
-		if len(spans) == 1 && spans[0].Font == "" {
-			title = label(c, spans[0].Text, size, spans[0].Color).Font(font.Family).FixedLineHeight(lineHeight).MinWidth(0).Shrink(1)
+		fontSizeFn := func() float32 { return size * c.Preferences().TextScale }
+		lineHeightFn := func() float32 { return max(20, 20*(size*c.Preferences().TextScale)/captionTextSize) }
+		if len(spans) == 1 && !hasCodeFont {
+			title = label(spans[0].Text, size, singleColor).Style(s.Font(font.Family), s.FixedLineHeight(lineHeightFn), s.MinWidth(0), s.Shrink(1))
 		} else {
-			title = ui.RichText(c, spans...).Font(font.Family).FontSize(font.Size).FixedLineHeight(lineHeight).TextColor(targetColor).MinWidth(0).Shrink(1)
+			title = ui.Spans(spans).Style(s.Font(font.Family), s.FontSize(fontSizeFn), s.FixedLineHeight(lineHeightFn), s.TextColor(targetColor), s.MinWidth(0), s.Shrink(1))
 		}
 		if duration != "" {
-			title.SingleLine().Ellipsis("…")
-			oneLine(c, duration, size, p.secondary).Shrink(0).FixedLineHeight(lineHeight)
+			title.Style(s.SingleLine(true), s.Ellipsis("…"))
+			oneLine(duration, size, mobilePalette.secondary).Style(s.NoShrink(true), s.FixedLineHeight(lineHeight))
 		} else if isCommand && info.Verb == "" && info.CodeTarget {
-			title.MaxLines(2).Ellipsis("…")
+			title.Style(s.MaxLines(2), s.Ellipsis("…"))
 		} else {
-			title.SingleLine().Ellipsis("…")
+			title.Style(s.SingleLine(true), s.Ellipsis("…"))
 		}
 		if status != "" && !(grouped && isCommand && !issue) {
-			oneLine(c.Key("tool-outcome"), status, size, statusColor).Shrink(0).FixedLineHeight(lineHeight).
-				Transition(mobileFeedbackFade(mobileReplyFade)).
-				ContentTransition(ui.ContentTransition{Animation: &mobileTitleMotion})
+			oneLine(status, size, statusColor).Style(
+				s.NoShrink(true),
+				s.FixedLineHeight(lineHeight),
+				mobileFeedbackFade(mobileReplyFade),
+			).ContentTransition(ui.ContentTransition{Animation: mobileTitleMotion})
 		}
 		if !inlineWait && item.Final && item.DurationMS != nil && *item.DurationMS > 0 {
 			if dur := mobileFormatCompactDuration(*item.DurationMS); dur != "" {
-				oneLine(c.Key("tool-duration"), dur, size, p.secondary).FontFeatures("tnum").Shrink(0).FixedLineHeight(lineHeight)
+				oneLine(dur, size, mobilePalette.secondary).Style(s.FontFeatures("tnum"), s.NoShrink(true), s.FixedLineHeight(lineHeight))
 			}
 		}
 		if hasBody {
 			if grouped {
-				paintMobileToolChevron(c.Key("chevron"), name, font, -90*(1-disclosureProgress), nil)
+				paintMobileToolChevron(name, font, -90*(1-disclosureProgress), nil)
 			} else {
-				transcriptSymbol(c.Key("chevron"), downSymbol, name, font, 12, p.secondary).Transform(ui.Rotation(-90 * (1 - disclosureProgress)))
+				transcriptSymbol(downSymbol, name, font, 12, mobilePalette.secondary).Style(s.Rotate(-90 * (1 - disclosureProgress)))
 			}
 		}
 	}
+	openSig := ui.NewSignal(*open)
 	var heading ui.Element
 	if hasBody {
-		value := status
-		disclosure := "已折叠"
-		if *open {
-			disclosure = "已展开"
+		valueFn := func() string {
+			disclosure := "已折叠"
+			if openSig.Get() {
+				disclosure = "已展开"
+			}
+			if status == "" {
+				return disclosure
+			}
+			return status + " · " + disclosure
 		}
-		if value == "" {
-			value = disclosure
-		} else {
-			value += " · " + disclosure
-		}
-		heading = ui.ButtonBase(c).MinHeight(mobileTapSize(c)).AlignSelf(ui.Start).Gap(6).AlignItems(ui.Baseline).
-			Role(ui.RoleButton).Label(name).Value(value).OnClick(func() {
+		heading = ui.ButtonBase().Style(s.MinHeight(mobileTapSize()), s.AlignSelf(s.Start), s.Gap(6), s.Align(s.Baseline)).
+			Role(ui.RoleButton).Label(name).Value(valueFn).OnClick(func() {
 			if len(anchors) > 0 {
 				anchors[0]()
 			}
 			*open = !*open
+			openSig.Set(*open)
 			if *open {
 				a.previewCommandOpened(session.ID, item.ID)
 			}
 		})
 	} else {
-		heading = ui.Row(c).MinHeight(28).Gap(6).AlignItems(ui.Baseline)
+		heading = ui.Row().Style(s.MinHeight(28), s.Gap(6), s.Align(s.Baseline))
 	}
 	if hasBody {
-		disclosureProgress = mobileToolReveal(c, heading, *open, mark != nil)
+		disclosureProgress = mobileToolReveal(heading, *open, mark != nil)
 	}
 	if grouped {
-		heading.MinHeight(lineHeight).AlignSelf(ui.Stretch).MarginStart(mobileToolTextColumn).AlignItems(ui.Baseline).Justify(ui.Start)
-		mobileToolGlyph(c.Key("timeline-icon"), symbol, name, font).Absolute().Left(mobileToolTimelineInset).Top(0)
+		heading.Style(
+			s.MinHeight(lineHeight),
+			s.AlignSelf(s.Stretch),
+			s.MarginStart(mobileToolTextColumn),
+			s.Align(s.Baseline),
+			s.Justify(s.Start),
+		)
+		mobileToolGlyph(symbol, name, font).Style(s.Position(s.Absolute), s.Left(mobileToolTimelineInset), s.Top(0))
 	}
 	var command *mobileCommandOutput
 	if isCommand {
-		command = ui.Local(heading, "command-output", func() mobileCommandOutput { return mobileCommandOutput{} })
+		command = a.commandOutputStateFor("command-output:" + stateKey)
 		if cmd != "" {
 			heading.ContextMenu(func(menu *ui.Menu) {
-				if menu.Item("复制命令").Chosen() {
-					copyTextWithFeedback(c, "copy-command", cmd, "已复制命令")
-				}
+				menu.Item("复制命令").OnClick(func() {
+					copyTextWithFeedback("copy-command", cmd, "已复制命令")
+				})
 			})
 		}
 		if !hasBody || !*open {
-			command.render(c, item, false, nil, name, a.codeFont())
+			command.render(item, false, nil, name, a.codeFont())
 		}
 	}
 	heading.Children(children)
-	visible := hasBody && *open
-	var rawHeightDelta float32
-	build := func(c *ui.Context) {
-		rawHeightDelta = 0
-		block := ui.Column(c).FillWidth().Gap(8)
+	build := func() {
+		scale := ui.Untrack(ui.Current().Preferences).TextScale
+		block := ui.Column().Key("result").Style(s.Width(s.Fill), s.Gap(8))
 		if grouped {
-			block.Padding(8, 0, 0, mobileToolTextColumn)
+			block.Style(s.Padding(8, 0, 0, mobileToolTextColumn))
 		} else if isCommand {
-			block.Padding(8, 0, 0, 0)
+			block.Style(s.Padding(8, 0, 0, 0))
 		} else {
-			block.Padding(4, 0, 8, 10).BorderStartWidth(1).BorderColor(p.line)
+			block.Style(
+				s.Padding(4, 0, 8, 10),
+				s.BorderWidth(s.Pad(0, 0, 0, 1).Logical()),
+				s.BorderColor(mobilePalette.line),
+			)
 		}
 		block.Children(func() {
-			a.mobileToolMetadata(c, item)
+			a.mobileToolMetadata(item)
 			reasoning := domain.ReasoningSummary(item)
-			bodyFont := mobileStatusFont(c, captionTextSize)
+			bodyFont := mobileStatusFont(captionTextSize)
 			bodyLineHeight := mobileStatusLineHeight(bodyFont)
 			if command != nil {
-				command.render(c.Key("command-output"), item, true, mark, name, a.codeFont())
+				command.render(item, true, mark, name, a.codeFont())
 			} else if text != "" {
-				row := c.Key("tool-summary")
-				block := ui.Column(row).FillWidth()
-				animateToolResultBlock(c, block)
+				inner := ui.Column().Key("tool-summary").Style(s.Width(s.Fill))
+				animateToolResultBlock(inner)
 				if reasoning {
-					block.Children(func() {
-						a.reasoningMarkdown(row, parent, session, nil, text, false, false, p.secondary, bodyFont, bodyLineHeight, mark)
+					inner.Children(func() {
+						a.reasoningMarkdown(parent, session, nil, text, false, false, p.secondary, bodyFont, bodyLineHeight, mark)
 					})
 				} else {
-					block.Children(func() { toolResultText(row, text, mark) })
+					inner.Children(func() {
+						toolResultText(text, mark)
+					})
 				}
 			}
 			type fileKey struct {
@@ -1014,278 +1236,216 @@ func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, sessio
 			}
 			files := make(map[string]int, len(item.Files))
 			for _, file := range item.Files {
-				row := c.Key(fileKey{file.Path, files[file.Path]})
+				fk := fileKey{file.Path, files[file.Path]}
 				files[file.Path]++
-				block := ui.Column(row)
-				animateToolResultBlock(c, block)
-				block.Children(func() { a.transcriptFile(row, file, inlineFile != "") })
+				inner := ui.Column().Key(fk)
+				animateToolResultBlock(inner)
+				inner.Children(func() {
+					a.transcriptFile(file, inlineFile != "")
+				})
 			}
 			if reasoning {
 				var nonTextParts []domain.ContentPart
 				for i, part := range parts {
 					if part.Attachment == nil && (part.Kind == "" || part.Kind == "text") && part.Text != "" {
-						row := c.Key(fmt.Sprintf("reasoning-part:%d", i))
-						block := ui.Column(row).FillWidth().Gap(4)
-						animateToolResultBlock(c, block)
-						block.Children(func() {
+						inner := ui.Column().Key(fmt.Sprintf("reasoning-part:%d", i)).Style(s.Width(s.Fill), s.Gap(4))
+						animateToolResultBlock(inner)
+						inner.Children(func() {
 							if part.Label != "" {
-								label(row, part.Label, mobileToolTextSize, p.secondary).FixedLineHeight(18 * c.Preferences().TextScale).Selectable()
+								label(part.Label, mobileToolTextSize, mobilePalette.secondary).Style(s.FixedLineHeight(18 * scale)).Selectable()
 							}
-							a.reasoningMarkdown(row, parent, session, nil, part.Text, false, false, p.secondary, bodyFont, bodyLineHeight, mark)
+							a.reasoningMarkdown(parent, session, nil, part.Text, false, false, p.secondary, bodyFont, bodyLineHeight, mark)
 						})
 					} else {
 						nonTextParts = append(nonTextParts, part)
 					}
 				}
-				a.contentParts(c, parent, session, nonTextParts)
+				a.contentParts(parent, session, nonTextParts)
 			} else {
-				a.contentParts(c, parent, session, parts)
+				a.contentParts(parent, session, parts)
 			}
 			if len(raw) != 0 {
-				rawContext := c.Key("raw-tool-result")
-				rawPanel := ui.Column(rawContext).FillWidth()
-				expanded := ui.Local(rawPanel, "expanded", func() bool { return false })
-				rawPanel.Children(func() {
+				expandedSig := ui.NewSignal(false)
+				ui.Column().Key("raw-tool-result").Style(s.Width(s.Fill)).Children(func() {
 					const title = "查看原始结果"
-					button := transcriptDisclosure(mobileButton(rawContext.Key("disclosure"), title, func() {
-						*expanded = !*expanded
-					})).AlignItems(ui.Baseline).Gap(6).Expanded(*expanded)
+					button := transcriptDisclosure(mobileButton(title, func() {
+						expandedSig.Set(!expandedSig.Peek())
+					})).Style(s.Align(s.Baseline), s.Gap(6)).Expanded(expandedSig.Get)
 					if grouped {
-						button.MinHeight(lineHeight)
+						button.Style(s.MinHeight(lineHeight))
 					}
-					progress := mobileToolReveal(rawContext, button, *expanded, mark != nil)
 					button.Children(func() {
-						label(rawContext, title, size, p.secondary).FixedLineHeight(lineHeight)
-						paintMobileToolChevron(rawContext.Key("chevron"), title, font, -90*(1-progress), nil)
+						label(title, size, mobilePalette.secondary).Style(s.FixedLineHeight(lineHeight))
+						ui.Dynamic(func() {
+							progress := mobileToolReveal(button, expandedSig.Get(), mark != nil)
+							paintMobileToolChevron(title, font, -90*(1-progress), nil)
+						})
 					})
-					rawHeightDelta = toolResultPanel(rawContext.Key("body"), *expanded, mark != nil, nil, func(body *ui.Context) {
-						a.contentParts(body, parent, session, raw)
-					})
+					toolResultPanelReactive(expandedSig.Get, mark != nil, func() {
+						a.contentParts(parent, session, raw)
+					}, list)
 				})
 			}
 			if item.Truncated {
-				note := label(c.Key("tool-truncated"), "内容过长，已截断显示", size, p.secondary)
-				animateToolResultBlock(c, note)
+				note := label("内容过长，已截断显示", size, mobilePalette.secondary)
+				animateToolResultBlock(note)
 			}
 		})
 	}
-	body := c.Key(toolResultBodyKey(item.ID))
+	visibleFn := func() bool { return hasBody && (openSig.Get() || mark != nil) }
 	if grouped && hasBody {
-		frame := ui.Column(body).FillWidth().Shrink(0).Clip()
-		if delta := conversationui.AnimatedContentHeight(body, frame, visible, visible, mobileToolDisclosureDuration, func() float32 {
-			build(body.Key("result"))
-			return rawHeightDelta
-		}); delta != 0 && list != nil {
-			list.FollowAnimation = nil
-		}
+		frame := ui.Column().Key(toolResultBodyKey(item.ID)).Style(s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
+		h := conversationui.AnimatedContentHeight(frame, visibleFn, ui.Untrack(visibleFn), mobileToolDisclosureDuration, build)
+		h.OnDelta(func(delta float32) {
+			if delta != 0 && list != nil {
+				list.ClearFollowAnimation()
+			}
+		})
 		return heading
 	}
-	if delta := toolResultPanel(body, visible, mark != nil, nil, build); delta != 0 && list != nil {
-		list.FollowAnimation = nil
-	}
+	toolResultPanelReactive(visibleFn, mark != nil, build, list)
 	return heading
 }
 
 // Resize the measured list content so the following rows move with it.
 // The intrinsic stack stays at full width inside the growing clip.
-func toolResultPanel(c *ui.Context, visible, immediate bool, progress *float32, build func(*ui.Context), viewport ...float32) float32 {
-	frame := ui.Column(c).FillWidth().Shrink(0).Clip()
-	type measurement struct {
-		width, height float32
-		baseline      bool
-		probing       bool
+func toolResultPanelReactive(visible func() bool, immediate bool, build func(), list *mobileTranscriptList) *conversationui.ContentHeight {
+	frame := ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
+	dur := mobileToolDisclosureDuration
+	if immediate {
+		dur = 0
 	}
-	size := ui.Local(frame, "tool-result-panel", func() measurement { return measurement{baseline: visible} })
-	previous := ui.Local(frame, "reported-height", func() float32 { return -1 })
-	target := float32(0)
-	if visible || progress != nil {
-		target = size.height
-	}
-	shown := target
-	if immediate || c.Preferences().ReduceMotion || progress != nil && *progress < 1 {
-		frame.Jump("height", target)
-	} else {
-		shown = frame.AnimateTo("height", target, ui.Animation{Duration: mobileToolDisclosureDuration})
-	}
-	if progress != nil {
-		if len(viewport) > 0 && viewport[0] > 0 && *progress < 1 {
-			shown = min(shown, viewport[0])
-		}
-		shown *= *progress
-	}
-	// While fully open the group takes the real height of its animated
-	// children. The parent only owns clipping during group disclosure.
-	naturalFlow := progress != nil && visible && *progress >= 1
-	if !naturalFlow && (!visible || size.height > 0 || !size.baseline) {
-		frame.Height(shown)
-	}
-	if !visible && shown <= 0 {
-		size.probing = false
-		delta := float32(0)
-		if *previous > 0 {
-			delta = -*previous
-		}
-		*previous = 0
-		return delta
-	}
-	frame.Children(func() {
-		body := c.Key("measured")
-		content := ui.Column(body).FillWidth().Shrink(0).Disabled(!visible).DimDisabled(false)
-		if !naturalFlow && (size.height > 0 || !size.baseline) {
-			content.Absolute().Left(0).Right(0).Top(0)
-		}
-		invalidate := c.Services().Invalidate
-		measure := func(r ui.Rect) {
-			if r.H <= 0 || r.W <= 0 {
-				return
+	h := conversationui.AnimatedContentHeight(frame, visible, ui.Untrack(visible), dur, build)
+	if list != nil {
+		h.OnDelta(func(delta float32) {
+			if delta != 0 {
+				list.ClearFollowAnimation()
 			}
-			size.probing = false
-			resized := size.width != 0 && math.Abs(float64(size.width-r.W)) > .5
-			if resized || size.height == 0 && size.baseline {
-				frame.Jump("height", r.H)
-			}
-			if resized || math.Abs(float64(size.height-r.H)) > .5 {
-				size.width, size.height = r.W, r.H
-				invalidate()
-			}
-		}
-		content.DrawOver(func(_ *ui.Painter, r ui.Rect) { measure(r) })
-		content.Children(func() { build(body) })
-		if size.height == 0 && !size.baseline {
-			// A zero-height clip has layout bounds before it starts painting.
-			// Probe at most one frame when empty so zero-height content does not spin.
-			measure(content.LayoutBounds())
-			if size.height > 0 {
-				size.probing = false
-				c.AnimationFrame()
-			} else if !size.probing {
-				size.probing = true
-				c.AnimationFrame()
-			} else {
-				size.probing = false
-			}
-		} else {
-			size.probing = false
-		}
-	})
-	delta := float32(0)
-	if size.height > 0 {
-		if *previous >= 0 {
-			delta = shown - *previous
-		}
-		*previous = shown
+		})
 	}
-	return delta
+	return h
 }
 
-func (a *mobileApp) transcriptFile(c *ui.Context, file domain.FileChange, inlineName bool) {
-	p := palette(c)
+func toolResultPanel(visible, immediate bool, _ *float32, build func(), _ ...float32) float32 {
+	h := toolResultPanelReactive(func() bool { return visible }, immediate, build, nil)
+	shown, _, _, _ := h.CollapseState()
+	return shown
+}
+
+func (a *mobileApp) transcriptFile(file domain.FileChange, inlineName bool) {
 	kind := map[string]string{"add": "新增", "delete": "删除", "update": "修改"}[file.Kind]
 	if file.Destination != "" {
 		kind = "移动"
 	}
-	section := ui.Column(c).Gap(4)
+	section := ui.Column().Style(s.Gap(4))
 	section.Children(func() {
 		if !inlineName {
-			ui.Row(c).Gap(8).AlignItems(ui.Baseline).Children(func() {
-				label(c, file.Path, captionTextSize, p.ink).Font("monospace").MinWidth(0).Grow(1).Selectable()
+			ui.Row().Style(s.Gap(8), s.Align(s.Baseline)).Children(func() {
+				label(file.Path, captionTextSize, mobilePalette.ink).Style(s.Font("monospace"), s.MinWidth(0), s.Grow(1)).Selectable()
 				if kind != "" {
-					label(c, kind, captionTextSize, p.secondary).Shrink(0)
+					label(kind, captionTextSize, mobilePalette.secondary).Style(s.NoShrink(true))
 				}
 			})
 		}
 		if file.Destination != "" {
-			label(c, file.Destination, captionTextSize, p.secondary).Font("monospace").Selectable()
+			label(file.Destination, captionTextSize, mobilePalette.secondary).Style(s.Font("monospace")).Selectable()
 		}
-		a.transcriptPatch(c.Key("file-patch"), file)
+		a.transcriptPatch(file)
 	})
 }
 
-func (a *mobileApp) transcriptPatch(c *ui.Context, file domain.FileChange) {
+func (a *mobileApp) transcriptPatch(file domain.FileChange) {
+	c := ui.Current()
 	if file.Patch == "" {
 		return
 	}
-	p := palette(c)
-	section := ui.Column(c)
+	section := ui.Column()
 	section.Children(func() {
-		type patchView struct {
-			source, kind string
-			diff         editor.DiffState
-			height       float32
-			measured     bool
-			expanded     bool
-		}
-		patch := ui.Local(section, "patch", func() patchView { return patchView{} })
-		if patch.source != file.Patch || patch.kind != file.Kind {
-			patch.source, patch.kind = file.Patch, file.Kind
-			patch.diff = editor.DiffState{Layout: editor.DiffUnified, Wrap: true, TextSelection: true}
-			patch.height, patch.measured, patch.expanded = 0, false, false
-			switch file.Kind {
-			case "add":
-				patch.diff.Old, patch.diff.New = editor.NewBuffer(""), editor.NewBuffer(file.Patch)
-			case "delete":
-				patch.diff.Old, patch.diff.New = editor.NewBuffer(file.Patch), editor.NewBuffer("")
-			default:
-				if patches, err := editor.ParsePatch(file.Patch); err == nil && len(patches) != 0 && len(patches[0].Hunks) != 0 {
-					patches[0].OldName, patches[0].NewName = file.Path, file.Path
-					patch.diff.SetPatch(patches[0])
-				}
+		diff := &editor.DiffState{Layout: editor.DiffUnified, Wrap: true, TextSelection: true}
+		switch file.Kind {
+		case "add":
+			diff.Old, diff.New = editor.NewBuffer(""), editor.NewBuffer(file.Patch)
+		case "delete":
+			diff.Old, diff.New = editor.NewBuffer(file.Patch), editor.NewBuffer("")
+		default:
+			if patches, err := editor.ParsePatch(file.Patch); err == nil && len(patches) != 0 && len(patches[0].Hunks) != 0 {
+				patches[0].OldName, patches[0].NewName = file.Path, file.Path
+				diff.SetPatch(patches[0])
 			}
 		}
-		diff := &patch.diff
 		if diff.Old == nil || diff.New == nil {
-			a.codeResult(c, file.Patch)
+			a.codeResult(file.Patch)
 			return
 		}
-		diff.Theme = editor.DefaultTheme(c.Theme())
-		diff.Theme.Background, diff.Theme.Text = p.inset, p.ink
-		diff.Theme.Added, diff.Theme.Deleted = p.active, p.diffRemoved
-		diff.Theme.AddedBackground, diff.Theme.DeletedBackground = p.diffAddedFill, p.diffRemovedFill
-		diff.Font = ui.Font{Family: a.codeFont(), Size: captionTextSize * c.Preferences().TextScale}
+		applyTheme := func() {
+			p := palette()
+			diff.Theme = editor.DefaultTheme(c.Theme())
+			diff.Theme.Background, diff.Theme.Text = p.inset, p.ink
+			diff.Theme.Added, diff.Theme.Deleted = p.active, p.diffRemoved
+			diff.Theme.AddedBackground, diff.Theme.DeletedBackground = p.diffAddedFill, p.diffRemovedFill
+			diff.Font = editor.Font{Family: a.codeFont(), Size: captionTextSize * c.Preferences().TextScale}
+			diff.Refresh()
+		}
+		applyTheme()
+		ui.Watch(a.signals().appearanceSig.Get, func(_, _ mobileAppearanceSnap) {
+			applyTheme()
+		})
 		const maxCollapsedHeight = 200
 		const maxExpandedHeight = 640
-		if patch.height == 0 {
-			_, deleted := diff.Stats()
-			patch.height = max(24, float32(diff.New.LineCount()+deleted+1)*20)
+		_, deleted := diff.Stats()
+		initialHeight := max(float32(24), float32(diff.New.LineCount()+deleted+1)*20)
+		heightSig := ui.NewSignal(initialHeight)
+		expandedSig := ui.NewSignal(false)
+		measured := false
+		targetHeight := func() float32 {
+			limit := float32(maxCollapsedHeight)
+			if expandedSig.Get() {
+				limit = maxExpandedHeight
+			}
+			return min(limit, heightSig.Get())
 		}
-		limit := float32(maxCollapsedHeight)
-		if patch.expanded {
-			limit = maxExpandedHeight
-		}
-		targetHeight := min(limit, patch.height)
-		patchContainer := ui.Column(c.Key("patch-diff-box")).FillWidth().Clip()
-		var displayHeight float32
-		if c.Preferences().ReduceMotion || !patch.measured {
-			displayHeight = patchContainer.Jump("patch-height", targetHeight)
-		} else {
-			displayHeight = patchContainer.AnimateTo("patch-height", targetHeight, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
-		}
-		invalidate := c.Services().Invalidate
-		patchContainer.Height(displayHeight).Children(func() {
-			editor.DiffView(c, diff).FillWidth().Height(displayHeight).Label("文件补丁：" + file.Path).
+		heightAnim := ui.NewAnimated(min(float32(maxCollapsedHeight), initialHeight), ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
+		ui.Watch(targetHeight, func(next, _ float32) {
+			if ui.Untrack(c.Preferences).ReduceMotion || !measured {
+				heightAnim.Jump(next)
+			} else {
+				heightAnim.Animate(next, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
+			}
+		})
+		patchContainer := ui.Column().Key("patch-diff-box").Style(
+			s.Width(s.Fill),
+			s.Overflow(s.Clip),
+			s.Height(func() s.Length { return s.Px(heightAnim.Get()) }),
+		)
+		post := c.Post
+		patchContainer.Children(func() {
+			editor.DiffView(diff).Style(
+				s.Width(s.Fill),
+				s.Height(func() s.Length { return s.Px(heightAnim.Get()) }),
+			).Label("文件补丁：" + file.Path).
 				DrawOver(func(_ *ui.Painter, _ ui.Rect) {
-					if patch.measured {
+					if measured {
 						return
 					}
-					if measured := diff.ContentHeight(); measured > 0 {
-						patch.measured = true
-						next := max(24, measured)
-						if math.Abs(float64(next-patch.height)) > 2 {
-							patch.height = next
-							invalidate()
+					if m := diff.ContentHeight(); m > 0 {
+						measured = true
+						next := max(float32(24), m)
+						if math.Abs(float64(next-heightSig.Peek())) > 2 {
+							post(func() { heightSig.Set(next) })
 						}
 					}
 				})
 		})
-		if patch.height > maxCollapsedHeight+4 {
-			toggle := "展开完整补丁"
-			if patch.expanded {
-				toggle = "收起补丁"
-			}
-			action(c.Key("toggle-patch"), toggle, func() {
-				patch.expanded = !patch.expanded
-				invalidate()
-			}).AlignSelf(ui.Start).PaddingX(0)
-		}
+		ui.Show(func() bool { return heightSig.Get() > maxCollapsedHeight+4 }, func() {
+			ui.Dynamic(func() {
+				toggle := "展开完整补丁"
+				if expandedSig.Get() {
+					toggle = "收起补丁"
+				}
+				action(toggle, func() {
+					expandedSig.Set(!expandedSig.Peek())
+				}).Style(s.AlignSelf(s.Start), s.Padding(0, 0, 0, 0))
+			})
+		})
 	})
 }

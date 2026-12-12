@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -197,27 +198,27 @@ func (a *mobileApp) sendSessionReload(state *mobileSessionReload, query bool) {
 	a.refresh()
 }
 
-func (a *mobileApp) sessionReloadRow(c *ui.Context, s domain.Session) {
+func (a *mobileApp) sessionReloadRow(s domain.Session) {
 	reason := a.reloadReason(s)
 	state := a.sessionReload(s)
 	pending := state != nil && state.intent.Request.OperationID != ""
 	if pending {
 		reason = ""
 	}
-	mobileDetailRow(c.Key("reload"), "重新加载", reason, "", terminalSymbol, nil, nil).
+	mobileDetailRow("重新加载", reason, "", terminalSymbol, nil, nil).Key("session-reload").
 		Role(ui.RoleButton).Label("重新加载").OnClick(func() { a.beginSessionReload(s.ID) }).Disabled(pending || reason != "").Value(reason)
 	if state == nil || state.message == "" {
 		return
 	}
-	p := palette(c)
-	ui.Column(c.Key("reload-feedback")).Padding(0, 0, 0, 30).Gap(1).Transition(mobilePanelTransition).Children(func() {
+	p := mobilePalette
+	ui.Column().Key("reload-feedback").Style(style.Padding(0, 0, 0, 30), style.Gap(1), mobilePanelStyle).Children(func() {
 		color := p.secondary
 		if state.failed {
 			color = p.warning
 		}
-		label(c.Key("status"), state.message, captionTextSize, color).Padding(6, 0)
+		label(state.message, captionTextSize, color).Key("reload-message").Style(style.Padding(6, 0))
 		if pending && !state.busy {
-			action(c.Key("receipt"), "核对重新加载结果", func() { a.querySessionReload(s.ID) }).AlignSelf(ui.Start).PaddingX(0).
+			action("核对重新加载结果", func() { a.querySessionReload(s.ID) }).Key("reload-verify").Style(style.AlignSelf(style.Start), style.Padding(0, 0, 0, 0)).
 				Disabled(!a.model.Connected || a.model.WorkerMinor < protocol.SessionReloadMinor || a.reloadStorageError != "")
 		}
 	})

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
@@ -29,12 +30,14 @@ func (s *mobileToolServices) startAuthorization(a *mobileApp, w *mygo.Window, se
 	s.sendAuthorization(a, w, "start")
 }
 
-func (s *mobileToolServices) pollAuthorization(a *mobileApp, c *ui.Context, w *mygo.Window) {
+func (s *mobileToolServices) pollAuthorization(a *mobileApp, w *mygo.Window) {
+	c := ui.Current()
 	if a.preview || !s.authorizationActive() || !s.loaded || s.authRequest.busy {
 		return
 	}
 	if delay := s.nextAuth.Sub(c.Now()); delay > 0 {
-		c.After(delay)
+		cancel := c.After(delay, func() { s.bump() })
+		ui.OnCleanup(cancel)
 		return
 	}
 	s.sendAuthorization(a, w, "status")
@@ -59,7 +62,7 @@ func (s *mobileToolServices) sendAuthorization(a *mobileApp, w *mygo.Window, act
 			}
 		}
 		s.catalog.Authorization = &expected
-		w.Invalidate()
+		s.bump()
 		return
 	}
 	epoch := s.epoch
@@ -78,37 +81,38 @@ func (s *mobileToolServices) sendAuthorization(a *mobileApp, w *mygo.Window, act
 		if status.Phase == domain.SignInCompleted {
 			s.load(a, w, s.catalog.CanRefresh)
 		}
+		s.bump()
 		return nil
 	}))
 }
 
-func (s *mobileToolServices) authorizationView(a *mobileApp, c *ui.Context, w *mygo.Window, status *domain.ToolServiceAuthorization) {
-	ui.Column(c.Key("mcp-authorization")).Padding(4, 0, 6).Transition(mobilePanelTransition).Children(func() {
+func (s *mobileToolServices) authorizationView(a *mobileApp, w *mygo.Window, status *domain.ToolServiceAuthorization) {
+	ui.Column().Key("mcp-authorization").Style(style.Padding(4, 0, 6, 0), mobilePanelStyle).Children(func() {
 		if status.Phase.Active() {
 			message := "正在准备 MCP 授权…"
 			if status.Phase == domain.SignInWaiting {
 				message = "等待浏览器授权"
 			}
-			mobileMessage(c, message)
+			mobileMessage(message)
 			if s.opening {
-				ui.Row(c.Key("mcp-auth-opening")).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(8).Padding(2, 0).Children(func() {
-					ui.Spinner(c).Size(15, 15).TextColor(palette(c).secondary)
-					label(c, "正在建立授权回调通道…", captionTextSize, palette(c).secondary).Role(ui.RoleStatus)
+				ui.Row().Key("mcp-auth-opening").Style(style.MinHeight(mobileTapSize()), style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
+					ui.Spinner().Style(style.Width(15), style.Height(15), style.TextColor(mobilePalette.secondary))
+					label("正在建立授权回调通道…", captionTextSize, mobilePalette.secondary).Role(ui.RoleStatus)
 				})
 			}
-			ui.Row(c).Wrap().Gap(8).Children(func() {
+			ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
 				if status.Phase == domain.SignInWaiting && domain.ValidAuthorizationURL(status.Challenge.URL) {
-					secondaryAction(c, "打开 MCP 授权页", func() { s.openAuthorization(a, w, *status) }).
+					secondaryAction("打开 MCP 授权页", func() { s.openAuthorization(a, w, *status) }).
 						Disabled(s.opening || !s.available(a, w))
 				}
-				action(c, "检查 MCP 授权结果", func() { s.sendAuthorization(a, w, "status") }).
+				action("检查 MCP 授权结果", func() { s.sendAuthorization(a, w, "status") }).
 					Disabled(s.authRequest.busy || !s.available(a, w))
 			})
 		}
 		if status.Message != "" {
-			mobileMessage(c, status.Message)
+			mobileMessage(status.Message)
 		}
-		s.authRequest.status(c)
+		s.authRequest.status()
 	})
 }
 
@@ -145,7 +149,7 @@ func (s *mobileToolServices) openAuthorization(a *mobileApp, w *mygo.Window, sta
 		a.callUIKit("openAgentAuthorization", map[string]any{"window": w.NativeHandle(), "url": address}, func(err error) {
 			if err != nil && current() {
 				s.authRequest.err = "无法打开授权页，请重试"
-				w.Invalidate()
+				s.authRequest.bump()
 			}
 		})
 	}
@@ -189,6 +193,7 @@ func (s *mobileToolServices) openAuthorization(a *mobileApp, w *mygo.Window, sta
 	s.closeForward()
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	s.opening, s.stopForward, s.authRequest.err = true, cancel, ""
+	s.bump()
 	route := a.routeDial()
 	go func() {
 		var forwardErr error
@@ -217,7 +222,7 @@ func (s *mobileToolServices) openAuthorization(a *mobileApp, w *mygo.Window, sta
 				s.opening, s.forwardRoute = false, routeID
 				open()
 			}
-			w.Invalidate()
+			s.bump()
 		})
 	}()
 }

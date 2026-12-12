@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/crypto/ssh"
 
@@ -22,13 +23,13 @@ func (a *mobileApp) runWorkerSetup(w *mygo.Window, endpoint mobileclient.Endpoin
 	signer, err := a.identity()
 	if err != nil {
 		req.err = err.Error()
-		w.Invalidate()
+		req.bump()
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	route := a.routeDial()
 	req.busy, req.err = true, ""
-	w.Invalidate()
+	req.bump()
 	go func() {
 		defer cancel()
 		enrolling := password != ""
@@ -63,7 +64,7 @@ func (a *mobileApp) runWorkerSetup(w *mygo.Window, endpoint mobileclient.Endpoin
 			default:
 				req.err = err.Error()
 			}
-			w.Invalidate()
+			req.bump()
 		})
 	}()
 	return cancel
@@ -78,78 +79,88 @@ func (a *mobileApp) openSSHCredentials(parent *mygo.Window, endpoint mobileclien
 	var w *mygo.Window
 	var stop context.CancelFunc
 	req := mobileRequest{}
-	password, usePassword := "", false
+	passwordSig := ui.NewSignal("")
+	usePasswordSig := ui.NewSignal(false)
 	submit := func() {
-		if req.busy || usePassword && password == "" {
+		if req.busy || usePasswordSig.Peek() && passwordSig.Peek() == "" {
 			return
 		}
 		if a.preview {
 			a.openVerifiedWorker(w, endpoint, nil)
 			return
 		}
-		secret := password
-		password = ""
+		secret := passwordSig.Peek()
+		passwordSig.Set("")
 		stop = a.runWorkerSetup(w, endpoint, secret, &req, func(verified mobileclient.Endpoint, info *transport.WorkerInfo) {
 			a.openVerifiedWorker(w, verified, info)
 		})
 	}
-	w = a.page("SSH 凭据", func(c *ui.Context) {
-		mobilePageWithFooter(c, func() {
-			p := palette(c)
+	w = a.page("SSH 凭据", func() {
+		mobilePageWithFooter(func() {
 			host, port, _ := net.SplitHostPort(endpoint.Address)
 			address := host
 			if host != name {
 				address = name + " · " + host
 			}
-			mobilePageContext(c, address, endpoint.User, "端口 "+port)
-			mobileSection(c, "主机身份")
-			mobileDetailRow(c, keyType, "已核对主机公钥指纹", keyType, verifiedHostSymbol, nil,
-				func() { label(c, "一致", captionTextSize, p.active) })
-			mobileGroupHeading(c, "身份验证")
-			mobileRow(c, "方式", "", "Shioji 专用密钥", nil, nil)
+			mobilePageContext(address, endpoint.User, "端口 "+port)
+			mobileSection("主机身份")
+			mobileDetailRow(keyType, "已核对主机公钥指纹", keyType, verifiedHostSymbol, nil,
+				func() { label("一致", captionTextSize, mobilePalette.active) })
+			mobileGroupHeading("身份验证")
+			mobileRow("方式", "", "Shioji 专用密钥", nil, nil)
 			node := "shioji-iphone"
 			if isTablet() {
 				node = "shioji-ipad"
 			}
-			mobileRow(c, "此设备的 SSH 公钥", node+" · ED25519", "", keySymbol, func() {
+			mobileRow("此设备的 SSH 公钥", node+" · ED25519", "", keySymbol, func() {
 				if a.preview {
 					return
 				}
 				key, err := a.identity()
 				if err != nil {
 					req.err = err.Error()
+					req.bump()
 					return
 				}
-				copyTextWithFeedback(c, "copy-ssh-pubkey", strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key.PublicKey())))+" Shioji-Mobile", "已复制 SSH 公钥")
+				copyTextWithFeedback("copy-ssh-pubkey", strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key.PublicKey())))+" Shioji-Mobile", "已复制 SSH 公钥")
 			})
-			if usePassword {
-				formRow(c, "SSH 帐户密码", func() {
-					formInput(c, "SSH 帐户密码", "目标 Mac 的登录密码", &password).Password().
-						Capitalize(ui.CapitalizeNone).Autocorrect(false).ReturnKey(ui.ReturnGo).OnSubmit(submit).Disabled(req.busy)
+			ui.Show(usePasswordSig.Get, func() {
+				formRow("SSH 帐户密码", func() {
+					formInput("SSH 帐户密码", "目标 Mac 的登录密码", passwordSig).Password(true).
+						Capitalize(ui.CapitalizeNone).Autocorrect(false).ReturnKey(ui.ReturnGo).OnSubmit(submit).
+						Disabled(func() bool { req.signal().Get(); return req.busy })
 				})
-				label(c, "密码仅用于在目标 Mac 上授权此公钥，后续使用公钥登录。", 13, p.secondary).Padding(8, 0)
-			} else {
-				label(c, "可复制公钥到目标 Mac 手动授权，或用 SSH 帐户密码授权。", 13, p.secondary).Padding(8, 0)
-			}
-			req.status(c)
+				label("密码仅用于在目标 Mac 上授权此公钥，后续使用公钥登录。", 13, mobilePalette.secondary).Style(s.Padding(8, 0))
+			}, func() {
+				label("可复制公钥到目标 Mac 手动授权，或用 SSH 帐户密码授权。", 13, mobilePalette.secondary).Style(s.Padding(8, 0))
+			})
+			req.status()
 		}, func() {
-			ui.Column(c).Gap(8).Children(func() {
-				if usePassword {
-					primaryAction(c, "授权公钥并继续", submit).Disabled(req.busy || password == "")
-					secondaryAction(c, "返回公钥验证", func() {
-						usePassword, password, req.err = false, "", ""
-					}).Disabled(req.busy)
-				} else {
-					primaryAction(c, "验证 SSH 登录", submit).Disabled(req.busy)
-					secondaryAction(c, "使用密码授权公钥", func() {
-						usePassword, req.err = true, ""
-					}).Disabled(req.busy)
-				}
+			ui.Column().Style(s.Gap(8)).Children(func() {
+				ui.Show(usePasswordSig.Get, func() {
+					primaryAction("授权公钥并继续", submit).Disabled(func() bool {
+						req.signal().Get()
+						return req.busy || passwordSig.Get() == ""
+					})
+					secondaryAction("返回公钥验证", func() {
+						usePasswordSig.Set(false)
+						passwordSig.Set("")
+						req.err = ""
+						req.bump()
+					}).Disabled(func() bool { req.signal().Get(); return req.busy })
+				}, func() {
+					primaryAction("验证 SSH 登录", submit).Disabled(func() bool { req.signal().Get(); return req.busy })
+					secondaryAction("使用密码授权公钥", func() {
+						usePasswordSig.Set(true)
+						req.err = ""
+						req.bump()
+					}).Disabled(func() bool { req.signal().Get(); return req.busy })
+				})
 			})
 		})
 	})
 	w.OnClosed(func() {
-		password = ""
+		passwordSig.Set("")
 		if stop != nil {
 			stop()
 		}
@@ -157,15 +168,15 @@ func (a *mobileApp) openSSHCredentials(parent *mygo.Window, endpoint mobileclien
 	a.pushNative(parent, w)
 }
 
-func workerSetupView(c *ui.Context, name, scope, state, detail string, req *mobileRequest, settings, footer func()) {
-	mobilePageWithFooter(c, func() {
-		mobilePageContext(c, name, scope)
-		remoteStatus(c, serverSymbol, state, detail)
+func workerSetupView(name, scope, state, detail string, req *mobileRequest, settings, footer func()) {
+	mobilePageWithFooter(func() {
+		mobilePageContext(name, scope)
+		remoteStatus(serverSymbol, state, detail)
 		if settings != nil {
 			settings()
 		}
 		if req != nil {
-			req.status(c)
+			req.status()
 		}
 	}, footer)
 }
@@ -188,8 +199,7 @@ func (a *mobileApp) openVerifiedWorker(parent *mygo.Window, endpoint mobileclien
 		a.fillConnectionPool()
 		a.selectListScope(mobileclient.WorkspaceLocation{})
 		a.refreshSessionCatalogs()
-		a.home.Invalidate()
-		a.devices.Invalidate()
+		a.refresh()
 		return nil
 	}
 	if worker != nil {
@@ -197,38 +207,43 @@ func (a *mobileApp) openVerifiedWorker(parent *mygo.Window, endpoint mobileclien
 			req.err = err.Error()
 		}
 	}
-	w = a.page("执行服务", func(c *ui.Context) {
-		state, detail := "尚未安装", "请在目标 Mac 上安装并启动 Shioji，然后重新检查。"
-		if worker != nil {
-			state = "执行服务已就绪"
-			detail = fmt.Sprintf("协议 2.%d · 保留设备身份、工作区与会话。", worker.Minor)
-		}
-		workerSetupView(c, name, "SSH 身份已验证", state, detail, &req, nil, func() {
-			if worker == nil {
-				primaryAction(c, "重新检查", func() {
-					if a.preview {
-						worker = &transport.WorkerInfo{Minor: 50}
-						w.Invalidate()
-						return
-					}
-					stop = a.runWorkerSetup(w, endpoint, "", &req,
-						func(verified mobileclient.Endpoint, info *transport.WorkerInfo) {
-							endpoint, worker = verified, info
-							if info != nil {
-								if err := register(verified); err != nil {
-									req.err = err.Error()
-								}
-							}
-						})
-				}).Disabled(req.busy)
-				return
+	workerSig := ui.NewSignal(worker)
+	w = a.page("执行服务", func() {
+		ui.Dynamic(func() {
+			curWorker := workerSig.Get()
+			state, detail := "尚未安装", "请在目标 Mac 上安装并启动 Shioji，然后重新检查。"
+			if curWorker != nil {
+				state = "执行服务已就绪"
+				detail = fmt.Sprintf("协议 2.%d · 保留设备身份、工作区与会话。", curWorker.Minor)
 			}
-			primaryAction(c, "配置远程 Agent", func() {
-				if a.preview {
-					a.openRemoteAgents(w)
+			workerSetupView(name, "SSH 身份已验证", state, detail, &req, nil, func() {
+				if curWorker == nil {
+					primaryAction("重新检查", func() {
+						if a.preview {
+							workerSig.Set(&transport.WorkerInfo{Minor: 50})
+							return
+						}
+						stop = a.runWorkerSetup(w, endpoint, "", &req,
+							func(verified mobileclient.Endpoint, info *transport.WorkerInfo) {
+								endpoint = verified
+								if info != nil {
+									if err := register(verified); err != nil {
+										req.err = err.Error()
+									}
+								}
+								workerSig.Set(info)
+								req.bump()
+							})
+					}).Disabled(func() bool { req.signal().Get(); return req.busy })
 					return
 				}
-				a.configureVerifiedRemoteAgent(w, endpoint, &req)
+				primaryAction("配置远程 Agent", func() {
+					if a.preview {
+						a.openRemoteAgents(w)
+						return
+					}
+					a.configureVerifiedRemoteAgent(w, endpoint, &req)
+				})
 			})
 		})
 	})
@@ -247,11 +262,11 @@ func (a *mobileApp) configureVerifiedRemoteAgent(w *mygo.Window, endpoint mobile
 	dev, err := a.enrollDevice(endpoint)
 	if err != nil {
 		req.err = err.Error()
-		w.Invalidate()
+		req.bump()
 		return
 	}
 	a.selectListScope(mobileclient.WorkspaceLocation{})
-	a.home.Invalidate()
+	a.refresh()
 	a.resetDeviceNavigation(func(err error) {
 		if err == nil && !dev.closed && dev.endpoint.DeviceID == endpoint.DeviceID {
 			dev.openRemoteAgents(a.devices)

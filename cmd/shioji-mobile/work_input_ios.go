@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -20,6 +21,9 @@ type mobileChildInput struct {
 	key                   app.WorkKey
 	draftKey, receiptKey  string
 	draft, message        string
+	draftSig              *ui.Signal[string]
+	focusedSig            *ui.Signal[bool]
+	revSig                *ui.Signal[uint64]
 	pending               domain.WorkInput
 	local, stopped        bool
 	ready, busy, checking bool
@@ -30,13 +34,45 @@ type mobileChildInput struct {
 
 func newMobileChildInput(m *app.Model, key app.WorkKey) mobileChildInput {
 	suffix := key.SessionID + ":" + key.ID
-	s := mobileChildInput{key: key, draftKey: "work:" + suffix, receiptKey: "work-receipt:" + suffix}
+	s := mobileChildInput{
+		key:        key,
+		draftKey:   "work:" + suffix,
+		receiptKey: "work-receipt:" + suffix,
+	}
 	s.draft = m.Drafts[s.draftKey]
+	s.draftSig = ui.NewSignal(s.draft)
+	s.focusedSig = ui.NewSignal(false)
+	s.revSig = ui.NewSignal(uint64(0))
 	var saved domain.WorkInput
 	if json.Unmarshal([]byte(m.Drafts[s.receiptKey]), &saved) == nil && s.owns(saved) {
 		s.pending, s.local = saved, true
 	}
 	return s
+}
+
+func (s *mobileChildInput) ensureSignals() {
+	if s.draftSig == nil {
+		s.draftSig = ui.NewSignal(s.draft)
+	}
+	if s.focusedSig == nil {
+		s.focusedSig = ui.NewSignal(s.focused)
+	}
+	if s.revSig == nil {
+		s.revSig = ui.NewSignal(uint64(0))
+	}
+}
+
+func (s *mobileChildInput) bump() {
+	if s.revSig != nil {
+		s.revSig.Set(s.revSig.Peek() + 1)
+	}
+}
+
+func (s *mobileChildInput) setDraft(value string) {
+	s.draft = value
+	if s.draftSig != nil && s.draftSig.Peek() != value {
+		s.draftSig.Set(value)
+	}
 }
 
 func (s *mobileChildInput) owns(in domain.WorkInput) bool {
@@ -69,7 +105,7 @@ func (s *mobileChildInput) finish(a *mobileApp, confirmed bool) {
 			s.presented, s.presentedAt = "input:"+s.pending.OperationID, time.Now()
 		}
 		if confirmed && s.draft == s.pending.Text {
-			s.draft = ""
+			s.setDraft("")
 			delete(m.Drafts, s.draftKey)
 		}
 		a.save()
@@ -82,9 +118,11 @@ func (s *mobileChildInput) finish(a *mobileApp, confirmed bool) {
 	s.pending = domain.WorkInput{}
 	s.busy, s.local, s.stopped = false, false, false
 	s.message = ""
+	s.bump()
 }
 
-func (s *mobileChildInput) view(a *mobileApp, c *ui.Context, w *mygo.Window, source domain.Session, work domain.WorkActivity, stopBusy bool, onStop func()) bool {
+func (s *mobileChildInput) view(a *mobileApp, w *mygo.Window, source domain.Session, work domain.WorkActivity, stopBusy bool, onStop func()) bool {
+	s.ensureSignals()
 	if work.Kind != "agent" {
 		return false
 	}
@@ -93,8 +131,7 @@ func (s *mobileChildInput) view(a *mobileApp, c *ui.Context, w *mygo.Window, sou
 	}
 	s.observe(a)
 	if s.pending.OperationID != "" {
-		p := palette(c)
-		mobileInlinePanel(c).Padding(panelInset, panelInset, 0).Gap(panelContentGap).Children(func() {
+		mobileInlinePanel().Style(style.Padding(panelInset, panelInset, 0), style.Gap(panelContentGap)).Children(func() {
 			message := s.message
 			if s.busy {
 				message = "正在发送…"
@@ -107,17 +144,16 @@ func (s *mobileChildInput) view(a *mobileApp, c *ui.Context, w *mygo.Window, sou
 					message = "旧执行已停止，消息接纳结果未确认"
 				}
 			}
-			label(c, message, captionTextSize, p.secondary)
-			label(c, s.pending.Text, controlTextSize, p.ink).Selectable()
-			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-				action(c, "核对子 Agent 输入回执", func() {
+			label(message, captionTextSize, mobilePalette.secondary)
+			label(s.pending.Text, controlTextSize, mobilePalette.ink).Selectable()
+			ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+				action("核对子 Agent 输入回执", func() {
 					s.submit(a, w, source, "")
-				}).PaddingX(0).Disabled(s.busy || !a.model.Connected)
+				}).Style(style.Padding(0, 0, 0, 0)).Disabled(s.busy || !a.model.Connected)
 				if !s.busy && s.local {
-					action(c.Key("discard-pending"), "放弃重发", func() {
+					action("放弃重发", func() {
 						s.finish(a, false)
-						w.Invalidate()
-					}).PaddingX(0)
+					}).Style(style.Padding(0, 0, 0, 0))
 				}
 			})
 		})
@@ -131,36 +167,48 @@ func (s *mobileChildInput) view(a *mobileApp, c *ui.Context, w *mygo.Window, sou
 		mode, title = "continue", "接续子 Agent"
 	}
 	if mode == "" && s.draft != "" {
-		p := palette(c)
-		mobileInlinePanel(c.Key("inactive-draft")).Padding(panelInset, panelInset, panelInset).Gap(panelContentGap).Children(func() {
-			label(c, "此子 Agent 当前无法接收新输入，草稿已保留：", captionTextSize, p.secondary)
-			label(c, s.draft, controlTextSize, p.ink).Selectable()
-			ui.Row(c).Gap(12).Children(func() {
-				action(c.Key("copy-draft"), "复制草稿", func() {
-					copyTextWithFeedback(c, "child-draft-copied", s.draft, "已复制草稿")
-				}).PaddingX(0)
-				action(c.Key("clear-draft"), "清除草稿", func() {
-					s.draft = ""
+		mobileInlinePanel().Style(style.Padding(panelInset, panelInset, panelInset), style.Gap(panelContentGap)).Children(func() {
+			label("此子 Agent 当前无法接收新输入，草稿已保留：", captionTextSize, mobilePalette.secondary)
+			label(s.draft, controlTextSize, mobilePalette.ink).Selectable()
+			ui.Row().Style(style.Gap(12)).Children(func() {
+				action("复制草稿", func() {
+					copyTextWithFeedback("child-draft-copied", s.draft, "已复制草稿")
+				}).Style(style.Padding(0, 0, 0, 0))
+				action("清除草稿", func() {
+					s.setDraft("")
 					delete(a.model.Drafts, s.draftKey)
 					a.save()
-					w.Invalidate()
-				}).PaddingX(0)
+					s.bump()
+				}).Style(style.Padding(0, 0, 0, 0))
 			})
 		})
 		return false
 	}
 	handledStop := false
 	if mode != "" {
-		p := palette(c)
-		surface, geometry := mobileComposerSurface(c, s.draftKey, false, s.focused || s.draft != "", nil, nil)
+		surface, geometryMemo := mobileComposerSurface(
+			s.draftKey, false,
+			func() bool { return s.focusedSig.Get() || s.draftSig.Get() != "" },
+			nil, nil, nil,
+		)
 		surface.Children(func() {
-			textRight := 12 + (mobileTapSize(c)+5-12)*(1-geometry.ControlsProgress)
-			ui.Column(c).Margin(geometry.TextTop, textRight, 0, 12).Padding(8, 4).Height(geometry.EditorHeight).Children(func() {
-				field := ui.TextAreaBase(c.Key("child-draft"), &s.draft).Label("补充给子 Agent").Placeholder("补充给子 Agent…").
-					Multiline(true).Fill().FontSize(bodyTextSize * c.Preferences().TextScale).TextColor(p.ink).PlaceholderColor(p.secondary).
+			ui.Column().Style(
+				style.Dynamic(func() style.Attr {
+					g := geometryMemo.Get()
+					textRight := 12 + (mobileTapSize()+5-12)*(1-g.ControlsProgress)
+					return style.Of(
+						style.Margin(g.TextTop, textRight, 0, 12),
+						style.Padding(8, 4),
+						style.Height(g.EditorHeight),
+					)
+				}),
+			).Children(func() {
+				var field *ui.TextAreaElement
+				field = ui.TextAreaBase(s.draftSig).
+					Placeholder("补充给子 Agent…").
 					ReturnKey(ui.ReturnNewLine).
 					OnTextKey(func(key ui.TextKey) bool {
-						if key.Key != ui.KeyEnter || key.Composing() {
+						if key.Key != ui.KeyEnter {
 							return false
 						}
 						switch action := a.model.Preferences.MobileShortcutAction(mobileComposerBinding(key.Mods)); action {
@@ -168,42 +216,64 @@ func (s *mobileChildInput) view(a *mobileApp, c *ui.Context, w *mygo.Window, sou
 							if key.Mods == 0 || key.Mods == ui.Shift {
 								return false
 							}
-							key.InsertText("\n")
+							if field != nil {
+								start, end := field.TextSelection()
+								field.ReplaceText(start, end, "\n")
+							}
 						case "send", "steer":
 							if mode != "" && (action != "steer" || work.Active()) {
-								s.draft = key.Text()
+								s.setDraft(key.Text())
 								a.model.Drafts[s.draftKey] = s.draft
 								s.submit(a, w, source, mode)
 							}
 						}
 						return true
-					}).
+					})
+				field.Key("child-draft").Label("补充给子 Agent").
+					Multiline(true).
+					Style(
+						style.Width(style.Fill),
+						style.Height(style.Fill),
+						style.FontSize(mobileScaledSize(bodyTextSize)),
+						style.TextColor(mobilePalette.ink),
+						style.PlaceholderColor(mobilePalette.secondary),
+					).
 					OnChange(func() {
+						s.draft = s.draftSig.Peek()
 						a.model.Drafts[s.draftKey] = s.draft
 						a.save()
 					})
-				if focused := field.Focused(); focused != s.focused {
+				ui.Watch(field.Focused, func(focused, _ bool) {
 					s.focused = focused
-					c.AnimationFrame()
-				}
+					if s.focusedSig.Peek() != focused {
+						s.focusedSig.Set(focused)
+					}
+				})
 			})
 			canStop := work.Active() && work.CanStop && onStop != nil
 			if canStop {
 				handledStop = true
 			}
-			showStop := canStop && strings.TrimSpace(s.draft) == ""
-			ui.Row(c).Absolute().Right(5).Top(geometry.ControlsY).Height(mobileTapSize(c)).Children(func() {
-				if showStop {
-					sendButton(c.Key("child-action"), "停止任务", stopSymbol, false, stopBusy || !a.model.Connected, onStop).KeepFocus()
-				} else {
-					sendButton(c.Key("child-action"), title, sendSymbol, false, !s.ready || !a.model.Connected || strings.TrimSpace(s.draft) == "",
-						func() { s.submit(a, w, source, mode) }).KeepFocus()
-				}
+			ui.Row().Style(
+				style.Position(style.Absolute),
+				style.Right(5),
+				style.Top(func() style.Length { return style.Px(geometryMemo.Get().ControlsY) }),
+				style.Height(mobileTapSize()),
+			).Children(func() {
+				ui.Dynamic(func() {
+					showStop := canStop && strings.TrimSpace(s.draftSig.Get()) == ""
+					if showStop {
+						sendButton("停止任务", stopSymbol, false, stopBusy || !a.model.Connected, onStop).KeepFocus()
+					} else {
+						sendButton(title, sendSymbol, false, !s.ready || !a.model.Connected || strings.TrimSpace(s.draftSig.Get()) == "",
+							func() { s.submit(a, w, source, mode) }).KeepFocus()
+					}
+				})
 			})
 		})
 	}
 	if s.message != "" {
-		label(c, s.message, captionTextSize, palette(c).warning)
+		label(s.message, captionTextSize, mobilePalette.warning)
 	}
 	return handledStop
 }
@@ -230,6 +300,7 @@ func (s *mobileChildInput) submit(a *mobileApp, w *mygo.Window, source domain.Se
 		encoded, err := json.Marshal(in)
 		if err != nil {
 			s.message = err.Error()
+			s.bump()
 			return
 		}
 		s.pending, s.local = in, true
@@ -239,6 +310,7 @@ func (s *mobileChildInput) submit(a *mobileApp, w *mygo.Window, source domain.Se
 	}
 	in, epoch := s.pending, m.ConnectionEpoch
 	s.busy, s.checking, s.message, s.controller, s.epoch = true, query, "", controller, epoch
+	s.bump()
 	if !controller.Do(app.Job{Method: method, Input: in, ConnectionEpoch: epoch, Prepare: prepare,
 		Apply: func(current *app.Model, data json.RawMessage, err error) {
 			if !a.pageCurrent(w) || a.model != m || current != m || a.controller != controller ||
@@ -252,7 +324,7 @@ func (s *mobileChildInput) submit(a *mobileApp, w *mygo.Window, source domain.Se
 					s.finish(a, false)
 				}
 				s.message = err.Error()
-				w.Invalidate()
+				s.bump()
 				return
 			}
 			var op domain.WorkInputOperation
@@ -269,7 +341,7 @@ func (s *mobileChildInput) submit(a *mobileApp, w *mygo.Window, source domain.Se
 					s.stopped = op.ExecutionStopped
 				}
 			}
-			w.Invalidate()
+			s.bump()
 		},
 	}) {
 		s.busy = false
@@ -277,6 +349,6 @@ func (s *mobileChildInput) submit(a *mobileApp, w *mygo.Window, source domain.Se
 			s.finish(a, false)
 		}
 		s.message = "请求繁忙，请稍后重试"
-		w.Invalidate()
+		s.bump()
 	}
 }

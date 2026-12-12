@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -16,7 +15,7 @@ import (
 type mobileFirstSubmission struct {
 	mobileSendScroll
 	input     domain.Submission
-	list      ui.ListState
+	list      mobileTranscriptList
 	previewed bool
 	session   string
 }
@@ -142,7 +141,7 @@ func (a *mobileApp) completeDraftSubmission(id string) {
 		}
 		a.draftOwner, a.draftReturnOwner, a.draftReturnSession = nil, nil, ""
 		a.openSession(id)
-		a.detail.Invalidate()
+		a.bump(a.signals().detailRev)
 		return
 	}
 	if a.draftOwner != nil && a.draftOwner != a {
@@ -165,7 +164,7 @@ func (a *mobileApp) completeDraftSubmission(id string) {
 	draft.OnClosed(func() { a.openSession(id) })
 	if isTablet() {
 		if a.wide && a.detail != nil {
-			a.detail.Invalidate()
+			a.bump(a.signals().detailRev)
 		}
 		a.callUIKit("dismissForm", map[string]uintptr{"window": draft.NativeHandle()}, nil)
 	} else {

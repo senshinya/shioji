@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
 
@@ -39,6 +40,52 @@ type mobileCompaction struct {
 	draftDoc                          *richtext.Document
 	draftVersion                      uint64
 	rowKeys                           map[string]string
+	liveStates                        map[string]*mobileCompactionLiveState
+}
+
+type mobileCompactionLiveState struct {
+	mobileReasoningLiveState
+	liveAnim        *ui.Animated
+	clockAnim       *ui.Animated
+	settledIconAnim *ui.Animated
+	settledRowAnim  *ui.Animated
+}
+
+func mobileCompactionLiveStateFor(s *mobileCompaction, id string, initialLive bool) *mobileCompactionLiveState {
+	lv, sv := float32(0), float32(1)
+	if initialLive {
+		lv, sv = 1, 0
+	}
+	fadeAnim := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
+	clockAnim := ui.Animation{Duration: 80 * time.Millisecond, Ease: ui.EaseOut}
+	bind := func(st *mobileCompactionLiveState, curL, curC, curSI, curSR float32) *mobileCompactionLiveState {
+		st.liveAnim = ui.NewAnimated(curL, fadeAnim)
+		st.clockAnim = ui.NewAnimated(curC, clockAnim)
+		st.settledIconAnim = ui.NewAnimated(curSI, fadeAnim)
+		st.settledRowAnim = ui.NewAnimated(curSR, fadeAnim)
+		return st
+	}
+	if s == nil {
+		return bind(&mobileCompactionLiveState{}, lv, lv, sv, sv)
+	}
+	if s.liveStates == nil {
+		s.liveStates = make(map[string]*mobileCompactionLiveState)
+	}
+	st := s.liveStates[id]
+	curL, curC, curSI, curSR := lv, lv, sv, sv
+	if st == nil {
+		if len(s.liveStates) > 64 {
+			clear(s.liveStates)
+		}
+		st = &mobileCompactionLiveState{}
+		s.liveStates[id] = st
+	} else if st.liveAnim != nil {
+		curL = st.liveAnim.Peek()
+		curC = st.clockAnim.Peek()
+		curSI = st.settledIconAnim.Peek()
+		curSR = st.settledRowAnim.Peek()
+	}
+	return bind(st, curL, curC, curSI, curSR)
 }
 
 func (a *mobileApp) compaction(s domain.Session) *mobileCompaction {
@@ -378,9 +425,10 @@ func mobileCompactionTitle(item domain.Item, live, recovering, stopping bool) st
 	return title
 }
 
-func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item domain.Item,
-	live bool, turn domain.Turn, clockStart *time.Time, interactive bool, s *mobileCompaction, timeline *mobileToolTimeline, list *ui.ListState, sweepPhase time.Time, stopping bool) {
-	title := mobileCompactionTitle(item, live, a.connectionPresentation(c).recovering(), stopping)
+func (a *mobileApp) compactionRow(session domain.Session, item domain.Item,
+	live bool, turn domain.Turn, clockStart *time.Time, interactive bool, s *mobileCompaction, timeline *mobileToolTimeline, _ *mobileTranscriptList, sweepPhase time.Time, stopping bool) {
+	c := ui.Current()
+	title := mobileCompactionTitle(item, live, a.connectionPresentation().recovering(), stopping)
 	glyph := toolCompactSymbol
 	if item.Status == string(domain.ExecutionCompleted) {
 		glyph = toolCheckSymbol
@@ -388,7 +436,7 @@ func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item do
 	if clockStart == nil {
 		clockStart = turn.StartedAt
 	}
-	font := mobileStatusFont(c, mobileToolTextSize)
+	font := mobileStatusFont(mobileToolTextSize)
 	lineHeight := mobileStatusLineHeight(font)
 	rowKey := item.ID
 	if s != nil {
@@ -397,16 +445,23 @@ func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item do
 	var fh *mobileIndicatorHandoff
 	var fhU float32 = 1
 	if live && timeline != nil {
-		fh, fhU = timeline.activeIndicatorHandoff(c, rowKey)
+		fh, fhU = timeline.activeIndicatorHandoff(rowKey)
 		if fh == nil && rowKey != item.ID {
-			fh, fhU = timeline.activeIndicatorHandoff(c, item.ID)
+			fh, fhU = timeline.activeIndicatorHandoff(item.ID)
 		}
 	}
-	heading := ui.Row(c.Key("activity-heading")).MinHeight(lineHeight).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
-	if !c.Preferences().ReduceMotion && fh == nil {
-		heading.Transition(ui.ElementTransition{Duration: 200 * time.Millisecond, Ease: ui.EaseOut, Enter: &ui.Motion{Opacity: 0}})
+	reduce := ui.Untrack(c.Preferences).ReduceMotion
+	heading := ui.Row().Key("activity-heading").Style(style.MinHeight(lineHeight), style.Gap(mobileToolSummaryGap), style.Align(style.Baseline))
+	if !reduce && fh == nil {
+		heading.Style(
+			style.Enter(style.Opacity(0)),
+			ui.Animate(&ui.Transition{
+				Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut},
+				Opacity:   true,
+			}),
+		)
 	}
-	liveState := ui.Local(heading, "compaction-live-state", func() mobileReasoningLiveState { return mobileReasoningLiveState{} })
+	liveState := mobileCompactionLiveStateFor(s, rowKey, live)
 	if live {
 		if timeline != nil && !timeline.indicatorState.VisualPhase.IsZero() && timeline.indicatorState.TurnID == item.TurnID {
 			liveState.phase = timeline.indicatorState.VisualPhase
@@ -422,46 +477,44 @@ func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item do
 		liveState.caption = title
 		liveState.started = clockStart
 	}
-	turnStillActive := !live && item.TurnID != "" && turn.Status.Active() && !stopping && a.presentationConnected(c)
+	turnStillActive := !live && item.TurnID != "" && turn.Status.Active() && !stopping && a.presentationConnected()
 	target := float32(0)
 	if live {
 		target = 1
 	}
-	liveProgress := target
-	clockFade := target
-	settledIconAlpha := float32(1)
-	settledRowAlpha := float32(1)
+	settledIconTarget := float32(1)
+	settledRowTarget := float32(1)
 	if live {
-		settledIconAlpha = 0
-		settledRowAlpha = 0
+		settledIconTarget = 0
+		settledRowTarget = 0
 	}
-	if c.Preferences().ReduceMotion {
-		heading.Jump("compaction-live", target)
-		heading.Jump("compaction-clock", target)
-		heading.Jump("compaction-settled-icon", settledIconAlpha)
-		heading.Jump("compaction-settled-row", settledRowAlpha)
+	if reduce {
+		liveState.liveAnim.Jump(target)
+		liveState.clockAnim.Jump(target)
+		liveState.settledIconAnim.Jump(settledIconTarget)
+		liveState.settledRowAnim.Jump(settledRowTarget)
 	} else if live {
 		if fh != nil {
-			liveProgress = heading.Jump("compaction-live", 1)
-			clockFade = heading.Jump("compaction-clock", 1)
+			liveState.liveAnim.Jump(1)
+			liveState.clockAnim.Jump(1)
 		} else {
-			liveProgress = heading.AnimateTo("compaction-live", 1, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
-			clockFade = heading.AnimateTo("compaction-clock", 1, ui.Animation{Duration: 80 * time.Millisecond, Ease: ui.EaseOut})
+			liveState.liveAnim.Animate(1, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
+			liveState.clockAnim.Animate(1, ui.Animation{Duration: 80 * time.Millisecond, Ease: ui.EaseOut})
 		}
-		settledIconAlpha = heading.Jump("compaction-settled-icon", 0)
-		settledRowAlpha = heading.Jump("compaction-settled-row", 0)
+		liveState.settledIconAnim.Jump(0)
+		liveState.settledRowAnim.Jump(0)
 	} else if turnStillActive {
 		// The next live indicator glides down from this row; vacate the green
 		// dot immediately and fade the settled row in cleanly behind it.
-		liveProgress = heading.Jump("compaction-live", 0)
-		clockFade = heading.Jump("compaction-clock", 0)
-		settledIconAlpha = heading.Jump("compaction-settled-icon", 1)
-		settledRowAlpha = heading.AnimateTo("compaction-settled-row", 1, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
+		liveState.liveAnim.Jump(0)
+		liveState.clockAnim.Jump(0)
+		liveState.settledIconAnim.Jump(1)
+		liveState.settledRowAnim.Animate(1, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
 	} else {
-		liveProgress = heading.AnimateTo("compaction-live", 0, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
-		clockFade = heading.AnimateTo("compaction-clock", 0, ui.Animation{Duration: 80 * time.Millisecond, Ease: ui.EaseOut})
-		settledIconAlpha = heading.Jump("compaction-settled-icon", 1-liveProgress)
-		settledRowAlpha = heading.Jump("compaction-settled-row", 1)
+		liveState.liveAnim.Animate(0, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
+		liveState.clockAnim.Animate(0, ui.Animation{Duration: 80 * time.Millisecond, Ease: ui.EaseOut})
+		liveState.settledIconAnim.Jump(1 - liveState.liveAnim.Peek())
+		liveState.settledRowAnim.Jump(1)
 	}
 	if timeline != nil {
 		if timeline.standalone == nil {
@@ -483,21 +536,22 @@ func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item do
 			settledIcon: glyph,
 		}
 	}
+	liveProgress := liveState.liveAnim.Peek()
+	settledIconAlpha := liveState.settledIconAnim.Peek()
 	heading.Children(func() {
-		lineKey := c.Key("heading-line")
-		line := ui.Row(lineKey).MinWidth(0).MinHeight(lineHeight).Shrink(1).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
-		if !live && turnStillActive && settledRowAlpha < 1 {
-			line.Opacity(settledRowAlpha)
+		line := ui.Row().Key("heading-line").Style(style.MinWidth(0), style.MinHeight(lineHeight), style.Shrink(1), style.Gap(mobileToolSummaryGap), style.Align(style.Baseline))
+		if !live && turnStillActive {
+			line.Style(ui.LiveOpacity(liveState.settledRowAnim.Get))
 		}
 		var sweep *mobileToolSweep
 		if liveProgress > 0 {
-			sweep = mobileSmoothedToolSweep(lineKey, line, timeline, liveState.phase, liveProgress, false)
+			sweep = mobileSmoothedToolSweep(line, timeline, liveState.phase, liveProgress, false)
 		}
 		line.Children(func() {
-			mobileIndicatorIconCrossfade(lineKey, glyph, title, font, settledIconAlpha, liveProgress, sweep, liveState.phase, nil)
+			mobileIndicatorIconCrossfade(glyph, title, font, settledIconAlpha, liveProgress, sweep, liveState.phase, nil)
 			fromLabel := fh.FromLabel()
 			if live && fh != nil && fromLabel != "" && fromLabel != title && fhU < 1 {
-				mobileIndicatorCrossfadeLabel(lineKey.Key("heading-label"), fromLabel, title, mobileToolTextSize, fhU, sweep)
+				mobileIndicatorCrossfadeLabel(fromLabel, title, mobileToolTextSize, fhU, sweep)
 			} else {
 				if fh != nil && fromLabel == title {
 					fh.ClearLabel()
@@ -506,35 +560,51 @@ func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item do
 					}
 				}
 				transition := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
-				sweep.captionSized(lineKey.Key("heading-label"), title, mobileToolTextSize, ui.ContentTransition{Animation: &transition})
+				sweep.captionSized(title, mobileToolTextSize, ui.ContentTransition{Animation: transition})
 			}
 			effectiveStart := clockStart
 			if !live {
 				effectiveStart = liveState.started
 			}
-			if clockFade > 0 && effectiveStart != nil && !effectiveStart.IsZero() {
-				clockKey := lineKey.Key("elapsed")
-				ui.Row(clockKey).AlignItems(ui.Baseline).Opacity(clockFade).Children(func() {
-					mobileClock(clockKey.Key("value"), *effectiveStart, nil, font, sweep)
+			if effectiveStart != nil && !effectiveStart.IsZero() {
+				startCopy := *effectiveStart
+				ui.Show(func() bool { return liveState.clockAnim.Get() > 0 }, func() {
+					ui.Row().Key("elapsed").Style(style.Align(style.Baseline), style.Opacity(liveState.clockAnim.Get)).Children(func() {
+						mobileClock(startCopy, nil, font, sweep)
+					})
 				})
 			}
 		})
 		if !live && interactive && (item.Status == string(domain.ExecutionFailed) || item.Status == string(domain.ExecutionInterrupted)) {
-			action(c.Key("retry"), "重试", func() { a.beginCompaction(session, nil) }).Label("重试压缩").
-				KeepFocus().PaddingX(4).Disabled(a.compactionReason(session, s) != "")
+			action("重试", func() { a.beginCompaction(session, nil) }).Label("重试压缩").
+				KeepFocus().Style(style.Padding(0, 4, 0, 4)).Disabled(a.compactionReason(session, s) != "")
 		}
 	})
 }
 
-func compactCommandChip(c *ui.Context, text string) {
-	p := palette(c)
-	chip := ui.Row(c).AlignSelf(ui.End).AlignItems(ui.Center).Gap(6).Padding(4, 8).Radius(8).
-		Border(1, p.line).Background(p.inset)
-	if !c.Preferences().ReduceMotion {
-		chip.Transition(ui.ElementTransition{Duration: 200 * time.Millisecond, Ease: ui.EaseOut, Enter: &ui.Motion{Opacity: 0}})
+func compactCommandChip(text string) {
+	c := ui.Current()
+	chip := ui.Row().Style(
+		style.AlignSelf(style.End),
+		style.Align(style.Center),
+		style.Gap(6),
+		style.Padding(4, 8),
+		style.Radius(8),
+		style.BorderWidth(1),
+		style.BorderColor(mobilePalette.line),
+		style.Background(mobilePalette.inset),
+	)
+	if !ui.Untrack(c.Preferences).ReduceMotion {
+		chip.Style(
+			style.Enter(style.Opacity(0)),
+			ui.Animate(&ui.Transition{
+				Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut},
+				Opacity:   true,
+			}),
+		)
 	}
 	chip.Children(func() {
-		alignedSymbol(c, compactSymbol, text, ui.Font{Size: captionTextSize * c.Preferences().TextScale}, 14, p.secondary)
-		label(c, text, controlTextSize, p.ink).Selectable()
+		alignedSymbol(compactSymbol, text, ui.Font{Family: ui.Untrack(c.Theme).Font, Size: captionTextSize * ui.Untrack(c.Preferences).TextScale}, 14, mobilePalette.secondary)
+		label(text, controlTextSize, mobilePalette.ink).Selectable()
 	})
 }

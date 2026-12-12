@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -20,25 +21,25 @@ func TestMobileSwitchSettlesWithMotionPreference(t *testing.T) {
 		{name: "reduce motion", reduceMotion: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			on := false
+			on := ui.NewSignal(false)
 			options := ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: test.reduceMotion}}
-			tester := ui.NewTesterWith(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() {
-					mobileSwitch(c.Key("sw"), "示例开关", &on, nil)
+			tester := ui.NewTesterWith(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					mobileSwitch("示例开关", on, nil)
 				})
 			}, 120, 80, options)
 			tester.Advance(time.Second)
 
-			on = true
+			on.Set(true)
 			tester.Frame()
 			// The colors settle after 160ms. The 280ms thumb spring only runs with motion enabled.
 			tester.Advance(180 * time.Millisecond)
-			if wantPending := !test.reduceMotion; tester.FramePending() != wantPending {
-				t.Fatalf("animation pending at 180ms = %v, want %v", tester.FramePending(), wantPending)
+			if wantPending := !test.reduceMotion; tester.FrameRequested() != wantPending {
+				t.Fatalf("animation pending at 180ms = %v, want %v", tester.FrameRequested(), wantPending)
 			}
 			// The spring settles when both its position and velocity reach the rest threshold.
 			tester.Advance(620 * time.Millisecond)
-			if tester.FramePending() {
+			if tester.FrameRequested() {
 				t.Fatal("switch still animating at 800ms")
 			}
 		})
@@ -48,27 +49,27 @@ func TestMobileSwitchSettlesWithMotionPreference(t *testing.T) {
 func TestMobileTranscriptLatestAnimatesWidthGrowthAndEntrance(t *testing.T) {
 	m := app.NewModel()
 	a := &mobileApp{mobileShared: newMobileShared(), model: m}
-	list := ui.ListState{}
+	list := newMobileTranscriptList()
 	prefetch := transcriptPrefetch{}
-	caption := "最新消息"
-	live := false
-	show := false
+	caption := ui.NewSignal("最新消息")
+	live := ui.NewSignal(false)
+	show := ui.NewSignal(false)
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			dock := ui.Box(c.Key("dock")).Absolute().Left(0).Right(0).Bottom(0).Height(40)
-			if show {
-				a.transcriptLatest(c.Key("return-latest"), dock, "s1", domain.SessionDetail{}, &list, &prefetch, false, caption, nil, live)
-			}
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			dock := ui.Box().Key("dock").Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0), s.Height(40))
+			ui.Show(show.Get, func() {
+				a.transcriptLatestReactive(dock, "s1", domain.SessionDetail{}, list, &prefetch, false, caption.Get, nil, live.Get)
+			})
 		})
 	}, 360, 400)
 	tester.Advance(time.Second)
 
 	// 1. Appearing must trigger an enter transition.
-	show = true
+	show.Set(true)
 	tester.Frame()
 	tester.Advance(50 * time.Millisecond)
-	if !tester.FramePending() {
+	if !tester.FrameRequested() {
 		t.Fatal("transcriptLatest snapped in without an enter transition")
 	}
 	tester.Advance(time.Second)
@@ -79,8 +80,8 @@ func TestMobileTranscriptLatestAnimatesWidthGrowthAndEntrance(t *testing.T) {
 	}
 
 	// 2. Growing caption width must animate smoothly rather than snapping via max(target, shown).
-	caption = "正在执行一段较长的命令输出任务"
-	live = true
+	caption.Set("正在执行一段较长的命令输出任务")
+	live.Set(true)
 	tester.Frame()
 	tester.Advance(40 * time.Millisecond)
 	mid, _ := tester.Find("回到最新消息")
@@ -95,31 +96,33 @@ func TestMobileTranscriptLatestAnimatesWidthGrowthAndEntrance(t *testing.T) {
 }
 
 func TestMobileHistoryMessageHeightClearsActiveAfterEditCancels(t *testing.T) {
-	editing := false
-	tall := false
-	var heightAt30ms float32
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			mobileHistoryMessageHeight(c, editing, false, func(body *ui.Context, _ bool) {
-				h := float32(40)
-				if tall {
-					h = 90
-				}
-				ui.Box(body.Key("msg")).FillWidth().Height(h)
+	editing := ui.NewSignal(false)
+	tall := ui.NewSignal(false)
+	var below ui.Element
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			mobileHistoryMessageHeightReactive(editing.Get, func() bool { return false }, func(_ bool) {
+				ui.Box().Key("msg").Style(s.Width(s.Fill), s.Height(func() float32 {
+					if tall.Get() {
+						return 90
+					}
+					return 40
+				}))
 			})
-			ui.Box(c.Key("below")).FillWidth().Height(10).DrawOver(func(_ *ui.Painter, r ui.Rect) { heightAt30ms = r.Y })
+			below = ui.Box().Key("below").Style(s.Width(s.Fill), s.Height(10))
 		})
 	}, 320, 200)
-	editing = true
+	editing.Set(true)
 	tester.Frame()
 	tester.Advance(400 * time.Millisecond)
-	editing = false
+	editing.Set(false)
 	tester.Frame()
 	tester.Advance(400 * time.Millisecond)
 
-	tall = true
+	tall.Set(true)
 	tester.Frame()
 	tester.Advance(30 * time.Millisecond)
+	heightAt30ms := below.LayoutBounds().Y
 	// If *active was cleared after settling, the plain wrapper grows directly to 90 without
 	// being permanently stuck in a 280ms AnimatedContentHeight clip.
 	if heightAt30ms < 89 {
@@ -128,9 +131,10 @@ func TestMobileHistoryMessageHeightClearsActiveAfterEditCancels(t *testing.T) {
 }
 
 func TestMobileCopyButtonShowsFeedbackAfterIdle(t *testing.T) {
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			mobileCopyButton(c.Key("copy"), "复制地址", "https://example.com")
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			// TODO(mygo 1.0): mobileCopyButton no longer takes a context: give the key to the element it makes with .Key
+			mobileCopyButton("复制地址", "https://example.com")
 		})
 	}, 160, 80)
 	// Simulate the user sitting idle for 5 seconds without rebuilding frames.
@@ -150,23 +154,22 @@ func TestMobileCopyButtonShowsFeedbackAfterIdle(t *testing.T) {
 }
 
 func TestMobileSessionListPrunesFoldingWhenGroupRemoved(t *testing.T) {
-	var foldingMap *map[string]bool
-	showSecond := true
+	showSecond := ui.NewSignal(true)
 	a := &mobileApp{mobileShared: newMobileShared(), model: app.NewModel()}
-	tester := ui.NewTester(func(c *ui.Context) {
-		foldingMap = ui.Local(c.Root(), "session-group-folding", func() map[string]bool { return map[string]bool{} })
-		groups := []mobileSessionGroup{
-			{key: "ws:1", title: "Alpha", rows: []mobileSessionRow{{session: domain.Session{ID: "s1", Title: "One"}}}},
-		}
-		if showSecond {
-			groups = append(groups, mobileSessionGroup{key: "ws:2", title: "Beta", rows: []mobileSessionRow{{session: domain.Session{ID: "s2", Title: "Two"}}}})
-		}
-		pruneSessionGroupFolding(c, groups)
-		ui.Column(c).Fill().Children(func() {
-			menu := contextMenuFrame{zoom: 1}
-			for _, g := range groups {
-				a.sessionGroup(c, &menu, g)
-			}
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Dynamic(func() {
+				groups := []mobileSessionGroup{
+					{key: "ws:1", title: "Alpha", rows: []mobileSessionRow{{session: domain.Session{ID: "s1", Title: "One"}}}},
+				}
+				if showSecond.Get() {
+					groups = append(groups, mobileSessionGroup{key: "ws:2", title: "Beta", rows: []mobileSessionRow{{session: domain.Session{ID: "s2", Title: "Two"}}}})
+				}
+				menu := contextMenuFrame{zoom: 1}
+				for _, g := range groups {
+					a.sessionGroup(&menu, g)
+				}
+			})
 		})
 	}, 320, 320)
 	tester.Advance(time.Second)
@@ -177,12 +180,16 @@ func TestMobileSessionListPrunesFoldingWhenGroupRemoved(t *testing.T) {
 	}
 	tester.Click("Beta")
 	tester.Advance(30 * time.Millisecond)
-	if !(*foldingMap)["ws:2"] {
-		t.Fatal("expected ws:2 to be tracked as folding mid-collapse")
+	if a.sessionGroupExpandedSig("ws:2").Peek() {
+		t.Fatal("expected ws:2 to begin collapsing on click")
 	}
-	showSecond = false
+	showSecond.Set(false)
 	tester.Frame()
-	if len(*foldingMap) != 0 {
-		t.Fatalf("folding map leaked removed group key: %v", *foldingMap)
+	tester.Advance(time.Second)
+	if _, ok := tester.Find("Beta"); ok {
+		t.Fatal("removed group Beta should no longer be visible")
+	}
+	if tester.FrameRequested() {
+		t.Fatal("removed group left a pending animation frame")
 	}
 }

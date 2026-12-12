@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -11,7 +12,7 @@ import (
 	"shioji/internal/mobileclient"
 )
 
-func drawComposerActionMorph(p *ui.Painter, r ui.Rect, ink ui.Color, progress float32) {
+func drawComposerActionMorph(p *ui.Painter, r ui.Rect, ink s.Color, progress float32) {
 	// Both glyphs share the same 24-point center and stroke.
 	scale := r.W / 24
 	mix := func(from, to float32) float32 { return from + (to-from)*progress }
@@ -34,26 +35,25 @@ func drawComposerActionMorph(p *ui.Painter, r ui.Rect, ink ui.Color, progress fl
 }
 
 // Composer menus open into the conversation, clear of the software keyboard.
-func (a *mobileApp) composerRuntimeStatus(c *ui.Context, parent *mygo.Window, editor *mobileDraftEditor, state domain.ReadinessState, active bool) {
-	p := palette(c)
-	title, ink := "当前 Agent 尚未就绪", p.warning
+func (a *mobileApp) composerRuntimeStatus(parent *mygo.Window, editor *mobileDraftEditor, state domain.ReadinessState, active bool) {
+	title, ink := "当前 Agent 尚未就绪", mobilePalette.warning
 	if active {
 		title = "下一轮 Agent 尚未就绪"
 	}
 	refreshing := state == domain.RuntimeRefreshing
 	if refreshing {
-		title, ink = "正在刷新运行配置…", p.secondary
+		title, ink = "正在刷新运行配置…", mobilePalette.secondary
 	}
-	mobileInlinePanel(c).PaddingX(panelInset).Shrink(0).Children(func() {
-		row := ui.Row(c).MinHeight(mobileTapSize(c)).AlignItems(ui.Center)
+	mobileInlinePanel().Style(s.Padding(0, panelInset, 0, panelInset), s.NoShrink(true)).Children(func() {
+		row := ui.Row().Style(s.MinHeight(mobileTapSize()), s.Align(s.Center))
 		if !refreshing {
-			row.Wrap()
+			row.Style(s.Wrap(true))
 		}
 		row.Children(func() {
-			label(c, title, captionTextSize, ink).Grow(1).Role(ui.RoleStatus)
+			label(title, captionTextSize, ink).Style(s.Grow(1)).Role(ui.RoleStatus)
 			if !refreshing {
 				if a.model.Connected {
-					action(c.Key("configure-agent"), "配置 Agent", func() {
+					action("配置 Agent", func() {
 						if !editor.current(a, parent) {
 							return
 						}
@@ -69,19 +69,20 @@ func (a *mobileApp) composerRuntimeStatus(c *ui.Context, parent *mygo.Window, ed
 							return
 						}
 						a.openRemoteAgents(parent)
-					}).PaddingX(4)
+					}).Key("configure-agent").Style(s.Padding(0, 4, 0, 4))
 				}
-				action(c.Key("device"), "设备详情", func() {
+				action("设备详情", func() {
 					if editor.current(a, parent) {
 						a.openDevice(parent)
 					}
-				}).PaddingX(6)
+				}).Key("device-detail").Style(s.Padding(0, 6, 0, 6))
 			}
 		})
 	})
 }
 
-func (a *mobileApp) runControls(c *ui.Context, parent *mygo.Window, editor *mobileDraftEditor, ready domain.Readiness, config domain.RunConfig, unavailable, home, right bool) {
+func (a *mobileApp) runControls(parent *mygo.Window, editor *mobileDraftEditor, ready domain.Readiness, config domain.RunConfig, unavailable, home, right bool) {
+	c := ui.Current()
 	m, target := a.model, editor.target
 	current := func() bool {
 		return editor.target == target && editor.current(a, parent)
@@ -117,7 +118,7 @@ func (a *mobileApp) runControls(c *ui.Context, parent *mygo.Window, editor *mobi
 		detail = composerEffortName(effort)
 	}
 
-	composerPermissionControl(c, ready.PermissionChoices, config, right, m.PermissionChangePending(target.session), func(permission string) {
+	composerPermissionControl(ready.PermissionChoices, config, right, m.PermissionChangePending(target.session), func(permission string) {
 		if current() {
 			m.SelectPermission(target.key, ready, config, permission, func(job app.Job) bool {
 				return a.controller != nil && a.controller.Do(job)
@@ -126,38 +127,50 @@ func (a *mobileApp) runControls(c *ui.Context, parent *mygo.Window, editor *mobi
 			a.refresh()
 		}
 	})
-	ui.Spacer(c).PassThrough()
+	ui.Spacer().PassThrough(true)
 	title := "运行配置"
 	if right {
 		title = "右侧运行配置"
 	}
-	control := c.Key(target)
-	p := palette(c)
-	font := ui.Font{Size: controlTextSize * c.Preferences().TextScale, Weight: 400}
-	modelControl := mobileButton(control, title, nil).AlignItems(ui.Center).Justify(ui.End).PaddingX(5).Gap(6).
-		MaxWidth(max(mobileTapSize(c), 160)).Shrink(1)
+	scale := float32(1)
+	if c != nil {
+		scale = ui.Untrack(func() float32 { return c.Preferences().TextScale })
+	}
+	font := ui.Font{Size: controlTextSize * scale, Weight: 400}
+	padX := float32(5)
 	if home {
-		modelControl.PaddingX(0)
+		padX = 0
 	}
-	color := p.ink
+	modelControl := mobileButton(title, nil).Key("run-config:"+target.key).Style(
+		s.Align(s.Center),
+		s.Justify(s.End),
+		s.Padding(0, padX, 0, padX),
+		s.Margin(0, mobileclient.ComposerModelSendGap, 0, 0),
+		s.Gap(6),
+		s.MaxWidth(max(mobileTapSize(), 160)),
+		s.Shrink(1),
+	)
+	inkColor := mobilePalette.ink
 	if unavailable {
-		color = p.diffRemoved
+		inkColor = mobilePalette.diffRemoved
 	}
-	ink := modelControl.AnimateColor("model-availability", color, ui.Animation{Duration: mobilePanelTransition.Duration, Ease: ui.EaseOut})
 	modelControl.Children(func() {
 		if home {
-			alignedSymbol(control, terminalSymbol, name, font, inlineIconSize, p.ink)
+			alignedSymbol(terminalSymbol, name, font, inlineIconSize, mobilePalette.ink)
 		}
-		oneLine(control, name, controlTextSize, ink).Shrink(1).PassThrough()
-		alignedSymbol(control, downSymbol, name, font, 10, p.secondary)
+		oneLine(name, controlTextSize, inkColor).Style(
+			s.Shrink(1),
+			ui.Animate(&ui.Transition{Colors: true, Animation: ui.Animation{Duration: mobilePanelDuration, Ease: ui.EaseOut}}),
+		).PassThrough(true)
+		alignedSymbol(downSymbol, name, font, 10, mobilePalette.secondary)
 		if detail != "" && !home {
-			oneLine(control, detail, captionTextSize, p.secondary).Margin(0, 0, 0, 3).Shrink(1).PassThrough()
+			oneLine(detail, captionTextSize, mobilePalette.secondary).Style(s.Margin(0, 0, 0, 3), s.Shrink(1)).PassThrough(true)
 		}
 		if config.Plan {
-			ui.Icon(control.Key("plan"), planSymbol).Size(12, 12).Shrink(0).TextColor(p.secondary).PassThrough()
+			ui.Icon(planSymbol).Key("plan").Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(mobilePalette.secondary)).PassThrough(true)
 		}
 		if config.Fast {
-			ui.Icon(control.Key("fast"), fastSymbol).Size(12, 12).Shrink(0).TextColor(p.secondary).PassThrough()
+			ui.Icon(fastSymbol).Key("fast").Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(mobilePalette.secondary)).PassThrough(true)
 		}
 	})
 	if unavailable {
@@ -172,7 +185,7 @@ func (a *mobileApp) runControls(c *ui.Context, parent *mygo.Window, editor *mobi
 	if config.Fast {
 		modelName += " · Fast"
 	}
-	modelControl.Margin(0, mobileclient.ComposerModelSendGap, 0, 0).Value(modelName).KeepFocus().Menu(func(menu *ui.Menu) {
+	modelControl.Value(modelName).KeepFocus().Menu(func(menu *ui.Menu) {
 		if len(allAgents) > 1 {
 			agentName := ready.HarnessID
 			for _, info := range allAgents {
@@ -186,29 +199,31 @@ func (a *mobileApp) runControls(c *ui.Context, parent *mygo.Window, editor *mobi
 				menu.Item("Agent").Disabled(true)
 				locked := m.HasPendingInputForSession(target.session) || editor.pending()
 				for _, info := range agents {
+					info := info
 					label := info.Name
 					if label == "" {
 						label = info.ID
 					}
-					if !menu.Item(label).Checked(info.ID == target.harness).Disabled(locked).Chosen() ||
-						!current() || editor.pending() {
-						continue
-					}
-					editor.Publish(m, target.key)
-					if err := m.SelectSessionHarness(target.session, info.ID); err != nil {
-						m.Error = err.Error()
-					} else if info.ID != target.harness {
-						// Preserve the native document and discard queries for the previous Agent.
-						if right {
-							editor.target = a.parallelDraftTarget()
-						} else {
-							editor.target = a.draftTarget()
+					menu.Item(label).Checked(info.ID == target.harness).Disabled(locked).OnClick(func() {
+						if !current() || editor.pending() {
+							return
 						}
-						editor.query, editor.dismissed = mobileclient.ReferenceQuery{}, mobileclient.ReferenceQuery{}
-						editor.search, editor.insertion, editor.choices = nil, nil, nil
-					}
-					a.save()
-					a.refresh()
+						editor.Publish(m, target.key)
+						if err := m.SelectSessionHarness(target.session, info.ID); err != nil {
+							m.Error = err.Error()
+						} else if info.ID != target.harness {
+							// Preserve the native document and discard queries for the previous Agent.
+							if right {
+								editor.target = a.parallelDraftTarget()
+							} else {
+								editor.target = a.draftTarget()
+							}
+							editor.query, editor.dismissed = mobileclient.ReferenceQuery{}, mobileclient.ReferenceQuery{}
+							editor.search, editor.insertion, editor.choices = nil, nil, nil
+						}
+						a.save()
+						a.refresh()
+					})
 				}
 			} else {
 				menu.Item("Agent").Trailing(agentName).Disabled(true)
@@ -224,17 +239,20 @@ func (a *mobileApp) runControls(c *ui.Context, parent *mygo.Window, editor *mobi
 			menu.Item("没有显示的模型").Disabled(true)
 		}
 		for _, model := range models {
-			if !menu.Item(mobileModelName(model)).Checked(model.ID == config.Model).
-				Disabled(ready.State != domain.RuntimeReady).Chosen() || !current() {
-				continue
-			}
-			catalog := editor.readiness()
-			index := slices.IndexFunc(catalog.Models, func(candidate domain.Model) bool { return candidate.ID == model.ID })
-			if catalog.State == domain.RuntimeReady && index >= 0 {
-				next := config
-				next.Model, next.Effort = model.ID, catalog.Models[index].DefaultEffort
-				setConfig(next)
-			}
+			model := model
+			menu.Item(mobileModelName(model)).Checked(model.ID == config.Model).
+				Disabled(ready.State != domain.RuntimeReady).OnClick(func() {
+				if !current() {
+					return
+				}
+				catalog := editor.readiness()
+				index := slices.IndexFunc(catalog.Models, func(candidate domain.Model) bool { return candidate.ID == model.ID })
+				if catalog.State == domain.RuntimeReady && index >= 0 {
+					next := config
+					next.Model, next.Effort = model.ID, catalog.Models[index].DefaultEffort
+					setConfig(next)
+				}
+			})
 		}
 		if len(selected.Efforts) > 0 {
 			menu.Separator()
@@ -247,6 +265,7 @@ func (a *mobileApp) runControls(c *ui.Context, parent *mygo.Window, editor *mobi
 					})
 				}
 				for _, effort := range selected.Efforts {
+					effort := effort
 					menuChoice(menu, composerEffortName(effort), effort == config.Effort, func() {
 						next := config
 						next.Effort = effort
@@ -269,11 +288,11 @@ func (a *mobileApp) runControls(c *ui.Context, parent *mygo.Window, editor *mobi
 			} else {
 				planItem.Subtitle("先制定计划，确认后再执行改动")
 			}
-			if planItem.Chosen() {
+			planItem.OnClick(func() {
 				next := config
 				next.Plan = !next.Plan
 				setConfig(next)
-			}
+			})
 		}
 	}).Disabled(len(ready.Models) == 0 && !canChooseAgent && !unavailable)
 }
@@ -293,7 +312,7 @@ func composerEffortName(effort string) string {
 	}
 }
 
-func composerPermissionControl(c *ui.Context, choices []domain.OptionChoice, config domain.RunConfig, right, changing bool, choose func(string)) {
+func composerPermissionControl(choices []domain.OptionChoice, config domain.RunConfig, right, changing bool, choose func(string)) {
 	name := "权限"
 	for _, choice := range choices {
 		if config.Permission == choice.ID {
@@ -305,21 +324,21 @@ func composerPermissionControl(c *ui.Context, choices []domain.OptionChoice, con
 	if right {
 		title = "右侧权限"
 	}
-	p := palette(c)
-	control := mobileButton(c, title, nil).MaxWidth(84).Shrink(1).Gap(3).AlignItems(ui.Center).Justify(ui.Center)
+	control := mobileButton(title, nil).Style(s.MaxWidth(84), s.Shrink(1), s.Gap(3), s.Align(s.Center), s.Justify(s.Center))
 	control.Children(func() {
 		if changing {
-			ui.Spinner(c).Size(inlineIconSize, inlineIconSize).Shrink(0).TextColor(p.secondary).PassThrough()
+			ui.Spinner().Style(s.Width(inlineIconSize), s.Height(inlineIconSize), s.NoShrink(true), s.TextColor(mobilePalette.secondary)).PassThrough(true)
 		} else {
-			ui.Icon(c, permissionSymbol).Size(inlineIconSize, inlineIconSize).Shrink(0).TextColor(p.secondary).PassThrough()
+			ui.Icon(permissionSymbol).Style(s.Width(inlineIconSize), s.Height(inlineIconSize), s.NoShrink(true), s.TextColor(mobilePalette.secondary)).PassThrough(true)
 		}
-		oneLine(c, name, captionTextSize, p.secondary).MinWidth(0).Shrink(1).PassThrough()
+		oneLine(name, captionTextSize, mobilePalette.secondary).Style(s.MinWidth(0), s.Shrink(1)).PassThrough(true)
 	})
 	control.Value(name).KeepFocus().Menu(func(menu *ui.Menu) {
 		for _, choice := range choices {
-			if menu.Item(choice.Name).Subtitle(choice.Description).Checked(config.Permission == choice.ID).Chosen() {
+			choice := choice
+			menu.Item(choice.Name).Subtitle(choice.Description).Checked(config.Permission == choice.ID).OnClick(func() {
 				choose(choice.ID)
-			}
+			})
 		}
 	}).Disabled(len(choices) == 0 || changing)
 }

@@ -1,7 +1,7 @@
 package main
 
 /*
-#cgo LDFLAGS: -framework UIKit -framework ImageIO
+#cgo LDFLAGS: -framework UIKit -framework ImageIO -framework CoreGraphics -framework Foundation
 #include <stdlib.h>
 int shiojiIsTablet(void);
 int shiojiIsSimulator(void);
@@ -109,7 +109,7 @@ func (a *mobileApp) configureUIKit() {
 				a.sessionListMenu.publish(a, a.home, contextMenuFrame{}, ui.Rect{})
 			}
 			a.searching = active
-			a.home.Invalidate()
+			a.refresh()
 		}
 	})
 	uikit.On("composerKeyboardDismissed", func(raw []byte) {
@@ -121,11 +121,7 @@ func (a *mobileApp) configureUIKit() {
 	})
 	uikit.On("keyboardMotion", func(raw []byte) {
 		if json.Unmarshal(raw, &a.keyboardMotion) == nil {
-			for _, w := range []*mygo.Window{a.chat, a.detail, a.draftPage, a.terminalPage} {
-				if w != nil {
-					w.Invalidate()
-				}
-			}
+			a.refresh()
 		}
 	})
 	uikit.On("searchQuery", func(raw []byte) {
@@ -135,7 +131,7 @@ func (a *mobileApp) configureUIKit() {
 			if strings.TrimSpace(query) != "" {
 				a.sessionListMenu.publish(a, a.home, contextMenuFrame{}, ui.Rect{})
 			}
-			a.home.Invalidate()
+			a.refresh()
 		}
 	})
 	uikit.On("searchSubmit", func(_ []byte) {
@@ -146,7 +142,7 @@ func (a *mobileApp) configureUIKit() {
 	uikit.On("searchMove", func(raw []byte) {
 		var direction int
 		if a.searching && json.Unmarshal(raw, &direction) == nil && a.inlineSearch.move(direction, a.inlineSearch.hits()) {
-			a.home.Invalidate()
+			a.refresh()
 		}
 	})
 	uikit.On("prominentCompose", func(_ []byte) {
@@ -201,6 +197,7 @@ func (a *mobileApp) configureUIKit() {
 		if metrics.SidebarVisible && a.padSidebarAutoHidden {
 			a.padSidebarAutoHidden = false
 		}
+		a.refresh()
 	})
 	uikit.On("formDismissed", func(raw []byte) {
 		var id uintptr
@@ -279,7 +276,8 @@ func (a *mobileApp) navigationShortcut(raw []byte) {
 	case "conversation-find":
 		if source == a.chat || source == a.detail && a.wide {
 			a.findShortcutPage = source
-			source.Invalidate()
+			a.bump(a.signals().findRev)
+			a.refresh()
 		}
 	case "compose":
 		if source == a.chat {
@@ -338,7 +336,7 @@ func (a *mobileApp) toggleSessionSearch(fromSplit bool) {
 		// Sidebar search leaves the detail surface mounted. Move the Go
 		// focus off its editor before UIKit activates the search field.
 		a.searchAfterDetailBlur = true
-		a.detail.Invalidate()
+		a.bump(a.signals().detailRev)
 		return
 	}
 	a.showSessionSearch()

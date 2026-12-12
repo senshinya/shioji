@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
@@ -27,10 +28,10 @@ func TestMobileRunningStatusHandoffToOpenToolGroupIsContinuous(t *testing.T) {
 		}},
 	}
 	a, editor := newAuditMobileApp(sid, detail)
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	tester.Frame()
@@ -48,6 +49,7 @@ func TestMobileRunningStatusHandoffToOpenToolGroupIsContinuous(t *testing.T) {
 		Presentation: "files", Name: "读取配置", Status: "running", ActivityOrder: 1,
 	})
 	a.model.Details[sid] = detail
+	a.Sync()
 	tester.Frame()
 
 	// Frame 0 of arrival: status row holds "进行中" motionless with identical
@@ -98,10 +100,10 @@ func TestMobileRunningStatusHandoffToFoldedToolGroupCollapsesInLockstep(t *testi
 	a, editor := newAuditMobileApp(sid, detail)
 	a.model.Preferences.CollapseLatestTools = true
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	tester.Frame()
@@ -120,6 +122,7 @@ func TestMobileRunningStatusHandoffToFoldedToolGroupCollapsesInLockstep(t *testi
 		Presentation: "files", Name: "读取文件", Status: "running", ActivityOrder: 1,
 	})
 	a.model.Details[sid] = detail
+	a.Sync()
 	tester.Frame()
 
 	atZero, ok := tester.Find("进行中")
@@ -155,9 +158,9 @@ func testMobileSteerProgress(t *testing.T, queued bool) {
 		detail.Queue = domain.QueueState{SessionID: sid, Revision: 1, Items: []domain.QueueItem{entry}}
 	}
 	a, draft := newAuditMobileApp(sid, detail)
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			a.conversationBody(c, nil, a.session(), a.model.Details[sid], nil, draft, false, firstSubmissionView{})
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.conversationBody(nil, a.session(), a.model.Details[sid], nil, draft, false, firstSubmissionView{})
 		})
 	}, 390, 720)
 	tester.Advance(time.Second)
@@ -181,7 +184,8 @@ func testMobileSteerProgress(t *testing.T, queued bool) {
 		pending = domain.Item{ID: "input:" + in.OperationID, TurnID: turn.ID, Kind: "user", Text: in.Text, Status: "dispatching"}
 		draft.sendScroll.setProvisional(&pending, generation)
 	}
-	tester.Frame()
+	a.Sync()
+	tester.Render()
 
 	sending, ok := tester.Find("正在发送")
 	if !ok || math.Abs(float64(sending.Y-running.Y)) > 1 || math.Abs(float64(sending.X-running.X)) > 1 {
@@ -234,6 +238,7 @@ func testMobileSteerProgress(t *testing.T, queued bool) {
 	detail.History.Last = user.Order
 	detail.Queue.Items, detail.Queue.Revision = nil, detail.Queue.Revision+1
 	a.model.Details[sid] = detail
+	a.Sync()
 	tester.Frame()
 	running, ok = tester.Find("进行中")
 	if !ok || math.Abs(float64(running.Y-lastY)) > 1 {
@@ -243,12 +248,18 @@ func testMobileSteerProgress(t *testing.T, queued bool) {
 
 func TestMobileActivityCaptionResetsKeepUntilOnOwnerChange(t *testing.T) {
 	var capState mobileActivityCaption
-	owner := ""
-	label := "进行中"
+	owner := ui.NewSignal("")
+	label := ui.NewSignal("进行中")
+	tick := ui.NewSignal(0)
 	var out string
-	tester := ui.NewTester(func(c *ui.Context) {
-		out = capState.update(c, owner, label)
-		ui.Box(c).Height(10)
+	tester := ui.NewTester(func() {
+		ui.Effect(func() {
+			_ = tick.Get()
+			out = capState.update(owner.Get(), label.Get(), func() {
+				tick.Set(tick.Peek() + 1)
+			})
+		})
+		ui.Box().Style(style.Height(10))
 	}, 200, 100)
 
 	tester.Frame()
@@ -256,8 +267,8 @@ func TestMobileActivityCaptionResetsKeepUntilOnOwnerChange(t *testing.T) {
 		t.Fatalf("initial caption=%q, want 进行中", out)
 	}
 	// Switch to a tool group owner with a transient caption: must debounce for 180ms.
-	owner = "group:tool-1"
-	label = "正在执行工具"
+	owner.Set("group:tool-1")
+	label.Set("正在执行工具")
 	tester.Frame()
 	if out != "进行中" {
 		t.Fatalf("expected debounce to hold 进行中 immediately on handoff, got %q", out)
@@ -272,8 +283,8 @@ func TestMobileActivityCaptionResetsKeepUntilOnOwnerChange(t *testing.T) {
 	}
 	// Switching to a new owner clears keepUntil so the new owner's immediate non-transient
 	// caption isn't trapped by the old owner's minimum hold window.
-	owner = "compaction:c1"
-	label = "正在压缩上下文"
+	owner.Set("compaction:c1")
+	label.Set("正在压缩上下文")
 	tester.Frame()
 	if out != "正在压缩上下文" {
 		t.Fatalf("expected owner switch to clear prior keepUntil and apply new non-transient caption immediately, got %q", out)
@@ -308,9 +319,9 @@ func testMobileLiveIndicatorDisclosure(t *testing.T, count int) {
 	detail.History.Last = int64(len(detail.Items))
 	a, draft := newAuditMobileApp(sid, detail)
 	a.model.Preferences.CollapseLatestTools = true
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			a.renderTranscript(c, nil, a.session(), a.model.Details[sid], true, nil, nil, draft, ui.Element{}, firstSubmissionView{})
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, draft, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	tester.SetScale(2)
@@ -409,9 +420,10 @@ func TestMobileFooterHandsOffToFoldedToolAtTheSamePosition(t *testing.T) {
 				}
 				a, draft := newAuditMobileApp(sid, d)
 				a.model.Preferences.CollapseLatestTools = true
-				tester := ui.NewTester(func(c *ui.Context) {
-					ui.Column(c).Fill().Background(palette(c).canvas).Children(func() {
-						a.renderTranscript(c, nil, a.session(), a.model.Details[sid], true, nil, nil, draft, ui.Element{}, firstSubmissionView{})
+				tester := ui.NewTester(func() {
+					// TODO(mygo 1.0): .Background(palette().canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(palette().canvas)).Children(func() {
+						a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, draft, ui.Element{}, firstSubmissionView{})
 					})
 				}, 390, 640)
 				tester.SetScale(2)
@@ -432,7 +444,8 @@ func TestMobileFooterHandsOffToFoldedToolAtTheSamePosition(t *testing.T) {
 				d.History = &domain.HistoryWindow{First: 1, Last: int64(count + 1)}
 				d.Sequence++
 				a.model.Details[sid] = d
-				tester.Frame()
+				a.Sync()
+				tester.Render()
 				for frame := range 22 {
 					dots := mobileLiveDots(tester.Image())
 					if len(dots) != 1 || math.Abs(float64(dots[0]-before[0])) > 2 {
@@ -449,7 +462,8 @@ func TestMobileFooterHandsOffToFoldedToolAtTheSamePosition(t *testing.T) {
 				} else {
 					a.model.Connected = false
 				}
-				tester.Frame()
+				a.Sync()
+				tester.Render()
 				if len(mobileLiveDots(tester.Image())) != 1 {
 					t.Fatal("folded indicator vanished on the first exit frame")
 				}
@@ -473,9 +487,10 @@ func testMobileLiveIndicatorTransfers(t *testing.T, dark, reduced bool) {
 	}
 	a, draft := newAuditMobileApp(sid, detail)
 	a.model.Preferences.CollapseLatestTools = true
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(palette(c).canvas).Children(func() {
-			a.renderTranscript(c, nil, a.session(), a.model.Details[sid], true, nil, nil, draft, ui.Element{}, firstSubmissionView{})
+	tester := ui.NewTester(func() {
+		// TODO(mygo 1.0): .Background(palette().canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(palette().canvas)).Children(func() {
+			a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, draft, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	tester.SetScale(2)
@@ -602,9 +617,9 @@ func TestMobileThinkingCaptionGlidesAfterDebounce(t *testing.T) {
 		Items:    []domain.Item{{ID: "user", TurnID: turn, Kind: "user", Order: 1, Text: "检查当前分支", Final: true}},
 	}
 	a, draft := newAuditMobileApp(sid, detail)
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			a.renderTranscript(c, nil, a.session(), a.model.Details[sid], true, nil, nil, draft, ui.Element{}, firstSubmissionView{})
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, draft, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	clockX := func() float32 {
@@ -627,6 +642,7 @@ func TestMobileThinkingCaptionGlidesAfterDebounce(t *testing.T) {
 		Kind: "activity", Presentation: "reasoning", Status: "running"})
 	detail.History = &domain.HistoryWindow{First: 1, Last: 2}
 	a.model.Details[sid] = detail
+	a.Sync()
 	tester.Frame()
 	var positions []float32
 	for range 25 {

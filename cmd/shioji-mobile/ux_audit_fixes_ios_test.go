@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -151,13 +152,14 @@ func TestMobileRequestPanelPinsFooterOutsideScroll(t *testing.T) {
 	}}
 	pager := mobileRequestPager{}
 	var panelRect ui.Rect
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetZoom(mobileBaselineZoom)
-		ui.Column(c).Fill().Padding(16).Children(func() {
-			ui.Column(c.Key("panel-wrap")).FillWidth().DrawOver(func(_ *ui.Painter, r ui.Rect) {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16)).Children(func() {
+			ui.Column().Key("panel-wrap").Style(s.Width(s.Fill)).DrawOver(func(_ *ui.Painter, r ui.Rect) {
 				panelRect = r
 			}).Children(func() {
-				a.renderRequestPanel(c, nil, "session", "", false, requests, 0, -1, &pager)
+				a.renderRequestPanel(nil, "session", "", false, requests, 0, -1, &pager)
 			})
 		})
 	}, 390, 844)

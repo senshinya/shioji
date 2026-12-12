@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -21,9 +22,12 @@ import (
 
 func (a *mobileApp) openSessionActions(parent *mygo.Window, sid string) {
 	opened := a.sessionByID(sid)
-	name, savedName, titleRevision := opened.Title, opened.Title, opened.TitleRevision
+	nameSig := ui.NewSignal(opened.Title)
+	savedName, titleRevision := opened.Title, opened.TitleRevision
 	req := mobileRequest{}
 	pinError := ""
+	localRev := ui.NewSignal(uint64(0))
+	bumpLocal := func() { localRev.Set(localRev.Peek() + 1) }
 	var w *mygo.Window
 	canEditTitle := func(s domain.Session) bool {
 		workspace := a.workspace(s.WorkspaceID)
@@ -35,8 +39,9 @@ func (a *mobileApp) openSessionActions(parent *mygo.Window, sid string) {
 		if !a.pageCurrent(w) || !canEditTitle(s) {
 			return
 		}
+		curName := nameSig.Peek()
 		method := "session.rename"
-		input := protocol.SessionChangeInput{SessionID: sid, TitleRevision: titleRevision, Title: strings.TrimSpace(name)}
+		input := protocol.SessionChangeInput{SessionID: sid, TitleRevision: titleRevision, Title: strings.TrimSpace(curName)}
 		if useSource {
 			if !s.TitleOverride || s.SourceTitle == "" {
 				return
@@ -45,10 +50,10 @@ func (a *mobileApp) openSessionActions(parent *mygo.Window, sid string) {
 			input.TitleRevision, input.Title = s.TitleRevision, ""
 		} else if input.Title == "" {
 			req.err = "请输入会话名称"
-			w.Invalidate()
+			req.bump()
 			return
 		}
-		submittedName := name
+		submittedName := curName
 		a.pageJob(w, &req, method, input, decodePage(func(updated domain.Session) error {
 			if updated.ID != sid || updated.WorkspaceID != s.WorkspaceID || updated.TitleRevision <= input.TitleRevision {
 				return fmt.Errorf("名称回执不属于当前会话")
@@ -57,136 +62,177 @@ func (a *mobileApp) openSessionActions(parent *mygo.Window, sid string) {
 				updated = live
 			}
 			savedName, titleRevision = updated.Title, updated.TitleRevision
-			if name == submittedName {
-				name = savedName
+			if nameSig.Peek() == submittedName {
+				nameSig.Set(savedName)
 			}
+			bumpLocal()
 			return nil
 		}))
 	}
-	w = a.page("会话操作", func(c *ui.Context) {
-		mobilePageBody(c, func() {
-			s := a.sessionByID(sid)
-			if s.ID == "" {
-				mobileMessage(c, "会话已不可用")
-				return
-			}
-			if !req.busy && name == savedName && s.TitleRevision >= titleRevision {
-				name, savedName, titleRevision = s.Title, s.Title, s.TitleRevision
-			}
-			mobilePageContext(c, a.workspace(s.WorkspaceID).Name, a.deviceName())
-			mobileSection(c, "整理")
-			formField(c, "会话名称", "", &name)
-			edited := strings.TrimSpace(name) != savedName
-			mobileDisclosureBody(c.Key("save-name"), edited, func(body *ui.Context) {
-				action(body, "保存名称", func() { saveTitle(false) }).AlignSelf(ui.End).PaddingX(0).
-					Disabled(!canEditTitle(s) || strings.TrimSpace(name) == "")
+	w = a.page("会话操作", func() {
+		sig := a.signals()
+		mobilePageBody(func() {
+			ui.Watch(func() uint64 {
+				sig.sessionsRev.Get()
+				sig.detailRev.Get()
+				return sig.headerRev.Get()
+			}, func(_, _ uint64) {
+				s := a.sessionByID(sid)
+				if s.ID != "" && !req.busy && nameSig.Peek() == savedName && s.TitleRevision >= titleRevision {
+					savedName, titleRevision = s.Title, s.TitleRevision
+					nameSig.Set(s.Title)
+					bumpLocal()
+				}
 			})
-			if s.TitleOverride && s.SourceTitle != "" {
-				const restoreTitle = "使用来源名称"
-				row := ui.ButtonBase(c.Key("source-name")).Role(ui.RoleButton).Label(restoreTitle).Value(s.SourceTitle).
-					Disabled(!canEditTitle(s)).OnClick(func() {
-					mygo.Haptics.Selection()
-					saveTitle(true)
+			ui.Show(func() bool {
+				sig.sessionsRev.Get()
+				sig.detailRev.Get()
+				return a.sessionByID(sid).ID == ""
+			}, func() {
+				mobileMessage("会话已不可用")
+			}, func() {
+				ui.Dynamic(func() {
+					sig.sessionsRev.Get()
+					sig.headerRev.Get()
+					s := a.sessionByID(sid)
+					mobilePageContext(a.workspace(s.WorkspaceID).Name, a.deviceName())
 				})
-				applyRowPress(c, row)
-				mobileRowContent(c, row.MinHeight(max(contentRowHeight, mobileTapSize(c))), restoreTitle, s.SourceTitle, nil, false, nil)
-			}
-			if a.preview || a.model.WorkerMinor >= protocol.TitleRegenerateMinor {
-				const regenTitle = "重新生成标题"
-				regenDetail := ""
-				if s.TitleGenerating {
-					regenDetail = "正在生成…"
-				}
-				row := ui.ButtonBase(c.Key("regenerate-title")).Role(ui.RoleButton).Label(regenTitle).
-					Disabled(!canEditTitle(s) || s.TitleGenerating).OnClick(func() {
-					mygo.Haptics.Selection()
-					cur := a.sessionByID(sid)
-					if !a.pageCurrent(w) || !canEditTitle(cur) || cur.TitleGenerating {
+				mobileSection("整理")
+				formField("会话名称", "", nameSig)
+				mobileDisclosureBody(func() bool {
+					localRev.Get()
+					return strings.TrimSpace(nameSig.Get()) != savedName
+				}, func() {
+					action("保存名称", func() { saveTitle(false) }).Style(style.AlignSelf(style.End), style.Padding(0, 0, 0, 0)).
+						Disabled(func() bool {
+							req.signal().Get()
+							sig.sessionsRev.Get()
+							sig.detailRev.Get()
+							return !canEditTitle(a.sessionByID(sid)) || strings.TrimSpace(nameSig.Get()) == ""
+						})
+				})
+				ui.Dynamic(func() {
+					localRev.Get()
+					req.signal().Get()
+					sig.sessionsRev.Get()
+					sig.detailRev.Get()
+					sig.headerRev.Get()
+					sig.devicesRev.Get()
+					s := a.sessionByID(sid)
+					if s.ID == "" {
 						return
 					}
-					a.pageJob(w, &req, "session.regenerate-title", protocol.SessionChangeInput{SessionID: sid, TitleRevision: cur.TitleRevision}, decodePage(func(updated domain.Session) error {
-						if updated.ID == sid && updated.TitleRevision > titleRevision {
-							titleRevision = updated.TitleRevision
-						}
-						return nil
-					}))
-				})
-				applyRowPress(c, row)
-				mobileRowContent(c, row.MinHeight(max(contentRowHeight, mobileTapSize(c))), regenTitle, regenDetail, nil, false, nil)
-			}
-			req.status(c)
-			ref := app.SessionLocation{SessionID: s.ID, WorkspaceID: s.WorkspaceID, DeviceID: a.model.Snapshot.DeviceID}
-			if !s.Archived && !a.workspace(s.WorkspaceID).Archived {
-				pinned := slices.Contains(a.sessionPins, ref)
-				mobileToggle(c, "置顶会话", &pinned, func() {
-					pinError = ""
-					if err := a.setSessionPin(ref, pinned); err != nil {
-						pinError = err.Error()
+					if s.TitleOverride && s.SourceTitle != "" {
+						const restoreTitle = "使用来源名称"
+						row := ui.ButtonBase().Key("source-name").Role(ui.RoleButton).Label(restoreTitle).Value(s.SourceTitle).
+							Style(style.MinHeight(max(contentRowHeight, mobileTapSize()))).
+							Disabled(!canEditTitle(s)).OnClick(func() {
+							mygo.Haptics.Selection()
+							saveTitle(true)
+						})
+						applyRowPress(row)
+						mobileRowContent(row, restoreTitle, s.SourceTitle, nil, false, nil)
 					}
+					if a.preview || a.model.WorkerMinor >= protocol.TitleRegenerateMinor {
+						const regenTitle = "重新生成标题"
+						regenDetail := ""
+						if s.TitleGenerating {
+							regenDetail = "正在生成…"
+						}
+						row := ui.ButtonBase().Key("regenerate-title").Role(ui.RoleButton).Label(regenTitle).
+							Style(style.MinHeight(max(contentRowHeight, mobileTapSize()))).
+							Disabled(!canEditTitle(s) || s.TitleGenerating).OnClick(func() {
+							mygo.Haptics.Selection()
+							cur := a.sessionByID(sid)
+							if !a.pageCurrent(w) || !canEditTitle(cur) || cur.TitleGenerating {
+								return
+							}
+							a.pageJob(w, &req, "session.regenerate-title", protocol.SessionChangeInput{SessionID: sid, TitleRevision: cur.TitleRevision}, decodePage(func(updated domain.Session) error {
+								if updated.ID == sid && updated.TitleRevision > titleRevision {
+									titleRevision = updated.TitleRevision
+								}
+								return nil
+							}))
+						})
+						applyRowPress(row)
+						mobileRowContent(row, regenTitle, regenDetail, nil, false, nil)
+					}
+					req.status()
+					ref := app.SessionLocation{SessionID: s.ID, WorkspaceID: s.WorkspaceID, DeviceID: a.model.Snapshot.DeviceID}
+					if !s.Archived && !a.workspace(s.WorkspaceID).Archived {
+						pinnedSig := ui.NewSignal(slices.Contains(a.sessionPins, ref))
+						mobileToggle("置顶会话", pinnedSig, func() {
+							pinError = ""
+							if err := a.setSessionPin(ref, pinnedSig.Peek()); err != nil {
+								pinError = err.Error()
+							}
+							bumpLocal()
+						})
+						if pinError != "" {
+							label(pinError, captionTextSize, mobilePalette.warning)
+						}
+					}
+					workspace := a.workspace(s.WorkspaceID)
+					if !workspace.Archived && !s.Archived {
+						mobileRow("迁移到其他工作区", "", "", swapSymbol, func() {
+							a.openSessionMigration(w, s.ID)
+						}).Disabled(req.busy || !a.canMigrateSession(s))
+					}
+					if !workspace.Archived {
+						archiveTitle := "归档会话"
+						if s.Archived {
+							archiveTitle = "恢复会话"
+						}
+						mobileRow(archiveTitle, "", "", filesSymbol, func() {
+							a.confirmSessionArchive(w, &req, s)
+						}).Disabled(req.busy || !a.canChangeSessionArchive(s))
+					}
+					if s.Archived || workspace.Archived {
+						catalog := a.sessionCatalog(workspace.DeviceID)
+						device := catalog.ArchiveDevice()
+						row := mobileclient.ArchivedConversation{SessionCatalogEntry: mobileclient.SessionCatalogEntry{Session: s, Workspace: workspace}, Device: device}
+						action("彻底删除会话", func() {
+							a.confirmArchiveDeletion(w, []mobileArchiveTarget{archiveSessionTarget(row)}, false, "")
+						}).Style(style.AlignSelf(style.Start), style.Padding(0, 0, 0, 0)).Disabled(req.busy || !a.canUseArchiveDevice(device, 40))
+					}
+					mobileGroupHeading("历史与执行")
+					mobileRow("打开旁聊（/btw）", "", "", sideChatSymbol, func() {
+						w.Pop()
+						a.openSideChat(sid, "")
+					})
+					mobileRow("搜索对话内容", "", "", searchSymbol, func() { a.openConversationFindFromActions(w, parent, sid) })
+					mobileDetailRow("分叉会话", "", "分叉会话", branchSymbol, func() { a.confirmFork(w, s, "", nil) }, nil).Disabled(!a.forkAvailable(s) || !a.model.Details[s.ID].CanForkSession(a.model.SessionReadiness(s).Capabilities))
+					if s.ForkedFrom != "" {
+						origin := a.forkOrigin(s)
+						subtitle := origin.Title
+						if origin.ID == "" {
+							subtitle = "来源会话已不可用"
+						}
+						const originTitle = "查看来源会话"
+						mobileDetailRow(originTitle, subtitle, originTitle, branchSymbol, func() {
+							if !a.pageCurrent(w) {
+								return
+							}
+							current := a.forkOrigin(a.sessionByID(sid))
+							if current.ID == "" {
+								return
+							}
+							a.openSession(current.ID)
+							if a.wide && a.detail != nil {
+								root := a.detail
+								if parent == a.home {
+									root = a.home
+								}
+								a.callUIKit("showPage", map[string]uintptr{"window": root.NativeHandle()}, nil)
+							}
+						}, nil).Key("fork-origin").Disabled(origin.ID == "").Value(subtitle)
+					}
+					a.historyStatus(w, s)
+					mobileRow("切换分支", s.GitBranch, "", branchSymbol, func() { a.openBranch(w, s) })
+					mobileRow("会话 Hooks", "", "", permissionSymbol, func() { a.openHooks(w, s.WorkspaceID, s.ID, false) })
+					a.sessionReloadRow(s)
 				})
-				if pinError != "" {
-					label(c, pinError, captionTextSize, palette(c).warning)
-				}
-			}
-			workspace := a.workspace(s.WorkspaceID)
-			if !workspace.Archived && !s.Archived {
-				mobileRow(c, "迁移到其他工作区", "", "", swapSymbol, func() {
-					a.openSessionMigration(w, s.ID)
-				}).Disabled(req.busy || !a.canMigrateSession(s))
-			}
-			if !workspace.Archived {
-				archiveTitle := "归档会话"
-				if s.Archived {
-					archiveTitle = "恢复会话"
-				}
-				mobileRow(c, archiveTitle, "", "", filesSymbol, func() {
-					a.confirmSessionArchive(w, &req, s)
-				}).Disabled(req.busy || !a.canChangeSessionArchive(s))
-			}
-			if s.Archived || workspace.Archived {
-				catalog := a.sessionCatalog(workspace.DeviceID)
-				device := catalog.ArchiveDevice()
-				row := mobileclient.ArchivedConversation{SessionCatalogEntry: mobileclient.SessionCatalogEntry{Session: s, Workspace: workspace}, Device: device}
-				action(c, "彻底删除会话", func() {
-					a.confirmArchiveDeletion(w, []mobileArchiveTarget{archiveSessionTarget(row)}, false, "")
-				}).AlignSelf(ui.Start).PaddingX(0).Disabled(req.busy || !a.canUseArchiveDevice(device, 40))
-			}
-			mobileGroupHeading(c, "历史与执行")
-			mobileRow(c, "打开旁聊（/btw）", "", "", sideChatSymbol, func() {
-				w.Pop()
-				a.openSideChat(sid, "")
 			})
-			mobileRow(c, "搜索对话内容", "", "", searchSymbol, func() { a.openConversationFindFromActions(w, parent, sid) })
-			mobileDetailRow(c, "分叉会话", "", "分叉会话", branchSymbol, func() { a.confirmFork(w, s, "", nil) }, nil).Disabled(!a.forkAvailable(s) || !a.model.Details[s.ID].CanForkSession(a.model.SessionReadiness(s).Capabilities))
-			if s.ForkedFrom != "" {
-				origin := a.forkOrigin(s)
-				subtitle := origin.Title
-				if origin.ID == "" {
-					subtitle = "来源会话已不可用"
-				}
-				const originTitle = "查看来源会话"
-				mobileDetailRow(c.Key("fork-origin"), originTitle, subtitle, originTitle, branchSymbol, func() {
-					if !a.pageCurrent(w) {
-						return
-					}
-					current := a.forkOrigin(a.sessionByID(sid))
-					if current.ID == "" {
-						return
-					}
-					a.openSession(current.ID)
-					if a.wide && a.detail != nil {
-						root := a.detail
-						if parent == a.home {
-							root = a.home
-						}
-						a.callUIKit("showPage", map[string]uintptr{"window": root.NativeHandle()}, nil)
-					}
-				}, nil).Disabled(origin.ID == "").Value(subtitle)
-			}
-			a.historyStatus(c, w, s)
-			mobileRow(c, "切换分支", s.GitBranch, "", branchSymbol, func() { a.openBranch(w, s) })
-			mobileRow(c, "会话 Hooks", "", "", permissionSymbol, func() { a.openHooks(w, s.WorkspaceID, s.ID, false) })
-			a.sessionReloadRow(c, s)
 		})
 	})
 	a.pushNative(parent, w)
@@ -274,7 +320,7 @@ func (a *mobileApp) confirmSessionArchive(w *mygo.Window, req *mobileRequest, so
 			}
 			if err != nil {
 				req.err = err.Error()
-				w.Invalidate()
+				req.bump()
 				return
 			}
 			if confirmed {
@@ -291,7 +337,7 @@ func (a *mobileApp) changeSessionArchive(w *mygo.Window, req *mobileRequest, sou
 	current := a.sessionByID(source.ID)
 	if current.ID == "" || current.WorkspaceID != source.WorkspaceID || current.Revision != source.Revision || current.Archived == archived {
 		req.err = "会话已改变，请重新载入后再试"
-		w.Invalidate()
+		req.bump()
 		return
 	}
 	if a.preview {
@@ -337,6 +383,8 @@ func (a *mobileApp) openBranch(parent *mygo.Window, s domain.Session) {
 	var statusEpoch, requestedEpoch, selected string
 	var choseBranch bool
 	req := mobileRequest{}
+	localRev := ui.NewSignal(uint64(0))
+	bumpLocal := func() { localRev.Set(localRev.Peek() + 1) }
 	q := protocol.GitQuery{SessionID: s.ID, WorkspaceID: s.WorkspaceID}
 	read := func() {
 		epoch := a.model.ConnectionEpoch
@@ -346,112 +394,140 @@ func (a *mobileApp) openBranch(parent *mygo.Window, s domain.Session) {
 		a.pageJob(w, &req, "git.status", q, decodePage(func(in domain.GitStatus) error {
 			if a.model.ConnectionEpoch == epoch {
 				status, statusEpoch = in, epoch
+				bumpLocal()
 			}
 			return nil
 		}))
 	}
-	w = a.page("分支", func(c *ui.Context) {
-		m := a.model
-		phase := a.connectionPhase()
-		if !a.preview && !req.busy && m.Connected && m.ConnectionEpoch != "" &&
-			(phase == app.ConnectionIdle || phase == app.ConnectionSwitching) &&
-			requestedEpoch != m.ConnectionEpoch {
-			read()
-		}
-		current := a.sessionByID(s.ID)
-		workspace := a.workspace(s.WorkspaceID)
-		observed := status
-		fresh := status.Applicable && statusEpoch == m.ConnectionEpoch
-		branch := current.GitBranch
-		switch {
-		case choseBranch:
-			branch = selected
-		case current.ContextChanged && fresh:
-			branch = status.Branch
-		}
-		confirming := current.ContextChanged && (!choseBranch || branch == status.Branch)
-		supported := m.WorkerMinor >= protocol.GitConfirmationMinor
-		activeConfirmation := confirming && m.WorkerMinor >= protocol.ActiveGitConfirmationMinor
-		disabled := !fresh || !m.Connected || req.busy || current.ID == "" || current.Archived || workspace.Archived ||
-			current.Status == domain.ExecutionUnknown || current.ExecutionGuard != ""
-		if !activeConfirmation {
-			disabled = disabled || current.Status.BlocksCheckout() || current.Goal.Active() || m.HasPendingInputForSession(s.ID)
-			for _, request := range m.Snapshot.PendingRequests {
-				if request.SessionID == s.ID && request.State.AwaitingResolution() {
-					disabled = true
-					break
+	w = a.page("分支", func() {
+		sig := a.signals()
+		mobilePageWithFooter(func() {
+			ui.Dynamic(func() {
+				localRev.Get()
+				req.signal().Get()
+				sig.detailRev.Get()
+				sig.devicesRev.Get()
+				m := a.model
+				phase := a.connectionPhase()
+				if !a.preview && !req.busy && m.Connected && m.ConnectionEpoch != "" &&
+					(phase == app.ConnectionIdle || phase == app.ConnectionSwitching) &&
+					requestedEpoch != m.ConnectionEpoch {
+					read()
 				}
-			}
-		}
-		mobilePageWithFooter(c, func() {
-			mobilePageContext(c, s.Title, workspace.Name, a.deviceName())
-			mobileSection(c, "当前分支")
-			actual := current.GitBranch
-			head := ""
-			if status.Applicable {
-				actual = status.Branch
-				if actual == "" {
-					actual = "分离 HEAD"
+				current := a.sessionByID(s.ID)
+				workspace := a.workspace(s.WorkspaceID)
+				observed := status
+				fresh := status.Applicable && statusEpoch == m.ConnectionEpoch
+				branch := current.GitBranch
+				switch {
+				case choseBranch:
+					branch = selected
+				case current.ContextChanged && fresh:
+					branch = status.Branch
 				}
-				head = status.Head[:min(7, len(status.Head))]
-			}
-			mobileRow(c, actual, "", head, branchSymbol, nil)
-			if current.ContextChanged && current.GitBranch != "" {
-				mobileMessage(c, "此会话原先使用 "+current.GitBranch+"。")
-			}
-			if fresh && len(status.Branches) != 0 {
-				target := branch
-				if confirming {
-					target = "选择其他分支"
+				confirming := current.ContextChanged && (!choseBranch || branch == status.Branch)
+				supported := m.WorkerMinor >= protocol.GitConfirmationMinor
+				mobilePageContext(s.Title, workspace.Name, a.deviceName())
+				mobileSection("当前分支")
+				actual := current.GitBranch
+				head := ""
+				if status.Applicable {
+					actual = status.Branch
+					if actual == "" {
+						actual = "分离 HEAD"
+					}
+					head = status.Head[:min(7, len(status.Head))]
 				}
-				formRow(c, "切换到", func() {
-					iconAction(c, target, "切换到", nil, 0, pickerSymbol, pickerIconSize, bodyTextSize, 400, func() {
-						epoch := statusEpoch
-						choices := observed.Branches
-						detached := observed.Branch == "" && current.ContextChanged
-						if detached {
-							choices = append([]string{""}, choices...)
-						}
-						a.openBranchPicker(w, choices, branch, func(name string) bool {
-							if a.model != m || !m.Connected || m.ConnectionEpoch != epoch || statusEpoch != epoch ||
-								status.Repository != observed.Repository ||
-								!(name == "" && detached && status.Branch == "" || slices.Contains(status.Branches, name)) {
-								return false
+				mobileRow(actual, "", head, branchSymbol, nil)
+				if current.ContextChanged && current.GitBranch != "" {
+					mobileMessage("此会话原先使用 " + current.GitBranch + "。")
+				}
+				if fresh && len(status.Branches) != 0 {
+					target := branch
+					if confirming {
+						target = "选择其他分支"
+					}
+					formRow("切换到", func() {
+						iconAction(target, "切换到", nil, 0, pickerSymbol, pickerIconSize, bodyTextSize, 400, func() {
+							epoch := statusEpoch
+							choices := observed.Branches
+							detached := observed.Branch == "" && current.ContextChanged
+							if detached {
+								choices = append([]string{""}, choices...)
 							}
-							selected, choseBranch = name, true
-							w.Invalidate()
-							return true
-						})
-					}).PaddingX(0).MaxWidthPercent(62).Value(branch).Disabled(req.busy || !m.Connected)
-				})
-			}
-			switch {
-			case confirming && !supported:
-				mobileMessage(c, "更新执行服务后可确认当前分支。")
-			case confirming && status.Dirty:
-				mobileMessage(c, "确认后可沿用当前分支，未提交改动会保留。")
-			case !confirming && status.Dirty:
-				mobileMessage(c, "工作目录有未提交改动。处理改动后再切换。")
-			case !confirming && fresh:
-				mobileMessage(c, "切换会更新此会话所在设备的共享工作目录。")
-			}
-			req.status(c)
-			if !req.busy && (req.err != "" || !fresh) {
-				action(c, "刷新分支", read).Disabled(!m.Connected)
-			}
+							a.openBranchPicker(w, choices, branch, func(name string) bool {
+								if a.model != m || !m.Connected || m.ConnectionEpoch != epoch || statusEpoch != epoch ||
+									status.Repository != observed.Repository ||
+									!(name == "" && detached && status.Branch == "" || slices.Contains(status.Branches, name)) {
+									return false
+								}
+								selected, choseBranch = name, true
+								bumpLocal()
+								return true
+							})
+						}).Style(style.Padding(0, 0, 0, 0), style.MaxWidth(style.Percent(62))).Value(branch).Disabled(req.busy || !m.Connected)
+					})
+				}
+				switch {
+				case confirming && !supported:
+					mobileMessage("更新执行服务后可确认当前分支。")
+				case confirming && status.Dirty:
+					mobileMessage("确认后可沿用当前分支，未提交改动会保留。")
+				case !confirming && status.Dirty:
+					mobileMessage("工作目录有未提交改动。处理改动后再切换。")
+				case !confirming && fresh:
+					mobileMessage("切换会更新此会话所在设备的共享工作目录。")
+				}
+				req.status()
+				if !req.busy && (req.err != "" || !fresh) {
+					action("刷新分支", read).Disabled(!m.Connected)
+				}
+			})
 		}, func() {
-			if confirming {
-				primaryAction(c, "确认当前分支", func() {
-					a.pageJob(w, &req, "git.confirm", protocol.ConfirmCheckoutInput{
-						CheckoutInput: protocol.CheckoutInput{GitQuery: q, Branch: observed.Branch}, Head: observed.Head,
-					}, func(_ json.RawMessage) error { w.Pop(); return nil })
-				}).Disabled(disabled || !supported || req.err != "")
-			} else {
-				primaryAction(c, "检查并切换", func() {
-					a.pageJob(w, &req, "git.checkout", protocol.CheckoutInput{GitQuery: q, Branch: branch},
-						func(_ json.RawMessage) error { w.Pop(); return nil })
-				}).Disabled(disabled || status.Dirty || branch == "" || branch == status.Branch)
-			}
+			ui.Dynamic(func() {
+				localRev.Get()
+				req.signal().Get()
+				sig.detailRev.Get()
+				sig.devicesRev.Get()
+				m := a.model
+				current := a.sessionByID(s.ID)
+				workspace := a.workspace(s.WorkspaceID)
+				observed := status
+				fresh := status.Applicable && statusEpoch == m.ConnectionEpoch
+				branch := current.GitBranch
+				switch {
+				case choseBranch:
+					branch = selected
+				case current.ContextChanged && fresh:
+					branch = status.Branch
+				}
+				confirming := current.ContextChanged && (!choseBranch || branch == status.Branch)
+				supported := m.WorkerMinor >= protocol.GitConfirmationMinor
+				activeConfirmation := confirming && m.WorkerMinor >= protocol.ActiveGitConfirmationMinor
+				disabled := !fresh || !m.Connected || req.busy || current.ID == "" || current.Archived || workspace.Archived ||
+					current.Status == domain.ExecutionUnknown || current.ExecutionGuard != ""
+				if !activeConfirmation {
+					disabled = disabled || current.Status.BlocksCheckout() || current.Goal.Active() || m.HasPendingInputForSession(s.ID)
+					for _, request := range m.Snapshot.PendingRequests {
+						if request.SessionID == s.ID && request.State.AwaitingResolution() {
+							disabled = true
+							break
+						}
+					}
+				}
+				if confirming {
+					primaryAction("确认当前分支", func() {
+						a.pageJob(w, &req, "git.confirm", protocol.ConfirmCheckoutInput{
+							CheckoutInput: protocol.CheckoutInput{GitQuery: q, Branch: observed.Branch}, Head: observed.Head,
+						}, func(_ json.RawMessage) error { w.Pop(); return nil })
+					}).Disabled(disabled || !supported || req.err != "")
+				} else {
+					primaryAction("检查并切换", func() {
+						a.pageJob(w, &req, "git.checkout", protocol.CheckoutInput{GitQuery: q, Branch: branch},
+							func(_ json.RawMessage) error { w.Pop(); return nil })
+					}).Disabled(disabled || status.Dirty || branch == "" || branch == status.Branch)
+				}
+			})
 		})
 	})
 	if a.preview {
@@ -462,15 +538,15 @@ func (a *mobileApp) openBranch(parent *mygo.Window, s domain.Session) {
 	a.pushNative(parent, w)
 }
 
-func (a *mobileApp) branchContextNotice(c *ui.Context, parent *mygo.Window, s domain.Session, editor *mobileDraftEditor, right, connected bool) {
-	mobileInlinePanel(c).PaddingX(panelInset).Shrink(0).Children(func() {
-		ui.Row(c).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Wrap().Children(func() {
-			label(c, "执行分支已改变", captionTextSize, palette(c).warning).Grow(1).Role(ui.RoleStatus)
-			button := action(c.Key("review"), "查看分支", func() {
+func (a *mobileApp) branchContextNotice(parent *mygo.Window, s domain.Session, editor *mobileDraftEditor, right, connected bool) {
+	mobileInlinePanel().Style(style.Padding(0, panelInset, 0, panelInset), style.NoShrink(true)).Children(func() {
+		ui.Row().Style(style.MinHeight(mobileTapSize()), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			label("执行分支已改变", captionTextSize, mobilePalette.warning).Style(style.Grow(1)).Role(ui.RoleStatus)
+			button := action("查看分支", func() {
 				if editor.current(a, parent) {
 					a.openBranch(parent, s)
 				}
-			}).PaddingX(6).Disabled(!connected)
+			}).Key("view-branch").Style(style.Padding(0, 6, 0, 6)).Disabled(!connected)
 			if right {
 				button.Label("查看右侧分支")
 			}
@@ -503,78 +579,101 @@ type mobileHistoryStatusSnapshot struct {
 	pending                         domain.HistoryChange
 }
 
-func (a *mobileApp) historyStatus(c *ui.Context, parent *mygo.Window, s domain.Session) {
-	m := a.model
-	pending := m.HistoryActions[s.ID]
-	a.historyDraftRecovery(c.Key("history-draft"), parent, s, pending.OperationID == "")
-	req := a.historyRequests[m.WorkKey(s.ID, "")]
-	showComplete := req != nil && c.Now().Before(req.completedUntil)
-	if showComplete {
-		c.After(req.completedUntil.Sub(c.Now()))
-	}
-	// While a local restart/fork visual handoff is active, keep the dock quiet:
-	// the transcript owns the in-place running state, avoiding transient
-	// "正在处理…" or recovery button flashes before journal confirmation.
-	inProgressVisual := req != nil && req.visual != nil && req.err == "" && !showComplete
-	// When no operation is pending and the inline editor is mounted, the editor
-	// displays local validation/failure errors in place rather than repeating
-	// them in a second dock card.
-	inlineEditorOwnsErr := pending.OperationID == "" && !showComplete && (req == nil || !req.busy) &&
-		m.HistoryEdits[s.ID].ItemID != "" && a.detachedHistoryEdit(s.ID).ItemID == ""
-	present := !inProgressVisual && !inlineEditorOwnsErr &&
-		(pending.OperationID != "" || req != nil && (req.busy || req.err != "" || showComplete))
+func (a *mobileApp) historyStatus(parent *mygo.Window, s domain.Session) {
+	c := ui.Current()
+	a.capturePost()
+	sig := a.signals()
+	key := a.model.WorkKey(s.ID, "")
+	state := a.historyRequest(key)
 
-	frame := ui.Column(c.Key("history-status:" + s.ID)).FillWidth().Clip().Shrink(0)
-	retained := ui.Local(frame, "snapshot", func() mobileHistoryStatusSnapshot { return mobileHistoryStatusSnapshot{} })
-	if present {
-		snap := mobileHistoryStatusSnapshot{
-			showComplete: showComplete,
-			pending:      pending,
+	ui.Dynamic(func() {
+		sig.detailRev.Get()
+		sig.composerRev.Get()
+		pending := a.model.HistoryActions[s.ID]
+		a.historyDraftRecovery(parent, s, pending.OperationID == "")
+	})
+
+	evalPresent := func() bool {
+		sig.detailRev.Get()
+		sig.composerRev.Get()
+		m := a.model
+		pending := m.HistoryActions[s.ID]
+		req := a.historyRequests[key]
+		showComplete := req != nil && c.Now().Before(req.completedUntil)
+		if showComplete {
+			cancel := c.After(req.completedUntil.Sub(c.Now()), func() {
+				a.bump(sig.detailRev, sig.composerRev)
+			})
+			ui.OnCleanup(cancel)
 		}
-		if req != nil {
-			snap.busy = req.busy
-			snap.err = req.err
-			snap.canContinue = req.canContinue(pending.OperationID, m.ConnectionEpoch)
+		// While a local restart/fork visual handoff is active, keep the dock quiet:
+		// the transcript owns the in-place running state, avoiding transient
+		// "正在处理…" or recovery button flashes before journal confirmation.
+		inProgressVisual := req != nil && req.visual != nil && req.err == "" && !showComplete
+		// When no operation is pending and the inline editor is mounted, the editor
+		// displays local validation/failure errors in place rather than repeating
+		// them in a second dock card.
+		inlineEditorOwnsErr := pending.OperationID == "" && !showComplete && (req == nil || !req.busy) &&
+			m.HistoryEdits[s.ID].ItemID != "" && a.detachedHistoryEdit(s.ID).ItemID == ""
+		present := !inProgressVisual && !inlineEditorOwnsErr &&
+			(pending.OperationID != "" || req != nil && (req.busy || req.err != "" || showComplete))
+		if present {
+			snap := mobileHistoryStatusSnapshot{
+				showComplete: showComplete,
+				pending:      pending,
+			}
+			if req != nil {
+				snap.busy = req.busy
+				snap.err = req.err
+				snap.canContinue = req.canContinue(pending.OperationID, m.ConnectionEpoch)
+			}
+			state.lastStatus = snap
 		}
-		*retained = snap
+		return present
 	}
-	conversationui.AnimatedContentHeight(c, frame, present, false, mobileReplyFade, func() float32 {
-		snap := *retained
-		if snap.pending.OperationID == "" && !snap.busy && snap.err == "" && !snap.showComplete {
-			return 0
-		}
-		query, resume := "查询分叉回执", "继续完成分叉"
-		run := func(intent historyIntent) { a.submitFork(parent, s, "", intent) }
-		if snap.pending.Restart {
-			query, resume = "核对重开回执", "继续完成重开"
-			run = func(intent historyIntent) { a.submitHistoryEdit(parent, s, nil, intent) }
-		}
-		panel := mobileContent(c.Key("history-status"), contentMaxWidth).Padding(2, pageInset, 4)
-		panel.Children(func() {
-			inset := c.Key("history-panel")
-			mobileInlinePanel(inset).Padding(4, panelInset).Children(func() {
-				if snap.busy {
-					oneLine(inset, "正在处理…", captionTextSize, palette(c).secondary).Role(ui.RoleStatus)
-					return
-				}
-				if snap.err != "" {
-					label(inset, snap.err, captionTextSize, palette(c).warning)
-				}
-				if snap.showComplete {
-					label(inset, "操作已完成", captionTextSize, palette(c).secondary).Role(ui.RoleStatus)
-				}
-				if snap.pending.OperationID != "" {
-					ui.Row(inset).Wrap().Gap(4).Children(func() {
-						action(inset, query, func() { run(historyLookup) }).KeepFocus().Disabled(!m.Connected)
-						if snap.canContinue {
-							action(inset, resume, func() { run(historyContinue) }).KeepFocus().Disabled(!m.Connected)
-						}
-						action(inset, "取消本次操作", func() { a.cancelHistory(parent, s) }).KeepFocus().Disabled(!m.Connected)
-					})
-				}
+
+	frame := ui.Column().Key("history-status:"+s.ID).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
+	conversationui.AnimatedContentHeight(frame, evalPresent, false, mobileReplyFade, func() {
+		ui.Dynamic(func() {
+			sig.detailRev.Get()
+			sig.composerRev.Get()
+			m := a.model
+			snap := state.lastStatus
+			if snap.pending.OperationID == "" && !snap.busy && snap.err == "" && !snap.showComplete {
+				return
+			}
+			query, resume := "查询分叉回执", "继续完成分叉"
+			run := func(intent historyIntent) { a.submitFork(parent, s, "", intent) }
+			if snap.pending.Restart {
+				query, resume = "核对重开回执", "继续完成重开"
+				run = func(intent historyIntent) { a.submitHistoryEdit(parent, s, nil, intent) }
+			}
+			p := mobilePalette
+			panel := mobileContent(contentMaxWidth).Key("history-status-content").Style(style.Padding(2, pageInset, 4))
+			panel.Children(func() {
+				mobileInlinePanel().Key("history-panel").Style(style.Padding(4, panelInset)).Children(func() {
+					if snap.busy {
+						oneLine("正在处理…", captionTextSize, p.secondary).Role(ui.RoleStatus)
+						return
+					}
+					if snap.err != "" {
+						label(snap.err, captionTextSize, p.warning)
+					}
+					if snap.showComplete {
+						label("操作已完成", captionTextSize, p.secondary).Role(ui.RoleStatus)
+					}
+					if snap.pending.OperationID != "" {
+						ui.Row().Key("history-panel-actions").Style(style.Wrap(true), style.Gap(4)).Children(func() {
+							action(query, func() { run(historyLookup) }).KeepFocus().Disabled(!m.Connected)
+							if snap.canContinue {
+								action(resume, func() { run(historyContinue) }).KeepFocus().Disabled(!m.Connected)
+							}
+							action("取消本次操作", func() { a.cancelHistory(parent, s) }).KeepFocus().Disabled(!m.Connected)
+						})
+					}
+				})
 			})
 		})
-		return 0
 	})
 }
 
@@ -591,33 +690,34 @@ func (a *mobileApp) detachedHistoryEdit(sid string) app.HistoryEdit {
 	return edit
 }
 
-func (a *mobileApp) historyDraftRecovery(c *ui.Context, parent *mygo.Window, s domain.Session, allowed bool) {
+func (a *mobileApp) historyDraftRecovery(parent *mygo.Window, s domain.Session, allowed bool) {
+	c := ui.Current()
 	m := a.model
 	var edit app.HistoryEdit
 	if allowed {
 		edit = a.detachedHistoryEdit(s.ID)
 	}
 	present := edit.ItemID != ""
-	frame := ui.Column(c.Key("history-draft:" + s.ID)).FillWidth().Clip().Shrink(0)
-	retained := ui.Local(frame, "edit", func() app.HistoryEdit { return app.HistoryEdit{} })
+	frame := ui.Column().Key("history-draft:"+s.ID).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
+	state := a.historyRequest(m.WorkKey(s.ID, ""))
 	if present {
-		*retained = edit
+		state.retainedEdit = edit
 	}
-	conversationui.AnimatedContentHeight(c, frame, present, false, mobileReplyFade, func() float32 {
-		saved := *retained
+	conversationui.AnimatedContentHeight(frame, func() bool { return present }, false, mobileReplyFade, func() {
+		saved := state.retainedEdit
 		if saved.ItemID == "" {
-			return 0
+			return
 		}
 		current := func() bool {
 			return a.model == m && a.visibleLinkSource(parent, s) && m.HistoryActions[s.ID].OperationID == "" &&
 				a.detachedHistoryEdit(s.ID).ItemID == saved.ItemID
 		}
 		key := m.SessionHistoryDraftKey(s.ID)
-		mobileContent(c, contentMaxWidth).Padding(2, pageInset, 4).Children(func() {
-			mobileInlinePanel(c).Padding(4, panelInset).Children(func() {
-				ui.Row(c).Wrap().Gap(panelContentGap).AlignItems(ui.Center).Children(func() {
-					label(c, "修改稿已保留", captionTextSize, palette(c).secondary).Role(ui.RoleStatus).Grow(1)
-					action(c.Key("locate"), "定位原消息", func() {
+		mobileContent(contentMaxWidth).Style(style.Padding(2, pageInset, 4)).Children(func() {
+			mobileInlinePanel().Style(style.Padding(4, panelInset)).Children(func() {
+				ui.Row().Style(style.Wrap(true), style.Gap(panelContentGap), style.Align(style.Center)).Children(func() {
+					label("修改稿已保留", captionTextSize, mobilePalette.secondary).Role(ui.RoleStatus).Style(style.Grow(1))
+					action("定位原消息", func() {
 						if !current() {
 							return
 						}
@@ -629,8 +729,8 @@ func (a *mobileApp) historyDraftRecovery(c *ui.Context, parent *mygo.Window, s d
 								a.refresh()
 							}
 						})
-					}).PaddingX(4).KeepFocus().Disabled(!m.Connected)
-					action(c.Key("copy"), "复制修改稿", func() {
+					}).Key("locate-origin").Style(style.Padding(0, 4, 0, 4)).KeepFocus().Disabled(!m.Connected)
+					action("复制修改稿", func() {
 						if !current() {
 							return
 						}
@@ -643,18 +743,17 @@ func (a *mobileApp) historyDraftRecovery(c *ui.Context, parent *mygo.Window, s d
 						}
 						mygo.Clipboard.WriteText(sentMessageText(mobileclient.SentMessageRuns(item)))
 						c.AddToast(ui.Toast{ID: key, Title: "修改稿已复制"})
-					}).PaddingX(4).KeepFocus().Disabled(!m.HasDraftContent(key))
-					action(c.Key("discard"), "放弃编辑", func() {
+					}).Key("copy-draft").Style(style.Padding(0, 4, 0, 4)).KeepFocus().Disabled(!m.HasDraftContent(key))
+					action("放弃编辑", func() {
 						if current() {
 							m.CancelSessionHistoryEdit(s.ID)
 							a.save()
 							a.refresh()
 						}
-					}).PaddingX(4).Label("放弃历史编辑").KeepFocus()
+					}).Key("discard-edit").Style(style.Padding(0, 4, 0, 4)).Label("放弃历史编辑").KeepFocus()
 				})
 			})
 		})
-		return 0
 	})
 }
 
@@ -907,29 +1006,46 @@ func (a *mobileApp) openHistoryMatch(parent *mygo.Window, hit domain.SearchResul
 	})
 }
 
-func (a *mobileApp) operationReceipt(c *ui.Context, parent *mygo.Window, submission domain.Submission) {
+type mobileOperationReceiptState struct {
+	req          mobileRequest
+	originalOpen *ui.Signal[bool]
+}
+
+func (a *mobileApp) operationReceiptState(id string) *mobileOperationReceiptState {
+	if a.operationReceipts == nil {
+		a.operationReceipts = make(map[string]*mobileOperationReceiptState)
+	}
+	st := a.operationReceipts[id]
+	if st == nil {
+		st = &mobileOperationReceiptState{originalOpen: ui.NewSignal(false)}
+		a.operationReceipts[id] = st
+	}
+	return st
+}
+
+func (a *mobileApp) operationReceipt(parent *mygo.Window, submission domain.Submission) {
 	m, id := a.model, submission.OperationID
 	if !mobileclient.CanCheckSubmission(m, id, submission.WorkspaceID, submission.SessionID) {
 		return
 	}
-	req := ui.Local(c.Root(), "operation-receipt:"+id, func() mobileRequest { return mobileRequest{} })
-	originalOpen := ui.Local(c.Root(), m.WorkKey(submission.SessionID, "receipt-original:"+id), func() bool { return false })
-	showOriginal := *originalOpen && submission.Text != ""
-	p := palette(c)
-	mobileInlinePanel(c).Padding(panelInset).Gap(2 * panelContentGap).Children(func() {
-		ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, clockSymbol).Size(15, 15).TextColor(p.secondary)
+	st := a.operationReceiptState(id)
+	req := &st.req
+	showOriginal := func() bool { return st.originalOpen.Get() && submission.Text != "" }
+	p := mobilePalette
+	mobileInlinePanel().Key("operation-receipt:"+id).Style(style.Padding(panelInset), style.Gap(2*panelContentGap)).Children(func() {
+		ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
+			ui.Icon(clockSymbol).Style(style.Width(15), style.Height(15), style.TextColor(p.secondary))
 			title := "消息是否送达仍待确认"
 			if submission.QuestionReply != nil {
 				title = "答案待核对"
 			}
-			oneLine(c, title, 13, p.ink).FontWeight(620).Grow(1)
+			oneLine(title, 13, p.ink).Style(style.FontWeight(620), style.Grow(1))
 		})
-		if submission.Text != "" && !showOriginal {
-			label(c, submission.Text, 13, p.secondary).MaxLines(2).Ellipsis("…")
-		}
-		ui.Row(c.Key("receipt-actions")).Wrap().Gap(panelContentGap).AlignItems(ui.Center).Children(func() {
-			primaryAction(c.Key("check-receipt"), "查询接纳结果", func() {
+		ui.Show(func() bool { return submission.Text != "" && !showOriginal() }, func() {
+			label(submission.Text, 13, p.secondary).Style(style.MaxLines(2), style.Ellipsis("…"))
+		})
+		ui.Row().Key("receipt-actions").Style(style.Wrap(true), style.Gap(panelContentGap), style.Align(style.Center)).Children(func() {
+			primaryAction("查询接纳结果", func() {
 				if a.model != m || !mobileclient.CanCheckSubmission(m, id, submission.WorkspaceID, submission.SessionID) {
 					return
 				}
@@ -942,53 +1058,67 @@ func (a *mobileApp) operationReceipt(c *ui.Context, parent *mygo.Window, submiss
 					a.save()
 					return nil
 				}))
-			}).Grow(1).Disabled(parent == nil || req.busy || !m.Connected)
+			}).Key("receipt-query").Style(style.Grow(1)).Disabled(func() bool {
+				req.signal().Get()
+				return parent == nil || req.busy || !m.Connected
+			})
 			if submission.Text != "" {
-				title := "查看原文"
-				if showOriginal {
-					title = "收起原文"
-				}
-				action(c.Key("toggle-original"), title, func() { *originalOpen = !*originalOpen }).
-					KeepFocus().Expanded(showOriginal)
+				ui.Dynamic(func() {
+					open := showOriginal()
+					title := "查看原文"
+					if open {
+						title = "收起原文"
+					}
+					action(title, func() { st.originalOpen.Set(!st.originalOpen.Peek()) }).Key("receipt-original").
+						KeepFocus().Expanded(open)
+				})
 			}
 		})
 		if submission.Text != "" {
-			mobileDisclosureBody(c.Key("receipt-original"), showOriginal, func(body *ui.Context) {
-				ui.Scroll(body).FillWidth().MaxHeight(112).Clip().Label("待核对消息原文").Children(func() {
-					label(body, submission.Text, 13, p.secondary).FillWidth().Selectable()
+			mobileDisclosureBody(showOriginal, func() {
+				ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(112), style.Overflow(style.Clip)).Label("待核对消息原文").Children(func() {
+					label(submission.Text, 13, p.secondary).Style(style.Width(style.Fill)).Selectable()
 				})
 			})
 		}
-		req.status(c)
+		req.status()
 	})
 }
 
 func (a *mobileApp) openParallelPicker(parent *mygo.Window, sid string) {
 	var w *mygo.Window
 	message := ""
-	w = a.page("并排查看会话", func(c *ui.Context) {
-		mobilePageBody(c, func() {
-			if message != "" {
-				label(c, message, captionTextSize, palette(c).warning)
-			}
-			for _, catalog := range a.browseCatalogs() {
-				for _, entry := range mobileclient.BrowseSessionCatalog(catalog.Snapshot, mobileclient.WorkspaceLocation{}, false) {
-					id, other := catalog.Snapshot.DeviceID, entry.Session
-					if id == a.model.Snapshot.DeviceID && other.ID == sid {
-						continue
-					}
-					ref := app.SessionLocation{DeviceID: id, WorkspaceID: entry.Workspace.ID, SessionID: other.ID}
-					scope := entry.Workspace.Name + " · " + mobileDeviceName(catalog.Name, catalog.Address)
-					mobileRow(c.Key(ref), other.Title, scope, "", layersSymbol, func() {
-						if err := a.openParallelSession(ref); err != nil {
-							message = err.Error()
-							w.Invalidate()
-							return
-						}
-						a.callUIKit("showPage", map[string]uintptr{"window": a.detail.NativeHandle()}, nil)
-					})
+	localRev := ui.NewSignal(uint64(0))
+	bumpLocal := func() { localRev.Set(localRev.Peek() + 1) }
+	w = a.page("并排查看会话", func() {
+		sig := a.signals()
+		mobilePageBody(func() {
+			ui.Dynamic(func() {
+				localRev.Get()
+				sig.sessionsRev.Get()
+				sig.devicesRev.Get()
+				if message != "" {
+					label(message, captionTextSize, mobilePalette.warning)
 				}
-			}
+				for _, catalog := range a.browseCatalogs() {
+					for _, entry := range mobileclient.BrowseSessionCatalog(catalog.Snapshot, mobileclient.WorkspaceLocation{}, false) {
+						id, other := catalog.Snapshot.DeviceID, entry.Session
+						if id == a.model.Snapshot.DeviceID && other.ID == sid {
+							continue
+						}
+						ref := app.SessionLocation{DeviceID: id, WorkspaceID: entry.Workspace.ID, SessionID: other.ID}
+						scope := entry.Workspace.Name + " · " + mobileDeviceName(catalog.Name, catalog.Address)
+						mobileRow(other.Title, scope, "", layersSymbol, func() {
+							if err := a.openParallelSession(ref); err != nil {
+								message = err.Error()
+								bumpLocal()
+								return
+							}
+							a.callUIKit("showPage", map[string]uintptr{"window": a.detail.NativeHandle()}, nil)
+						}).Key(id + ":" + other.ID)
+					}
+				}
+			})
 		})
 	})
 	a.refreshSessionCatalogs()
@@ -1023,13 +1153,13 @@ func (a *mobileApp) setParallel(id string) {
 	a.syncPadSidebarForDetail()
 }
 
-func (a *mobileApp) parallelContent(c *ui.Context) {
+func (a *mobileApp) parallelContent() {
 	pane, id := a, a.parallel
 	if a.parallelDevice != nil {
 		pane = a.parallelDevice
 		id = pane.model.SessionID
 	}
-	pane.drawParallelPane(c, id, func() {
+	pane.drawParallelPane(id, func() {
 		if err := a.closeParallelDevice(); err == nil {
 			a.setParallel("")
 		}
@@ -1037,60 +1167,74 @@ func (a *mobileApp) parallelContent(c *ui.Context) {
 	})
 }
 
-func (a *mobileApp) drawParallelPane(c *ui.Context, id string, closePane func()) {
+func (a *mobileApp) drawParallelPane(id string, closePane func()) {
 	s := a.sessionByID(id)
-	p := palette(c)
-	c = c.Key(a.model.WorkKey(id, "parallel"))
+	p := mobilePalette
 	var draft *mobileDraftEditor
 	if s.ID != "" && !s.Archived && !a.workspace(s.WorkspaceID).Archived {
 		target := a.parallelDraftTarget()
 		if a.isParallelPane() {
 			target = a.draftTarget()
 		}
-		draft = a.bindDraftEditor(c, target)
+		draft = a.bindDraftEditor(target)
 	}
 	title := s.Title
 	if s.ID == "" {
 		title = "会话已不可用"
 	}
-	pane := ui.Column(c).Grow(1).Basis(0).MinWidth(0).HeightPercent(100).BorderStartWidth(1).BorderColor(p.line).
-		Bind(&a.splitRoot().parallelFindHandle)
+	pane := ui.Column().Key(a.model.WorkKey(id, "parallel")).Style(
+		style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Percent(100)),
+		style.BorderColor(p.line), style.BorderWidth(style.Pad(0, 0, 0, 1).Logical()),
+	).Ref(&a.splitRoot().parallelFindEl)
 	pane.Children(func() {
-		ui.Row(c).Height(padBarHeight(c)).Shrink(0).PaddingX(12).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-				oneLine(c, title, 16, p.ink).FontWeight(650)
+		ui.Row().Style(style.Height(padBarHeight()), style.NoShrink(true), style.Padding(0, 12, 0, 12), style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+				oneLine(title, 16, p.ink).Style(style.FontWeight(650))
 				scope := a.conversationWorkspaceScope(s)
 				if a.isParallelPane() {
 					scope = a.conversationScope(s)
 				}
-				oneLine(c, scope, 12, p.secondary)
+				oneLine(scope, 12, p.secondary)
 			})
 			if s.ID != "" {
-				mobileHeaderButton(c, inParallelFind, searchSymbol, func() { a.openConversationFind(a.detail, s, true) })
-				mobileHeaderButton(c, "右栏文件改动", filesSymbol, func() {
+				mobileHeaderButton(inParallelFind, searchSymbol, func() { a.openConversationFind(a.detail, s, true) })
+				mobileHeaderButton("右栏文件改动", filesSymbol, func() {
 					reviewDraft := draft
 					if a.model.ActiveQueueEdit(s.ID).ID != "" {
 						reviewDraft = nil
 					}
 					a.openReview(a.detail, s, a.detail, reviewDraft)
 				})
-				mobileHeaderButton(c, "右栏会话活动", moreSymbol, func() { a.openActivity(a.detail, s.ID) })
+				mobileHeaderButton("右栏会话活动", moreSymbol, func() { a.openActivity(a.detail, s.ID) })
 			}
-			iconButton(c, "关闭并排会话", closeSymbol, 17, closePane).Size(mobileHeaderSize(c), mobileHeaderSize(c))
+			iconButton("关闭并排会话", closeSymbol, 17, closePane).Style(style.Width(mobileHeaderSize()), style.Height(mobileHeaderSize()))
 		})
 		if s.ID == "" {
 			if a.isParallelPane() {
-				ui.Box(c.Key("parallel-empty-stage")).FillWidth().Grow(1).MinHeight(0).Children(func() {
-					a.conversationTopOverlay(c, a.detail, s, domain.SessionDetail{}, nil, true, true, false)
+				ui.Box().Key("parallel-empty-stage").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
+					a.conversationTopOverlay(a.detail, s, domain.SessionDetail{}, nil, true, true, false)
 				})
 			}
 			return
 		}
 		detail := a.model.Details[s.ID]
-		find := a.resolveConversationFind(c, a.detail, s, detail, true, pane.Shortcut)
-		ui.Box(c.Key("parallel-conversation-stage")).FillWidth().Grow(1).MinHeight(0).Children(func() {
-			a.conversationBody(c, a.detail, s, detail, find, draft, true, firstSubmissionView{})
-			a.conversationTopOverlay(c, a.detail, s, detail, find, true, a.isParallelPane(), false)
+		pane.OnShortcut(ui.Cmd, ui.KeyF, func() {
+			if cur := a.sessionByID(id); cur.ID != "" {
+				a.openConversationFind(a.detail, cur, true)
+			}
+		}).OnShortcut(ui.Cmd, ui.KeyG, func() {
+			if f := *a.findSlot(true); f != nil {
+				f.step(a, 1)
+			}
+		}).OnShortcut(ui.Cmd|ui.Shift, ui.KeyG, func() {
+			if f := *a.findSlot(true); f != nil {
+				f.step(a, -1)
+			}
+		})
+		find := a.resolveConversationFind(a.detail, s, detail, true, func(ui.Modifiers, ui.Key) bool { return false })
+		ui.Box().Key("parallel-conversation-stage").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
+			a.conversationBody(a.detail, s, detail, find, draft, true, firstSubmissionView{})
+			a.conversationTopOverlay(a.detail, s, detail, find, true, a.isParallelPane(), false)
 		})
 	})
 }
@@ -1102,6 +1246,8 @@ type mobileHistoryRequest struct {
 	visual          *mobileHistoryVisual
 	anchorY         float32
 	hasAnchor       bool
+	lastStatus      mobileHistoryStatusSnapshot
+	retainedEdit    app.HistoryEdit
 }
 
 func (r *mobileHistoryRequest) canContinue(id, epoch string) bool {
@@ -1117,7 +1263,7 @@ const (
 )
 
 // History edits bind to the original item and have a separate persisted draft.
-func (a *mobileApp) historyEditor(c *ui.Context, parent *mygo.Window, s domain.Session, item domain.Item) bool {
+func (a *mobileApp) historyEditor(parent *mygo.Window, s domain.Session, item domain.Item) bool {
 	m := a.model
 	edit := m.HistoryEdits[s.ID]
 	if edit.ItemID != item.ID || !a.visibleLinkSource(parent, s) {
@@ -1132,32 +1278,35 @@ func (a *mobileApp) historyEditor(c *ui.Context, parent *mygo.Window, s domain.S
 	}
 	key := m.SessionHistoryDraftKey(s.ID)
 	target.key, target.history = key, true
-	editor := a.bindDraftEditor(c, target)
+	editor := a.bindDraftEditor(target)
 	req := a.historyRequests[m.WorkKey(s.ID, "")]
 	busy := req != nil && req.busy
-	p := palette(c)
-	ui.Column(c.Key("user-surface")).WidthPercent(92).AlignSelf(ui.End).Padding(12, 14, 6, 14).Gap(4).Background(p.inset).Radius(18).Transition(mobileHistoryBubbleMotion).Children(func() {
-		a.mobileQuoteTray(c, parent, editor)
-		ui.Column(c).MinHeight(mobileTapSize(c)).Children(func() {
-			editor.field(a, c, parent, "编辑已发送消息", "", edit.OperationID != "", 6, func(bool) {
+	p := mobilePalette
+	ui.Column().Key("user-surface").Style(
+		style.Width(style.Percent(92)), style.AlignSelf(style.End), style.Padding(12, 14, 6, 14),
+		style.Gap(4), style.Background(p.inset), style.Radius(18), mobileHistoryBubbleMotion,
+	).Children(func() {
+		a.mobileQuoteTray(parent, editor)
+		ui.Column().Style(style.MinHeight(mobileTapSize())).Children(func() {
+			editor.field(a, parent, "编辑已发送消息", "", edit.OperationID != "", 6, func(bool) {
 				if !busy && !editor.pending() && m.Connected && m.HasDraftContent(key) {
 					a.submitHistoryEdit(parent, s, editor, historySubmit)
 				}
-			}).MinHeight(composerLineHeight(c) * 2)
+			}).Style(style.MinHeight(composerLineHeight() * 2))
 		})
-		a.draftReferences(c, parent, editor)
-		editor.referencePanel(a, c, parent)
+		a.draftReferences(parent, editor)
+		editor.referencePanel(a, parent)
 		if req != nil && req.err != "" && edit.OperationID == "" {
-			label(c.Key("history-edit-err"), req.err, captionTextSize, p.warning).Padding(2, 0, 0)
+			label(req.err, captionTextSize, p.warning).Key("history-edit-err").Style(style.Padding(2, 0, 0))
 		}
 		if edit.OperationID == "" {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.End).Gap(4).Children(func() {
-				action(c, "取消", func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.End), style.Gap(4)).Children(func() {
+				action("取消", func() {
 					delete(a.historyRequests, m.WorkKey(s.ID, ""))
 					m.CancelSessionHistoryEdit(s.ID)
 					a.save()
 				}).KeepFocus().Disabled(busy)
-				iconButton(c, "确认修改并重开", returnSymbol, 16, func() { a.submitHistoryEdit(parent, s, editor, historySubmit) }).
+				iconButton("确认修改并重开", returnSymbol, 16, func() { a.submitHistoryEdit(parent, s, editor, historySubmit) }).
 					KeepFocus().Disabled(busy || editor.pending() || !m.Connected || !m.HasDraftContent(key))
 			})
 		}

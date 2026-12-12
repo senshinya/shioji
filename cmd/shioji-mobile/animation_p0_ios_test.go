@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -16,10 +17,12 @@ import (
 
 func TestMobileComposerSendAndStopInkAlign(t *testing.T) {
 	for _, dark := range []bool{false, true} {
-		tester := ui.NewTesterWith(func(c *ui.Context) {
-			ui.Row(c).Gap(8).Children(func() {
-				sendButton(c.Key("stop"), "停止", stopSymbol, false, false, nil)
-				sendButton(c.Key("send"), "发送", sendSymbol, false, false, nil)
+		tester := ui.NewTesterWith(func() {
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				// TODO(mygo 1.0): sendButton no longer takes a context: give the key to the element it makes with .Key
+				sendButton("停止", stopSymbol, false, false, nil)
+				// TODO(mygo 1.0): sendButton no longer takes a context: give the key to the element it makes with .Key
+				sendButton("发送", sendSymbol, false, false, nil)
 			})
 		}, 120, 52, ui.TesterOptions{Dark: dark})
 		const scale = 3
@@ -62,17 +65,17 @@ func TestMobileComposerSendAndStopInkAlign(t *testing.T) {
 
 func TestMobileComposerActionMorphsInPlace(t *testing.T) {
 	for _, reduceMotion := range []bool{false, true} {
-		symbol := stopSymbol
-		tester := ui.NewTesterWith(func(c *ui.Context) {
-			ui.Row(c).Children(func() {
-				sendButton(c.Key("running-action"), "当前操作", symbol, false, false, nil)
+		symbol := ui.NewSignal(stopSymbol)
+		tester := ui.NewTesterWith(func() {
+			ui.Row().Children(func() {
+				sendButtonReactive(func() string { return "当前操作" }, symbol.Get, false, func() bool { return false }, nil)
 			})
 		}, 52, 52, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: reduceMotion}})
 		tester.SetScale(3)
 		for _, next := range []*ui.SVG{sendSymbol, stopSymbol} {
 			from := bytes.Clone(tester.Image().Pix)
 			button, _ := tester.AccessByRole(ui.RoleButton, "当前操作")
-			symbol = next
+			symbol.Set(next)
 			tester.Frame()
 			first := bytes.Clone(tester.Image().Pix)
 			tester.Advance(80 * time.Millisecond)
@@ -106,28 +109,28 @@ func TestMobileComposerActionMorphsInPlace(t *testing.T) {
 }
 
 func TestMobileToolResultPanelEmptyContentStopsRequestingFrames(t *testing.T) {
-	visible := false
-	hasBody := false
+	visible := ui.NewSignal(false)
+	hasBody := ui.NewSignal(false)
 	var panelH float32
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			toolResultPanel(c.Key("tool-panel"), visible, false, nil, func(c *ui.Context) {
-				if hasBody {
-					ui.Box(c.Key("body")).FillWidth().Height(50)
-				}
-			})
-			ui.Box(c.Key("after")).FillWidth().Height(10).DrawOver(func(_ *ui.Painter, r ui.Rect) { panelH = r.Y })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			toolResultPanelReactive(visible.Get, false, func() {
+				ui.Show(hasBody.Get, func() {
+					ui.Box().Key("body").Style(style.Width(style.Fill), style.Height(50))
+				})
+			}, nil)
+			ui.Box().Key("after").Style(style.Width(style.Fill), style.Height(10)).DrawOver(func(_ *ui.Painter, r ui.Rect) { panelH = r.Y })
 		})
 	}, 320, 200)
 
-	visible = true
+	visible.Set(true)
 	tester.Frame()
 	tester.Advance(time.Second)
-	if tester.FramePending() {
+	if tester.FrameRequested() {
 		t.Fatal("empty toolResultPanel keeps requesting frames forever")
 	}
 
-	hasBody = true
+	hasBody.Set(true)
 	tester.Frame()
 	tester.Advance(60 * time.Millisecond)
 	if panelH <= 0 || panelH >= 50 {
@@ -137,20 +140,20 @@ func TestMobileToolResultPanelEmptyContentStopsRequestingFrames(t *testing.T) {
 	if panelH < 49.5 || panelH > 50.5 {
 		t.Fatalf("toolResultPanel did not settle at 50: y=%g", panelH)
 	}
-	if tester.FramePending() {
+	if tester.FrameRequested() {
 		t.Fatal("settled toolResultPanel still has a pending frame")
 	}
 }
 
 func TestMobileDisclosureBodyAnimatesFirstExpansion(t *testing.T) {
-	expanded := false
+	expanded := ui.NewSignal(false)
 	var siblingY float32
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			mobileDisclosureBody(c.Key("disclosure"), expanded, func(body *ui.Context) {
-				ui.Box(body.Key("content")).FillWidth().Height(80)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			mobileDisclosureBody(expanded.Get, func() {
+				ui.Box().Key("content").Style(style.Width(style.Fill), style.Height(80))
 			})
-			ui.Box(c.Key("sibling")).FillWidth().Height(10).DrawOver(func(_ *ui.Painter, r ui.Rect) { siblingY = r.Y })
+			ui.Box().Key("sibling").Style(style.Width(style.Fill), style.Height(10)).DrawOver(func(_ *ui.Painter, r ui.Rect) { siblingY = r.Y })
 		})
 	}, 320, 200)
 
@@ -158,7 +161,7 @@ func TestMobileDisclosureBodyAnimatesFirstExpansion(t *testing.T) {
 		t.Fatalf("collapsed disclosure reserved height %g", siblingY)
 	}
 
-	expanded = true
+	expanded.Set(true)
 	tester.Frame()
 	tester.Advance(60 * time.Millisecond)
 	if siblingY <= 0 || siblingY >= 80 {
@@ -168,76 +171,80 @@ func TestMobileDisclosureBodyAnimatesFirstExpansion(t *testing.T) {
 	if siblingY < 79.5 || siblingY > 80.5 {
 		t.Fatalf("mobileDisclosureBody did not reach full height 80: siblingY=%g", siblingY)
 	}
-	if tester.FramePending() {
+	if tester.FrameRequested() {
 		t.Fatal("settled mobileDisclosureBody still has a pending frame")
 	}
 }
 
 func TestMobileRequestPagesDisclosureFollowsChildAndViewportWithoutLag(t *testing.T) {
-	expanded := true
+	expanded := ui.NewSignal(true)
 	requestID := "req-1"
-	showCustom := false
-	scrollH := float32(120)
-	var cardBottom, footerBottom float32
+	showCustom := ui.NewSignal(false)
+	scrollH := ui.NewSignal(float32(120))
+	var footerBox, belowBox ui.Element
+	cardBottom := func() float32 { return belowBox.LayoutBounds().Y }
+	footerBottom := func() float32 { r := footerBox.LayoutBounds(); return r.Y + r.H }
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			mobileRequestPagesDisclosure(c.Key("request-pages"), expanded, requestID, func(body *ui.Context) {
-				ui.Column(body.Key(requestID)).FillWidth().Transition(ui.ElementTransition{
-					Duration: 240 * time.Millisecond, Ease: ui.EaseOut, Colors: true,
-					Enter: &ui.Motion{XPercent: 100, Opacity: 1}, Exit: &ui.Motion{XPercent: -100, Opacity: 1},
-				}).Children(func() {
-					ui.Box(body.Key("scroll")).FillWidth().Height(scrollH)
-					mobileDisclosureBody(body.Key("custom"), showCustom, func(inner *ui.Context) {
-						ui.Box(inner.Key("answer")).FillWidth().Height(80)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			mobileRequestPagesDisclosure(expanded.Get, func() {
+				ui.Column().Key(requestID).Style(
+					style.Width(style.Fill),
+					style.Enter(style.Pose(style.Transform{XPercent: 100})),
+					style.Exit(style.Pose(style.Transform{XPercent: -100})),
+					ui.Animate(&ui.Transition{
+						Animation: ui.Animation{Duration: 240 * time.Millisecond, Ease: ui.EaseOut},
+						Pose:      true,
+						Colors:    true,
+					}),
+				).Children(func() {
+					ui.Box().Key("scroll").Style(style.Width(style.Fill), style.Height(scrollH.Get))
+					mobileDisclosureBody(showCustom.Get, func() {
+						ui.Box().Key("answer").Style(style.Width(style.Fill), style.Height(80))
 					})
-					ui.Box(body.Key("footer")).FillWidth().Height(40).DrawOver(func(_ *ui.Painter, r ui.Rect) {
-						footerBottom = r.Y + r.H
-					})
+					footerBox = ui.Box().Key("footer").Style(style.Width(style.Fill), style.Height(40))
 				})
 			})
-			ui.Box(c.Key("below")).FillWidth().Height(10).DrawOver(func(_ *ui.Painter, r ui.Rect) {
-				cardBottom = r.Y
-			})
+			belowBox = ui.Box().Key("below").Style(style.Width(style.Fill), style.Height(10))
 		})
 	}, 320, 400)
 
-	if cardBottom < 159.5 || cardBottom > 160.5 {
-		t.Fatalf("initial open height = %g, want 160", cardBottom)
+	if cardBottom() < 159.5 || cardBottom() > 160.5 {
+		t.Fatalf("initial open height = %g, want 160", cardBottom())
 	}
 
 	// Keyboard shrinking the viewport must not leave a lagging empty void below the footer.
-	scrollH = 70
+	scrollH.Set(70)
 	tester.Frame()
-	if cardBottom < 109.5 || cardBottom > 110.5 || footerBottom < 109.5 || footerBottom > 110.5 {
-		t.Fatalf("keyboard shrink lagged behind footer: cardBottom=%g footerBottom=%g, want 110", cardBottom, footerBottom)
+	if cardBottom() < 109.5 || cardBottom() > 110.5 || footerBottom() < 109.5 || footerBottom() > 110.5 {
+		t.Fatalf("keyboard shrink lagged behind footer: cardBottom=%g footerBottom=%g, want 110", cardBottom(), footerBottom())
 	}
 
 	// Expanding inner custom answer must animate via the inner disclosure alone (1:1 lockstep, no double easing).
-	showCustom = true
+	showCustom.Set(true)
 	tester.Frame()
 	tester.Advance(60 * time.Millisecond)
-	if cardBottom <= 110.5 || cardBottom >= 189.5 {
-		t.Fatalf("inner custom disclosure did not animate smoothly: mid cardBottom=%g", cardBottom)
+	if cardBottom() <= 110.5 || cardBottom() >= 189.5 {
+		t.Fatalf("inner custom disclosure did not animate smoothly: mid cardBottom=%g", cardBottom())
 	}
-	if diff := cardBottom - footerBottom; diff < -0.5 || diff > 0.5 {
-		t.Fatalf("outer card lagged behind inner custom disclosure: cardBottom=%g footerBottom=%g", cardBottom, footerBottom)
+	if diff := cardBottom() - footerBottom(); diff < -0.5 || diff > 0.5 {
+		t.Fatalf("outer card lagged behind inner custom disclosure: cardBottom=%g footerBottom=%g", cardBottom(), footerBottom())
 	}
 	tester.Advance(time.Second)
-	if cardBottom < 189.5 || cardBottom > 190.5 {
-		t.Fatalf("settled custom disclosure height = %g, want 190", cardBottom)
+	if cardBottom() < 189.5 || cardBottom() > 190.5 {
+		t.Fatalf("settled custom disclosure height = %g, want 190", cardBottom())
 	}
 
 	// Collapsing the whole request panel still animates smoothly to 0.
-	expanded = false
+	expanded.Set(false)
 	tester.Frame()
 	tester.Advance(60 * time.Millisecond)
-	if cardBottom <= 0.5 || cardBottom >= 189.5 {
-		t.Fatalf("request panel collapse did not animate: mid cardBottom=%g", cardBottom)
+	if cardBottom() <= 0.5 || cardBottom() >= 189.5 {
+		t.Fatalf("request panel collapse did not animate: mid cardBottom=%g", cardBottom())
 	}
 	tester.Advance(time.Second)
-	if cardBottom > 0.5 {
-		t.Fatalf("collapsed request panel reserved height %g", cardBottom)
+	if cardBottom() > 0.5 {
+		t.Fatalf("collapsed request panel reserved height %g", cardBottom())
 	}
 }
 
@@ -249,19 +256,19 @@ func TestMobileTranscriptPictureFadesInAcrossMultipleFrames(t *testing.T) {
 		}
 	}
 	loaded := ui.NewBitmap(rgba)
-	var current *ui.Bitmap
+	current := ui.NewSignal[*ui.Bitmap](nil)
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
-			box := ui.Box(c.Key("pic-box")).Size(48, 48).Center().Clip().Background(ui.Hex("#ffffff"))
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
+			box := ui.Box().Key("pic-box").Style(style.Width(48), style.Height(48), style.Align(style.Center), style.Justify(style.Center), style.Overflow(style.Clip), style.Background(style.Hex("#ffffff")))
 			box.Children(func() {
-				transcriptPicture(c, box, current)
+				transcriptPictureReactive(current.Get)
 			})
 		})
 	}, 100, 100)
 
 	// Bitmap arrives after placeholder was shown.
-	current = loaded
+	current.Set(loaded)
 	tester.Frame()
 	start := tester.Image().RGBAAt(24, 24)
 	tester.Advance(50 * time.Millisecond)
@@ -272,7 +279,7 @@ func TestMobileTranscriptPictureFadesInAcrossMultipleFrames(t *testing.T) {
 	if mid == end || mid.R <= end.R+10 || start.R <= mid.R {
 		t.Fatalf("transcriptPicture did not fade smoothly across frames (killed on frame 2?): start=%v mid=%v end=%v", start, mid, end)
 	}
-	if tester.FramePending() {
+	if tester.FrameRequested() {
 		t.Fatal("settled transcriptPicture still has a pending frame")
 	}
 }
@@ -287,14 +294,14 @@ func TestMobileSessionEntryEmergingFadesAcrossMultipleFrames(t *testing.T) {
 	a := &mobileApp{
 		mobileShared:       newMobileShared(),
 		model:              m,
-		history:            make(map[string]*ui.ListState),
+		history:            make(map[string]*mobileTranscriptList),
 		latestSessionEntry: sid,
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 360, 400)
 
@@ -307,14 +314,15 @@ func TestMobileSessionEntryEmergingFadesAcrossMultipleFrames(t *testing.T) {
 			{ID: "m1", Order: 1, Kind: "assistant", Text: "████████████████████", Final: true},
 		},
 	}
-	tester.Frame()
+	a.Sync()
+	tester.Render()
 	if a.latestSessionEntry != "" {
 		t.Fatal("latestSessionEntry was not cleared on history arrival")
 	}
 
 	// At 40ms into the 120ms emerge fade, the fade must still be active and visibly lighter than settled.
 	tester.Advance(40 * time.Millisecond)
-	midPending := tester.FramePending()
+	midPending := tester.FrameRequested()
 	midImg := tester.Image()
 	tester.Advance(time.Second)
 	endImg := tester.Image()
@@ -349,10 +357,11 @@ func TestMobileSessionHarnessDotBreathing(t *testing.T) {
 	dotY := int(math.Round((8 + float64(mobileSessionMarkerSlot) + 1 - 3.1) * scale))
 
 	sampleGreenRange := func(liveActive, reduceMotion bool) (minG, maxG uint8, pending bool) {
-		tester := ui.NewTesterWith(func(c *ui.Context) {
-			p := palette(c)
-			ui.Box(c).Fill().Background(p.canvas).Padding(8).Children(func() {
-				renderMobileSessionHarnessMarker(c, p, "进行中会话", mobileStatusFont(c, 15), "claude", 0, true, liveActive, false, false, false, p.canvas)
+		tester := ui.NewTesterWith(func() {
+			p := palette()
+			// TODO(mygo 1.0): .Background(p.canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.canvas), style.Padding(8)).Children(func() {
+				renderMobileSessionHarnessMarker(p, "进行中会话", mobileStatusFont(15), "claude", 0, true, liveActive, false, false, false, p.canvas)
 			})
 		}, 44, 44, ui.TesterOptions{Dark: true, Preferences: ui.Preferences{ReduceMotion: reduceMotion}})
 		tester.SetScale(scale)
@@ -368,7 +377,7 @@ func TestMobileSessionHarnessDotBreathing(t *testing.T) {
 			if g > maxG {
 				maxG = g
 			}
-			if tester.FramePending() {
+			if tester.FrameRequested() || tester.Timers() > 0 {
 				pending = true
 			}
 		}

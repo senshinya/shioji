@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
@@ -10,10 +11,31 @@ import (
 )
 
 type reviewRefPicker struct {
-	base  bool
-	query string
-	list  ui.ListState
-	rows  []reviewRefRow
+	base     bool
+	query    string
+	querySig *ui.Signal[string]
+	rev      *ui.Signal[uint64]
+	rows     []reviewRefRow
+}
+
+func (p *reviewRefPicker) signal() *ui.Signal[uint64] {
+	if p.rev == nil {
+		p.rev = ui.NewSignal(uint64(0))
+	}
+	return p.rev
+}
+
+func (p *reviewRefPicker) bump() {
+	if p != nil && p.rev != nil {
+		p.rev.Set(p.rev.Peek() + 1)
+	}
+}
+
+func (p *reviewRefPicker) querySignal() *ui.Signal[string] {
+	if p.querySig == nil {
+		p.querySig = ui.NewSignal(p.query)
+	}
+	return p.querySig
 }
 
 type reviewRefRow struct {
@@ -83,6 +105,7 @@ func (a *mobileApp) loadReviewRefs(r *reviewState) {
 		r.refs = refs
 		if p := r.refPicker; p != nil {
 			p.filter(refs)
+			p.bump()
 		}
 		return nil
 	}
@@ -97,16 +120,22 @@ func (a *mobileApp) loadReviewRefs(r *reviewState) {
 		protocol.GitQuery{WorkspaceID: r.session.WorkspaceID, SessionID: r.session.ID}, decodePage(accept))
 }
 
-func (a *mobileApp) reviewRefOptions(c *ui.Context, r *reviewState, picker *reviewRefPicker) {
+func (a *mobileApp) reviewRefOptions(r *reviewState, picker *reviewRefPicker) {
 	// Separate keys keep the native input from reusing the other endpoint's search.
-	c = c.Key(picker.base)
-	p := palette(c)
+	querySig := picker.querySignal()
+	ui.Watch(querySig.Get, func(next, _ string) { picker.query = next })
+	var listEl *ui.ListElement[reviewRefRow, [2]string]
 	syncSearch := func() {
-		picker.list = ui.ListState{}
+		picker.query = querySig.Peek()
 		picker.filter(r.refs)
+		picker.bump()
+		if listEl != nil {
+			listEl.ScrollTo(0, s.Start)
+		}
 	}
-	close := func() {
+	closePicker := func() {
 		r.refPicker = nil
+		r.bump()
 		a.refresh()
 	}
 	choose := func(ref domain.DiffEndpoint) {
@@ -121,6 +150,7 @@ func (a *mobileApp) reviewRefOptions(c *ui.Context, r *reviewState, picker *revi
 		}
 		r.refPicker = nil
 		a.compareReview(r, unpinReviewRange(next))
+		r.bump()
 		a.refresh()
 	}
 	comparison := unpinReviewRange(r.confirmedRange())
@@ -128,21 +158,21 @@ func (a *mobileApp) reviewRefOptions(c *ui.Context, r *reviewState, picker *revi
 	if picker.base {
 		selected = comparison.Base
 	}
-	mobilePageContent(c, 0).Grow(1).Basis(0).MinHeight(0).Children(func() {
-		search := c.Key("comparison-ref-search")
-		ui.Row(search).Gap(4).Margin(0, 0, searchResultsGap).AlignItems(ui.Center).Children(func() {
-			field := mobileSearchField(search, ui.Row(search).Grow(1).MinWidth(0), &picker.query, "搜索比较分支", "搜索分支", func() {
-				if picker.query != "" {
-					iconButton(search.Key("clear"), "清除搜索", closeSymbol, 13, func() {
+	mobilePageContent(0).Key(picker.base).Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
+		ui.Row().Key("comparison-ref-search").Style(s.Gap(4), s.Align(s.Center), s.Margin(0, 0, searchResultsGap, 0)).Children(func() {
+			field := mobileSearchField(ui.Row().Style(s.Grow(1), s.MinWidth(0)), querySig, "搜索比较分支", "搜索分支", func() {
+				ui.Show(func() bool { return querySig.Get() != "" }, func() {
+					iconButton("清除搜索", closeSymbol, 13, func() {
 						picker.query = ""
+						querySig.Set("")
 						syncSearch()
 					}).KeepFocus()
-				}
+				})
 			}).Autocorrect(false).Capitalize(ui.CapitalizeNone).OnChange(syncSearch)
 			field.OnTextKey(func(key ui.TextKey) bool {
 				switch key.Key {
 				case ui.KeyEscape:
-					close()
+					closePicker()
 					return true
 				case ui.KeyEnter:
 					if len(picker.rows) > 1 && key.Text() == picker.query {
@@ -152,54 +182,58 @@ func (a *mobileApp) reviewRefOptions(c *ui.Context, r *reviewState, picker *revi
 				}
 				return false
 			})
-			action(search.Key("close"), "取消", close).Label("关闭分支选择").Shrink(0)
+			action("取消", closePicker).Label("关闭分支选择").Style(s.NoShrink(true))
 		})
-		if r.rangeJob.err != "" {
-			ui.Row(c.Key("refs-error")).AlignItems(ui.Center).Gap(8).Children(func() {
-				label(c, r.rangeJob.err, captionTextSize, p.warning).Grow(1).MinWidth(0).Role(ui.RoleStatus)
-				action(c, "重试", func() { a.loadReviewRefs(r) }).Shrink(0)
-			})
-		} else if r.rangeJob.busy {
-			label(c.Key("refs-loading"), "正在读取分支…", captionTextSize, p.secondary).Role(ui.RoleStatus)
-		}
-		if len(picker.rows) == 0 && !r.rangeJob.busy && r.rangeJob.err == "" {
-			label(c.Key("refs-empty"), "没有匹配的分支", controlTextSize, p.secondary).Padding(10, 0).Role(ui.RoleStatus)
-		}
-		picker.list.Key = func(i int) any {
-			row := picker.rows[i]
+		ui.Dynamic(func() {
+			_ = picker.signal().Get()
+			_ = r.rangeJob.signal().Get()
+			if r.rangeJob.err != "" {
+				ui.Row().Key("refs-error").Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					label(r.rangeJob.err, captionTextSize, mobilePalette.warning).Style(s.Grow(1), s.MinWidth(0)).Role(ui.RoleStatus)
+					action("重试", func() { a.loadReviewRefs(r) }).Style(s.NoShrink(true))
+				})
+			} else if r.rangeJob.busy {
+				label("正在读取分支…", captionTextSize, mobilePalette.secondary).Role(ui.RoleStatus)
+			}
+			if len(picker.rows) == 0 && !r.rangeJob.busy && r.rangeJob.err == "" {
+				label("没有匹配的分支", controlTextSize, mobilePalette.secondary).Style(s.Padding(10, 0)).Role(ui.RoleStatus)
+			}
+		})
+		listEl = ui.List(func() []reviewRefRow {
+			_ = picker.signal().Get()
+			_ = r.rangeJob.signal().Get()
+			return picker.rows
+		}, func(row reviewRefRow) [2]string {
 			if row.heading != "" {
 				return [2]string{"section", row.heading}
 			}
 			return [2]string{row.ref.Kind, row.ref.Name}
-		}
-		ui.List(c.Key("comparison-refs"), &picker.list, len(picker.rows), func(i int) {
-			option := picker.rows[i]
-			row := c.Key(picker.list.Key(i))
+		}, func(option reviewRefRow, _ ui.ListRow) {
 			if option.heading != "" {
-				mobileSection(row, option.heading)
+				mobileSection(option.heading)
 				return
 			}
 			ref := option.ref
 			name := comparisonEndpointName(ref)
 			checked := ref.Kind == selected.Kind && name == comparisonEndpointName(selected)
-			mobileButton(row, name, func() { choose(ref) }).FillWidth().MinHeight(max(contentRowHeight, mobileTapSize(c))).
-				Padding(5, 0).Gap(8).AlignItems(ui.Center).AccessSelected(checked).Children(func() {
+			mobileButton(name, func() { choose(ref) }).Style(s.Width(s.Fill), s.MinHeight(max(contentRowHeight, mobileTapSize())), s.Padding(5, 0), s.Gap(8), s.Align(s.Center)).AccessSelected(checked).Children(func() {
 				icon := branchSymbol
 				if ref.Kind == "worktree" {
 					icon = folderSymbol
 				}
-				alignedSymbol(row, icon, name, mobileStatusFont(row, bodyTextSize), inlineIconSize, p.secondary)
-				label(row, name, bodyTextSize, p.ink).Grow(1).MinWidth(0).MaxLines(2).Ellipsis("…").PassThrough()
+				alignedSymbol(icon, name, mobileStatusFont(bodyTextSize), inlineIconSize, mobilePalette.secondary)
+				label(name, bodyTextSize, mobilePalette.ink).Style(s.Grow(1), s.MinWidth(0), s.MaxLines(2), s.Ellipsis("…")).PassThrough(true)
 				if ref.Commit != "" {
 					hash := ref.Commit[:min(7, len(ref.Commit))]
-					oneLine(row, hash, captionTextSize, p.secondary).Font("monospace").Shrink(0).PassThrough()
+					oneLine(hash, captionTextSize, mobilePalette.secondary).Style(s.Font("monospace"), s.NoShrink(true)).PassThrough(true)
 				}
 				if checked {
-					alignedSymbol(row, checkSymbol, name, mobileStatusFont(row, bodyTextSize), inlineIconSize, p.ink)
+					alignedSymbol(checkSymbol, name, mobileStatusFont(bodyTextSize), inlineIconSize, mobilePalette.ink)
 				} else {
-					ui.Spacer(row).Width(inlineIconSize).Shrink(0)
+					ui.Spacer().Style(s.Width(inlineIconSize), s.NoShrink(true))
 				}
 			})
-		}).Grow(1).Basis(0).MinHeight(0)
+		}).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
+		listEl.Key("comparison-refs")
 	})
 }

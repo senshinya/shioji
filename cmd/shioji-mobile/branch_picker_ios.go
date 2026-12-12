@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,58 +17,63 @@ func branchPickerName(branch string) string {
 
 func (a *mobileApp) openBranchPicker(parent *mygo.Window, branches []string, selected string, choose func(string) bool) {
 	var w *mygo.Window
-	var list ui.ListState
-	query, problem := "", ""
-	resetList := func() { list = ui.ListState{} }
-	w = a.page("选择分支", func(c *ui.Context) {
-		p := palette(c)
-		matches := branches
-		if needle := strings.ToLower(strings.TrimSpace(query)); needle != "" {
-			matches = make([]string, 0, len(branches))
+	querySig := ui.NewSignal("")
+	problemSig := ui.NewSignal("")
+	var listEl *ui.ListElement[string, string]
+	resetList := func() {
+		if listEl != nil {
+			listEl.ScrollTo(0, s.Start)
+		}
+	}
+	w = a.page("选择分支", func() {
+		matches := func() []string {
+			needle := strings.ToLower(strings.TrimSpace(querySig.Get()))
+			if needle == "" {
+				return branches
+			}
+			out := make([]string, 0, len(branches))
 			for _, branch := range branches {
 				if strings.Contains(strings.ToLower(branchPickerName(branch)), needle) {
-					matches = append(matches, branch)
+					out = append(out, branch)
 				}
 			}
+			return out
 		}
-		ui.Column(c).Fill().Background(p.canvas).Children(func() {
-			mobilePageContent(c, 0).Grow(1).Basis(0).MinHeight(0).Children(func() {
-				search := c.Key("branch-search")
-				mobileSearchField(search, ui.Row(search).Margin(0, 0, searchResultsGap), &query, "搜索分支", "搜索分支", func() {
-					if query != "" {
-						iconButton(search.Key("clear"), "清除搜索", closeSymbol, 13, func() {
-							query = ""
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas)).Children(func() {
+			mobilePageContent(0).Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
+				mobileSearchField(ui.Row().Key("branch-search").Style(s.Margin(0, 0, searchResultsGap, 0)), querySig, "搜索分支", "搜索分支", func() {
+					ui.Show(func() bool { return querySig.Get() != "" }, func() {
+						iconButton("清除搜索", closeSymbol, 13, func() {
+							querySig.Set("")
 							resetList()
 						}).KeepFocus()
-					}
-				}).OnChange(resetList)
-				if problem != "" {
-					label(c.Key("branch-problem"), problem, captionTextSize, p.warning).Role(ui.RoleStatus)
-				}
-				if len(matches) == 0 {
-					label(c.Key("branch-empty"), "没有匹配的分支", controlTextSize, p.secondary).Padding(10, 0).Role(ui.RoleStatus)
-					return
-				}
-				list.Key = func(i int) any { return matches[i] }
-				ui.List(c.Key("branches"), &list, len(matches), func(i int) {
-					branch := matches[i]
-					row := c.Key(branch)
-					name := branchPickerName(branch)
-					button := mobileButton(row, name, func() {
-						if !a.pageCurrent(parent) || !a.pageCurrent(w) || !choose(branch) {
-							problem = "分支列表已变化，请返回后重新选择。"
-							return
-						}
-						w.Pop()
-					}).KeepFocus().FillWidth().MinHeight(max(contentRowHeight, mobileTapSize(c))).AlignItems(ui.Center).Padding(5, 0).Gap(8).
-						AccessSelected(branch == selected)
-					button.Children(func() {
-						label(row, name, bodyTextSize, p.ink).Grow(1).MinWidth(0).MaxLines(2).Ellipsis("…").PassThrough()
-						if branch == selected {
-							alignedSymbol(row, checkSymbol, name, mobileStatusFont(c, bodyTextSize), inlineIconSize, p.ink)
-						}
 					})
-				}).Grow(1).Basis(0).MinHeight(0)
+				}).OnChange(resetList)
+				ui.Show(func() bool { return problemSig.Get() != "" }, func() {
+					labelDyn(problemSig.Get, captionTextSize, mobilePalette.warning).Role(ui.RoleStatus)
+				})
+				ui.Show(func() bool { return len(matches()) == 0 }, func() {
+					label("没有匹配的分支", controlTextSize, mobilePalette.secondary).Style(s.Padding(10, 0)).Role(ui.RoleStatus)
+				}, func() {
+					listEl = ui.List(matches, func(branch string) string { return branch }, func(branch string, r ui.ListRow) {
+						name := branchPickerName(branch)
+						button := mobileButton(name, func() {
+							if !a.pageCurrent(parent) || !a.pageCurrent(w) || !choose(branch) {
+								problemSig.Set("分支列表已变化，请返回后重新选择。")
+								return
+							}
+							w.Pop()
+						}).KeepFocus().Style(s.Width(s.Fill), s.MinHeight(max(contentRowHeight, mobileTapSize())), s.Align(s.Center), s.Padding(5, 0), s.Gap(8)).
+							AccessSelected(branch == selected)
+						button.Children(func() {
+							label(name, bodyTextSize, mobilePalette.ink).Style(s.Grow(1), s.MinWidth(0), s.MaxLines(2), s.Ellipsis("…")).PassThrough(true)
+							if branch == selected {
+								alignedSymbol(checkSymbol, name, mobileStatusFont(bodyTextSize), inlineIconSize, mobilePalette.ink)
+							}
+						})
+					}).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
+					listEl.Key("branches")
+				})
 			})
 		})
 	})

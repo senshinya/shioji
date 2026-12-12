@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -14,23 +15,26 @@ import (
 )
 
 func TestMobileSplitColumnHasNoDoubleEasingWithSizeTransition(t *testing.T) {
-	showChanges := false
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() {
-			splitColumn(c.Key("primary-transcript"), true, func() {
-				ui.Box(c.Key("left-body")).Fill().Label("left-pane")
+	showChanges := ui.NewSignal(false)
+	tester := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			splitColumn(func() bool { return true }, func() {
+				ui.Box().Key("left-body").Style(s.Width(s.Fill), s.Height(s.Fill)).Label("left-pane")
 			})
-			target := float32(0)
-			if showChanges {
-				target = 300
-			}
-			panel := ui.Column(c.Key("changes-panel")).Clip().Shrink(0).HeightPercent(100).Label("changes-panel")
-			panel.Width(panel.AnimateTo("changes-panel-width", target, mobileLayoutMotion))
+			panelW := ui.AnimateTo(func() float32 {
+				if showChanges.Get() {
+					return 300
+				}
+				return 0
+			}, mobileLayoutMotion)
+			ui.Column().Key("changes-panel").Style(
+				s.Overflow(s.Clip), s.NoShrink(true), s.Height(s.Percent(100)), s.Width(panelW.Get),
+			).Label("changes-panel")
 		})
 	}, 800, 400)
 	tester.Advance(time.Second)
 
-	showChanges = true
+	showChanges.Set(true)
 	tester.Frame()
 	tester.Advance(120 * time.Millisecond)
 	left, okL := tester.Find("left-pane")
@@ -48,12 +52,14 @@ func TestMobileSplitColumnHasNoDoubleEasingWithSizeTransition(t *testing.T) {
 func TestMobileComposerExtraHeightTracksProgressWithoutLag(t *testing.T) {
 	draft := &mobileDraftEditor{inputBounds: ui.Rect{W: 300, H: 40}}
 	multiline := strings.Repeat("多行草稿测试文本内容，用于触发输入区额外高度。\n", 4)
-	progress := float32(0)
+	progress := ui.NewSignal(float32(0))
 	var extra float32
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		surface := ui.Column(c.Key("surface")).FillWidth()
-		extra = mobileComposerExtraHeight(c, surface, draft, multiline, 40, progress, false)
+	tester := ui.NewTester(func() {
+		surface := ui.Column().Key("surface").Style(s.Width(s.Fill))
+		ui.Dynamic(func() {
+			extra = mobileComposerExtraHeight(surface, draft, multiline, 40, progress.Get(), false)
+		})
 	}, 360, 200)
 	tester.Advance(time.Second)
 	if extra != 0 {
@@ -61,10 +67,10 @@ func TestMobileComposerExtraHeightTracksProgressWithoutLag(t *testing.T) {
 	}
 
 	// Simulate the outer composer controls progress reaching 1 over two frames (32ms).
-	progress = 0.5
+	progress.Set(0.5)
 	tester.Frame()
 	tester.Advance(16 * time.Millisecond)
-	progress = 1.0
+	progress.Set(1.0)
 	tester.Frame()
 	tester.Advance(16 * time.Millisecond)
 
@@ -97,11 +103,11 @@ func TestMobileSessionGroupFoldDoesNotTriggerSiblingPositionLag(t *testing.T) {
 		},
 	}
 	menu := contextMenuFrame{}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Scroll(c).Fill().Children(func() {
-			ui.Column(c.Key("groups")).FillWidth().PaddingX(16).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Column().Key("groups").Style(s.Width(s.Fill), s.Padding(0, 16, 0, 16)).Children(func() {
 				for _, group := range groups {
-					a.sessionGroup(c, &menu, group)
+					a.sessionGroup(&menu, group)
 				}
 			})
 		})
@@ -135,43 +141,43 @@ func TestMobileToolResultPanelClearsListFollowAnimationDuringDisclosure(t *testi
 	item := domain.Item{ID: "tool-1", Kind: "activity", Name: "读取文件", Text: "文件内容输出第一行\n第二行\n第三行", Final: true}
 	open := false
 	a := &mobileApp{mobileShared: newMobileShared(), model: m}
-	list := ui.ListState{FollowEnd: true}
-	var sawFollowCleared bool
+	list := newMobileTranscriptList()
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		list.FollowAnimation = &conversationui.TranscriptFollowAnimation
-		ui.List(c, &list, 1, func(int) {
-			a.toolItem(c.Key("tool-row"), nil, session, item, &open, nil, false, &list)
-		}).Fill()
-		if open && list.FollowAnimation == nil {
-			sawFollowCleared = true
-		}
+	tester := ui.NewTester(func() {
+		list.SetFollowAnimation(&conversationui.TranscriptFollowAnimation)
+		items := []mobileTranscriptItem{{key: item.ID, idx: 0}}
+		el := ui.List(items, func(it mobileTranscriptItem) string { return it.key }, func(mobileTranscriptItem, ui.ListRow) {
+			a.toolItem(nil, session, item, &open, nil, false, list)
+		}).FollowEnd()
+		list.attach(el)
+		el.Style(s.Width(s.Fill), s.Height(s.Fill))
 	}, 360, 400)
 	tester.Advance(time.Second)
 
-	open = true
-	tester.Frame()
+	if err := tester.Click("读取文件"); err != nil {
+		t.Fatal(err)
+	}
 	tester.Advance(40 * time.Millisecond)
-	if !sawFollowCleared {
+	if !open || list.FollowAnimation() != nil {
 		t.Fatal("toolItem disclosure did not clear list.FollowAnimation while animating its height")
 	}
 }
 
 func TestMobilePanelTransitionFadesConditionalPanelInAndOut(t *testing.T) {
-	show := false
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
-			if show {
-				mobileInlinePanel(c.Key("cond-panel")).Size(120, 40).Background(ui.Hex("#18181b"))
-			}
+	show := ui.NewSignal(false)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#ffffff"))).Children(func() {
+			ui.Show(show.Get, func() {
+				mobileInlinePanel().Key("inline-panel").Style(s.Width(120), s.Height(40), s.Background(s.Hex("#18181b")))
+			})
 		})
 	}, 200, 120)
 	tester.Advance(time.Second)
 
-	show = true
+	show.Set(true)
 	tester.Frame()
 	tester.Advance(45 * time.Millisecond)
-	midPending := tester.FramePending()
+	midPending := tester.FrameRequested()
 	midPx := tester.Image().RGBAAt(40, 20)
 	tester.Advance(time.Second)
 	endPx := tester.Image().RGBAAt(40, 20)
@@ -202,10 +208,14 @@ func TestMobileReasoningOmitsCompletedLabelAndMorphsInPlace(t *testing.T) {
 	item := domain.Item{ID: "r", TurnID: "t", Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Status: "running"}
 	live := true
 	open := false
+	rev := ui.NewSignal(0)
 	a := &mobileApp{mobileShared: newMobileShared(), model: m}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(16).Children(func() {
-			a.reasoningItem(c.Key("reason"), nil, session, item, &open, nil, live, "正在思考", &started, nil, nil)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16)).Children(func() {
+			ui.Dynamic(func() {
+				rev.Get()
+				a.reasoningItem(nil, session, item, &open, nil, live, "正在思考", &started, nil, nil)
+			})
 		})
 	}, 360, 200)
 	tester.Advance(time.Second)
@@ -217,9 +227,10 @@ func TestMobileReasoningOmitsCompletedLabelAndMorphsInPlace(t *testing.T) {
 	item.Status = "completed"
 	item.Final = true
 	live = false
+	rev.Set(1)
 	tester.Frame()
 	tester.Advance(100 * time.Millisecond)
-	if !tester.FramePending() {
+	if !tester.FrameRequested() {
 		t.Fatal("reasoning morph settled too early instead of animating across frames")
 	}
 	tester.Advance(time.Second)

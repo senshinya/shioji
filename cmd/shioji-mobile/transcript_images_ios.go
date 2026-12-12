@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -95,8 +96,9 @@ func (a *mobileApp) displayAttachmentCache(directory string) *app.AttachmentCach
 	return cache
 }
 
-func (a *mobileApp) requestImage(c *ui.Context, cache *mobileImageCache, key mobileImageKey,
+func (a *mobileApp) requestImage(cache *mobileImageCache, key mobileImageKey,
 	load func(context.Context) (*ui.Bitmap, app.LinkedFile, error)) (*mobileImageEntry, string) {
+	c := ui.Current()
 	now := c.Now()
 	if cache.frame != now {
 		cache.previous, cache.frame = cache.frame, now
@@ -151,7 +153,7 @@ func (a *mobileApp) requestImage(c *ui.Context, cache *mobileImageCache, key mob
 			// start of a long reply is not repeatedly evicted by later images.
 			if oldestKey.workspace == "" {
 				if revisit {
-					c.After(50 * time.Millisecond)
+					c.After(50*time.Millisecond, func() { a.refresh() })
 				}
 				return nil, "图片暂不可用"
 			}
@@ -192,7 +194,7 @@ func (a *mobileApp) requestImage(c *ui.Context, cache *mobileImageCache, key mob
 	return entry, "正在读取图片"
 }
 
-func (a *mobileApp) loadTranscriptImage(c *ui.Context, session domain.Session, item domain.Attachment) (*mobileImageEntry, *mobileImageCache, mobileImageKey, string) {
+func (a *mobileApp) loadTranscriptImage(session domain.Session, item domain.Attachment) (*mobileImageEntry, *mobileImageCache, mobileImageKey, string) {
 	if a.directory == "" || session.WorkspaceID == "" || item.Size <= 0 {
 		return nil, nil, mobileImageKey{}, "图片暂不可用"
 	}
@@ -205,7 +207,7 @@ func (a *mobileApp) loadTranscriptImage(c *ui.Context, session domain.Session, i
 		return dial(ctx)
 	})
 	key := mobileImageKey{workspace: session.WorkspaceID, attachment: item}
-	entry, state := a.requestImage(c, cache, key, func(ctx context.Context) (*ui.Bitmap, app.LinkedFile, error) {
+	entry, state := a.requestImage(cache, key, func(ctx context.Context) (*ui.Bitmap, app.LinkedFile, error) {
 		var image *ui.Bitmap
 		err := cache.files.Read(ctx, target, cache.originals, item, func(path string) error {
 			var err error
@@ -221,8 +223,8 @@ func imageAttachment(item domain.Attachment) bool {
 	return item.Size > 0 && strings.HasPrefix(item.MIME, "image/")
 }
 
-func (a *mobileApp) transcriptImageAttachment(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Attachment, compact bool) {
-	entry, cache, key, state := a.loadTranscriptImage(c, session, item)
+func (a *mobileApp) transcriptImageAttachment(parent *mygo.Window, session domain.Session, item domain.Attachment, compact bool) {
+	entry, cache, key, state := a.loadTranscriptImage(session, item)
 	var image *ui.Bitmap
 	if entry != nil {
 		image = entry.image
@@ -231,7 +233,7 @@ func (a *mobileApp) transcriptImageAttachment(c *ui.Context, parent *mygo.Window
 	if name == "" {
 		name = "图片"
 	}
-	mobileImageCard(c, name, state, image, compact, func() {
+	mobileImageCard(name, state, image, compact, func() {
 		if entry != nil && entry.image == nil && entry.cancel == nil && cache != nil && cache == a.transcriptImages {
 			delete(cache.entries, key)
 			a.refresh()
@@ -243,67 +245,78 @@ func (a *mobileApp) transcriptImageAttachment(c *ui.Context, parent *mygo.Window
 	})
 }
 
-func mobileImageCard(c *ui.Context, name, state string, image *ui.Bitmap, compact bool, open func()) float32 {
-	p := palette(c)
-	button := mobileButton(c, "预览 "+name, open).AlignSelf(ui.Start).MaxWidthPercent(100).MinWidth(0).Value(state).Disabled(open == nil)
+func mobileImageCard(name, state string, image *ui.Bitmap, compact bool, open func()) float32 {
+	button := mobileButton("预览 "+name, open).Style(s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.MinWidth(0)).Value(state).Disabled(open == nil)
 	if compact {
-		button.Gap(8).Padding(4, 8, 4, 4).Radius(8).Background(p.canvas).Children(func() {
-			box := ui.Box(c).Size(48, 48).Shrink(0).Center().Clip().Radius(6).Background(p.inset)
+		button.Style(s.Gap(8), s.Padding(4, 8, 4, 4), s.Radius(8), s.Background(mobilePalette.canvas)).Children(func() {
+			box := ui.Box().Style(s.Width(48), s.Height(48), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip), s.Radius(6), s.Background(mobilePalette.inset))
 			box.Children(func() {
-				transcriptPicture(c, box, image)
+				transcriptPicture(box, image)
 			})
-			oneLine(c, name, captionTextSize, p.ink).MinWidth(0).Shrink(1)
+			oneLine(name, captionTextSize, mobilePalette.ink).Style(s.MinWidth(0), s.Shrink(1))
 		})
 		return 0
 	}
 	var delta float32
-	button.Width(224).Children(func() {
-		ui.Column(c).FillWidth().MinWidth(0).Gap(5).Children(func() {
-			box := ui.Box(c).FillWidth().Center().Clip().Radius(8).Background(p.inset)
+	button.Style(s.Width(224)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(5)).Children(func() {
 			target := float32(128)
 			if image == nil {
 				target = 80
 			}
-			shown := box.AnimateTo("image-height", target, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
-			box.Height(shown)
+			box := ui.Box().Style(
+				s.Width(s.Fill),
+				s.Height(target),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Overflow(s.Clip),
+				s.Radius(8),
+				s.Background(mobilePalette.inset),
+				ui.Animate(&ui.Transition{
+					Animation: ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut},
+					Size:      true,
+				}),
+			)
 			if bounds := box.LayoutBounds(); bounds.W > 0 {
-				delta = shown - bounds.H
+				delta = target - bounds.H
 			}
 			box.Children(func() {
-				transcriptPicture(c, box, image)
+				transcriptPicture(box, image)
 				if image == nil {
-					label(c.Key("image-status"), state, captionTextSize, p.secondary).Padding(6).Absolute().Bottom(8).
-						Transition(mobileFeedbackFade(160 * time.Millisecond)).
-						ContentTransition(ui.ContentTransition{Animation: &mobileTitleMotion})
+					label(state, captionTextSize, mobilePalette.secondary).Style(
+						s.Padding(6),
+						s.Position(s.Absolute),
+						s.Bottom(8),
+						mobileFeedbackFade(160*time.Millisecond),
+					).ContentTransition(ui.ContentTransition{Animation: mobileTitleMotion})
 				}
 			})
-			oneLine(c, name, captionTextSize, p.secondary).MinWidth(0).MaxWidthPercent(100)
+			oneLine(name, captionTextSize, mobilePalette.secondary).Style(s.MinWidth(0), s.MaxWidth(s.Percent(100)))
 		})
 	})
 	return delta
 }
-func transcriptPicture(c *ui.Context, container ui.Element, image *ui.Bitmap) {
-	waiting := ui.Local(container, "waiting", func() bool { return image == nil })
-	fading := ui.Local(container, "bitmap-fading", func() bool { return false })
-	if image == nil {
-		*waiting = true
-		*fading = false
-		ui.Icon(c, filesSymbol).Size(17, 17).TextColor(palette(c).secondary)
-		return
-	}
-	bitmap := ui.Image(c.Key("bitmap"), image).Fill().Fit(ui.Contain)
-	if *waiting {
-		*waiting = false
-		if !c.Preferences().ReduceMotion {
-			*fading = true
-			bitmap.Jump("bitmap-opacity", 0)
+
+func transcriptPicture(_ ui.Element, image *ui.Bitmap) {
+	transcriptPictureReactive(func() *ui.Bitmap { return image })
+}
+
+func transcriptPictureReactive(image func() *ui.Bitmap) {
+	c := ui.Current()
+	ui.DynamicOn(image, func(img *ui.Bitmap) {
+		if img == nil {
+			ui.Icon(filesSymbol).Style(s.Width(17), s.Height(17), s.TextColor(mobilePalette.secondary))
+			return
 		}
-	}
-	if *fading {
-		opacity := bitmap.AnimateTo("bitmap-opacity", 1, ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut})
-		bitmap.Opacity(opacity)
-		if bitmap.Settled("bitmap-opacity") {
-			*fading = false
+		bitmap := ui.Image(img).Fit(ui.Contain).Key("bitmap").Style(s.Width(s.Fill), s.Height(s.Fill))
+		if !ui.Untrack(c.Preferences).ReduceMotion {
+			bitmap.Style(
+				s.Enter(s.Opacity(0)),
+				ui.Animate(&ui.Transition{
+					Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut},
+					Opacity:   true,
+				}),
+			)
 		}
-	}
+	})
 }

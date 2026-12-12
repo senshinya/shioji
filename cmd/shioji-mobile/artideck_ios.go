@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	xdraw "golang.org/x/image/draw"
 	"shioji/internal/app"
@@ -66,25 +67,25 @@ type mobileArtideckCardRequest struct {
 }
 
 type mobileArtideckState struct {
-	connKey       string
-	epoch         string
-	loaded        bool
-	loading       bool
-	installing    bool
-	busy          bool
-	status        protocol.ArtideckStatus
-	mode          string // "仅 Artifacts" or "完整工作流"
-	error         string
-	notice        string
-	listLoaded    bool
-	listLoading   bool
-	listRetryAt   time.Time
-	listRetries   int
-	listWorkspace string
-	listSession   string
-	listSeq       uint64
-	items         []protocol.ArtideckArtifact
-	previews      map[string]ui.ImageSource
+	connKey         string
+	epoch           string
+	loaded          bool
+	loading         bool
+	installing      bool
+	busy            bool
+	status          protocol.ArtideckStatus
+	mode            string // "仅 Artifacts" or "完整工作流"
+	error           string
+	notice          string
+	listLoaded      bool
+	listLoading     bool
+	listRetryAt     time.Time
+	listRetries     int
+	listWorkspace   string
+	listSession     string
+	listSeq         uint64
+	items           []protocol.ArtideckArtifact
+	previews        map[string]ui.ImageSource
 	cards           map[string]*mobileArtideckCardState
 	cardUseSeq      uint64
 	metaInFlight    string
@@ -92,10 +93,10 @@ type mobileArtideckState struct {
 	previewInFlight string
 	previewQueue    []mobileArtideckCardRequest
 	prefetchSig     string
-	snapMu        sync.Mutex
-	snapshots     map[string]ui.ImageSource
-	previewMode   bool
-	previewURL    string
+	snapMu          sync.Mutex
+	snapshots       map[string]ui.ImageSource
+	previewMode     bool
+	previewURL      string
 }
 
 func (a *mobileApp) artideckConnKey() string {
@@ -665,9 +666,7 @@ func (a *mobileApp) refreshMobileArtideckStatus(w *mygo.Window) {
 					st.status = res
 				}
 			}
-			if w != nil {
-				w.Invalidate()
-			}
+			a.bump(a.signals().artideckRev)
 		},
 	}) {
 		st.loading = false
@@ -739,9 +738,7 @@ func (a *mobileApp) installMobileArtideck(w *mygo.Window, update bool) {
 		st.installing = true
 		st.error = ""
 		st.notice = ""
-		if w != nil {
-			w.Invalidate()
-		}
+		a.bump(a.signals().artideckRev)
 		go func() {
 			time.Sleep(1100 * time.Millisecond)
 			mygo.RunOnMain(func() {
@@ -757,9 +754,7 @@ func (a *mobileApp) installMobileArtideck(w *mygo.Window, update bool) {
 					CallbacksChecked: true,
 				}
 				st.notice = "Artideck 安装完成"
-				if w != nil {
-					w.Invalidate()
-				}
+				a.bump(a.signals().artideckRev)
 			})
 		}()
 		return
@@ -811,13 +806,12 @@ func (a *mobileApp) installMobileArtideck(w *mygo.Window, update bool) {
 					st.notice += "（" + res.Warning + "）"
 				}
 			}
-			if w != nil {
-				w.Invalidate()
-			}
+			a.bump(a.signals().artideckRev)
 		},
 	}) {
 		st.installing = false
 		st.error = "设备操作繁忙，请重试"
+		a.bump(a.signals().artideckRev)
 	}
 }
 
@@ -825,9 +819,7 @@ func (a *mobileApp) setMobileArtideckAutoPublish(w *mygo.Window, on bool) {
 	st := a.artideckState()
 	if st.previewMode {
 		st.status.AutoPublish = on
-		if w != nil {
-			w.Invalidate()
-		}
+		a.bump(a.signals().artideckRev)
 		return
 	}
 	if st.busy || a.controller == nil || !a.model.Connected {
@@ -837,6 +829,7 @@ func (a *mobileApp) setMobileArtideckAutoPublish(w *mygo.Window, on bool) {
 	connKey := st.connKey
 	st.busy = true
 	st.error = ""
+	a.bump(a.signals().artideckRev)
 	if !a.controller.Do(app.Job{
 		ConnectionID: a.model.ActiveConnection,
 		Method:       "artideck.config",
@@ -855,45 +848,108 @@ func (a *mobileApp) setMobileArtideckAutoPublish(w *mygo.Window, on bool) {
 					st.status = res
 				}
 			}
-			if w != nil {
-				w.Invalidate()
-			}
+			a.bump(a.signals().artideckRev)
 		},
 	}) {
 		st.busy = false
+		a.bump(a.signals().artideckRev)
 	}
 }
 
 func (a *mobileApp) openDeviceArtideck(parent *mygo.Window) {
 	var w *mygo.Window
-	w = a.page("Artideck", func(c *ui.Context) {
-		st := a.artideckState()
-		if !st.loaded && !st.loading && st.error == "" {
-			a.refreshMobileArtideckStatus(w)
-		}
-		var footer func()
-		if !(st.loading && !st.loaded) {
-			if !st.loaded {
-				recheckLabel := "重新检测"
-				if st.loading {
-					recheckLabel = "检测中…"
+	sig := a.signals()
+	autoPubSig := ui.NewSignal(a.artideckState().status.AutoPublish)
+	w = a.page("Artideck", func() {
+		ui.Watch(func() [2]uint64 {
+			return [2]uint64{sig.artideckRev.Get(), sig.devicesRev.Get()}
+		}, func(_, _ [2]uint64) {
+			st := a.artideckState()
+			if !st.loaded && !st.loading && st.error == "" {
+				a.refreshMobileArtideckStatus(w)
+			}
+			if autoPubSig.Peek() != st.status.AutoPublish {
+				autoPubSig.Set(st.status.AutoPublish)
+			}
+		})
+		mobilePageWithFooter(func() {
+			ui.Dynamic(func() {
+				sig.artideckRev.Get()
+				sig.devicesRev.Get()
+				st := a.artideckState()
+				mobilePageContext(a.deviceName())
+				if st.error != "" {
+					mobileMessage(st.error)
 				}
-				footer = func() {
-					primaryAction(c, recheckLabel, func() {
+				if st.notice != "" {
+					mobileMessage(st.notice)
+				}
+				if st.loading && !st.loaded {
+					mobileMessage("正在检测 Artideck 状态…")
+					return
+				}
+				if !st.loaded {
+					return
+				}
+				if !st.status.Installed {
+					mobileGroupHeading("尚未安装 Artideck")
+					mobileMessage("建议安装以开启端内画板、设计文档与验收能力，所有产物保留在目标设备本地。")
+					mobileSegments([]mobileSegment{{title: "仅 Artifacts"}, {title: "完整工作流"}}, func() string {
+						sig.artideckRev.Get()
+						return a.artideckState().mode
+					}, func(next string) {
+						a.artideckState().mode = next
+						a.bump(sig.artideckRev)
+					})
+					envText := app.ArtideckInstallEnvironment(st.status, st.loaded)
+					mobileMetadataField("运行环境", envText, "")
+					return
+				}
+
+				ver := st.status.CLIVersion
+				if ver == "" {
+					ver = "已安装"
+				} else if !strings.HasPrefix(ver, "v") {
+					ver = "v" + ver
+				}
+				hubText := "未启动"
+				if st.status.HubRunning {
+					hubText = "运行中"
+				}
+				mobileMetadataField("版本", ver, "")
+				mobileMetadataField("本地服务", hubText, "")
+				mobileToggle("自动发布到 Cloud", autoPubSig, func() {
+					a.setMobileArtideckAutoPublish(w, autoPubSig.Peek())
+				})
+			})
+		}, func() {
+			ui.Dynamic(func() {
+				sig.artideckRev.Get()
+				sig.devicesRev.Get()
+				st := a.artideckState()
+				if st.loading && !st.loaded {
+					return
+				}
+				if !st.loaded {
+					recheckLabel := "重新检测"
+					if st.loading {
+						recheckLabel = "检测中…"
+					}
+					primaryAction(recheckLabel, func() {
 						a.refreshMobileArtideckStatus(w)
 					}).Disabled(st.loading || (!a.model.Connected && !st.previewMode))
+					return
 				}
-			} else if !st.status.Installed {
-				label := "一键安装 Artideck"
-				if st.installing {
-					label = "正在安装…"
-				}
-				footer = func() {
-					primaryAction(c, label, func() {
+				if !st.status.Installed {
+					btnLabel := "一键安装 Artideck"
+					if st.installing {
+						btnLabel = "正在安装…"
+					}
+					primaryAction(btnLabel, func() {
 						a.installMobileArtideck(w, false)
 					}).Disabled((!a.model.Connected && !st.previewMode) || st.installing || (st.loaded && !st.status.NodeOK))
+					return
 				}
-			} else {
 				updateLabel := "检查更新"
 				if st.installing {
 					updateLabel = "更新中…"
@@ -902,64 +958,16 @@ func (a *mobileApp) openDeviceArtideck(parent *mygo.Window) {
 				if st.loading {
 					recheckLabel = "检测中…"
 				}
-				footer = func() {
-					ui.Row(c).FillWidth().Gap(8).Children(func() {
-						secondaryAction(c, recheckLabel, func() {
-							a.refreshMobileArtideckStatus(w)
-						}).Grow(1).Disabled(st.loading || st.installing)
-						primaryAction(c, updateLabel, func() {
-							a.installMobileArtideck(w, true)
-						}).Grow(1).Disabled(st.installing || (!a.model.Connected && !st.previewMode))
-					})
-				}
-			}
-		}
-		mobilePageWithFooter(c, func() {
-			mobilePageContext(c, a.deviceName())
-			if st.error != "" {
-				mobileMessage(c, st.error)
-			}
-			if st.notice != "" {
-				mobileMessage(c, st.notice)
-			}
-			if st.loading && !st.loaded {
-				mobileMessage(c, "正在检测 Artideck 状态…")
-				return
-			}
-			if !st.loaded {
-				return
-			}
-			if !st.status.Installed {
-				mobileGroupHeading(c, "尚未安装 Artideck")
-				mobileMessage(c, "建议安装以开启端内画板、设计文档与验收能力，所有产物保留在目标设备本地。")
-				mobileSegments(c, []mobileSegment{{title: "仅 Artifacts"}, {title: "完整工作流"}}, st.mode, func(next string) {
-					st.mode = next
-					if w != nil {
-						w.Invalidate()
-					}
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+					secondaryAction(recheckLabel, func() {
+						a.refreshMobileArtideckStatus(w)
+					}).Style(s.Grow(1)).Disabled(st.loading || st.installing)
+					primaryAction(updateLabel, func() {
+						a.installMobileArtideck(w, true)
+					}).Style(s.Grow(1)).Disabled(st.installing || (!a.model.Connected && !st.previewMode))
 				})
-				envText := app.ArtideckInstallEnvironment(st.status, st.loaded)
-				mobileMetadataField(c, "运行环境", envText, "")
-				return
-			}
-
-			ver := st.status.CLIVersion
-			if ver == "" {
-				ver = "已安装"
-			} else if !strings.HasPrefix(ver, "v") {
-				ver = "v" + ver
-			}
-			hubText := "未启动"
-			if st.status.HubRunning {
-				hubText = "运行中"
-			}
-			mobileMetadataField(c, "版本", ver, "")
-			mobileMetadataField(c, "本地服务", hubText, "")
-			autoPub := st.status.AutoPublish
-			mobileToggle(c, "自动发布到 Cloud", &autoPub, func() {
-				a.setMobileArtideckAutoPublish(w, autoPub)
 			})
-		}, footer)
+		})
 	})
 	a.pushNativePage(parent, w, nativePageOptions{})
 }
@@ -1015,205 +1023,251 @@ const mobileArtideckReplyCardGap = transcriptItemGap + 4
 
 // mobileArtideckCard renders one Artideck preview or compact card with fixed
 // frame-1 geometry so async metadata and image arrival never shift row height.
-func (a *mobileApp) mobileArtideckCard(c *ui.Context, parent *mygo.Window, session domain.Session, slotKey string, lk app.ArtideckLinkMatch) {
+func (a *mobileApp) mobileArtideckCard(parent *mygo.Window, session domain.Session, slotKey string, lk app.ArtideckLinkMatch) {
+	c := ui.Current()
 	if parent == nil {
 		return
 	}
-	st := a.artideckState()
-	p := palette(c)
-	dark := c.Theme().Dark
+	sig := a.signals()
 	showsHero := app.ArtideckCardShowsHero(lk.Kind, lk.Cloud)
 
-	resolved := a.resolveMobileArtideckCardData(session, lk, dark)
-	meta, thumb, loadingMeta, loadingPreview := resolved.meta, resolved.thumb, resolved.loadingMeta, resolved.loadingPreview
-
-	title := mobileArtideckKindLabel(lk.Kind)
-	if lk.Cloud {
-		title = "Artideck Cloud"
-	}
-	if lk.Label != "" {
-		title = lk.Label
-	}
-	subtitle := lk.DisplayURL
-	if showsHero {
-		subtitle = mobileArtideckKindLabel(lk.Kind)
-		if lk.Page != "" {
-			subtitle += " · " + lk.Page
+	spoiler := &conversationui.ArtideckSpoilerState{}
+	footerState := &conversationui.ArtideckFooterFadeState{}
+	frameTick := ui.NewSignal(uint64(0))
+	var animLoop *ui.FrameLoop
+	var needsFrame atomic.Bool
+	ensureLoop := func() {
+		if !needsFrame.Load() || animLoop != nil {
+			return
 		}
-	}
-	checkLabel := ""
-	var badgeParts []string
-	if meta != nil {
-		if meta.Title != "" {
-			title = meta.Title
-		}
-		if showsHero {
-			subtitle = mobileArtideckKindLabel(lk.Kind)
-			if len(meta.Pages) > 0 && meta.BoardCount > 0 {
-				subtitle = fmt.Sprintf("%s · %d 页 · %d 项", mobileArtideckKindLabel(lk.Kind), len(meta.Pages), meta.BoardCount)
-			} else if meta.BoardCount > 0 {
-				subtitle = fmt.Sprintf("%s · %d 项", mobileArtideckKindLabel(lk.Kind), meta.BoardCount)
-			} else if lk.Page != "" {
-				subtitle += " · " + lk.Page
+		animLoop = ui.OnFrame(func(ui.Frame) bool {
+			frameTick.Set(frameTick.Peek() + 1)
+			if !needsFrame.Load() {
+				animLoop = nil
+				return false
 			}
-		} else {
-			subtitle = meta.Artifact
-		}
-		if meta.CheckState == "clean" {
-			checkLabel = "CLEAN"
-		} else if meta.CheckState == "issues" {
-			checkLabel = "有告警"
-		}
-		if meta.PendingChoices > 0 {
-			badgeParts = append(badgeParts, fmt.Sprintf("%d 待选", meta.PendingChoices))
-		}
-		if meta.PendingVerify > 0 {
-			badgeParts = append(badgeParts, fmt.Sprintf("%d 待验", meta.PendingVerify))
-		}
-		if meta.UnreadComments > 0 {
-			badgeParts = append(badgeParts, fmt.Sprintf("%d 评论", meta.UnreadComments))
-		}
+			return true
+		})
 	}
-	badge := strings.Join(badgeParts, " · ")
-
-	openCard := func() {
-		if st.previewMode && st.previewURL != "" {
-			a.openMobileArtideckWebPage(parent, title, st.previewURL, session, lk.Path, lk.Page)
-			return
-		}
-		if lk.Cloud {
-			a.openMobileArtideckWebPage(parent, title, lk.DisplayURL, domain.Session{}, "", "")
-			return
-		}
-		a.openMobileArtideckWebPage(parent, title, "", session, lk.Path, lk.Page)
-	}
-
-	btn := ui.ButtonBase(c.Key("m-art-card:"+slotKey)).FillWidth().MaxWidth(440).Radius(12).
-		Background(p.panel).Border(1, p.line).Clip().Label("打开 " + title)
-	applyButtonPress(btn)
-
-	allowAnimate := !mobileAppBackgrounded.Load()
-	reduceMotion := c.Preferences().ReduceMotion
-	var spoilerFrame conversationui.ArtideckSpoilerFrame
-	if showsHero {
-		spoiler := ui.Local(btn, "m-hero-spoiler", func() conversationui.ArtideckSpoilerState { return conversationui.ArtideckSpoilerState{} })
-		spoilerFrame = spoiler.Sample(c.Now(), slotKey, thumb != nil, loadingPreview, dark, reduceMotion, allowAnimate)
-		if spoilerFrame.NeedsBuildFrame {
-			c.AnimationFrame()
-		}
-	}
-	footerState := ui.Local(btn, "m-card-footer-fade", func() conversationui.ArtideckFooterFadeState { return conversationui.ArtideckFooterFadeState{} })
-	footerFrame := footerState.Sample(c.Now(), meta != nil || lk.Cloud, loadingMeta, conversationui.ArtideckFooterContent{
-		Title:      title,
-		Subtitle:   subtitle,
-		CheckLabel: checkLabel,
-		Badge:      badge,
-	}, reduceMotion, allowAnimate)
-	if footerFrame.NeedsBuildFrame {
-		c.AnimationFrame()
-	}
-	fc := footerFrame.Content
 
 	placeholderIcon := mobileArtideckBoardSymbol
 	if lk.Kind == "whiteboard" {
 		placeholderIcon = mobileArtideckWhiteboardSymbol
 	}
 
+	var currentTitle string
+	openCard := func() {
+		st := a.artideckState()
+		t := currentTitle
+		if t == "" {
+			t = mobileArtideckKindLabel(lk.Kind)
+		}
+		if st.previewMode && st.previewURL != "" {
+			a.openMobileArtideckWebPage(parent, t, st.previewURL, session, lk.Path, lk.Page)
+			return
+		}
+		if lk.Cloud {
+			a.openMobileArtideckWebPage(parent, t, lk.DisplayURL, domain.Session{}, "", "")
+			return
+		}
+		a.openMobileArtideckWebPage(parent, t, "", session, lk.Path, lk.Page)
+	}
+
+	btn := ui.ButtonBase().Key("m-art-card:"+slotKey).Style(
+		s.Width(s.Fill),
+		s.MaxWidth(440),
+		s.Radius(12),
+		s.Background(mobilePalette.panel),
+		s.BorderWidth(1),
+		s.BorderColor(mobilePalette.line),
+		s.Overflow(s.Clip),
+	).Label("打开 " + mobileArtideckKindLabel(lk.Kind))
+	applyButtonPress(btn)
+
 	btn.Children(func() {
-		ui.Column(c).FillWidth().Children(func() {
+		ui.Dynamic(func() {
+			sig.artideckRev.Get()
+			sig.appearanceSig.Get()
+			frameTick.Get()
+
+			dark := c.Theme().Dark
+			resolved := a.resolveMobileArtideckCardData(session, lk, dark)
+			meta, thumb, loadingMeta, loadingPreview := resolved.meta, resolved.thumb, resolved.loadingMeta, resolved.loadingPreview
+
+			title := mobileArtideckKindLabel(lk.Kind)
+			if lk.Cloud {
+				title = "Artideck Cloud"
+			}
+			if lk.Label != "" {
+				title = lk.Label
+			}
+			subtitle := lk.DisplayURL
 			if showsHero {
-				ui.Box(c.Key("m-hero")).FillWidth().Height(156).Background(p.inset).
-					BorderWidth(0, 0, 1, 0).BorderColor(p.line).Clip().Children(func() {
-					if spoilerFrame.IconOpacity > 0.005 {
-						ui.Column(c.Key("m-hero-placeholder")).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-							ui.Icon(c, placeholderIcon).Size(24, 24).TextColor(p.secondary).Opacity(0.42 * spoilerFrame.IconOpacity).Role(ui.RoleNone)
-						})
+				subtitle = mobileArtideckKindLabel(lk.Kind)
+				if lk.Page != "" {
+					subtitle += " · " + lk.Page
+				}
+			}
+			checkLabel := ""
+			var badgeParts []string
+			if meta != nil {
+				if meta.Title != "" {
+					title = meta.Title
+				}
+				if showsHero {
+					subtitle = mobileArtideckKindLabel(lk.Kind)
+					if len(meta.Pages) > 0 && meta.BoardCount > 0 {
+						subtitle = fmt.Sprintf("%s · %d 页 · %d 项", mobileArtideckKindLabel(lk.Kind), len(meta.Pages), meta.BoardCount)
+					} else if meta.BoardCount > 0 {
+						subtitle = fmt.Sprintf("%s · %d 项", mobileArtideckKindLabel(lk.Kind), meta.BoardCount)
+					} else if lk.Page != "" {
+						subtitle += " · " + lk.Page
 					}
-					if thumb != nil && spoilerFrame.ShowBaseImage {
-						ui.Image(c.Key("m-hero-img"), thumb).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
-					}
-					if spoilerFrame.ShowCover {
-						cover := ui.Box(c.Key("m-hero-spoiler-cover")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Role(ui.RoleNone)
-						if spoilerFrame.CoverOpacity < 1 {
-							cover.Opacity(spoilerFrame.CoverOpacity)
+				} else {
+					subtitle = meta.Artifact
+				}
+				if meta.CheckState == "clean" {
+					checkLabel = "CLEAN"
+				} else if meta.CheckState == "issues" {
+					checkLabel = "有告警"
+				}
+				if meta.PendingChoices > 0 {
+					badgeParts = append(badgeParts, fmt.Sprintf("%d 待选", meta.PendingChoices))
+				}
+				if meta.PendingVerify > 0 {
+					badgeParts = append(badgeParts, fmt.Sprintf("%d 待验", meta.PendingVerify))
+				}
+				if meta.UnreadComments > 0 {
+					badgeParts = append(badgeParts, fmt.Sprintf("%d 评论", meta.UnreadComments))
+				}
+			}
+			badge := strings.Join(badgeParts, " · ")
+			currentTitle = title
+
+			allowAnimate := !mobileAppBackgrounded.Load()
+			reduceMotion := ui.Untrack(c.Preferences).ReduceMotion
+			var spoilerFrame conversationui.ArtideckSpoilerFrame
+			wantFrame := false
+			if showsHero {
+				spoilerFrame = spoiler.Sample(c.Now(), slotKey, thumb != nil, loadingPreview, dark, reduceMotion, allowAnimate)
+				if spoilerFrame.NeedsBuildFrame {
+					wantFrame = true
+				}
+			}
+			footerFrame := footerState.Sample(c.Now(), meta != nil || lk.Cloud, loadingMeta, conversationui.ArtideckFooterContent{
+				Title:      title,
+				Subtitle:   subtitle,
+				CheckLabel: checkLabel,
+				Badge:      badge,
+			}, reduceMotion, allowAnimate)
+			if footerFrame.NeedsBuildFrame {
+				wantFrame = true
+			}
+			needsFrame.Store(wantFrame)
+			if wantFrame {
+				ensureLoop()
+			}
+			fc := footerFrame.Content
+
+			ui.Column().Style(s.Width(s.Fill)).Children(func() {
+				if showsHero {
+					ui.Box().Key("m-hero").Style(s.Width(s.Fill), s.Height(156), s.Background(mobilePalette.inset), s.BorderColor(mobilePalette.line), s.Overflow(s.Clip), s.BorderWidth(0, 0, 1, 0)).Children(func() {
+						if spoilerFrame.IconOpacity > 0.005 {
+							ui.Column().Key("m-hero-placeholder").Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+								ui.Icon(placeholderIcon).Style(s.Width(24), s.Height(24), s.TextColor(mobilePalette.secondary), s.Opacity(0.42*spoilerFrame.IconOpacity)).Role(ui.RoleNone)
+							})
 						}
-						if spoilerFrame.HasHoleMask {
-							cover.MaskRadialGradient(spoilerFrame.HoleMask)
+						if thumb != nil && spoilerFrame.ShowBaseImage {
+							thumbSrc := thumb
+							ui.Image(func() ui.ImageSource { return thumbSrc }).Fit(ui.Cover).Key("m-hero-img").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
 						}
-						cover.Children(func() {
-							if spoilerFrame.BlurredOpacity < 0.995 {
-								ui.Box(c.Key("m-hero-spoiler-bg")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Role(ui.RoleNone).
+						if spoilerFrame.ShowCover {
+							cover := ui.Box().Key("m-hero-spoiler-cover").Style(
+								s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+								s.Opacity(spoilerFrame.CoverOpacity),
+							).PassThrough(true).Role(ui.RoleNone)
+							if spoilerFrame.HasHoleMask {
+								cover.Mask(ui.Mask{Image: spoilerFrame.HoleMask})
+							}
+							cover.Children(func() {
+								if spoilerFrame.BlurredOpacity < 0.995 {
+									ui.Box().Key("m-hero-spoiler-bg").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).PassThrough(true).Role(ui.RoleNone).
+										Draw(func(painter *ui.Painter, r ui.Rect) {
+											spoilerFrame.PaintBackdrop(painter, r)
+										})
+								}
+								if thumb != nil && spoilerFrame.BlurredOpacity > 0.005 {
+									thumbSrc := thumb
+									ui.Image(func() ui.ImageSource { return thumbSrc }).
+										Fit(ui.Cover).Key("m-hero-spoiler-blur").Style(
+										s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+										s.Opacity(spoilerFrame.BlurredOpacity),
+										s.Scale(spoilerFrame.BlurredScale),
+									).Blur(spoilerFrame.BlurredBlur)
+								}
+								ui.Box().Key("m-hero-spoiler-dust").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).PassThrough(true).Role(ui.RoleNone).
 									Draw(func(painter *ui.Painter, r ui.Rect) {
-										spoilerFrame.PaintBackdrop(painter, r)
+										spoilerFrame.PaintDust(painter, r)
 									})
-							}
-							if thumb != nil && spoilerFrame.BlurredOpacity > 0.005 {
-								ui.Image(c.Key("m-hero-spoiler-blur"), thumb).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-									Fit(ui.Cover).Opacity(spoilerFrame.BlurredOpacity).
-									Blur(spoilerFrame.BlurredBlur).Transform(ui.Scaling(spoilerFrame.BlurredScale, spoilerFrame.BlurredScale))
-							}
-							ui.Box(c.Key("m-hero-spoiler-dust")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Role(ui.RoleNone).
-								Draw(func(painter *ui.Painter, r ui.Rect) {
-									spoilerFrame.PaintDust(painter, r)
-								})
-						})
-					}
-				})
-				ui.Column(c.Key("m-hero-foot")).FillWidth().Padding(12, 14).Gap(4).Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Baseline).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-						ui.Text(c, fc.Title).FontSize(14).FontWeight(500).FixedLineHeight(20).TextColor(p.ink).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).Opacity(footerFrame.Opacity)
-						ui.Text(c, "›").FontSize(15).TextColor(p.secondary).Shrink(0)
+							})
+						}
 					})
-					ui.Row(c).FillWidth().AlignItems(ui.Baseline).Gap(8).Opacity(footerFrame.Opacity).Children(func() {
-						ui.Text(c, fc.Subtitle).FontSize(12).FixedLineHeight(17).TextColor(p.secondary).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
-						if fc.CheckLabel != "" {
-							checkColor := p.active
-							if fc.CheckLabel != "CLEAN" {
-								checkColor = p.warning
+					ui.Column().Key("m-hero-foot").Style(s.Width(s.Fill), s.Padding(12, 14), s.Gap(4)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Baseline), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+							ui.Text(fc.Title).Style(s.FontSize(14), s.FontWeight(500), s.FixedLineHeight(20), s.TextColor(mobilePalette.ink), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1), s.Opacity(footerFrame.Opacity))
+							ui.Text("›").Style(s.FontSize(15), s.TextColor(mobilePalette.secondary), s.NoShrink(true))
+						})
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Baseline), s.Gap(8), s.Opacity(footerFrame.Opacity)).Children(func() {
+							ui.Text(fc.Subtitle).Style(s.FontSize(12), s.FixedLineHeight(17), s.TextColor(mobilePalette.secondary), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Shrink(1))
+							if fc.CheckLabel != "" {
+								checkColor := mobilePalette.active
+								if fc.CheckLabel != "CLEAN" {
+									checkColor = mobilePalette.warning
+								}
+								ui.Text(fc.CheckLabel).Style(s.FontSize(12), s.FixedLineHeight(17), s.TextColor(checkColor), s.SingleLine(true), s.NoShrink(true))
 							}
-							ui.Text(c, fc.CheckLabel).FontSize(12).FixedLineHeight(17).TextColor(checkColor).SingleLine().Shrink(0)
+							if fc.Badge != "" {
+								ui.Text(fc.Badge).Style(s.FontSize(12), s.FixedLineHeight(17), s.TextColor(mobilePalette.warning), s.SingleLine(true), s.NoShrink(true))
+							}
+						})
+					})
+					return
+				}
+
+				ui.Column().Key("m-doc-card").Style(s.Width(s.Fill), s.Padding(12, 14), s.Gap(4)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Baseline), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+						ui.Text(fc.Title).Style(s.FontSize(14), s.FontWeight(500), s.FixedLineHeight(20), s.TextColor(mobilePalette.ink), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1), s.Opacity(footerFrame.Opacity))
+						ui.Text(mobileArtideckKindLabel(lk.Kind)+" ›").Style(s.FontSize(12), s.TextColor(mobilePalette.secondary), s.NoShrink(true))
+					})
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Baseline), s.Gap(8), s.Opacity(footerFrame.Opacity)).Children(func() {
+						ui.Text(fc.Subtitle).Style(s.FontSize(12), s.FixedLineHeight(17), s.TextColor(mobilePalette.secondary), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Shrink(1))
+						if fc.CheckLabel != "" {
+							checkColor := mobilePalette.active
+							if fc.CheckLabel != "CLEAN" {
+								checkColor = mobilePalette.warning
+							}
+							ui.Text(fc.CheckLabel).Style(s.FontSize(12), s.FixedLineHeight(17), s.TextColor(checkColor), s.NoShrink(true))
 						}
 						if fc.Badge != "" {
-							ui.Text(c, fc.Badge).FontSize(12).FixedLineHeight(17).TextColor(p.warning).SingleLine().Shrink(0)
+							ui.Text(fc.Badge).Style(s.FontSize(12), s.FixedLineHeight(17), s.TextColor(mobilePalette.warning), s.NoShrink(true))
 						}
 					})
-				})
-				return
-			}
-
-			ui.Column(c.Key("m-doc-card")).FillWidth().Padding(12, 14).Gap(4).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Baseline).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-					ui.Text(c, fc.Title).FontSize(14).FontWeight(500).FixedLineHeight(20).TextColor(p.ink).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).Opacity(footerFrame.Opacity)
-					ui.Text(c, mobileArtideckKindLabel(lk.Kind)+" ›").FontSize(12).TextColor(p.secondary).Shrink(0)
-				})
-				ui.Row(c).FillWidth().AlignItems(ui.Baseline).Gap(8).Opacity(footerFrame.Opacity).Children(func() {
-					ui.Text(c, fc.Subtitle).FontSize(12).FixedLineHeight(17).TextColor(p.secondary).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
-					if fc.CheckLabel != "" {
-						checkColor := p.active
-						if fc.CheckLabel != "CLEAN" {
-							checkColor = p.warning
-						}
-						ui.Text(c, fc.CheckLabel).FontSize(12).FixedLineHeight(17).TextColor(checkColor).Shrink(0)
-					}
-					if fc.Badge != "" {
-						ui.Text(c, fc.Badge).FontSize(12).FixedLineHeight(17).TextColor(p.warning).Shrink(0)
-					}
 				})
 			})
 		})
 	})
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		openCard()
-	}
+	})
 }
 
-func (a *mobileApp) mobileArtideckTrailingCards(c *ui.Context, parent *mygo.Window, session domain.Session, itemID string, links []app.ArtideckLinkMatch) {
+func (a *mobileApp) mobileArtideckTrailingCards(parent *mygo.Window, session domain.Session, itemID string, links []app.ArtideckLinkMatch) {
 	if parent == nil || len(links) == 0 {
 		return
 	}
-	ui.Column(c.Key("mobile-artideck-trailing:"+itemID)).FillWidth().Gap(mobileArtideckReplyCardGap).Margin(mobileArtideckReplyCardGap, 0, 0).Children(func() {
+	ui.Column().Key("mobile-artideck-trailing:"+itemID).Style(s.Width(s.Fill), s.Gap(mobileArtideckReplyCardGap), s.Margin(mobileArtideckReplyCardGap, 0, 0)).Children(func() {
 		for _, lk := range links {
-			a.mobileArtideckCard(c, parent, session, itemID+":trail:"+app.ArtideckLinkKey(lk), lk)
+			a.mobileArtideckCard(parent, session, itemID+":trail:"+app.ArtideckLinkKey(lk), lk)
 		}
 	})
 }
@@ -1264,103 +1318,114 @@ func (a *mobileApp) openMobileArtideckWebPage(parent *mygo.Window, title, direct
 	connKey := a.artideckConnKey()
 	st := a.artideckState()
 
-	w = a.page(title, func(c *ui.Context) {
-		dark := c.Theme().Dark
-		ui.Column(c).FillWidth().FillHeight().Grow(1).Children(func() {
-			if errText != "" {
-				mobileMessage(c, errText)
-				return
-			}
-			if loading {
-				mobileMessage(c, "正在通过安全隧道连接目标 Mac 的 Artideck…")
-				return
-			}
-			if proxyURL == "" {
-				mobileMessage(c, "无法解析 Artideck 地址")
-				return
-			}
-			if w != nil && wv == nil {
-				wvSession := mygo.NewEphemeralSession()
-				created, err := w.NewWebView(mygo.WebViewOptions{
-					URL: proxyURL,
-					Page: mygo.PageOptions{
-						Untrusted: true,
-						Session:   wvSession,
-					},
-				})
-				if err != nil {
-					errText = "无法创建内嵌视图：" + err.Error()
+	revSig := ui.NewSignal(uint64(0))
+	bumpWeb := func() { revSig.Set(revSig.Peek() + 1) }
+
+	w = a.page(title, func() {
+		c := ui.Current()
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).Children(func() {
+			ui.Dynamic(func() {
+				revSig.Get()
+				dark := c.Theme().Dark
+				if errText != "" {
+					mobileMessage(errText)
 					return
 				}
-				allowedOrigin := mobileArtideckOrigin(proxyURL)
-				created.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
-					if allowedOrigin != "" && mobileArtideckOrigin(e.URL) != allowedOrigin {
-						e.PreventDefault()
-					}
-				})
-				wv = created
-				loadedURL = proxyURL
-				if !snapTaken && path != "" {
-					snapTaken = true
-					capturedWV := created
-					mode := "light"
-					if dark {
-						mode = "dark"
-					}
-					snapKey := connKey + "|" + session.WorkspaceID + "|" + session.ID + "|" + path + "|" + page + "|" + mode
-					go func() {
-						timer := time.NewTimer(1800 * time.Millisecond)
-						defer timer.Stop()
-						select {
-						case <-snapCtx.Done():
-							return
-						case <-timer.C:
-						}
-						if closed.Load() || snapCtx.Err() != nil {
-							return
-						}
-						pngBytes, err := capturedWV.CapturePage()
-						if err != nil || len(pngBytes) == 0 || closed.Load() || snapCtx.Err() != nil {
-							return
-						}
-						src, _, err := image.Decode(bytes.NewReader(pngBytes))
-						if err != nil {
-							return
-						}
-						b := src.Bounds()
-						if b.Dx() <= 0 || b.Dy() <= 0 {
-							return
-						}
-						tw, th := b.Dx(), b.Dy()
-						if tw > 560 {
-							th = max(1, th*560/tw)
-							tw = 560
-						}
-						dst := image.NewNRGBA(image.Rect(0, 0, tw, th))
-						xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
-						bmp := ui.NewBitmap(dst)
-						if closed.Load() || snapCtx.Err() != nil {
-							return
-						}
-						st.snapMu.Lock()
-						if st.snapshots == nil {
-							st.snapshots = map[string]ui.ImageSource{}
-						}
-						if len(st.snapshots) >= maxMobileArtideckSnapshots {
-							clear(st.snapshots)
-						}
-						st.snapshots[snapKey] = bmp
-						st.snapMu.Unlock()
-						mygo.RunOnMain(a.refresh)
-					}()
+				if loading {
+					mobileMessage("正在通过安全隧道连接目标 Mac 的 Artideck…")
+					return
 				}
-			} else if wv != nil && loadedURL != proxyURL {
-				wv.Page().LoadURL(proxyURL)
-				loadedURL = proxyURL
-			}
-			if wv != nil {
-				ui.WebView(c.Key("mobile-artideck-wv"), wv).FillWidth().FillHeight().Grow(1).MinHeight(0)
-			}
+				if proxyURL == "" {
+					mobileMessage("无法解析 Artideck 地址")
+					return
+				}
+				if w != nil && wv == nil {
+					wvSession := mygo.NewEphemeralSession()
+					created, err := w.NewWebView(mygo.WebViewOptions{
+						URL: proxyURL,
+						Page: mygo.PageOptions{
+							Untrusted: true,
+							Session:   wvSession,
+						},
+					})
+					if err != nil {
+						errText = "无法创建内嵌视图：" + err.Error()
+						mobileMessage(errText)
+						return
+					}
+					allowedOrigin := mobileArtideckOrigin(proxyURL)
+					created.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
+						if allowedOrigin != "" && mobileArtideckOrigin(e.URL) != allowedOrigin {
+							e.PreventDefault()
+						}
+					})
+					wv = created
+					loadedURL = proxyURL
+					if !snapTaken && path != "" {
+						snapTaken = true
+						capturedWV := created
+						mode := "light"
+						if dark {
+							mode = "dark"
+						}
+						snapKey := connKey + "|" + session.WorkspaceID + "|" + session.ID + "|" + path + "|" + page + "|" + mode
+						go func() {
+							timer := time.NewTimer(1800 * time.Millisecond)
+							defer timer.Stop()
+							select {
+							case <-snapCtx.Done():
+								return
+							case <-timer.C:
+							}
+							if closed.Load() || snapCtx.Err() != nil {
+								return
+							}
+							pngBytes, err := capturedWV.CapturePage()
+							if err != nil || len(pngBytes) == 0 || closed.Load() || snapCtx.Err() != nil {
+								return
+							}
+							src, _, err := image.Decode(bytes.NewReader(pngBytes))
+							if err != nil {
+								return
+							}
+							b := src.Bounds()
+							if b.Dx() <= 0 || b.Dy() <= 0 {
+								return
+							}
+							tw, th := b.Dx(), b.Dy()
+							if tw > 560 {
+								th = max(1, th*560/tw)
+								tw = 560
+							}
+							dst := image.NewNRGBA(image.Rect(0, 0, tw, th))
+							xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
+							bmp := ui.NewBitmap(dst)
+							if closed.Load() || snapCtx.Err() != nil {
+								return
+							}
+							st.snapMu.Lock()
+							if st.snapshots == nil {
+								st.snapshots = map[string]ui.ImageSource{}
+							}
+							if len(st.snapshots) >= maxMobileArtideckSnapshots {
+								clear(st.snapshots)
+							}
+							st.snapshots[snapKey] = bmp
+							st.snapMu.Unlock()
+							mygo.RunOnMain(func() {
+								a.bump(a.signals().artideckRev)
+								a.refresh()
+							})
+						}()
+					}
+				} else if wv != nil && loadedURL != proxyURL {
+					wv.Page().LoadURL(proxyURL)
+					loadedURL = proxyURL
+				}
+				if wv != nil {
+					ui.WebView(wv).Key("mobile-artideck-wv").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0))
+				}
+			})
 		})
 	})
 	w.OnClosed(func() {
@@ -1400,9 +1465,7 @@ func (a *mobileApp) openMobileArtideckWebPage(parent *mygo.Window, title, direct
 						proxyURL = res.ProxyURL
 					}
 				}
-				if w != nil {
-					w.Invalidate()
-				}
+				bumpWeb()
 			},
 		})
 	}

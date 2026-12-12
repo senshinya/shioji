@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -27,7 +28,7 @@ func newAuditMobileApp(sid string, detail domain.SessionDetail) (*mobileApp, *mo
 	a := &mobileApp{
 		mobileShared: newMobileShared(),
 		model:        m,
-		history:      make(map[string]*ui.ListState),
+		history:      make(map[string]*mobileTranscriptList),
 	}
 	editor := &mobileDraftEditor{
 		model: m,
@@ -162,22 +163,25 @@ func TestAuditMobileSendSingleOwnerNoReplayOrZeroClock(t *testing.T) {
 	var sawFollowDuringFlight bool
 	var sentYAfterSettle []float32
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
-			a.drawComposer(c, nil, s, editor, false, false)
-			if st := a.history[sid]; st != nil {
-				observedReveals += len(st.Reveals)
-				if editor.sendScroll.started && editor.sendScroll.progress < 1 {
-					if st.FollowAnimation != nil {
-						sawFollowDuringFlight = true
-					}
-					if st.EndOverlayRelease > observedEndOverlayRelease {
-						observedEndOverlayRelease = st.EndOverlayRelease
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			a.drawComposer(nil, s, editor, false, false)
+			ui.OnFrame(func(ui.Frame) bool {
+				if st := a.history[sid]; st != nil {
+					observedReveals += len(st.Reveals())
+					if editor.sendScroll.started && editor.sendScroll.progress < 1 {
+						if st.FollowAnimation() != nil {
+							sawFollowDuringFlight = true
+						}
+						if rel := st.EndOverlayRelease(); rel > observedEndOverlayRelease {
+							observedEndOverlayRelease = rel
+						}
 					}
 				}
-			}
+				return true
+			})
 		})
 	}, 390, 720)
 
@@ -202,6 +206,7 @@ func TestAuditMobileSendSingleOwnerNoReplayOrZeroClock(t *testing.T) {
 	}
 
 	// Render first frame with provisional row.
+	a.Sync()
 	tester.Frame()
 	if editor.sendScroll.provisional.SentAt == nil || editor.sendScroll.provisional.SentAt.IsZero() {
 		t.Fatalf("provisional SentAt should be stamped with non-zero render time")
@@ -229,6 +234,7 @@ func TestAuditMobileSendSingleOwnerNoReplayOrZeroClock(t *testing.T) {
 	a.model.Details[sid] = d
 	delete(a.model.Pending, opID)
 	a.model.Snapshot.Sessions[0] = d.Session
+	a.Sync()
 
 	// Step at 60Hz for 900ms.
 	var prevProgress float32
@@ -282,11 +288,11 @@ func TestAuditMobileProseSteerHandoffAndAfterToolFooter(t *testing.T) {
 	const postReplyText = "好的，补充边界条件说明如下。"
 	var sawSteerReveal bool
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
-			if st := a.history[sid]; st != nil && len(st.Reveals) > 0 {
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			if st := a.history[sid]; st != nil && len(st.Reveals()) > 0 {
 				sawSteerReveal = true
 			}
 		})
@@ -310,6 +316,7 @@ func TestAuditMobileProseSteerHandoffAndAfterToolFooter(t *testing.T) {
 	})
 	d.History.Last++
 	a.model.Details[sid] = d
+	a.Sync()
 
 	tester.Frame()
 	tester.Advance(32 * time.Millisecond)
@@ -334,6 +341,7 @@ func TestAuditMobileProseSteerHandoffAndAfterToolFooter(t *testing.T) {
 	})
 	d.History.Last++
 	a.model.Details[sid] = d
+	a.Sync()
 
 	// During the 180ms prose handoff window, steer row & post-steer reply stay held.
 	tester.Frame()
@@ -385,10 +393,10 @@ func TestAuditMobileToolGroupSteerToolOnlyPhasedFade(t *testing.T) {
 	}
 	a, editor := newAuditMobileApp(sid, detail)
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 720)
 
@@ -412,6 +420,7 @@ func TestAuditMobileToolGroupSteerToolOnlyPhasedFade(t *testing.T) {
 	})
 	d.History.Last = 3
 	a.model.Details[sid] = d
+	a.Sync()
 
 	tester.Frame()
 	if !tester.HasText(steerText) {
@@ -428,23 +437,22 @@ func TestAuditMobileToolGroupSteerToolOnlyPhasedFade(t *testing.T) {
 	var startClock time.Time
 	var firstHalfOut, firstHalfIn float32 = -1, -1
 	var secondHalfOut, secondHalfIn float32 = -1, -1
-	probe := ui.NewTester(func(c *ui.Context) {
-		if startClock.IsZero() {
-			startClock = c.Now()
-			h.started = startClock
-		}
-		if h.active(c.Now()) {
-			c.AnimationFrame()
-		}
-		elapsed := c.Now().Sub(startClock)
-		if elapsed >= 30*time.Millisecond && elapsed <= 60*time.Millisecond && firstHalfOut < 0 {
-			firstHalfOut = h.outgoingOpacity(c)
-			firstHalfIn = h.incomingOpacity(c)
-		}
-		if elapsed >= 120*time.Millisecond && elapsed <= 150*time.Millisecond && secondHalfOut < 0 {
-			secondHalfOut = h.outgoingOpacity(c)
-			secondHalfIn = h.incomingOpacity(c)
-		}
+	probe := ui.NewTester(func() {
+		c := ui.Current()
+		startClock = c.Now()
+		h.started = startClock
+		ui.OnFrame(func(f ui.Frame) bool {
+			elapsed := f.Now.Sub(startClock)
+			if elapsed >= 30*time.Millisecond && elapsed <= 60*time.Millisecond && firstHalfOut < 0 {
+				firstHalfOut = h.outgoingOpacity()
+				firstHalfIn = h.incomingOpacity()
+			}
+			if elapsed >= 120*time.Millisecond && elapsed <= 150*time.Millisecond && secondHalfOut < 0 {
+				secondHalfOut = h.outgoingOpacity()
+				secondHalfIn = h.incomingOpacity()
+			}
+			return h.active(f.Now)
+		})
 	}, 100, 100)
 	for i := 0; i < 12; i++ {
 		probe.Advance(16 * time.Millisecond)
@@ -477,22 +485,25 @@ func TestAuditMobileRapidConsecutiveSendsPreviousQueue(t *testing.T) {
 	}
 	rows := []mobileclient.TranscriptRow{{First: 0, End: 1}, {First: 1, End: 2}}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		frame := ui.Column(c).Fill()
-		if send.operation != "" {
-			send.advance(frame)
-		}
-		send.advancePrevious(c, frame, m, items, rows, true)
+	tester := ui.NewTester(func() {
+		frame := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill))
+		tick := send.ensureTick()
+		ui.Effect(func() {
+			tick.Get()
+			if send.operation != "" {
+				send.advance(frame)
+			}
+			send.advancePrevious(frame, m, items, rows, true)
+		})
 	}, 320, 480)
 
 	// Start op-1 after tester's initial settle pass.
 	send.begin("op-1", epoch, src, false, false)
-	tester.Frame()
+	send.bumpTick()
+	tester.Render()
 
 	// Advance op-1 ~160ms (mid-flight).
-	for i := 0; i < 10; i++ {
-		tester.Advance(16 * time.Millisecond)
-	}
+	tester.Advance(160 * time.Millisecond)
 	p1Mid := send.progress
 	if p1Mid <= 0.05 || p1Mid >= 0.95 {
 		t.Fatalf("expected op-1 mid-flight at 160ms, got progress=%.3f", p1Mid)
@@ -500,7 +511,8 @@ func TestAuditMobileRapidConsecutiveSendsPreviousQueue(t *testing.T) {
 
 	// Fire op-2 while op-1 is still flying.
 	send.begin("op-2", epoch, src, false, false)
-	tester.Frame()
+	send.bumpTick()
+	tester.Render()
 
 	prev := send.motionFor("input:op-1")
 	cur := send.motionFor("input:op-2")
@@ -509,9 +521,7 @@ func TestAuditMobileRapidConsecutiveSendsPreviousQueue(t *testing.T) {
 	}
 
 	// Advance another 160ms: both op-1 and op-2 should advance independently.
-	for i := 0; i < 10; i++ {
-		tester.Advance(16 * time.Millisecond)
-	}
+	tester.Advance(160 * time.Millisecond)
 	if prev.progress <= p1Mid {
 		t.Fatalf("previous flight op-1 did not advance: before=%.3f after=%.3f", p1Mid, prev.progress)
 	}
@@ -551,10 +561,10 @@ func TestAuditMobileToolGapAndToolStopMotion(t *testing.T) {
 	}
 	a, editor := newAuditMobileApp(sid, detail)
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 720)
 	tester.Advance(200 * time.Millisecond)
@@ -592,6 +602,7 @@ func TestAuditMobileToolGapAndToolStopMotion(t *testing.T) {
 			},
 		},
 	}
+	a.Sync()
 	tester.Frame()
 	if !tester.HasText("正在停止") {
 		t.Fatalf("expected pending tool stop footer to display 正在停止, texts=%v", tester.Texts())
@@ -606,6 +617,7 @@ func TestAuditMobileToolGapAndToolStopMotion(t *testing.T) {
 	a.model.Details[sid] = d
 	a.model.Snapshot.Sessions[0] = d.Session
 	delete(a.sessionStops, key)
+	a.Sync()
 
 	tester.Frame()
 	tester.Advance(64 * time.Millisecond)
@@ -626,11 +638,11 @@ func TestAuditMobileQueueMultiArrivalMotion(t *testing.T) {
 	a, editor := newAuditMobileApp(sid, detail)
 	src := ui.Rect{X: 20, Y: 620, W: 300, H: 40}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			req := a.queueRequest(c, sid)
-			a.queue(c, nil, s, editor, req, false)
+			req := a.queueRequest(sid)
+			a.queue(nil, s, editor, req, false)
 		})
 	}, 390, 640)
 
@@ -687,9 +699,9 @@ func TestMobileManualQueueSendLiftsTheRowBeforeReceiptWithoutReplaying(t *testin
 	entry := domain.QueueItem{ID: "queue-entry", Input: domain.Submission{OperationID: "queue-input", Text: text}}
 	detail.Queue = domain.QueueState{SessionID: sid, Revision: 1, Items: []domain.QueueItem{entry}}
 	a, draft := newAuditMobileApp(sid, detail)
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			a.conversationBody(c, nil, a.session(), a.model.Details[sid], nil, draft, false, firstSubmissionView{})
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.conversationBody(nil, a.session(), a.model.Details[sid], nil, draft, false, firstSubmissionView{})
 		})
 	}, 390, 720)
 	tester.Advance(200 * time.Millisecond)
@@ -707,7 +719,7 @@ func TestMobileManualQueueSendLiftsTheRowBeforeReceiptWithoutReplaying(t *testin
 	if !draft.sendScroll.flying(itemID) || draft.sendScroll.bubbleDuration == 0 {
 		t.Fatal("the queued message must lift from its measured source before the worker replies")
 	}
-	if a.history[sid].EndOverlayRelease <= 0 {
+	if a.history[sid].EndOverlayRelease() <= 0 {
 		t.Fatal("the sole queue row must release the dock height during the same flight")
 	}
 	if _, exists := draft.queueMotion.sources[entry.Input.OperationID]; exists {
@@ -724,6 +736,7 @@ func TestMobileManualQueueSendLiftsTheRowBeforeReceiptWithoutReplaying(t *testin
 	detail.Items = append(detail.Items, local)
 	detail.History.Last = local.Order
 	a.model.Details[sid] = detail
+	a.Sync()
 	tester.Frame()
 	if draft.sendScroll.flying(itemID) || draft.sendScroll.operation != "" || draft.queueMotion.manual != nil {
 		t.Fatal("the authoritative item replayed a settled flight")
@@ -738,8 +751,14 @@ func TestMobileQueueSendShowsTheWorkerRestoredRowAfterFailure(t *testing.T) {
 	queue := domain.QueueState{SessionID: "session", Revision: 2, Items: []domain.QueueItem{entry}}
 	var motion mobileQueueMotion
 	var send mobileSendScroll
-	tester := ui.NewTester(func(c *ui.Context) {
-		motion.observe(c, queue, nil, "journal", &send, true)
+	rev := ui.NewSignal(0)
+	tester := ui.NewTester(func() {
+		motionRev := motion.rev()
+		ui.Effect(func() {
+			rev.Get()
+			motionRev.Get()
+			motion.observe(queue, nil, "journal", &send, true)
+		})
 	}, 390, 720)
 	motion.beginManual(entry, queue.Revision, "", "journal", &send)
 	tester.Frame()
@@ -748,6 +767,7 @@ func TestMobileQueueSendShowsTheWorkerRestoredRowAfterFailure(t *testing.T) {
 	}
 	queue.Items[0].State = domain.QueueItemFailed
 	queue.Revision++
+	rev.Set(rev.Peek() + 1)
 	tester.Frame()
 	if shown := motion.projectQueue(queue.SessionID, queue); len(shown.Items) != 1 || motion.manual != nil || send.operation != "" {
 		t.Fatalf("the worker's failed queue row must become visible again: %+v", shown.Items)
@@ -761,12 +781,12 @@ func TestAuditMobileAutoQueuedDispatchScrollsAtBottom(t *testing.T) {
 	detail := makeFilledAuditDetail(sid, 12, false)
 	a, editor := newAuditMobileApp(sid, detail)
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
 		})
-	}, 390, 640)
+	}, 390, 260)
 	tester.Advance(200 * time.Millisecond)
 
 	list := a.history[sid]
@@ -816,11 +836,11 @@ func TestAuditMobileQueueProvisionalProjectionAndWorkerIDMatch(t *testing.T) {
 	a, editor := newAuditMobileApp(sid, detail)
 	src := ui.Rect{X: 20, Y: 620, W: 300, H: 40}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			req := a.queueRequest(c, sid)
-			a.queue(c, nil, s, editor, req, false)
+			req := a.queueRequest(sid)
+			a.queue(nil, s, editor, req, false)
 		})
 	}, 390, 640)
 
@@ -896,13 +916,14 @@ func TestMobileQueueContextPreviewAndCompactHeader(t *testing.T) {
 	a, editor := newAuditMobileApp(sid, detail)
 
 	var frame *contextMenuFrame
-	tester := ui.NewTester(func(c *ui.Context) {
-		frame = queueContextMenuFrame(c)
+	tester := ui.NewTester(func() {
+		c := ui.Current()
+		frame = queueContextMenuFrame()
 		*frame = contextMenuFrame{zoom: c.Zoom()}
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			req := a.queueRequest(c, sid)
-			a.queue(c, nil, s, editor, req, false)
+			req := a.queueRequest(sid)
+			a.queue(nil, s, editor, req, false)
 		})
 	}, 390, 640)
 	tester.Advance(time.Second)
@@ -968,13 +989,13 @@ func TestAuditMobileToolDisclosureLiveFollowAndClampedReveal(t *testing.T) {
 	a.model.Preferences.CollapseLatestTools = false
 
 	var latestShown bool
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			latest := a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			latest := a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
 			latestShown = latest != nil
 		})
-	}, 390, 640)
+	}, 390, 260)
 	tester.Advance(200 * time.Millisecond)
 
 	key := a.model.WorkKey(sid, "")
@@ -1006,7 +1027,7 @@ func TestAuditMobileToolDisclosureLiveFollowAndClampedReveal(t *testing.T) {
 			t.Fatalf("expected live bottom-follow %s not to schedule clamped pendingReveal", phase)
 		}
 		for frame := 0; frame < 20; frame++ {
-			if latestShown {
+			if tester.HasText("最新消息") {
 				t.Fatalf("live group %s frame %d flashed return-to-latest (atEnd=%t following=%t)", phase, frame, list.AtEnd(), list.FollowingEnd())
 			}
 			if !list.FollowingEnd() || !list.AtEnd() {
@@ -1024,6 +1045,7 @@ func TestAuditMobileToolDisclosureLiveFollowAndClampedReveal(t *testing.T) {
 		t.Fatalf("expected pendingReveal to be consumed by applyPendingToolReveal during layout")
 	}
 	tester.Advance(300 * time.Millisecond)
+	_ = latestShown
 	if !tester.HasText("读取 a.go") || !tester.HasText("读取 b.go") {
 		t.Fatalf("expected completed tool group items to be visible after expand, texts=%v", tester.Texts())
 	}
@@ -1050,12 +1072,12 @@ func TestAuditMobileFirstToolArrivalFromReplyFooterKeepsStatusUnclipped(t *testi
 	a, editor := newAuditMobileApp(sid, detail)
 	a.model.Preferences.CollapseLatestTools = false
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
 		})
-	}, 390, 640)
+	}, 390, 260)
 	tester.Advance(200 * time.Millisecond)
 
 	key := a.model.WorkKey(sid, "")
@@ -1082,14 +1104,15 @@ func TestAuditMobileFirstToolArrivalFromReplyFooterKeepsStatusUnclipped(t *testi
 	})
 	d.History.Last = 2
 	a.model.Details[sid] = d
+	a.Sync()
 
-	tester.Frame()
+	tester.Render()
 	if !tl.keepStatus[tl.runningGroup] {
 		t.Fatalf("expected keepStatus=true for first live tool group arriving from reply footer")
 	}
 	list := a.history[sid]
-	if list == nil || len(list.Reveals) < 2 {
-		t.Fatalf("expected split heading + tool-item reveals while leaving status row unclipped, got %+v", list.Reveals)
+	if list == nil || len(list.Reveals()) < 2 {
+		t.Fatalf("expected split heading + tool-item reveals while leaving status row unclipped, got %+v", list.Reveals())
 	}
 }
 
@@ -1105,13 +1128,13 @@ func TestAuditMobileWeakNetworkSendKeepsProvisionalMessageUntilReceipt(t *testin
 	const sentText = "弱网下发送的消息不能在动画结束后消失"
 	var replayedEntrance bool
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
-			a.drawComposer(c, nil, s, editor, false, false)
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			a.drawComposer(nil, s, editor, false, false)
 			list := a.history[sid]
-			for _, reveal := range list.Reveals {
+			for _, reveal := range list.Reveals() {
 				for index := reveal.First; index < reveal.End; index++ {
 					if list.Key(index) == "input:"+opID {
 						replayedEntrance = true
@@ -1136,6 +1159,7 @@ func TestAuditMobileWeakNetworkSendKeepsProvisionalMessageUntilReceipt(t *testin
 		SessionID:   sid,
 		Text:        sentText,
 	}
+	a.Sync()
 	tester.Frame()
 
 	// Run well past the 480ms flight + 60ms settle grace (2.5 seconds) with NO worker ack yet.
@@ -1158,6 +1182,7 @@ func TestAuditMobileWeakNetworkSendKeepsProvisionalMessageUntilReceipt(t *testin
 	// Simulate RPC confirmation arriving 600ms before the event stream delivers the item.
 	delete(a.model.Pending, opID)
 	a.model.Resolved[opID] = true
+	a.Sync()
 	tester.Frame()
 	for step := 0; step < 12; step++ {
 		tester.Advance(50 * time.Millisecond)
@@ -1191,6 +1216,7 @@ func TestAuditMobileWeakNetworkSendKeepsProvisionalMessageUntilReceipt(t *testin
 	d.History.Last++
 	a.model.Details[sid] = d
 	a.model.Snapshot.Sessions[0] = d.Session
+	a.Sync()
 
 	tester.Frame()
 	if replayedEntrance {
@@ -1216,11 +1242,11 @@ func TestAuditMobileStrongNetworkCompleteInputToTurnStartedNoFlicker(t *testing.
 	const opID = "op-strong-gap-1"
 	const sentText = "强网下回执早于 turn.started 不能闪烁"
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
-			a.drawComposer(c, nil, s, editor, false, false)
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			a.drawComposer(nil, s, editor, false, false)
 		})
 	}, 390, 720)
 	tester.Advance(200 * time.Millisecond)
@@ -1234,6 +1260,7 @@ func TestAuditMobileStrongNetworkCompleteInputToTurnStartedNoFlicker(t *testing.
 		Final:  true,
 	}, a.model.ConnectionEpoch)
 	a.model.Pending[opID] = domain.Submission{OperationID: opID, WorkspaceID: "work", SessionID: sid, Text: sentText}
+	a.Sync()
 
 	tester.Frame()
 	if !tester.HasText("正在发送") {
@@ -1259,6 +1286,7 @@ func TestAuditMobileStrongNetworkCompleteInputToTurnStartedNoFlicker(t *testing.
 	a.model.Details[sid] = d
 	delete(a.model.Pending, opID)
 	a.model.Resolved[opID] = true
+	a.Sync()
 
 	tester.Frame()
 	if !tester.HasText("进行中") {
@@ -1274,6 +1302,7 @@ func TestAuditMobileStrongNetworkCompleteInputToTurnStartedNoFlicker(t *testing.
 	d.Turns = append(d.Turns, domain.Turn{ID: "turn-4", Status: domain.ExecutionRunning, StartedAt: &sentAt})
 	a.model.Details[sid] = d
 	a.model.Snapshot.Sessions[0] = d.Session
+	a.Sync()
 
 	tester.Frame()
 	if !tester.HasText("进行中") {
@@ -1294,17 +1323,18 @@ func TestAuditMobileWeakNetworkSteerSurvivesSlowAckAndHidesPlaceholder(t *testin
 	const opID = "op-weak-steer-1"
 	const steerText = "弱网下的插话消息"
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
-			a.drawComposer(c, nil, s, editor, false, false)
+			a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			a.drawComposer(nil, s, editor, false, false)
 		})
 	}, 390, 720)
 	tester.Advance(200 * time.Millisecond)
 
 	editor.sendScroll.begin(opID, a.model.ConnectionEpoch, ui.Rect{X: 24, Y: 620, W: 300, H: 44}, true, false)
 	a.model.Pending[opID] = domain.Submission{OperationID: opID, WorkspaceID: "work", SessionID: sid, Text: steerText}
+	a.Sync()
 
 	tester.Frame()
 	if !editor.sendScroll.hidingPlaceholder() {
@@ -1321,6 +1351,7 @@ func TestAuditMobileWeakNetworkSteerSurvivesSlowAckAndHidesPlaceholder(t *testin
 	// RPC confirms 500ms before journal item arrives (previously wiped after 180ms).
 	delete(a.model.Pending, opID)
 	a.model.Resolved[opID] = true
+	a.Sync()
 	tester.Frame()
 	tester.Advance(500 * time.Millisecond)
 	tester.Frame()
@@ -1344,6 +1375,7 @@ func TestAuditMobileWeakNetworkSteerSurvivesSlowAckAndHidesPlaceholder(t *testin
 	})
 	d.History.Last++
 	a.model.Details[sid] = d
+	a.Sync()
 
 	tester.Frame()
 	tester.Advance(mobileReplyFade + 32*time.Millisecond)
@@ -1378,14 +1410,14 @@ func TestAuditMobileFirstSubmissionSlowAckAndTimestamp(t *testing.T) {
 			source:    ui.Rect{X: 24, Y: 620, W: 300, H: 44},
 		},
 		input: sub,
-		list:  ui.ListState{FollowEnd: true},
+		list:  *newMobileTranscriptList(),
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
 			d := a.model.Details[s.ID]
-			a.renderTranscript(c, nil, s, d, true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			a.renderTranscript(nil, s, d, true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 720)
 
@@ -1415,9 +1447,9 @@ func TestAuditMobileSendBubbleSettleGraceAndLateMountDuration(t *testing.T) {
 	}
 
 	// Late mount at elapsed=0.5 should compute ~240ms remaining duration.
-	tester := ui.NewTester(func(c *ui.Context) {
-		b := ui.Column(c).Size(100, 40)
-		s.bubble(c, b, "input:op-grace")
+	tester := ui.NewTester(func() {
+		b := ui.Column().Style(style.Width(100), style.Height(40))
+		s.bubble(b, "input:op-grace")
 	}, 390, 720)
 	tester.Frame()
 	if s.bubbleDuration < 200*time.Millisecond || s.bubbleDuration > 280*time.Millisecond {

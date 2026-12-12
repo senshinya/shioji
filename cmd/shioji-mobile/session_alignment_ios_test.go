@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -29,7 +30,7 @@ func newAlignmentTestApp(session domain.Session, detail domain.SessionDetail) *m
 	return &mobileApp{
 		mobileShared: newMobileShared(),
 		model:        m,
-		history:      make(map[string]*ui.ListState),
+		history:      make(map[string]*mobileTranscriptList),
 	}
 }
 
@@ -102,14 +103,15 @@ func TestMobileReconnectCatchupGentlyRevealsNewTextAndToolsWithoutFadingRetained
 		Items:         baseItems,
 	}
 	a := newAlignmentTestApp(session, detail)
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
-			a.renderTranscript(c, nil, a.model.Details[session.ID].Session, a.model.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#ffffff"))).Children(func() {
+			a.renderTranscript(nil, a.model.Details[session.ID].Session, a.model.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	tester.Frame()
 	a.model.Connected = false
 	a.model.ConnectionEpoch = ""
+	a.Sync()
 	tester.Advance(50 * time.Millisecond)
 	tester.Frame()
 	a.model.Connected = true
@@ -123,12 +125,12 @@ func TestMobileReconnectCatchupGentlyRevealsNewTextAndToolsWithoutFadingRetained
 		Turns:         []domain.Turn{{ID: "t1", Order: 1, Status: domain.ExecutionCompleted}},
 		Items:         catchupItems,
 	}
-	tester.Advance(50 * time.Millisecond)
+	a.Sync()
 	tester.Frame()
 	if !tester.HasText("Caught up reply.") {
 		t.Fatalf("newly caught-up final reply should be mounted on frame 0: %v", tester.Texts())
 	}
-	if !tester.FramePending() {
+	if !tester.FrameRequested() {
 		t.Fatal("expected gentle catch-up animation frame to be scheduled")
 	}
 }
@@ -147,9 +149,9 @@ func TestMobileDisconnectedActiveTurnShowsMutedProgressMessage(t *testing.T) {
 		},
 	}
 	a := newAlignmentTestApp(session, detail)
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
-			a.renderTranscript(c, nil, session, a.model.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#ffffff"))).Children(func() {
+			a.renderTranscript(nil, session, a.model.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	tester.Frame()
@@ -161,6 +163,7 @@ func TestMobileDisconnectedActiveTurnShowsMutedProgressMessage(t *testing.T) {
 	a.model.Connected = false
 	a.model.ConnectionEpoch = ""
 	a.model.ConnectionPhase = app.ConnectionUnavailable
+	a.Sync()
 	tester.Frame()
 	if !tester.HasText("暂时无法查看回复进度") {
 		t.Fatalf("expected muted disconnected progress text, got %v", tester.Texts())
@@ -173,6 +176,7 @@ func TestMobileDisconnectedActiveTurnShowsMutedProgressMessage(t *testing.T) {
 	a.model.Connected = true
 	a.model.ConnectionEpoch = "epoch-2"
 	a.model.ConnectionPhase = app.ConnectionIdle
+	a.Sync()
 	tester.Advance(50 * time.Millisecond)
 	tester.Frame()
 	if !tester.HasText("正在回复") || tester.HasText("暂时无法查看回复进度") {
@@ -217,9 +221,9 @@ func TestMobileStandaloneLiveCompactionHandoffDoesNotDuplicateStatus(t *testing.
 		},
 	}
 	a := newAlignmentTestApp(session, detail)
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
-			a.renderTranscript(c, nil, session, a.model.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#ffffff"))).Children(func() {
+			a.renderTranscript(nil, session, a.model.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	tester.Frame()
@@ -238,8 +242,8 @@ func TestMobileStandaloneLiveCompactionHandoffDoesNotDuplicateStatus(t *testing.
 			{ID: "cmp1", TurnID: "t1", Order: 2, ActivityOrder: 2, Kind: "activity", Presentation: "compaction", Status: string(domain.ExecutionRunning)},
 		},
 	}
-	tester.Advance(50 * time.Millisecond)
-	tester.Frame()
+	a.Sync()
+	tester.Render()
 
 	count := 0
 	for _, text := range tester.Texts() {
@@ -283,9 +287,9 @@ func TestMobileExpandedToolGroupStopAnimatesStatusFadeAndFooterTransition(t *tes
 	}
 	a := newAlignmentTestApp(session, detail)
 	a.model.Preferences.CollapseLatestTools = false
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
-			a.renderTranscript(c, nil, a.model.Details[session.ID].Session, a.model.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#ffffff"))).Children(func() {
+			a.renderTranscript(nil, a.model.Details[session.ID].Session, a.model.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	tester.Frame()
@@ -313,8 +317,9 @@ func TestMobileExpandedToolGroupStopAnimatesStatusFadeAndFooterTransition(t *tes
 			},
 		},
 	}
+	a.Sync()
 	tester.Frame()
-	if !tester.FramePending() {
+	if !tester.FrameRequested() {
 		t.Fatal("expected expanded tool stop transition to animate")
 	}
 	if tl.toolStop == nil {
@@ -342,6 +347,7 @@ func TestMobileExpandedToolGroupStopAnimatesStatusFadeAndFooterTransition(t *tes
 			{ID: "cmd1", TurnID: "t1", Order: 2, ActivityOrder: 2, Kind: "tool", Presentation: "command", Name: "Bash", Text: "go test ./...", Status: "interrupted", Final: true},
 		},
 	}
+	a.Sync()
 	tester.Advance(300 * time.Millisecond)
 	tester.Frame()
 	if !tester.HasText("已停止") {
@@ -369,34 +375,36 @@ func TestMobileSteerHandoffSurvivesSequenceUpdates(t *testing.T) {
 	}
 
 	var steer steerFooterHandoff
-	phase := 0
+	phase := ui.NewSignal(0)
 	var activeInsertion string
-	tester := ui.NewTester(func(c *ui.Context) {
-		switch phase {
-		case 0:
-			scope := replyHistoryScope{session: "s1", connection: "epoch-1", snapshot: 1, activation: 1}
-			steer.project(c, scope, beforeRows, items[:2], nil, true, nil, "")
-			steer.observeRunning(beforeRows[2])
-		case 1:
-			scope := replyHistoryScope{session: "s1", connection: "epoch-1", snapshot: 2, activation: 1}
-			steer.project(c, scope, afterRows, items, nil, true, nil, "u2")
-			activeInsertion = steer.insertion
-		case 2:
-			// A subsequent detail.Sequence bump during the 180ms handoff must NOT wipe steer.insertion.
-			scope := replyHistoryScope{session: "s1", connection: "epoch-1", snapshot: 3, activation: 1}
-			steer.project(c, scope, afterRows, items, nil, true, nil, "u2")
-			activeInsertion = steer.insertion
-		}
+	tester := ui.NewTester(func() {
+		ui.Effect(func() {
+			switch phase.Get() {
+			case 0:
+				scope := replyHistoryScope{session: "s1", connection: "epoch-1", snapshot: 1, activation: 1}
+				steer.project(scope, beforeRows, items[:2], nil, true, nil, "")
+				steer.observeRunning(beforeRows[2])
+			case 1:
+				scope := replyHistoryScope{session: "s1", connection: "epoch-1", snapshot: 2, activation: 1}
+				steer.project(scope, afterRows, items, nil, true, nil, "u2")
+				activeInsertion = steer.insertion
+			case 2:
+				// A subsequent detail.Sequence bump during the 180ms handoff must NOT wipe steer.insertion.
+				scope := replyHistoryScope{session: "s1", connection: "epoch-1", snapshot: 3, activation: 1}
+				steer.project(scope, afterRows, items, nil, true, nil, "u2")
+				activeInsertion = steer.insertion
+			}
+		})
 	}, 320, 200)
 
 	tester.Frame()
-	phase = 1
+	phase.Set(1)
 	tester.Advance(20 * time.Millisecond)
 	tester.Frame()
 	if activeInsertion != "u2" {
 		t.Fatalf("expected steer handoff insertion u2 on phase 1, got %q", activeInsertion)
 	}
-	phase = 2
+	phase.Set(2)
 	tester.Advance(40 * time.Millisecond)
 	tester.Frame()
 	if activeInsertion != "u2" {
@@ -463,9 +471,9 @@ func TestMobileSessionReentryFoldsHistoricalToolGroups(t *testing.T) {
 		},
 	}
 	a := newAlignmentTestApp(session, detail)
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
-			a.renderTranscript(c, nil, session, a.model.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#ffffff"))).Children(func() {
+			a.renderTranscript(nil, session, a.model.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	tester.Frame()
@@ -499,6 +507,7 @@ func TestMobileSessionReentryFoldsHistoricalToolGroups(t *testing.T) {
 	nextDetail := detail
 	nextDetail.Sequence = 4
 	a.model.Details[session.ID] = nextDetail
+	a.Sync()
 	tester.Advance(50 * time.Millisecond)
 	tester.Frame()
 	if !tester.HasText("执行命令") {
@@ -507,6 +516,7 @@ func TestMobileSessionReentryFoldsHistoricalToolGroups(t *testing.T) {
 
 	// Leaving and re-entering the same session sets FoldToolHistory[sid] = true.
 	a.model.FoldToolHistory[session.ID] = true
+	a.Sync()
 	tester.Advance(50 * time.Millisecond)
 	tester.Frame()
 	if a.model.FoldToolHistory[session.ID] {
@@ -535,9 +545,9 @@ func TestMobileExternalRequestsAnimateAndUserMessagesAppearInPlace(t *testing.T)
 		},
 	}
 	a := newAlignmentTestApp(session, detail)
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
-			a.renderTranscript(c, nil, session, a.model.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#ffffff"))).Children(func() {
+			a.renderTranscript(nil, session, a.model.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 	tester.Frame()
@@ -557,17 +567,17 @@ func TestMobileExternalRequestsAnimateAndUserMessagesAppearInPlace(t *testing.T)
 		domain.Item{ID: "u-ext", TurnID: "t2", Order: 5, Kind: "user", Text: "Sent from Mac", Final: true},
 	)
 	a.model.Details[session.ID] = updated
-	tester.Advance(30 * time.Millisecond)
-	tester.Frame()
+	a.Sync()
+	tester.Render()
 
 	state := a.history[session.ID]
-	if state == nil || len(state.Reveals) != 2 {
+	if state == nil || len(state.Reveals()) != 2 {
 		t.Fatal("only the request and its result should animate into the transcript")
 	}
 	if !tester.HasText("Sent from Mac") {
 		t.Fatal("the other device's message should be shown at once")
 	}
-	if !tester.FramePending() {
+	if !tester.FrameRequested() {
 		t.Fatal("expected external arrival animation frame to be scheduled")
 	}
 }
@@ -615,9 +625,9 @@ func TestMobileRunningComposerSendOptionsUsesNativeMenuAndSteerCopy(t *testing.T
 	}
 	editor.Sync(a.model, editor.target.key, nil)
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
-			a.drawComposer(c, nil, session, editor, false, false)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#ffffff"))).Children(func() {
+			a.drawComposer(nil, session, editor, false, false)
 		})
 	}, 390, 320)
 	tester.Frame()
@@ -626,7 +636,7 @@ func TestMobileRunningComposerSendOptionsUsesNativeMenuAndSteerCopy(t *testing.T
 	if !ok {
 		t.Fatalf("expected native RoleMenuButton 发送选项, got texts=%v", tester.Texts())
 	}
-	tester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	tester.ClickAt(ui.Point{X: btn.Bounds.X + btn.Bounds.W/2, Y: btn.Bounds.Y + btn.Bounds.H/2})
 	tester.Frame()
 
 	want := []string{"立即介入", "加入队列", "停止当前"}

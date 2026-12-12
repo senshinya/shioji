@@ -6,12 +6,13 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
-func mobileDelegatedStateColor(p colors, state string) ui.Color {
+func mobileDelegatedStateColor(p colors, state string) s.Color {
 	switch state {
 	case domain.DelegatedStateRunning, domain.DelegatedStateStarting, domain.DelegatedStateCompleted, "interim", "progress":
 		return p.active
@@ -37,85 +38,94 @@ func (a *mobileApp) mobileResolveDelegatedChild(sid string, ev domain.Delegation
 // with its auto-continue marker or standalone for an interim milestone) as one
 // compact collapsible disclosure row, never flattening raw multi-line summaries
 // into the main mobile transcript.
-func (a *mobileApp) mobileDelegationReportRow(c *ui.Context, parent *mygo.Window, sid string, item domain.Item, wakesParent bool, list *ui.ListState, rowIndex int) {
+func (a *mobileApp) mobileDelegationReportRow(parent *mygo.Window, sid string, item domain.Item, wakesParent bool, list *mobileTranscriptList, rowIndex int) {
 	rep := item.DelegationReport
 	if rep == nil || len(rep.Events) == 0 {
 		if wakesParent {
-			workContinuation(c, item.Name)
+			workContinuation(item.Name)
 		}
 		return
 	}
-	p := palette(c)
 	key := "delegation-report:" + sid + "/" + item.ID
 	collapsed := true
 	if v, ok := a.model.Collapsed[key]; ok {
 		collapsed = v
 	}
+	expandedSig := ui.NewSignal(!collapsed)
 	summary := conversationui.FormatDelegationReportSummary(rep, wakesParent, item.Name)
 	fullText := summary.FullText()
-	font := mobileStatusFont(c, captionTextSize)
+	font := mobileStatusFont(captionTextSize)
 	lineHeight := mobileStatusLineHeight(font)
-	issueInk := p.secondary
+	issueInk := mobilePalette.secondary
 	switch summary.IssueTone {
 	case "danger":
-		issueInk = p.danger
+		issueInk = mobilePalette.danger
 	case "warning":
-		issueInk = p.warning
+		issueInk = mobilePalette.warning
 	}
 
-	ui.Column(c.Key("delegation-report:" + item.ID)).FillWidth().Gap(0).Children(func() {
-		targetAngle := float32(-90)
-		if !collapsed {
-			targetAngle = 0
-		}
+	ui.Column().Key("delegation-report:"+item.ID).Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
 		var toggle ui.Element
-		toggle = mobileButton(c.Key("toggle"), fullText, func() {
+		toggle = mobileButton(fullText, func() {
+			nextExpanded := !expandedSig.Peek()
 			if list != nil && !list.FollowingEnd() && toggle.Valid() {
-				list.KeepRowWithinContent(rowIndex, toggle.Bounds().Y-list.Bounds(c).Y)
+				list.KeepRowWithinContent(rowIndex, toggle.Bounds().Y-mobileTranscriptListBounds(list).Y)
 			}
-			a.model.Collapsed[key] = !collapsed
-		}).FillWidth().MinHeight(transcriptMetadataHeight).Justify(ui.Start).AlignItems(ui.Baseline).Gap(6)
-		angle := toggle.AnimateTo("chevron-angle", targetAngle, ui.Animation{Duration: mobileToolDisclosureDuration, Ease: ui.EaseOut})
-		ink := p.secondary
-		if !collapsed {
-			ink = p.ink
+			a.model.Collapsed[key] = !nextExpanded
+			expandedSig.Set(nextExpanded)
+		}).Style(s.Width(s.Fill), s.MinHeight(transcriptMetadataHeight), s.Justify(s.Start), s.Align(s.Baseline), s.Gap(6))
+		inkFn := func() s.Color {
+			if expandedSig.Get() {
+				return mobilePalette.ink
+			}
+			return mobilePalette.secondary
 		}
 		toggle.Children(func() {
-			transcriptSymbol(c, toolAgentsSymbol, fullText, font, 14, ink)
-			if summary.Issue == "" {
-				oneLine(c, summary.Prefix, captionTextSize, ink).Font(font.Family).FixedLineHeight(lineHeight).Shrink(1).PassThrough()
-			} else {
-				ui.RichText(c,
-					ui.Span{Text: summary.Prefix, Color: ink},
-					ui.Span{Text: summary.Issue, Color: issueInk},
-					ui.Span{Text: summary.Suffix, Color: ink},
-				).Font(font.Family).FontSize(font.Size).FixedLineHeight(lineHeight).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0).PassThrough()
-			}
-			transcriptSymbol(c.Key("chev"), downSymbol, fullText, font, 12, p.secondary).Transform(ui.Rotation(angle))
+			ui.Dynamic(func() {
+				ink := inkFn()
+				transcriptSymbol(toolAgentsSymbol, fullText, font, 14, ink)
+				if summary.Issue == "" {
+					oneLine(summary.Prefix, captionTextSize, ink).Style(s.Font(font.Family), s.FixedLineHeight(lineHeight), s.Shrink(1)).PassThrough(true)
+				} else {
+					ui.RichText(func() {
+						ui.Text(summary.Prefix).Style(s.TextColor(ink))
+						ui.Text(summary.Issue).Style(s.TextColor(issueInk))
+						ui.Text(summary.Suffix).Style(s.TextColor(ink))
+					}).Style(s.Font(font.Family), s.FontSize(font.Size), s.FixedLineHeight(lineHeight), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0)).PassThrough(true)
+				}
+			})
+			transcriptSymbol(downSymbol, fullText, font, 12, mobilePalette.secondary).Style(
+				s.Rotate(func() float32 {
+					if expandedSig.Get() {
+						return 0
+					}
+					return -90
+				}),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: mobileToolDisclosureDuration, Ease: ui.EaseOut}, Pose: true}),
+			)
 		})
 
-		bodyFrame := ui.Column(c.Key("body")).FillWidth().Clip()
-		conversationui.AnimatedContentHeight(c, bodyFrame, !collapsed, !collapsed, mobilePanelTransition.Duration, func() float32 {
-			rowFont := mobileStatusFont(c, controlTextSize)
+		bodyFrame := ui.Column().Key("body").Style(s.Width(s.Fill), s.Overflow(s.Clip))
+		conversationui.AnimatedContentHeight(bodyFrame, expandedSig.Get, !collapsed, mobilePanelDuration, func() {
+			rowFont := mobileStatusFont(controlTextSize)
 			rowLineHeight := mobileStatusLineHeight(rowFont)
-			ui.Column(c.Key("rail")).FillWidth().Padding(4, 0, 2, 22).Gap(2).Draw(func(painter *ui.Painter, r ui.Rect) {
+			ui.Column().Key("rail").Style(s.Width(s.Fill), s.Padding(4, 0, 2, 22), s.Gap(2)).Draw(func(painter *ui.Painter, r ui.Rect) {
 				if r.H > 6 {
-					painter.Fill(ui.Rect{X: r.X + 7, Y: r.Y + 4, W: 1, H: r.H - 6}, p.line, 0)
+					painter.Fill(ui.Rect{X: r.X + 7, Y: r.Y + 4, W: 1, H: r.H - 6}, mobilePalette.line, 0)
 				}
 			}).Children(func() {
 				for i, ev := range rep.Events {
 					ev := ev
-					stateColor := mobileDelegatedStateColor(p, ev.State)
-					mobileButton(c.Key(fmt.Sprintf("ev-%d-%s", i, ev.ChildSessionID)), "查看受管子会话："+ev.Title, func() {
+					stateColor := mobileDelegatedStateColor(mobilePalette, ev.State)
+					mobileButton("查看受管子会话："+ev.Title, func() {
 						if ch, ok := a.mobileResolveDelegatedChild(sid, ev); ok {
 							a.openDelegatedChildDetail(parent, ch)
 						} else {
 							a.openActivity(parent, sid)
 						}
-					}).FillWidth().MinHeight(36).Padding(4, 6).Radius(7).AlignItems(ui.Baseline).Gap(7).Children(func() {
+					}).Key(i).Style(s.Width(s.Fill), s.MinHeight(36), s.Padding(4, 6), s.Radius(7), s.Align(s.Baseline), s.Gap(7)).Children(func() {
 						m := inlineGlyphReference(ev.Title, rowFont)
 						conversationui.IndicatorDot(
-							c,
 							rowFont,
 							conversationui.IndicatorMetrics{Ascent: m.ascent, Descent: m.descent, LineHeight: rowLineHeight},
 							6,
@@ -126,14 +136,13 @@ func (a *mobileApp) mobileDelegationReportRow(c *ui.Context, parent *mygo.Window
 							time.Time{},
 							nil,
 							nil,
-						).PassThrough()
-						oneLine(c, ev.Title, controlTextSize, p.ink).FontWeight(500).FixedLineHeight(rowLineHeight).Grow(1).MinWidth(0).PassThrough()
-						oneLine(c, mobileDelegatedStateText(ev.State), captionTextSize, stateColor).FixedLineHeight(rowLineHeight).Shrink(0).PassThrough()
-						transcriptSymbol(c, rightSymbol, ev.Title, rowFont, 11, p.secondary)
+						).PassThrough(true)
+						oneLine(ev.Title, controlTextSize, mobilePalette.ink).Style(s.FontWeight(500), s.FixedLineHeight(rowLineHeight), s.Grow(1), s.MinWidth(0)).PassThrough(true)
+						oneLine(mobileDelegatedStateText(ev.State), captionTextSize, stateColor).Style(s.FixedLineHeight(rowLineHeight), s.NoShrink(true)).PassThrough(true)
+						transcriptSymbol(rightSymbol, ev.Title, rowFont, 11, mobilePalette.secondary)
 					})
 				}
 			})
-			return 0
 		})
 	})
 }
@@ -196,14 +205,34 @@ type mobileOrchListMotion struct {
 	exiting    map[string]*mobileOrchExitingChild
 	headerExit time.Time
 	clearing   bool
+	revSig     *ui.Signal[uint64]
+}
+
+var mobileOrchMotions = map[string]*mobileOrchListMotion{}
+
+func mobileOrchMotionFor(sid string) *mobileOrchListMotion {
+	m := mobileOrchMotions[sid]
+	if m == nil {
+		m = &mobileOrchListMotion{revSig: ui.NewSignal(uint64(0))}
+		mobileOrchMotions[sid] = m
+	}
+	return m
+}
+
+func (m *mobileOrchListMotion) bump() {
+	if m != nil && m.revSig != nil {
+		m.revSig.Set(m.revSig.Peek() + 1)
+	}
 }
 
 const mobileOrchExitDuration = 180 * time.Millisecond
 
-func (a *mobileApp) delegatedChildRows(c *ui.Context, parent *mygo.Window, sid string) bool {
+func (a *mobileApp) delegatedChildRows(parent *mygo.Window, sid string) bool {
+	c := ui.Current()
+	motion := mobileOrchMotionFor(sid)
+	motion.revSig.Get()
 	children := a.model.DelegatedChildren(sid)
-	host := ui.Column(c.Key("orch-section-host:" + sid)).FillWidth()
-	motion := ui.Local(host, "orch-exit-motion", func() mobileOrchListMotion { return mobileOrchListMotion{} })
+	host := ui.Column().Key("orch-section-host:" + sid).Style(s.Width(s.Fill))
 	now := c.Now()
 	reduced := c.Preferences().ReduceMotion
 
@@ -305,33 +334,44 @@ func (a *mobileApp) delegatedChildRows(c *ui.Context, parent *mygo.Window, sid s
 		}
 	}
 	host.Children(func() {
-		ui.Column(c.Key("orch-section:" + sid)).FillWidth().Children(func() {
-			p := palette(c)
-			headerWrap := ui.Column(c.Key("orch-header-wrap")).FillWidth().Clip()
+		ui.Column().Key("orch-section:" + sid).Style(s.Width(s.Fill)).Children(func() {
+			headerWrap := ui.Column().Key("orch-header-wrap").Style(s.Width(s.Fill), s.Overflow(s.Clip))
 			if !motion.headerExit.IsZero() && !reduced {
-				prog := ui.EaseOut(min(1, max(0, float32(now.Sub(motion.headerExit))/float32(mobileOrchExitDuration))))
-				remain := 1 - prog
-				if remain > 0 {
-					c.AnimationFrame()
-				}
-				headerWrap.Height(34 * remain).Opacity(remain).IgnoreInput(true)
+				started := motion.headerExit
+				progSig := ui.NewSignal(ui.EaseOut(min(1, max(0, float32(now.Sub(started))/float32(mobileOrchExitDuration)))))
+				ui.OnFrame(func(f ui.Frame) bool {
+					p := ui.EaseOut(min(1, max(0, float32(f.Now.Sub(started))/float32(mobileOrchExitDuration))))
+					progSig.Set(p)
+					if p >= 1 {
+						motion.headerExit = time.Time{}
+						motion.bump()
+						return false
+					}
+					return true
+				})
+				headerWrap.Style(
+					s.Height(func() s.Length { return s.Px(34 * (1 - progSig.Get())) }),
+					s.Opacity(func() float32 { return 1 - progSig.Get() }),
+				).IgnoreInput(true)
 			}
 			headerWrap.Children(func() {
-				ui.Row(c.Key("orch-header")).FillWidth().MinHeight(34).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-					label(c, fmt.Sprintf("受管编排子会话（%d）", len(children)), 13, p.secondary).FontWeight(600).Grow(1).MinWidth(0)
+				ui.Row().Key("orch-header").Style(s.Width(s.Fill), s.MinHeight(34), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+					label(fmt.Sprintf("受管编排子会话（%d）", len(children)), 13, mobilePalette.secondary).Style(s.FontWeight(600), s.Grow(1), s.MinWidth(0))
 					if finished > 0 && (a.controller != nil || a.preview) {
 						title := fmt.Sprintf("清理已完成 (%d)", finished)
 						if motion.clearing {
 							title = "正在清理…"
 						}
-						action(c.Key("clear-finished"), title, func() {
+						action(title, func() {
 							if a.controller != nil && !motion.clearing {
 								motion.clearing = true
+								motion.bump()
 								a.controller.Do(a.model.ClearFinishedDelegatedChildrenJob(a.model.ConnectionID(), sid, func(_ domain.OrchestrationClearFinishedResult, _ error) {
 									motion.clearing = false
+									motion.bump()
 								}))
 							}
-						}).Label(title).PaddingX(2).Disabled(motion.clearing)
+						}).Label(title).Style(s.Padding(0, 2, 0, 2)).Disabled(motion.clearing)
 					}
 				})
 			})
@@ -353,24 +393,40 @@ func (a *mobileApp) delegatedChildRows(c *ui.Context, parent *mygo.Window, sid s
 					}
 				}
 				if ex := item.exiting; ex != nil {
-					prog := ui.EaseOut(min(1, max(0, float32(now.Sub(ex.started))/float32(mobileOrchExitDuration))))
-					remain := 1 - prog
-					if remain > 0 {
-						c.AnimationFrame()
-					}
-					ui.Column(c.Key("orch-exit:"+ch.ID)).FillWidth().Height(ex.height * remain).Clip().Opacity(remain).Transform(ui.Translation(0, -4*prog)).IgnoreInput(true).Children(func() {
-						mobileRow(c.Key("orch-child:"+ch.ID), ch.Title, mobileDelegatedStateText(ch.State), subtitle, branchSymbol, func() {})
+					started := ex.started
+					exH := ex.height
+					exID := ch.ID
+					progSig := ui.NewSignal(ui.EaseOut(min(1, max(0, float32(now.Sub(started))/float32(mobileOrchExitDuration)))))
+					ui.OnFrame(func(f ui.Frame) bool {
+						p := ui.EaseOut(min(1, max(0, float32(f.Now.Sub(started))/float32(mobileOrchExitDuration))))
+						progSig.Set(p)
+						if p >= 1 {
+							delete(motion.exiting, exID)
+							delete(motion.heights, exID)
+							motion.bump()
+							return false
+						}
+						return true
+					})
+					ui.Column().Key("orch-exit:"+ch.ID).Style(
+						s.Width(s.Fill),
+						s.Overflow(s.Clip),
+						s.Height(func() s.Length { return s.Px(exH * (1 - progSig.Get())) }),
+						s.Opacity(func() float32 { return 1 - progSig.Get() }),
+						s.Y(func() float32 { return -4 * progSig.Get() }),
+					).IgnoreInput(true).Children(func() {
+						mobileRow(ch.Title, mobileDelegatedStateText(ch.State), subtitle, branchSymbol, func() {})
 					})
 					continue
 				}
-				wrap := ui.Column(c.Key("orch-live:" + ch.ID)).FillWidth()
+				wrap := ui.Column().Key("orch-live:" + ch.ID).Style(s.Width(s.Fill))
 				wrap.DrawOver(func(_ *ui.Painter, r ui.Rect) {
 					if r.H > 0 {
 						motion.heights[ch.ID] = r.H
 					}
 				})
 				wrap.Children(func() {
-					mobileRow(c.Key("orch-child:"+ch.ID), ch.Title, mobileDelegatedStateText(ch.State), subtitle, branchSymbol, func() {
+					mobileRow(ch.Title, mobileDelegatedStateText(ch.State), subtitle, branchSymbol, func() {
 						a.openDelegatedChildDetail(parent, ch)
 					})
 				})
@@ -388,57 +444,63 @@ func (a *mobileApp) openDelegatedChildDetail(parent *mygo.Window, ch domain.Dele
 			a.controller.Select(session.ID)
 		}
 		var w *mygo.Window
-		w = a.page(ch.Title, func(c *ui.Context) {
-			p := palette(c)
-			c.Root().Background(p.canvas)
-			cur := a.sessionByID(ch.SessionID)
-			if cur.ID == "" {
-				cur = session
-			}
-			detail := a.model.Details[cur.ID]
-			parentTitle := "父会话"
-			if ps := a.sessionByID(ch.ParentSessionID); ps.Title != "" {
-				parentTitle = ps.Title
-			}
-			scopeParts := []string{}
-			if hLabel := a.mobileDelegatedHarnessLabel(ch); hLabel != "" {
-				scopeParts = append(scopeParts, hLabel)
-			}
-			if ch.Branch != "" {
-				scopeParts = append(scopeParts, ch.Branch)
-			}
-			scopeText := strings.Join(scopeParts, " · ")
-
-			ui.Column(c).Fill().Background(p.canvas).Children(func() {
-				rowDivider(ui.Row(c.Key("orch-parent-bar")).FillWidth().MinHeight(40).Padding(0, pageInset).AlignItems(ui.Center).Gap(8), p.line).Children(func() {
-					mobileButton(c.Key("back-parent"), "返回父会话："+parentTitle, func() {
-						if ch.ParentSessionID != "" {
-							a.selectConversation(ch.ParentSessionID, transcriptJump{})
-							if a.detail != nil {
-								a.callUIKit("showPage", map[string]uintptr{"window": a.detail.NativeHandle()}, nil)
-							}
-						}
-					}).MinHeight(40).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(5).Children(func() {
-						ui.Icon(c, backSymbol).Size(12, 12).TextColor(p.secondary).Shrink(0).PassThrough()
-						oneLine(c, "父会话 · "+parentTitle, captionTextSize, p.secondary).Grow(1).MinWidth(0).PassThrough()
-					})
-					if scopeText != "" {
-						oneLine(c, scopeText, captionTextSize, p.secondary).Shrink(0).MaxWidthPercent(44)
+		sig := a.signals()
+		w = a.page(ch.Title, func() {
+			c := ui.Current()
+			c.Root().Style(s.Background(mobilePalette.canvas))
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas)).Children(func() {
+				ui.Dynamic(func() {
+					sig.sessionsRev.Get()
+					sig.detailRev.Get()
+					sig.devicesRev.Get()
+					cur := a.sessionByID(ch.SessionID)
+					if cur.ID == "" {
+						cur = session
 					}
-				})
-				var draft *mobileDraftEditor
-				if !cur.Archived && !a.workspace(cur.WorkspaceID).Archived {
-					draft = a.bindDraftEditor(c, mobileDraftTarget{
-						key:       "session:" + cur.ID,
-						session:   cur.ID,
-						workspace: cur.WorkspaceID,
-						device:    a.model.Snapshot.DeviceID,
-						harness:   a.model.SessionHarnessID(cur),
-						queueEdit: a.model.ActiveQueueEdit(cur.ID).Token,
+					detail := a.model.Details[cur.ID]
+					parentTitle := "父会话"
+					if ps := a.sessionByID(ch.ParentSessionID); ps.Title != "" {
+						parentTitle = ps.Title
+					}
+					scopeParts := []string{}
+					if hLabel := a.mobileDelegatedHarnessLabel(ch); hLabel != "" {
+						scopeParts = append(scopeParts, hLabel)
+					}
+					if ch.Branch != "" {
+						scopeParts = append(scopeParts, ch.Branch)
+					}
+					scopeText := strings.Join(scopeParts, " · ")
+
+					rowDivider(ui.Row().Key("orch-parent-bar").Style(s.Width(s.Fill), s.MinHeight(40), s.Padding(0, pageInset), s.Align(s.Center), s.Gap(8)), mobilePalette.line).Children(func() {
+						mobileButton("返回父会话："+parentTitle, func() {
+							if ch.ParentSessionID != "" {
+								a.selectConversation(ch.ParentSessionID, transcriptJump{})
+								if a.detail != nil {
+									a.callUIKit("showPage", map[string]uintptr{"window": a.detail.NativeHandle()}, nil)
+								}
+							}
+						}).Style(s.MinHeight(40), s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(5)).Children(func() {
+							ui.Icon(backSymbol).Style(s.Width(12), s.Height(12), s.TextColor(mobilePalette.secondary), s.NoShrink(true)).PassThrough(true)
+							oneLine("父会话 · "+parentTitle, captionTextSize, mobilePalette.secondary).Style(s.Grow(1), s.MinWidth(0)).PassThrough(true)
+						})
+						if scopeText != "" {
+							oneLine(scopeText, captionTextSize, mobilePalette.secondary).Style(s.NoShrink(true), s.MaxWidth(s.Percent(44)))
+						}
 					})
-				}
-				ui.Box(c.Key("orch-child-stage")).FillWidth().Grow(1).MinHeight(0).Children(func() {
-					a.conversationBody(c, w, cur, detail, nil, draft, false, firstSubmissionView{})
+					var draft *mobileDraftEditor
+					if !cur.Archived && !a.workspace(cur.WorkspaceID).Archived {
+						draft = a.bindDraftEditor(mobileDraftTarget{
+							key:       "session:" + cur.ID,
+							session:   cur.ID,
+							workspace: cur.WorkspaceID,
+							device:    a.model.Snapshot.DeviceID,
+							harness:   a.model.SessionHarnessID(cur),
+							queueEdit: a.model.ActiveQueueEdit(cur.ID).Token,
+						})
+					}
+					ui.Box().Key("orch-child-stage").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+						a.conversationBody(w, cur, detail, nil, draft, false, firstSubmissionView{})
+					})
 				})
 			})
 		})
@@ -453,62 +515,66 @@ func (a *mobileApp) openDelegatedChildDetail(parent *mygo.Window, ch domain.Dele
 
 func (a *mobileApp) openDelegatedChildActions(parent *mygo.Window, ch domain.DelegatedChild) {
 	var w *mygo.Window
-	w = a.page(ch.Title, func(c *ui.Context) {
-		mobilePageBody(c, func() {
-			_, connected := a.model.DirectConnectionForDevice(ch.DeviceID)
-			mobileSection(c, "归属与隔离")
-			deviceLabel := "本机"
-			if ch.Remote && ch.DeviceName != "" {
-				deviceLabel = ch.DeviceName
-			}
-			mobileMessage(c, fmt.Sprintf("设备：%s · Agent：%s · 权限上限：%s", deviceLabel, a.mobileDelegatedHarnessLabel(ch), ch.Permission))
-			if ch.Branch != "" {
-				mobileMessage(c, fmt.Sprintf("分支 / 隔离：%s（%s）", ch.Branch, ch.Isolation))
-			}
-			if ch.Phase != "" {
-				mobileMessage(c, "当前状态："+ch.Phase)
-			}
-			if ch.Remote && !connected {
-				mobileMessage(c, "本客户端尚未连接并验证目标设备，仅展示只读摘要。请先连接目标设备以查看完整对话并执行审批、Steer 或提升独立会话。")
-				return
-			}
-			p := palette(c)
-			immediate := func(key, title string, symbol *ui.SVG, run func()) {
-				row := c.Key(key)
-				mobileRowContent(row, rowDivider(mobileButton(row, title, run), p.line), title, "", symbol, false, nil)
-			}
-			mobileGroupHeading(c, "操作")
-			if ch.ParentSessionID != "" {
-				immediate("back-parent", "返回父会话", backSymbol, func() {
-					a.selectConversation(ch.ParentSessionID, transcriptJump{})
-					if a.detail != nil {
-						a.callUIKit("showPage", map[string]uintptr{"window": a.detail.NativeHandle()}, nil)
-					}
-				})
-			}
-			if ch.CircuitBroken && (a.controller != nil || a.preview) {
-				immediate("reset-breaker", "重置熔断并重试", moreSymbol, func() {
-					if a.controller != nil {
-						a.controller.Do(a.model.ResetDelegatedBreakerJob(a.model.ConnectionID(), ch.ParentSessionID, ch.SessionID, false, nil))
-					}
-				})
-			}
-			if ch.Active() && (a.controller != nil || a.preview) {
-				immediate("stop-child", "停止此子会话", closeSymbol, func() {
-					if a.controller != nil {
-						a.controller.Do(a.model.StopDelegatedChildJob(a.model.ConnectionID(), ch.ParentSessionID, ch.SessionID, false, nil))
-					}
-				})
-			}
-			if !ch.Detached && (a.controller != nil || a.preview) {
-				immediate("detach-child", "提升为独立会话", branchSymbol, func() {
-					if a.controller != nil {
-						if job, err := a.model.DetachDelegatedSessionJob(ch, 0, nil); err == nil {
-							a.controller.Do(job)
+	sig := a.signals()
+	w = a.page(ch.Title, func() {
+		mobilePageBody(func() {
+			ui.Dynamic(func() {
+				sig.sessionsRev.Get()
+				sig.devicesRev.Get()
+				sig.detailRev.Get()
+				_, connected := a.model.DirectConnectionForDevice(ch.DeviceID)
+				mobileSection("归属与隔离")
+				deviceLabel := "本机"
+				if ch.Remote && ch.DeviceName != "" {
+					deviceLabel = ch.DeviceName
+				}
+				mobileMessage(fmt.Sprintf("设备：%s · Agent：%s · 权限上限：%s", deviceLabel, a.mobileDelegatedHarnessLabel(ch), ch.Permission))
+				if ch.Branch != "" {
+					mobileMessage(fmt.Sprintf("分支 / 隔离：%s（%s）", ch.Branch, ch.Isolation))
+				}
+				if ch.Phase != "" {
+					mobileMessage("当前状态：" + ch.Phase)
+				}
+				if ch.Remote && !connected {
+					mobileMessage("本客户端尚未连接并验证目标设备，仅展示只读摘要。请先连接目标设备以查看完整对话并执行审批、Steer 或提升独立会话。")
+					return
+				}
+				immediate := func(key, title string, symbol *ui.SVG, run func()) {
+					mobileRowContent(rowDivider(mobileButton(title, run).Key(key), mobilePalette.line), title, "", symbol, false, nil)
+				}
+				mobileGroupHeading("操作")
+				if ch.ParentSessionID != "" {
+					immediate("back-parent", "返回父会话", backSymbol, func() {
+						a.selectConversation(ch.ParentSessionID, transcriptJump{})
+						if a.detail != nil {
+							a.callUIKit("showPage", map[string]uintptr{"window": a.detail.NativeHandle()}, nil)
 						}
-					}
-				})
-			}
+					})
+				}
+				if ch.CircuitBroken && (a.controller != nil || a.preview) {
+					immediate("reset-breaker", "重置熔断并重试", moreSymbol, func() {
+						if a.controller != nil {
+							a.controller.Do(a.model.ResetDelegatedBreakerJob(a.model.ConnectionID(), ch.ParentSessionID, ch.SessionID, false, nil))
+						}
+					})
+				}
+				if ch.Active() && (a.controller != nil || a.preview) {
+					immediate("stop-child", "停止此子会话", closeSymbol, func() {
+						if a.controller != nil {
+							a.controller.Do(a.model.StopDelegatedChildJob(a.model.ConnectionID(), ch.ParentSessionID, ch.SessionID, false, nil))
+						}
+					})
+				}
+				if !ch.Detached && (a.controller != nil || a.preview) {
+					immediate("detach-child", "提升为独立会话", branchSymbol, func() {
+						if a.controller != nil {
+							if job, err := a.model.DetachDelegatedSessionJob(ch, 0, nil); err == nil {
+								a.controller.Do(job)
+							}
+						}
+					})
+				}
+			})
 		})
 	})
 	a.pushNative(parent, w)

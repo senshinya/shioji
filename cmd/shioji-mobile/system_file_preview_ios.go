@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -43,7 +44,7 @@ func (a *mobileApp) beginFileTransfer(parent *mygo.Window, source domain.Session
 	}
 	t.off = parent.OnClosed(t.dismiss)
 	root.filePreviewTransfer = t
-	parent.Invalidate()
+	a.bump(a.signals().overlayRev)
 	return t
 }
 
@@ -51,7 +52,7 @@ func (t *mobileFileTransfer) finish() {
 	if t.root.filePreviewTransfer == t {
 		t.root.filePreviewTransfer = nil
 		t.off()
-		t.parent.Invalidate()
+		t.root.bump(t.root.signals().overlayRev)
 	}
 }
 
@@ -60,48 +61,94 @@ func (t *mobileFileTransfer) dismiss() {
 	t.finish()
 }
 
-func (a *mobileApp) fileTransferDialog(c *ui.Context, parent *mygo.Window) {
-	t := a.splitRoot().filePreviewTransfer
-	if t == nil || t.parent != parent {
-		return
+func (a *mobileApp) fileTransferDialog(parent *mygo.Window) {
+	c := ui.Current()
+	activeTransfer := func() *mobileFileTransfer {
+		t := a.splitRoot().filePreviewTransfer
+		if t == nil || t.parent != parent {
+			return nil
+		}
+		if !t.current() {
+			t.dismiss()
+			return nil
+		}
+		return t
 	}
-	if !t.current() {
-		t.dismiss()
-		return
-	}
-	open := true
-	dialog := ui.DialogBase(c.Key("file-transfer"), &open, func(backdrop, panel ui.Element) {
-		ink := palette(c)
-		width, _ := c.Size()
-		backdrop.Background(ui.RGBA(0, 0, 0, .28))
-		panel.Width(min(float32(360), width-32)).Radius(panelRadius).
-			Background(ink.floating).Border(1, ink.line).Padding(16).Label("文件下载")
-		ui.Column(c).FillWidth().Gap(10).Children(func() {
-			oneLine(c, t.name, controlTextSize, ink.ink).FontWeight(650)
-			if t.problem != "" {
-				label(c, t.problem, captionTextSize, ink.warning)
-			} else if total, done := t.total.Load(), t.done.Load(); total > 0 {
-				label(c, fmt.Sprintf("已下载 %s / %s", transferSize(done), transferSize(total)), captionTextSize, ink.secondary).Role(ui.RoleStatus)
-				ui.Progress(c, float64(done)/float64(total)).FillWidth().TextColor(ink.secondary)
-			} else {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Spinner(c).Size(14, 14).TextColor(ink.secondary)
-					label(c, "正在连接所属设备…", captionTextSize, ink.secondary).Role(ui.RoleStatus)
-				})
+	open := ui.NewSignal(activeTransfer() != nil)
+	ui.Watch(a.signals().overlayRev.Get, func(_, _ uint64) {
+		open.Set(activeTransfer() != nil)
+	})
+	ui.Watch(open.Get, func(isOpen, wasOpen bool) {
+		if wasOpen && !isOpen {
+			if t := a.splitRoot().filePreviewTransfer; t != nil && t.parent == parent {
+				t.dismiss()
 			}
-			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
-				secondaryAction(c, "取消", t.dismiss).Label("取消文件下载")
+		}
+	})
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		size := c.Size()
+		backdrop.Style(s.Background(s.RGBA(0, 0, 0, .28)))
+		panel.Style(
+			s.Width(func() s.Length { return s.Px(min(float32(360), max(0, size.Get().Width-32))) }),
+			s.Radius(panelRadius),
+			s.Background(mobilePalette.floating),
+			s.BorderWidth(1),
+			s.BorderColor(mobilePalette.line),
+			s.Padding(16),
+		).Label("文件下载")
+		tick := ui.NewSignal(uint64(0))
+		var cancelTimer func()
+		var schedule func()
+		schedule = func() {
+			if cancelTimer != nil {
+				cancelTimer()
+				cancelTimer = nil
+			}
+			t := a.splitRoot().filePreviewTransfer
+			if t == nil || t.parent != parent || t.problem != "" {
+				return
+			}
+			cancelTimer = c.After(80*time.Millisecond, func() {
+				tick.Update(func(v uint64) uint64 { return v + 1 })
+				schedule()
+			})
+		}
+		schedule()
+		ui.Watch(a.signals().overlayRev.Get, func(_, _ uint64) { schedule() })
+		ui.OnCleanup(func() {
+			if cancelTimer != nil {
+				cancelTimer()
+			}
+		})
+		ui.Dynamic(func() {
+			_ = a.signals().overlayRev.Get()
+			_ = tick.Get()
+			t := activeTransfer()
+			if t == nil {
+				return
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+				oneLine(t.name, controlTextSize, mobilePalette.ink).Style(s.FontWeight(650))
 				if t.problem != "" {
-					primaryAction(c, "重试", t.retry)
+					label(t.problem, captionTextSize, mobilePalette.warning)
+				} else if total, done := t.total.Load(), t.done.Load(); total > 0 {
+					label(fmt.Sprintf("已下载 %s / %s", transferSize(done), transferSize(total)), captionTextSize, mobilePalette.secondary).Role(ui.RoleStatus)
+					ui.ProgressBar(float64(done)/float64(total)).Style(s.Width(s.Fill), s.TextColor(mobilePalette.secondary))
+				} else {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Spinner().Style(s.Width(14), s.Height(14), s.TextColor(mobilePalette.secondary))
+						label("正在连接所属设备…", captionTextSize, mobilePalette.secondary).Role(ui.RoleStatus)
+					})
 				}
+				ui.Row().Style(s.Gap(6), s.Justify(s.End)).Children(func() {
+					secondaryAction("取消", t.dismiss).Label("取消文件下载")
+					if t.problem != "" {
+						primaryAction("重试", t.retry)
+					}
+				})
 			})
 		})
 	})
-	if dialog.Dismissed() {
-		t.dismiss()
-	} else if t.problem == "" {
-		c.After(80 * time.Millisecond)
-	}
 }
 
 func transferSize(size int64) string {

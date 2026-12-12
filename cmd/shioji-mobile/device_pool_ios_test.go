@@ -20,7 +20,7 @@ func newTestPoolApp(t *testing.T) *mobileApp {
 	root := &mobileApp{
 		mobileShared: newMobileShared(),
 		model:        app.NewModel(),
-		history:      make(map[string]*ui.ListState),
+		history:      make(map[string]*mobileTranscriptList),
 	}
 	root.rootDirectory = t.TempDir()
 	return root
@@ -33,7 +33,7 @@ func attachTestPoolDevice(root *mobileApp, id, name string, connected bool) *mob
 		owner:        root,
 		endpoint:     ep,
 		model:        app.NewModel(),
-		history:      make(map[string]*ui.ListState),
+		history:      make(map[string]*mobileTranscriptList),
 	}
 	dev.model.Snapshot.DeviceID = id
 	dev.model.Connected = connected
@@ -248,8 +248,8 @@ func TestMobileSettingsShowsAndSearchesConnectionLimit(t *testing.T) {
 	root := newTestPoolApp(t)
 	root.preview = true
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		root.settingsView(c)
+	tester := ui.NewTester(func() {
+		root.settingsView()
 	}, 390, 844)
 	tester.Advance(time.Second)
 
@@ -266,6 +266,7 @@ func TestMobileSettingsShowsAndSearchesConnectionLimit(t *testing.T) {
 	// Search settings for connection limit keywords.
 	for _, query := range []string{"连接上限", "并发", "连接池"} {
 		root.settingsQuery = query
+		root.Sync()
 		tester.Frame()
 		if !tester.HasText("同时连接设备上限") {
 			t.Fatalf("settings search for %q did not match 同时连接设备上限: texts=%v", query, tester.Texts())

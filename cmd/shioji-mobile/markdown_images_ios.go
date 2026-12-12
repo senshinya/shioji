@@ -50,7 +50,8 @@ func (a *mobileApp) resetMarkdownImageFetches() {
 }
 
 func (a *mobileApp) bindMobileMarkdownImages(parent *mygo.Window, source domain.Session, sourcePath string, options *markdown.Options, owners ...*float32) {
-	options.Image = func(c *ui.Context, dest, name string) {
+	options.Image = func(dest, name string) {
+		c := ui.Current()
 		target, _, err := mobileFileLinkTarget(sourcePath, dest)
 		if name == "" {
 			name = "图片"
@@ -59,7 +60,7 @@ func (a *mobileApp) bindMobileMarkdownImages(parent *mygo.Window, source domain.
 			}
 		}
 		if err != nil {
-			label(c, name, captionTextSize, palette(c).secondary).Selectable()
+			label(name, captionTextSize, palette().secondary).Selectable()
 			return
 		}
 		scope := source.Context.CWD + "\x00" + strings.Join(source.Context.AdditionalDirectories, "\x00")
@@ -67,7 +68,7 @@ func (a *mobileApp) bindMobileMarkdownImages(parent *mygo.Window, source domain.
 		if source.ID != "" && source.WorkspaceID != "" && a.transcriptImages != nil && a.transcriptImages.directory == a.directory {
 			if cached := a.transcriptImages.entries[key]; cached != nil && cached.image != nil {
 				cached.used = c.Now()
-				delta := mobileImageCard(c, name, "图片已加载", cached.image, false, func() {
+				delta := mobileImageCard(name, "图片已加载", cached.image, false, func() {
 					if a.transcriptImages == nil || a.transcriptImages.entries[key] != cached {
 						return
 					}
@@ -81,13 +82,13 @@ func (a *mobileApp) bindMobileMarkdownImages(parent *mygo.Window, source domain.
 		}
 		dial := a.transcriptAssetDial()
 		if dial == nil || a.directory == "" || source.ID == "" || source.WorkspaceID == "" {
-			mobileImageCard(c, name, "连接设备后读取图片", nil, false, nil)
+			mobileImageCard(name, "连接设备后读取图片", nil, false, nil)
 			return
 		}
 		cache := a.imageCache()
 		routed := app.RemoteAttachmentTarget(a.model.Snapshot.DeviceID, source.WorkspaceID, dial)
 		directory := filepath.Join(a.directory, "cache", "linked-files")
-		entry, state := a.requestImage(c, cache, key, func(ctx context.Context) (*ui.Bitmap, app.LinkedFile, error) {
+		entry, state := a.requestImage(cache, key, func(ctx context.Context) (*ui.Bitmap, app.LinkedFile, error) {
 			ctx, cancel := context.WithCancel(ctx)
 			defer cancel()
 			file, err := routed.FetchFile(ctx, directory, source.ID, target, func(meta domain.FileResource, _ int64) {
@@ -111,7 +112,7 @@ func (a *mobileApp) bindMobileMarkdownImages(parent *mygo.Window, source domain.
 		if entry != nil {
 			image = entry.image
 		}
-		delta := mobileImageCard(c, name, state, image, false, func() {
+		delta := mobileImageCard(name, state, image, false, func() {
 			if entry == nil || cache != a.transcriptImages || cache.entries[key] != entry {
 				return
 			}

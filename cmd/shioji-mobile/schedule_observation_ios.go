@@ -20,6 +20,20 @@ type scheduleObservation struct {
 	next    time.Time
 	epoch   string
 	fresh   bool
+	rev     *ui.Signal[uint64]
+}
+
+func (o *scheduleObservation) signal() *ui.Signal[uint64] {
+	if o.rev == nil {
+		o.rev = ui.NewSignal(uint64(0))
+	}
+	return o.rev
+}
+
+func (o *scheduleObservation) bump() {
+	if o != nil && o.rev != nil {
+		o.rev.Set(o.rev.Peek() + 1)
+	}
 }
 
 func sameSchedule(source, actual domain.Schedule) bool {
@@ -31,18 +45,21 @@ func (a *mobileApp) scheduleConnected(task domain.Schedule) bool {
 		a.model.Snapshot.DeviceID == task.DeviceID
 }
 
-func (a *mobileApp) observeSchedule(c *ui.Context, w *mygo.Window, read *scheduleObservation, source domain.Schedule, apply func(domain.ScheduleDetail) error) {
-	if a.preview || w == nil || !c.WindowActive() || !mygo.App.IsActive() || read.request.busy || !a.scheduleConnected(source) {
+func (a *mobileApp) observeSchedule(w *mygo.Window, read *scheduleObservation, source domain.Schedule, apply func(domain.ScheduleDetail) error) {
+	c := ui.Current()
+	if a.preview || w == nil || !c.WindowActive().Get() || !mygo.App.IsActive() || read.request.busy || !a.scheduleConnected(source) {
 		return
 	}
 	epoch := a.model.ConnectionEpoch
 	if remaining := read.next.Sub(c.Now()); read.epoch == epoch && remaining > 0 {
-		c.After(remaining)
+		cancel := c.After(remaining, func() { read.bump() })
+		ui.OnCleanup(cancel)
 		return
 	}
 	read.fresh = read.fresh && read.epoch == epoch
 	read.epoch, read.next = epoch, c.Now().Add(mobileScheduleDetailRefresh)
-	c.After(mobileScheduleDetailRefresh)
+	cancel := c.After(mobileScheduleDetailRefresh, func() { read.bump() })
+	ui.OnCleanup(cancel)
 	accept := decodePage(func(in domain.ScheduleDetail) error {
 		if !sameSchedule(source, in.Schedule) || slices.ContainsFunc(in.Runs, func(run domain.ScheduleRun) bool {
 			return run.ID == "" || run.ScheduleID != source.ID
@@ -60,6 +77,7 @@ func (a *mobileApp) observeSchedule(c *ui.Context, w *mygo.Window, read *schedul
 				err = accept(raw)
 			}
 			read.fresh = err == nil
+			read.bump()
 			return err
 		})
 }

@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/conversationui"
@@ -21,10 +22,18 @@ func TestMobileForkKeepsSuffixInvisibleThroughImmediateHandoff(t *testing.T) {
 	a, _ := newAuditMobileApp(source.Session.ID, source)
 	a.model.Details[target.Session.ID] = target
 	a.model.Snapshot.Sessions = append(a.model.Snapshot.Sessions, target.Session)
-	tester := ui.NewTester(func(c *ui.Context) {
-		detail := a.model.Details[a.model.SessionID]
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
-			a.renderTranscript(c, nil, detail.Session, detail, true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+	a.Sync()
+	tester := ui.NewTester(func() {
+		a.capturePost()
+		sig := a.signals()
+		ui.DynamicOn(sig.activeSessionID.Get, func(sid string) {
+			if sid == "" {
+				sid = a.model.SessionID
+			}
+			detail := a.model.Details[sid]
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#ffffff"))).Children(func() {
+				a.renderTranscript(nil, detail.Session, detail, true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			})
 		})
 	}, 390, 620)
 	tester.Frame()
@@ -55,9 +64,11 @@ func TestMobileForkKeepsSuffixInvisibleThroughImmediateHandoff(t *testing.T) {
 		visual.sent = true
 		delete(a.historyRequests, key)
 		a.model.SessionID = target.Session.ID
+		a.Sync()
 	}
 	a.historyRequest(key).visual = visual
-	tester.Frame()
+	a.Sync()
+	tester.Render()
 	tester.Advance(conversationui.HistoryForkFadeDuration * 4 / 5)
 	if mid := ink(); mid < 175 {
 		t.Fatalf("suffix did not fade: ink=%d", mid)

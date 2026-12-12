@@ -10,6 +10,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -18,16 +19,16 @@ import (
 )
 
 type mobileScheduleDetailView struct {
-	draw         func(*ui.Context)
+	draw         func()
 	edit, remove func()
 	busy         func() bool
 }
 
 func (a *mobileApp) openSchedule(parent *mygo.Window, seed domain.Schedule, scope string, changed, removed func()) {
 	var view mobileScheduleDetailView
-	w := a.page("任务详情", func(c *ui.Context) {
+	w := a.page("任务详情", func() {
 		if view.draw != nil {
-			view.draw(c)
+			view.draw()
 		}
 	})
 	view = a.scheduleDetailView(parent, w, seed, scope, changed, removed, nil)
@@ -76,6 +77,8 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 		return nil
 	}
 	confirming := false
+	revSig := ui.NewSignal(uint64(0))
+	bump := func() { revSig.Set(revSig.Peek() + 1) }
 	runKey := "schedule-run:" + seed.ID
 	var runID string
 	apply := func(in domain.ScheduleDetail) error {
@@ -95,11 +98,12 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 			delete(d.model.Drafts, runKey)
 			d.save()
 		}
+		bump()
 		return nil
 	}
 	reload := func() {
 		read.next = time.Time{}
-		w.Invalidate()
+		bump()
 	}
 	reconnect := func() {
 		if !a.pageCurrent(w) {
@@ -112,7 +116,7 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 		} else {
 			acquire()
 		}
-		w.Invalidate()
+		bump()
 	}
 	canAct := func() bool {
 		d := dev()
@@ -134,6 +138,7 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 		}
 		if a.preview {
 			detail.Schedule.Enabled = enabled
+			bump()
 			return
 		}
 		in := detail.Schedule
@@ -182,20 +187,20 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 	view := mobileScheduleDetailView{
 		busy: func() bool { return req.busy || confirming },
 	}
-	heading := func(c *ui.Context, name, context string) {
+	heading := func(name, context string) {
 		if closeInspector == nil {
-			mobilePageContext(c, name, context)
+			mobilePageContext(name, context)
 			return
 		}
-		p := palette(c)
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Start).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).PaddingY(4).Children(func() {
-				label(c, name, 16, p.ink).FontWeight(650)
+		p := palette()
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Start)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3), s.Padding(4, 0, 4, 0)).Children(func() {
+				label(name, 16, p.ink).Style(s.FontWeight(650))
 				if context != "" {
-					label(c, context, captionTextSize, p.secondary)
+					label(context, captionTextSize, p.secondary)
 				}
 			})
-			iconButton(c, "关闭任务详情", closeSymbol, 15, closeInspector).Disabled(view.busy())
+			iconButton("关闭任务详情", closeSymbol, 15, closeInspector).Disabled(view.busy())
 		})
 	}
 	zoneLabel := func(task domain.Schedule) string {
@@ -204,164 +209,175 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 		}
 		return "执行设备时区 · " + task.Zone
 	}
-	view.draw = func(c *ui.Context) {
-		d := dev()
-		if d != nil && !req.busy && !confirming {
-			d.observeSchedule(c, w, &read, seed, apply)
-		}
-		if !loaded {
-			caption, problem := "正在读取定时任务", connectionProblem
-			nextStatus := ""
-			var retry func()
-			upgrade := false
-			switch {
-			case problem != "":
-				nextStatus, retry = "设备离线", reconnect
-			case d == nil:
-				problem, retry = "无法连接任务所属设备", reconnect
-				nextStatus = "设备离线"
-			case d.scheduleConnected(seed):
-				if read.request.err != "" {
-					problem, retry = "无法读取定时任务", reload
+	view.draw = func() {
+		ui.Dynamic(func() {
+			_ = revSig.Get()
+			_ = req.signal().Get()
+			_ = read.signal().Get()
+			_ = read.request.signal().Get()
+			_ = a.signals().devicesRev.Get()
+			_ = a.signals().schedulesRev.Get()
+			c := ui.Current()
+			d := dev()
+			if d != nil && !req.busy && !confirming {
+				d.observeSchedule(w, &read, seed, apply)
+			}
+			if !loaded {
+				caption, problem := "正在读取定时任务", connectionProblem
+				nextStatus := ""
+				var retry func()
+				upgrade := false
+				switch {
+				case problem != "":
+					nextStatus, retry = "设备离线", reconnect
+				case d == nil:
+					problem, retry = "无法连接任务所属设备", reconnect
+					nextStatus = "设备离线"
+				case d.scheduleConnected(seed):
+					if read.request.err != "" {
+						problem, retry = "无法读取定时任务", reload
+					}
+				case d.model.Connected && d.model.ConnectionEpoch != "" && d.model.Snapshot.DeviceID == seed.DeviceID:
+					problem, upgrade = "更新执行服务后可查看此任务", true
+					nextStatus = "执行服务需更新"
+				case d.connectionPhase() == app.ConnectionWorkerUnavailable:
+					problem, retry = "所属设备执行服务未就绪", reconnect
+					nextStatus = "服务未就绪"
+				case d.connectionPhase() == app.ConnectionUnavailable || d.connectionPhase() == app.ConnectionSyncFailed || !c.Now().Before(deadline):
+					problem, retry = "无法连接任务所属设备", reconnect
+					nextStatus = "设备离线"
+				default:
+					caption = "等待设备连接后读取定时任务"
+					nextStatus = "正在连接"
+					cancelWait := c.After(deadline.Sub(c.Now()), func() { bump() })
+					ui.OnCleanup(cancelWait)
 				}
-			case d.model.Connected && d.model.ConnectionEpoch != "" && d.model.Snapshot.DeviceID == seed.DeviceID:
-				problem, upgrade = "更新执行服务后可查看此任务", true
-				nextStatus = "执行服务需更新"
-			case d.connectionPhase() == app.ConnectionWorkerUnavailable:
-				problem, retry = "所属设备执行服务未就绪", reconnect
-				nextStatus = "服务未就绪"
-			case d.connectionPhase() == app.ConnectionUnavailable || d.connectionPhase() == app.ConnectionSyncFailed || !c.Now().Before(deadline):
-				problem, retry = "无法连接任务所属设备", reconnect
-				nextStatus = "设备离线"
-			default:
-				caption = "等待设备连接后读取定时任务"
-				nextStatus = "正在连接"
-				c.After(deadline.Sub(c.Now()))
-			}
-			factsOwner := d
-			if factsOwner == nil {
-				factsOwner = a.focusDevice()
-			}
-			if closeInspector != nil {
-				mobilePageBody(c, func() {
-					heading(c, seed.Name, scope)
-					factsOwner.drawScheduleFacts(c, seed, zoneLabel(seed), nextStatus)
-					mobileGroupHeading(c, "运行历史")
-					if problem == "" {
-						mobileMessage(c, caption)
-					} else {
-						mobileMessage(c, problem)
-					}
-					switch {
-					case upgrade && d != nil:
-						action(c, "查看执行服务", func() { d.openWorker(w) }).AlignSelf(ui.Start)
-					case retry != nil:
-						action(c, "重试", retry).AlignSelf(ui.Start)
-					}
-				})
-				return
-			}
-			ui.Column(c.Key("schedule-loading")).Fill().Children(func() {
-				mobilePageContent(c, 0).Shrink(0).Children(func() {
-					heading(c, seed.Name, scope)
-				})
-				if upgrade && d != nil {
-					ui.Column(c).Grow(1).AlignItems(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
-						label(c, problem, captionTextSize, palette(c).secondary).Role(ui.RoleStatus)
-						action(c, "查看执行服务", func() { d.openWorker(w) })
+				factsOwner := d
+				if factsOwner == nil {
+					factsOwner = a.focusDevice()
+				}
+				if closeInspector != nil {
+					mobilePageBody(func() {
+						heading(seed.Name, scope)
+						factsOwner.drawScheduleFacts(seed, zoneLabel(seed), nextStatus)
+						mobileGroupHeading("运行历史")
+						if problem == "" {
+							mobileMessage(caption)
+						} else {
+							mobileMessage(problem)
+						}
+						switch {
+						case upgrade && d != nil:
+							action("查看执行服务", func() { d.openWorker(w) }).Style(s.AlignSelf(s.Start))
+						case retry != nil:
+							action("重试", retry).Style(s.AlignSelf(s.Start))
+						}
 					})
 					return
 				}
-				mobileSessionLoading(c.Key(seed.ID), caption, problem, d != nil && d.scheduleConnected(seed), retry)
-			})
-			return
-		}
-		if d == nil {
-			d = a.focusDevice()
-		}
-		task := detail.Schedule
-		runText := "立即运行"
-		if runID != "" {
-			runText = "重试同一次运行"
-		}
-		content := func() {
-			if closeInspector != nil {
-				heading(c, task.Name, scope)
-				toggle, symbol := "暂停", schedulePauseSymbol
-				if !task.Enabled {
-					toggle, symbol = "恢复", schedulePlaySymbol
-				}
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Wrap().Children(func() {
-					iconAction(c, runText, runText, schedulePlaySymbol, 12, nil, 0, captionTextSize, 500, runNow).
-						Disabled(!canEdit())
-					iconAction(c, toggle, toggle, symbol, 12, nil, 0, captionTextSize, 500, func() { setEnabled(!task.Enabled) }).
-						Disabled(!canEdit())
-					ui.Spacer(c)
-					iconButton(c, "编辑任务", pencilSymbol, 14, view.edit).Disabled(!canEdit())
-					iconButton(c, "删除任务", scheduleTrashSymbol, 14, view.remove).Disabled(!canAct())
-				})
-			} else {
-				mobilePageContext(c, task.Name, d.workspace(task.WorkspaceID).Name, d.deviceName())
-			}
-			zone := zoneLabel(task)
-			if closeInspector != nil {
-				nextStatus := ""
-				if !a.preview && !d.scheduleConnected(task) {
-					switch {
-					case d.model.Connected && d.model.ConnectionEpoch != "" && d.model.Snapshot.DeviceID == task.DeviceID:
-						nextStatus = "执行服务需更新"
-					case d.connectionPhase() == app.ConnectionWorkerUnavailable:
-						nextStatus = "服务未就绪"
-					case d.transientConnectionDeferred(c):
-						nextStatus = ""
-					case d.controller != nil && isMobileTransientPhase(d.connectionPhase()):
-						nextStatus = "正在连接"
-					default:
-						nextStatus = "设备离线"
+				ui.Column().Key("schedule-loading").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					mobilePageContent(0).Style(s.NoShrink(true)).Children(func() {
+						heading(seed.Name, scope)
+					})
+					if upgrade && d != nil {
+						ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+							label(problem, captionTextSize, mobilePalette.secondary).Role(ui.RoleStatus)
+							action("查看执行服务", func() { d.openWorker(w) })
+						})
+						return
 					}
-				}
-				d.drawScheduleFacts(c, task, zone, nextStatus)
-			} else {
-				mobileRow(c, scheduleSummary(task), zone, "", clockSymbol, nil)
-				if task.Enabled && !d.workspace(task.WorkspaceID).Archived && !task.NextAt.IsZero() {
-					mobileRow(c, "下次运行", "", mobileScheduleDate(task.NextAt, task.Zone), nil, nil)
-				}
-				enabled := task.Enabled
-				mobileRowContent(c, ui.Row(c).MinHeight(max(formRowHeight, mobileTapSize(c))), "启用任务", "", nil, false, func() {
-					mobileSwitch(c, "启用任务", &enabled, func() { setEnabled(enabled) }).Disabled(!canEdit())
+					mobileSessionLoading(caption, problem, d != nil && d.scheduleConnected(seed), retry)
 				})
+				return
 			}
-			mobileGroupHeading(c, "运行历史")
-			for _, run := range detail.Runs {
-				source := "定时运行"
-				if run.Manual {
-					source = "手动运行"
+			if d == nil {
+				d = a.focusDevice()
+			}
+			task := detail.Schedule
+			runText := "立即运行"
+			if runID != "" {
+				runText = "重试同一次运行"
+			}
+			content := func() {
+				if closeInspector != nil {
+					heading(task.Name, scope)
+					toggle, symbol := "暂停", schedulePauseSymbol
+					if !task.Enabled {
+						toggle, symbol = "恢复", schedulePlaySymbol
+					}
+					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Wrap(true)).Children(func() {
+						iconAction(runText, runText, schedulePlaySymbol, 12, nil, 0, captionTextSize, 500, runNow).
+							Disabled(!canEdit())
+						iconAction(toggle, toggle, symbol, 12, nil, 0, captionTextSize, 500, func() { setEnabled(!task.Enabled) }).
+							Disabled(!canEdit())
+						ui.Spacer()
+						iconButton("编辑任务", pencilSymbol, 14, view.edit).Disabled(!canEdit())
+						iconButton("删除任务", scheduleTrashSymbol, 14, view.remove).Disabled(!canAct())
+					})
+				} else {
+					mobilePageContext(task.Name, d.workspace(task.WorkspaceID).Name, d.deviceName())
 				}
-				title := mobileScheduleDate(run.At, task.Zone) + " · " + source
-				status := scheduleRunLabel(run.State)
-				if link := scheduleSessionStatus(run); link != "" {
-					status += " · " + link
+				zone := zoneLabel(task)
+				if closeInspector != nil {
+					nextStatus := ""
+					if !a.preview && !d.scheduleConnected(task) {
+						switch {
+						case d.model.Connected && d.model.ConnectionEpoch != "" && d.model.Snapshot.DeviceID == task.DeviceID:
+							nextStatus = "执行服务需更新"
+						case d.connectionPhase() == app.ConnectionWorkerUnavailable:
+							nextStatus = "服务未就绪"
+						case d.transientConnectionDeferred():
+							nextStatus = ""
+						case d.controller != nil && isMobileTransientPhase(d.connectionPhase()):
+							nextStatus = "正在连接"
+						default:
+							nextStatus = "设备离线"
+						}
+					}
+					d.drawScheduleFacts(task, zone, nextStatus)
+				} else {
+					mobileRow(scheduleSummary(task), zone, "", clockSymbol, nil)
+					if task.Enabled && !d.workspace(task.WorkspaceID).Archived && !task.NextAt.IsZero() {
+						mobileRow("下次运行", "", mobileScheduleDate(task.NextAt, task.Zone), nil, nil)
+					}
+					enabledSig := ui.NewSignal(task.Enabled)
+					mobileRowContent(ui.Row().Style(s.MinHeight(max(formRowHeight, mobileTapSize()))), "启用任务", "", nil, false, func() {
+						mobileSwitch("启用任务", enabledSig, func() { setEnabled(enabledSig.Peek()) }).Disabled(!canEdit())
+					})
 				}
-				mobileDetailRow(c.Key(run.ID), title, status, title, clockSymbol,
-					func() { d.openScheduleReceipt(w, task, run) }, nil).Value(status)
+				mobileGroupHeading("运行历史")
+				for _, run := range detail.Runs {
+					run := run
+					source := "定时运行"
+					if run.Manual {
+						source = "手动运行"
+					}
+					title := mobileScheduleDate(run.At, task.Zone) + " · " + source
+					status := scheduleRunLabel(run.State)
+					if link := scheduleSessionStatus(run); link != "" {
+						status += " · " + link
+					}
+					mobileDetailRow(title, status, title, clockSymbol,
+						func() { d.openScheduleReceipt(w, task, run) }, nil).Key(run.ID).Value(status)
+				}
+				if loaded && len(detail.Runs) == 0 {
+					mobileMessage("暂无运行记录")
+				}
+				d.scheduleReadNotice(seed, &read, loaded)
+				req.status()
+				if req.err != "" || read.request.err != "" {
+					action("刷新记录", func() {
+						req.err = ""
+						reload()
+					}).Disabled(req.busy || read.request.busy || !d.scheduleConnected(seed))
+				}
 			}
-			if loaded && len(detail.Runs) == 0 {
-				mobileMessage(c, "暂无运行记录")
+			if closeInspector != nil {
+				mobilePageBody(content)
+			} else {
+				mobilePageWithFooter(content, func() { primaryAction(runText, runNow).Disabled(!canEdit()) })
 			}
-			d.scheduleReadNotice(c, seed, &read, loaded)
-			req.status(c)
-			if req.err != "" || read.request.err != "" {
-				action(c, "刷新记录", func() {
-					req.err = ""
-					reload()
-				}).Disabled(req.busy || read.request.busy || !d.scheduleConnected(seed))
-			}
-		}
-		if closeInspector != nil {
-			mobilePageBody(c, content)
-		} else {
-			mobilePageWithFooter(c, content, func() { primaryAction(c, runText, runNow).Disabled(!canEdit()) })
-		}
+		})
 	}
 	view.edit = func() {
 		if d := dev(); d != nil && canEdit() {
@@ -384,7 +400,7 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 				if !a.pageCurrent(w) {
 					return
 				}
-				defer w.Invalidate()
+				defer bump()
 				if err != nil || result.Button != 1 {
 					return
 				}
@@ -420,16 +436,14 @@ func validScheduleSave(input, saved domain.Schedule) bool {
 	return sameSchedule(input, saved) && saved.Revision == input.Revision+1
 }
 
-func (a *mobileApp) drawScheduleFacts(c *ui.Context, task domain.Schedule, zone, nextStatus string) {
-	p := palette(c)
+func (a *mobileApp) drawScheduleFacts(task domain.Schedule, zone, nextStatus string) {
 	fact := func(title, value, note string) {
-		row := c.Key(title)
-		ui.Row(row).FillWidth().Gap(8).MinHeight(28).PaddingY(3).AlignItems(ui.Start).Children(func() {
-			oneLine(row, title, captionTextSize, p.secondary).Width(57).Shrink(0)
-			ui.Column(row).MinWidth(0).Grow(1).Gap(2).Children(func() {
-				label(row, value, captionTextSize, p.ink)
+		ui.Row().Key(title).Style(s.Width(s.Fill), s.Gap(8), s.MinHeight(28), s.Padding(3, 0, 3, 0), s.Align(s.Start)).Children(func() {
+			oneLine(title, captionTextSize, mobilePalette.secondary).Style(s.Width(57), s.NoShrink(true))
+			ui.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(2)).Children(func() {
+				label(value, captionTextSize, mobilePalette.ink)
 				if note != "" {
-					label(row, note, captionTextSize, p.secondary)
+					label(note, captionTextSize, mobilePalette.secondary)
 				}
 			})
 		})
@@ -530,7 +544,7 @@ func scheduleSessionStatus(run domain.ScheduleRun) string {
 	}
 }
 
-func (a *mobileApp) scheduleReadNotice(c *ui.Context, task domain.Schedule, read *scheduleObservation, loaded bool) {
+func (a *mobileApp) scheduleReadNotice(task domain.Schedule, read *scheduleObservation, loaded bool) {
 	if a.preview {
 		return
 	}
@@ -540,11 +554,11 @@ func (a *mobileApp) scheduleReadNotice(c *ui.Context, task domain.Schedule, read
 		if loaded {
 			message = "等待执行设备连接 · 显示上次读取的记录"
 		}
-		mobileMessage(c, message)
+		mobileMessage(message)
 	case read.request.err != "":
-		read.request.status(c)
+		read.request.status()
 	case !loaded:
-		mobileMessage(c, "正在读取运行记录…")
+		mobileMessage("正在读取运行记录…")
 	}
 }
 
@@ -552,58 +566,63 @@ func (a *mobileApp) openScheduleReceipt(parent *mygo.Window, task domain.Schedul
 	var w *mygo.Window
 	read := scheduleObservation{}
 	receiptID := run.ID
-	w = a.page("运行回执", func(c *ui.Context) {
-		a.observeSchedule(c, w, &read, task, func(in domain.ScheduleDetail) error {
-			index := slices.IndexFunc(in.Runs, func(candidate domain.ScheduleRun) bool { return candidate.ID == receiptID })
-			if index < 0 {
-				return fmt.Errorf("此次运行已不在最近的记录中")
-			}
-			task, run = in.Schedule, in.Runs[index]
-			return nil
-		})
-		mobilePageBody(c, func() {
-			mobilePageContext(c, task.Name, a.workspace(task.WorkspaceID).Name, a.deviceName())
-			duration := ""
-			liveDuration := false
-			if !run.StartedAt.IsZero() && !run.FinishedAt.Before(run.StartedAt) {
-				duration = "用时 " + mobileElapsed(run.FinishedAt.Sub(run.StartedAt).Milliseconds())
-			} else if !run.StartedAt.IsZero() && run.FinishedAt.IsZero() &&
-				(run.State == domain.ScheduleRunning || run.State == domain.ScheduleStarting) {
-				liveDuration = true
-			}
-			source := "定时运行"
-			if run.Manual {
-				source = "手动运行"
-			}
-			if liveDuration {
-				started := run.StartedAt
-				mobileRowContent(c, ui.Row(c).MinHeight(max(formRowHeight, mobileTapSize(c))), scheduleRunLabel(run.State), mobileScheduleDate(run.At, task.Zone)+" · "+source, infoSymbol, false, func() {
-					mobileLiveClock(c.Key("run-elapsed"), mobileStatusFont(c, captionTextSize), palette(c).secondary, true, func(now time.Time) (string, time.Duration) {
-						d := max(time.Duration(0), now.Sub(started))
-						return "用时 " + mobileElapsed(d.Milliseconds()), mobileNextSecondTick(d)
+	w = a.page("运行回执", func() {
+		ui.Dynamic(func() {
+			_ = read.signal().Get()
+			_ = read.request.signal().Get()
+			_ = a.signals().devicesRev.Get()
+			a.observeSchedule(w, &read, task, func(in domain.ScheduleDetail) error {
+				index := slices.IndexFunc(in.Runs, func(candidate domain.ScheduleRun) bool { return candidate.ID == receiptID })
+				if index < 0 {
+					return fmt.Errorf("此次运行已不在最近的记录中")
+				}
+				task, run = in.Schedule, in.Runs[index]
+				return nil
+			})
+			mobilePageBody(func() {
+				mobilePageContext(task.Name, a.workspace(task.WorkspaceID).Name, a.deviceName())
+				duration := ""
+				liveDuration := false
+				if !run.StartedAt.IsZero() && !run.FinishedAt.Before(run.StartedAt) {
+					duration = "用时 " + mobileElapsed(run.FinishedAt.Sub(run.StartedAt).Milliseconds())
+				} else if !run.StartedAt.IsZero() && run.FinishedAt.IsZero() &&
+					(run.State == domain.ScheduleRunning || run.State == domain.ScheduleStarting) {
+					liveDuration = true
+				}
+				source := "定时运行"
+				if run.Manual {
+					source = "手动运行"
+				}
+				if liveDuration {
+					started := run.StartedAt
+					mobileRowContent(ui.Row().Style(s.MinHeight(max(formRowHeight, mobileTapSize()))), scheduleRunLabel(run.State), mobileScheduleDate(run.At, task.Zone)+" · "+source, infoSymbol, false, func() {
+						mobileLiveClock(mobileStatusFont(captionTextSize), mobilePalette.secondary, true, func(now time.Time) (string, time.Duration) {
+							d := max(time.Duration(0), now.Sub(started))
+							return "用时 " + mobileElapsed(d.Milliseconds()), mobileNextSecondTick(d)
+						})
 					})
-				})
-			} else {
-				mobileRow(c, scheduleRunLabel(run.State), mobileScheduleDate(run.At, task.Zone)+" · "+source, duration, infoSymbol, nil)
-			}
-			if run.Error != "" {
-				mobileMessage(c, run.Error)
-			}
-			if status := scheduleSessionStatus(run); status != "" {
-				mobileMessage(c, status)
-			}
-			session := a.sessionByID(run.SessionID)
-			if run.SessionLink != "deleted" && (read.request.err == "" || !a.scheduleConnected(task)) &&
-				session.ID != "" && session.WorkspaceID == task.WorkspaceID &&
-				(session.Context.DeviceID == "" || session.Context.DeviceID == task.DeviceID) {
-				mobileRow(c, "打开对应会话", session.Title, "", conversationsSymbol, func() {
-					if a.pageCurrent(w) && run.SessionLink != "deleted" && run.SessionID == session.ID {
-						a.setFocusedDevice(a)
-						a.openSessionFrom(w, session.ID)
-					}
-				})
-			}
-			a.scheduleReadNotice(c, task, &read, true)
+				} else {
+					mobileRow(scheduleRunLabel(run.State), mobileScheduleDate(run.At, task.Zone)+" · "+source, duration, infoSymbol, nil)
+				}
+				if run.Error != "" {
+					mobileMessage(run.Error)
+				}
+				if status := scheduleSessionStatus(run); status != "" {
+					mobileMessage(status)
+				}
+				session := a.sessionByID(run.SessionID)
+				if run.SessionLink != "deleted" && (read.request.err == "" || !a.scheduleConnected(task)) &&
+					session.ID != "" && session.WorkspaceID == task.WorkspaceID &&
+					(session.Context.DeviceID == "" || session.Context.DeviceID == task.DeviceID) {
+					mobileRow("打开对应会话", session.Title, "", conversationsSymbol, func() {
+						if a.pageCurrent(w) && run.SessionLink != "deleted" && run.SessionID == session.ID {
+							a.setFocusedDevice(a)
+							a.openSessionFrom(w, session.ID)
+						}
+					})
+				}
+				a.scheduleReadNotice(task, &read, true)
+			})
 		})
 	})
 	a.pushNative(parent, w)
@@ -655,15 +674,24 @@ func (a *mobileApp) openScheduleEditor(parent *mygo.Window, task domain.Schedule
 		return value
 	}
 	req, zoneReq := mobileRequest{}, mobileRequest{}
+	formRev := ui.NewSignal(uint64(0))
+	bumpForm := func() { formRev.Set(formRev.Peek() + 1) }
+	nameSig := ui.NewSignal(task.Name)
+	textSig := ui.NewSignal(task.Text)
+	amountSig := ui.NewSignal(amount)
+	timeSig := ui.NewSignal(task.Rule.Time)
+	dateSig := ui.NewSignal(task.Rule.Date)
+	newWorktreeSig := ui.NewSignal(task.Git.NewWorktree)
 	var w *mygo.Window
 	loadZone := func() {
 		if a.preview {
 			task.Zone = "Asia/Taipei"
-			w.Invalidate()
+			bumpForm()
 			return
 		}
 		a.pageJob(w, &zoneReq, "schedule.zone", nil, decodePage(func(zone string) error {
 			task.Zone = zone
+			bumpForm()
 			return nil
 		}))
 	}
@@ -677,12 +705,12 @@ func (a *mobileApp) openScheduleEditor(parent *mygo.Window, task domain.Schedule
 		workspace := a.workspace(in.WorkspaceID)
 		if in.Name == "" || in.Text == "" || in.WorkspaceID == "" || !in.Rule.Valid() || in.Config.Model == "" {
 			req.err = "请填写任务名称、工作区、有效时间和提示词，并选择模型"
-			w.Invalidate()
+			req.bump()
 			return
 		}
 		if workspace.Archived || workspace.DeviceID != in.DeviceID || in.DeviceID != a.model.Snapshot.DeviceID {
 			req.err = "请选择该执行设备上的未归档工作区"
-			w.Invalidate()
+			req.bump()
 			return
 		}
 		a.pageJob(w, &req, "schedule.save", in, decodePage(func(saved domain.Schedule) error {
@@ -698,213 +726,243 @@ func (a *mobileApp) openScheduleEditor(parent *mygo.Window, task domain.Schedule
 	if newTask {
 		title = "新建定时任务"
 	}
-	w = a.page(title, func(c *ui.Context) {
-		mobilePageBody(c, func() {
-			if req.err != "" {
-				req.status(c)
-			}
-			mobileSection(c, "任务")
-			formField(c, "名称", "", &task.Name)
-			if newTask {
-				choiceName := a.workspace(task.WorkspaceID).Name
-				if choiceName == "" {
-					choiceName = "选择工作区"
-				}
-				formChoice(c, "工作区", choiceName+" · "+a.deviceName(), func(m *ui.Menu) {
-					for _, ws := range a.model.Snapshot.Workspaces {
-						if !ws.Archived && ws.DeviceID == task.DeviceID {
-							menuChoice(m, ws.Name, task.WorkspaceID == ws.ID, func() {
-								if task.WorkspaceID != ws.ID {
-									task.WorkspaceID, task.HarnessID, task.Git = ws.ID, "", domain.GitChoice{}
-									a.scheduleRunDefaults(&task)
-									a.loadGit(ws.ID)
-								}
-							})
-						}
+	w = a.page(title, func() {
+		ui.Watch(nameSig.Get, func(next, _ string) { task.Name = next })
+		ui.Watch(textSig.Get, func(next, _ string) { task.Text = next })
+		ui.Watch(amountSig.Get, func(next, _ string) { amount = next })
+		ui.Watch(timeSig.Get, func(next, _ string) { task.Rule.Time = next })
+		ui.Watch(dateSig.Get, func(next, _ string) { task.Rule.Date = next })
+		ui.Watch(newWorktreeSig.Get, func(next, _ bool) { task.Git.NewWorktree = next })
+		mobilePageBody(func() {
+			req.status()
+			mobileSection("任务")
+			formField("名称", "", nameSig)
+			ui.Dynamic(func() {
+				_ = formRev.Get()
+				_ = a.signals().devicesRev.Get()
+				if newTask {
+					choiceName := a.workspace(task.WorkspaceID).Name
+					if choiceName == "" {
+						choiceName = "选择工作区"
 					}
-				})
-			} else {
-				formRow(c, "工作区", func() {
-					oneLine(c, a.workspace(task.WorkspaceID).Name+" · "+a.deviceName(), 15, palette(c).secondary).MaxWidthPercent(62)
-				})
-			}
-			label(c, "任务指令", 13, palette(c).secondary).Padding(8, 0, 6)
-			mobileTextArea(c, &task.Text, "提示词").Height(82).Padding(9, 12).
-				FontSize(controlTextSize * c.Preferences().TextScale).Radius(10)
-			mobileGroupHeading(c, "运行时间")
-			kinds := []struct{ id, label string }{{"once", "单次"}, {"daily", "每天"}, {"weekly", "每周"}, {"interval", "固定间隔"}}
-			for _, kind := range kinds {
-				if kind.id == task.Rule.Kind {
-					formChoice(c, "频率", kind.label, func(m *ui.Menu) {
-						for _, choice := range kinds {
-							menuChoice(m, choice.label, choice.id == task.Rule.Kind, func() { task.Rule.Kind = choice.id })
-						}
-					})
-				}
-			}
-			if task.Rule.Kind == "interval" {
-				formRow(c, "间隔", func() {
-					ui.Row(c.Key("interval-row")).WidthPercent(58).MaxWidth(245).MinWidth(0).AlignItems(ui.Center).Justify(ui.End).Gap(4).Children(func() {
-						formInput(c, "间隔", "", &amount).Width(0).Grow(1).MinWidth(0)
-						presets := []int{5, 10, 15, 30, 60}
-						unitLabel := "分钟"
-						if hours {
-							presets = []int{1, 2, 4, 6, 12, 24}
-							unitLabel = "小时"
-						}
-						iconButton(c.Key("interval-presets"), "选择预设间隔", pickerSymbol, 14, nil).Menu(func(m *ui.Menu) {
-							for _, preset := range presets {
-								val := strconv.Itoa(preset)
-								menuChoice(m, fmt.Sprintf("每 %d %s", preset, unitLabel), amount == val, func() { amount = val })
-							}
-						})
-					})
-				})
-				unit := "分钟"
-				if hours {
-					unit = "小时"
-				}
-				formChoice(c, "间隔单位", unit, func(m *ui.Menu) {
-					menuChoice(m, "分钟", !hours, func() { hours = false })
-					menuChoice(m, "小时", hours, func() { hours = true })
-				})
-			} else {
-				formRow(c, "时间", func() {
-					ui.Row(c.Key("time-row")).WidthPercent(58).MaxWidth(245).MinWidth(0).AlignItems(ui.Center).Justify(ui.End).Gap(4).Children(func() {
-						formInput(c, "时间", "09:00", &task.Rule.Time).Width(0).Grow(1).MinWidth(0)
-						iconButton(c.Key("time-presets"), "选择预设时间", clockSymbol, 14, nil).Menu(func(m *ui.Menu) {
-							for _, preset := range []string{"00:00", "06:00", "08:00", "08:30", "09:00", "09:30", "10:00", "12:00", "14:00", "16:00", "18:00", "19:00", "20:00", "21:00", "22:00", "23:00"} {
-								menuChoice(m, preset, task.Rule.Time == preset, func() { task.Rule.Time = preset })
-							}
-						})
-					})
-				})
-				if task.Rule.Kind == "once" {
-					formRow(c, "日期", func() {
-						ui.Row(c.Key("date-row")).WidthPercent(58).MaxWidth(245).MinWidth(0).AlignItems(ui.Center).Justify(ui.End).Gap(4).Children(func() {
-							formInput(c, "日期", "2026-11-30", &task.Rule.Date).Width(0).Grow(1).MinWidth(0)
-							iconButton(c.Key("date-presets"), "选择预设日期", pickerSymbol, 14, nil).Menu(func(m *ui.Menu) {
-								base := c.Now()
-								if loc := mobileScheduleLocation(task.Zone); loc != nil {
-									base = base.In(loc)
-								}
-								dayNames := []string{"今天", "明天", "后天"}
-								for offset := 0; offset < 7; offset++ {
-									day := base.AddDate(0, 0, offset)
-									iso := day.Format("2006-01-02")
-									label := iso
-									if offset < len(dayNames) {
-										label = dayNames[offset] + "（" + iso + "）"
+					formChoice("工作区", choiceName+" · "+a.deviceName(), func(m *ui.Menu) {
+						for _, ws := range a.model.Snapshot.Workspaces {
+							if !ws.Archived && ws.DeviceID == task.DeviceID {
+								menuChoice(m, ws.Name, task.WorkspaceID == ws.ID, func() {
+									if task.WorkspaceID != ws.ID {
+										task.WorkspaceID, task.HarnessID, task.Git = ws.ID, "", domain.GitChoice{}
+										newWorktreeSig.Set(false)
+										a.scheduleRunDefaults(&task)
+										a.loadGit(ws.ID)
+										bumpForm()
 									}
-									menuChoice(m, label, task.Rule.Date == iso, func() { task.Rule.Date = iso })
+								})
+							}
+						}
+					})
+				} else {
+					formRow("工作区", func() {
+						oneLine(a.workspace(task.WorkspaceID).Name+" · "+a.deviceName(), 15, mobilePalette.secondary).Style(s.MaxWidth(s.Percent(62)))
+					})
+				}
+			})
+			label("任务指令", 13, mobilePalette.secondary).Style(s.Padding(8, 0, 6, 0))
+			mobileTextArea(textSig, "提示词").Style(s.Height(82), s.Padding(9, 12), s.FontSize(mobileScaledSize(controlTextSize)), s.Radius(10))
+			mobileGroupHeading("运行时间")
+			ui.Dynamic(func() {
+				_ = formRev.Get()
+				_ = zoneReq.signal().Get()
+				c := ui.Current()
+				kinds := []struct{ id, label string }{{"once", "单次"}, {"daily", "每天"}, {"weekly", "每周"}, {"interval", "固定间隔"}}
+				for _, kind := range kinds {
+					if kind.id == task.Rule.Kind {
+						formChoice("频率", kind.label, func(m *ui.Menu) {
+							for _, choice := range kinds {
+								menuChoice(m, choice.label, choice.id == task.Rule.Kind, func() { task.Rule.Kind = choice.id; bumpForm() })
+							}
+						})
+					}
+				}
+				if task.Rule.Kind == "interval" {
+					formRow("间隔", func() {
+						ui.Row().Key("interval-row").Style(s.Width(s.Percent(58)), s.MaxWidth(245), s.MinWidth(0), s.Align(s.Center), s.Justify(s.End), s.Gap(4)).Children(func() {
+							formInput("间隔", "", amountSig).Style(s.Width(0), s.Grow(1), s.MinWidth(0))
+							presets := []int{5, 10, 15, 30, 60}
+							unitLabel := "分钟"
+							if hours {
+								presets = []int{1, 2, 4, 6, 12, 24}
+								unitLabel = "小时"
+							}
+							iconButton("选择预设间隔", pickerSymbol, 14, nil).Menu(func(m *ui.Menu) {
+								for _, preset := range presets {
+									val := strconv.Itoa(preset)
+									menuChoice(m, fmt.Sprintf("每 %d %s", preset, unitLabel), amount == val, func() { amount = val; amountSig.Set(val); bumpForm() })
 								}
 							})
 						})
 					})
-				}
-				if task.Rule.Kind == "weekly" {
-					ui.Row(c).Wrap().Gap(6).PaddingY(4).Children(func() {
-						for day, name := range []string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"} {
-							pressed := false
-							for _, selected := range task.Rule.Days {
-								pressed = pressed || time.Weekday(day) == selected
-							}
-							action(c.Key(day), name, func() {
-								if pressed {
-									for i, selected := range task.Rule.Days {
-										if selected == time.Weekday(day) {
-											task.Rule.Days = append(task.Rule.Days[:i], task.Rule.Days[i+1:]...)
-											break
+					unit := "分钟"
+					if hours {
+						unit = "小时"
+					}
+					formChoice("间隔单位", unit, func(m *ui.Menu) {
+						menuChoice(m, "分钟", !hours, func() { hours = false; bumpForm() })
+						menuChoice(m, "小时", hours, func() { hours = true; bumpForm() })
+					})
+				} else {
+					formRow("时间", func() {
+						ui.Row().Key("time-row").Style(s.Width(s.Percent(58)), s.MaxWidth(245), s.MinWidth(0), s.Align(s.Center), s.Justify(s.End), s.Gap(4)).Children(func() {
+							formInput("时间", "09:00", timeSig).Style(s.Width(0), s.Grow(1), s.MinWidth(0))
+							iconButton("选择预设时间", clockSymbol, 14, nil).Menu(func(m *ui.Menu) {
+								for _, preset := range []string{"00:00", "06:00", "08:00", "08:30", "09:00", "09:30", "10:00", "12:00", "14:00", "16:00", "18:00", "19:00", "20:00", "21:00", "22:00", "23:00"} {
+									menuChoice(m, preset, task.Rule.Time == preset, func() { task.Rule.Time = preset; timeSig.Set(preset); bumpForm() })
+								}
+							})
+						})
+					})
+					if task.Rule.Kind == "once" {
+						formRow("日期", func() {
+							ui.Row().Key("date-row").Style(s.Width(s.Percent(58)), s.MaxWidth(245), s.MinWidth(0), s.Align(s.Center), s.Justify(s.End), s.Gap(4)).Children(func() {
+								formInput("日期", "2026-11-30", dateSig).Style(s.Width(0), s.Grow(1), s.MinWidth(0))
+								iconButton("选择预设日期", pickerSymbol, 14, nil).Menu(func(m *ui.Menu) {
+									base := c.Now()
+									if loc := mobileScheduleLocation(task.Zone); loc != nil {
+										base = base.In(loc)
+									}
+									dayNames := []string{"今天", "明天", "后天"}
+									for offset := 0; offset < 7; offset++ {
+										day := base.AddDate(0, 0, offset)
+										iso := day.Format("2006-01-02")
+										label := iso
+										if offset < len(dayNames) {
+											label = dayNames[offset] + "（" + iso + "）"
 										}
+										menuChoice(m, label, task.Rule.Date == iso, func() { task.Rule.Date = iso; dateSig.Set(iso); bumpForm() })
 									}
-								} else {
-									task.Rule.Days = append(task.Rule.Days, time.Weekday(day))
-								}
-							}).Radius(8).AccessSelected(pressed).Background(palette(c).selected.Alpha(map[bool]float32{true: 1, false: 0}[pressed]))
-						}
-					})
-				}
-			}
-			if location := mobileScheduleLocation(task.Zone); location != nil {
-				mobileRow(c, "执行设备时区", "", location.String(), nil, nil)
-				if text := scheduleRunPreview(initial, rule(), c.Now(), location); text != "" {
-					mobileRow(c, "运行预览", text, "", nil, nil)
-				}
-			} else if task.Zone != "" {
-				mobileMessage(c, "执行设备未报告可用的时区名称")
-			} else {
-				zoneReq.status(c)
-				if zoneReq.err != "" {
-					action(c, "重试读取时区", loadZone).AlignSelf(ui.Start)
-				}
-			}
-			mobileGroupHeading(c, "执行配置")
-			branch := task.Git.Branch
-			if branch == "" {
-				branch = "工作区默认分支"
-			}
-			a.loadGit(task.WorkspaceID)
-			git := a.model.GitStatuses["workspace:"+task.WorkspaceID]
-			if git.Applicable || task.Git.Branch != "" || task.Git.NewWorktree {
-				formChoice(c, "分支", branch, func(menu *ui.Menu) {
-					menuChoice(menu, "工作区默认分支", task.Git.Branch == "", func() { task.Git.Branch = "" })
-					for _, choice := range git.Branches {
-						menuChoice(menu, choice, task.Git.Branch == choice, func() { task.Git.Branch = choice })
-					}
-				})
-				mobileToggle(c.Key("schedule-worktree"), "新建 worktree", &task.Git.NewWorktree, nil)
-			}
-			ready := a.model.SessionReadiness(domain.Session{WorkspaceID: task.WorkspaceID, HarnessID: task.HarnessID})
-			if len(ready.Harnesses) > 1 {
-				formChoice(c, "Agent", ready.Descriptor().Name, func(menu *ui.Menu) {
-					for _, harness := range ready.Harnesses {
-						if harness.State == domain.RuntimeReady {
-							menuChoice(menu, harness.Name, task.HarnessID == harness.ID, func() {
-								if task.HarnessID != harness.ID {
-									task.HarnessID = harness.ID
-									a.scheduleRunDefaults(&task)
-								}
+								})
 							})
+						})
+					}
+					if task.Rule.Kind == "weekly" {
+						ui.Row().Style(s.Wrap(true), s.Gap(6), s.Padding(4, 0, 4, 0)).Children(func() {
+							for day, name := range []string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"} {
+								day := day
+								pressed := false
+								for _, selected := range task.Rule.Days {
+									pressed = pressed || time.Weekday(day) == selected
+								}
+								bg := s.Transparent
+								if pressed {
+									bg = mobilePalette.selected
+								}
+								action(name, func() {
+									if pressed {
+										for i, selected := range task.Rule.Days {
+											if selected == time.Weekday(day) {
+												task.Rule.Days = append(task.Rule.Days[:i], task.Rule.Days[i+1:]...)
+												break
+											}
+										}
+									} else {
+										task.Rule.Days = append(task.Rule.Days, time.Weekday(day))
+									}
+									bumpForm()
+								}).Key(name).Style(s.Radius(8), s.Background(bg)).AccessSelected(pressed)
+							}
+						})
+					}
+				}
+				ui.Dynamic(func() {
+					_ = amountSig.Get()
+					_ = timeSig.Get()
+					_ = dateSig.Get()
+					if location := mobileScheduleLocation(task.Zone); location != nil {
+						mobileRow("执行设备时区", "", location.String(), nil, nil)
+						if text := scheduleRunPreview(initial, rule(), c.Now(), location); text != "" {
+							mobileRow("运行预览", text, "", nil, nil)
+						}
+					} else if task.Zone != "" {
+						mobileMessage("执行设备未报告可用的时区名称")
+					} else {
+						zoneReq.status()
+						if zoneReq.err != "" {
+							action("重试读取时区", loadZone).Style(s.AlignSelf(s.Start))
 						}
 					}
 				})
-			}
-			modelName := task.Config.Model
-			var efforts []string
-			for _, model := range ready.Models {
-				if model.ID == task.Config.Model {
-					modelName = model.Name
-					efforts = model.Efforts
+			})
+			mobileGroupHeading("执行配置")
+			ui.Dynamic(func() {
+				_ = formRev.Get()
+				_ = a.signals().devicesRev.Get()
+				branch := task.Git.Branch
+				if branch == "" {
+					branch = "工作区默认分支"
 				}
-			}
-			formChoice(c, "模型", modelName, func(menu *ui.Menu) {
-				for _, model := range ready.Models {
-					menuChoice(menu, model.Name, task.Config.Model == model.ID, func() {
-						task.Config.Model, task.Config.Effort, task.Config.Fast = model.ID, model.DefaultEffort, false
+				a.loadGit(task.WorkspaceID)
+				git := a.model.GitStatuses["workspace:"+task.WorkspaceID]
+				if git.Applicable || task.Git.Branch != "" || task.Git.NewWorktree {
+					formChoice("分支", branch, func(menu *ui.Menu) {
+						menuChoice(menu, "工作区默认分支", task.Git.Branch == "", func() { task.Git.Branch = ""; bumpForm() })
+						for _, choice := range git.Branches {
+							menuChoice(menu, choice, task.Git.Branch == choice, func() { task.Git.Branch = choice; bumpForm() })
+						}
+					})
+					mobileToggle("新建 worktree", newWorktreeSig, nil)
+				}
+				ready := a.model.SessionReadiness(domain.Session{WorkspaceID: task.WorkspaceID, HarnessID: task.HarnessID})
+				if len(ready.Harnesses) > 1 {
+					formChoice("Agent", ready.Descriptor().Name, func(menu *ui.Menu) {
+						for _, harness := range ready.Harnesses {
+							if harness.State == domain.RuntimeReady {
+								menuChoice(menu, harness.Name, task.HarnessID == harness.ID, func() {
+									if task.HarnessID != harness.ID {
+										task.HarnessID = harness.ID
+										a.scheduleRunDefaults(&task)
+										bumpForm()
+									}
+								})
+							}
+						}
 					})
 				}
-			})
-			if len(efforts) > 0 {
-				formChoice(c, "推理强度", task.Config.Effort, func(menu *ui.Menu) {
-					for _, effort := range efforts {
-						menuChoice(menu, effort, task.Config.Effort == effort, func() { task.Config.Effort = effort })
+				modelName := task.Config.Model
+				var efforts []string
+				for _, model := range ready.Models {
+					if model.ID == task.Config.Model {
+						modelName = model.Name
+						efforts = model.Efforts
+					}
+				}
+				formChoice("模型", modelName, func(menu *ui.Menu) {
+					for _, model := range ready.Models {
+						menuChoice(menu, model.Name, task.Config.Model == model.ID, func() {
+							task.Config.Model, task.Config.Effort, task.Config.Fast = model.ID, model.DefaultEffort, false
+							bumpForm()
+						})
 					}
 				})
-			}
-			permission := task.Config.Permission
-			for _, choice := range ready.PermissionChoices {
-				if choice.ID == permission {
-					permission = choice.Name
-					break
+				if len(efforts) > 0 {
+					formChoice("推理强度", task.Config.Effort, func(menu *ui.Menu) {
+						for _, effort := range efforts {
+							menuChoice(menu, effort, task.Config.Effort == effort, func() { task.Config.Effort = effort; bumpForm() })
+						}
+					})
 				}
-			}
-			formChoice(c, "权限", permission, func(menu *ui.Menu) {
+				permission := task.Config.Permission
 				for _, choice := range ready.PermissionChoices {
-					menuChoice(menu, choice.Name, task.Config.Permission == choice.ID, func() { task.Config.Permission = choice.ID })
+					if choice.ID == permission {
+						permission = choice.Name
+						break
+					}
 				}
+				formChoice("权限", permission, func(menu *ui.Menu) {
+					for _, choice := range ready.PermissionChoices {
+						menuChoice(menu, choice.Name, task.Config.Permission == choice.ID, func() { task.Config.Permission = choice.ID; bumpForm() })
+					}
+				})
 			})
-			req.status(c)
-
+			req.status()
 		})
 	})
 	loadZone()

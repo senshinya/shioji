@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
@@ -16,27 +17,39 @@ type mobileRecoveryState struct {
 	checkingSince time.Time
 	confirming    bool
 	message       string
+	retained      domain.Session
 }
 
-func (a *mobileApp) recoveryControls(c *ui.Context, parent *mygo.Window, s domain.Session, editor *mobileDraftEditor) {
+func (a *mobileApp) recoveryStateFor(key string) *mobileRecoveryState {
+	if a.recoveryStates == nil {
+		a.recoveryStates = make(map[string]*mobileRecoveryState)
+	}
+	st := a.recoveryStates[key]
+	if st == nil {
+		st = &mobileRecoveryState{}
+		a.recoveryStates[key] = st
+	}
+	return st
+}
+
+func (a *mobileApp) recoveryControls(parent *mygo.Window, s domain.Session, editor *mobileDraftEditor) {
+	c := ui.Current()
 	m := a.model
-	frame := ui.Column(c.Key("recovery-presence:" + s.ID)).FillWidth().Clip().Shrink(0)
-	retained := ui.Local(frame, "recovery", func() domain.Session { return domain.Session{} })
+	frame := ui.Column().Key("recovery-presence:"+s.ID).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
 	info := s.Recovery
 	canContinue := mobileCanContinueRecovery(s)
 	present := s.ID != "" && !s.ReadOnlyHistory() && (s.Status.NeedsRecovery() || canContinue)
-	state := ui.Local(c.Root(), "recovery:"+m.Snapshot.DeviceID+":"+s.ID+":"+s.ThreadID, func() mobileRecoveryState {
-		return mobileRecoveryState{}
-	})
+	state := a.recoveryStateFor(m.Snapshot.DeviceID + ":" + s.ID + ":" + s.ThreadID)
 	checking := !canContinue && s.Status.NeedsRecovery() && (info == nil || info.Phase == domain.RecoveryChecking)
 	busy := state.request.busy || state.confirming
-	checkingConnected := m.Connected || a.transientConnectionDeferred(c)
+	checkingConnected := m.Connected || a.transientConnectionDeferred()
 	if checking && checkingConnected && m.WorkerMinor >= 7 && !busy && state.request.err == "" {
 		if state.checkingSince.IsZero() {
 			state.checkingSince = c.Now()
 		}
 		if wait := state.checkingSince.Add(300 * time.Millisecond).Sub(c.Now()); wait > 0 {
-			c.After(wait)
+			cancel := c.After(wait, func() { a.bump(a.signals().composerRev, a.signals().detailRev) })
+			ui.OnCleanup(cancel)
 			present = false
 		}
 	} else {
@@ -44,22 +57,22 @@ func (a *mobileApp) recoveryControls(c *ui.Context, parent *mygo.Window, s domai
 	}
 
 	if present {
-		*retained = s
+		state.retained = s
 	}
-	mobilePanelPresence(c, frame, present, 240*time.Millisecond, func(c *ui.Context) {
-		s := *retained
+	mobilePanelPresence(frame, present, 240*time.Millisecond, func() {
+		s := state.retained
 		if s.ID == "" {
 			return
 		}
-		mode := c.Key("checking")
+		mode := "checking"
 		switch {
 		case mobileCanContinueRecovery(s):
-			mode = c.Key("continue")
+			mode = "continue"
 		case s.Recovery != nil && s.Recovery.Phase != domain.RecoveryChecking:
-			mode = c.Key("blocked")
+			mode = "blocked"
 		}
-		ui.Column(mode).FillWidth().Transition(mobileFeedbackFade(mobileReplyFade)).Children(func() {
-			a.recoveryPanel(mode, parent, s, editor, state)
+		ui.Column().Key(mode).Style(style.Width(style.Fill), mobileFeedbackFade(mobileReplyFade)).Children(func() {
+			a.recoveryPanel(parent, s, editor, state)
 		})
 	})
 }
@@ -69,20 +82,20 @@ func mobileCanContinueRecovery(s domain.Session) bool {
 		(s.Status == domain.ExecutionInterrupted || s.Status == domain.ExecutionAbandoned || s.Status == domain.ExecutionFailed)
 }
 
-func (a *mobileApp) recoveryPanel(c *ui.Context, parent *mygo.Window, s domain.Session, editor *mobileDraftEditor, state *mobileRecoveryState) {
+func (a *mobileApp) recoveryPanel(parent *mygo.Window, s domain.Session, editor *mobileDraftEditor, state *mobileRecoveryState) {
 	m := a.model
 	info := s.Recovery
 	canContinue := mobileCanContinueRecovery(s)
 	checking := !canContinue && s.Status.NeedsRecovery() && (info == nil || info.Phase == domain.RecoveryChecking)
 	busy := state.request.busy || state.confirming
-	p := palette(c)
+	p := mobilePalette
 	connected := m.Connected && m.ConnectionEpoch != "" && m.WorkerMinor >= 7
-	recovering := a.connectionPresentation(c).recovering()
+	recovering := a.connectionPresentation().recovering()
 	historyReady := m.Details[s.ID].HasLoadedHistory()
 	draftReady := !busy && a.draftPage == nil && historyReady &&
 		!m.HasPendingInputForSession("") && m.ActiveQueueEdit(s.ID).ID == "" && !editor.pending()
 	openDraft := func() { a.prepareRecoveryDraft(parent, s, editor) }
-	mobileInlinePanel(c.Key("recovery-panel")).PaddingX(panelInset).Gap(panelContentGap).Children(func() {
+	mobileInlinePanel().Key("recovery-panel").Style(style.Padding(0, panelInset, 0, panelInset), style.Gap(panelContentGap)).Children(func() {
 		if canContinue {
 			title := "上次回复未完成"
 			if s.Status == domain.ExecutionInterrupted {
@@ -91,24 +104,25 @@ func (a *mobileApp) recoveryPanel(c *ui.Context, parent *mygo.Window, s domain.S
 			ready := m.SessionReadiness(s)
 			continueDisabled := !connected || busy || !historyReady || ready.State != domain.RuntimeReady ||
 				!ready.Capabilities.Continue || m.HasPendingInputForSession(s.ID) || s.ContextChanged
-			ui.Row(c).Wrap().MinHeight(mobileTapSize(c)).Gap(2).AlignItems(ui.Center).Children(func() {
-				recoveryHeading(c, title, false)
-				action(c.Key("continue"), "继续原会话", func() {
+			ui.Row().Style(style.Wrap(true), style.MinHeight(mobileTapSize()), style.Gap(2), style.Align(style.Center)).Children(func() {
+				recoveryHeading(title, false)
+				action("继续原会话", func() {
 					if _, ok := a.mobileRecoverySource(parent, s); !ok {
 						return
 					}
 					in, err := m.BeginContinuationInSession(s.ID)
 					if err != nil {
 						state.request.err = err.Error()
+						state.request.bump()
 						return
 					}
 					a.deliverSubmission(in, "session.submit", "")
-				}).PaddingX(4).KeepFocus().Disabled(continueDisabled)
-				iconButton(c.Key("recovery-more"), "更多恢复操作", moreSymbol, 17, nil).KeepFocus().
+				}).Key("recovery-continue").Style(style.Padding(0, 4, 0, 4)).KeepFocus().Disabled(continueDisabled)
+				iconButton("更多恢复操作", moreSymbol, 17, nil).Key("recovery-more").KeepFocus().
 					Menu(func(menu *ui.Menu) {
-						if menu.Item("在新会话接续").Disabled(!draftReady).Chosen() {
+						menu.Item("在新会话接续").Disabled(!draftReady).OnClick(func() {
 							openDraft()
-						}
+						})
 					})
 			})
 			if continueDisabled && !busy {
@@ -131,10 +145,10 @@ func (a *mobileApp) recoveryPanel(c *ui.Context, parent *mygo.Window, s domain.S
 					reason = "当前 Agent 不支持直接续跑，可在新会话接续"
 				}
 				if reason != "" {
-					ui.Row(c.Key("continue-hint")).Wrap().Gap(6).Padding(0, 0, 4, 21).AlignItems(ui.Center).Children(func() {
-						label(c, reason, captionTextSize, p.secondary).Grow(1).MinWidth(0)
+					ui.Row().Key("continue-hint").Style(style.Wrap(true), style.Gap(6), style.Padding(0, 0, 4, 21), style.Align(style.Center)).Children(func() {
+						label(reason, captionTextSize, p.secondary).Style(style.Grow(1), style.MinWidth(0))
 						if draftReady {
-							action(c.Key("fallback-draft"), "新会话接续", openDraft).PaddingX(4)
+							action("新会话接续", openDraft).Key("recovery-new-session").Style(style.Padding(0, 4, 0, 4))
 						}
 					})
 				}
@@ -144,51 +158,51 @@ func (a *mobileApp) recoveryPanel(c *ui.Context, parent *mygo.Window, s domain.S
 			if !connected && !recovering {
 				title = "连接设备后自动恢复会话"
 			}
-			ui.Row(c).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Children(func() { recoveryHeading(c, title, connected && !recovering) })
+			ui.Row().Style(style.MinHeight(mobileTapSize()), style.Align(style.Center)).Children(func() { recoveryHeading(title, connected && !recovering) })
 		} else {
 			title := "暂时无法继续"
 			if s.Status == domain.ExecutionAbandoned {
 				title = "原会话暂时无法恢复"
 			}
-			ui.Row(c).Padding(6, 0, 0).AlignItems(ui.Center).Children(func() { recoveryHeading(c, title, false) })
+			ui.Row().Style(style.Padding(6, 0, 0), style.Align(style.Center)).Children(func() { recoveryHeading(title, false) })
 			message := state.message
 			if message == "" && info != nil {
 				message = info.Message
 			}
 			if message != "" {
-				label(c, message, captionTextSize, p.secondary).Padding(0, 0, 0, 21)
+				label(message, captionTextSize, p.secondary).Style(style.Padding(0, 0, 0, 21))
 			}
-			ui.Row(c).Wrap().GapX(4).Children(func() {
-				action(c.Key("retry"), "重试恢复", func() {
+			ui.Row().Style(style.Wrap(true), style.GapX(4)).Children(func() {
+				action("重试恢复", func() {
 					a.reconcileMobileSession(parent, s, state, "check")
-				}).KeepFocus().Disabled(!connected || busy)
+				}).Key("recovery-retry").KeepFocus().Disabled(!connected || busy)
 				if info != nil && len(info.Tasks) != 0 {
-					action(c.Key("details"), "查看处理方法", func() { a.openRecoveryDetails(parent, s) }).Disabled(busy)
+					action("查看处理方法", func() { a.openRecoveryDetails(parent, s) }).Key("recovery-details").Disabled(busy)
 				}
 				if info != nil && info.CanEnd && !info.NeedsStop && s.Status == domain.ExecutionUnknown {
-					action(c.Key("end"), "结束旧轮记录…", func() {
+					action("结束旧轮记录…", func() {
 						a.confirmEndOldTurn(parent, s, state)
-					}).Disabled(!connected || busy)
+					}).Key("recovery-end-turn").Disabled(!connected || busy)
 				}
 				if s.Status == domain.ExecutionAbandoned {
-					action(c.Key("new-draft"), "在新会话接续", openDraft).Disabled(!draftReady)
+					action("在新会话接续", openDraft).Key("recovery-abandoned-new").Disabled(!draftReady)
 				}
 			})
 		}
 		if state.request.err != "" || state.request.busy && !checking {
-			state.request.status(c)
+			state.request.status()
 		}
 	})
 }
 
-func recoveryHeading(c *ui.Context, title string, checking bool) {
-	p := palette(c)
-	ui.Row(c).Grow(1).MinWidth(0).Gap(6).AlignItems(ui.Baseline).Children(func() {
-		font := mobileStatusFont(c, captionTextSize)
-		transcriptSymbol(c, refreshSymbol, title, font, 15, p.secondary)
-		text := label(c, title, captionTextSize, p.ink).Font(font.Family).FixedLineHeight(mobileStatusLineHeight(font)).Shrink(1).MinWidth(0)
+func recoveryHeading(title string, checking bool) {
+	p := mobilePalette
+	ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(6), style.Align(style.Baseline)).Children(func() {
+		font := mobileStatusFont(captionTextSize)
+		transcriptSymbol(refreshSymbol, title, font, 15, p.secondary)
+		text := label(title, captionTextSize, p.ink).Style(style.Font(font.Family), style.FixedLineHeight(mobileStatusLineHeight(font)), style.Shrink(1), style.MinWidth(0))
 		if checking {
-			mobileShimmeredText(c, text)
+			mobileShimmeredText(text)
 		}
 	})
 }
@@ -281,18 +295,18 @@ func (a *mobileApp) openRecoveryDetails(parent *mygo.Window, source domain.Sessi
 	if _, ok := a.mobileRecoverySource(parent, source); !ok {
 		return
 	}
-	w := a.page("恢复详情", func(c *ui.Context) {
-		mobilePageBody(c, func() {
+	w := a.page("恢复详情", func() {
+		mobilePageBody(func() {
 			s := a.sessionByID(source.ID)
-			mobilePageContext(c, s.Title, a.deviceName())
+			mobilePageContext(s.Title, a.deviceName())
 			if info := s.Recovery; info != nil {
 				if info.Message != "" {
-					mobileMessage(c, info.Message)
+					mobileMessage(info.Message)
 				}
-				for _, task := range info.Tasks {
+				for i, task := range info.Tasks {
 					if task.Command != "" {
-						label(c.Key(task.ID), task.Command, captionTextSize, palette(c).secondary).
-							Font("monospace").Selectable().Padding(5, 0)
+						label(task.Command, captionTextSize, mobilePalette.secondary).Key(i).
+							Style(style.Font("monospace"), style.Padding(5, 0)).Selectable()
 					}
 				}
 			}

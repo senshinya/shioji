@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -136,7 +137,7 @@ func mobileNonExecutionLabel(kind string) string {
 	}
 }
 
-func mobileSystemNoticeTone(level string, p colors) ui.Color {
+func mobileSystemNoticeTone(level string, p colors) s.Color {
 	switch level {
 	case "error":
 		return p.danger
@@ -156,13 +157,13 @@ func mobileIsBoundarySystemNotice(category string) bool {
 	}
 }
 
-func (a *mobileApp) mobileSystemNoticeItem(c *ui.Context, item domain.Item) {
+func (a *mobileApp) mobileSystemNoticeItem(item domain.Item) {
+	c := ui.Current()
 	notice := item.SystemNotice
 	if notice == nil {
 		return
 	}
-	p := palette(c)
-	tone := mobileSystemNoticeTone(notice.Level, p)
+	tone := mobileSystemNoticeTone(notice.Level, mobilePalette)
 	title := strings.TrimSpace(notice.Title)
 	if title == "" {
 		title = strings.TrimSpace(item.Name)
@@ -191,33 +192,34 @@ func (a *mobileApp) mobileSystemNoticeItem(c *ui.Context, item domain.Item) {
 		symbol = keySymbol
 	}
 	boundary := mobileIsBoundarySystemNotice(notice.Category)
-	fade := mobileFeedbackFade(160 * time.Millisecond)
-	if c.Preferences().ReduceMotion {
-		fade = ui.ElementTransition{}
-	}
-	font := ui.Font{Family: c.Theme().Font, Size: mobileToolTextSize * c.Preferences().TextScale, Weight: 500}
+	prefs := ui.Untrack(c.Preferences)
+	font := ui.Font{Family: ui.Untrack(c.Theme).Font, Size: mobileToolTextSize * prefs.TextScale, Weight: 500}
 
-	ui.Column(c.Key("system-notice:"+item.ID)).FillWidth().Gap(4).Padding(6, 0).Transition(fade).Label(title).Children(func() {
+	col := ui.Column().Key("system-notice:"+item.ID).Style(s.Width(s.Fill), s.Gap(4), s.Padding(6, 0)).Label(title)
+	if !prefs.ReduceMotion {
+		col.Style(mobileFeedbackFade(160 * time.Millisecond))
+	}
+	col.Children(func() {
 		if boundary {
 			lineHeight := mobileStatusLineHeight(font)
-			ui.Row(c.Key("header")).FillWidth().MinHeight(lineHeight).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Column(c.Key("rule-left")).Grow(1).MinWidth(16).Height(1).Background(p.line)
-				ui.Row(c.Key("content")).MinWidth(0).Shrink(1).Gap(6).AlignItems(ui.Baseline).Children(func() {
-					transcriptSymbol(c.Key("icon"), symbol, title, font, 12, tone)
-					oneLine(c.Key("title"), title, mobileToolTextSize, tone).FontWeight(500).FixedLineHeight(lineHeight).MinWidth(0).Shrink(1)
+			ui.Row().Key("header").Style(s.Width(s.Fill), s.MinHeight(lineHeight), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Column().Key("rule-left").Style(s.Grow(1), s.MinWidth(16), s.Height(1), s.Background(mobilePalette.line))
+				ui.Row().Key("content").Style(s.MinWidth(0), s.Shrink(1), s.Gap(6), s.Align(s.Baseline)).Children(func() {
+					transcriptSymbol(symbol, title, font, 12, tone)
+					oneLine(title, mobileToolTextSize, tone).Style(s.FontWeight(500), s.FixedLineHeight(lineHeight), s.MinWidth(0), s.Shrink(1))
 					if delta != "" {
-						oneLine(c.Key("delta"), delta, mobileToolTextSize, p.secondary).FontFeatures("tnum").FixedLineHeight(lineHeight).Shrink(0)
+						oneLine(delta, mobileToolTextSize, mobilePalette.secondary).Style(s.FontFeatures("tnum"), s.FixedLineHeight(lineHeight), s.NoShrink(true))
 					}
 					if trigger != "" {
-						oneLine(c.Key("trigger"), trigger, mobileToolTextSize, p.secondary).FixedLineHeight(lineHeight).Shrink(0)
+						oneLine(trigger, mobileToolTextSize, mobilePalette.secondary).Style(s.FixedLineHeight(lineHeight), s.NoShrink(true))
 					}
 				})
-				ui.Column(c.Key("rule-right")).Grow(1).MinWidth(16).Height(1).Background(p.line)
+				ui.Column().Key("rule-right").Style(s.Grow(1), s.MinWidth(16), s.Height(1), s.Background(mobilePalette.line))
 			})
 		} else {
-			ui.Row(c.Key("header")).FillWidth().Gap(6).AlignItems(ui.Start).Children(func() {
-				alignedSymbol(c.Key("icon"), symbol, title, font, 14, tone)
-				label(c.Key("title"), title, mobileToolTextSize, tone).FontWeight(500).MinWidth(0).Grow(1).Selectable()
+			ui.Row().Key("header").Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Start)).Children(func() {
+				alignedSymbol(symbol, title, font, 14, tone)
+				label(title, mobileToolTextSize, tone).Style(s.FontWeight(500), s.MinWidth(0), s.Grow(1)).Selectable()
 			})
 		}
 		detail := strings.TrimSpace(notice.Detail)
@@ -226,23 +228,23 @@ func (a *mobileApp) mobileSystemNoticeItem(c *ui.Context, item domain.Item) {
 		}
 		if detail != "" {
 			if boundary {
-				ui.Row(c.Key("detail-row")).FillWidth().Justify(ui.Center).Children(func() {
-					label(c.Key("detail"), detail, captionTextSize, p.secondary).TextAlign(ui.Center).Selectable()
+				ui.Row().Key("detail-row").Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
+					label(detail, captionTextSize, mobilePalette.secondary).Style(s.TextAlign(s.Center)).Selectable()
 				})
 			} else {
-				label(c.Key("detail"), detail, captionTextSize, p.secondary).Padding(0, 0, 0, 22).Selectable()
+				label(detail, captionTextSize, mobilePalette.secondary).Style(s.Padding(0, 0, 0, 22)).Selectable()
 			}
 		}
 		if actionURL != "" {
-			actionRow := ui.Row(c.Key("action-row")).FillWidth().AlignItems(ui.Center)
+			actionRow := ui.Row().Key("action-row").Style(s.Width(s.Fill), s.Align(s.Center))
 			if boundary {
-				actionRow.Padding(2, 0, 0, 0).Justify(ui.Center)
+				actionRow.Style(s.Padding(2, 0, 0, 0), s.Justify(s.Center))
 			} else {
-				actionRow.Padding(2, 0, 0, 22)
+				actionRow.Style(s.Padding(2, 0, 0, 22))
 			}
 			actionRow.Children(func() {
-				action(c.Key("open-url"), actionLabel, func() { mobileOpenExternalURL(actionURL) }).
-					MinHeight(34).Padding(4, 10).Radius(8).Background(p.inset)
+				action(actionLabel, func() { mobileOpenExternalURL(actionURL) }).
+					Style(s.MinHeight(34), s.Padding(4, 10), s.Radius(8), s.Background(mobilePalette.inset))
 			})
 		}
 	})
@@ -251,31 +253,32 @@ func (a *mobileApp) mobileSystemNoticeItem(c *ui.Context, item domain.Item) {
 var (
 	turnInterruptedSymbol = mobileToolTimelineSymbol(conversationui.TurnInterruptedIconPath)
 	turnStopWarningSymbol = mobileToolTimelineSymbol(conversationui.TurnStopWarningIconPath)
+	failureDangerBorder   = s.LightDark(lightColors.danger.Alpha(0.28), darkColors.danger.Alpha(0.28))
+	failureWarningBorder  = s.LightDark(lightColors.warning.Alpha(0.28), darkColors.warning.Alpha(0.28))
 )
 
-func mobileTurnStopNotice(c *ui.Context, turn domain.Turn) {
-	p := palette(c)
+func mobileTurnStopNotice(turn domain.Turn) {
 	interrupted := turn.Status == domain.ExecutionInterrupted
-	ink, icon := p.warning, turnStopWarningSymbol
+	ink, icon := mobilePalette.warning, turnStopWarningSymbol
 	if interrupted {
-		ink, icon = p.secondary, turnInterruptedSymbol
+		ink, icon = mobilePalette.secondary, turnInterruptedSymbol
 	}
-	font := mobileStatusFont(c, captionTextSize)
+	font := mobileStatusFont(captionTextSize)
 	lineHeight := mobileStatusLineHeight(font)
-	ui.Row(c).FillWidth().MinHeight(lineHeight).Gap(7).AlignItems(ui.Baseline).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.MinHeight(lineHeight), s.Gap(7), s.Align(s.Baseline)).Children(func() {
 		if interrupted {
-			ui.Column(c).MinWidth(8).Grow(1).Height(1).AlignSelf(ui.Center).Background(p.line)
+			ui.Column().Style(s.MinWidth(8), s.Grow(1), s.Height(1), s.AlignSelf(s.Center), s.Background(mobilePalette.line))
 		}
-		ui.Row(c).MinWidth(0).Shrink(1).Gap(6).AlignItems(ui.Baseline).Children(func() {
-			transcriptSymbol(c, icon, turn.StopReason, font, 14, ink)
+		ui.Row().Style(s.MinWidth(0), s.Shrink(1), s.Gap(6), s.Align(s.Baseline)).Children(func() {
+			transcriptSymbol(icon, turn.StopReason, font, 14, ink)
 			if interrupted {
-				oneLine(c, conversationui.TurnInterruptedLabel, captionTextSize, ink).Shrink(0)
-				oneLine(c, "·", captionTextSize, ink).Shrink(0)
+				oneLine(conversationui.TurnInterruptedLabel, captionTextSize, ink).Style(s.NoShrink(true))
+				oneLine("·", captionTextSize, ink).Style(s.NoShrink(true))
 			}
-			label(c, turn.StopReason, captionTextSize, ink).FixedLineHeight(lineHeight).MinWidth(0).Shrink(1).Selectable()
+			label(turn.StopReason, captionTextSize, ink).Style(s.FixedLineHeight(lineHeight), s.MinWidth(0), s.Shrink(1)).Selectable()
 		})
 		if interrupted {
-			ui.Column(c).MinWidth(8).Grow(1).Height(1).AlignSelf(ui.Center).Background(p.line)
+			ui.Column().Style(s.MinWidth(8), s.Grow(1), s.Height(1), s.AlignSelf(s.Center), s.Background(mobilePalette.line))
 		}
 	})
 }
@@ -288,120 +291,157 @@ type mobileRetryCountdownAnchor struct {
 	deadline    time.Time
 }
 
-func mobileTurnRetryBanner(c *ui.Context, retry *domain.TurnRetry) {
+var mobileRetryAnchors = map[string]mobileRetryCountdownAnchor{}
+
+func mobileTurnRetryBanner(retry *domain.TurnRetry) {
+	c := ui.Current()
 	if retry == nil {
 		return
 	}
-	p := palette(c)
 	prefix := fmt.Sprintf("第 %d 次重试", max(1, retry.Attempt))
 	if retry.MaxAttempts > 0 {
 		prefix = fmt.Sprintf("第 %d/%d 次重试", max(1, retry.Attempt), retry.MaxAttempts)
 	}
-	banner := ui.Row(c.Key("turn-retry")).FillWidth().Gap(6).Padding(6, 10).Radius(panelRadius).
-		Background(p.panel).Border(1, p.line).AlignItems(ui.Center).Transition(mobilePanelTransition)
+	banner := ui.Row().Key("turn-retry").Style(
+		s.Width(s.Fill),
+		s.Gap(6),
+		s.Padding(6, 10),
+		s.Radius(panelRadius),
+		s.Background(mobilePalette.panel),
+		s.BorderWidth(1),
+		s.BorderColor(mobilePalette.line),
+		s.Align(s.Center),
+		mobilePanelStyle,
+	)
 	var deadline time.Time
 	hasCountdown := false
 	if retry.RetryAt != nil && !retry.RetryAt.IsZero() {
 		deadline = *retry.RetryAt
 		hasCountdown = true
 	} else if retry.DelayMS > 0 {
-		anchor := ui.Local(banner, "retry-deadline", func() mobileRetryCountdownAnchor { return mobileRetryCountdownAnchor{} })
-		if anchor.deadline.IsZero() || anchor.attempt != retry.Attempt || anchor.maxAttempts != retry.MaxAttempts ||
-			anchor.delayMS != retry.DelayMS || anchor.reason != retry.Reason {
-			*anchor = mobileRetryCountdownAnchor{
+		anchorKey := fmt.Sprintf("%d:%d:%d:%s", retry.Attempt, retry.MaxAttempts, retry.DelayMS, retry.Reason)
+		anchor, ok := mobileRetryAnchors[anchorKey]
+		if !ok || anchor.deadline.IsZero() {
+			if len(mobileRetryAnchors) > 32 {
+				clear(mobileRetryAnchors)
+			}
+			anchor = mobileRetryCountdownAnchor{
 				attempt:     retry.Attempt,
 				maxAttempts: retry.MaxAttempts,
 				delayMS:     retry.DelayMS,
 				reason:      retry.Reason,
 				deadline:    c.Now().Add(time.Duration(retry.DelayMS) * time.Millisecond),
 			}
+			mobileRetryAnchors[anchorKey] = anchor
 		}
 		deadline = anchor.deadline
 		hasCountdown = true
 	}
 	reason := strings.TrimSpace(retry.Reason)
 	banner.Children(func() {
-		ui.Icon(c.Key("icon"), refreshSymbol).Size(12, 12).TextColor(p.warning).Shrink(0).PassThrough()
-		ui.Row(c.Key("summary")).Grow(1).MinWidth(0).AlignItems(ui.Baseline).Wrap().Children(func() {
+		ui.Icon(refreshSymbol).Key("icon").Style(s.Width(12), s.Height(12), s.TextColor(mobilePalette.warning), s.NoShrink(true)).PassThrough(true)
+		ui.Row().Key("summary").Style(s.Grow(1), s.MinWidth(0), s.Align(s.Baseline), s.Wrap(true)).Children(func() {
 			textPrefix := prefix
 			if hasCountdown {
 				textPrefix += " · "
 			}
-			label(c.Key("prefix"), textPrefix, captionTextSize, p.warning).FontFeatures("tnum").Shrink(0)
+			label(textPrefix, captionTextSize, mobilePalette.warning).Style(s.FontFeatures("tnum"), s.NoShrink(true))
 			if hasCountdown {
-				mobileLiveClock(c.Key("countdown"), mobileStatusFont(c, captionTextSize), p.warning, false, func(now time.Time) (string, time.Duration) {
+				mobileLiveClock(mobileStatusFont(captionTextSize), mobilePalette.warning, false, func(now time.Time) (string, time.Duration) {
 					return mobileFormatRetryCountdown(deadline.Sub(now))
 				})
 			}
 			if reason != "" {
-				label(c.Key("reason"), " · "+reason, captionTextSize, p.warning).Grow(1).MinWidth(0)
+				label(" · "+reason, captionTextSize, mobilePalette.warning).Style(s.Grow(1), s.MinWidth(0))
 			}
 		})
 	})
 }
 
-func mobileTurnFailureCard(c *ui.Context, failure *domain.TurnFailure) {
+func mobileTurnFailureCard(failure *domain.TurnFailure) {
 	if failure == nil {
 		return
 	}
-	p := palette(c)
-	tone := p.danger
+	tone := mobilePalette.danger
+	borderTone := failureDangerBorder
 	switch failure.Class {
 	case "usage_limit", "billing_error", "blocking_limit", "rate_limit", "rapid_refill_breaker", "overloaded", "safety_verification", "budget_exhausted", "max_turns":
-		tone = p.warning
+		tone = mobilePalette.warning
+		borderTone = failureWarningBorder
 	}
 	verifyURL := mobileSafeExternalURL(failure.VerificationURL)
-	ui.Column(c.Key("turn-failure")).FillWidth().Gap(6).Padding(panelInset).Radius(panelRadius).
-		Background(p.panel).Border(1, tone.Alpha(0.28)).Transition(mobilePanelTransition).Children(func() {
-		ui.Row(c.Key("header")).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-			ui.Icon(c.Key("icon"), infoSymbol).Size(14, 14).TextColor(tone).Shrink(0).PassThrough()
-			oneLine(c.Key("title"), mobileFailureClassLabel(failure.Class), controlTextSize-1, tone).FontWeight(600).Shrink(1)
+	ui.Column().Key("turn-failure").Style(
+		s.Width(s.Fill),
+		s.Gap(6),
+		s.Padding(panelInset),
+		s.Radius(panelRadius),
+		s.Background(mobilePalette.panel),
+		s.BorderWidth(1),
+		s.BorderColor(borderTone),
+		mobilePanelStyle,
+	).Children(func() {
+		ui.Row().Key("header").Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Icon(infoSymbol).Key("icon").Style(s.Width(14), s.Height(14), s.TextColor(tone), s.NoShrink(true)).PassThrough(true)
+			oneLine(mobileFailureClassLabel(failure.Class), controlTextSize-1, tone).Style(s.FontWeight(600), s.Shrink(1))
 			if code := strings.TrimSpace(failure.Code); code != "" {
-				ui.Row(c.Key("code")).Padding(2, 6).Radius(6).Background(p.inset).Children(func() {
-					oneLine(c.Key("code-text"), code, mobileToolTextSize, p.secondary).Font("Menlo")
+				ui.Row().Key("code").Style(s.Padding(2, 6), s.Radius(6), s.Background(mobilePalette.inset)).Children(func() {
+					oneLine(code, mobileToolTextSize, mobilePalette.secondary).Style(s.Font("Menlo"))
 				})
 			}
 		})
 		if detail := strings.TrimSpace(failure.Detail); detail != "" {
-			label(c.Key("detail"), detail, captionTextSize, p.secondary).Selectable()
+			label(detail, captionTextSize, mobilePalette.secondary).Selectable()
 		}
 		if verifyURL != "" {
-			ui.Row(c.Key("verify-row")).AlignItems(ui.Center).Children(func() {
-				filledAction(c.Key("verify-link"), "前往验证", p.ink, p.canvas, func() {
+			ui.Row().Key("verify-row").Style(s.Align(s.Center)).Children(func() {
+				filledAction("前往验证", mobilePalette.ink, mobilePalette.canvas, func() {
 					mobileOpenExternalURL(verifyURL)
-				}).MinHeight(36).Padding(6, 12).Radius(8)
+				}).Style(s.MinHeight(36), s.Padding(6, 12), s.Radius(8))
 			})
 		}
 	})
 }
 
-func (a *mobileApp) mobileAutoApprovalReviewCard(c *ui.Context, item domain.Item) {
+var mobileAutoReviewExpanded = map[string]*ui.Signal[bool]{}
+
+func mobileAutoReviewSignal(id string) *ui.Signal[bool] {
+	sig := mobileAutoReviewExpanded[id]
+	if sig == nil {
+		if len(mobileAutoReviewExpanded) > 256 {
+			clear(mobileAutoReviewExpanded)
+		}
+		sig = ui.NewSignal(false)
+		mobileAutoReviewExpanded[id] = sig
+	}
+	return sig
+}
+
+func (a *mobileApp) mobileAutoApprovalReviewCard(item domain.Item) {
 	review := item.AutoApprovalReview
 	if review == nil {
 		return
 	}
-	p := palette(c)
-	expanded := ui.Local(c.Root(), "auto-review:"+item.ID, func() bool { return false })
+	expandedSig := mobileAutoReviewSignal(item.ID)
 
-	statusLabel, statusColor := "自动审查中", p.secondary
+	statusLabel, statusColor := "自动审查中", mobilePalette.secondary
 	switch review.Status {
 	case "approved":
-		statusLabel, statusColor = "自动放行", p.active
+		statusLabel, statusColor = "自动放行", mobilePalette.active
 	case "blocked":
-		statusLabel, statusColor = "已拦截", p.warning
+		statusLabel, statusColor = "已拦截", mobilePalette.warning
 	case "aborted":
-		statusLabel, statusColor = "已中止", p.secondary
+		statusLabel, statusColor = "已中止", mobilePalette.secondary
 	case "failed":
-		statusLabel, statusColor = "审查失败", p.danger
+		statusLabel, statusColor = "审查失败", mobilePalette.danger
 	}
-	riskLabel, riskColor := "", p.secondary
+	riskLabel, riskColor := "", mobilePalette.secondary
 	switch review.Risk {
 	case "low":
-		riskLabel, riskColor = "低风险", p.active
+		riskLabel, riskColor = "低风险", mobilePalette.active
 	case "medium":
-		riskLabel, riskColor = "中风险", p.warning
+		riskLabel, riskColor = "中风险", mobilePalette.warning
 	case "high":
-		riskLabel, riskColor = "高风险", p.danger
+		riskLabel, riskColor = "高风险", mobilePalette.danger
 	}
 	rationale := strings.TrimSpace(review.Rationale)
 	if rationale == "" && item.Text != "" && item.Text != review.Action {
@@ -415,36 +455,46 @@ func (a *mobileApp) mobileAutoApprovalReviewCard(c *ui.Context, item domain.Item
 		title = "自动审批审查"
 	}
 
-	ui.Column(c.Key("auto-approval-review")).FillWidth().Gap(6).Padding(panelInset).Radius(panelRadius).
-		Background(p.panel).Border(1, p.line).Transition(mobilePanelTransition).Children(func() {
-		ui.Row(c.Key("header")).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-			ui.Icon(c.Key("shield"), permissionSymbol).Size(14, 14).TextColor(statusColor).Shrink(0).PassThrough()
-			oneLine(c.Key("title"), title, captionTextSize, p.ink).FontWeight(500).Grow(1).MinWidth(0)
+	ui.Column().Key("auto-approval-review").Style(
+		s.Width(s.Fill),
+		s.Gap(6),
+		s.Padding(panelInset),
+		s.Radius(panelRadius),
+		s.Background(mobilePalette.panel),
+		s.BorderWidth(1),
+		s.BorderColor(mobilePalette.line),
+		mobilePanelStyle,
+	).Children(func() {
+		ui.Row().Key("header").Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Icon(permissionSymbol).Key("shield").Style(s.Width(14), s.Height(14), s.TextColor(statusColor), s.NoShrink(true)).PassThrough(true)
+			oneLine(title, captionTextSize, mobilePalette.ink).Style(s.FontWeight(500), s.Grow(1), s.MinWidth(0))
 			if riskLabel != "" {
-				ui.Row(c.Key("risk")).Padding(2, 6).Radius(6).Background(p.inset).Children(func() {
-					oneLine(c.Key("risk-text"), riskLabel, mobileToolTextSize, riskColor).FontWeight(500)
+				ui.Row().Key("risk").Style(s.Padding(2, 6), s.Radius(6), s.Background(mobilePalette.inset)).Children(func() {
+					oneLine(riskLabel, mobileToolTextSize, riskColor).Style(s.FontWeight(500))
 				})
 			}
-			ui.Row(c.Key("decision")).Padding(2, 6).Radius(6).Background(p.inset).Children(func() {
-				oneLine(c.Key("decision-text"), statusLabel, mobileToolTextSize, statusColor).FontWeight(600)
+			ui.Row().Key("decision").Style(s.Padding(2, 6), s.Radius(6), s.Background(mobilePalette.inset)).Children(func() {
+				oneLine(statusLabel, mobileToolTextSize, statusColor).Style(s.FontWeight(600))
 			})
 		})
 		if auth := strings.TrimSpace(review.Authorization); auth != "" {
-			label(c.Key("auth"), "范围："+auth, mobileToolTextSize, p.secondary).Selectable()
+			label("范围："+auth, mobileToolTextSize, mobilePalette.secondary).Selectable()
 		}
 		if rationale != "" {
-			chevron := rightSymbol
-			if *expanded {
-				chevron = downSymbol
-			}
-			font := mobileStatusFont(c, mobileToolTextSize)
-			mobileButton(c.Key("toggle-rationale"), "查看审查依据", func() { *expanded = !*expanded }).
-				MinHeight(34).AlignSelf(ui.Start).AlignItems(ui.Center).Gap(4).KeepFocus().Children(func() {
-				oneLine(c.Key("label"), "审查依据", mobileToolTextSize, p.secondary)
-				transcriptSymbol(c.Key("chevron"), chevron, "审查依据", font, 11, p.secondary)
+			font := mobileStatusFont(mobileToolTextSize)
+			mobileButton("查看审查依据", func() { expandedSig.Set(!expandedSig.Peek()) }).
+				Style(s.MinHeight(34), s.AlignSelf(s.Start), s.Align(s.Center), s.Gap(4)).KeepFocus().Children(func() {
+				oneLine("审查依据", mobileToolTextSize, mobilePalette.secondary)
+				ui.Dynamic(func() {
+					chevron := rightSymbol
+					if expandedSig.Get() {
+						chevron = downSymbol
+					}
+					transcriptSymbol(chevron, "审查依据", font, 11, mobilePalette.secondary)
+				})
 			})
-			mobileDisclosureBody(c.Key("rationale-body"), *expanded, func(body *ui.Context) {
-				label(body.Key("rationale"), rationale, captionTextSize, p.secondary).Padding(2, 0, 0, 0).Selectable()
+			mobileDisclosureBody(expandedSig.Get, func() {
+				label(rationale, captionTextSize, mobilePalette.secondary).Style(s.Padding(2, 0, 0, 0)).Selectable()
 			})
 		}
 	})
@@ -475,88 +525,94 @@ func (a *mobileApp) mobileSendPlanReply(session domain.Session, message string) 
 	a.deliverInput(in, method, input, "计划指令未发送")
 }
 
-func (a *mobileApp) mobileProposedPlanCard(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Item, interactive bool) {
+func (a *mobileApp) mobileProposedPlanCard(parent *mygo.Window, session domain.Session, item domain.Item, interactive bool) {
 	plan := item.PlanProposal
 	if plan == nil {
 		return
 	}
-	p := palette(c)
 	title := strings.TrimSpace(plan.Title)
 	if title == "" {
 		title = "实现计划"
 	}
 	statusText := ""
-	statusColor := p.secondary
+	statusColor := mobilePalette.secondary
 	switch plan.Status {
 	case "approved":
-		statusText, statusColor = "已批准", p.active
+		statusText, statusColor = "已批准", mobilePalette.active
 	case "approved_clear_context":
-		statusText, statusColor = "已批准（清空上下文）", p.active
+		statusText, statusColor = "已批准（清空上下文）", mobilePalette.active
 	case "revised":
-		statusText, statusColor = "已要求修改", p.warning
+		statusText, statusColor = "已要求修改", mobilePalette.warning
 	}
 
-	ui.Column(c.Key("proposed-plan")).FillWidth().Gap(8).Padding(panelInset+2).Radius(panelRadius).
-		Background(p.panel).Border(1, p.line).Transition(mobilePanelTransition).Children(func() {
-		ui.Row(c.Key("header")).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c.Key("icon"), planSymbol).Size(15, 15).TextColor(p.ink).Shrink(0).PassThrough()
-			oneLine(c.Key("title"), title, controlTextSize, p.ink).FontWeight(600).Grow(1).MinWidth(0)
+	ui.Column().Key("proposed-plan").Style(
+		s.Width(s.Fill),
+		s.Gap(8),
+		s.Padding(panelInset+2),
+		s.Radius(panelRadius),
+		s.Background(mobilePalette.panel),
+		s.BorderWidth(1),
+		s.BorderColor(mobilePalette.line),
+		mobilePanelStyle,
+	).Children(func() {
+		ui.Row().Key("header").Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Icon(planSymbol).Key("icon").Style(s.Width(15), s.Height(15), s.TextColor(mobilePalette.ink), s.NoShrink(true)).PassThrough(true)
+			oneLine(title, controlTextSize, mobilePalette.ink).Style(s.FontWeight(600), s.Grow(1), s.MinWidth(0))
 			if statusText != "" {
-				ui.Row(c.Key("status")).Padding(2, 7).Radius(6).Background(p.inset).Children(func() {
-					oneLine(c.Key("status-text"), statusText, mobileToolTextSize, statusColor).FontWeight(600)
+				ui.Row().Key("status").Style(s.Padding(2, 7), s.Radius(6), s.Background(mobilePalette.inset)).Children(func() {
+					oneLine(statusText, mobileToolTextSize, statusColor).Style(s.FontWeight(600))
 				})
 			}
 		})
 		if len(plan.Steps) > 0 {
-			ui.Column(c.Key("steps")).FillWidth().Gap(5).Children(func() {
+			ui.Column().Key("steps").Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 				for i, step := range plan.Steps {
-					ui.Row(c.Key(fmt.Sprintf("step:%d", i))).FillWidth().Gap(6).AlignItems(ui.Baseline).Children(func() {
-						oneLine(c.Key("num"), fmt.Sprintf("%d.", i+1), captionTextSize, p.secondary).FontFeatures("tnum").Shrink(0)
-						label(c.Key("text"), step, captionTextSize, p.ink).Grow(1).MinWidth(0).Selectable()
+					ui.Row().Key(fmt.Sprintf("step:%d", i)).Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Baseline)).Children(func() {
+						oneLine(fmt.Sprintf("%d.", i+1), captionTextSize, mobilePalette.secondary).Style(s.FontFeatures("tnum"), s.NoShrink(true))
+						label(step, captionTextSize, mobilePalette.ink).Style(s.Grow(1), s.MinWidth(0)).Selectable()
 					})
 				}
 			})
 		}
 		if len(plan.Files) > 0 {
-			ui.Row(c.Key("files")).FillWidth().Wrap().Gap(5).Children(func() {
+			ui.Row().Key("files").Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
 				for i, file := range plan.Files {
-					ui.Row(c.Key(fmt.Sprintf("file:%d", i))).Padding(3, 7).Radius(6).Background(p.inset).Children(func() {
-						oneLine(c.Key("path"), filepath.Base(file), mobileToolTextSize, p.secondary).Font(a.codeFont())
+					ui.Row().Key(fmt.Sprintf("file:%d", i)).Style(s.Padding(3, 7), s.Radius(6), s.Background(mobilePalette.inset)).Children(func() {
+						oneLine(filepath.Base(file), mobileToolTextSize, mobilePalette.secondary).Style(s.Font(a.codeFont()))
 					})
 				}
 			})
 		}
 		if text := strings.TrimSpace(item.Text); text != "" && text != title {
-			a.transcriptMarkdown(c.Key("narrative"), parent, session, text, captionTextSize, nil)
+			a.transcriptMarkdown(parent, session, text, captionTextSize, nil)
 		}
 		canAct := interactive && item.Final && (plan.Status == "" || plan.Status == "pending") &&
 			session.Status.CanSubmit() && !session.Archived && !session.ReadOnlyHistory()
 		if canAct {
 			connected := a.model.Connected
-			ui.Row(c.Key("plan-actions")).FillWidth().Wrap().Gap(6).Padding(4, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(p.line).Children(func() {
-				primaryAction(c.Key("approve"), "批准执行", func() {
+			ui.Row().Key("plan-actions").Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6), s.Padding(4, 0, 0, 0), s.BorderColor(mobilePalette.line), s.BorderWidth(1, 0, 0, 0)).Children(func() {
+				primaryAction("批准执行", func() {
 					a.mobileSendPlanReply(session, "批准计划，请开始执行。")
-				}).Grow(1).MinWidth(110).Radius(8).KeepFocus().Disabled(!connected)
-				filledAction(c.Key("approve-clear"), "清空上下文并执行", p.canvas, p.ink, func() {
+				}).Style(s.Grow(1), s.MinWidth(110), s.Radius(8)).KeepFocus().Disabled(!connected)
+				filledAction("清空上下文并执行", mobilePalette.canvas, mobilePalette.ink, func() {
 					a.mobileSendPlanReply(session, "批准计划，请清空上下文后开始执行。")
-				}).Padding(8, 10).Radius(8).KeepFocus().Disabled(!connected)
-				filledAction(c.Key("revise"), "提出修改", p.canvas, p.ink, func() {
+				}).Style(s.Padding(8, 10), s.Radius(8)).KeepFocus().Disabled(!connected)
+				filledAction("提出修改", mobilePalette.canvas, mobilePalette.ink, func() {
 					key := "session:" + session.ID
 					a.model.Drafts[key] = "请修改计划："
 					a.save()
 					a.refresh()
-				}).Padding(8, 10).Radius(8).KeepFocus()
+				}).Style(s.Padding(8, 10), s.Radius(8)).KeepFocus()
 			})
 		}
 	})
 }
 
-func (a *mobileApp) mobileMcpAppSurfaceCard(c *ui.Context, item domain.Item) {
+func (a *mobileApp) mobileMcpAppSurfaceCard(item domain.Item) {
 	appSurface := item.McpApp
 	if appSurface == nil {
 		return
 	}
-	p := palette(c)
 	title := strings.TrimSpace(appSurface.Tool)
 	if title == "" {
 		title = strings.TrimSpace(item.Name)
@@ -567,46 +623,53 @@ func (a *mobileApp) mobileMcpAppSurfaceCard(c *ui.Context, item domain.Item) {
 	uri := strings.TrimSpace(appSurface.ResourceURI)
 	extURL := mobileSafeExternalURL(uri)
 
-	ui.Column(c.Key("mcp-app")).FillWidth().Gap(6).Padding(panelInset).Radius(panelRadius).
-		Background(p.panel).Border(1, p.line).Transition(mobilePanelTransition).Children(func() {
-		ui.Row(c.Key("header")).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c.Key("icon"), layersSymbol).Size(14, 14).TextColor(p.secondary).Shrink(0).PassThrough()
-			oneLine(c.Key("title"), title, captionTextSize, p.ink).FontWeight(600).Grow(1).MinWidth(0)
+	ui.Column().Key("mcp-app").Style(
+		s.Width(s.Fill),
+		s.Gap(6),
+		s.Padding(panelInset),
+		s.Radius(panelRadius),
+		s.Background(mobilePalette.panel),
+		s.BorderWidth(1),
+		s.BorderColor(mobilePalette.line),
+		mobilePanelStyle,
+	).Children(func() {
+		ui.Row().Key("header").Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Icon(layersSymbol).Key("icon").Style(s.Width(14), s.Height(14), s.TextColor(mobilePalette.secondary), s.NoShrink(true)).PassThrough(true)
+			oneLine(title, captionTextSize, mobilePalette.ink).Style(s.FontWeight(600), s.Grow(1), s.MinWidth(0))
 			if server := strings.TrimSpace(appSurface.Server); server != "" {
-				ui.Row(c.Key("server")).Padding(2, 6).Radius(6).Background(p.inset).Children(func() {
-					oneLine(c.Key("server-text"), server, mobileToolTextSize, p.secondary)
+				ui.Row().Key("server").Style(s.Padding(2, 6), s.Radius(6), s.Background(mobilePalette.inset)).Children(func() {
+					oneLine(server, mobileToolTextSize, mobilePalette.secondary)
 				})
 			}
 		})
 		if summary := strings.TrimSpace(appSurface.Summary); summary != "" {
-			label(c.Key("summary"), summary, captionTextSize, p.secondary).Selectable()
+			label(summary, captionTextSize, mobilePalette.secondary).Selectable()
 		}
 		if uri != "" {
-			label(c.Key("uri"), uri, mobileToolTextSize, p.secondary).Font(a.codeFont()).Selectable()
-			ui.Row(c.Key("actions")).Gap(6).AlignItems(ui.Center).Children(func() {
+			label(uri, mobileToolTextSize, mobilePalette.secondary).Style(s.Font(a.codeFont())).Selectable()
+			ui.Row().Key("actions").Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 				if extURL != "" {
-					filledAction(c.Key("open"), "外部打开", p.ink, p.canvas, func() {
+					filledAction("外部打开", mobilePalette.ink, mobilePalette.canvas, func() {
 						mobileOpenExternalURL(extURL)
-					}).MinHeight(34).Padding(4, 10).Radius(8)
+					}).Style(s.MinHeight(34), s.Padding(4, 10), s.Radius(8))
 				}
-				filledAction(c.Key("copy"), "复制 URI", p.canvas, p.ink, func() {
-					copyTextWithFeedback(c, "mcp-uri-copied", uri, "已复制资源 URI")
-				}).MinHeight(34).Padding(4, 10).Radius(8)
+				filledAction("复制 URI", mobilePalette.canvas, mobilePalette.ink, func() {
+					copyTextWithFeedback("mcp-uri-copied", uri, "已复制资源 URI")
+				}).Style(s.MinHeight(34), s.Padding(4, 10), s.Radius(8))
 			})
 		}
 	})
 }
 
-func (a *mobileApp) mobileToolMetadata(c *ui.Context, item domain.Item) {
-	p := palette(c)
+func (a *mobileApp) mobileToolMetadata(item domain.Item) {
 	if cwd := strings.TrimSpace(item.Cwd); cwd != "" {
-		ui.Row(c.Key("tool-cwd")).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c.Key("cwd-icon"), folderSymbol).Size(12, 12).TextColor(p.secondary).Shrink(0).PassThrough()
-			oneLine(c.Key("cwd-text"), cwd, mobileToolTextSize, p.secondary).Font(a.codeFont()).Shrink(1).Selectable()
+		ui.Row().Key("tool-cwd").Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
+			ui.Icon(folderSymbol).Key("cwd-icon").Style(s.Width(12), s.Height(12), s.TextColor(mobilePalette.secondary), s.NoShrink(true)).PassThrough(true)
+			oneLine(cwd, mobileToolTextSize, mobilePalette.secondary).Style(s.Font(a.codeFont()), s.Shrink(1)).Selectable()
 		})
 	}
 	if len(item.Locations) > 0 {
-		ui.Row(c.Key("tool-locations")).FillWidth().Wrap().Gap(5).Children(func() {
+		ui.Row().Key("tool-locations").Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
 			for i, loc := range item.Locations {
 				locLabel := filepath.Base(loc.Path)
 				if locLabel == "" || locLabel == "." {
@@ -615,16 +678,15 @@ func (a *mobileApp) mobileToolMetadata(c *ui.Context, item domain.Item) {
 				if loc.Line > 0 {
 					locLabel = fmt.Sprintf("%s:%d", locLabel, loc.Line)
 				}
-				ui.Row(c.Key(fmt.Sprintf("loc:%d", i))).Padding(2, 6).Radius(6).Background(p.inset).Children(func() {
-					oneLine(c.Key("text"), locLabel, mobileToolTextSize, p.secondary).Font(a.codeFont())
+				ui.Row().Key(fmt.Sprintf("loc:%d", i)).Style(s.Padding(2, 6), s.Radius(6), s.Background(mobilePalette.inset)).Children(func() {
+					oneLine(locLabel, mobileToolTextSize, mobilePalette.secondary).Style(s.Font(a.codeFont()))
 				})
 			}
 		})
 	}
 	if len(item.SearchResults) > 0 {
-		ui.Column(c.Key("tool-search-results")).FillWidth().Gap(5).Children(func() {
+		ui.Column().Key("tool-search-results").Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 			for i, res := range item.SearchResults {
-				row := c.Key(fmt.Sprintf("search:%d", i))
 				extURL := mobileSafeExternalURL(res.URL)
 				title := strings.TrimSpace(res.Title)
 				if title == "" {
@@ -633,37 +695,45 @@ func (a *mobileApp) mobileToolMetadata(c *ui.Context, item domain.Item) {
 						title = res.URL
 					}
 				}
-				ui.Column(row).FillWidth().Gap(2).Padding(6, 8).Radius(8).Background(p.panel).Border(1, p.line).Children(func() {
+				ui.Column().Key(fmt.Sprintf("search:%d", i)).Style(
+					s.Width(s.Fill),
+					s.Gap(2),
+					s.Padding(6, 8),
+					s.Radius(8),
+					s.Background(mobilePalette.panel),
+					s.BorderWidth(1),
+					s.BorderColor(mobilePalette.line),
+				).Children(func() {
 					if extURL != "" {
-						mobileButton(row.Key("open"), title, func() { mobileOpenExternalURL(extURL) }).
-							MinHeight(28).FillWidth().AlignItems(ui.Center).Justify(ui.Start).Gap(5).Children(func() {
-							ui.Icon(row.Key("link"), linkSymbol).Size(11, 11).TextColor(p.secondary).Shrink(0).PassThrough()
-							oneLine(row.Key("title"), title, captionTextSize, p.ink).FontWeight(500).Shrink(1)
+						mobileButton(title, func() { mobileOpenExternalURL(extURL) }).
+							Style(s.MinHeight(28), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(5)).Children(func() {
+							ui.Icon(linkSymbol).Key("link").Style(s.Width(11), s.Height(11), s.TextColor(mobilePalette.secondary), s.NoShrink(true)).PassThrough(true)
+							oneLine(title, captionTextSize, mobilePalette.ink).Style(s.FontWeight(500), s.Shrink(1))
 						})
 					} else {
-						oneLine(row.Key("title"), title, captionTextSize, p.ink).FontWeight(500).Selectable()
+						oneLine(title, captionTextSize, mobilePalette.ink).Style(s.FontWeight(500)).Selectable()
 					}
 					if res.Path != "" {
 						loc := res.Path
 						if res.Line > 0 {
 							loc = fmt.Sprintf("%s:%d", res.Path, res.Line)
 						}
-						oneLine(row.Key("path"), loc, mobileToolTextSize, p.secondary).Font(a.codeFont()).Selectable()
+						oneLine(loc, mobileToolTextSize, mobilePalette.secondary).Style(s.Font(a.codeFont())).Selectable()
 					}
 					if snippet := strings.TrimSpace(res.Snippet); snippet != "" {
-						label(row.Key("snippet"), snippet, mobileToolTextSize, p.secondary).MaxLines(3).Ellipsis("…").Selectable()
+						label(snippet, mobileToolTextSize, mobilePalette.secondary).Style(s.MaxLines(3), s.Ellipsis("…")).Selectable()
 					}
 				})
 			}
 		})
 	}
 	if item.McpApp != nil {
-		a.mobileMcpAppSurfaceCard(c.Key("tool-mcp-app"), item)
+		a.mobileMcpAppSurfaceCard(item)
 	}
 	if feedback := strings.TrimSpace(item.UserFeedback); feedback != "" {
-		ui.Column(c.Key("tool-user-feedback")).FillWidth().Gap(2).Padding(6, 8).Radius(8).Background(p.inset).Children(func() {
-			oneLine(c.Key("label"), "用户说明", mobileToolTextSize, p.secondary).FontWeight(500)
-			label(c.Key("text"), feedback, captionTextSize, p.ink).Selectable()
+		ui.Column().Key("tool-user-feedback").Style(s.Width(s.Fill), s.Gap(2), s.Padding(6, 8), s.Radius(8), s.Background(mobilePalette.inset)).Children(func() {
+			oneLine("用户说明", mobileToolTextSize, mobilePalette.secondary).Style(s.FontWeight(500))
+			label(feedback, captionTextSize, mobilePalette.ink).Selectable()
 		})
 	}
 }
@@ -684,166 +754,290 @@ func mobileAssistantQuestionPreamble(item domain.Item) string {
 
 type mobileContextUsageSnapshot struct {
 	initialized  bool
+	hasContext   bool
+	hasQuota     bool
 	contextLabel string
 	contextRatio float32
 	quotaLabel   string
-	quotaColor   ui.Color
+	quotaColor   s.Color
 }
 
-func (a *mobileApp) mobileContextUsageStrip(c *ui.Context, session domain.Session) {
-	p := palette(c)
-	var contextLabel string
-	var contextRatio float32
-	hasContext := false
-	if usage := session.ContextUsage; usage != nil && usage.UsedTokens != nil && *usage.UsedTokens > 0 {
-		hasContext = true
-		used := *usage.UsedTokens
-		if usage.LimitTokens != nil && *usage.LimitTokens > 0 {
-			limit := *usage.LimitTokens
-			ratio := float32(used) / float32(limit)
-			contextRatio = max(0, min(1, ratio))
-			contextLabel = fmt.Sprintf("上下文 %.0f%% · %s / %s", contextRatio*100, mobileFormatCompactTokens(used), mobileFormatCompactTokens(limit))
-		} else {
-			contextLabel = "上下文 " + mobileFormatCompactTokens(used)
-		}
-	}
+func (a *mobileApp) mobileContextUsageStrip(session domain.Session) {
+	a.mobileContextUsageStripReactive(func() domain.Session { return session })
+}
 
-	var quotaLabel string
-	var quotaColor ui.Color = p.secondary
-	if harnessID := session.HarnessID; harnessID != "" && a.model != nil {
-		target := app.QuotaTarget{ConnectionID: a.model.ActiveConnection, ProfileID: harnessID}.Normalized()
-		st := a.model.QuotaState(target)
-		if (st == nil || st.Snapshot == nil) && a.endpoint.DeviceID != "" {
-			st = a.model.QuotaState(app.QuotaTarget{ConnectionID: a.endpoint.DeviceID, ProfileID: harnessID}.Normalized())
-		}
-		if st != nil && st.Snapshot != nil {
-			if win, _, ok := app.SnapshotTightestWindow(*st.Snapshot); ok {
-				if rem, ok := win.EffectiveRemainingPercent(); ok {
-					quotaLabel = fmt.Sprintf("%s 剩余 %.0f%%", win.DisplayLabel(), rem)
-					if rem <= 10 {
-						quotaColor = p.danger
-					} else if rem <= 25 {
-						quotaColor = p.warning
-					}
-				}
-			}
-		}
-	}
-
-	hasQuota := quotaLabel != ""
-	hasAny := hasContext || hasQuota
-	_, lineHeight := c.MeasureText(0, ui.Span{
-		Text: "上下文 0%",
-		Font: c.Theme().Font,
-		Size: mobileToolTextSize * c.Preferences().TextScale,
-	})
-	stripHeight := lineHeight + 4
-	row := ui.Row(c.Key("context-quota-strip:" + session.ID)).FillWidth().
-		Gap(8).AlignItems(ui.Center).Shrink(0).PassThrough()
-	retained := ui.Local(row, "snapshot", func() mobileContextUsageSnapshot { return mobileContextUsageSnapshot{} })
-	firstMount := !retained.initialized
-	retained.initialized = true
-	contextEntering := retained.contextLabel == "" && hasContext
-	if hasContext {
-		retained.contextLabel = contextLabel
-		retained.contextRatio = contextRatio
-	}
-	if hasQuota {
-		retained.quotaLabel = quotaLabel
-		retained.quotaColor = quotaColor
-	}
-
-	reduced := c.Preferences().ReduceMotion
+func (a *mobileApp) mobileContextUsageStripReactive(sessionFn func() domain.Session) {
+	c := ui.Current()
+	sig := a.signals()
 	fadeAnim := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
-	presenceTarget := float32(0)
-	if hasAny {
-		presenceTarget = 1
-	}
-	ctxTarget := float32(0)
-	if hasContext {
-		ctxTarget = 1
-	}
-	quotaTarget := float32(0)
-	if hasQuota {
-		quotaTarget = 1
-	}
-	presence, ctxAlpha, quotaAlpha := presenceTarget, ctxTarget, quotaTarget
-	if firstMount || reduced {
-		row.Jump("presence", presenceTarget)
-		row.Jump("context-alpha", ctxTarget)
-		row.Jump("quota-alpha", quotaTarget)
-	} else {
-		presence = row.AnimateTo("presence", presenceTarget, fadeAnim)
-		ctxAlpha = row.AnimateTo("context-alpha", ctxTarget, fadeAnim)
-		quotaAlpha = row.AnimateTo("quota-alpha", quotaTarget, fadeAnim)
-	}
-	if !hasContext && ctxAlpha == 0 {
-		retained.contextLabel = ""
-		retained.contextRatio = 0
-	}
-	if !hasQuota && quotaAlpha == 0 {
-		retained.quotaLabel = ""
-	}
-	if !hasAny && presence == 0 {
-		row.Height(0).Hidden(true)
-		return
-	}
-	if presence < 1 {
-		row.Clip().Height(stripHeight*presence).Padding(2*presence, 6).
-			Margin(0, 0, -composerPanelGap*(1-presence))
-	} else {
-		row.Height(stripHeight).Padding(2, 6)
+	barAnim := ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut}
+	ratioAnimCfg := ui.Animation{Duration: 240 * time.Millisecond, Ease: ui.EaseOut}
+
+	presenceAnim := ui.NewAnimated(0, fadeAnim)
+	ctxAlphaAnim := ui.NewAnimated(0, fadeAnim)
+	quotaAlphaAnim := ui.NewAnimated(0, fadeAnim)
+	barScaleAnim := ui.NewAnimated(0, barAnim)
+	ratioAnim := ui.NewAnimated(0, ratioAnimCfg)
+
+	compute := func() (string, mobileContextUsageSnapshot) {
+		sig.detailRev.Get()
+		sig.composerRev.Get()
+		sig.devicesRev.Get()
+		session := sessionFn()
+		var snap mobileContextUsageSnapshot
+		if usage := session.ContextUsage; usage != nil && usage.UsedTokens != nil && *usage.UsedTokens > 0 {
+			snap.hasContext = true
+			used := *usage.UsedTokens
+			if usage.LimitTokens != nil && *usage.LimitTokens > 0 {
+				limit := *usage.LimitTokens
+				ratio := float32(used) / float32(limit)
+				snap.contextRatio = max(0, min(1, ratio))
+				snap.contextLabel = fmt.Sprintf("上下文 %.0f%% · %s / %s", snap.contextRatio*100, mobileFormatCompactTokens(used), mobileFormatCompactTokens(limit))
+			} else {
+				snap.contextLabel = "上下文 " + mobileFormatCompactTokens(used)
+			}
+		}
+		snap.quotaColor = mobilePalette.secondary
+		if harnessID := session.HarnessID; harnessID != "" && a.model != nil {
+			target := app.QuotaTarget{ConnectionID: a.model.ActiveConnection, ProfileID: harnessID}.Normalized()
+			st := a.model.QuotaState(target)
+			if (st == nil || st.Snapshot == nil) && a.endpoint.DeviceID != "" {
+				st = a.model.QuotaState(app.QuotaTarget{ConnectionID: a.endpoint.DeviceID, ProfileID: harnessID}.Normalized())
+			}
+			if st != nil && st.Snapshot != nil {
+				if win, _, ok := app.SnapshotTightestWindow(*st.Snapshot); ok {
+					if rem, ok := win.EffectiveRemainingPercent(); ok {
+						snap.hasQuota = true
+						snap.quotaLabel = fmt.Sprintf("%s 剩余 %.0f%%", win.DisplayLabel(), rem)
+						if rem <= 10 {
+							snap.quotaColor = mobilePalette.danger
+						} else if rem <= 25 {
+							snap.quotaColor = mobilePalette.warning
+						}
+					}
+				}
+			}
+		}
+		return session.ID, snap
 	}
 
-	snap := *retained
-	row.Children(func() {
-		if snap.contextLabel != "" && ctxAlpha > 0 {
-			ctxGroup := ui.Row(c.Key("context-group")).AlignItems(ui.Center).Shrink(1).MinWidth(0).PassThrough()
-			if ctxAlpha < 1 {
-				ctxGroup.Opacity(ctxAlpha)
-			}
-			ctxGroup.Children(func() {
-				barTarget := float32(0)
-				if snap.contextRatio > 0 {
-					barTarget = 1
+	type usageInput struct {
+		sid  string
+		snap mobileContextUsageSnapshot
+	}
+	initVal := ui.Untrack(func() usageInput {
+		sid, snap := compute()
+		return usageInput{sid: sid, snap: snap}
+	})
+	initSid, initSnap := initVal.sid, initVal.snap
+	initHasAny := initSnap.hasContext || initSnap.hasQuota
+	initMerged := initSnap
+	initMerged.initialized = true
+	if initHasAny {
+		presenceAnim.Jump(1)
+	} else {
+		presenceAnim.Jump(0)
+	}
+	if initSnap.hasContext {
+		ctxAlphaAnim.Jump(1)
+	} else {
+		ctxAlphaAnim.Jump(0)
+		initMerged.contextLabel = ""
+		initMerged.contextRatio = 0
+	}
+	if initSnap.hasQuota {
+		quotaAlphaAnim.Jump(1)
+	} else {
+		quotaAlphaAnim.Jump(0)
+		initMerged.quotaLabel = ""
+	}
+	if initMerged.contextRatio > 0 {
+		barScaleAnim.Jump(1)
+	} else {
+		barScaleAnim.Jump(0)
+	}
+	ratioAnim.Jump(initMerged.contextRatio)
+
+	retainedSig := ui.NewSignal(initMerged)
+	hasAnySig := ui.NewSignal(initHasAny)
+	hasContextSig := ui.NewSignal(initSnap.hasContext)
+	hasQuotaSig := ui.NewSignal(initSnap.hasQuota)
+	sidSig := ui.NewSignal(initSid)
+
+	ui.WatchFunc(func() usageInput {
+		sid, next := compute()
+		return usageInput{sid: sid, snap: next}
+	}, func(cur, _ usageInput) {
+		sid, next := cur.sid, cur.snap
+		sidSig.Set(sid)
+		hasAny := next.hasContext || next.hasQuota
+		hasAnySig.Set(hasAny)
+		hasContextSig.Set(next.hasContext)
+		hasQuotaSig.Set(next.hasQuota)
+
+		prev := retainedSig.Peek()
+		contextEntering := prev.contextLabel == "" && next.hasContext
+		merged := prev
+		merged.initialized = true
+		merged.hasContext = next.hasContext
+		merged.hasQuota = next.hasQuota
+		if next.hasContext {
+			merged.contextLabel = next.contextLabel
+			merged.contextRatio = next.contextRatio
+		}
+		if next.hasQuota {
+			merged.quotaLabel = next.quotaLabel
+			merged.quotaColor = next.quotaColor
+		}
+
+		reduced := ui.Untrack(c.Preferences).ReduceMotion
+		presenceTarget := float32(0)
+		if hasAny {
+			presenceTarget = 1
+		}
+		ctxTarget := float32(0)
+		if next.hasContext {
+			ctxTarget = 1
+		}
+		quotaTarget := float32(0)
+		if next.hasQuota {
+			quotaTarget = 1
+		}
+		if reduced {
+			presenceAnim.Jump(presenceTarget)
+			ctxAlphaAnim.Jump(ctxTarget)
+			quotaAlphaAnim.Jump(quotaTarget)
+		} else {
+			presenceAnim.Animate(presenceTarget, fadeAnim)
+			ctxAlphaAnim.Animate(ctxTarget, fadeAnim)
+			quotaAlphaAnim.Animate(quotaTarget, fadeAnim)
+		}
+		if !next.hasContext && ctxAlphaAnim.Peek() == 0 {
+			merged.contextLabel = ""
+			merged.contextRatio = 0
+		}
+		if !next.hasQuota && quotaAlphaAnim.Peek() == 0 {
+			merged.quotaLabel = ""
+		}
+		barTarget := float32(0)
+		if merged.contextRatio > 0 {
+			barTarget = 1
+		}
+		if contextEntering || reduced {
+			barScaleAnim.Jump(barTarget)
+			ratioAnim.Jump(merged.contextRatio)
+		} else {
+			barScaleAnim.Animate(barTarget, barAnim)
+			ratioAnim.Animate(merged.contextRatio, ratioAnimCfg)
+		}
+		retainedSig.Set(merged)
+	}, nil)
+
+	ui.Show(func() bool {
+		return hasAnySig.Get() || presenceAnim.Get() > 0
+	}, func() {
+		row := ui.Row().Key("context-quota-strip:"+sidSig.Peek()).Style(
+			s.Width(s.Fill),
+			s.Gap(8),
+			s.Align(s.Center),
+			s.NoShrink(true),
+			s.Dynamic(func() s.Attr {
+				prefs := c.Preferences()
+				lineHeight := ui.ShapeText("上下文 0%", s.Of(s.Font(ui.Untrack(c.Theme).Font), s.FontSize(mobileToolTextSize*prefs.TextScale)), 0).Height
+				stripHeight := lineHeight + 4
+				presence := presenceAnim.Get()
+				if presence < 1 {
+					return s.Of(
+						s.Overflow(s.Clip),
+						s.Height(stripHeight*presence),
+						s.Padding(2*presence, 6),
+						s.Margin(0, 0, -composerPanelGap*(1-presence), 0),
+					)
 				}
-				barScale := barTarget
-				if firstMount || contextEntering || reduced {
-					ctxGroup.Jump("context-bar-presence", barTarget)
-				} else {
-					barScale = ctxGroup.AnimateTo("context-bar-presence", barTarget, ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut})
-				}
-				if barScale > 0.01 {
-					ratio := snap.contextRatio
-					if firstMount || contextEntering || reduced {
-						ctxGroup.Jump("context-ratio", ratio)
-					} else {
-						ratio = ctxGroup.AnimateTo("context-ratio", ratio, ui.Animation{Duration: 240 * time.Millisecond, Ease: ui.EaseOut})
-					}
-					barColor := p.secondary
-					if snap.contextRatio >= 0.88 {
-						barColor = p.danger
-					} else if snap.contextRatio >= 0.72 {
-						barColor = p.warning
-					}
-					trackW := 32 * barScale
-					ui.Column(c.Key("bar-track")).Width(trackW).Height(3).Margin(0, 8*barScale, 0, 0).Radius(2).Background(p.line).Opacity(barScale).Clip().Shrink(0).PassThrough().Children(func() {
-						ui.Column(c.Key("bar-fill")).Width(max(2, trackW*ratio)).Height(3).Radius(2).Background(barColor).PassThrough()
+				return s.Of(
+					s.Height(stripHeight),
+					s.Padding(2, 6),
+				)
+			}),
+		).PassThrough(true)
+
+		row.Children(func() {
+			ui.Show(func() bool {
+				return (hasContextSig.Get() || ctxAlphaAnim.Get() > 0) && retainedSig.Get().contextLabel != ""
+			}, func() {
+				ctxGroup := ui.Row().Key("context-group").Style(
+					s.Align(s.Center),
+					s.Shrink(1),
+					s.MinWidth(0),
+					s.Opacity(ctxAlphaAnim.Get),
+				).PassThrough(true)
+				ctxGroup.Children(func() {
+					ui.Show(func() bool {
+						return retainedSig.Get().contextRatio > 0 || barScaleAnim.Get() > 0.01
+					}, func() {
+						ui.Column().Key("bar-track").Style(
+							s.Height(3),
+							s.Radius(2),
+							s.Background(mobilePalette.line),
+							s.Overflow(s.Clip),
+							s.NoShrink(true),
+							s.Dynamic(func() s.Attr {
+								barScale := barScaleAnim.Get()
+								return s.Of(
+									s.Width(32*barScale),
+									s.Margin(0, 8*barScale, 0, 0),
+									s.Opacity(barScale),
+								)
+							}),
+						).PassThrough(true).Children(func() {
+							ui.Column().Key("bar-fill").Style(
+								s.Width(func() s.Length {
+									trackW := 32 * barScaleAnim.Get()
+									return s.Px(max(2, trackW*ratioAnim.Get()))
+								}),
+								s.Height(3),
+								s.Radius(2),
+								s.Background(func() s.Color {
+									ratio := retainedSig.Get().contextRatio
+									if ratio >= 0.88 {
+										return mobilePalette.danger
+									}
+									if ratio >= 0.72 {
+										return mobilePalette.warning
+									}
+									return mobilePalette.secondary
+								}),
+							).PassThrough(true)
+						})
 					})
-				}
-				oneLine(c.Key("context-label"), snap.contextLabel, mobileToolTextSize, p.secondary).FontFeatures("tnum").Shrink(1).PassThrough()
+					ui.Text(func() string { return retainedSig.Get().contextLabel }).Style(
+						s.FontSize(func() float32 { return mobileToolTextSize * c.Preferences().TextScale }),
+						s.TextColor(mobilePalette.secondary),
+						s.MaxLines(1),
+						s.FontFeatures("tnum"),
+						s.Shrink(1),
+					).PassThrough(true)
+				})
 			})
-		}
-		ui.Spacer(c.Key("spacer")).PassThrough()
-		if snap.quotaLabel != "" && quotaAlpha > 0 {
-			quotaGroup := ui.Row(c.Key("quota-group")).AlignItems(ui.Center).Shrink(0).PassThrough()
-			if quotaAlpha < 1 {
-				quotaGroup.Opacity(quotaAlpha)
-			}
-			quotaGroup.Children(func() {
-				oneLine(c.Key("quota-label"), snap.quotaLabel, mobileToolTextSize, snap.quotaColor).FontFeatures("tnum").Shrink(0).PassThrough()
+			ui.Spacer().Key("spacer").PassThrough(true)
+			ui.Show(func() bool {
+				return (hasQuotaSig.Get() || quotaAlphaAnim.Get() > 0) && retainedSig.Get().quotaLabel != ""
+			}, func() {
+				ui.Row().Key("quota-group").Style(
+					s.Align(s.Center),
+					s.NoShrink(true),
+					s.Opacity(quotaAlphaAnim.Get),
+				).PassThrough(true).Children(func() {
+					ui.Text(func() string { return retainedSig.Get().quotaLabel }).Style(
+						s.FontSize(func() float32 { return mobileToolTextSize * c.Preferences().TextScale }),
+						s.TextColor(func() s.Color { return retainedSig.Get().quotaColor }),
+						s.MaxLines(1),
+						s.FontFeatures("tnum"),
+						s.NoShrink(true),
+					).PassThrough(true)
+				})
 			})
-		}
+		})
 	})
 }
 

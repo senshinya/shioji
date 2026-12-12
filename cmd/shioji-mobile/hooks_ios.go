@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -47,9 +48,54 @@ type mobileHooks struct {
 	catalog                                domain.HookCatalog
 	loaded, visited                        bool
 	query, detail, message                 string
+	querySig                               *ui.Signal[string]
+	rev                                    *ui.Signal[uint64]
 	review, metadata                       bool
 	selected                               map[string]bool
-	listScroll, detailScroll, reviewScroll ui.ScrollState
+	listScroll, detailScroll, reviewScroll *ui.ScrollState
+}
+
+func (s *mobileHooks) signal() *ui.Signal[uint64] {
+	if s.rev == nil {
+		s.rev = ui.NewSignal(uint64(0))
+	}
+	return s.rev
+}
+
+func (s *mobileHooks) bump() {
+	if s != nil && s.rev != nil {
+		s.rev.Set(s.rev.Peek() + 1)
+	}
+}
+
+func (s *mobileHooks) querySignal() *ui.Signal[string] {
+	if s.querySig == nil {
+		s.querySig = ui.NewSignal(s.query)
+	} else if s.querySig.Peek() != s.query {
+		s.querySig.Set(s.query)
+	}
+	return s.querySig
+}
+
+func (s *mobileHooks) listScrollState() *ui.ScrollState {
+	if s.listScroll == nil {
+		s.listScroll = ui.NewScrollState()
+	}
+	return s.listScroll
+}
+
+func (s *mobileHooks) detailScrollState() *ui.ScrollState {
+	if s.detailScroll == nil {
+		s.detailScroll = ui.NewScrollState()
+	}
+	return s.detailScroll
+}
+
+func (s *mobileHooks) reviewScrollState() *ui.ScrollState {
+	if s.reviewScroll == nil {
+		s.reviewScroll = ui.NewScrollState()
+	}
+	return s.reviewScroll
 }
 
 func (s *mobileHooks) input() domain.HookRequest {
@@ -102,7 +148,7 @@ func (s *mobileHooks) bind(a *mobileApp, binding mobileHookBinding) {
 		s.catalog = domain.HookCatalog{}
 		if previous.slot != binding.slot {
 			s.detail, s.review = "", false
-			s.detailScroll, s.reviewScroll, s.listScroll = ui.ScrollState{}, ui.ScrollState{}, ui.ScrollState{}
+			s.detailScroll, s.reviewScroll, s.listScroll = ui.NewScrollState(), ui.NewScrollState(), ui.NewScrollState()
 		}
 	}
 	s.binding, s.request, s.message = binding, "", ""
@@ -137,7 +183,8 @@ func (s *mobileHooks) call(a *mobileApp, w *mygo.Window, agent domain.HarnessInf
 		}
 		s.request = ""
 		apply(raw, err)
-		w.Invalidate()
+		s.bump()
+		a.bump(a.signals().hooksRev)
 	}
 	if a.preview {
 		response, err := a.previewHookCall(method, in)
@@ -150,10 +197,10 @@ func (s *mobileHooks) call(a *mobileApp, w *mygo.Window, agent domain.HarnessInf
 	}) {
 		s.request = ""
 		s.message = "设备操作繁忙，请刷新重试"
-		w.Invalidate()
+		s.bump()
 		return false
 	}
-	w.Invalidate()
+	s.bump()
 	return true
 }
 
@@ -273,7 +320,7 @@ func (s *mobileHooks) operation(a *mobileApp, w *mygo.Window, agent domain.Harne
 	})
 }
 
-func (s *mobileHooks) workspaceView(a *mobileApp, c *ui.Context, w *mygo.Window) {
+func (s *mobileHooks) workspaceView(a *mobileApp, w *mygo.Window) {
 	var agents []domain.HarnessInfo
 	var selected domain.HarnessInfo
 	for _, agent := range a.model.Readiness.Harnesses {
@@ -285,7 +332,7 @@ func (s *mobileHooks) workspaceView(a *mobileApp, c *ui.Context, w *mygo.Window)
 		}
 	}
 	s.harness = selected.ID
-	s.view(a, c, w, selected, agents, false)
+	s.view(a, w, selected, agents, false)
 }
 
 func (a *mobileApp) openHooks(parent *mygo.Window, workspaceID, sessionID string, review bool) {
@@ -295,22 +342,26 @@ func (a *mobileApp) openHooks(parent *mygo.Window, workspaceID, sessionID string
 		title = "会话 Hooks"
 	}
 	var w *mygo.Window
-	w = a.page(title, func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(pageTopInset, 0, 0).Background(palette(c).canvas).Children(func() {
-			if sessionID == "" {
-				hooks.workspaceView(a, c, w)
-				return
-			}
-			session := a.sessionByID(sessionID)
-			hooks.harness = session.HarnessID
-			var agent domain.HarnessInfo
-			for _, candidate := range a.model.Readiness.Harnesses {
-				if candidate.ID == hooks.harness {
-					agent = candidate
-					break
+	w = a.page(title, func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(mobilePalette.canvas), style.Padding(pageTopInset, 0, 0, 0)).Children(func() {
+			ui.Dynamic(func() {
+				_ = a.signals().devicesRev.Get()
+				_ = a.signals().hooksRev.Get()
+				if sessionID == "" {
+					hooks.workspaceView(a, w)
+					return
 				}
-			}
-			hooks.view(a, c, w, agent, nil, false)
+				session := a.sessionByID(sessionID)
+				hooks.harness = session.HarnessID
+				var agent domain.HarnessInfo
+				for _, candidate := range a.model.Readiness.Harnesses {
+					if candidate.ID == hooks.harness {
+						agent = candidate
+						break
+					}
+				}
+				hooks.view(a, w, agent, nil, false)
+			})
 		})
 	})
 	a.pushNative(parent, w)

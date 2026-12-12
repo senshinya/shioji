@@ -7,41 +7,37 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
-	"github.com/egoist/mygo/ui/richtext"
 
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 )
 
-func (a *mobileApp) sentMessageBody(c *ui.Context, parent *mygo.Window, session domain.Session, runs []mobileclient.SentMessageRun,
+func (a *mobileApp) sentMessageBody(parent *mygo.Window, session domain.Session, runs []mobileclient.SentMessageRun,
 	text string, mark *markdown.RangeDecoration) {
-	p := palette(c)
+	c := ui.Current()
 	size := float32(a.model.Preferences.ReplySize)
 	if len(runs) == 1 && !runs[0].Inline() && !mobileMessageURL.MatchString(runs[0].Text) {
 		if runs[0].Text != "" {
-			el := label(c, runs[0].Text, size, p.ink).LineHeight(transcriptLeading).Selectable()
-			decorateTranscriptText(c, el, text, mark, nil)
+			el := label(runs[0].Text, size, mobilePalette.ink).Style(s.LineHeight(transcriptLeading)).Selectable()
+			decorateTranscriptText(el, text, mark, nil)
 		}
 		return
 	}
 	refByOffset := make(map[int]mobileclient.SentMessageRun)
-	drawByOffset := make(map[int]func(*ui.Painter, ui.Rect))
-	scale := c.Preferences().TextScale
-	font := ui.Font{Size: size * scale}
-	tagFont := ui.Font{Size: (controlTextSize - 1) * scale}
-	column := ui.Column(c).Selectable()
+	scale := ui.Untrack(c.Preferences).TextScale
+	font := ui.Font{Family: ui.Untrack(c.Theme).Font, Size: size * scale}
+	tagFont := ui.Font{Family: ui.Untrack(c.Theme).Font, Size: (controlTextSize - 1) * scale}
+	column := ui.Column().Selectable()
 	column.Children(func() {
-		body := ui.RichText(c).Label(sentMessageText(runs)).FontSize(font.Size).
-			FixedLineHeight(transcriptLeading * font.Size).TextColor(p.ink).Selectable()
-		body.Children(func() {
+		body := ui.RichText(func() {
 			offset := 0
 			for i, run := range runs {
-				part := c.Key(i)
 				if !run.Inline() {
-					a.messageTextLinks(part, parent, session, run.Text)
+					a.messageTextLinks(parent, session, run.Text)
 					offset += utf8.RuneCountInString(run.Text)
 					continue
 				}
@@ -54,27 +50,29 @@ func (a *mobileApp) sentMessageBody(c *ui.Context, parent *mygo.Window, session 
 						icon = conversationsSymbol
 					}
 				}
-				span, paint := sentReferenceChip(run.Text, font, tagFont, icon)
+				chip := sentReferenceChip(run.Text, font, tagFont, icon)
 				refByOffset[offset] = run
-				drawByOffset[offset] = func(painter *ui.Painter, rect ui.Rect) { paint(painter, rect, p) }
-				if run.Attachment != nil && parent != nil && session.ID != "" {
-					link := ui.Link(part, "", "").Role(ui.RoleButton).Label("预览引用：" + run.Text)
-					link.Children(func() { ui.RichText(part, span) })
-					if link.Clicked() {
-						a.attachmentPage(parent, session, *run.Attachment, false)
-					}
-				} else {
-					ui.RichText(part, span)
+				runCopy := run
+				tag := ui.Box().Key(i).Style(
+					s.Width(chip.width),
+					s.Height(chip.height),
+					s.BaselineShift(-chip.descent),
+				).Draw(func(painter *ui.Painter, rect ui.Rect) {
+					chip.draw(painter, rect, palette())
+				})
+				if runCopy.Attachment != nil && parent != nil && session.ID != "" {
+					tag.Role(ui.RoleButton).Label("预览引用：" + runCopy.Text).OnClick(func() {
+						a.attachmentPage(parent, session, *runCopy.Attachment, false)
+					})
 				}
 				offset++
 			}
-		})
-		body.DrawObjects(func(p *ui.Painter, offset int, rect ui.Rect) {
-			if draw := drawByOffset[offset]; draw != nil {
-				draw(p, rect)
-			}
-		})
-		decorateTranscriptText(c, body, text, mark, func(offset int, end bool) int {
+		}).Label(sentMessageText(runs)).Style(
+			s.FontSize(font.Size),
+			s.FixedLineHeight(transcriptLeading*font.Size),
+			s.TextColor(mobilePalette.ink),
+		).Selectable()
+		decorateTranscriptText(body, text, mark, func(offset int, end bool) int {
 			source, display := 0, 0
 			for _, run := range runs {
 				if run.Goal {
@@ -127,18 +125,23 @@ func (a *mobileApp) sentMessageBody(c *ui.Context, parent *mygo.Window, session 
 	})
 }
 
-func sentReferenceChip(name string, font, tagFont ui.Font, icon *ui.SVG) (ui.Span, func(*ui.Painter, ui.Rect, colors)) {
+type mobileReferenceChip struct {
+	width, height, descent float32
+	draw                   func(*ui.Painter, ui.Rect, colors)
+}
+
+func sentReferenceChip(name string, font, tagFont ui.Font, icon *ui.SVG) mobileReferenceChip {
 	const maxLabelWidth = 156
-	layout := ui.ShapeText(name, tagFont, 0)
-	width, _ := layout.Size()
+	tagAttr := fontStyleAttr(tagFont)
+	layout := ui.ShapeText(name, tagAttr, 0)
+	width := layout.Width
 	if width > maxLabelWidth {
 		glyphs := []rune(name)
 		end := sort.Search(len(glyphs), func(i int) bool {
-			w, _ := ui.ShapeText(string(glyphs[:i+1])+"…", tagFont, 0).Size()
-			return w > maxLabelWidth
+			return ui.ShapeText(string(glyphs[:i+1])+"…", tagAttr, 0).Width > maxLabelWidth
 		})
-		layout = ui.ShapeText(string(glyphs[:end])+"…", tagFont, 0)
-		width, _ = layout.Size()
+		layout = ui.ShapeText(string(glyphs[:end])+"…", tagAttr, 0)
+		width = layout.Width
 	}
 	const inset, gap float32 = 5, 4
 	height := max(19, tagFont.Size+5)
@@ -152,14 +155,23 @@ func sentReferenceChip(name string, font, tagFont ui.Font, icon *ui.SVG) (ui.Spa
 	}
 	textInk := tagFont.InkBounds(measure)
 	messageInk := font.InkBounds(measure)
-	textTop := height/2 - (textInk.Y + textInk.H/2) - tagFont.Metrics().Ascent
+	var ascent float32
+	if len(layout.Lines) > 0 {
+		ascent = layout.Lines[0].Ascent
+	} else {
+		ascent = tagFont.Metrics().Ascent
+	}
+	textTop := height/2 - (textInk.Y + textInk.H/2) - ascent
 	descent := max(0, height/2+messageInk.Y+messageInk.H/2)
-	span := ui.Span{Text: string(richtext.ObjectReplacement), ObjectWidth: width + iconSize + gap + inset*2,
-		ObjectHeight: height - descent, ObjectDescent: descent}
-	return span, func(painter *ui.Painter, r ui.Rect, p colors) {
-		painter.Fill(r, p.canvas, 5)
-		paintCenteredSymbol(painter, icon, ui.Rect{X: r.X + inset, Y: r.Y + (r.H-iconSize)/2, W: iconSize, H: iconSize}, p.secondary)
-		painter.TextLayout(layout, r.X+inset+iconSize+gap, r.Y+textTop, p.ink)
+	return mobileReferenceChip{
+		width:   width + iconSize + gap + inset*2,
+		height:  height,
+		descent: descent,
+		draw: func(painter *ui.Painter, r ui.Rect, p colors) {
+			painter.Fill(r, p.canvas, 5)
+			paintCenteredSymbol(painter, icon, ui.Rect{X: r.X + inset, Y: r.Y + (r.H-iconSize)/2, W: iconSize, H: iconSize}, p.secondary)
+			painter.Text(layout, r.X+inset+iconSize+gap, r.Y+textTop, p.ink)
+		},
 	}
 }
 
@@ -171,43 +183,43 @@ func sentMessageText(runs []mobileclient.SentMessageRun) string {
 	return out.String()
 }
 
-func queueMessagePreview(c *ui.Context, input domain.Submission) {
+func queueMessagePreview(input domain.Submission) {
+	c := ui.Current()
 	runs := mobileclient.SentMessageRuns(domain.Item{
 		Text: input.Text, Attachments: input.Attachments, Skills: input.Skills, ReferencePositions: input.ReferencePositions,
 	})
-	p := palette(c)
 	readable := strings.Join(strings.Fields(sentMessageText(runs)), " ")
 	if len(runs) == 1 && runs[0].Attachment == nil && runs[0].Skill == nil {
-		oneLine(c, readable, 14, p.ink)
+		oneLine(readable, 14, mobilePalette.ink)
 		return
 	}
-	scale := c.Preferences().TextScale
-	font, tagFont := ui.Font{Size: 14 * scale}, ui.Font{Size: 12 * scale}
-	drawAt := make(map[int]func(*ui.Painter, ui.Rect))
-	body := ui.RichText(c).Label(readable).FontSize(font.Size).TextColor(p.ink).
-		SingleLine().Ellipsis("…")
-	body.Children(func() {
-		offset := 0
+	scale := ui.Untrack(c.Preferences).TextScale
+	family := ui.Untrack(c.Theme).Font
+	font, tagFont := ui.Font{Family: family, Size: 14 * scale}, ui.Font{Family: family, Size: 12 * scale}
+	ui.RichText(func() {
 		for i, run := range runs {
 			if run.Attachment == nil && run.Skill == nil {
 				text := strings.NewReplacer("\n", " ", "\r", "", "\t", " ").Replace(run.Text)
-				ui.RichText(c.Key(i), ui.Span{Text: text})
-				offset += utf8.RuneCountInString(text)
+				ui.Text(text).Key(i)
 				continue
 			}
 			symbol := terminalSymbol
 			if run.Attachment != nil {
 				symbol = filesSymbol
 			}
-			span, draw := sentReferenceChip(run.Text, font, tagFont, symbol)
-			ui.RichText(c.Key(i), span)
-			drawAt[offset] = func(painter *ui.Painter, rect ui.Rect) { draw(painter, rect, p) }
-			offset++
+			chip := sentReferenceChip(run.Text, font, tagFont, symbol)
+			ui.Box().Key(i).Style(
+				s.Width(chip.width),
+				s.Height(chip.height),
+				s.BaselineShift(-chip.descent),
+			).Draw(func(painter *ui.Painter, rect ui.Rect) {
+				chip.draw(painter, rect, palette())
+			})
 		}
-	})
-	body.DrawObjects(func(p *ui.Painter, offset int, rect ui.Rect) {
-		if draw := drawAt[offset]; draw != nil {
-			draw(p, rect)
-		}
-	})
+	}).Label(readable).Style(
+		s.FontSize(font.Size),
+		s.TextColor(mobilePalette.ink),
+		s.SingleLine(true),
+		s.Ellipsis("…"),
+	)
 }

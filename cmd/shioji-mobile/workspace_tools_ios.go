@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
@@ -26,11 +27,47 @@ type workspaceToolQuery struct {
 type mobileWorkspaceTools struct {
 	workspaceID, harness, folder, session string
 	search, detail                        string
+	searchSig                             *ui.Signal[string]
+	rev                                   *ui.Signal[uint64]
 	query                                 workspaceToolQuery
 	result                                domain.ToolServiceInspection
 	request                               *mobileRequest
 	loaded                                bool
-	listScroll, detailScroll              ui.ScrollState
+	listScroll, detailScroll              *ui.ScrollState
+}
+
+func (s *mobileWorkspaceTools) signal() *ui.Signal[uint64] {
+	if s.rev == nil {
+		s.rev = ui.NewSignal(uint64(0))
+	}
+	return s.rev
+}
+
+func (s *mobileWorkspaceTools) bump() {
+	if s != nil && s.rev != nil {
+		s.rev.Set(s.rev.Peek() + 1)
+	}
+}
+
+func (s *mobileWorkspaceTools) searchSignal() *ui.Signal[string] {
+	if s.searchSig == nil {
+		s.searchSig = ui.NewSignal(s.search)
+	}
+	return s.searchSig
+}
+
+func (s *mobileWorkspaceTools) listScrollState() *ui.ScrollState {
+	if s.listScroll == nil {
+		s.listScroll = ui.NewScrollState()
+	}
+	return s.listScroll
+}
+
+func (s *mobileWorkspaceTools) detailScrollState() *ui.ScrollState {
+	if s.detailScroll == nil {
+		s.detailScroll = ui.NewScrollState()
+	}
+	return s.detailScroll
 }
 
 func (s *mobileWorkspaceTools) sessions(a *mobileApp) []domain.Session {
@@ -95,6 +132,7 @@ func (s *mobileWorkspaceTools) load(a *mobileApp, w *mygo.Window) {
 			return a.Name < b.Name
 		})
 		s.result, s.loaded = result, true
+		s.bump()
 		return nil
 	}))
 }
@@ -105,185 +143,195 @@ func (s *mobileWorkspaceTools) selectScope(harness, folder, session string) {
 	}
 	s.harness, s.folder, s.session = harness, folder, session
 	s.detail = ""
-	s.listScroll, s.detailScroll = ui.ScrollState{}, ui.ScrollState{}
+	s.listScroll, s.detailScroll = ui.NewScrollState(), ui.NewScrollState()
+	s.bump()
 }
 
-func (s *mobileWorkspaceTools) view(a *mobileApp, c *ui.Context, w *mygo.Window) {
-	var choices []domain.HarnessInfo
-	var agent domain.HarnessInfo
-	for _, info := range a.model.Readiness.Harnesses {
-		if info.Configured && info.Capabilities.ToolServiceInspection {
-			choices = append(choices, info)
-			if info.ID == s.harness || agent.ID == "" {
-				agent = info
+func (s *mobileWorkspaceTools) view(a *mobileApp, w *mygo.Window) {
+	ui.Dynamic(func() {
+		_ = s.signal().Get()
+		if s.request != nil {
+			_ = s.request.signal().Get()
+		}
+		var choices []domain.HarnessInfo
+		var agent domain.HarnessInfo
+		for _, info := range a.model.Readiness.Harnesses {
+			if info.Configured && info.Capabilities.ToolServiceInspection {
+				choices = append(choices, info)
+				if info.ID == s.harness || agent.ID == "" {
+					agent = info
+				}
 			}
 		}
-	}
-	ws := a.workspace(s.workspaceID)
-	switch {
-	case a.model.WorkerMinor < 26 && a.model.Connected:
-		mobileContent(c, contentMaxWidth).PaddingX(pageInset).Children(func() {
-			mobileMessage(c, "更新设备执行服务后才能查看工作区 MCP")
+		ws := a.workspace(s.workspaceID)
+		switch {
+		case a.model.WorkerMinor < 26 && a.model.Connected:
+			mobileContent(contentMaxWidth).Style(style.Padding(0, pageInset, 0, pageInset)).Children(func() {
+				mobileMessage("更新设备执行服务后才能查看工作区 MCP")
+			})
+			return
+		case agent.ID == "" || ws.Archived || len(ws.Folders) == 0:
+			message := "此设备暂无支持 MCP 来源检查的 Agent"
+			if !a.model.Connected {
+				message = "连接执行设备后查看 MCP 来源"
+			} else if ws.Archived || len(ws.Folders) == 0 {
+				message = "此工作区没有可检查的目录"
+			}
+			mobileContent(contentMaxWidth).Style(style.Padding(0, pageInset, 0, pageInset)).Children(func() { mobileMessage(message) })
+			return
+		}
+		if s.harness != agent.ID {
+			s.selectScope(agent.ID, s.folder, "")
+		}
+		if !slices.Contains(ws.Folders, s.folder) {
+			s.selectScope(agent.ID, ws.Folders[0], s.session)
+		}
+		if s.session != "" && !slices.ContainsFunc(s.sessions(a), func(entry domain.Session) bool { return entry.ID == s.session }) {
+			s.selectScope(agent.ID, s.folder, "")
+		}
+		if q := s.currentQuery(a); s.query != q || s.request == nil {
+			s.query, s.loaded = q, false
+			s.result = domain.ToolServiceInspection{}
+			s.request = &mobileRequest{}
+			_ = s.request.signal().Get()
+		}
+		if !s.loaded && !s.request.busy && s.request.err == "" {
+			s.load(a, w)
+		}
+		live := a.model.Connected && s.loaded && !s.request.busy && s.request.err == "" && s.result.RuntimeKnown && s.session != ""
+		mobileContent(contentMaxWidth).Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Padding(0, pageInset), style.Overflow(style.Clip)).Children(func() {
+			if s.detail == "" {
+				ui.Column().Key("source-list").Style(style.Width(style.Fill), style.Height(style.Fill), mobileHorizontalStyle(-100)).Children(func() {
+					s.list(a, w, ws, agent, choices, live)
+				})
+			} else {
+				ui.Column().Key("source-detail").Style(style.Width(style.Fill), style.Height(style.Fill), mobileHorizontalStyle(100)).Children(func() {
+					s.showDetail(a, w, agent, live)
+				})
+			}
 		})
-		return
-	case agent.ID == "" || ws.Archived || len(ws.Folders) == 0:
-		message := "此设备暂无支持 MCP 来源检查的 Agent"
-		if !a.model.Connected {
-			message = "连接执行设备后查看 MCP 来源"
-		} else if ws.Archived || len(ws.Folders) == 0 {
-			message = "此工作区没有可检查的目录"
-		}
-		mobileContent(c, contentMaxWidth).PaddingX(pageInset).Children(func() { mobileMessage(c, message) })
-		return
-	}
-	if s.harness != agent.ID {
-		s.selectScope(agent.ID, s.folder, "")
-	}
-	if !slices.Contains(ws.Folders, s.folder) {
-		s.selectScope(agent.ID, ws.Folders[0], s.session)
-	}
-	if s.session != "" && !slices.ContainsFunc(s.sessions(a), func(entry domain.Session) bool { return entry.ID == s.session }) {
-		s.selectScope(agent.ID, s.folder, "")
-	}
-	if q := s.currentQuery(a); s.query != q || s.request == nil {
-		s.query, s.loaded = q, false
-		s.result = domain.ToolServiceInspection{}
-		s.request = &mobileRequest{}
-	}
-	if !s.loaded && !s.request.busy && s.request.err == "" {
-		s.load(a, w)
-	}
-	live := a.model.Connected && s.loaded && !s.request.busy && s.request.err == "" && s.result.RuntimeKnown && s.session != ""
-	mobileContent(c, contentMaxWidth).Grow(1).Basis(0).MinHeight(0).Padding(0, pageInset).Clip().Children(func() {
-		if s.detail == "" {
-			ui.Column(c.Key("source-list")).Fill().Transition(mobileHorizontalTransition(-100)).Children(func() {
-				s.list(a, c, w, ws, agent, choices, live)
-			})
-		} else {
-			ui.Column(c.Key("source-detail")).Fill().Transition(mobileHorizontalTransition(100)).Children(func() {
-				s.showDetail(a, c, w, agent, live)
-			})
-		}
 	})
 }
 
-func (s *mobileWorkspaceTools) feedback(a *mobileApp, c *ui.Context) {
-	recovery, recovering := a.inlineConnectionRecovery(c)
+func (s *mobileWorkspaceTools) feedback(a *mobileApp) {
+	recovery, recovering := a.inlineConnectionRecovery()
 	switch {
 	case recovering:
 		if recovery != "" {
-			mobileMessage(c, recovery)
+			mobileMessage(recovery)
 		}
-	case !a.presentationConnected(c):
-		mobileMessage(c, "设备未连接")
+	case !a.presentationConnected():
+		mobileMessage("设备未连接")
 	case s.request.err != "":
-		s.request.status(c)
+		s.request.status()
 	case s.request.busy:
-		mobileMessage(c, "正在检查 MCP 来源…")
+		mobileMessage("正在检查 MCP 来源…")
 	default:
 		for _, warning := range s.result.Warnings {
-			mobileMessage(c, warning)
+			mobileMessage(warning)
 		}
 	}
 }
 
-func (s *mobileWorkspaceTools) list(a *mobileApp, c *ui.Context, w *mygo.Window, ws domain.Workspace, agent domain.HarnessInfo, agents []domain.HarnessInfo, live bool) {
-	p := palette(c)
-	ui.Row(c).AlignItems(ui.Center).Gap(6).Margin(0, 0, 8).Children(func() {
-		ui.TextInputBase(c.Key("search"), &s.search).Label("搜索 MCP").Placeholder("搜索 MCP").
-			TextColor(p.ink).PlaceholderColor(p.secondary).FontSize(controlTextSize * c.Preferences().TextScale).
-			MinHeight(mobileTapSize(c)).Grow(1).MinWidth(0).PaddingX(10).Radius(10).Background(p.inset)
+func (s *mobileWorkspaceTools) list(a *mobileApp, w *mygo.Window, ws domain.Workspace, agent domain.HarnessInfo, agents []domain.HarnessInfo, live bool) {
+	searchSig := s.searchSignal()
+	ui.Watch(searchSig.Get, func(next, _ string) { s.search = next })
+	ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Margin(0, 0, 8, 0)).Children(func() {
+		ui.TextInputBase(searchSig).Placeholder("搜索 MCP").Key("search").Label("搜索 MCP").
+			Style(style.TextColor(mobilePalette.ink), style.PlaceholderColor(mobilePalette.secondary), style.FontSize(mobileScaledSize(controlTextSize)), style.MinHeight(mobileTapSize()), style.Grow(1), style.MinWidth(0), style.Padding(0, 10, 0, 10), style.Radius(10), style.Background(mobilePalette.inset))
 		if len(agents) > 1 {
-			iconAction(c.Key("agent"), agent.Name, "MCP Agent", nil, 0, pickerSymbol, 12, 13, 400, nil).
-				PaddingX(3).MaxWidthPercent(31).Menu(func(m *ui.Menu) {
+			iconAction(agent.Name, "MCP Agent", nil, 0, pickerSymbol, 12, 13, 400, nil).
+				Style(style.Padding(0, 3, 0, 3), style.MaxWidth(style.Percent(31))).Menu(func(m *ui.Menu) {
 				for _, next := range agents {
 					menuChoice(m, next.Name, next.ID == agent.ID, func() { s.selectScope(next.ID, s.folder, "") })
 				}
 			})
 		}
-		action(c.Key("refresh"), "刷新", func() { s.load(a, w) }).Label("刷新工作区 MCP").
-			Disabled(!a.model.Connected || s.request.busy).KeepFocus().PaddingX(5)
+		action("刷新", func() { s.load(a, w) }).Label("刷新工作区 MCP").
+			Disabled(!a.model.Connected || s.request.busy).KeepFocus().Style(style.Padding(0, 5, 0, 5))
 	})
 	sessions := s.sessions(a)
 	scope := "配置来源"
 	if s.session != "" {
 		scope = a.sessionByID(s.session).Title
 	}
-	rowDivider(ui.Row(c).Gap(4).AlignItems(ui.Center), p.line).Children(func() {
-		iconAction(c.Key("scope"), scope, "MCP 查看范围", nil, 0, pickerSymbol, 12, 13, 500, nil).
-			PaddingX(0).Grow(1).MinWidth(0).Justify(ui.Start).Menu(func(m *ui.Menu) {
+	rowDivider(ui.Row().Style(style.Gap(4), style.Align(style.Center)), mobilePalette.line).Children(func() {
+		iconAction(scope, "MCP 查看范围", nil, 0, pickerSymbol, 12, 13, 500, nil).
+			Style(style.Padding(0, 0, 0, 0), style.Grow(1), style.MinWidth(0), style.Justify(style.Start)).Menu(func(m *ui.Menu) {
 			menuChoice(m, "配置来源", s.session == "", func() { s.selectScope(s.harness, s.folder, "") })
 			for _, entry := range sessions {
 				menuChoice(m, entry.Title, entry.ID == s.session, func() { s.selectScope(s.harness, s.folder, entry.ID) })
 			}
 		})
 		if s.session == "" && len(ws.Folders) > 1 {
-			iconAction(c.Key("folder"), path.Base(s.folder), "MCP 查询目录", folderSymbol, 15, pickerSymbol, 12, 13, 400, nil).
-				PaddingX(0).MaxWidthPercent(55).Value(s.folder).Menu(func(m *ui.Menu) {
+			iconAction(path.Base(s.folder), "MCP 查询目录", folderSymbol, 15, pickerSymbol, 12, 13, 400, nil).
+				Style(style.Padding(0, 0, 0, 0), style.MaxWidth(style.Percent(55))).Value(s.folder).Menu(func(m *ui.Menu) {
 				for _, dir := range ws.Folders {
 					menuChoice(m, dir, dir == s.folder, func() { s.selectScope(s.harness, dir, "") })
 				}
 			})
 		} else {
-			oneLine(c, path.Base(s.query.directory), 13, p.secondary).MaxWidthPercent(43).Label(s.query.directory)
+			oneLine(path.Base(s.query.directory), 13, mobilePalette.secondary).Style(style.MaxWidth(style.Percent(43))).Label(s.query.directory)
 		}
 	})
-	query := strings.ToLower(strings.TrimSpace(s.search))
-	ui.Scroll(c.Key("entries")).Grow(1).Basis(0).MinHeight(0).TrackScroll(&s.listScroll).Label("工作区 MCP 列表").Children(func() {
-		s.feedback(a, c)
-		count := 0
-		for _, scope := range []domain.ToolServiceScope{domain.ToolServiceProject, domain.ToolServiceUser, domain.ToolServiceManaged, domain.ToolServiceOther} {
-			lastSource := ""
-			showHeading := true
-			for _, entry := range s.result.Entries {
-				if entry.Scope != scope || (s.session != "" && !entry.PrimarySource) ||
-					!strings.Contains(strings.ToLower(entry.Name+" "+entry.ConfigurationPath+" "+workspaceToolConnection(entry)), query) {
-					continue
-				}
-				count++
-				if s.session == "" && (showHeading || lastSource != entry.ConfigurationPath) {
-					showHeading, lastSource = false, entry.ConfigurationPath
-					ui.Row(c.Key([2]string{string(scope), lastSource})).MinHeight(32).AlignItems(ui.Center).Gap(8).Children(func() {
-						oneLine(c, workspaceToolScopeTitle(scope), 12, p.secondary).FontWeight(600).Shrink(0)
-						if lastSource != "" {
-							oneLine(c, lastSource, 11, p.secondary).Grow(1).MinWidth(0).TextAlign(ui.End)
-						}
+	ui.ScrollView().Key("entries").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).TrackScroll(s.listScrollState()).Label("工作区 MCP 列表").Children(func() {
+		s.feedback(a)
+		ui.Dynamic(func() {
+			query := strings.ToLower(strings.TrimSpace(searchSig.Get()))
+			count := 0
+			for _, scope := range []domain.ToolServiceScope{domain.ToolServiceProject, domain.ToolServiceUser, domain.ToolServiceManaged, domain.ToolServiceOther} {
+				lastSource := ""
+				showHeading := true
+				for _, entry := range s.result.Entries {
+					if entry.Scope != scope || (s.session != "" && !entry.PrimarySource) ||
+						!strings.Contains(strings.ToLower(entry.Name+" "+entry.ConfigurationPath+" "+workspaceToolConnection(entry)), query) {
+						continue
+					}
+					count++
+					if s.session == "" && (showHeading || lastSource != entry.ConfigurationPath) {
+						showHeading, lastSource = false, entry.ConfigurationPath
+						ui.Row().Key([2]string{string(scope), lastSource}).Style(style.MinHeight(32), style.Align(style.Center), style.Gap(8)).Children(func() {
+							oneLine(workspaceToolScopeTitle(scope), 12, mobilePalette.secondary).Style(style.FontWeight(600), style.NoShrink(true))
+							if lastSource != "" {
+								oneLine(lastSource, 11, mobilePalette.secondary).Style(style.Grow(1), style.MinWidth(0), style.TextAlign(style.End))
+							}
+						})
+					}
+					secondary := workspaceToolConnection(entry)
+					if live && entry.State == domain.ToolServiceReady {
+						secondary = strconv.Itoa(entry.Tools) + " 个工具"
+					}
+					status := workspaceToolDisplayState(entry, s.session != "", live)
+					entryID := entry.EntryID
+					rowDivider(mobileButton("查看 MCP："+entry.Name, func() {
+						s.detail = entryID
+						s.detailScroll = ui.NewScrollState()
+						s.bump()
+					}).Key(entry.EntryID).Style(style.MinHeight(max(contentRowHeight, mobileTapSize())), style.Align(style.Center), style.Gap(8), style.Padding(6, 0, 6, 0)), mobilePalette.line).
+						Value(status).KeepFocus().Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).PassThrough(true).Children(func() {
+							oneLine(entry.Name, bodyTextSize, mobilePalette.ink).PassThrough(true)
+							if secondary != "" {
+								oneLine(secondary, 12, mobilePalette.secondary).PassThrough(true)
+							}
+						})
+						oneLine(status, 12, mobilePalette.secondary).Style(style.NoShrink(true)).PassThrough(true)
+						ui.Icon(rightSymbol).Style(style.Width(13), style.Height(13), style.TextColor(mobilePalette.secondary)).PassThrough(true)
 					})
 				}
-				secondary := workspaceToolConnection(entry)
-				if live && entry.State == domain.ToolServiceReady {
-					secondary = strconv.Itoa(entry.Tools) + " 个工具"
+			}
+			if count == 0 && s.loaded && !s.request.busy {
+				message := "此目录没有 MCP 配置"
+				if query != "" {
+					message = "没有匹配的 MCP"
 				}
-				status := workspaceToolDisplayState(entry, s.session != "", live)
-				row := c.Key(entry.EntryID)
-				rowDivider(mobileButton(row, "查看 MCP："+entry.Name, func() {
-					s.detail = entry.EntryID
-					s.detailScroll = ui.ScrollState{}
-				}).MinHeight(max(contentRowHeight, mobileTapSize(c))).AlignItems(ui.Center).Gap(8).PaddingY(6), p.line).
-					Value(status).KeepFocus().Children(func() {
-					ui.Column(row).Grow(1).MinWidth(0).Gap(3).PassThrough().Children(func() {
-						oneLine(row, entry.Name, bodyTextSize, p.ink).PassThrough()
-						if secondary != "" {
-							oneLine(row, secondary, 12, p.secondary).PassThrough()
-						}
-					})
-					oneLine(row, status, 12, p.secondary).Shrink(0).PassThrough()
-					ui.Icon(row, rightSymbol).Size(13, 13).TextColor(p.secondary).PassThrough()
-				})
+				mobileMessage(message)
 			}
-		}
-		if count == 0 && s.loaded && !s.request.busy {
-			message := "此目录没有 MCP 配置"
-			if query != "" {
-				message = "没有匹配的 MCP"
-			}
-			mobileMessage(c, message)
-		}
+		})
 	})
 }
 
-func (s *mobileWorkspaceTools) showDetail(a *mobileApp, c *ui.Context, w *mygo.Window, agent domain.HarnessInfo, live bool) {
-	p := palette(c)
+func (s *mobileWorkspaceTools) showDetail(a *mobileApp, w *mygo.Window, agent domain.HarnessInfo, live bool) {
 	var entry domain.InspectedToolService
 	for _, candidate := range s.result.Entries {
 		if candidate.EntryID == s.detail {
@@ -295,57 +343,56 @@ func (s *mobileWorkspaceTools) showDetail(a *mobileApp, c *ui.Context, w *mygo.W
 	if title == "" {
 		title = "MCP 来源"
 	}
-	rowDivider(ui.Row(c).Gap(4).MinHeight(mobileTapSize(c)).AlignItems(ui.Center), p.line).Children(func() {
-		iconButton(c.Key("back"), "返回 MCP 列表", backSymbol, 18, func() { s.detail = "" })
-		ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Baseline).Gap(7).Children(func() {
-			oneLine(c, title, 16, p.ink).FontWeight(550).MinWidth(0).Shrink(1)
+	rowDivider(ui.Row().Style(style.Gap(4), style.MinHeight(mobileTapSize()), style.Align(style.Center)), mobilePalette.line).Children(func() {
+		iconButton("返回 MCP 列表", backSymbol, 18, func() { s.detail = ""; s.bump() })
+		ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Baseline), style.Gap(7)).Children(func() {
+			oneLine(title, 16, mobilePalette.ink).Style(style.FontWeight(550), style.MinWidth(0), style.Shrink(1))
 			if entry.EntryID != "" {
-				oneLine(c, workspaceToolDisplayState(entry, s.session != "", live), 12, p.secondary).Shrink(0)
+				oneLine(workspaceToolDisplayState(entry, s.session != "", live), 12, mobilePalette.secondary).Style(style.NoShrink(true))
 			}
 		})
 		if entry.Scope == domain.ToolServiceUser && agent.Capabilities.ToolServices {
-			action(c.Key("manage"), "设备管理", func() {
+			action("设备管理", func() {
 				a.openAgentSettingsAt(w, agent, "MCP", "", func() {
 					s.request = &mobileRequest{}
 					s.loaded = false
 					s.load(a, w)
-					w.Invalidate()
+					s.bump()
 				})
-			}).Label("管理设备 MCP").PaddingX(3).Disabled(!a.model.Connected)
+			}).Label("管理设备 MCP").Style(style.Padding(0, 3, 0, 3)).Disabled(!a.model.Connected)
 		}
 	})
-	ui.Scroll(c.Key("metadata")).Grow(1).Basis(0).MinHeight(0).TrackScroll(&s.detailScroll).
-		Label("MCP 来源详情").PaddingY(8).Children(func() {
-		s.feedback(a, c)
+	ui.ScrollView().Key("metadata").Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Padding(8, 0, 8, 0)).TrackScroll(s.detailScrollState()).
+		Label("MCP 来源详情").Children(func() {
+		s.feedback(a)
 		if entry.EntryID == "" {
 			if !s.request.busy {
-				mobileMessage(c, "此服务已不在当前来源中")
+				mobileMessage("此服务已不在当前来源中")
 			}
 			return
 		}
 		if s.session == "" {
-			mobileMetadataField(c.Key("scope"), "来源", workspaceToolScopeTitle(entry.Scope), "")
-			mobileMetadataField(c.Key("path"), "配置文件", entry.ConfigurationPath, "复制配置路径")
-			mobileMetadataField(c.Key("connection"), "连接", workspaceToolConnection(entry), "")
+			mobileMetadataField("来源", workspaceToolScopeTitle(entry.Scope), "")
+			mobileMetadataField("配置文件", entry.ConfigurationPath, "复制配置路径")
+			mobileMetadataField("连接", workspaceToolConnection(entry), "")
 			if cfg := entry.Configuration; cfg != nil && cfg.StartupSeconds > 0 {
-				mobileMetadataField(c.Key("startup"), "启动超时", strconv.FormatFloat(cfg.StartupSeconds, 'f', -1, 64)+" 秒", "")
+				mobileMetadataField("启动超时", strconv.FormatFloat(cfg.StartupSeconds, 'f', -1, 64)+" 秒", "")
 			}
 		} else {
 			for _, source := range s.result.Entries {
 				if source.ID == entry.ID && source.IgnoredReason == "" {
-					mobileMetadataField(c.Key(source.EntryID), "当前来源", source.ConfigurationPath, "复制配置路径")
+					mobileMetadataField("当前来源", source.ConfigurationPath, "复制配置路径")
 				}
 			}
 		}
-		mobileMetadataField(c.Key("ignored"), "未加载原因", entry.IgnoredReason, "")
+		mobileMetadataField("未加载原因", entry.IgnoredReason, "")
 		if live && entry.State == domain.ToolServiceReady {
-			mobileGroupHeading(c, "工具 · "+strconv.Itoa(entry.Tools))
+			mobileGroupHeading("工具 · " + strconv.Itoa(entry.Tools))
 			for _, tool := range entry.Definitions {
-				toolRow := c.Key(tool.Name)
-				rowDivider(ui.Column(toolRow).Gap(4).PaddingY(8), p.line).Children(func() {
-					label(toolRow, tool.Name, 13, p.ink).Font("monospace").Selectable()
+				rowDivider(ui.Column().Key(tool.Name).Style(style.Gap(4), style.Padding(8, 0, 8, 0)), mobilePalette.line).Children(func() {
+					label(tool.Name, 13, mobilePalette.ink).Style(style.Font("monospace")).Selectable()
 					if tool.Description != "" {
-						label(toolRow, tool.Description, 12, p.secondary).Selectable()
+						label(tool.Description, 12, mobilePalette.secondary).Selectable()
 					}
 				})
 			}

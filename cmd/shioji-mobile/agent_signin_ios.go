@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -351,8 +352,8 @@ func agentAccountName(account *domain.RuntimeAccount) string {
 	return "尚未登录"
 }
 
-func (a *mobileApp) agentSignInProgress(c *ui.Context, w *mygo.Window, p *mobileAgentSignIn) {
-	ui.Column(c.Key("agent-sign-in-status")).Clip().Transition(mobilePanelTransition).Children(func() {
+func (a *mobileApp) agentSignInProgress(w *mygo.Window, p *mobileAgentSignIn) {
+	ui.Column().Key("agent-sign-in-status").Style(s.Overflow(s.Clip), mobilePanelStyle).Children(func() {
 		if p == nil || p.status.Phase == domain.SignInCompleted {
 			return
 		}
@@ -377,56 +378,59 @@ func (a *mobileApp) agentSignInProgress(c *ui.Context, w *mygo.Window, p *mobile
 			}
 		}
 		if message != "" {
-			mobileMessage(c, message)
+			mobileMessage(message)
 		}
 		if !p.status.Phase.Active() {
 			return
 		}
 		if setup := p.status.Setup; setup != nil && setup.Phase == "downloading" && setup.Total > 0 {
-			ui.Progress(c, float64(setup.Downloaded)/float64(setup.Total)).FillWidth()
+			ui.ProgressBar(float64(setup.Downloaded) / float64(setup.Total)).Style(s.Width(s.Fill))
 		}
 		challenge := p.status.Challenge
 		if challenge.Code != "" {
-			p := palette(c)
-			rowDivider(ui.Row(c).MinHeight(max(contentRowHeight, mobileTapSize(c))).AlignItems(ui.Center).Gap(10), p.line).Children(func() {
-				oneLine(c, challenge.Code, bodyTextSize, p.ink).Font("monospace").Grow(1).Selectable()
-				secondaryAction(c, "复制验证码", func() { copyTextWithFeedback(c, "copy-signin-code", challenge.Code, "已复制验证码") }).PaddingX(14)
+			rowDivider(ui.Row().Style(s.MinHeight(max(contentRowHeight, mobileTapSize())), s.Align(s.Center), s.Gap(10)), mobilePalette.line).Children(func() {
+				oneLine(challenge.Code, bodyTextSize, mobilePalette.ink).Style(s.Font("monospace"), s.Grow(1)).Selectable()
+				secondaryAction("复制验证码", func() { copyTextWithFeedback("copy-signin-code", challenge.Code, "已复制验证码") }).Style(s.Padding(0, 14, 0, 14))
 			})
 		}
 		input := protocol.SignInInput{ID: p.status.ID, HarnessID: p.status.HarnessID}
+		manualCodeSig := a.stringSignal("signin-manual-code:"+p.status.HarnessID+":"+p.status.ID, &p.manualCode)
 		if challenge.ManualCode {
-			formRow(c, "授权码", func() {
-				formInput(c, "授权码", "粘贴授权码或回调地址", &p.manualCode).Autocorrect(false).Capitalize(ui.CapitalizeNone).Disabled(p.pending || !a.model.Connected)
+			formRow("授权码", func() {
+				formInput("授权码", "粘贴授权码或回调地址", manualCodeSig).Autocorrect(false).Capitalize(ui.CapitalizeNone).Disabled(p.pending || !a.model.Connected)
 			})
 		}
 		if p.opening {
-			ui.Row(c.Key("signin-opening")).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(8).Padding(4, 0).Children(func() {
-				ui.Spinner(c).Size(15, 15).TextColor(palette(c).secondary)
-				label(c, "正在建立授权回调通道…", captionTextSize, palette(c).secondary).Role(ui.RoleStatus)
+			ui.Row().Key("signin-opening").Style(s.MinHeight(mobileTapSize()), s.Align(s.Center), s.Gap(8), s.Padding(4, 0)).Children(func() {
+				ui.Spinner().Style(s.Width(15), s.Height(15), s.TextColor(mobilePalette.secondary))
+				label("正在建立授权回调通道…", captionTextSize, mobilePalette.secondary).Role(ui.RoleStatus)
 			})
 		}
-		ui.Row(c).Wrap().Gap(8).Padding(12, 0, 4).Children(func() {
+		ui.Row().Style(s.Wrap(true), s.Gap(8), s.Padding(12, 0, 4, 0)).Children(func() {
 			if challenge.ManualCode {
-				secondaryAction(c, "提交授权", func() {
+				secondaryAction("提交授权", func() {
 					codeInput := input
 					codeInput.AuthorizationCode = p.manualCode
 					if a.sendAgentSignIn(p, "code", codeInput) {
 						p.manualCode = ""
+						manualCodeSig.Set("")
 					}
-				}).PaddingX(16).Disabled(p.pending || !a.model.Connected || strings.TrimSpace(p.manualCode) == "")
+				}).Style(s.Padding(0, 16, 0, 16)).Disabled(func() bool {
+					return p.pending || !a.model.Connected || strings.TrimSpace(manualCodeSig.Get()) == ""
+				})
 			}
 			if agentAuthorizationURL(challenge.URL) {
-				secondaryAction(c, "打开授权页", func() { a.openAgentAuthorization(w, p) }).PaddingX(16).Disabled(p.opening || !a.model.Connected)
+				secondaryAction("打开授权页", func() { a.openAgentAuthorization(w, p) }).Style(s.Padding(0, 16, 0, 16)).Disabled(p.opening || !a.model.Connected)
 			}
 			if !p.repair {
-				secondaryAction(c, "检查授权结果", func() { a.sendAgentSignIn(p, "status", input) }).PaddingX(16).Disabled(p.pending || !a.model.Connected)
+				secondaryAction("检查授权结果", func() { a.sendAgentSignIn(p, "status", input) }).Style(s.Padding(0, 16, 0, 16)).Disabled(p.pending || !a.model.Connected)
 			}
 			if (p.method != domain.SignInAPI || p.repair) && (p.method != "" || challenge.URL != "") {
 				cancelLabel := "取消登录"
 				if p.repair || p.status.Setup != nil && p.status.Phase == domain.SignInStarting {
 					cancelLabel = "取消安装"
 				}
-				secondaryAction(c, cancelLabel, func() { a.sendAgentSignIn(p, "cancel", input) }).PaddingX(16).Disabled(p.pending || !a.model.Connected)
+				secondaryAction(cancelLabel, func() { a.sendAgentSignIn(p, "cancel", input) }).Style(s.Padding(0, 16, 0, 16)).Disabled(p.pending || !a.model.Connected)
 			}
 		})
 	})
@@ -474,10 +478,10 @@ func mobileAPICanConnect(agent domain.HarnessInfo, draft *mobileAgentAccountDraf
 	return strings.TrimSpace(draft.endpoint) != ""
 }
 
-func agentInfoRow(c *ui.Context, title, value string) {
-	p := palette(c)
-	formRow(c, title, func() {
-		oneLine(c, value, bodyTextSize, p.secondary).MaxWidthPercent(68).TextAlign(ui.End)
+func agentInfoRow(title, value string) {
+	p := palette()
+	formRow(title, func() {
+		oneLine(value, bodyTextSize, p.secondary).Style(s.MaxWidth(s.Percent(68)), s.TextAlign(s.End))
 	})
 }
 
@@ -485,7 +489,7 @@ func accountAuthenticated(account *domain.RuntimeAccount) bool {
 	return account != nil && (account.State == "authenticated" || account.Mode != "api" && account.State == "configured")
 }
 
-func (a *mobileApp) agentAccountView(c *ui.Context, w *mygo.Window, agent domain.HarnessInfo, draft *mobileAgentAccountDraft, blocked bool, refresh func()) {
+func (a *mobileApp) agentAccountView(w *mygo.Window, agent domain.HarnessInfo, draft *mobileAgentAccountDraft, blocked bool, refresh func()) {
 	attempt := a.agentSignIns[agent.ID]
 	active := attempt != nil && attempt.status.Phase.Active()
 	if attempt != nil && attempt.status.ID == draft.reauthorizeAttempt && attempt.status.Phase == domain.SignInCompleted {
@@ -493,25 +497,25 @@ func (a *mobileApp) agentAccountView(c *ui.Context, w *mygo.Window, agent domain
 	}
 	methods := agentMobileSignInMethods(agent, a.model.WorkerMinor)
 	if account := agent.Account; account != nil && account.Mode != "api" && (accountAuthenticated(account) || account.State == "notRequired") && (!active || attempt != nil && attempt.repair) && !draft.reauthorize {
-		agentInfoRow(c, "账号", agentAccountName(account))
+		agentInfoRow("账号", agentAccountName(account))
 		if account.Identity != "" {
-			agentInfoRow(c, "账号标识", account.Identity)
+			agentInfoRow("账号标识", account.Identity)
 		}
 		if account.Subscription != "" {
-			agentInfoRow(c, "订阅", account.Subscription)
+			agentInfoRow("订阅", account.Subscription)
 		}
-		ui.Row(c.Key("account-actions")).Wrap().Gap(10).Padding(14, 0, 4).Children(func() {
-			secondaryAction(c, "重新检测", refresh).PaddingX(16).Disabled(blocked || active)
+		ui.Row().Key("account-actions").Style(s.Wrap(true), s.Gap(10), s.Padding(14, 0, 4, 0)).Children(func() {
+			secondaryAction("重新检测", refresh).Style(s.Padding(0, 16, 0, 16)).Disabled(blocked || active)
 			if agent.Installation != nil && agent.Installation.Issue == domain.RuntimeMissing && agent.CanRepairRuntime() {
-				secondaryAction(c, "安装运行环境", func() {
+				secondaryAction("安装运行环境", func() {
 					a.startAgentSignIn(agent, domain.SignInAPI, &domain.APIConfiguration{InstallRuntime: true})
-				}).PaddingX(16).Disabled(blocked || active)
+				}).Style(s.Padding(0, 16, 0, 16)).Disabled(blocked || active)
 			} else if len(methods) != 0 && accountAuthenticated(account) && (agent.Installation == nil || !agent.Installation.NoReSignIn) {
-				secondaryAction(c, "更换账号", func() { draft.reauthorize = true }).PaddingX(16).Disabled(blocked || active)
+				secondaryAction("更换账号", func() { draft.reauthorize = true; a.bump(a.signals().devicesRev) }).Style(s.Padding(0, 16, 0, 16)).Disabled(blocked || active)
 			}
 		})
 		if attempt != nil && attempt.repair {
-			a.agentSignInProgress(c, w, attempt)
+			a.agentSignInProgress(w, attempt)
 		}
 		return
 	}
@@ -520,9 +524,9 @@ func (a *mobileApp) agentAccountView(c *ui.Context, w *mygo.Window, agent domain
 		if blocked && a.model.Connected {
 			message = "正在读取设备账号…"
 		}
-		mobileMessage(c, message)
-		ui.Row(c.Key("account-actions")).Padding(8, 0, 4).Children(func() {
-			secondaryAction(c, "重新检测", refresh).PaddingX(16).Disabled(blocked)
+		mobileMessage(message)
+		ui.Row().Key("account-actions").Style(s.Padding(8, 0, 4, 0)).Children(func() {
+			secondaryAction("重新检测", refresh).Style(s.Padding(0, 16, 0, 16)).Disabled(blocked)
 		})
 		return
 	}
@@ -533,56 +537,61 @@ func (a *mobileApp) agentAccountView(c *ui.Context, w *mygo.Window, agent domain
 	}
 	apiAvailable := slices.Contains(methods, domain.SignInAPI)
 	if apiAvailable && methods[0] != domain.SignInAPI {
-		formChoice(c, "接入方式", accountMode, func(menu *ui.Menu) {
-			menuChoice(menu, "订阅账号", selected != domain.SignInAPI, func() { draft.method = methods[0] })
-			menuChoice(menu, "自定义 API", selected == domain.SignInAPI, func() { draft.method = domain.SignInAPI })
+		formChoice("接入方式", accountMode, func(menu *ui.Menu) {
+			menuChoice(menu, "订阅账号", selected != domain.SignInAPI, func() { draft.method = methods[0]; a.bump(a.signals().devicesRev) })
+			menuChoice(menu, "自定义 API", selected == domain.SignInAPI, func() { draft.method = domain.SignInAPI; a.bump(a.signals().devicesRev) })
 		}).Disabled(active || blocked)
 	} else if agent.Account != nil || len(methods) != 0 {
-		agentInfoRow(c, "接入方式", accountMode)
+		agentInfoRow("接入方式", accountMode)
 	}
 	if agent.Account != nil && agent.Account.Mode == "api" && !draft.reauthorize {
 		account := agent.Account
-		agentInfoRow(c, "账号", agentAccountName(account))
+		agentInfoRow("账号", agentAccountName(account))
 		if account.Endpoint != "" && (agent.Installation == nil || !agent.Installation.APIKeyOnly) {
-			agentInfoRow(c, "服务地址", account.Endpoint)
+			agentInfoRow("服务地址", account.Endpoint)
 		}
 		if account.Model != "" {
-			agentInfoRow(c, "默认模型", account.Model)
+			agentInfoRow("默认模型", account.Model)
 		}
 		if value := map[string]string{"configured": "已配置", "managed": "由系统管理", "missing": "缺少凭据", "notRequired": "无需凭据"}[account.Credential]; value != "" {
-			agentInfoRow(c, "API Key", value)
+			agentInfoRow("API Key", value)
 		}
-		ui.Row(c.Key("account-actions")).Wrap().Gap(10).Padding(14, 0, 4).Children(func() {
-			secondaryAction(c, "重新检测", refresh).PaddingX(16).Disabled(blocked || active)
+		ui.Row().Key("account-actions").Style(s.Wrap(true), s.Gap(10), s.Padding(14, 0, 4, 0)).Children(func() {
+			secondaryAction("重新检测", refresh).Style(s.Padding(0, 16, 0, 16)).Disabled(blocked || active)
 			if apiAvailable {
-				secondaryAction(c, "更新凭据", func() {
+				secondaryAction("更新凭据", func() {
 					draft.reauthorize = true
 					draft.method = domain.SignInAPI
 					if draft.endpoint == "" && account.Endpoint != "" {
 						draft.endpoint = account.Endpoint
 					}
-				}).PaddingX(16).Disabled(blocked || active)
+					a.bump(a.signals().devicesRev)
+				}).Style(s.Padding(0, 16, 0, 16)).Disabled(blocked || active)
 			}
 		})
 	} else if apiAvailable && selected == domain.SignInAPI {
+		endpointSig := a.stringSignal("agent-api-endpoint:"+agent.ID, &draft.endpoint)
+		credSig := a.stringSignal("agent-api-cred:"+agent.ID, &draft.credential)
 		placeholder := "可选"
 		if agent.Installation != nil && agent.Installation.APIKeyOnly {
 			placeholder = "输入 API Key"
 		} else {
-			formRow(c, "服务地址", func() {
-				formInput(c, "API 地址", "https://api.example.com/v1", &draft.endpoint).
+			formRow("服务地址", func() {
+				formInput("API 地址", "https://api.example.com/v1", endpointSig).
 					Autocorrect(false).Capitalize(ui.CapitalizeNone).ReturnKey(ui.ReturnNext).Disabled(blocked || active)
 			})
 		}
-		formRow(c, "API Key", func() {
-			formInput(c, "API Key", placeholder, &draft.credential).Password().ReturnKey(ui.ReturnGo).
+		formRow("API Key", func() {
+			formInput("API Key", placeholder, credSig).Password(true).ReturnKey(ui.ReturnGo).
 				OnSubmit(func() { a.connectAgentAPI(agent, draft) }).Disabled(blocked || active)
 		})
 		if draft.reauthorize && agent.Account != nil && agent.Account.Mode == "api" {
-			action(c, "取消更新凭据", func() {
+			action("取消更新凭据", func() {
 				draft.reauthorize = false
 				draft.credential = ""
-			}).AlignSelf(ui.Start).PaddingX(0).Disabled(active)
+				credSig.Set("")
+				a.bump(a.signals().devicesRev)
+			}).Style(s.AlignSelf(s.Start), s.Padding(0, 0, 0, 0)).Disabled(active)
 		}
 	} else {
 		title := agentAccountName(agent.Account)
@@ -591,20 +600,19 @@ func (a *mobileApp) agentAccountView(c *ui.Context, w *mygo.Window, agent domain
 			if selected == domain.SignInBrowser {
 				name = "浏览器授权"
 			}
-			formChoice(c, "登录方式", name, func(menu *ui.Menu) {
-				menuChoice(menu, "验证码授权", selected == domain.SignInDeviceCode, func() { draft.method = domain.SignInDeviceCode })
-				menuChoice(menu, "浏览器授权", selected == domain.SignInBrowser, func() { draft.method = domain.SignInBrowser })
+			formChoice("登录方式", name, func(menu *ui.Menu) {
+				menuChoice(menu, "验证码授权", selected == domain.SignInDeviceCode, func() { draft.method = domain.SignInDeviceCode; a.bump(a.signals().devicesRev) })
+				menuChoice(menu, "浏览器授权", selected == domain.SignInBrowser, func() { draft.method = domain.SignInBrowser; a.bump(a.signals().devicesRev) })
 			}).Disabled(active || blocked)
 		}
-		p := palette(c)
-		rowDivider(ui.Row(c).MinHeight(max(contentRowHeight, mobileTapSize(c))).Padding(8, 0).Gap(12).AlignItems(ui.Center), p.line).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				label(c, title, bodyTextSize, p.ink)
-				label(c, "登录凭据由远程设备保存", captionTextSize, p.secondary)
+		rowDivider(ui.Row().Style(s.MinHeight(max(contentRowHeight, mobileTapSize())), s.Padding(8, 0), s.Gap(12), s.Align(s.Center)), mobilePalette.line).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+				label(title, bodyTextSize, mobilePalette.ink)
+				label("登录凭据由远程设备保存", captionTextSize, mobilePalette.secondary)
 			})
 			if !active {
 				if len(methods) == 0 {
-					secondaryAction(c, "重新检测", refresh).PaddingX(14).Disabled(blocked)
+					secondaryAction("重新检测", refresh).Style(s.Padding(0, 14, 0, 14)).Disabled(blocked)
 				} else {
 					caption := "开始登录"
 					if accountAuthenticated(agent.Account) {
@@ -612,14 +620,14 @@ func (a *mobileApp) agentAccountView(c *ui.Context, w *mygo.Window, agent domain
 					} else if agent.Installation != nil && agent.Installation.AutoInstall && agent.Installation.Issue == domain.RuntimeMissing {
 						caption = "安装并登录"
 					}
-					secondaryAction(c, caption, func() {
+					secondaryAction(caption, func() {
 						if a.startAgentSignIn(agent, selected, nil) && draft.reauthorize {
 							draft.reauthorizeAttempt = a.agentSignIns[agent.ID].status.ID
 						}
-					}).PaddingX(14).Disabled(blocked)
+					}).Style(s.Padding(0, 14, 0, 14)).Disabled(blocked)
 				}
 			}
 		})
 	}
-	a.agentSignInProgress(c, w, attempt)
+	a.agentSignInProgress(w, attempt)
 }

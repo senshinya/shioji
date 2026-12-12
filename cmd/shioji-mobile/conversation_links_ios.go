@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -18,7 +19,7 @@ import (
 
 var mobileMessageURL = regexp.MustCompile(`(?i)(?:https?://|file:///)[^\s<>"']+`)
 
-func (a *mobileApp) messageTextLinks(c *ui.Context, parent *mygo.Window, source domain.Session, text string) {
+func (a *mobileApp) messageTextLinks(parent *mygo.Window, source domain.Session, text string) {
 	offset := 0
 	for _, indices := range mobileMessageURL.FindAllStringIndex(text, -1) {
 		start, end := indices[0], indices[1]
@@ -31,52 +32,51 @@ func (a *mobileApp) messageTextLinks(c *ui.Context, parent *mygo.Window, source 
 				continue
 			}
 		}
-		part := c.Key(start)
 		if start != offset {
-			ui.RichText(part, ui.Span{Text: text[offset:start]})
+			ui.Text(text[offset:start]).Key(start)
 		}
-		link := ui.Link(part.Key("link"), "", "").Label(dest).Underline()
-		link.Children(func() { ui.RichText(part, ui.Span{Text: dest}) })
-		link.ContextMenu(func(menu *ui.Menu) { a.conversationLinkMenu(menu, parent, source, "", dest) })
-		if link.Clicked() {
-			a.activateConversationLink(parent, source, "", dest)
-		}
+		destCopy := dest
+		link := ui.Link(destCopy, "").Key(start + 1).Label(destCopy).Style(s.Underline(true))
+		link.ContextMenu(func(menu *ui.Menu) { a.conversationLinkMenu(menu, parent, source, "", destCopy) })
+		link.OnClick(func() {
+			a.activateConversationLink(parent, source, "", destCopy)
+		})
 		offset = start + len(dest)
 	}
 	if offset < len(text) {
-		ui.RichText(c, ui.Span{Text: text[offset:]})
+		ui.Text(text[offset:])
 	}
 }
 
 func (a *mobileApp) conversationLinkMenu(menu *ui.Menu, parent *mygo.Window, source domain.Session, sourcePath, dest string) {
 	var filePath string
 	if target, err := portforward.URLTarget(dest); err == nil && source.ID != "" {
-		if menu.Item("端口转发并打开").Disabled(!a.model.Connected || a.controller == nil || a.preview).Chosen() {
+		menu.Item("端口转发并打开").Disabled(!a.model.Connected || a.controller == nil || a.preview).OnClick(func() {
 			a.openForwardedConversationLink(parent, source, dest, target)
-		}
+		})
 	} else if ui.SafeToOpen(dest) {
-		if menu.Item("在浏览器中打开").Chosen() {
+		menu.Item("在浏览器中打开").OnClick(func() {
 			a.activateConversationLink(parent, source, sourcePath, dest)
-		}
+		})
 	} else if !strings.HasPrefix(dest, "#") {
 		if path, _, err := mobileFileLinkTarget(sourcePath, dest); err == nil && source.ID != "" {
 			filePath = path
-			if menu.Item("预览文件").Chosen() {
+			menu.Item("预览文件").OnClick(func() {
 				a.activateConversationLink(parent, source, sourcePath, dest)
-			}
+			})
 		}
 	}
 	web := mobileDownloadableURL(dest)
 	if source.ID != "" && (web || filePath != "") {
-		if menu.Item("另存为…").Disabled(a.preview || !a.model.Connected || a.controller == nil).Chosen() {
+		menu.Item("另存为…").Disabled(a.preview || !a.model.Connected || a.controller == nil).OnClick(func() {
 			resource := filePath
 			if web {
 				resource = dest
 			}
 			a.exportConversationLink(parent, source, resource, web)
-		}
+		})
 	}
-	if menu.Item("复制链接").Chosen() {
+	menu.Item("复制链接").OnClick(func() {
 		copyText := dest
 		if st := a.artideckState(); st != nil {
 			if match, ok := app.MatchArtideckLink(dest, st.status); ok {
@@ -85,7 +85,7 @@ func (a *mobileApp) conversationLinkMenu(menu *ui.Menu, parent *mygo.Window, sou
 		}
 		mygo.Clipboard.WriteText(copyText)
 		mygo.Haptics.Light()
-	}
+	})
 	menu.EditItems()
 }
 

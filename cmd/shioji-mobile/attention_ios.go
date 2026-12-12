@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
@@ -98,6 +99,8 @@ func (a *mobileApp) openAttention(parent *mygo.Window) {
 	pending, failed := 0, 0
 	notice := ""
 	remotes := map[string]attentionEntries{}
+	localRev := ui.NewSignal(uint64(0))
+	bumpLocal := func() { localRev.Set(localRev.Peek() + 1) }
 	readOthers := func() {
 		if a.preview || pending > 0 || chosen != nil {
 			return
@@ -113,7 +116,7 @@ func (a *mobileApp) openAttention(parent *mygo.Window) {
 		if len(devices) == 0 {
 			return
 		}
-		defer w.Invalidate()
+		defer bumpLocal()
 		signer, err := a.identity()
 		if err != nil {
 			notice = "无法读取设备连接身份"
@@ -128,6 +131,7 @@ func (a *mobileApp) openAttention(parent *mygo.Window) {
 		pool := a.splitRoot().sshPool
 		pending, failed = len(devices), 0
 		for _, device := range devices {
+			device := device
 			go func() {
 				read, cancel := context.WithTimeout(mobileclient.WithSSHPool(ctx, pool), 15*time.Second)
 				defer cancel()
@@ -144,13 +148,13 @@ func (a *mobileApp) openAttention(parent *mygo.Window) {
 					} else {
 						remotes[id] = a.remoteAttentionEntries(catalog)
 					}
-					w.Invalidate()
+					bumpLocal()
 				})
 			}()
 		}
 	}
 	focus := func(target attentionTarget) {
-		defer w.Invalidate()
+		defer bumpLocal()
 		notice = ""
 		if !a.preview {
 			dev, err := a.acquireDevice(target.device, acquireFocus)
@@ -162,126 +166,137 @@ func (a *mobileApp) openAttention(parent *mygo.Window) {
 		}
 		chosen, deadline = &target, time.Now().Add(15*time.Second)
 	}
-	w = a.page("待我处理", func(c *ui.Context) {
-		if chosen != nil {
-			target := *chosen
-			targetDev := a.poolDevice(target.device)
-			if a.preview {
-				targetDev = a.focusDevice()
-			}
-			switch {
-			case targetDev != nil && targetDev.model.Connected && targetDev.model.Snapshot.DeviceID == target.device:
-				chosen = nil
-				a.setFocusedDevice(targetDev)
-				notice = targetDev.openAttentionTarget(w, target)
-			case !c.Now().Before(deadline):
-				chosen, notice = nil, "无法连接会话所属的设备"
-			default:
-				c.After(deadline.Sub(c.Now()))
-			}
-		}
-		var items attentionEntries
-		included := make(map[string]bool)
-		disconnected := false
-		for _, dev := range a.allPoolDevices() {
-			if !dev.model.Connected && dev.endpoint.DeviceID != "" {
-				disconnected = true
-			}
-			id := dev.model.Snapshot.DeviceID
-			if id == "" {
-				continue
-			}
-			included[id] = true
-			entries := dev.currentAttentionEntries()
-			items.requests = append(items.requests, entries.requests...)
-			items.replies = append(items.replies, entries.replies...)
-		}
-		for _, device := range a.savedDevices.Devices {
-			if id := device.Endpoint.DeviceID; id != "" && !included[id] && a.poolDevice(id) == nil {
-				items.requests = append(items.requests, remotes[id].requests...)
-				items.replies = append(items.replies, remotes[id].replies...)
-			}
-		}
-		mobilePageBody(c, func() {
-			p := palette(c)
-			mobileSection(c, "需要行动")
-			status := notice
-			switch {
-			case chosen != nil:
-				status = "正在连接会话所属的设备…"
-			case status == "" && pending > 0:
-				status = "正在检查其他设备…"
-			case status == "" && (failed > 0 || disconnected):
-				status = "部分设备暂不可用，列表可能不完整"
-			}
-			if status != "" {
-				label(c.Key("status"), status, captionTextSize, p.secondary).Role(ui.RoleStatus).Padding(2, 0, 6)
-			}
-			for _, entry := range items.requests {
-				request := entry.Request
-				title := requestName(request)
-				state := "待审批"
-				if len(request.Questions) != 0 || len(request.Fields) != 0 {
-					state = "待答问题"
-				}
-				scope := strings.Join(slices.DeleteFunc([]string{entry.SessionTitle, entry.Workspace, entry.Address}, func(part string) bool {
-					return part == "" || part == title
-				}), " · ")
-				row := c.Key([4]string{entry.DeviceID, request.SessionID, request.WorkID, request.ID})
-				mobileDetailRow(row, title, scope, title, infoSymbol,
-					func() {
-						focus(requestAttentionTarget(entry))
-					}, func() {
-						oneLine(row, state, captionTextSize, p.warning)
-					}).Value(scope).Disabled(chosen != nil)
-			}
-			found := len(items.requests)+len(items.replies) != 0
-			type pendingSendItem struct {
-				dev     *mobileApp
-				id      string
-				session domain.Session
-			}
-			var pendingSends []pendingSendItem
-			for _, dev := range a.allPoolDevices() {
-				for id, pending := range dev.model.Pending {
-					if session := dev.sessionByID(pending.SessionID); session.ID != "" {
-						pendingSends = append(pendingSends, pendingSendItem{dev: dev, id: id, session: session})
+	w = a.page("待我处理", func() {
+		c := ui.Current()
+		sig := a.signals()
+		p := mobilePalette
+		mobilePageBody(func() {
+			ui.Dynamic(func() {
+				localRev.Get()
+				sig.requestsRev.Get()
+				sig.devicesRev.Get()
+				sig.sessionsRev.Get()
+				if chosen != nil {
+					target := *chosen
+					targetDev := a.poolDevice(target.device)
+					if a.preview {
+						targetDev = a.focusDevice()
+					}
+					switch {
+					case targetDev != nil && targetDev.model.Connected && targetDev.model.Snapshot.DeviceID == target.device:
+						chosen = nil
+						a.setFocusedDevice(targetDev)
+						notice = targetDev.openAttentionTarget(w, target)
+					case !c.Now().Before(deadline):
+						chosen, notice = nil, "无法连接会话所属的设备"
+					default:
+						cancel := c.After(deadline.Sub(c.Now()), bumpLocal)
+						ui.OnCleanup(cancel)
 					}
 				}
-			}
-			hasPendingSends := len(pendingSends) > 0
-			if hasPendingSends {
-				if len(a.savedDevices.Devices) > 1 || len(items.requests) > 0 {
-					mobileGroupHeading(c, "待核对发送")
+				var items attentionEntries
+				included := make(map[string]bool)
+				disconnected := false
+				for _, dev := range a.allPoolDevices() {
+					if !dev.model.Connected && dev.endpoint.DeviceID != "" {
+						disconnected = true
+					}
+					id := dev.model.Snapshot.DeviceID
+					if id == "" {
+						continue
+					}
+					included[id] = true
+					entries := dev.currentAttentionEntries()
+					items.requests = append(items.requests, entries.requests...)
+					items.replies = append(items.replies, entries.replies...)
 				}
-				for _, item := range pendingSends {
-					found = true
-					item := item
-					var open func()
-					if chosen == nil {
-						open = func() {
-							a.setFocusedDevice(item.dev)
-							item.dev.openSessionFrom(w, item.session.ID)
+				for _, device := range a.savedDevices.Devices {
+					if id := device.Endpoint.DeviceID; id != "" && !included[id] && a.poolDevice(id) == nil {
+						items.requests = append(items.requests, remotes[id].requests...)
+						items.replies = append(items.replies, remotes[id].replies...)
+					}
+				}
+				mobileSection("需要行动")
+				status := notice
+				switch {
+				case chosen != nil:
+					status = "正在连接会话所属的设备…"
+				case status == "" && pending > 0:
+					status = "正在检查其他设备…"
+				case status == "" && (failed > 0 || disconnected):
+					status = "部分设备暂不可用，列表可能不完整"
+				}
+				if status != "" {
+					label(status, captionTextSize, p.secondary).Key("attention-status").Style(s.Padding(2, 0, 6)).Role(ui.RoleStatus)
+				}
+				for _, entry := range items.requests {
+					entry := entry
+					request := entry.Request
+					title := requestName(request)
+					state := "待审批"
+					if len(request.Questions) != 0 || len(request.Fields) != 0 {
+						state = "待答问题"
+					}
+					scope := strings.Join(slices.DeleteFunc([]string{entry.SessionTitle, entry.Workspace, entry.Address}, func(part string) bool {
+						return part == "" || part == title
+					}), " · ")
+					mobileDetailRow(title, scope, title, infoSymbol,
+						func() {
+							focus(requestAttentionTarget(entry))
+						}, func() {
+							oneLine(state, captionTextSize, p.warning)
+						}).Key([4]string{entry.DeviceID, request.SessionID, request.WorkID, request.ID}).Value(scope).Disabled(chosen != nil)
+				}
+				found := len(items.requests)+len(items.replies) != 0
+				type pendingSendItem struct {
+					dev     *mobileApp
+					id      string
+					session domain.Session
+				}
+				var pendingSends []pendingSendItem
+				for _, dev := range a.allPoolDevices() {
+					for id, pending := range dev.model.Pending {
+						if session := dev.sessionByID(pending.SessionID); session.ID != "" {
+							pendingSends = append(pendingSends, pendingSendItem{dev: dev, id: id, session: session})
 						}
 					}
-					mobileRow(c.Key([2]string{item.dev.endpoint.DeviceID, item.id}), item.session.Title, item.dev.workspace(item.session.WorkspaceID).Name+" · "+item.dev.deviceName(),
-						"待核对", clockSymbol, open)
 				}
-			}
-			if len(items.replies) > 0 && (len(items.requests) > 0 || hasPendingSends) {
-				mobileGroupHeading(c, "未读回复")
-			}
-			for _, reply := range items.replies {
-				session := reply.Session
-				scope := strings.Trim(reply.Workspace+" · "+reply.Address, " ·")
-				row := c.Key([3]string{"completion", reply.DeviceID, session.ID})
-				mobileDetailRow(row, session.Title, scope, "查看未读回复："+session.Title, checkSymbol, func() {
-					focus(replyAttentionTarget(reply))
-				}, func() { oneLine(row, "未读回复", captionTextSize, p.secondary) }).Value(scope).Disabled(chosen != nil)
-			}
-			if !found && status == "" {
-				mobileMessage(c, "当前没有待处理事项")
-			}
+				hasPendingSends := len(pendingSends) > 0
+				if hasPendingSends {
+					if len(a.savedDevices.Devices) > 1 || len(items.requests) > 0 {
+						mobileGroupHeading("待核对发送")
+					}
+					for _, item := range pendingSends {
+						found = true
+						item := item
+						var open func()
+						if chosen == nil {
+							open = func() {
+								a.setFocusedDevice(item.dev)
+								item.dev.openSessionFrom(w, item.session.ID)
+							}
+						}
+						mobileRow(item.session.Title, item.dev.workspace(item.session.WorkspaceID).Name+" · "+item.dev.deviceName(),
+							"待核对", clockSymbol, open).Key("pending:" + item.id)
+					}
+				}
+				if len(items.replies) > 0 && (len(items.requests) > 0 || hasPendingSends) {
+					mobileGroupHeading("未读回复")
+				}
+				for _, reply := range items.replies {
+					reply := reply
+					session := reply.Session
+					scope := strings.Trim(reply.Workspace+" · "+reply.Address, " ·")
+					mobileDetailRow(session.Title, scope, "查看未读回复："+session.Title, checkSymbol, func() {
+						focus(replyAttentionTarget(reply))
+					}, func() {
+						oneLine("未读回复", captionTextSize, p.secondary)
+					}).Key([3]string{"completion", reply.DeviceID, session.ID}).Value(scope).Disabled(chosen != nil)
+				}
+				if !found && status == "" {
+					mobileMessage("当前没有待处理事项")
+				}
+			})
 		})
 	})
 	w.OnClosed(func() {

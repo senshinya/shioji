@@ -10,6 +10,7 @@ import (
 
 	"shioji/internal/ui/assets"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -90,6 +91,32 @@ var (
 	antigravitySymbol   = ui.MustParseSVG([]byte(`<svg viewBox="0 0 180 180" xmlns="http://www.w3.org/2000/svg"><path fill="currentColor" d="M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z"/></svg>`))
 )
 
+func fontStyleAttr(font ui.Font) s.Attr {
+	var attrs [5]s.Attr
+	n := 0
+	if font.Family != "" {
+		attrs[n] = s.Font(font.Family)
+		n++
+	}
+	if font.Size > 0 {
+		attrs[n] = s.FontSize(font.Size)
+		n++
+	}
+	if font.Weight > 0 {
+		attrs[n] = s.FontWeight(font.Weight)
+		n++
+	}
+	if font.Italic {
+		attrs[n] = s.Italic(true)
+		n++
+	}
+	if font.Features != "" {
+		attrs[n] = s.FontFeatures(font.Features)
+		n++
+	}
+	return s.Of(attrs[:n]...)
+}
+
 func mobileHarnessSymbol(icon string) *ui.SVG {
 	switch icon {
 	case "openai":
@@ -108,7 +135,22 @@ func mobileHarnessSymbol(icon string) *ui.SVG {
 	}
 }
 
-func renderMobileColoredHarnessIcon(c *ui.Context, token string, slotSize float32) {
+func mobileHarnessAdaptiveBrandColor(token string, fallback s.Color) s.Color {
+	lightBrand, okL := assets.HarnessBrandColor(token, false)
+	darkBrand, okD := assets.HarnessBrandColor(token, true)
+	if okL && okD {
+		return s.LightDark(lightBrand, darkBrand)
+	}
+	if okL {
+		return lightBrand
+	}
+	if okD {
+		return darkBrand
+	}
+	return fallback
+}
+
+func renderMobileColoredHarnessIcon(token string, slotSize float32) {
 	iconW, iconH := slotSize*0.84, slotSize*0.84
 	switch token {
 	case "deepseek":
@@ -118,16 +160,13 @@ func renderMobileColoredHarnessIcon(c *ui.Context, token string, slotSize float3
 	}
 	left := (slotSize - iconW) / 2
 	top := (slotSize - iconH) / 2
-	ui.Box(c).Size(slotSize, slotSize).Shrink(0).PassThrough().Children(func() {
+	ui.Box().Style(s.Width(slotSize), s.Height(slotSize), s.NoShrink(true)).PassThrough(true).Children(func() {
 		if token == "antigravity" {
-			ui.Image(c, assets.AntigravityColor).Absolute().Left(left).Top(top).Size(iconW, iconH).PassThrough()
+			ui.Image(assets.AntigravityColor).Style(s.Position(s.Absolute), s.Left(left), s.Top(top), s.Width(iconW), s.Height(iconH)).PassThrough(true)
 			return
 		}
-		ink := palette(c).secondary
-		if brand, ok := assets.HarnessBrandColor(token, c.Theme().Dark); ok {
-			ink = brand
-		}
-		ui.Icon(c, mobileHarnessSymbol(token)).Absolute().Left(left).Top(top).Size(iconW, iconH).TextColor(ink).PassThrough()
+		ink := mobileHarnessAdaptiveBrandColor(token, mobilePalette.secondary)
+		ui.Icon(mobileHarnessSymbol(token)).Style(s.Position(s.Absolute), s.Left(left), s.Top(top), s.Width(iconW), s.Height(iconH), s.TextColor(ink)).PassThrough(true)
 	})
 }
 
@@ -150,13 +189,41 @@ func mobileSessionHarnessToken(harnessID, descriptorIcon string) string {
 
 const mobileSessionMarkerSlot float32 = 20
 
+var mobileHarnessColorAnim = ui.Animate(&ui.Transition{
+	Animation: mobileNonMotion(220 * time.Millisecond),
+	Colors:    true,
+})
+
 // renderMobileSessionHarnessMarker mirrors the Mac sidebar's 4-harness native
 // brand color attention state with smooth read-to-gray fading and corner micro-dot.
-func renderMobileSessionHarnessMarker(c *ui.Context, p colors, title string, font ui.Font, token string, pending int, active, liveActive, unread, failed, completed bool, dotCutout ui.Color) {
+func renderMobileSessionHarnessMarker(p colors, title string, font ui.Font, token string, pending int, active, liveActive, unread, failed, completed bool, dotCutout s.Color) {
+	renderMobileSessionHarnessMarkerReactive(
+		token,
+		func() int { return pending },
+		func() bool { return active },
+		func() bool { return liveActive },
+		func() bool { return unread },
+		func() bool { return failed },
+		func() bool { return completed },
+		dotCutout,
+	)
+}
+
+// renderMobileSessionHarnessMarkerReactive renders the harness marker driven by
+// reactive getters so per-session signal updates transition colors/dots smoothly
+// without rebuilding the enclosing row.
+func renderMobileSessionHarnessMarkerReactive(
+	token string,
+	pendingFn func() int,
+	activeFn, liveActiveFn, unreadFn, failedFn, completedFn func() bool,
+	dotCutout s.Color,
+) {
+	c := ui.Current()
 	const slotSize = mobileSessionMarkerSlot
-	colored := pending > 0 || active || failed || (completed && unread)
-	mutedColor := p.secondary.Alpha(.72)
-	dark := c.Theme().Dark
+	mutedColor := mobilePalette.secondary.Alpha(.72)
+	isColored := ui.NewMemo(func() bool {
+		return pendingFn() > 0 || activeFn() || failedFn() || (completedFn() && unreadFn())
+	})
 
 	// Optical sizing per harness for iOS's 15pt title line inside the 20×20 slot.
 	iconW, iconH := float32(17), float32(17)
@@ -169,20 +236,29 @@ func renderMobileSessionHarnessMarker(c *ui.Context, p colors, title string, fon
 	left := (slotSize - iconW) / 2
 	top := (slotSize - iconH) / 2
 
-	slot := ui.Box(c.Key("m-harness-slot")).Size(slotSize, slotSize).Shrink(0).PassThrough()
+	slot := ui.Box().Key("m-harness-slot").Style(s.Width(slotSize), s.Height(slotSize), s.NoShrink(true)).PassThrough(true)
 	slot.Children(func() {
 		if token == "antigravity" {
-			target := float32(0)
-			if colored {
-				target = 1
-			}
-			mix := slot.AnimateTo("m-agy-color", target, mobileNonMotion(220*time.Millisecond))
-			if mix < 1 {
-				ui.Icon(c.Key("m-agy-mono"), assets.AntigravityMonoTight).Absolute().Left(left).Top(top).Size(iconW, iconH).TextColor(mutedColor).Opacity(1 - mix).PassThrough()
-			}
-			if mix > 0 {
-				ui.Image(c.Key("m-agy-color"), assets.AntigravityColor).Absolute().Left(left).Top(top).Size(iconW, iconH).Opacity(mix).PassThrough()
-			}
+			mix := ui.AnimateTo(func() float32 {
+				if isColored.Get() {
+					return 1
+				}
+				return 0
+			}, mobileNonMotion(220*time.Millisecond))
+			ui.Show(func() bool { return mix.Get() < 1 }, func() {
+				ui.Icon(assets.AntigravityMonoTight).Key("m-agy-mono").Style(
+					s.Position(s.Absolute), s.Left(left), s.Top(top),
+					s.Width(iconW), s.Height(iconH), s.TextColor(mutedColor),
+					ui.LiveOpacity(func() float32 { return 1 - mix.Get() }),
+				).PassThrough(true)
+			})
+			ui.Show(func() bool { return mix.Get() > 0 }, func() {
+				ui.Image(assets.AntigravityColor).Key("m-agy-color").Style(
+					s.Position(s.Absolute), s.Left(left), s.Top(top),
+					s.Width(iconW), s.Height(iconH),
+					ui.LiveOpacity(mix),
+				).PassThrough(true)
+			})
 		} else {
 			var icon *ui.SVG
 			switch token {
@@ -195,43 +271,54 @@ func renderMobileSessionHarnessMarker(c *ui.Context, p colors, title string, fon
 			default:
 				icon = mobileHarnessSymbol(token)
 			}
-			ink := mutedColor
-			if colored {
-				if brand, ok := assets.HarnessBrandColor(token, dark); ok {
-					ink = brand
-				} else {
-					ink = p.ink
-				}
-			}
-			ui.Icon(c.Key("m-harness-glyph"), icon).Absolute().Left(left).Top(top).Size(iconW, iconH).
-				TextColor(ink).Transition(ui.ElementTransition{Colors: true, Duration: mobileNonMotion(220 * time.Millisecond).Duration}).PassThrough()
+			brandColor := mobileHarnessAdaptiveBrandColor(token, mobilePalette.ink)
+			ui.Icon(icon).Key("m-harness-glyph").Style(
+				s.Position(s.Absolute), s.Left(left), s.Top(top),
+				s.Width(iconW), s.Height(iconH),
+				s.TextColor(func() s.Color {
+					if isColored.Get() {
+						return brandColor
+					}
+					return mutedColor
+				}),
+				mobileHarnessColorAnim,
+			).PassThrough(true)
 		}
 
-		var dotColor ui.Color
-		showDot, breathing := false, false
-		switch {
-		case pending > 0:
-			dotColor, showDot = p.warning, true
-		case active:
-			showDot = true
-			if liveActive {
-				dotColor = p.active
-				breathing = !c.Preferences().ReduceMotion
-			} else {
-				dotColor = p.secondary
-			}
-		case failed:
-			dotColor, showDot = p.diffRemoved, true
+		type dotSpec struct {
+			show      bool
+			color     s.Color
+			breathing bool
 		}
-		if showDot {
+		dotMemo := ui.NewMemo(func() dotSpec {
+			switch {
+			case pendingFn() > 0:
+				return dotSpec{show: true, color: mobilePalette.warning}
+			case activeFn():
+				if liveActiveFn() {
+					return dotSpec{show: true, color: mobilePalette.active, breathing: !c.Preferences().ReduceMotion}
+				}
+				return dotSpec{show: true, color: mobilePalette.secondary}
+			case failedFn():
+				return dotSpec{show: true, color: mobilePalette.diffRemoved}
+			default:
+				return dotSpec{}
+			}
+		})
+		ui.Show(func() bool { return dotMemo.Get().show }, func() {
 			// 6.2pt opaque cutout ring with a crisp 4.0pt inner status indicator.
-			dot := ui.Box(c.Key("m-harness-dot")).Absolute().Right(-1).Bottom(-1).Size(6.2, 6.2).PassThrough()
+			dot := ui.Box().Key("m-harness-dot").Style(s.Position(s.Absolute), s.Right(-1), s.Bottom(-1), s.Width(6.2), s.Height(6.2)).PassThrough(true)
 			dot.Draw(func(painter *ui.Painter, r ui.Rect) {
+				spec := dotMemo.Peek()
 				painter.Fill(r, dotCutout, r.H/2)
 				inner := ui.Rect{X: r.X + 1.1, Y: r.Y + 1.1, W: r.W - 2.2, H: r.H - 2.2}
-				painter.Fill(inner, mobileBreathingInk(painter, dotColor, breathing), inner.H/2)
+				painter.Fill(inner, mobileBreathingInk(painter, spec.color, spec.breathing), inner.H/2)
 			})
-		}
+			ui.Effect(func() {
+				dotMemo.Get()
+				dot.Repaint()
+			})
+		})
 	})
 }
 
@@ -241,12 +328,12 @@ const (
 	pickerIconSize  float32 = 12
 )
 
-func iconButton(c *ui.Context, title string, icon *ui.SVG, size float32, onClick func()) ui.Element {
-	p := palette(c)
-	return mobileButton(c, title, onClick).Size(mobileTapSize(c), mobileTapSize(c)).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
-		Children(func() {
-			ui.Icon(c, icon).Size(size, size).TextColor(p.ink).PassThrough()
-		})
+func iconButton(title string, icon *ui.SVG, size float32, onClick func()) ui.Element {
+	return mobileButton(title, onClick).Style(
+		s.Width(mobileTapSize), s.Height(mobileTapSize), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+	).Children(func() {
+		ui.Icon(icon).Style(s.Width(size), s.Height(size), s.TextColor(mobilePalette.ink)).PassThrough(true)
+	})
 }
 
 type glyphReference struct {
@@ -276,8 +363,12 @@ func inlineGlyphReference(label string, font ui.Font) inlineGlyphMetrics {
 		return metrics.(inlineGlyphMetrics)
 	}
 	ink := font.InkBounds(sample)
-	line := ui.ShapeText(sample, font, 0).Lines()[0]
-	m := inlineGlyphMetrics{ink.Y + ink.H/2, line.Ascent, line.Descent}
+	layout := ui.ShapeText(sample, fontStyleAttr(font), 0)
+	var asc, desc float32
+	if len(layout.Lines) > 0 {
+		asc, desc = layout.Lines[0].Ascent, layout.Lines[0].Descent
+	}
+	m := inlineGlyphMetrics{ink.Y + ink.H/2, asc, desc}
 	textCenters.Store(key, m)
 	return m
 }
@@ -288,7 +379,7 @@ func inkCenterOffset(label string, font ui.Font) float32 {
 }
 
 // An SVG's painted strokes may be centered away from the viewBox midpoint.
-func paintCenteredSymbol(p *ui.Painter, icon *ui.SVG, r ui.Rect, ink ui.Color) {
+func paintCenteredSymbol(p *ui.Painter, icon *ui.SVG, r ui.Rect, ink s.Color) {
 	center, ok := symbolCenters.Load(icon)
 	if !ok {
 		const resolution = 128
@@ -314,58 +405,102 @@ func paintCenteredSymbol(p *ui.Painter, icon *ui.SVG, r ui.Rect, ink ui.Color) {
 	p.Icon(icon, r, ink)
 }
 
-func alignedSymbol(c *ui.Context, icon *ui.SVG, labelText string, font ui.Font, size float32, color ui.Color) ui.Element {
-	if font.Family == "" {
+func alignedSymbol(icon *ui.SVG, labelText string, font ui.Font, size float32, color s.Color) ui.Element {
+	if c := ui.TryCurrent(); font.Family == "" && c != nil {
 		font.Family = c.Theme().Font
 	}
-	return ui.Box(c).Size(size, size).Shrink(0).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
+	return ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true)).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
 		r.Y += inkCenterOffset(labelText, font)
 		paintCenteredSymbol(p, icon, r, color)
 	})
 }
 
-const transcriptGlyphSlot = 16
-
-func transcriptGlyph(c *ui.Context, label string, font ui.Font, slot, size float32, draw func(*ui.Painter, ui.Rect)) ui.Element {
-	m := inlineGlyphReference(label, font)
-	return ui.RichText(c, ui.Span{Text: "\uFFFC", ObjectWidth: slot, ObjectHeight: m.ascent, ObjectDescent: m.descent}).
-		Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(mobileStatusLineHeight(font)).
-		SingleLine().Role(ui.RoleNone).Shrink(0).PassThrough().DrawObjects(func(p *ui.Painter, _ int, r ui.Rect) {
-		draw(p, ui.Rect{X: r.X + (slot-size)/2, Y: r.Y + m.ascent + m.center - size/2, W: size, H: size})
-	})
+// inlineIconText renders an optically baseline-aligned icon inline with text
+// using MyGo 1.0 RichText + inline Box + BaselineShift (zero DrawObjects).
+func inlineIconText(icon *ui.SVG, labelText string, font ui.Font, size, gap float32, color s.Color) ui.Element {
+	if c := ui.TryCurrent(); font.Family == "" && c != nil {
+		font.Family = ui.Untrack(c.Theme).Font
+	}
+	m := inlineGlyphReference(labelText, font)
+	return ui.RichText(func() {
+		ui.Box().Style(
+			s.Width(size),
+			s.Height(size),
+			s.MarginEnd(gap),
+			s.BaselineShift(-m.center-size/2),
+		).Draw(func(p *ui.Painter, r ui.Rect) {
+			paintCenteredSymbol(p, icon, r, color)
+		})
+		ui.Text(labelText)
+	}).Style(
+		fontStyleAttr(font),
+		s.FixedLineHeight(mobileStatusLineHeight(font)),
+		s.SingleLine(true),
+		s.TextColor(color),
+	).Label(labelText)
 }
 
-func transcriptSymbol(c *ui.Context, icon *ui.SVG, label string, font ui.Font, size float32, ink ui.Color) ui.Element {
-	return transcriptGlyph(c, label, font, transcriptGlyphSlot, size, func(p *ui.Painter, r ui.Rect) {
+const transcriptGlyphSlot = 16
+
+func transcriptGlyph(label string, font ui.Font, slot, size float32, draw func(*ui.Painter, ui.Rect)) ui.Element {
+	m := inlineGlyphReference(label, font)
+	return ui.RichText(func() {
+		ui.Box().Style(
+			s.Width(slot),
+			s.Height(m.ascent+m.descent),
+			s.BaselineShift(-m.descent),
+		).Draw(func(p *ui.Painter, r ui.Rect) {
+			draw(p, ui.Rect{
+				X: r.X + (slot-size)/2,
+				Y: r.Y + m.ascent + m.center - size/2,
+				W: size,
+				H: size,
+			})
+		})
+	}).Style(
+		fontStyleAttr(font),
+		s.FixedLineHeight(mobileStatusLineHeight(font)),
+		s.SingleLine(true),
+		s.NoShrink(true),
+	).Role(ui.RoleNone).PassThrough(true)
+}
+
+func transcriptSymbol(icon *ui.SVG, label string, font ui.Font, size float32, ink s.Color) ui.Element {
+	return transcriptGlyph(label, font, transcriptGlyphSlot, size, func(p *ui.Painter, r ui.Rect) {
 		paintCenteredSymbol(p, icon, r, ink)
 	})
 }
 
 var mobileBreathingEpoch = time.Now()
 
-func mobileBreathingInk(p *ui.Painter, ink ui.Color, pulse bool) ui.Color {
+func mobileBreathingInk(p *ui.Painter, ink s.Color, pulse bool) s.Color {
 	return mobileBreathingInkAt(p, ink, pulse, mobileBreathingEpoch)
 }
 
-func transcriptStatusDot(c *ui.Context, label string, font ui.Font, ink ui.Color, live bool) ui.Element {
+func transcriptStatusDot(label string, font ui.Font, ink s.Color, live bool) ui.Element {
+	c := ui.TryCurrent()
 	const size = 6
-	pulse := live && !c.Preferences().ReduceMotion
-	return transcriptGlyph(c, label, font, transcriptGlyphSlot, size, func(p *ui.Painter, r ui.Rect) {
+	pulse := live && (c == nil || !ui.Untrack(c.Preferences).ReduceMotion)
+	return transcriptGlyph(label, font, transcriptGlyphSlot, size, func(p *ui.Painter, r ui.Rect) {
 		p.Fill(r, mobileBreathingInk(p, ink, pulse), size/2)
 	})
 }
 
-func iconAction(c *ui.Context, title, accessibleName string, before *ui.SVG, beforeSize float32, after *ui.SVG, afterSize, fontSize float32, weight int, onClick func()) ui.Element {
-	p := palette(c)
-	font := ui.Font{Size: fontSize * c.Preferences().TextScale, Weight: weight}
-	return mobileButton(c, accessibleName, onClick).PaddingX(12).Gap(7).AlignItems(ui.Center).
+func iconAction(title, accessibleName string, before *ui.SVG, beforeSize float32, after *ui.SVG, afterSize, fontSize float32, weight int, onClick func()) ui.Element {
+	c := ui.TryCurrent()
+	textScale := float32(1)
+	if c != nil {
+		textScale = c.Preferences().TextScale
+	}
+	font := ui.Font{Size: fontSize * textScale, Weight: weight}
+	return mobileButton(accessibleName, onClick).Style(s.Padding(0, 12, 0, 12), s.Gap(7), s.Align(s.Center)).
 		Children(func() {
 			if before != nil {
-				alignedSymbol(c, before, title, font, beforeSize, p.ink)
+				alignedSymbol(before, title, font, beforeSize, mobilePalette.ink)
 			}
-			oneLine(c, title, fontSize, p.ink).FontWeight(weight).Shrink(1).PassThrough()
+			oneLine(title, fontSize, mobilePalette.ink).Style(s.FontWeight(s.Weight(weight)), s.Shrink(1)).PassThrough(true)
 			if after != nil {
-				alignedSymbol(c, after, title, font, afterSize, p.secondary)
+				alignedSymbol(after, title, font, afterSize, mobilePalette.secondary)
 			}
 		})
 }
@@ -388,6 +523,6 @@ func nativeIconImage(symbol *ui.SVG, points int) []byte {
 	return pngData.Bytes()
 }
 
-func toolbarButton(c *ui.Context, title string, symbol *ui.SVG, activate func()) ui.Element {
-	return floatingSurface(c, iconButton(c, title, symbol, toolbarIconSize, activate), pillRadius)
+func toolbarButton(title string, symbol *ui.SVG, activate func()) ui.Element {
+	return floatingSurface(iconButton(title, symbol, toolbarIconSize, activate), pillRadius)
 }

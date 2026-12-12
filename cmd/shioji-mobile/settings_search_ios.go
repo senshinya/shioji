@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -48,7 +49,7 @@ var mobileSettings = []mobileSetting{
 	{settingsAbout, "licenses", "第三方许可"},
 }
 
-func (a *mobileApp) settingsResults(c *ui.Context, query []string, version string, onSelect ...func(mobileSetting)) {
+func (a *mobileApp) settingsResults(query []string, version string, onSelect ...func(mobileSetting)) {
 	var customSelect func(mobileSetting)
 	if len(onSelect) > 0 {
 		customSelect = onSelect[0]
@@ -68,9 +69,8 @@ func (a *mobileApp) settingsResults(c *ui.Context, query []string, version strin
 			}
 		}
 		found = true
-		row := c.Key(setting.key)
 		if setting.key == "version" {
-			mobileRow(row, setting.title, setting.group, version, infoSymbol, nil)
+			mobileRow(setting.title, setting.group, version, infoSymbol, nil).Key(setting.key)
 			return
 		}
 		icon := infoSymbol
@@ -84,7 +84,7 @@ func (a *mobileApp) settingsResults(c *ui.Context, query []string, version strin
 		case settingsArchive, settingsAbout, settingsLocalStorage:
 			icon = filesSymbol
 		}
-		mobileRow(row, setting.title, setting.group, value, icon, func() {
+		mobileRow(setting.title, setting.group, value, icon, func() {
 			if customSelect != nil {
 				customSelect(setting)
 				return
@@ -105,7 +105,7 @@ func (a *mobileApp) settingsResults(c *ui.Context, query []string, version strin
 			case settingsAbout:
 				a.openThirdPartyLicenses(a.settings)
 			}
-		}).Value(value)
+		}).Key(setting.key).Value(value)
 	}
 	for _, setting := range mobileSettings {
 		result(setting, "")
@@ -114,13 +114,13 @@ func (a *mobileApp) settingsResults(c *ui.Context, query []string, version strin
 		result(mobileSetting{settingsShortcuts, shortcut.Action, shortcut.Title}, shortcut.binding())
 	}
 	if !found {
-		label(c, "没有匹配的设置", controlTextSize, palette(c).secondary).Padding(10, 0).Role(ui.RoleStatus)
+		label("没有匹配的设置", controlTextSize, mobilePalette.secondary).Style(s.Padding(10, 0)).Role(ui.RoleStatus)
 	}
 }
 
 func revealSetting(target *string, key string, row ui.Element) {
 	if *target == key {
-		row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter})
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center})
 		*target = ""
 	}
 }

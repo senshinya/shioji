@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
 
@@ -73,28 +74,29 @@ func TestMobileReconnectUsesConnectionStatusForCachedContent(t *testing.T) {
 				a.gitLoads = map[string]*mobileGitLoadState{"workspace:w": {problem: tc.hidden, showProblem: true}}
 			}
 			editor := &mobileDraftEditor{model: m, target: a.draftTarget(), Doc: richtext.NewDocument(richtext.NewText(""))}
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() {
-					body := c.Key("body")
+			tester := ui.NewTester(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 					switch tc.name {
 					case "branch sync":
-						a.newConversationView(body, false)
+						a.newConversationView(false)
 					case "hooks":
-						(&mobileHooks{receipts: &mobileHookReceipts{}}).feedback(a, body, nil, domain.HarnessInfo{})
+						(&mobileHooks{receipts: &mobileHookReceipts{}}).feedback(a, nil, domain.HarnessInfo{})
 					case "skills":
-						(&mobileManagedSkills{requests: &mobileSkillRequests{}}).notice(a, body)
+						(&mobileManagedSkills{requests: &mobileSkillRequests{}}).notice(a)
 					case "MCP":
-						(&mobileWorkspaceTools{request: &mobileRequest{}}).feedback(a, body)
+						(&mobileWorkspaceTools{request: &mobileRequest{}}).feedback(a)
 					default:
-						a.connectionNotice(c.Key("connection"), nil)
+						a.connectionNotice(nil)
 						switch tc.name {
 						case "session loading":
-							host := ui.Column(body)
-							caption, problem, retry := a.disconnectedSessionLoadingState(body, host)
-							host.Children(func() { mobileSessionLoading(body, caption, problem, false, retry) })
+							host := ui.Column().Key("body")
+							caption, problem, retry := a.disconnectedSessionLoadingState(host)
+							host.Children(func() {
+								mobileSessionLoading(caption, problem, false, retry)
+							})
 						default:
-							a.conversationBody(body, nil, session, detail, nil, editor, false, firstSubmissionView{})
-							a.historyRefreshNotice(c.Key("history"), session, detail, true)
+							a.conversationBody(nil, session, detail, nil, editor, false, firstSubmissionView{})
+							a.historyRefreshNotice(session, detail, true)
 						}
 					}
 				})
@@ -113,14 +115,16 @@ func TestMobileConnectionRecoveryEndsWithActionableStatus(t *testing.T) {
 	a.endpoint = mobileclient.Endpoint{DeviceID: a.model.Snapshot.DeviceID, Address: "100.64.0.1:22", TailnetPeerID: "fixture"}
 	a.controller = app.NewController(t.TempDir())
 	var now time.Time
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		now = c.Now()
-		a.connectionNotice(c, nil)
+		a.connectionNotice(nil)
 	}, 390, 200)
 	a.connectionRecoveryUntil = now.Add(sessionCatalogTimeout)
 	m := a.model
 	m.Connected, m.ConnectionPhase, m.ConnectionEpoch = false, app.ConnectionUnavailable, ""
 	m.ConnectionError = "dial tcp: timeout"
+	a.Sync()
 
 	tester.Frame()
 	tester.Advance(2 * time.Second)
@@ -133,18 +137,21 @@ func TestMobileConnectionRecoveryEndsWithActionableStatus(t *testing.T) {
 	}
 
 	a.tailnetStatus.State = "Starting"
+	a.Sync()
 	tester.Frame()
 	tester.Advance(2 * time.Second)
 	if !tester.HasText("正在连接 Tailnet") || tester.HasText("连接不可用") {
 		t.Fatalf("the embedded node is still starting: %v", tester.Texts())
 	}
 	a.tailnetStatus.State = "Stopped"
+	a.Sync()
 	tester.Frame()
 	if !tester.HasText("网络已暂停") {
 		t.Fatalf("Tailnet pause should be actionable immediately: %v", tester.Texts())
 	}
 
 	m.ConnectionPhase = app.ConnectionWorkerUnavailable
+	a.Sync()
 	tester.Frame()
 	if !tester.HasText("服务未就绪") || !tester.HasText("检查服务") {
 		t.Fatalf("worker availability should be reported explicitly: %v", tester.Texts())
@@ -169,11 +176,14 @@ func TestMobileTailnetOfflineAndPeerOfflineStayRecoveringDuringResumeWindow(t *t
 	a.savedDevices.Devices = []savedMobileDevice{{Slot: "dev", Endpoint: a.endpoint}}
 	a.controller = app.NewController(t.TempDir())
 	var now time.Time
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		now = c.Now()
-		ui.Column(c).Fill().Children(func() {
-			a.connectionNotice(c.Key("connection"), nil)
-			a.disconnectedReplyProgress(c.Key("progress"))
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			// TODO(mygo 1.0): connectionNotice no longer takes a context: give the key to the element it makes with .Key
+			a.connectionNotice(nil)
+			// TODO(mygo 1.0): disconnectedReplyProgress no longer takes a context: give the key to the element it makes with .Key
+			a.disconnectedReplyProgress()
 		})
 	}, 390, 240)
 	m := a.model
@@ -182,6 +192,7 @@ func TestMobileTailnetOfflineAndPeerOfflineStayRecoveringDuringResumeWindow(t *t
 	// Transient Tailnet "Offline" during foreground recovery stays recovering until the window expires.
 	a.tailnetStatus.State = "Offline"
 	a.connectionRecoveryUntil = now.Add(sessionCatalogTimeout)
+	a.Sync()
 	tester.Frame()
 	tester.Advance(2 * time.Second)
 	if !tester.HasText("正在连接 Tailnet") || tester.HasText("网络离线") || tester.HasText("暂时无法查看回复进度") {
@@ -191,6 +202,7 @@ func TestMobileTailnetOfflineAndPeerOfflineStayRecoveringDuringResumeWindow(t *t
 	// Stale peer offline right after Tailnet enters Running also stays recovering inside the window.
 	a.tailnetStatus.State = "Running"
 	a.tailnetStatus.Peers = nil
+	a.Sync()
 	tester.Frame()
 	tester.Advance(time.Second)
 	if tester.HasText("连接不可用") || tester.HasText("暂时无法查看回复进度") {
@@ -199,6 +211,7 @@ func TestMobileTailnetOfflineAndPeerOfflineStayRecoveringDuringResumeWindow(t *t
 
 	// Explicit user-paused Tailnet remains actionable immediately even inside the recovery window.
 	a.tailnetStatus.State = "Stopped"
+	a.Sync()
 	tester.Frame()
 	if !tester.HasText("网络已暂停") || !tester.HasText("暂时无法查看回复进度") {
 		t.Fatalf("explicitly paused Tailnet should remain immediately actionable: %v", tester.Texts())
@@ -206,6 +219,7 @@ func TestMobileTailnetOfflineAndPeerOfflineStayRecoveringDuringResumeWindow(t *t
 
 	// Once the recovery window expires, transient Offline surfaces as actionable.
 	a.tailnetStatus.State = "Offline"
+	a.Sync()
 	tester.Advance(sessionCatalogTimeout)
 	if !tester.HasText("网络离线") || !tester.HasText("暂时无法查看回复进度") {
 		t.Fatalf("Tailnet Offline should become actionable after recovery window expires: %v", tester.Texts())
@@ -234,8 +248,8 @@ func TestMobileSyncRetiresOldReadsAndShowsFreshFailures(t *testing.T) {
 	m.ConnectionPhase = app.ConnectionIdle
 	a.connectionPhaseChanged(app.ConnectionSyncing)
 	m.HistoryReads[session.ID] = &app.HistoryRead{Error: "new history error"}
-	tester := ui.NewTester(func(c *ui.Context) {
-		a.historyRefreshNotice(c, session, detail, true)
+	tester := ui.NewTester(func() {
+		a.historyRefreshNotice(session, detail, true)
 	}, 390, 150)
 	if !tester.HasText("会话历史同步失败") || !tester.HasText("new history error") {
 		t.Fatalf("fresh read failures should be actionable after sync: %v", tester.Texts())

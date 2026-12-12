@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -45,12 +46,13 @@ func TestMobileCompactionShowsOnlyAuthoritativeHookStop(t *testing.T) {
 			m.Snapshot = domain.Snapshot{DeviceID: "device", Sessions: []domain.Session{s}}
 			m.Details[sid] = domain.SessionDetail{Session: s, Sequence: 1, Turns: []domain.Turn{turn},
 				History: &domain.HistoryWindow{First: 1, Last: int64(len(items))}, Items: items}
-			a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() {
-					a.renderTranscript(c, nil, s, m.Details[sid], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
+			a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*mobileTranscriptList)}
+			tester := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					a.renderTranscript(nil, s, m.Details[sid], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 				})
-			}, tc.width, 640)
+			}, float32(tc.width), 640)
 			tester.Advance(time.Second)
 			if tester.HasText("Hook · Hook") || tester.HasText("已补充工作区上下文") || tester.HasText(reason) != tc.stop ||
 				tester.HasText("已中断") != (tc.status == domain.ExecutionInterrupted) ||

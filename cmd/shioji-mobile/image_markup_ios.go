@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -45,12 +46,32 @@ type mobileImageMarkupState struct {
 	strokeWidth    float64
 	drawing        *markup.Annotation
 	pendingTextPos *markup.Point
-	pendingText    string
+	pendingTextSig *ui.Signal[string]
+	revSig         *ui.Signal[uint64]
+	canvasEl       ui.Element
 	canvasRect     ui.Rect
 	cachedVersion  int
 	cachedBitmap   *ui.Bitmap
 	saving         bool
 	err            string
+}
+
+func (s *mobileImageMarkupState) ensureSignals() {
+	if s.pendingTextSig == nil {
+		s.pendingTextSig = ui.NewSignal("")
+	}
+	if s.revSig == nil {
+		s.revSig = ui.NewSignal(uint64(0))
+	}
+}
+
+func (s *mobileImageMarkupState) bump() {
+	if s.revSig != nil {
+		s.revSig.Set(s.revSig.Peek() + 1)
+	}
+	if s.canvasEl.Valid() {
+		s.canvasEl.Repaint()
+	}
 }
 
 func (s *mobileImageMarkupState) renderBitmap() *ui.Bitmap {
@@ -68,7 +89,7 @@ func (s *mobileImageMarkupState) renderBitmap() *ui.Bitmap {
 }
 
 func paintMobileMarkupPreview(p *ui.Painter, r ui.Rect, ann markup.Annotation) {
-	col := ui.Hex(ann.Color)
+	col := style.Hex(ann.Color)
 	minDim := min(r.W, r.H)
 	stroke := max(float32(2), float32(ann.StrokeWidth)*minDim)
 	toScreen := func(pt markup.Point) (float32, float32) {
@@ -94,7 +115,7 @@ func paintMobileMarkupPreview(p *ui.Painter, r ui.Rect, ann markup.Annotation) {
 			rx, ry := min(x0, x1), min(y0, y1)
 			rw, rh := float32(math.Abs(float64(x1-x0))), float32(math.Abs(float64(y1-y0)))
 			if rw > 0 || rh > 0 {
-				p.Stroke(ui.Rect{X: rx, Y: ry, W: rw, H: rh}, col, 3, stroke)
+				p.Border(ui.Rect{X: rx, Y: ry, W: rw, H: rh}, col, stroke, 3)
 			}
 		}
 	case markup.ToolArrow:
@@ -120,15 +141,15 @@ func paintMobileMarkupPreview(p *ui.Painter, r ui.Rect, ann markup.Annotation) {
 		if len(ann.Points) >= 1 {
 			cx, cy := toScreen(ann.Points[0])
 			rad := max(float32(11), minDim*0.028)
-			p.Fill(ui.Rect{X: cx - rad - 1.5, Y: cy - rad - 1.5, W: (rad + 1.5) * 2, H: (rad + 1.5) * 2}, ui.RGB(255, 255, 255), rad+1.5)
+			p.Fill(ui.Rect{X: cx - rad - 1.5, Y: cy - rad - 1.5, W: (rad + 1.5) * 2, H: (rad + 1.5) * 2}, style.RGB(255, 255, 255), rad+1.5)
 			p.Fill(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, col, rad)
 			num := ann.StepNumber
 			if num <= 0 {
 				num = 1
 			}
 			label := strconv.Itoa(num)
-			tw, th := p.MeasureText(rad*2, ui.Span{Text: label, Size: 12})
-			p.Text(cx-tw/2, cy-th/2, label, 12, ui.RGB(255, 255, 255))
+			layout := ui.ShapeText(label, style.FontSize(12), rad*2)
+			p.Text(layout, cx-layout.Width/2, cy-layout.Height/2, style.RGB(255, 255, 255))
 		}
 	case markup.ToolText:
 		if len(ann.Points) >= 1 {
@@ -140,8 +161,8 @@ func paintMobileMarkupPreview(p *ui.Painter, r ui.Rect, ann markup.Annotation) {
 func paintMobileMarkupTextPin(p *ui.Painter, r ui.Rect, pt markup.Point, hex string) {
 	cx := r.X + float32(pt.X)*r.W
 	cy := r.Y + float32(pt.Y)*r.H
-	p.Fill(ui.Rect{X: cx - 6, Y: cy - 6, W: 12, H: 12}, ui.RGB(255, 255, 255), 6)
-	p.Fill(ui.Rect{X: cx - 4.5, Y: cy - 4.5, W: 9, H: 9}, ui.Hex(hex), 4.5)
+	p.Fill(ui.Rect{X: cx - 6, Y: cy - 6, W: 12, H: 12}, style.RGB(255, 255, 255), 6)
+	p.Fill(ui.Rect{X: cx - 4.5, Y: cy - 4.5, W: 9, H: 9}, style.Hex(hex), 4.5)
 }
 
 func (s *mobileImageMarkupState) invalidateBitmap() {
@@ -183,19 +204,19 @@ func mobileNormalizeMarkupPoint(r ui.Rect, x, y float32) (markup.Point, bool) {
 	return markup.Point{X: nx, Y: ny}, true
 }
 
-func (s *mobileImageMarkupState) handleCanvasInput(ev ui.InputEvent) bool {
+func (s *mobileImageMarkupState) handleCanvasPointer(ev ui.PointerEvent) {
 	if s.saving {
-		return false
+		return
 	}
 	switch ev.Kind {
-	case ui.InputPointerDown:
+	case ui.PointerPress:
 		r := s.canvasRect
 		if ev.Button != 0 || ev.X < r.X || ev.X > r.X+r.W || ev.Y < r.Y || ev.Y > r.Y+r.H {
-			return false
+			return
 		}
 		pt, ok := mobileNormalizeMarkupPoint(r, ev.X, ev.Y)
 		if !ok {
-			return false
+			return
 		}
 		s.drawing = &markup.Annotation{
 			ID:          domain.NewID(),
@@ -209,20 +230,28 @@ func (s *mobileImageMarkupState) handleCanvasInput(ev ui.InputEvent) bool {
 		} else if s.activeTool == markup.ToolStep {
 			s.drawing.StepNumber = s.doc.NextStepNumber()
 		}
-		return true
-	case ui.InputPointerMove:
+		if s.canvasEl.Valid() {
+			s.canvasEl.Repaint()
+		}
+	case ui.PointerMove:
 		if s.drawing == nil {
-			return false
+			return
 		}
 		s.updateCanvasDrawing(ev.X, ev.Y)
-		return true
-	case ui.InputPointerUp:
-		if s.drawing == nil {
-			return false
+		if s.canvasEl.Valid() {
+			s.canvasEl.Repaint()
 		}
-		if ev.Canceled {
-			s.drawing = nil
-			return true
+	case ui.PointerCancel:
+		if s.drawing == nil {
+			return
+		}
+		s.drawing = nil
+		if s.canvasEl.Valid() {
+			s.canvasEl.Repaint()
+		}
+	case ui.PointerRelease:
+		if s.drawing == nil {
+			return
 		}
 		s.updateCanvasDrawing(ev.X, ev.Y)
 		drawing := *s.drawing
@@ -230,20 +259,25 @@ func (s *mobileImageMarkupState) handleCanvasInput(ev ui.InputEvent) bool {
 		switch drawing.Tool {
 		case markup.ToolText:
 			s.pendingTextPos = &drawing.Points[0]
-			s.pendingText = ""
-			return true
+			if s.pendingTextSig != nil {
+				s.pendingTextSig.Set("")
+			}
+			s.bump()
+			return
 		case markup.ToolStep:
 			drawing.StepNumber = s.doc.NextStepNumber()
 		case markup.ToolArrow, markup.ToolRect:
 			if drawing.Points[0] == drawing.Points[1] {
-				return true
+				if s.canvasEl.Valid() {
+					s.canvasEl.Repaint()
+				}
+				return
 			}
 		}
 		s.doc.Annotations = append(s.doc.Annotations, drawing)
 		s.invalidateBitmap()
-		return true
+		s.bump()
 	}
-	return false
 }
 
 func (s *mobileImageMarkupState) updateCanvasDrawing(x, y float32) {
@@ -282,40 +316,41 @@ func (a *mobileApp) openImageMarkup(parent *mygo.Window, target mobileDraftTarge
 		}
 		b := src.Bounds()
 		st := &mobileImageMarkupState{
-			draftKey:     target.key,
-			attachmentID: item.ID,
-			baseBytes:    raw,
-			baseName:     baseName,
-			baseSrc:      src,
-			imgWidth:     b.Dx(),
-			imgHeight:    b.Dy(),
-			doc:          doc,
-			activeTool:   markup.ToolArrow,
-			activeColor:  markup.Palette[0],
-			strokeWidth:  0.009,
+			draftKey:       target.key,
+			attachmentID:   item.ID,
+			baseBytes:      raw,
+			baseName:       baseName,
+			baseSrc:        src,
+			imgWidth:       b.Dx(),
+			imgHeight:      b.Dy(),
+			doc:            doc,
+			activeTool:     markup.ToolArrow,
+			activeColor:    markup.Palette[0],
+			strokeWidth:    0.009,
+			pendingTextSig: ui.NewSignal(""),
+			revSig:         ui.NewSignal(uint64(0)),
 		}
 		var w *mygo.Window
 		commit := func() {
 			if st.saving {
 				return
 			}
-			if st.pendingTextPos != nil && strings.TrimSpace(st.pendingText) != "" {
+			pending := strings.TrimSpace(st.pendingTextSig.Peek())
+			if st.pendingTextPos != nil && pending != "" {
 				st.doc.Annotations = append(st.doc.Annotations, markup.Annotation{
 					ID:          domain.NewID(),
 					Tool:        markup.ToolText,
 					Color:       st.activeColor,
 					StrokeWidth: st.strokeWidth,
 					Points:      []markup.Point{*st.pendingTextPos},
-					Text:        strings.TrimSpace(st.pendingText),
+					Text:        pending,
 				})
 				st.pendingTextPos = nil
-				st.pendingText = ""
+				st.pendingTextSig.Set("")
 			}
 			st.saving = true
 			st.err = ""
-			if w != nil {
-				w.Invalidate()
-			}
+			st.bump()
 			baseCopy := slices.Clone(st.baseBytes)
 			docCopy := st.doc.Clone()
 			outName := st.baseName
@@ -338,9 +373,7 @@ func (a *mobileApp) openImageMarkup(parent *mygo.Window, target mobileDraftTarge
 					st.saving = false
 					if err != nil {
 						st.err = "生成标注图片失败：" + err.Error()
-						if w != nil {
-							w.Invalidate()
-						}
+						st.bump()
 						return
 					}
 					root.imageMarkups[next.ID] = &mobileImageMarkupCache{
@@ -374,8 +407,8 @@ func (a *mobileApp) openImageMarkup(parent *mygo.Window, target mobileDraftTarge
 				})
 			}()
 		}
-		w = a.page("图片标注", func(c *ui.Context) {
-			a.mobileImageMarkupView(c, st, commit)
+		w = a.page("图片标注", func() {
+			a.mobileImageMarkupView(st, commit)
 		})
 		a.pushWithCommit(parent, w, "完成标注", commit)
 	}
@@ -415,65 +448,96 @@ func (a *mobileApp) openImageMarkup(parent *mygo.Window, target mobileDraftTarge
 
 // mobileImageMarkupView renders the native touch-friendly non-destructive
 // 5-tool image markup canvas, floating tool/color bar, and inline text callout bar.
-func (a *mobileApp) mobileImageMarkupView(c *ui.Context, st *mobileImageMarkupState, onCommit func()) {
-	p := palette(c)
-	ui.Column(c.Key("mobile-image-markup")).Fill().Background(p.canvas).Children(func() {
+func (a *mobileApp) mobileImageMarkupView(st *mobileImageMarkupState, onCommit func()) {
+	st.ensureSignals()
+	ui.Column().Key("mobile-image-markup").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(mobilePalette.canvas)).Children(func() {
 		// Top info + undo/clear bar
-		ui.Row(c.Key("mk-top")).FillWidth().Padding(8, pageInset, 6, pageInset).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-			oneLine(c, fmt.Sprintf("无损标注 · 共 %d 处", len(st.doc.Annotations)), captionTextSize, p.secondary).Grow(1).MinWidth(0)
-			iconButton(c.Key("mk-undo"), "撤销上一步", undoSymbol, 16, func() {
+		ui.Row().Key("mk-top").Style(style.Width(style.Fill), style.Padding(8, pageInset, 6, pageInset), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			oneLineDyn(func() string {
+				st.revSig.Get()
+				return fmt.Sprintf("无损标注 · 共 %d 处", len(st.doc.Annotations))
+			}, captionTextSize, mobilePalette.secondary).Style(style.Grow(1), style.MinWidth(0))
+			iconButton("撤销上一步", undoSymbol, 16, func() {
 				if len(st.doc.Annotations) > 0 {
 					st.doc.Annotations = st.doc.Annotations[:len(st.doc.Annotations)-1]
 					st.invalidateBitmap()
+					st.bump()
 				}
-			}).Disabled(len(st.doc.Annotations) == 0 || st.saving)
-			action(c.Key("mk-clear"), "清空", func() {
+			}).Disabled(func() bool {
+				st.revSig.Get()
+				return len(st.doc.Annotations) == 0 || st.saving
+			})
+			action("清空", func() {
 				st.doc.Annotations = nil
 				st.pendingTextPos = nil
 				st.invalidateBitmap()
-			}).PaddingX(6).Disabled(len(st.doc.Annotations) == 0 || st.saving)
+				st.bump()
+			}).Style(style.Padding(0, 6, 0, 6)).Disabled(func() bool {
+				st.revSig.Get()
+				return len(st.doc.Annotations) == 0 || st.saving
+			})
 		})
 
-		mobileDisclosureBody(c.Key("mk-text-disclosure"), st.pendingTextPos != nil, func(c *ui.Context) {
-			if st.pendingTextPos == nil {
-				return
+		mobileDisclosureBody(func() bool {
+			st.revSig.Get()
+			return st.pendingTextPos != nil
+		}, func() {
+			addText := func() {
+				if st.pendingTextPos == nil {
+					return
+				}
+				if trimmed := strings.TrimSpace(st.pendingTextSig.Peek()); trimmed != "" {
+					st.doc.Annotations = append(st.doc.Annotations, markup.Annotation{
+						ID:          domain.NewID(),
+						Tool:        markup.ToolText,
+						Color:       st.activeColor,
+						StrokeWidth: st.strokeWidth,
+						Points:      []markup.Point{*st.pendingTextPos},
+						Text:        trimmed,
+					})
+					st.invalidateBitmap()
+				}
+				st.pendingTextPos = nil
+				st.pendingTextSig.Set("")
+				st.bump()
 			}
-			ui.Row(c.Key("mk-text-bar")).FillWidth().Padding(4, pageInset, 6, pageInset).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-				in := ui.TextInputBase(c.Key("mk-text-in"), &st.pendingText).Placeholder("输入标注文字…").FontSize(14 * c.Preferences().TextScale).
-					TextColor(p.ink).PlaceholderColor(p.secondary).Background(p.inset).Radius(10).
-					Padding(8, 10).Grow(1).MinWidth(0).Label("标注文字")
-				addText := func() {
-					if trimmed := strings.TrimSpace(st.pendingText); trimmed != "" {
-						st.doc.Annotations = append(st.doc.Annotations, markup.Annotation{
-							ID:          domain.NewID(),
-							Tool:        markup.ToolText,
-							Color:       st.activeColor,
-							StrokeWidth: st.strokeWidth,
-							Points:      []markup.Point{*st.pendingTextPos},
-							Text:        trimmed,
-						})
-						st.invalidateBitmap()
-					}
-					st.pendingTextPos = nil
-					st.pendingText = ""
-				}
-				if in.Submitted() {
-					addText()
-				}
-				action(c.Key("mk-text-ok"), "添加", addText).PaddingX(8)
+			ui.Row().Key("mk-text-bar").Style(style.Width(style.Fill), style.Padding(4, pageInset, 6, pageInset), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.TextInputBase(st.pendingTextSig).
+					Placeholder("输入标注文字…").
+					OnSubmit(addText).
+					Key("mk-text-in").
+					Style(
+						style.FontSize(mobileScaledSize(14)),
+						style.TextColor(mobilePalette.ink),
+						style.PlaceholderColor(mobilePalette.secondary),
+						style.Background(mobilePalette.inset),
+						style.Radius(10),
+						style.Padding(8, 10),
+						style.Grow(1),
+						style.MinWidth(0),
+					).Label("标注文字")
+				action("添加", addText).Style(style.Padding(0, 8, 0, 8))
 			})
 		})
 
 		// Interactive touch canvas
 		var canvas ui.Element
-		ui.Column(c.Key("mk-canvas-wrap")).FillWidth().Grow(1).MinHeight(200).Padding(0, pageInset, 8, pageInset).Children(func() {
-			canvas = ui.Column(c.Key("mk-canvas")).Fill().Radius(cardRadius).Clip().
-				Background(p.panel).Border(1, p.line).Label("图片标注画布")
+		ui.Column().Key("mk-canvas-wrap").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(200), style.Padding(0, pageInset, 8, pageInset)).Children(func() {
+			canvas = ui.Column().Key("mk-canvas").Style(
+				style.Width(style.Fill),
+				style.Height(style.Fill),
+				style.Radius(cardRadius),
+				style.Overflow(style.Clip),
+				style.Background(mobilePalette.panel),
+				style.BorderWidth(1),
+				style.BorderColor(mobilePalette.line),
+			).Label("图片标注画布")
 		})
+		st.canvasEl = canvas
 		// Keep the canvas fixed while giving it both axes of a touch drag.
 		canvas.Draggable(nil, ui.DraggableOptions{Bounds: &ui.Rect{}, Rigid: true})
 		canvas.Draw(func(painter *ui.Painter, r ui.Rect) {
-			// HandleInput reports positions relative to the canvas, while Draw
+			// OnPointer reports positions relative to the canvas, while Draw
 			// paints in window coordinates.
 			st.canvasRect = mobileFitImageRect(ui.Rect{W: r.W, H: r.H}, st.imgWidth, st.imgHeight)
 			imgRect := st.canvasRect
@@ -488,17 +552,29 @@ func (a *mobileApp) mobileImageMarkupView(c *ui.Context, st *mobileImageMarkupSt
 				paintMobileMarkupTextPin(painter, imgRect, *st.pendingTextPos, st.activeColor)
 			}
 		})
-		canvas.HandleInput(st.handleCanvasInput)
+		canvas.OnPointer(st.handleCanvasPointer)
 
-		if st.err != "" {
-			label(c.Key("mk-err"), st.err, captionTextSize, p.warning).Padding(0, pageInset, 6)
-		}
+		ui.Dynamic(func() {
+			st.revSig.Get()
+			if st.err != "" {
+				label(st.err, captionTextSize, mobilePalette.warning).Style(style.Padding(0, pageInset, 6))
+			}
+		})
 
 		// Bottom floating toolbar: 5 tools + color swatches + commit button
-		ui.Column(c.Key("mk-dock")).FillWidth().Padding(4, pageInset, 16, pageInset).Gap(10).Shrink(0).Children(func() {
+		ui.Column().Key("mk-dock").Style(style.Width(style.Fill), style.Padding(4, pageInset, 16, pageInset), style.Gap(10), style.NoShrink(true)).Children(func() {
 			// 5 tools segmented pill
-			ui.Row(c.Key("mk-tools")).FillWidth().Padding(4).Radius(14).Background(p.floating).Border(1, p.floatingEdge).
-				Shadow(0, 2, 10, 0, p.floatingShadow).Gap(2).AlignItems(ui.Center).Children(func() {
+			ui.Row().Key("mk-tools").Style(
+				style.Width(style.Fill),
+				style.Padding(4),
+				style.Radius(14),
+				style.Background(mobilePalette.floating),
+				style.BorderWidth(1),
+				style.BorderColor(mobilePalette.floatingEdge),
+				style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 10, Spread: 0, Color: mobilePalette.floatingShadow}),
+				style.Gap(2),
+				style.Align(style.Center),
+			).Children(func() {
 				tools := []struct {
 					tool  markup.Tool
 					label string
@@ -512,49 +588,88 @@ func (a *mobileApp) mobileImageMarkupView(c *ui.Context, st *mobileImageMarkupSt
 				}
 				for _, item := range tools {
 					item := item
-					active := st.activeTool == item.tool
-					bg := ui.Color{}
-					fg := p.secondary
-					if active {
-						bg = p.selected
-						fg = p.ink
+					bgFn := func() style.Color {
+						st.revSig.Get()
+						if st.activeTool == item.tool {
+							return mobilePalette.selected
+						}
+						return style.Transparent
 					}
-					mobileButton(c.Key("mk-tool:"+string(item.tool)), item.label, func() {
+					fgFn := func() style.Color {
+						st.revSig.Get()
+						if st.activeTool == item.tool {
+							return mobilePalette.ink
+						}
+						return mobilePalette.secondary
+					}
+					mobileButton(item.label, func() {
 						st.activeTool = item.tool
 						st.pendingTextPos = nil
-					}).Grow(1).MinHeight(42).Radius(10).Background(bg).
-						AlignItems(ui.Center).Justify(ui.Center).Gap(4).Children(func() {
-						ui.Icon(c, item.icon).Size(15, 15).TextColor(fg).PassThrough()
-						oneLine(c, item.label, 12, fg).FontWeight(500).PassThrough()
+						st.bump()
+					}).Key(string(item.tool)).Style(
+						style.Grow(1),
+						style.MinHeight(42),
+						style.Radius(10),
+						style.Background(bgFn),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Gap(4),
+					).Children(func() {
+						ui.Icon(item.icon).Style(style.Width(15), style.Height(15), style.TextColor(fgFn)).PassThrough(true)
+						oneLine(item.label, 12, mobilePalette.secondary).Style(style.FontWeight(500), style.TextColor(fgFn)).PassThrough(true)
 					})
 				}
 			})
 
 			// Color swatches + primary apply button
-			ui.Row(c.Key("mk-bottom-row")).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Row(c.Key("mk-colors")).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+			ui.Row().Key("mk-bottom-row").Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+				ui.Row().Key("mk-colors").Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 					for _, hex := range markup.Palette {
 						hex := hex
-						col := ui.Hex(hex)
-						sw := mobileButton(c.Key("mk-col:"+hex), "颜色 "+hex, func() {
+						col := style.Hex(hex)
+						mobileButton("颜色 "+hex, func() {
 							st.activeColor = hex
-						}).MinWidth(28).MinHeight(28).Width(28).Height(28).Radius(14).Background(col).Shrink(0)
-						if st.activeColor == hex {
-							sw.Border(2.5, p.ink)
-						} else {
-							sw.Border(1, p.line)
-						}
+							st.bump()
+						}).Key(hex).Style(
+							style.MinWidth(28),
+							style.MinHeight(28),
+							style.Width(28),
+							style.Height(28),
+							style.Radius(14),
+							style.Background(col),
+							style.NoShrink(true),
+							style.Dynamic(func() style.Attr {
+								st.revSig.Get()
+								if st.activeColor == hex {
+									return style.Of(style.BorderWidth(2.5), style.BorderColor(mobilePalette.ink))
+								}
+								return style.Of(style.BorderWidth(1), style.BorderColor(mobilePalette.line))
+							}),
+						)
 					}
 				})
 				if onCommit != nil {
-					applyTitle := "完成标注"
-					if st.saving {
-						applyTitle = "生成中…"
+					applyTitle := func() string {
+						st.revSig.Get()
+						if st.saving {
+							return "生成中…"
+						}
+						return "完成标注"
 					}
-					mobileButton(c.Key("mk-apply"), applyTitle, onCommit).Disabled(st.saving).
-						MinWidth(88).MinHeight(40).PaddingX(16).Radius(20).Background(p.ink).Shrink(0).
-						AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-						oneLine(c, applyTitle, 14, p.canvas).FontWeight(600).PassThrough()
+					mobileButton("完成标注", onCommit).Disabled(func() bool {
+						st.revSig.Get()
+						return st.saving
+					}).Style(
+						style.MinWidth(88),
+						style.MinHeight(40),
+						style.Padding(0, 16, 0, 16),
+						style.Radius(20),
+						style.Background(mobilePalette.ink),
+						style.NoShrink(true),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+					).Children(func() {
+						oneLineDyn(applyTitle, 14, mobilePalette.canvas).Style(style.FontWeight(600)).PassThrough(true)
 					})
 				}
 			})

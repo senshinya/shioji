@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
@@ -55,6 +56,20 @@ type mobileWorktreeState struct {
 	status           protocol.WorktreeStatusResult
 	notice           string
 	req              mobileRequest
+	rev              *ui.Signal[uint64]
+}
+
+func (st *mobileWorktreeState) signal() *ui.Signal[uint64] {
+	if st.rev == nil {
+		st.rev = ui.NewSignal(uint64(0))
+	}
+	return st.rev
+}
+
+func (st *mobileWorktreeState) bump() {
+	if st != nil && st.rev != nil {
+		st.rev.Set(st.rev.Peek() + 1)
+	}
 }
 
 func ensureMobileWorktreePolicy(ws *domain.Workspace, st *mobileWorktreeState) *domain.WorktreePolicy {
@@ -111,6 +126,7 @@ func (a *mobileApp) refreshMobileWorktreeStatus(w *mygo.Window, ws *domain.Works
 	a.pageJob(w, &st.req, "workspace.worktree-status", protocol.WorktreeStatusRequest{WorkspaceID: ws.ID}, decodePage(func(res protocol.WorktreeStatusResult) error {
 		st.load.markReady()
 		st.status = res
+		st.bump()
 		return nil
 	}))
 	if st.req.busy || st.req.err != "" {
@@ -129,6 +145,7 @@ func (a *mobileApp) setMobileWorktreeTrust(w *mygo.Window, ws *domain.Workspace,
 		} else {
 			st.notice = "已允许运行当前仓库脚本"
 		}
+		st.bump()
 		return
 	}
 	st.notice = ""
@@ -144,6 +161,7 @@ func (a *mobileApp) setMobileWorktreeTrust(w *mygo.Window, ws *domain.Workspace,
 		} else {
 			st.notice = "已允许运行当前仓库脚本"
 		}
+		st.bump()
 		return nil
 	}))
 }
@@ -156,6 +174,7 @@ func (a *mobileApp) triggerMobileWorktreeCleanup(w *mygo.Window, ws *domain.Work
 		st.notice = "已清理 1 个 Worktree，保留 1 个"
 		st.status.EligibleCount = 0
 		st.status.Candidates = st.status.Candidates[1:]
+		st.bump()
 		return
 	}
 	reqMerged := ws.Worktree == nil || ws.Worktree.RequireMerged
@@ -166,193 +185,223 @@ func (a *mobileApp) triggerMobileWorktreeCleanup(w *mygo.Window, ws *domain.Work
 	}, decodePage(func(res protocol.WorktreeCleanupResult) error {
 		st.notice = fmt.Sprintf("已清理 %d 个 Worktree，保留 %d 个", len(res.Removed), len(res.Skipped))
 		a.refreshMobileWorktreeStatus(w, ws, st)
+		st.bump()
 		return nil
 	}))
 }
 
 // mobileWorkspaceWorktreeTab renders the 2-section borderless Worktree
 // automation settings tab ("创建时" / "清理") inside mobile Workspace Settings.
-func (a *mobileApp) mobileWorkspaceWorktreeTab(c *ui.Context, w *mygo.Window, ws *domain.Workspace, st *mobileWorktreeState, busy bool) {
+func (a *mobileApp) mobileWorkspaceWorktreeTab(w *mygo.Window, ws *domain.Workspace, st *mobileWorktreeState, busy bool) {
 	policy := ensureMobileWorktreePolicy(ws, st)
 	if !st.req.busy && st.load.needsAutoLoad(a.model.ConnectionEpoch, ws.ID) {
 		a.refreshMobileWorktreeStatus(w, ws, st)
 	}
-	p := palette(c)
-	okColor := ui.Hex("#16a34a")
-	warnColor := ui.Hex("#b45309")
-	if c.Theme().Dark {
-		okColor = ui.Hex("#4ade80")
-		warnColor = ui.Hex("#fbbf24")
-	}
+	okColor := style.LightDark(style.Hex("#16a34a"), style.Hex("#4ade80"))
+	warnColor := style.LightDark(style.Hex("#b45309"), style.Hex("#fbbf24"))
 
-	mobilePageBody(c, func() {
+	prewarmSig := ui.NewSignal(st.prewarmPathsText)
+	ui.Watch(prewarmSig.Get, func(next, _ string) {
+		st.prewarmPathsText = next
+		parsed := parseMobilePrewarmPaths(next)
+		policy.PrewarmPaths = parsed
+		policy.PrewarmEnabled = len(parsed) > 0
+	})
+	autoCleanupSig := ui.NewSignal(policy.AutoCleanup)
+	ui.Watch(autoCleanupSig.Get, func(next, _ bool) { policy.AutoCleanup = next })
+	idleDaysSig := ui.NewSignal(policy.IdleDays)
+	ui.Watch(idleDaysSig.Get, func(next, _ int) { policy.IdleDays = next })
+	showScriptSig := ui.NewSignal(st.showScriptDetail)
+	ui.Watch(showScriptSig.Get, func(next, _ bool) { st.showScriptDetail = next })
+	showCandSig := ui.NewSignal(st.showCandidates)
+	ui.Watch(showCandSig.Get, func(next, _ bool) { st.showCandidates = next })
+
+	mobilePageBody(func() {
 		// Section 1: 创建时
-		ui.Row(c.Key("mwt-sec1-head")).FillWidth().AlignItems(ui.Center).Padding(4, 0, 2, 0).Children(func() {
-			oneLine(c, "创建时", 14, p.ink).FontWeight(600).Grow(1)
-			action(c.Key("mwt-refresh"), "刷新", func() {
+		ui.Row().Key("mwt-sec1-head").Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(4, 0, 2, 0)).Children(func() {
+			oneLine("创建时", 14, mobilePalette.ink).Style(style.FontWeight(600), style.Grow(1))
+			action("刷新", func() {
 				st.load.reset()
 				a.refreshMobileWorktreeStatus(w, ws, st)
-			}).PaddingX(6).Disabled(st.req.busy)
+			}).Key("mwt-refresh").Style(style.Padding(0, 6, 0, 6)).Disabled(func() bool { st.req.signal().Get(); return st.req.busy })
 		})
 
 		// 1a. Initialization commands (.shioji/worktree.json)
-		ui.Row(c.Key("mwt-script-row")).FillWidth().Wrap().MinHeight(44).Gap(8).AlignItems(ui.Center).Children(func() {
-			oneLine(c, "初始化命令", 15, p.ink).Grow(1).MinWidth(0)
-			if !st.status.Exists {
-				oneLine(c, "未配置", 13, p.secondary)
-			} else if st.status.ParseError != "" {
-				oneLine(c, "配置无效", 13, p.warning)
-			} else if st.status.Trusted {
-				oneLine(c, "已允许运行", 13, okColor).Shrink(0)
-				lbl := "查看"
-				if st.showScriptDetail {
-					lbl = "收起"
+		ui.Dynamic(func() {
+			_ = st.signal().Get()
+			_ = st.req.signal().Get()
+			_ = showScriptSig.Get()
+			ui.Row().Key("mwt-script-row").Style(style.Width(style.Fill), style.Wrap(true), style.MinHeight(44), style.Gap(8), style.Align(style.Center)).Children(func() {
+				oneLine("初始化命令", 15, mobilePalette.ink).Style(style.Grow(1), style.MinWidth(0))
+				if !st.status.Exists {
+					oneLine("未配置", 13, mobilePalette.secondary)
+				} else if st.status.ParseError != "" {
+					oneLine("配置无效", 13, mobilePalette.warning)
+				} else if st.status.Trusted {
+					oneLine("已允许运行", 13, okColor).Style(style.NoShrink(true))
+					lbl := "查看"
+					if showScriptSig.Peek() {
+						lbl = "收起"
+					}
+					action(lbl, func() { showScriptSig.Set(!showScriptSig.Peek()) }).Key("mwt-script-toggle").Style(style.Padding(0, 6, 0, 6))
+					action("撤销", func() { a.setMobileWorktreeTrust(w, ws, st, true) }).Key("mwt-script-revoke").Style(style.Padding(0, 6, 0, 6)).Disabled(st.req.busy)
+				} else {
+					oneLine("等待确认", 13, warnColor).Style(style.NoShrink(true))
+					action("允许运行", func() { a.setMobileWorktreeTrust(w, ws, st, false) }).Key("mwt-script-trust").Style(style.Padding(0, 8, 0, 8)).Disabled(st.req.busy)
 				}
-				action(c.Key("mwt-toggle-cmd"), lbl, func() { st.showScriptDetail = !st.showScriptDetail }).PaddingX(6)
-				action(c.Key("mwt-revoke"), "撤销", func() { a.setMobileWorktreeTrust(w, ws, st, true) }).PaddingX(6).Disabled(st.req.busy)
-			} else {
-				oneLine(c, "等待确认", 13, warnColor).Shrink(0)
-				action(c.Key("mwt-allow"), "允许运行", func() { a.setMobileWorktreeTrust(w, ws, st, false) }).PaddingX(8).Disabled(st.req.busy)
-			}
+			})
 		})
 
-		showScriptCard := st.status.Exists && (st.showScriptDetail || !st.status.Trusted || st.status.ParseError != "")
-		mobileDisclosureBody(c.Key("mwt-script-disclosure"), showScriptCard, func(c *ui.Context) {
-			ui.Column(c.Key("mwt-script-card")).FillWidth().Padding(10, 12).Radius(10).Background(p.panel).Gap(6).Children(func() {
-				if st.status.ParseError != "" {
-					label(c, st.status.ParseError, 12.5, p.warning)
-				} else {
-					if len(st.status.OnCreate) > 0 {
-						ui.Row(c.Key("mwt-c")).FillWidth().Gap(8).AlignItems(ui.Baseline).Children(func() {
-							oneLine(c, "新建后", 11.5, p.secondary).Width(42).Shrink(0)
-							label(c, strings.Join(st.status.OnCreate, " && "), 12, p.ink).Font("monospace").Grow(1).MinWidth(0)
-						})
+		mobileDisclosureBody(func() bool {
+			_ = st.signal().Get()
+			return st.status.Exists && (showScriptSig.Get() || !st.status.Trusted || st.status.ParseError != "")
+		}, func() {
+			ui.Dynamic(func() {
+				_ = st.signal().Get()
+				ui.Column().Key("mwt-script-card").Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(10), style.Background(mobilePalette.panel), style.Gap(6)).Children(func() {
+					if st.status.ParseError != "" {
+						label(st.status.ParseError, 12.5, mobilePalette.warning)
+					} else {
+						if len(st.status.OnCreate) > 0 {
+							ui.Row().Key("mwt-c").Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline)).Children(func() {
+								oneLine("新建后", 11.5, mobilePalette.secondary).Style(style.Width(42), style.NoShrink(true))
+								label(strings.Join(st.status.OnCreate, " && "), 12, mobilePalette.ink).Style(style.Font("monospace"), style.Grow(1), style.MinWidth(0))
+							})
+						}
+						if len(st.status.OnCleanup) > 0 {
+							ui.Row().Key("mwt-cl").Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline)).Children(func() {
+								oneLine("清理前", 11.5, mobilePalette.secondary).Style(style.Width(42), style.NoShrink(true))
+								label(strings.Join(st.status.OnCleanup, " && "), 12, mobilePalette.ink).Style(style.Font("monospace"), style.Grow(1), style.MinWidth(0))
+							})
+						}
+						shortHash := st.status.SHA256
+						if len(shortHash) > 12 {
+							shortHash = shortHash[:12] + "…"
+						}
+						oneLine(fmt.Sprintf(".shioji/worktree.json · sha256:%s", shortHash), 11, mobilePalette.secondary)
 					}
-					if len(st.status.OnCleanup) > 0 {
-						ui.Row(c.Key("mwt-cl")).FillWidth().Gap(8).AlignItems(ui.Baseline).Children(func() {
-							oneLine(c, "清理前", 11.5, p.secondary).Width(42).Shrink(0)
-							label(c, strings.Join(st.status.OnCleanup, " && "), 12, p.ink).Font("monospace").Grow(1).MinWidth(0)
-						})
-					}
-					shortHash := st.status.SHA256
-					if len(shortHash) > 12 {
-						shortHash = shortHash[:12] + "…"
-					}
-					oneLine(c, fmt.Sprintf(".shioji/worktree.json · sha256:%s", shortHash), 11, p.secondary)
-				}
+				})
 			})
 		})
 
 		// 1b. Copy dependency directories (APFS CoW)
-		ui.Column(c.Key("mwt-paths")).FillWidth().Padding(6, 0, 4, 0).Gap(6).Children(func() {
-			oneLine(c, "复制依赖目录", 15, p.ink)
-			ui.TextInputBase(c.Key("mwt-paths-in"), &st.prewarmPathsText).
-				Placeholder("node_modules, .venv（留空跳过）").Font("monospace").FontSize(13.5*c.Preferences().TextScale).
-				TextColor(p.ink).PlaceholderColor(p.secondary).Background(p.inset).Radius(10).
-				MinHeight(mobileTapSize(c)).Padding(9, 12).FillWidth().Disabled(busy).Label("复制依赖目录")
-			parsed := parseMobilePrewarmPaths(st.prewarmPathsText)
-			policy.PrewarmPaths = parsed
-			policy.PrewarmEnabled = len(parsed) > 0
+		ui.Column().Key("mwt-paths").Style(style.Width(style.Fill), style.Padding(6, 0, 4, 0), style.Gap(6)).Children(func() {
+			oneLine("复制依赖目录", 15, mobilePalette.ink)
+			ui.TextInputBase(prewarmSig).
+				Placeholder("node_modules, .venv（留空跳过）").Key("mwt-paths-in").
+				Style(style.Font("monospace"), style.FontSize(mobileScaledSize(13.5)), style.TextColor(mobilePalette.ink), style.PlaceholderColor(mobilePalette.secondary), style.Background(mobilePalette.inset), style.Radius(10), style.MinHeight(mobileTapSize()), style.Padding(9, 12), style.Width(style.Fill)).Disabled(busy).Label("复制依赖目录")
 		})
 
 		// Section 2: 清理
-		ui.Spacer(c).Height(12)
-		oneLine(c, "清理", 14, p.ink).FontWeight(600).Padding(4, 0, 2, 0)
+		ui.Spacer().Style(style.Height(12))
+		oneLine("清理", 14, mobilePalette.ink).Style(style.FontWeight(600), style.Padding(4, 0, 2, 0))
 
-		mobileToggle(c, "自动清理闲置 Worktree", &policy.AutoCleanup, nil).Disabled(busy)
-		mobileDisclosureBody(c.Key("mwt-auto-cleanup-disclosure"), policy.AutoCleanup, func(c *ui.Context) {
-			ui.Column(c.Key("mwt-auto-cleanup-body")).FillWidth().Children(func() {
-				ui.Row(c.Key("mwt-days-row")).FillWidth().Padding(4, 0, 6, 0).Gap(8).AlignItems(ui.Center).Children(func() {
-					oneLine(c, "闲置天数", 14, p.secondary).Grow(1)
+		mobileToggle("自动清理闲置 Worktree", autoCleanupSig, nil).Disabled(busy)
+		mobileDisclosureBody(autoCleanupSig.Get, func() {
+			ui.Column().Key("mwt-auto-cleanup-body").Style(style.Width(style.Fill)).Children(func() {
+				ui.Row().Key("mwt-days-row").Style(style.Width(style.Fill), style.Padding(4, 0, 6, 0), style.Gap(8), style.Align(style.Center)).Children(func() {
+					oneLine("闲置天数", 14, mobilePalette.secondary).Style(style.Grow(1))
 					dayChoices := []int{7, 14, 30}
-					activeIdx := float32(1)
-					for i, d := range dayChoices {
-						if policy.IdleDays == d {
-							activeIdx = float32(i)
-							break
-						}
-					}
-					reduced := c.Preferences().ReduceMotion
 					pct := 100 / float32(len(dayChoices))
-					seg := ui.Box(c.Key("mwt-days-seg")).MinWidth(186).MinHeight(mobileTapSize(c)).
-						Radius(12).Background(p.panel).Border(1, p.line).Clip().Shrink(0)
-					target := activeIdx * pct
-					var pos float32
-					if reduced {
-						seg.Jump("mwt-days-thumb", target)
-						pos = target
-					} else {
-						pos = seg.AnimateTo("mwt-days-thumb", target, ui.Animation{Duration: mobileTabDuration, Ease: ui.EaseOut})
-					}
-					seg.Children(func() {
-						ui.Row(c).FillWidth().MinHeight(mobileTapSize(c)).Padding(3).Children(func() {
-							ui.Box(c.Key("mwt-days-pill")).Absolute().LeftPercent(pos).Top(3).Bottom(3).
-								WidthPercent(pct).Radius(9).ZIndex(-1).Background(p.selected).PassThrough()
+					leftPct := ui.AnimateTo(func() float32 {
+						cur := idleDaysSig.Get()
+						idx := float32(1)
+						for i, d := range dayChoices {
+							if cur == d {
+								idx = float32(i)
+								break
+							}
+						}
+						return idx * pct
+					}, ui.Animation{Duration: mobileTabDuration, Ease: ui.EaseOut})
+					ui.Box().Key("mwt-days-seg").Style(style.MinWidth(186), style.MinHeight(mobileTapSize()), style.Radius(12), style.Background(mobilePalette.panel), style.BorderWidth(1), style.BorderColor(mobilePalette.line), style.Overflow(style.Clip), style.NoShrink(true)).Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.MinHeight(mobileTapSize()), style.Padding(3)).Children(func() {
+							ui.Box().Key("mwt-days-pill").Style(
+								style.Position(style.Absolute),
+								style.Left(func() style.Length { return style.Percent(leftPct.Get()) }),
+								style.Top(3), style.Bottom(3),
+								style.Width(style.Percent(pct)),
+								style.Radius(9), style.ZIndex(-1),
+								style.Background(mobilePalette.selected),
+							).PassThrough(true)
 							for _, days := range dayChoices {
 								days := days
-								active := policy.IdleDays == days
-								fg, weight := p.secondary, 400
-								if active {
-									fg, weight = p.ink, 600
-								}
-								mobileButton(c.Key(fmt.Sprintf("mwt-d-%d", days)), fmt.Sprintf("%d 天", days), func() {
-									policy.IdleDays = days
-								}).Grow(1).Basis(0).MinWidth(0).MinHeight(mobileTapSize(c) - 6).PaddingX(8).Radius(9).
-									Role(ui.RoleTab).AccessSelected(active).Disabled(busy).
-									AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-									oneLine(c, fmt.Sprintf("%d 天", days), 12.5, fg).FontWeight(weight).PassThrough()
-								})
+								isActive := func() bool { return idleDaysSig.Get() == days }
+								mobileButton(fmt.Sprintf("%d 天", days), func() {
+									idleDaysSig.Set(days)
+								}).Key(fmt.Sprintf("mwt-day-%d", days)).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.MinHeight(mobileTapSize()-6), style.Padding(0, 8, 0, 8), style.Radius(9), style.Align(style.Center), style.Justify(style.Center)).Role(ui.RoleTab).AccessSelected(isActive).Disabled(busy).
+									Children(func() {
+										oneLine(fmt.Sprintf("%d 天", days), 12.5, mobilePalette.secondary).Style(
+											style.TextColor(func() style.Color {
+												if isActive() {
+													return mobilePalette.ink
+												}
+												return mobilePalette.secondary
+											}),
+											style.FontWeight(func() style.Weight {
+												if isActive() {
+													return 600
+												}
+												return 400
+											}),
+										).PassThrough(true)
+									})
 							}
 						})
 					})
 				})
-				label(c.Key("mwt-clean-hint"), "仅清理已合并且无未提交改动的自建 Worktree，正在运行的会话不受影响。", captionTextSize, p.secondary).Padding(0, 0, 6, 0)
+				label("仅清理已合并且无未提交改动的自建 Worktree，正在运行的会话不受影响。", captionTextSize, mobilePalette.secondary).Style(style.Padding(0, 0, 6, 0))
 			})
 		})
 
-		if len(st.status.Candidates) > 0 {
-			summary := fmt.Sprintf("可清理 %d 个（共 %d 个）", st.status.EligibleCount, len(st.status.Candidates))
-			ui.Row(c.Key("mwt-cand-row")).FillWidth().MinHeight(44).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-					oneLine(c, "可清理的旧 Worktree", 15, p.ink)
-					oneLine(c, summary, captionTextSize, p.secondary)
-				})
-				lbl := "查看"
-				if st.showCandidates {
-					lbl = "收起"
-				}
-				action(c.Key("mwt-cand-toggle"), lbl, func() { st.showCandidates = !st.showCandidates }).PaddingX(6).MinHeight(32)
-				if st.status.EligibleCount > 0 {
-					action(c.Key("mwt-clean-now"), "立即清理", func() {
-						a.triggerMobileWorktreeCleanup(w, ws, st)
-					}).PaddingX(6).MinHeight(32).Disabled(st.req.busy)
-				}
-			})
-			mobileDisclosureBody(c.Key("mwt-cand-disclosure"), st.showCandidates, func(c *ui.Context) {
-				ui.Column(c.Key("mwt-cand-list")).FillWidth().Padding(8, 12).Radius(10).Background(p.panel).Gap(8).Children(func() {
-					for _, cand := range st.status.Candidates {
-						name := cand.Branch
-						if name == "" {
-							name = filepath.Base(cand.Path)
+		ui.Dynamic(func() {
+			_ = st.signal().Get()
+			_ = st.req.signal().Get()
+			if len(st.status.Candidates) > 0 {
+				summary := fmt.Sprintf("可清理 %d 个（共 %d 个）", st.status.EligibleCount, len(st.status.Candidates))
+				ui.Row().Key("mwt-cand-row").Style(style.Width(style.Fill), style.MinHeight(44), style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+						oneLine("可清理的旧 Worktree", 15, mobilePalette.ink)
+						oneLine(summary, captionTextSize, mobilePalette.secondary)
+					})
+					ui.Dynamic(func() {
+						lbl := "查看"
+						if showCandSig.Get() {
+							lbl = "收起"
 						}
-						statusText, statusColor := "可安全清理", okColor
-						if !cand.Eligible {
-							statusText, statusColor = cand.SkipReason, p.secondary
-						}
-						ui.Row(c.Key("mwt-c:" + cand.Path)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-							oneLine(c, name, 12.5, p.ink).Font("monospace").Grow(1).MinWidth(0).Ellipsis("…")
-							oneLine(c, statusText, 11.5, statusColor)
-						})
+						action(lbl, func() { showCandSig.Set(!showCandSig.Peek()) }).Key("mwt-cand-toggle").Style(style.Padding(0, 6, 0, 6), style.MinHeight(32))
+					})
+					if st.status.EligibleCount > 0 {
+						action("立即清理", func() {
+							a.triggerMobileWorktreeCleanup(w, ws, st)
+						}).Key("mwt-cand-clean").Style(style.Padding(0, 6, 0, 6), style.MinHeight(32)).Disabled(st.req.busy)
 					}
 				})
-			})
-		}
-
-		if st.notice != "" {
-			label(c.Key("mwt-notice"), st.notice, captionTextSize, p.secondary).Padding(8, 0)
-		}
-		if st.req.err != "" {
-			label(c.Key("mwt-err"), st.req.err, captionTextSize, p.warning).Padding(6, 0)
-		}
+				mobileDisclosureBody(showCandSig.Get, func() {
+					ui.Column().Key("mwt-cand-list").Style(style.Width(style.Fill), style.Padding(8, 12), style.Radius(10), style.Background(mobilePalette.panel), style.Gap(8)).Children(func() {
+						for _, cand := range st.status.Candidates {
+							name := cand.Branch
+							if name == "" {
+								name = filepath.Base(cand.Path)
+							}
+							statusText, statusColor := "可安全清理", okColor
+							if !cand.Eligible {
+								statusText, statusColor = cand.SkipReason, mobilePalette.secondary
+							}
+							ui.Row().Key("mwt-c:"+cand.Path).Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+								oneLine(name, 12.5, mobilePalette.ink).Style(style.Font("monospace"), style.Grow(1), style.MinWidth(0), style.Ellipsis("…"))
+								oneLine(statusText, 11.5, statusColor)
+							})
+						}
+					})
+				})
+			}
+			if st.notice != "" {
+				label(st.notice, captionTextSize, mobilePalette.secondary).Style(style.Padding(8, 0))
+			}
+			if st.req.err != "" {
+				label(st.req.err, captionTextSize, mobilePalette.warning).Style(style.Padding(6, 0))
+			}
+		})
 	})
 }

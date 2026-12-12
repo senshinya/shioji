@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/crypto/ssh"
 
@@ -28,6 +29,8 @@ import (
 )
 
 type mobileShared struct {
+	sig                       *mobileSignals
+	deferredNotices           map[string]*mobileDeferredNoticeState
 	rootDirectory             string
 	preferences               app.ClientPreferences
 	prefsWriter               *app.StateWriter
@@ -128,8 +131,11 @@ type mobileShared struct {
 	quoteTrayExpanded         map[string]bool
 	imageMarkups              map[string]*mobileImageMarkupCache
 	undoToast                 *mobileUndoToast
+	sessionListMotion         sessionListMotionState
+	sessionListBusy           sessionListBusyDelayState
+	sessionGroupExpanded      map[string]*ui.Signal[bool]
 	findShortcutPage          *mygo.Window
-	parallelFindHandle        ui.Handle
+	parallelFindEl            ui.Element
 	preview                   bool
 	previewRoute              string
 	previewDeviceName         string
@@ -158,6 +164,12 @@ type mobileApp struct {
 	closed                  bool
 	model                   *app.Model
 	connectionRecoveryUntil time.Time
+	disconnectedWaitStart   time.Time
+	recoveryStates          map[string]*mobileRecoveryState
+	goalPresences           map[app.WorkKey]*mobileGoalPresence
+	operationReceipts       map[string]*mobileOperationReceiptState
+	firstSubmissionEditor   *mobileDraftEditor
+	transcriptRuntime       map[string]*mobileTranscriptRuntime
 	controller              *app.Controller
 	cancel                  context.CancelFunc
 	directory               string
@@ -186,7 +198,7 @@ type mobileApp struct {
 	parallel                string
 	parallelEditor          *mobileDraftEditor
 	draftAttachmentUploads  map[mobileDraftUploadKey]*mobileDraftUpload
-	history                 map[string]*ui.ListState
+	history                 map[string]*mobileTranscriptList
 	importCompletions       map[app.WorkKey]*mobileImportCompletion
 	historyJump             transcriptJump
 	latestSessionEntry      string
@@ -218,7 +230,7 @@ func main() {
 		a = &mobileApp{
 			mobileShared: newMobileShared(),
 			model:        app.NewModel(),
-			history:      map[string]*ui.ListState{},
+			history:      map[string]*mobileTranscriptList{},
 		}
 		a.notifications.toOpen = initialNotification
 		base, err := os.UserConfigDir()
@@ -349,35 +361,64 @@ func (a *mobileApp) start() {
 	a.configureUIKit()
 }
 
-func (a *mobileApp) page(title string, draw func(*ui.Context)) *mygo.Window {
+func (a *mobileApp) page(title string, draw func()) *mygo.Window {
 	var w *mygo.Window
-	w = mygo.NewWindow(mygo.WindowOptions{Title: title, Content: ui.View(func(c *ui.Context) {
-		prefs := a.preferences.Normalized()
-		c.SetZoom(prefs.InterfaceZoom * mobileBaselineZoom)
-		if font := prefs.InterfaceFont; font != "" && font != "system-ui" {
-			theme := *c.Theme()
-			theme.Font = font + ", system-ui"
-			c.SetTheme(&theme)
-		}
-		c.ReduceMotion(prefs.ReduceMotion)
-		c.Root().Background(palette(c).canvas)
-		if w != nil && !a.pageCurrent(w) {
-			mobilePageBody(c, func() { mobileMessage(c, "设备连接已释放，请返回重新打开此页面。") })
-			return
-		}
-		draw(c)
-		a.fileTransferDialog(c, w)
-		a.showZoomFeedback(c, w)
-		if a.searchAfterDetailBlur && w == a.detail {
-			a.searchAfterDetailBlur = false
-			c.Root().Focus(ui.FocusOptions{PreventScroll: true})
-			a.showSessionSearch()
-		}
-		if a.attentionFeedback.source == w && a.attentionFeedback.message != "" {
-			message := a.attentionFeedback.message
-			a.attentionFeedback = attentionShortcutFeedback{}
-			c.AddToast(ui.Toast{ID: "attention-shortcut", Title: message, Timeout: 2500 * time.Millisecond})
-		}
+	w = mygo.NewWindow(mygo.WindowOptions{Title: title, Content: ui.View(func() {
+		c := ui.Current()
+		a.capturePost()
+		sig := a.signals()
+		ui.Watch(func() mobileAppearanceSnap {
+			return sig.appearanceSig.Get()
+		}, func(snap, _ mobileAppearanceSnap) {
+			c.SetZoom(snap.InterfaceZoom * mobileBaselineZoom)
+			if snap.ReduceMotion {
+				c.SetMotion(ui.MotionReduced)
+			} else {
+				c.SetMotion(ui.MotionSystem)
+			}
+			if font := snap.InterfaceFont; font != "" && font != "system-ui" {
+				light := *ui.LightTheme()
+				dark := *ui.DarkTheme()
+				light.Font = font + ", system-ui"
+				dark.Font = font + ", system-ui"
+				c.SetThemes(&light, &dark)
+			} else {
+				c.SetThemes(ui.LightTheme(), ui.DarkTheme())
+			}
+		})
+		c.Root().Style(style.Background(mobilePalette.canvas))
+		ui.Show(func() bool {
+			sig.devicesRev.Get()
+			sig.detailRev.Get()
+			return w != nil && !a.pageCurrent(w)
+		}, func() {
+			mobilePageBody(func() { mobileMessage("设备连接已释放，请返回重新打开此页面。") })
+		}, func() {
+			draw()
+		})
+		ui.Dynamic(func() {
+			sig.overlayRev.Get()
+			a.fileTransferDialog(w)
+		})
+		a.showZoomFeedback(w)
+		ui.Watch(func() uint64 {
+			return sig.detailRev.Get()
+		}, func(_, _ uint64) {
+			if a.searchAfterDetailBlur && w == a.detail {
+				a.searchAfterDetailBlur = false
+				c.Root().Focus(ui.FocusOptions{PreventScroll: true})
+				a.showSessionSearch()
+			}
+		})
+		ui.Watch(func() uint64 {
+			return sig.toastRev.Get()
+		}, func(_, _ uint64) {
+			if a.attentionFeedback.source == w && a.attentionFeedback.message != "" {
+				message := a.attentionFeedback.message
+				a.attentionFeedback = attentionShortcutFeedback{}
+				c.AddToast(ui.Toast{ID: "attention-shortcut", Title: message, Timeout: 2500 * time.Millisecond})
+			}
+		})
 	}), Hidden: true})
 	a.windows[w] = true
 	a.windowOwner[w] = a
@@ -423,11 +464,7 @@ func (a *mobileApp) refresh() {
 	if len(root.poolDevices) == 0 {
 		root.collectOperationFeedback()
 	}
-	for w := range root.windows {
-		if w != root.detail || root.draftPage == nil {
-			w.Invalidate()
-		}
-	}
+	root.Sync()
 }
 
 func (a *mobileApp) selectSession(id string) {
@@ -597,13 +634,22 @@ func (a *mobileApp) pushConversation(parent *mygo.Window) {
 		title, scope = opening.title, opening.scope
 	}
 	var menu mobileContextMenu
-	w := a.splitRoot().page(title, func(c *ui.Context) {
-		cur := a.chatOwner
-		if cur == nil {
-			cur = a.focusDevice()
-		}
-		menu.drawQueues(c, cur, a.chat)
-		cur.conversation(c, a.chat, false)
+	w := a.splitRoot().page(title, func() {
+		sig := a.signals()
+		ui.DynamicOn(func() *mobileApp {
+			sig.detailRev.Get()
+			cur := a.chatOwner
+			if cur == nil {
+				cur = a.focusDevice()
+			}
+			return cur
+		}, func(cur *mobileApp) {
+			if cur == nil {
+				return
+			}
+			menu.drawQueues(cur, a.chat)
+			cur.conversation(a.chat, false)
+		})
 	})
 	menu.listen(a.splitRoot(), w)
 	a.chatPending = true
@@ -744,21 +790,37 @@ func (a *mobileApp) presentDraft(parent *mygo.Window, startAtTop bool) {
 	}
 	a.loadGit(a.model.WorkspaceID)
 	var w *mygo.Window
-	w = a.splitRoot().page("新建会话", func(c *ui.Context) {
-		if a.chat == w {
-			cur := a.chatOwner
+	w = a.splitRoot().page("新建会话", func() {
+		type draftPageKey struct {
+			promoted bool
+			owner    *mobileApp
+		}
+		sig := a.signals()
+		ui.DynamicOn(func() draftPageKey {
+			sig.detailRev.Get()
+			if a.chat == w {
+				cur := a.chatOwner
+				if cur == nil {
+					cur = a.focusDevice()
+				}
+				return draftPageKey{promoted: true, owner: cur}
+			}
+			cur := a.draftOwner
 			if cur == nil {
 				cur = a.focusDevice()
 			}
-			cur.conversation(c, w, false)
-			return
-		}
-		cur := a.draftOwner
-		if cur == nil {
-			cur = a.focusDevice()
-		}
-		cur.newConversationView(c, startAtTop)
-		startAtTop = false
+			return draftPageKey{promoted: false, owner: cur}
+		}, func(k draftPageKey) {
+			if k.owner == nil {
+				return
+			}
+			if k.promoted {
+				k.owner.conversation(w, false)
+				return
+			}
+			k.owner.newConversationView(startAtTop)
+			startAtTop = false
+		})
 	})
 	a.draftPage = w
 	w.OnClosed(func() {
@@ -1181,7 +1243,7 @@ func (a *mobileApp) presentAndDeliverSubmission(editor *mobileDraftEditor, in do
 				motion := editor.sendScroll
 				motion.workspace = in.WorkspaceID
 				motion.began = time.Now()
-				a.newSessionSend = &mobileFirstSubmission{mobileSendScroll: motion, input: in, list: ui.ListState{FollowEnd: true}}
+				a.newSessionSend = &mobileFirstSubmission{mobileSendScroll: motion, input: in}
 				editor.sendScroll.finishCurrent()
 			} else if !in.Continue {
 				send.setProvisional(&domain.Item{

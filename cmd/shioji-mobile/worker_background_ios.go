@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -11,7 +12,7 @@ import (
 	"shioji/internal/mobileclient"
 )
 
-func (a *mobileApp) workerBackgroundControls(c *ui.Context, parent *mygo.Window, req *mobileRequest, disabled bool) {
+func (a *mobileApp) workerBackgroundControls(parent *mygo.Window, req *mobileRequest, disabled bool) {
 	if a.preview || a.endpoint.DeviceID == "" {
 		return
 	}
@@ -26,14 +27,14 @@ func (a *mobileApp) workerBackgroundControls(c *ui.Context, parent *mygo.Window,
 	submit := func(method string) {
 		a.workerServiceJob(parent, req, method, nil)
 	}
-	mobileGroupHeading(c, "后台服务")
+	mobileGroupHeading("后台服务")
 	switch state.State {
 	case "enabled", "requiresApproval", "notRegistered", "notInstalled", "enabling", "disabling":
-		enabled := state.State == "enabled" || state.State == "requiresApproval" || state.State == "disabling"
-		formRow(c.Key("background-toggle"), title, func() {
-			mobileSwitch(c, title, &enabled, func() {
+		enabled := ui.NewSignal(state.State == "enabled" || state.State == "requiresApproval" || state.State == "disabling")
+		formRow(title, func() {
+			mobileSwitch(title, enabled, func() {
 				method := "$background.disable"
-				if enabled {
+				if enabled.Peek() {
 					method = "$background.enable"
 				}
 				submit(method)
@@ -47,7 +48,7 @@ func (a *mobileApp) workerBackgroundControls(c *ui.Context, parent *mygo.Window,
 		if state.State == "unavailable" || state.State == "unsupported" {
 			status = "不可用"
 		}
-		mobileRow(c.Key("background-status"), title, "", status, nil, nil)
+		mobileRow(title, "", status, nil, nil)
 	}
 	message := req.err
 	if message == "" {
@@ -57,12 +58,12 @@ func (a *mobileApp) workerBackgroundControls(c *ui.Context, parent *mygo.Window,
 		message = "正在核对后台服务…"
 	}
 	if message != "" {
-		label(c, mobileclient.RedactOperationDiagnostics(message), captionTextSize, palette(c).secondary).
-			Role(ui.RoleStatus).Padding(6, 0)
+		label(mobileclient.RedactOperationDiagnostics(message), captionTextSize, mobilePalette.secondary).
+			Role(ui.RoleStatus).Style(s.Padding(6, 0))
 	}
 	if ready && (req.err != "" || state.State == "failed" || state.State == "notFound" || state.State == "requiresApproval") {
-		action(c.Key("background-refresh"), "重新检测后台服务", func() { submit("$background.status") }).
-			AlignSelf(ui.Start).PaddingX(0).Disabled(busy)
+		action("重新检测后台服务", func() { submit("$background.status") }).
+			Style(s.AlignSelf(s.Start), s.Padding(0, 0, 0, 0)).Disabled(busy)
 	}
 }
 
@@ -73,7 +74,7 @@ func (a *mobileApp) workerServiceJob(w *mygo.Window, req *mobileRequest, method 
 	controller := a.controller
 	if controller == nil {
 		req.err = "请先连接执行设备"
-		w.Invalidate()
+		req.bump()
 		return
 	}
 	req.busy, req.err = true, ""
@@ -86,10 +87,11 @@ func (a *mobileApp) workerServiceJob(w *mygo.Window, req *mobileRequest, method 
 			if err != nil {
 				req.err = err.Error()
 			}
-			w.Invalidate()
+			req.bump()
+			a.bump(a.signals().devicesRev)
 		},
 	}) {
 		req.busy, req.err = false, "请求繁忙，请稍后重试"
 	}
-	w.Invalidate()
+	req.bump()
 }

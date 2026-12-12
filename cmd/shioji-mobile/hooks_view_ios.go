@@ -7,59 +7,71 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 )
 
-func (s *mobileHooks) view(a *mobileApp, c *ui.Context, w *mygo.Window, agent domain.HarnessInfo, agents []domain.HarnessInfo, unsaved bool) {
+func (s *mobileHooks) view(a *mobileApp, w *mygo.Window, agent domain.HarnessInfo, agents []domain.HarnessInfo, unsaved bool) {
 	binding := s.currentBinding(a, agent)
-	mobileContent(c, contentMaxWidth).Grow(1).Basis(0).MinHeight(0).PaddingX(pageInset).Children(func() {
+	mobileContent(contentMaxWidth).Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Padding(0, pageInset, 0, pageInset)).Children(func() {
 		switch {
 		case unsaved:
-			mobileMessage(c, "保存 Agent 配置后查看 Hooks")
+			mobileMessage("保存 Agent 配置后查看 Hooks")
 		case a.model.Connected && a.model.WorkerMinor < mobileHookMinor:
-			mobileMessage(c, "更新设备执行服务后可管理 Hooks")
+			mobileMessage("更新设备执行服务后可管理 Hooks")
 		case binding.slot.device == "":
 			message := "此范围没有可检查的 Hooks"
 			if !a.model.Connected {
 				message = "连接执行设备后查看 Hooks"
 			}
-			mobileMessage(c, message)
+			mobileMessage(message)
 		default:
 			s.bind(a, binding)
 			if !s.visited && a.model.Connected {
 				s.refresh(a, w, agent)
 			}
-			page, index := "list", 0
-			if s.review {
-				page, index = "review", 1
-			} else if s.detail != "" {
-				page, index = "detail", 1
-			}
-			mobileSettingsPanel(c.Key("hooks-panels"), page, index, func() {
+			mobileSettingsPanel(func() (string, int) {
+				_ = s.signal().Get()
+				if s.review {
+					return "review", 1
+				}
+				if s.detail != "" {
+					return "detail", 1
+				}
+				return "list", 0
+			}, func(page string) {
 				switch page {
 				case "review":
-					s.showReview(a, c, w, agent)
+					ui.Dynamic(func() {
+						_ = s.signal().Get()
+						_ = a.signals().hooksRev.Get()
+						s.showReview(a, w, agent)
+					})
 				case "detail":
-					s.showDetail(a, c, w, agent)
+					ui.Dynamic(func() {
+						_ = s.signal().Get()
+						_ = a.signals().hooksRev.Get()
+						s.showDetail(a, w, agent)
+					})
 				default:
-					s.showList(a, c, w, agent, agents)
+					s.showList(a, w, agent, agents)
 				}
-			})
+			}).Key("hooks-panel")
 		}
 	})
 }
 
-func (s *mobileHooks) feedback(a *mobileApp, c *ui.Context, w *mygo.Window, agent domain.HarnessInfo) {
+func (s *mobileHooks) feedback(a *mobileApp, w *mygo.Window, agent domain.HarnessInfo) {
 	pending := s.receipts.pending
 	message := s.message
-	recovery, recovering := a.inlineConnectionRecovery(c)
+	recovery, recovering := a.inlineConnectionRecovery()
 	switch {
 	case recovering:
 		message = recovery
-	case !a.presentationConnected(c):
+	case !a.presentationConnected():
 		message = "设备未连接，显示上次结果"
 	case s.request == "runtime.hooks.change":
 		message = "正在保存…"
@@ -69,30 +81,31 @@ func (s *mobileHooks) feedback(a *mobileApp, c *ui.Context, w *mygo.Window, agen
 		message = "正在读取 Hooks…"
 	}
 	if message != "" {
-		ui.Column(c.Key("hook-notice")).Transition(mobilePanelTransition).Children(func() { mobileMessage(c, message) })
+		ui.Column().Key("hook-notice").Style(mobilePanelStyle).Children(func() { mobileMessage(message) })
 	}
 	if pending != nil && s.request == "" {
-		ui.Row(c.Key("hook-recovery")).Gap(6).Children(func() {
-			action(c, "查询操作回执", func() {
+		ui.Row().Key("hook-recovery").Style(style.Gap(6)).Children(func() {
+			action("查询操作回执", func() {
 				s.operation(a, w, agent, "runtime.hooks.operation", *pending)
-			}).Disabled(!a.model.Connected).PaddingX(4)
-			action(c, "核对最新定义", func() { s.load(a, w, agent, true) }).Disabled(!a.model.Connected).PaddingX(4)
+			}).Disabled(!a.model.Connected).Style(style.Padding(0, 4, 0, 4))
+			action("核对最新定义", func() { s.load(a, w, agent, true) }).Disabled(!a.model.Connected).Style(style.Padding(0, 4, 0, 4))
 		})
 	} else if len(s.receipts.unconfirmed) > 0 && s.request == "" {
-		action(c.Key("hook-prior"), "查询未确认回执", nil).AlignSelf(ui.Start).PaddingX(4).
+		action("查询未确认回执", nil).Style(style.AlignSelf(style.Start), style.Padding(0, 4, 0, 4)).
 			Disabled(!a.model.Connected).Menu(func(m *ui.Menu) {
 			for i, in := range s.receipts.unconfirmed {
+				reqIn := in
 				title := fmt.Sprintf("未确认的操作 %d", i+1)
-				if m.Item(title).Chosen() {
-					s.operation(a, w, agent, "runtime.hooks.operation", in)
-				}
+				m.Item(title).OnClick(func() {
+					s.operation(a, w, agent, "runtime.hooks.operation", reqIn)
+				})
 			}
 		})
 	}
 }
 
-func (s *mobileHooks) refreshButton(a *mobileApp, c *ui.Context, w *mygo.Window, agent domain.HarnessInfo) {
-	action(c, "刷新", func() { s.refresh(a, w, agent) }).Label("刷新 Hooks").KeepFocus().PaddingX(4).
+func (s *mobileHooks) refreshButton(a *mobileApp, w *mygo.Window, agent domain.HarnessInfo) {
+	action("刷新", func() { s.refresh(a, w, agent) }).Label("刷新 Hooks").KeepFocus().Style(style.Padding(0, 4, 0, 4)).
 		Disabled(!a.model.Connected || s.request != "")
 }
 
@@ -129,107 +142,123 @@ func (s *mobileHooks) reviewable() []domain.HookEntry {
 	return list
 }
 
-func (s *mobileHooks) showList(a *mobileApp, c *ui.Context, w *mygo.Window, agent domain.HarnessInfo, agents []domain.HarnessInfo) {
-	p := palette(c)
-	ui.Row(c).AlignItems(ui.Center).Gap(6).Margin(0, 0, 8).Children(func() {
-		ui.TextInputBase(c.Key("search"), &s.query).Label("搜索 Hooks").Placeholder("搜索 Hooks").
-			TextColor(p.ink).PlaceholderColor(p.secondary).FontSize(controlTextSize * c.Preferences().TextScale).
-			MinHeight(mobileTapSize(c)).Grow(1).MinWidth(0).PaddingX(10).Radius(10).Background(p.inset)
-		if count := len(s.reviewable()); count != 0 && a.model.WorkerMinor >= protocol.HookBatchMinor {
-			action(c.Key("review"), fmt.Sprintf("待审核 %d", count), func() {
-				s.review = true
-				s.selected = make(map[string]bool)
-				s.reviewScroll = ui.ScrollState{}
-			}).Label("审核待审批 Hooks").PaddingX(4)
-		}
-		s.refreshButton(a, c.Key("refresh"), w, agent)
+func (s *mobileHooks) showList(a *mobileApp, w *mygo.Window, agent domain.HarnessInfo, agents []domain.HarnessInfo) {
+	querySig := s.querySignal()
+	ui.Watch(querySig.Get, func(next, _ string) { s.query = next })
+	ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Margin(0, 0, 8, 0)).Children(func() {
+		ui.TextInputBase(querySig).Placeholder("搜索 Hooks").Key("search").Label("搜索 Hooks").
+			Style(style.TextColor(mobilePalette.ink), style.PlaceholderColor(mobilePalette.secondary), style.FontSize(mobileScaledSize(controlTextSize)), style.MinHeight(mobileTapSize()), style.Grow(1), style.MinWidth(0), style.Padding(0, 10, 0, 10), style.Radius(10), style.Background(mobilePalette.inset))
+		ui.Dynamic(func() {
+			_ = s.signal().Get()
+			_ = a.signals().hooksRev.Get()
+			if count := len(s.reviewable()); count != 0 && a.model.WorkerMinor >= protocol.HookBatchMinor {
+				action(fmt.Sprintf("待审核 %d", count), func() {
+					s.review = true
+					s.selected = make(map[string]bool)
+					s.reviewScroll = ui.NewScrollState()
+					s.bump()
+				}).Label("审核待审批 Hooks").Style(style.Padding(0, 4, 0, 4))
+			}
+			s.refreshButton(a, w, agent)
+		})
 	})
 	if len(agents) > 1 {
-		iconAction(c.Key("agent"), agent.Name, "Hooks Agent", nil, 0, pickerSymbol, 12, 13, 400, nil).
-			AlignSelf(ui.End).PaddingX(3).Menu(func(m *ui.Menu) {
+		iconAction(agent.Name, "Hooks Agent", nil, 0, pickerSymbol, 12, 13, 400, nil).
+			Style(style.AlignSelf(style.End), style.Padding(0, 3, 0, 3)).Menu(func(m *ui.Menu) {
 			for _, item := range agents {
-				menuChoice(m, item.Name, item.ID == agent.ID, func() { s.harness = item.ID })
+				menuChoice(m, item.Name, item.ID == agent.ID, func() {
+					s.harness = item.ID
+					s.bump()
+					a.bump(a.signals().hooksRev)
+				})
 			}
 		})
 	}
-	s.feedback(a, c, w, agent)
-	if s.session != "" {
-		status := "会话加载状态未知"
-		if s.loaded && a.model.Connected && s.catalog.RuntimeKnown {
-			status = "已核对当前会话"
-		}
-		label(c, status, 12, p.secondary).PaddingY(6)
-	}
-	ui.Scroll(c.Key("list")).Grow(1).Basis(0).MinHeight(0).TrackScroll(&s.listScroll).Label("Hooks 列表").Children(func() {
-		query := strings.ToLower(strings.TrimSpace(s.query))
-		count := 0
-		var last [2]string
-		for _, h := range s.entries() {
-			if !strings.Contains(strings.ToLower(h.Title()+" "+h.Event+" "+h.SourcePath+" "+h.Source+" "+mobileHookDefinition(h)+" "+h.Matcher), query) {
-				continue
+	ui.Dynamic(func() {
+		_ = s.signal().Get()
+		_ = a.signals().hooksRev.Get()
+		s.feedback(a, w, agent)
+		if s.session != "" {
+			status := "会话加载状态未知"
+			if s.loaded && a.model.Connected && s.catalog.RuntimeKnown {
+				status = "已核对当前会话"
 			}
-			group := [2]string{string(h.Scope), h.SourcePath}
-			if count == 0 || group != last {
-				last = group
-				ui.Row(c.Key(group)).MinHeight(32).AlignItems(ui.Center).Gap(7).Children(func() {
-					name := mobileHookScopeName(h.Scope)
-					if s.inherited(h) {
-						name += " · 继承"
-					}
-					oneLine(c, name, 12, p.secondary).FontWeight(600).Shrink(0)
-					oneLine(c, h.SourcePath, 11, p.secondary).Grow(1).MinWidth(0).TextAlign(ui.End)
-					if s.inherited(h) {
-						action(c, "管理", func() { s.manageDevice(a, w, agent, "") }).Label("管理继承的 Hooks").
-							Disabled(!a.model.Connected).PaddingX(2)
-					}
+			label(status, 12, mobilePalette.secondary).Style(style.Padding(6, 0, 6, 0))
+		}
+	})
+	ui.ScrollView().Key("list").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).TrackScroll(s.listScrollState()).Label("Hooks 列表").Children(func() {
+		ui.Dynamic(func() {
+			_ = s.signal().Get()
+			_ = a.signals().hooksRev.Get()
+			query := strings.ToLower(strings.TrimSpace(querySig.Get()))
+			count := 0
+			var last [2]string
+			for _, h := range s.entries() {
+				if !strings.Contains(strings.ToLower(h.Title()+" "+h.Event+" "+h.SourcePath+" "+h.Source+" "+mobileHookDefinition(h)+" "+h.Matcher), query) {
+					continue
+				}
+				group := [2]string{string(h.Scope), h.SourcePath}
+				if count == 0 || group != last {
+					last = group
+					ui.Row().Key(group).Style(style.MinHeight(32), style.Align(style.Center), style.Gap(7)).Children(func() {
+						name := mobileHookScopeName(h.Scope)
+						if s.inherited(h) {
+							name += " · 继承"
+						}
+						oneLine(name, 12, mobilePalette.secondary).Style(style.FontWeight(600), style.NoShrink(true))
+						oneLine(h.SourcePath, 11, mobilePalette.secondary).Style(style.Grow(1), style.MinWidth(0), style.TextAlign(style.End))
+						if s.inherited(h) {
+							action("管理", func() { s.manageDevice(a, w, agent, "") }).Label("管理继承的 Hooks").
+								Disabled(!a.model.Connected).Style(style.Padding(0, 2, 0, 2))
+						}
+					})
+				}
+				count++
+				enabled := "已停用"
+				if h.Enabled {
+					enabled = "已启用"
+				}
+				status := mobileHookTrust(h.Trust)
+				hookID := h.ID
+				rowDivider(mobileButton("查看 Hook："+h.Title(), func() {
+					s.detail, s.metadata, s.detailScroll = hookID, false, ui.NewScrollState()
+					s.bump()
+				}).Key(h.ID).KeepFocus().Style(style.MinHeight(56), style.Padding(8, 0, 8, 0), style.Gap(6), style.Align(style.Center)), mobilePalette.line).
+					Value(status + " · " + enabled).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).PassThrough(true).Children(func() {
+						oneLine(h.Title(), bodyTextSize, mobilePalette.ink).PassThrough(true)
+						oneLine(mobileHookDefinition(h), 12, mobilePalette.secondary).Style(style.Font("monospace")).PassThrough(true)
+					})
+					ui.Column().Style(style.Align(style.End), style.Gap(3), style.NoShrink(true)).PassThrough(true).Children(func() {
+						oneLine(status, 12, mobilePalette.secondary).PassThrough(true)
+						oneLine(enabled, 11, mobilePalette.secondary).PassThrough(true)
+					})
+					ui.Icon(rightSymbol).Style(style.Width(13), style.Height(13), style.TextColor(mobilePalette.secondary)).PassThrough(true)
 				})
 			}
-			count++
-			enabled := "已停用"
-			if h.Enabled {
-				enabled = "已启用"
+			if count == 0 && s.loaded {
+				message := "没有 Hook"
+				if query != "" {
+					message = "没有匹配的 Hook"
+				}
+				mobileMessage(message)
 			}
-			status := mobileHookTrust(h.Trust)
-			row := c.Key(h.ID)
-			rowDivider(mobileButton(row, "查看 Hook："+h.Title(), func() {
-				s.detail, s.metadata, s.detailScroll = h.ID, false, ui.ScrollState{}
-			}).KeepFocus().MinHeight(56).PaddingY(8).Gap(6).AlignItems(ui.Center), p.line).
-				Value(status + " · " + enabled).Children(func() {
-				ui.Column(row).Grow(1).MinWidth(0).Gap(3).PassThrough().Children(func() {
-					oneLine(row, h.Title(), bodyTextSize, p.ink).PassThrough()
-					oneLine(row, mobileHookDefinition(h), 12, p.secondary).Font("monospace").PassThrough()
-				})
-				ui.Column(row).AlignItems(ui.End).Gap(3).Shrink(0).PassThrough().Children(func() {
-					oneLine(row, status, 12, p.secondary).PassThrough()
-					oneLine(row, enabled, 11, p.secondary).PassThrough()
-				})
-				ui.Icon(row, rightSymbol).Size(13, 13).TextColor(p.secondary).PassThrough()
-			})
-		}
-		if count == 0 && s.loaded {
-			message := "没有 Hook"
-			if query != "" {
-				message = "没有匹配的 Hook"
+			for _, warning := range s.catalog.Warnings {
+				mobileMessage(warning)
 			}
-			mobileMessage(c, message)
-		}
-		for i, warning := range s.catalog.Warnings {
-			mobileMessage(c.Key(i), warning)
-		}
+		})
 	})
 }
 
-func (s *mobileHooks) subpageHeader(a *mobileApp, c *ui.Context, w *mygo.Window, agent domain.HarnessInfo, title string, back func()) {
-	p := palette(c)
-	rowDivider(ui.Row(c).MinHeight(mobileTapSize(c)).Gap(4).AlignItems(ui.Center), p.line).Children(func() {
-		iconButton(c.Key("back"), "返回 Hooks 列表", backSymbol, 18, back)
-		oneLine(c, title, 16, p.ink).FontWeight(550).Grow(1).MinWidth(0)
-		s.refreshButton(a, c.Key("refresh"), w, agent)
+func (s *mobileHooks) subpageHeader(a *mobileApp, w *mygo.Window, agent domain.HarnessInfo, title string, back func()) {
+	rowDivider(ui.Row().Style(style.MinHeight(mobileTapSize()), style.Gap(4), style.Align(style.Center)), mobilePalette.line).Children(func() {
+		iconButton("返回 Hooks 列表", backSymbol, 18, back)
+		oneLine(title, 16, mobilePalette.ink).Style(style.FontWeight(550), style.Grow(1), style.MinWidth(0))
+		s.refreshButton(a, w, agent)
 	})
 }
 
-func (s *mobileHooks) showDetail(a *mobileApp, c *ui.Context, w *mygo.Window, agent domain.HarnessInfo) {
-	p := palette(c)
+func (s *mobileHooks) showDetail(a *mobileApp, w *mygo.Window, agent domain.HarnessInfo) {
 	h := domain.HookEntry{}
 	if i := slices.IndexFunc(s.catalog.Entries, func(entry domain.HookEntry) bool { return entry.ID == s.detail }); i >= 0 {
 		h = s.catalog.Entries[i]
@@ -238,66 +267,65 @@ func (s *mobileHooks) showDetail(a *mobileApp, c *ui.Context, w *mygo.Window, ag
 	if title == "" {
 		title = "Hook"
 	}
-	s.subpageHeader(a, c, w, agent, title, func() { s.detail = "" })
-	s.feedback(a, c, w, agent)
-	ui.Scroll(c.Key("detail")).Grow(1).Basis(0).MinHeight(0).TrackScroll(&s.detailScroll).Label("Hook 定义").Children(func() {
+	s.subpageHeader(a, w, agent, title, func() { s.detail = ""; s.bump() })
+	s.feedback(a, w, agent)
+	ui.ScrollView().Key("detail").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).TrackScroll(s.detailScrollState()).Label("Hook 定义").Children(func() {
 		if h.ID == "" {
 			if s.loaded {
-				mobileMessage(c, "定义已变化，请返回列表重新审核")
+				mobileMessage("定义已变化，请返回列表重新审核")
 			}
 			return
 		}
-		label(c, mobileHookTrust(h.Trust), 13, p.secondary).PaddingY(9)
-		a.codeResult(c, mobileHookDefinition(h))
-		mobileMetadataField(c.Key("source"), "来源", h.SourcePath, "复制 Hook 来源路径")
-		mobileMetadataField(c.Key("matcher"), "匹配", h.Matcher, "")
+		label(mobileHookTrust(h.Trust), 13, mobilePalette.secondary).Style(style.Padding(9, 0, 9, 0))
+		a.codeResult(mobileHookDefinition(h))
+		mobileMetadataField("来源", h.SourcePath, "复制 Hook 来源路径")
+		mobileMetadataField("匹配", h.Matcher, "")
 		if h.StatusMessage != "" {
-			mobileMessage(c, h.StatusMessage)
+			mobileMessage(h.StatusMessage)
 		}
-		iconAction(c.Key("metadata"), "详细信息", "Hook 详细信息", nil, 0, pickerSymbol, 12, 13, 500,
-			func() { s.metadata = !s.metadata }).Expanded(s.metadata).AlignSelf(ui.Start).PaddingX(0)
+		iconAction("详细信息", "Hook 详细信息", nil, 0, pickerSymbol, 12, 13, 500,
+			func() { s.metadata = !s.metadata; s.bump() }).Expanded(s.metadata).Style(style.AlignSelf(style.Start), style.Padding(0, 0, 0, 0))
 		if s.metadata {
-			ui.Column(c.Key("details")).Transition(mobilePanelTransition).Children(func() {
-				mobileMetadataField(c.Key("device"), "设备", a.deviceName(), "")
-				mobileMetadataField(c.Key("cwd"), "执行目录", s.catalog.Directory, "")
-				mobileMetadataField(c.Key("kind"), "类型", h.Kind, "")
+			ui.Column().Key("details").Style(mobilePanelStyle).Children(func() {
+				mobileMetadataField("设备", a.deviceName(), "")
+				mobileMetadataField("执行目录", s.catalog.Directory, "")
+				mobileMetadataField("类型", h.Kind, "")
 				if h.TimeoutSeconds != 0 {
-					mobileMetadataField(c.Key("timeout"), "超时", fmt.Sprintf("%d 秒", h.TimeoutSeconds), "")
+					mobileMetadataField("超时", fmt.Sprintf("%d 秒", h.TimeoutSeconds), "")
 				}
 				mode := "同步"
 				if h.Async {
 					mode = "异步"
 				}
-				mobileMetadataField(c.Key("mode"), "执行方式", mode, "")
-				mobileMetadataField(c.Key("plugin"), "插件", h.Plugin, "")
-				mobileMetadataField(c.Key("fingerprint"), "指纹", h.Fingerprint, "")
+				mobileMetadataField("执行方式", mode, "")
+				mobileMetadataField("插件", h.Plugin, "")
+				mobileMetadataField("指纹", h.Fingerprint, "")
 			})
 		}
 		if h.ReadOnlyReason != "" && !s.inherited(h) {
-			mobileMessage(c, h.ReadOnlyReason)
+			mobileMessage(h.ReadOnlyReason)
 		}
 	})
 	revision := s.catalog.Revision
 	if h.ID != "" && (s.inherited(h) || s.owned(h) && !s.binding.archived && (h.CanEnable || h.CanTrust)) {
-		ui.Row(c.Key("actions")).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(8).Shrink(0).
-			BorderWidth(1, 0, 0, 0).BorderColor(p.line).Children(func() {
+		ui.Row().Key("actions").Style(style.MinHeight(mobileTapSize()), style.Align(style.Center), style.Gap(8), style.NoShrink(true), style.BorderColor(mobilePalette.line), style.BorderWidth(1, 0, 0, 0)).Children(func() {
 			if s.inherited(h) {
-				ui.Spacer(c).Grow(1)
-				action(c, "在设备设置中管理", func() { s.manageDevice(a, w, agent, h.ID) }).
+				ui.Spacer().Style(style.Grow(1))
+				action("在设备设置中管理", func() { s.manageDevice(a, w, agent, h.ID) }).
 					Label("管理设备 Hooks").Disabled(!a.model.Connected)
 				return
 			}
 			if h.CanEnable {
-				enabled := h.Enabled
-				label(c, "启用", 13, p.secondary)
-				mobileSwitch(c, "启停 Hook："+h.Title(), &enabled, func() {
+				enabledSig := ui.NewSignal(h.Enabled)
+				label("启用", 13, mobilePalette.secondary)
+				mobileSwitch("启停 Hook："+h.Title(), enabledSig, func() {
 					s.change(a, w, agent, revision, domain.HookChange{Action: domain.HookSetEnabled, ID: h.ID,
-						DefinitionRevision: h.DefinitionRevision, Enabled: enabled})
+						DefinitionRevision: h.DefinitionRevision, Enabled: enabledSig.Peek()})
 				}).Disabled(!s.writable(a))
 			}
-			ui.Spacer(c).Grow(1)
+			ui.Spacer().Style(style.Grow(1))
 			if h.CanTrust {
-				action(c, "信任此版本", func() {
+				action("信任此版本", func() {
 					s.change(a, w, agent, revision, domain.HookChange{Action: domain.HookTrustDefinition,
 						ID: h.ID, DefinitionRevision: h.DefinitionRevision})
 				}).Disabled(!s.writable(a))
@@ -310,42 +338,46 @@ func (s *mobileHooks) manageDevice(a *mobileApp, w *mygo.Window, agent domain.Ha
 	a.openAgentSettingsAt(w, agent, "Hooks", id, func() { s.refresh(a, w, agent) })
 }
 
-func (s *mobileHooks) showReview(a *mobileApp, c *ui.Context, w *mygo.Window, agent domain.HarnessInfo) {
-	p := palette(c)
+func (s *mobileHooks) showReview(a *mobileApp, w *mygo.Window, agent domain.HarnessInfo) {
 	hooks := s.reviewable()
 	var all, selected []domain.HookDefinitionRef
 	writable := s.writable(a) && a.model.WorkerMinor >= protocol.HookBatchMinor
 	revision := s.catalog.Revision
-	s.subpageHeader(a, c, w, agent, "待审核", func() { s.review = false; clear(s.selected) })
-	s.feedback(a, c, w, agent)
-	ui.Scroll(c.Key("review")).Grow(1).Basis(0).MinHeight(0).TrackScroll(&s.reviewScroll).Label("待审核的 Hook 定义").Children(func() {
+	s.subpageHeader(a, w, agent, "待审核", func() { s.review = false; clear(s.selected); s.bump() })
+	s.feedback(a, w, agent)
+	ui.ScrollView().Key("review").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).TrackScroll(s.reviewScrollState()).Label("待审核的 Hook 定义").Children(func() {
 		for _, h := range hooks {
+			hookID := h.ID
 			definition := domain.HookDefinitionRef{ID: h.ID, DefinitionRevision: h.DefinitionRevision}
 			all = append(all, definition)
 			if s.selected[h.ID] {
 				selected = append(selected, definition)
 			}
-			ui.Column(c.Key(h.ID)).Gap(3).PaddingY(7).Children(func() {
-				remoteChoiceRow(c, h.Title(), mobileHookTrust(h.Trust), s.selected[h.ID], func() {
+			ui.Column().Key(h.ID).Style(style.Gap(3), style.Padding(7, 0, 7, 0)).Children(func() {
+				remoteChoiceRow(h.Title(), mobileHookTrust(h.Trust), func() bool {
+					_ = s.signal().Get()
+					return s.selected[hookID]
+				}, func() {
 					if s.selected == nil {
 						s.selected = make(map[string]bool)
 					}
-					s.selected[h.ID] = !s.selected[h.ID]
+					s.selected[hookID] = !s.selected[hookID]
+					s.bump()
 				}).Label("选择 Hook：" + h.Title()).Disabled(!writable)
-				a.codeResult(c, mobileHookDefinition(h))
+				a.codeResult(mobileHookDefinition(h))
 				if h.SourcePath != "" {
-					label(c.Key("source"), h.SourcePath, 12, p.secondary).Font("monospace").PaddingY(3).Selectable()
+					label(h.SourcePath, 12, mobilePalette.secondary).Style(style.Font("monospace"), style.Padding(3, 0, 3, 0)).Selectable()
 				}
 				if h.Matcher != "" {
-					label(c.Key("matcher"), "匹配 "+h.Matcher, 12, p.secondary).Selectable()
+					label("匹配 "+h.Matcher, 12, mobilePalette.secondary).Selectable()
 				}
 			})
 		}
 		if len(hooks) == 0 && s.loaded {
-			mobileMessage(c, "没有待审核的 Hooks")
+			mobileMessage("没有待审核的 Hooks")
 		}
 	})
-	ui.Row(c).MinHeight(mobileTapSize(c)).Gap(8).Justify(ui.End).Shrink(0).BorderWidth(1, 0, 0, 0).BorderColor(p.line).Children(func() {
+	ui.Row().Style(style.MinHeight(mobileTapSize()), style.Gap(8), style.Justify(style.End), style.NoShrink(true), style.BorderColor(mobilePalette.line), style.BorderWidth(1, 0, 0, 0)).Children(func() {
 		allTitle, selectedTitle := "信任全部", "信任所选"
 		if len(all) > 0 {
 			allTitle = fmt.Sprintf("信任全部（%d）", len(all))
@@ -353,7 +385,7 @@ func (s *mobileHooks) showReview(a *mobileApp, c *ui.Context, w *mygo.Window, ag
 		if len(selected) > 0 {
 			selectedTitle = fmt.Sprintf("信任所选（%d）", len(selected))
 		}
-		action(c.Key("all"), allTitle, func() {
+		action(allTitle, func() {
 			if len(all) <= 1 {
 				s.change(a, w, agent, revision, domain.HookChange{Action: domain.HookTrustDefinitions, Definitions: all})
 				return
@@ -377,7 +409,7 @@ func (s *mobileHooks) showReview(a *mobileApp, c *ui.Context, w *mygo.Window, ag
 				}
 			}()
 		}).Label("信任全部").Disabled(!writable || len(all) == 0)
-		action(c.Key("selected"), selectedTitle, func() {
+		action(selectedTitle, func() {
 			s.change(a, w, agent, revision, domain.HookChange{Action: domain.HookTrustDefinitions, Definitions: selected})
 		}).Label("信任所选").Disabled(!writable || len(selected) == 0)
 	})

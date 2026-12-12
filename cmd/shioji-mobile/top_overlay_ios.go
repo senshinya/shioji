@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
@@ -24,12 +25,17 @@ func (a *mobileApp) reconnectHysteresisFor(deviceID string) *mobileclient.Reconn
 }
 
 func mobileOverlayCardStyle(el ui.Element, p colors) ui.Element {
-	return el.Radius(cardRadius).
-		Background(p.floating).
-		Border(1, p.floatingEdge).
-		Shadow(0, 3, 13, 0, p.floatingShadow).
-		Shadow(0, 1, 2, 0, p.floatingContactShadow).
-		Transition(mobilePanelTransition)
+	return el.Style(
+		style.Radius(cardRadius),
+		style.Background(p.floating),
+		style.BorderWidth(1),
+		style.BorderColor(p.floatingEdge),
+		style.Shadow(
+			style.BoxShadow{X: 0, Y: 3, Blur: 13, Spread: 0, Color: p.floatingShadow},
+			style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: p.floatingContactShadow},
+		),
+		mobilePanelStyle,
+	)
 }
 
 // conversationTopOverlay hosts ALL top-of-conversation banners/bars
@@ -38,7 +44,7 @@ func mobileOverlayCardStyle(el ui.Element, p colors) ui.Element {
 // at the top of the conversation pane, eliminating vertical layout shift on
 // the underlying transcript.
 func (a *mobileApp) conversationTopOverlay(
-	c *ui.Context,
+
 	parent *mygo.Window,
 	s domain.Session,
 	detail domain.SessionDetail,
@@ -49,17 +55,16 @@ func (a *mobileApp) conversationTopOverlay(
 ) {
 	// Absolute container covers only the top edge and passes through empty hits
 	// so scrolling and tapping the transcript remain completely unobstructed.
-	overlay := ui.Column(c.Key("conversation-top-overlay")).
-		Absolute().Top(0).Left(0).Right(0).ZIndex(2).
-		Padding(4, 0, 0, 0).Gap(4).PassThrough()
+	overlay := ui.Column().Key("conversation-top-overlay").
+		Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.ZIndex(2), style.Padding(4, 0, 0, 0), style.Gap(4)).PassThrough(true)
 	overlay.Children(func() {
 		if showConnection {
-			a.connectionNotice(c.Key("connection"), parent)
+			a.connectionNotice(parent)
 		}
 		if s.ID != "" {
-			a.historyRefreshNotice(c.Key("history-refresh"), s, detail, interactiveHistory)
+			a.historyRefreshNotice(s, detail, interactiveHistory)
 			if find != nil {
-				a.renderConversationFindBar(c, parent, s, detail, right, find)
+				a.renderConversationFindBar(parent, s, detail, right, find)
 			}
 		}
 	})

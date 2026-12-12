@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -22,9 +23,9 @@ import (
 func (a *mobileApp) openDevice(parent *mygo.Window) {
 	deviceID := a.endpoint.DeviceID
 	var w *mygo.Window
-	w = a.page(a.deviceName(), func(c *ui.Context) {
-		mobilePageBody(c, func() {
-			a.drawDeviceDetailBody(c, w)
+	w = a.page(a.deviceName(), func() {
+		mobilePageBody(func() {
+			a.drawDeviceDetailBody(w)
 		})
 	})
 	if deviceID != "" && a.splitRoot().savedDevice(deviceID).Endpoint.DeviceID == deviceID {
@@ -37,122 +38,128 @@ func (a *mobileApp) openDevice(parent *mygo.Window) {
 	a.pushNative(parent, w)
 }
 
-func (a *mobileApp) drawDeviceDetailBody(c *ui.Context, parent *mygo.Window) {
-	p := palette(c)
-	mobileSection(c, "连接")
-	connection := a.connectionPresentation(c)
-	phase := connection.phase
-	status, statusInk := mobileConnectionLabel(phase), p.secondary
-	diagnostic := mobileclient.RedactOperationDiagnostics(a.model.ConnectionError)
-	if connection.recovering() {
-		diagnostic = ""
-	}
-	if phase == app.ConnectionIdle {
-		status, statusInk = "已连接", p.active
-		diagnostic = ""
-	} else if phase == app.ConnectionWorkerUnavailable {
-		status, statusInk = "仅 SSH", p.warning
-		diagnostic = ""
-	} else if !a.model.Connected {
-		switch connection.tailnet {
-		case deviceTailnetStarting:
-			status, statusInk = "等待网络", p.secondary
-			diagnostic = "内置 Tailnet 正在启动，就绪后自动连接"
-		case deviceTailnetPaused:
-			status, statusInk = a.tailnetPausedRowLabel(), p.warning
-			diagnostic = "前往 Tailnet 恢复连接后可重新访问此设备"
+func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
+	ui.Dynamic(func() {
+		_ = a.signals().devicesRev.Get()
+		c := ui.Current()
+		mobileSection("连接")
+		connection := a.connectionPresentation()
+		phase := connection.phase
+		status, statusInk := mobileConnectionLabel(phase), mobilePalette.secondary
+		diagnostic := mobileclient.RedactOperationDiagnostics(a.model.ConnectionError)
+		if connection.recovering() {
+			diagnostic = ""
 		}
-	}
-	mobileDetailRow(c, "连接状态", diagnostic, "连接状态", infoSymbol, nil, func() {
-		oneLine(c, status, 13, statusInk)
-	})
-	endpoint := a.activeEndpoint()
-	transportLive := a.model.Connected || phase == app.ConnectionWorkerUnavailable
-	route := a.deviceRouteDisplay(endpoint, a.activeDeviceTiming(endpoint.RouteID()), transportLive, c.Now())
-	if endpoint.TailnetPeerID != "" {
-		devicePathRow(c, "当前线路", route.summary())
-		devicePathRow(c, "连接方式", route.tailnet.Mode)
-		if route.tailnet.Region != "" {
-			devicePathRow(c, "DERP 区域", route.tailnet.Region)
+		if phase == app.ConnectionIdle {
+			status, statusInk = "已连接", mobilePalette.active
+			diagnostic = ""
+		} else if phase == app.ConnectionWorkerUnavailable {
+			status, statusInk = "仅 SSH", mobilePalette.warning
+			diagnostic = ""
+		} else if !a.model.Connected {
+			switch connection.tailnet {
+			case deviceTailnetStarting:
+				status, statusInk = "等待网络", mobilePalette.secondary
+				diagnostic = "内置 Tailnet 正在启动，就绪后自动连接"
+			case deviceTailnetPaused:
+				status, statusInk = a.tailnetPausedRowLabel(), mobilePalette.warning
+				diagnostic = "前往 Tailnet 恢复连接后可重新访问此设备"
+			}
 		}
-	} else {
-		devicePathRow(c, "当前线路", route.name)
-		latency := route.latency
-		if latency == "" {
-			latency = "尚未测得"
-		}
-		mobileRow(c, "往返延迟", "", latency, clockSymbol, nil)
-	}
-	host := deviceHost(endpoint)
-	mobileDetailRow(c, "主机", "", "主机", deviceSymbol, nil, func() {
-		oneLine(c, host, 11.5, p.secondary).Font("monospace").MaxWidthPercent(64)
-	})
-	mobileRow(c, "管理连接", "", "", linkSymbol, func() { a.openDevicePaths(parent) })
-	mobileRow(c, "设备诊断", "", "", infoSymbol, func() { a.openDeviceHealth(parent) })
-	mobileGroupHeading(c, "运行环境")
-	terminalRouteLabel := "直连"
-	if endpoint.TailnetPeerID != "" {
-		terminalRouteLabel = "Tailnet"
-	}
-	mobileRow(c, "远程终端", "", terminalRouteLabel, terminalSymbol, func() {
-		a.openRemoteTerminal(parent)
-	})
-	workerStatus := status
-	if phase == app.ConnectionWorkerUnavailable {
-		workerStatus = "未运行"
-	}
-	if service := a.model.WorkerService; service != nil && service.Phase != app.WorkerCurrent {
-		workerStatus = service.Label()
-	}
-	mobileRow(c, "Shioji Worker", "", workerStatus, terminalSymbol, func() { a.openWorker(parent) })
-	agentStatus := readinessName(a.model.Readiness.State)
-	if phase == app.ConnectionWorkerUnavailable {
-		agentStatus = "不可用"
-	} else if a.agentSetupNeedsPreparation() {
-		agentStatus = "执行服务需要更新"
-	} else if a.agentReadinessPending() && (a.model.Connected || a.controller != nil && isMobileTransientPhase(phase)) {
-		agentStatus = "正在检查"
-	}
-	mobileRow(c, "远程 Agent", "", agentStatus, terminalSymbol, func() {
-		if a.agentSetupNeedsPreparation() {
-			a.openWorker(parent)
-			return
-		}
-		a.openRemoteAgents(parent)
-	})
-	if a.model.WorkerMinor >= protocol.OrchestrationMinor {
-		mobileRow(c, "Team Skills", "", "", layersSymbol, func() {
-			a.openDeviceTeamSkills(parent)
+		mobileDetailRow("连接状态", diagnostic, "连接状态", infoSymbol, nil, func() {
+			oneLine(status, 13, statusInk)
 		})
-	}
-	if a.model.WorkerMinor >= protocol.ArtideckMinor {
-		mobileRow(c, "Artideck", "", "", layersSymbol, func() {
-			a.openDeviceArtideck(parent)
-		})
-	}
-	mobileGroupHeading(c, "工作区")
-	for _, workspace := range a.model.Snapshot.Workspaces {
-		if workspace.Archived {
-			continue
+		endpoint := a.activeEndpoint()
+		transportLive := a.model.Connected || phase == app.ConnectionWorkerUnavailable
+		route := a.deviceRouteDisplay(endpoint, a.activeDeviceTiming(endpoint.RouteID()), transportLive, c.Now())
+		if endpoint.TailnetPeerID != "" {
+			devicePathRow("当前线路", route.summary())
+			devicePathRow("连接方式", route.tailnet.Mode)
+			if route.tailnet.Region != "" {
+				devicePathRow("DERP 区域", route.tailnet.Region)
+			}
+		} else {
+			devicePathRow("当前线路", route.name)
+			latency := route.latency
+			if latency == "" {
+				latency = "尚未测得"
+			}
+			mobileRow("往返延迟", "", latency, clockSymbol, nil)
 		}
-		mobileRow(c.Key(workspace.ID), workspace.Name, "", "", folderSymbol, func() { a.openWorkspace(parent, workspace) })
-	}
-	mobileRow(c, "新建工作区", "", "", folderSymbol, func() { a.openWorkspace(parent, domain.Workspace{}) })
-	mobileGroupHeading(c, "自动化")
-	mobileRow(c, "定时任务", "", "", clockSymbol, func() { a.openSchedules(parent, a.endpoint.DeviceID) })
+		host := deviceHost(endpoint)
+		mobileDetailRow("主机", "", "主机", deviceSymbol, nil, func() {
+			oneLine(host, 11.5, mobilePalette.secondary).Style(s.Font("monospace"), s.MaxWidth(s.Percent(64)))
+		})
+		mobileRow("管理连接", "", "", linkSymbol, func() { a.openDevicePaths(parent) })
+		mobileRow("设备诊断", "", "", infoSymbol, func() { a.openDeviceHealth(parent) })
+		mobileGroupHeading("运行环境")
+		terminalRouteLabel := "直连"
+		if endpoint.TailnetPeerID != "" {
+			terminalRouteLabel = "Tailnet"
+		}
+		mobileRow("远程终端", "", terminalRouteLabel, terminalSymbol, func() {
+			a.openRemoteTerminal(parent)
+		})
+		workerStatus := status
+		if phase == app.ConnectionWorkerUnavailable {
+			workerStatus = "未运行"
+		}
+		if service := a.model.WorkerService; service != nil && service.Phase != app.WorkerCurrent {
+			workerStatus = service.Label()
+		}
+		mobileRow("Shioji Worker", "", workerStatus, terminalSymbol, func() { a.openWorker(parent) })
+		agentStatus := readinessName(a.model.Readiness.State)
+		if phase == app.ConnectionWorkerUnavailable {
+			agentStatus = "不可用"
+		} else if a.agentSetupNeedsPreparation() {
+			agentStatus = "执行服务需要更新"
+		} else if a.agentReadinessPending() && (a.model.Connected || a.controller != nil && isMobileTransientPhase(phase)) {
+			agentStatus = "正在检查"
+		}
+		mobileRow("远程 Agent", "", agentStatus, terminalSymbol, func() {
+			if a.agentSetupNeedsPreparation() {
+				a.openWorker(parent)
+				return
+			}
+			a.openRemoteAgents(parent)
+		})
+		if a.model.WorkerMinor >= protocol.OrchestrationMinor {
+			mobileRow("Team Skills", "", "", layersSymbol, func() {
+				a.openDeviceTeamSkills(parent)
+			})
+		}
+		if a.model.WorkerMinor >= protocol.ArtideckMinor {
+			mobileRow("Artideck", "", "", layersSymbol, func() {
+				a.openDeviceArtideck(parent)
+			})
+		}
+		mobileGroupHeading("工作区")
+		for _, workspace := range a.model.Snapshot.Workspaces {
+			if workspace.Archived {
+				continue
+			}
+			ws := workspace
+			mobileRow(ws.Name, "", "", folderSymbol, func() { a.openWorkspace(parent, ws) }).Key("ws-" + ws.ID)
+		}
+		mobileRow("新建工作区", "", "", folderSymbol, func() { a.openWorkspace(parent, domain.Workspace{}) })
+		mobileGroupHeading("自动化")
+		mobileRow("定时任务", "", "", clockSymbol, func() { a.openSchedules(parent, a.endpoint.DeviceID) })
+	})
 }
 
 func (a *mobileApp) openDevicePaths(parent *mygo.Window) {
 	deviceID := a.endpoint.DeviceID
 	var menu mobileContextMenu
-	var confirming, removed bool
-	var problem string
+	confirmingSig := ui.NewSignal(false)
+	removedSig := ui.NewSignal(false)
+	problemSig := ui.NewSignal("")
 	var w *mygo.Window
 	remove := func(endpoint mobileclient.Endpoint) {
-		if confirming || !a.pageCurrent(w) || a.endpoint.DeviceID != deviceID {
+		if confirmingSig.Get() || !a.pageCurrent(w) || a.endpoint.DeviceID != deviceID {
 			return
 		}
-		confirming, problem = true, ""
+		confirmingSig.Set(true)
+		problemSig.Set("")
 		controller := a.controller
 		ctx, cancel := context.WithCancel(context.Background())
 		unregister := w.OnClosed(cancel)
@@ -161,89 +168,102 @@ func (a *mobileApp) openDevicePaths(parent *mygo.Window) {
 			defer cancel()
 			var accepted bool
 			err := uikit.Call(ctx, "confirmDevicePathRemoval", args, &accepted)
-			mygo.RunOnMain(func() {
+			a.post(func() {
 				unregister()
-				confirming = false
+				confirmingSig.Set(false)
 				if !a.pageCurrent(w) || a.endpoint.DeviceID != deviceID || a.controller != controller {
 					return
 				}
 				if err == nil && accepted {
 					err = a.removeDevicePath(deviceID, endpoint.RouteID())
 					if err == nil {
-						removed = true
+						removedSig.Set(true)
 						parent.SetTitle(a.deviceName())
 					}
 				}
 				if err != nil {
-					problem = friendlyMobileError(err.Error())
+					problemSig.Set(friendlyMobileError(err.Error()))
 				}
-				w.Invalidate()
 			})
 		}()
 	}
-	w = a.page("连接路径", func(c *ui.Context) {
-		if removed {
-			c.AddToast(ui.Toast{ID: "device-path-removed", Title: "连接已移除", Timeout: 2500 * time.Millisecond})
-			removed = false
-		}
-		frame := contextMenuFrame{zoom: c.Zoom()}
-		mobilePageWithFooter(c, func() {
-			mobilePageContext(c, a.deviceName())
-			if problem != "" {
-				label(c, problem, captionTextSize, palette(c).warning).Role(ui.RoleStatus).Padding(6, 0)
+	w = a.page("连接路径", func() {
+		a.capturePost()
+		c := ui.Current()
+		ui.Watch(removedSig.Get, func(next, _ bool) {
+			if next {
+				c.AddToast(ui.Toast{ID: "device-path-removed", Title: "连接已移除", Timeout: 2500 * time.Millisecond})
+				removedSig.Set(false)
 			}
-			for _, endpoint := range a.splitRoot().savedDevice(deviceID).Endpoints() {
-				route := endpoint.RouteID()
-				method := "直接 SSH"
-				if endpoint.TailnetPeerID != "" {
-					method = "Tailnet SSH"
+		})
+		ui.Dynamic(func() {
+			_ = a.signals().devicesRev.Get()
+			confirming := confirmingSig.Get()
+			problem := problemSig.Get()
+			frame := contextMenuFrame{zoom: c.Zoom()}
+			mobilePageWithFooter(func() {
+				mobilePageContext(a.deviceName())
+				if problem != "" {
+					label(problem, captionTextSize, mobilePalette.warning).Role(ui.RoleStatus).Style(s.Padding(6, 0))
 				}
-				state := "正在检查"
-				for _, measured := range a.model.DevicePaths {
-					if measured.ID == route {
-						state = map[app.DevicePathPhase]string{app.PathActive: "当前", app.PathReady: "可用",
-							app.PathWorkerUnavailable: "仅 SSH", app.PathConnecting: "正在检查",
-							app.PathSwitching: "正在切换", app.PathUnavailable: "不可用"}[measured.Phase]
-						break
+				for _, endpoint := range a.splitRoot().savedDevice(deviceID).Endpoints() {
+					ep := endpoint
+					route := ep.RouteID()
+					method := "直接 SSH"
+					if ep.TailnetPeerID != "" {
+						method = "Tailnet SSH"
 					}
-				}
-				accessibilityName := method + "，" + endpoint.Address + "，" + state
-				canRemove := !confirming && a.controller != nil && a.controller.CanRemoveAuthenticatedDevicePath(route)
-				row := mobileDetailRow(c.Key(route), method, endpoint.User+" · "+endpoint.Address, accessibilityName, linkSymbol, func() {
-					page := a.page(method, func(c *ui.Context) {
-						mobilePageBody(c, func() {
-							mobilePageContext(c, endpoint.Address, endpoint.User)
-							if endpoint.TailnetPeerID != "" {
-								observed := a.tailnetObservation(endpoint, true, c.Now())
-								devicePathRow(c, "路径", observed.Path)
-								mobileRow(c, "往返延迟", "", observed.Latency, clockSymbol, nil)
-							}
-							mobileSection(c, "主机公钥指纹")
-							label(c, endpoint.HostFingerprint, captionTextSize, palette(c).secondary).Font("monospace").Selectable()
-							mobileGroupHeading(c, "执行服务路径")
-							label(c, endpoint.WorkerPath, captionTextSize, palette(c).secondary).Font("monospace").Selectable()
+					state := "正在检查"
+					for _, measured := range a.model.DevicePaths {
+						if measured.ID == route {
+							state = map[app.DevicePathPhase]string{app.PathActive: "当前", app.PathReady: "可用",
+								app.PathWorkerUnavailable: "仅 SSH", app.PathConnecting: "正在检查",
+								app.PathSwitching: "正在切换", app.PathUnavailable: "不可用"}[measured.Phase]
+							break
+						}
+					}
+					accessibilityName := method + "，" + ep.Address + "，" + state
+					canRemove := !confirming && a.controller != nil && a.controller.CanRemoveAuthenticatedDevicePath(route)
+					row := mobileDetailRow(method, ep.User+" · "+ep.Address, accessibilityName, linkSymbol, func() {
+						page := a.page(method, func() {
+							ui.Dynamic(func() {
+								_ = a.signals().devicesRev.Get()
+								pc := ui.Current()
+								mobilePageBody(func() {
+									mobilePageContext(ep.Address, ep.User)
+									if ep.TailnetPeerID != "" {
+										observed := a.tailnetObservation(ep, true, pc.Now())
+										devicePathRow("路径", observed.Path)
+										mobileRow("往返延迟", "", observed.Latency, clockSymbol, nil)
+									}
+									mobileSection("主机公钥指纹")
+									label(ep.HostFingerprint, captionTextSize, mobilePalette.secondary).Style(s.Font("monospace")).Selectable()
+									mobileGroupHeading("执行服务路径")
+									label(ep.WorkerPath, captionTextSize, mobilePalette.secondary).Style(s.Font("monospace")).Selectable()
+								})
+							})
 						})
-					})
-					a.pushNative(w, page)
-				}, func() {
-					label(c, state, captionTextSize, palette(c).secondary)
-					if canRemove {
-						frame.exclude(iconButton(c.Key("remove-"+route), "移除连接："+endpoint.Address, trashSymbol, 16, func() {
-							remove(endpoint)
-						}))
-					}
+						a.pushNative(w, page)
+					}, func() {
+						label(state, captionTextSize, mobilePalette.secondary)
+						if canRemove {
+							frame.exclude(iconButton("移除连接："+ep.Address, trashSymbol, 16, func() {
+								remove(ep)
+							}).Key("rm-" + route))
+						}
+					}).Key("path-" + route)
+					frame.add(row, route, contextMenuTarget{commands: []contextMenuCommand{{
+						ID: "remove-path", Title: "移除此连接", Symbol: "trash", Destructive: true,
+						Disabled: !canRemove,
+						run:      func() { remove(ep) },
+					}}})
+				}
+			}, func() {
+				primaryAction("添加连接路径", func() {
+					a.openPair(w, mobileclient.Endpoint{DeviceID: a.endpoint.DeviceID, User: a.activeEndpoint().User})
 				})
-				frame.add(row, route, contextMenuTarget{commands: []contextMenuCommand{{
-					ID: "remove-path", Title: "移除此连接", Symbol: "trash", Destructive: true,
-					Disabled: !canRemove,
-					run:      func() { remove(endpoint) },
-				}}})
-			}
-		}, func() {
-			primaryAction(c, "添加连接路径", func() {
-				a.openPair(w, mobileclient.Endpoint{DeviceID: a.endpoint.DeviceID, User: a.activeEndpoint().User})
-			})
-		}).DrawOver(func(_ *ui.Painter, viewport ui.Rect) { menu.publish(a, w, frame, viewport) })
+			}).DrawOver(func(_ *ui.Painter, viewport ui.Rect) { menu.publish(a, w, frame, viewport) })
+		})
 	})
 	menu.listen(a, w)
 	a.pushNative(parent, w)
@@ -285,9 +305,9 @@ func (a *mobileApp) removeDevicePath(deviceID, routeID string) error {
 	return fmt.Errorf("设备的连接路径已变化")
 }
 
-func devicePathRow(c *ui.Context, title, path string) {
-	mobileDetailRow(c, title, "", title, branchSymbol, nil, func() {
-		label(c, path, 13, palette(c).secondary).MaxWidthPercent(65).MaxLines(2).Ellipsis("…")
+func devicePathRow(title, path string) {
+	mobileDetailRow(title, "", title, branchSymbol, nil, func() {
+		label(path, 13, mobilePalette.secondary).Style(s.MaxWidth(s.Percent(65)), s.MaxLines(2), s.Ellipsis("…"))
 	})
 }
 
@@ -299,50 +319,54 @@ func (a *mobileApp) openWorker(parent *mygo.Window) {
 	var w *mygo.Window
 	var stop context.CancelFunc
 	req, background := mobileRequest{}, mobileRequest{}
-	w = a.page("执行服务", func(c *ui.Context) {
-		scope := a.connectionName()
-		if a.endpoint.HostFingerprint != "" {
-			scope = "SSH 身份已验证"
-		}
-		requiresPreparation := a.agentSetupNeedsPreparation()
-		state, detail := "尚未连接执行服务", "检查已保存的 SSH 连接和执行服务路径。"
-		if a.model.Connected {
-			state = "执行服务已就绪"
-			detail = fmt.Sprintf("协议 2.%d · 保留设备身份、工作区与会话。", a.model.WorkerMinor)
-		} else if phase := a.connectionPhase(); phase == app.ConnectionWorkerUnavailable {
-			state = "执行服务未运行"
-			detail = ""
-		} else if a.controller != nil && isMobileTransientPhase(phase) {
-			state = mobileConnectionLabel(phase)
-			detail = "连接恢复后将自动核对执行服务状态。"
-		}
-		if requiresPreparation {
-			state, detail = "执行服务需要更新", "请在目标 Mac 上更新 Shioji 后重新检查。"
-		}
-		workerSetupView(c, a.deviceName(), scope, state, detail, &req, func() {
-			if service := a.model.WorkerService; service != nil && service.Build != nil {
-				mobileRow(c, "当前构建", "", app.WorkerBuildLabel(service.Build), nil, nil)
+	w = a.page("执行服务", func() {
+		a.capturePost()
+		ui.Dynamic(func() {
+			_ = a.signals().devicesRev.Get()
+			scope := a.connectionName()
+			if a.endpoint.HostFingerprint != "" {
+				scope = "SSH 身份已验证"
 			}
-			a.workerBackgroundControls(c, w, &background, req.busy)
-		}, func() {
-			if a.model.Connected && !requiresPreparation {
-				primaryAction(c, "配置远程 Agent", func() { a.openRemoteAgents(w) })
-			} else {
-				actionTitle := "检查连接"
-				if a.connectionPhase() == app.ConnectionWorkerUnavailable {
-					actionTitle = "检查服务"
-				}
-				if requiresPreparation {
-					actionTitle = "重新检查"
-				}
-				primaryAction(c, actionTitle, func() {
-					stop = a.runWorkerSetup(w, a.activeEndpoint(), "", &req, func(verified mobileclient.Endpoint, _ *transport.WorkerInfo) {
-						if _, err := a.enrollDevice(verified); err != nil {
-							req.err = friendlyMobileError(err.Error())
-						}
-					})
-				}).Disabled(a.preview || a.endpoint.Address == "" || req.busy)
+			requiresPreparation := a.agentSetupNeedsPreparation()
+			state, detail := "尚未连接执行服务", "检查已保存的 SSH 连接和执行服务路径。"
+			if a.model.Connected {
+				state = "执行服务已就绪"
+				detail = fmt.Sprintf("协议 2.%d · 保留设备身份、工作区与会话。", a.model.WorkerMinor)
+			} else if phase := a.connectionPhase(); phase == app.ConnectionWorkerUnavailable {
+				state = "执行服务未运行"
+				detail = ""
+			} else if a.controller != nil && isMobileTransientPhase(phase) {
+				state = mobileConnectionLabel(phase)
+				detail = "连接恢复后将自动核对执行服务状态。"
 			}
+			if requiresPreparation {
+				state, detail = "执行服务需要更新", "请在目标 Mac 上更新 Shioji 后重新检查。"
+			}
+			workerSetupView(a.deviceName(), scope, state, detail, &req, func() {
+				if service := a.model.WorkerService; service != nil && service.Build != nil {
+					mobileRow("当前构建", "", app.WorkerBuildLabel(service.Build), nil, nil)
+				}
+				a.workerBackgroundControls(w, &background, req.busy)
+			}, func() {
+				if a.model.Connected && !requiresPreparation {
+					primaryAction("配置远程 Agent", func() { a.openRemoteAgents(w) })
+				} else {
+					actionTitle := "检查连接"
+					if a.connectionPhase() == app.ConnectionWorkerUnavailable {
+						actionTitle = "检查服务"
+					}
+					if requiresPreparation {
+						actionTitle = "重新检查"
+					}
+					primaryAction(actionTitle, func() {
+						stop = a.runWorkerSetup(w, a.activeEndpoint(), "", &req, func(verified mobileclient.Endpoint, _ *transport.WorkerInfo) {
+							if _, err := a.enrollDevice(verified); err != nil {
+								req.err = friendlyMobileError(err.Error())
+							}
+						})
+					}).Disabled(a.preview || a.endpoint.Address == "" || req.busy)
+				}
+			})
 		})
 	})
 	w.OnClosed(func() {
@@ -353,9 +377,9 @@ func (a *mobileApp) openWorker(parent *mygo.Window) {
 	a.pushNative(parent, w)
 }
 
-func deviceLoadRow(c *ui.Context, title, subtitle, value string, icon *ui.SVG) {
-	mobileRowContent(c, ui.Row(c).MinHeight(max(formRowHeight, mobileTapSize(c))), title, subtitle, icon, false, func() {
-		oneLine(c, value, 13, palette(c).secondary).Shrink(0)
+func deviceLoadRow(title, subtitle, value string, icon *ui.SVG) ui.Element {
+	return mobileRowContent(ui.Row().Style(s.MinHeight(func() float32 { return max(formRowHeight, mobileTapSize()) })), title, subtitle, icon, false, func() {
+		oneLine(value, 13, mobilePalette.secondary).Style(s.NoShrink(true))
 	})
 }
 
@@ -377,6 +401,8 @@ func (a *mobileApp) openDeviceHealth(parent *mygo.Window) {
 		}
 	}
 	req := mobileRequest{}
+	revSig := ui.NewSignal(uint64(0))
+	bump := func() { revSig.Update(func(v uint64) uint64 { return v + 1 }) }
 	var checkAfter time.Time
 	storage := a.deviceStorage()
 	var w *mygo.Window
@@ -385,137 +411,154 @@ func (a *mobileApp) openDeviceHealth(parent *mygo.Window) {
 			return fmt.Errorf("诊断结果来自其他设备")
 		}
 		a.model.SetDeviceHealth(in, time.Now())
+		bump()
 		return nil
 	})
-	w = a.page("设备诊断", func(c *ui.Context) {
-		mobilePageBody(c, func() {
-			m := a.model
-			current := m.DeviceHealth
-			if current != nil && current.DeviceID == device {
-				report = current
-			}
-			now := c.Now()
-			fresh := a.preview || current != nil && current == report && m.Connected &&
-				!current.ObservedAt.After(now) && now.Sub(current.ObservedAt) < 8*time.Second
-			if fresh && !a.preview {
-				c.After(current.ObservedAt.Add(8 * time.Second).Sub(now))
-			}
-			scope := a.connectionName()
-			phase := a.connectionPhase()
-			transportLive := m.Connected || phase == app.ConnectionWorkerUnavailable
-			if observed := a.tailnetObservation(a.activeEndpoint(), transportLive, now); observed.Measured {
-				scope += " · " + observed.Latency
-			}
-			mobilePageContext(c, a.deviceName(), scope)
-			mobileSection(c, "当前负载")
-			var samples []domain.DeviceLoad
-			if report != nil {
-				samples = report.Samples
-				if !fresh || a.preview {
-					now = report.ObservedAt
+	w = a.page("设备诊断", func() {
+		a.capturePost()
+		mobilePageBody(func() {
+			ui.Dynamic(func() {
+				_ = a.signals().devicesRev.Get()
+				_ = revSig.Get()
+				c := ui.Current()
+				m := a.model
+				current := m.DeviceHealth
+				if current != nil && current.DeviceID == device {
+					report = current
 				}
-			}
-			sample := domain.DeviceLoad{}
-			if fresh && len(samples) != 0 {
-				last := samples[len(samples)-1]
-				if age := now.Sub(last.At); age >= 0 && age < 8*time.Second {
-					sample = last
-				}
-			}
-			cpu, used, total := "未知", "未知", ""
-			if sample.CPU != nil {
-				cpu = fmt.Sprintf("%.0f%%", *sample.CPU)
-			}
-			if memory := sample.Memory; app.DeviceLoadPercent(sample, true) != nil {
-				used = fmt.Sprintf("%.1f GB", float64(memory.UsedBytes)/(1<<30))
-				total = fmt.Sprintf("%.0f GB 总量", float64(memory.TotalBytes)/(1<<30))
-			}
-			deviceLoadRow(c.Key("cpu-value"), "CPU", "", cpu, processorSymbol)
-			mobileDeviceLoadChart(c.Key("cpu-history"), "CPU", samples, now, false, fresh)
-			deviceLoadRow(c.Key("memory-value"), "内存", total, used, memorySymbol)
-			mobileDeviceLoadChart(c.Key("memory-history"), "内存", samples, now, true, fresh)
-			if report != nil {
-				if !fresh {
-					if phase == app.ConnectionWorkerUnavailable {
-						mobileMessage(c, "服务未就绪 · 上次采样")
-					} else {
-						mobileMessage(c, "上次采样")
+				now := c.Now()
+				fresh := a.preview || current != nil && current == report && m.Connected &&
+					!current.ObservedAt.After(now) && now.Sub(current.ObservedAt) < 8*time.Second
+				if fresh && !a.preview {
+					if wait := current.ObservedAt.Add(8 * time.Second).Sub(now); wait > 0 {
+						cancel := c.After(wait, bump)
+						ui.OnCleanup(cancel)
 					}
 				}
-				state := report.KeepAwake
-				if state.Available {
-					enabled := state.Enabled
-					checking := !checkAfter.IsZero() && !report.ObservedAt.After(checkAfter)
-					change := func() {
-						if a.preview {
-							report.KeepAwake.Enabled = enabled
-							return
+				scope := a.connectionName()
+				phase := a.connectionPhase()
+				transportLive := m.Connected || phase == app.ConnectionWorkerUnavailable
+				if observed := a.tailnetObservation(a.activeEndpoint(), transportLive, now); observed.Measured {
+					scope += " · " + observed.Latency
+				}
+				mobilePageContext(a.deviceName(), scope)
+				mobileSection("当前负载")
+				var samples []domain.DeviceLoad
+				if report != nil {
+					samples = report.Samples
+					if !fresh || a.preview {
+						now = report.ObservedAt
+					}
+				}
+				sample := domain.DeviceLoad{}
+				if fresh && len(samples) != 0 {
+					last := samples[len(samples)-1]
+					if age := now.Sub(last.At); age >= 0 && age < 8*time.Second {
+						sample = last
+					}
+				}
+				cpu, used, total := "未知", "未知", ""
+				if sample.CPU != nil {
+					cpu = fmt.Sprintf("%.0f%%", *sample.CPU)
+				}
+				if memory := sample.Memory; app.DeviceLoadPercent(sample, true) != nil {
+					used = fmt.Sprintf("%.1f GB", float64(memory.UsedBytes)/(1<<30))
+					total = fmt.Sprintf("%.0f GB 总量", float64(memory.TotalBytes)/(1<<30))
+				}
+				deviceLoadRow("CPU", "", cpu, processorSymbol).Key("load-cpu")
+				mobileDeviceLoadChart("CPU", samples, now, false, fresh).Key("chart-cpu")
+				deviceLoadRow("内存", total, used, memorySymbol).Key("load-memory")
+				mobileDeviceLoadChart("内存", samples, now, true, fresh).Key("chart-memory")
+				if report != nil {
+					if !fresh {
+						if phase == app.ConnectionWorkerUnavailable {
+							mobileMessage("服务未就绪 · 上次采样")
+						} else {
+							mobileMessage("上次采样")
 						}
-						input := domain.KeepAwakeInput{Enabled: enabled, Revision: state.Revision}
-						a.runPageJobResult(nil, w, &req, "device.keepAwake", input, nil, func(data json.RawMessage, err error) error {
-							if err == nil {
-								err = accept(data)
-							}
-							if err != nil {
-								checkAfter = time.Now()
-							}
-							return err
-						})
 					}
-					formRow(c.Key("keep-awake"), "保持唤醒", func() {
-						mobileSwitch(c, "保持唤醒", &enabled, change).Disabled(!fresh || req.busy || checking)
-					})
+					state := report.KeepAwake
+					if state.Available {
+						enabledSig := ui.NewSignal(state.Enabled)
+						checking := !checkAfter.IsZero() && !report.ObservedAt.After(checkAfter)
+						change := func() {
+							enabled := enabledSig.Get()
+							if a.preview {
+								report.KeepAwake.Enabled = enabled
+								bump()
+								return
+							}
+							input := domain.KeepAwakeInput{Enabled: enabled, Revision: state.Revision}
+							a.runPageJobResult(nil, w, &req, "device.keepAwake", input, nil, func(data json.RawMessage, err error) error {
+								if err == nil {
+									err = accept(data)
+								}
+								if err != nil {
+									checkAfter = time.Now()
+								}
+								bump()
+								return err
+							})
+						}
+						formRow("保持唤醒", func() {
+							mobileSwitch("保持唤醒", enabledSig, change).Disabled(!fresh || req.busy || checking)
+						}).Key("keep-awake")
+					}
+					if state.Error != "" {
+						mobileMessage(state.Error)
+					}
 				}
-				if state.Error != "" {
-					mobileMessage(c, state.Error)
-				}
-			}
-			a.deviceStorageView(c, w, storage)
-			mobileGroupHeading(c, "服务")
-			workerDetail, workerStatus := "", "未连接"
-			if a.model.Connected {
-				workerStatus = "已连接"
-			} else if phase == app.ConnectionWorkerUnavailable {
-				workerStatus = "未运行"
-			} else if label := mobileConnectionLabel(phase); label != "" {
-				workerStatus = label
-			}
-			if a.preview {
-				workerDetail, workerStatus = "协议 2.60", "已连接"
-			} else if service := a.model.WorkerService; service != nil {
-				workerDetail, workerStatus = app.WorkerBuildLabel(service.Build), service.Label()
-			} else if a.model.WorkerMinor != 0 {
-				workerDetail = fmt.Sprintf("协议 2.%d", a.model.WorkerMinor)
-			}
-			mobileRow(c, "执行服务", workerDetail, workerStatus, serverSymbol, nil)
-			if a.model.Connected || a.preview {
-				agentStatus := readinessName(a.model.Readiness.State)
-				if !a.preview && a.agentReadinessPending() {
-					agentStatus = "正在检查"
-				}
-				mobileRow(c, "Agent 就绪状态", "", agentStatus, infoSymbol, nil)
-			}
-			mobileRow(c, "查看执行服务", "", "", serverSymbol, func() {
-				a.openWorker(w)
 			})
-			req.status(c)
+			a.deviceStorageView(w, storage)
+			ui.Dynamic(func() {
+				_ = a.signals().devicesRev.Get()
+				_ = revSig.Get()
+				phase := a.connectionPhase()
+				mobileGroupHeading("服务")
+				workerDetail, workerStatus := "", "未连接"
+				if a.model.Connected {
+					workerStatus = "已连接"
+				} else if phase == app.ConnectionWorkerUnavailable {
+					workerStatus = "未运行"
+				} else if labelText := mobileConnectionLabel(phase); labelText != "" {
+					workerStatus = labelText
+				}
+				if a.preview {
+					workerDetail, workerStatus = "协议 2.60", "已连接"
+				} else if service := a.model.WorkerService; service != nil {
+					workerDetail, workerStatus = app.WorkerBuildLabel(service.Build), service.Label()
+				} else if a.model.WorkerMinor != 0 {
+					workerDetail = fmt.Sprintf("协议 2.%d", a.model.WorkerMinor)
+				}
+				mobileRow("执行服务", workerDetail, workerStatus, serverSymbol, nil)
+				if a.model.Connected || a.preview {
+					agentStatus := readinessName(a.model.Readiness.State)
+					if !a.preview && a.agentReadinessPending() {
+						agentStatus = "正在检查"
+					}
+					mobileRow("Agent 就绪状态", "", agentStatus, infoSymbol, nil)
+				}
+				mobileRow("查看执行服务", "", "", serverSymbol, func() {
+					a.openWorker(w)
+				})
+				req.status()
+			})
 		})
 	})
 	a.pushNative(parent, w)
 }
 
-func mobileDeviceLoadChart(c *ui.Context, title string, samples []domain.DeviceLoad, at time.Time, memory, fresh bool) {
-	p := palette(c)
+func mobileDeviceLoadChart(title string, samples []domain.DeviceLoad, at time.Time, memory, fresh bool) ui.Element {
 	lines := app.DeviceLoadSegments(samples, at, memory)
-	color := p.secondary
+	color := mobilePalette.secondary
 	if !fresh {
 		color = color.Alpha(.45)
 	}
-	ui.Box(c).FillWidth().Height(46).Margin(0, 0, 8).Role(ui.RoleImage).Label(title + " 负载折线图").
+	return ui.Box().Style(s.Width(s.Fill), s.Height(46), s.Margin(0, 0, 8)).Role(ui.RoleImage).Label(title + " 负载折线图").
 		Draw(func(painter *ui.Painter, r ui.Rect) {
 			for _, fraction := range []float32{0, .5, 1} {
 				y := r.Y + 2 + (r.H-4)*fraction
-				painter.Line(r.X, y, r.X+r.W, y, .5, p.line)
+				painter.Line(r.X, y, r.X+r.W, y, .5, mobilePalette.line)
 			}
 			for _, line := range lines {
 				var path ui.Path
@@ -545,6 +588,8 @@ func (a *mobileApp) openRemoteAgents(parent *mygo.Window) {
 	var refreshed *domain.Readiness
 	var requestedEpoch, catalogEpoch string
 	req := mobileRequest{}
+	revSig := ui.NewSignal(uint64(0))
+	bump := func() { revSig.Update(func(v uint64) uint64 { return v + 1 }) }
 	var w *mygo.Window
 	load := func() {
 		epoch := a.model.ConnectionEpoch
@@ -554,8 +599,10 @@ func (a *mobileApp) openRemoteAgents(parent *mygo.Window) {
 				r = redactRuntimeReadiness(r)
 				refreshed, catalogEpoch = &r, epoch
 			}
+			bump()
 			return nil
 		}))
+		bump()
 	}
 	change := func(id string, enabled bool) {
 		m := a.model
@@ -584,155 +631,171 @@ func (a *mobileApp) openRemoteAgents(parent *mygo.Window) {
 				result.Readiness.Sessions = m.Readiness.Sessions
 				m.Readiness = redactRuntimeReadiness(result.Readiness)
 				a.refresh()
+				bump()
 				return nil
 			}))
+		bump()
 	}
-	w = a.page("远程 Agent", func(c *ui.Context) {
-		m := a.model
-		if w != nil && !a.preview && !req.busy && m.Connected && m.ConnectionEpoch != "" && requestedEpoch != m.ConnectionEpoch {
-			load()
+	w = a.page("远程 Agent", func() {
+		a.capturePost()
+		maybeLoad := func() {
+			m := a.model
+			if w != nil && !a.preview && !req.busy && m.Connected && m.ConnectionEpoch != "" && requestedEpoch != m.ConnectionEpoch {
+				load()
+			}
 		}
-		scroll := mobilePageBody(c, func() {
-			ready := m.Readiness
-			if refreshed != nil && catalogEpoch == m.ConnectionEpoch {
-				ready = *refreshed
-			}
-			catalog := ready.Harnesses
-			if refreshed != nil && catalogEpoch == m.ConnectionEpoch {
-				catalog = slices.Clone(catalog)
-				for _, active := range m.Readiness.Harnesses {
-					index := slices.IndexFunc(catalog, func(info domain.HarnessInfo) bool { return info.ID == active.ID })
-					if index >= 0 {
-						catalog[index] = active
-					} else {
-						catalog = append(catalog, active)
+		ui.Watch(a.signals().devicesRev.Get, func(_, _ uint64) { maybeLoad() })
+		a.post(maybeLoad)
+
+		scroll := mobilePageBody(func() {
+			ui.Dynamic(func() {
+				_ = a.signals().devicesRev.Get()
+				_ = revSig.Get()
+				m := a.model
+				ready := m.Readiness
+				if refreshed != nil && catalogEpoch == m.ConnectionEpoch {
+					ready = *refreshed
+				}
+				catalog := ready.Harnesses
+				if refreshed != nil && catalogEpoch == m.ConnectionEpoch {
+					catalog = slices.Clone(catalog)
+					for _, active := range m.Readiness.Harnesses {
+						index := slices.IndexFunc(catalog, func(info domain.HarnessInfo) bool { return info.ID == active.ID })
+						if index >= 0 {
+							catalog[index] = active
+						} else {
+							catalog = append(catalog, active)
+						}
+					}
+					for i := range catalog {
+						info := &catalog[i]
+						if info.Profile != nil && m.Connected {
+							_, info.Configured = m.Readiness.ForHarness(info.ID)
+						}
 					}
 				}
-				for i := range catalog {
-					info := &catalog[i]
-					if info.Profile != nil && m.Connected {
-						_, info.Configured = m.Readiness.ForHarness(info.ID)
+				if len(catalog) == 0 && ready.HarnessID != "" {
+					catalog = []domain.HarnessInfo{{ID: ready.HarnessID, Name: ready.Descriptor().Name, State: ready.State, Models: ready.Models, Account: ready.Account}}
+				}
+				managedProfiles := m.WorkerMinor >= protocol.AgentProfileMinor
+				if managedProfiles && catalogEpoch == m.ConnectionEpoch {
+					providers := mobileDeviceProviders(catalog, m.WorkerMinor)
+					if len(providers) != 0 {
+						ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+							action("新增 Profile", func() {
+								a.openCreateAgentProfile(w, providers, func(result protocol.AgentSetupResult) {
+									current := redactRuntimeReadiness(domain.Readiness{Harnesses: result.Catalog})
+									refreshed = &current
+									result.Readiness.Sessions = m.Readiness.Sessions
+									m.Readiness = redactRuntimeReadiness(result.Readiness)
+									a.refresh()
+									bump()
+								})
+							}).Disabled(req.busy || !m.Connected)
+						})
 					}
 				}
-			}
-			if len(catalog) == 0 && ready.HarnessID != "" {
-				catalog = []domain.HarnessInfo{{ID: ready.HarnessID, Name: ready.Descriptor().Name, State: ready.State, Models: ready.Models, Account: ready.Account}}
-			}
-			managedProfiles := m.WorkerMinor >= protocol.AgentProfileMinor
-			if managedProfiles && catalogEpoch == m.ConnectionEpoch {
-				providers := mobileDeviceProviders(catalog, m.WorkerMinor)
-				if len(providers) != 0 {
-					ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-						action(c, "新增 Profile", func() {
-							a.openCreateAgentProfile(w, providers, func(result protocol.AgentSetupResult) {
-								current := redactRuntimeReadiness(domain.Readiness{Harnesses: result.Catalog})
-								refreshed = &current
+				profileCount := 0
+				for _, info := range catalog {
+					if info.IsCustomProfileProvider() || managedProfiles && info.Profile == nil && !mobileHasSystemProfile(info, m.WorkerMinor) {
+						continue
+					}
+					agent := a.signedInAgent(info)
+					status := readinessName(agent.State)
+					enabled := info.Configured
+					if refreshed != nil && !enabled {
+						status = "未启用"
+					}
+					open := func() {
+						if profile := agent.Profile; profile != nil && domain.IsCustomAgent(profile.HarnessID) && (!profile.Authorized || agent.CanRepairRuntime()) {
+							a.openCreateAgentProfile(w, catalog, func(result protocol.AgentSetupResult) {
+								next := redactRuntimeReadiness(domain.Readiness{Harnesses: result.Catalog})
+								refreshed = &next
 								result.Readiness.Sessions = m.Readiness.Sessions
 								m.Readiness = redactRuntimeReadiness(result.Readiness)
 								a.refresh()
-								w.Invalidate()
-							})
-						}).Disabled(req.busy || !m.Connected)
-					})
-				}
-			}
-			profileCount := 0
-			for _, info := range catalog {
-				if info.IsCustomProfileProvider() || managedProfiles && info.Profile == nil && !mobileHasSystemProfile(info, m.WorkerMinor) {
-					continue
-				}
-				agent := a.signedInAgent(info)
-				status := readinessName(agent.State)
-				enabled := info.Configured
-				if refreshed != nil && !enabled {
-					status = "未启用"
-				}
-				open := func() {
-					if profile := agent.Profile; profile != nil && domain.IsCustomAgent(profile.HarnessID) && (!profile.Authorized || agent.CanRepairRuntime()) {
-						a.openCreateAgentProfile(w, catalog, func(result protocol.AgentSetupResult) {
-							next := redactRuntimeReadiness(domain.Readiness{Harnesses: result.Catalog})
-							refreshed = &next
-							result.Readiness.Sessions = m.Readiness.Sessions
-							m.Readiness = redactRuntimeReadiness(result.Readiness)
-							a.refresh()
-						}, agent)
-						return
-					}
-					a.openAgentSettingsAt(w, agent, "常规", "", func() {
-						if !a.preview && m.Connected {
-							load()
+								bump()
+							}, agent)
+							return
 						}
-					})
-				}
-				symbol := mobileHarnessSymbol(agent.Icon)
-				if managedProfiles {
-					profileCount++
-					detail := "系统"
-					if profile := info.Profile; profile != nil {
-						providerName := profile.HarnessID
-						if index := slices.IndexFunc(catalog, func(h domain.HarnessInfo) bool { return h.ID == providerName }); index >= 0 {
-							providerName = catalog[index].Name
-						}
-						method := mobileProfileModeLabel(profile.Mode)
-						if agent.Installation != nil && agent.Installation.APIKeyOnly {
-							method = "API Key"
-						}
-						detail = providerName + " · " + method
-						if domain.IsCustomAgent(profile.HarnessID) {
-							detail = mobileCustomAPILabel(profile.HarnessID)
-						}
-					}
-					if agent.State == domain.RuntimeReady {
-						status = ""
-					}
-					row := c.Key(agent.ID)
-					if picture := app.AgentProfileIconImage(agent.Icon); picture != nil {
-						button := mobileButton(row, agent.Name, open).MinHeight(max(contentRowHeight, mobileTapSize(c)))
-						mobileRowContent(row, button, agent.Name, detail, nil, true, func() {
-							if status != "" {
-								oneLine(c, status, 13, palette(c).secondary).PassThrough()
+						a.openAgentSettingsAt(w, agent, "常规", "", func() {
+							if !a.preview && m.Connected {
+								load()
 							}
-						}, ui.NewBitmap(picture))
-					} else {
-						mobileRow(row, agent.Name, detail, status, symbol, open)
+						})
 					}
-					continue
-				}
-				if m.WorkerMinor < protocol.RuntimeAgentSelectionMinor {
-					mobileRow(c.Key(agent.ID), agent.Name, "", status, symbol, open)
-					continue
-				}
-				row := c.Key(agent.ID)
-				ui.Row(row).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Box(row).Absolute().Height(1).Left(30).Right(0).Bottom(0).Background(palette(c).line).PassThrough()
-					detail := ui.ButtonBase(row.Key("details")).MinHeight(max(contentRowHeight, mobileTapSize(c))).Grow(1).MinWidth(0).
-						Role(ui.RoleButton).Label(agent.Name).Value(status).OnClick(open)
-					mobileRowContent(row.Key("details"), detail, agent.Name, status, symbol, false, nil)
-					mobileSwitch(row.Key("enabled"), "启用 "+agent.Name, &enabled, func() { change(agent.ID, enabled) }).
-						Disabled(req.busy || !m.Connected || catalogEpoch == "" || catalogEpoch != m.ConnectionEpoch || agent.Installation == nil)
-					ui.Icon(row, rightSymbol).Size(13, 13).TextColor(palette(c).secondary).PassThrough()
-				})
-			}
-			if (len(catalog) == 0 || managedProfiles && profileCount == 0) && !req.busy {
-				message := "正在连接执行服务…"
-				if a.model.Connected {
-					message = "该设备未报告可用的 Agent"
+					symbol := mobileHarnessSymbol(agent.Icon)
 					if managedProfiles {
-						message = "还没有 Profile"
+						profileCount++
+						detail := "系统"
+						if profile := info.Profile; profile != nil {
+							providerName := profile.HarnessID
+							if index := slices.IndexFunc(catalog, func(h domain.HarnessInfo) bool { return h.ID == providerName }); index >= 0 {
+								providerName = catalog[index].Name
+							}
+							method := mobileProfileModeLabel(profile.Mode)
+							if agent.Installation != nil && agent.Installation.APIKeyOnly {
+								method = "API Key"
+							}
+							detail = providerName + " · " + method
+							if domain.IsCustomAgent(profile.HarnessID) {
+								detail = mobileCustomAPILabel(profile.HarnessID)
+							}
+						}
+						if agent.State == domain.RuntimeReady {
+							status = ""
+						}
+						if picture := app.AgentProfileIconImage(agent.Icon); picture != nil {
+							button := mobileButton(agent.Name, open).Key(agent.ID).Style(s.MinHeight(func() float32 { return max(contentRowHeight, mobileTapSize()) }))
+							mobileRowContent(button, agent.Name, detail, nil, true, func() {
+								if status != "" {
+									oneLine(status, 13, mobilePalette.secondary).PassThrough(true)
+								}
+							}, ui.NewBitmap(picture))
+						} else {
+							mobileRow(agent.Name, detail, status, symbol, open).Key(agent.ID)
+						}
+						continue
 					}
-				} else if a.model.ConnectionError != "" {
-					message = a.model.ConnectionError
+					if m.WorkerMinor < protocol.RuntimeAgentSelectionMinor {
+						mobileRow(agent.Name, "", status, symbol, open).Key(agent.ID)
+						continue
+					}
+					enabledSig := ui.NewSignal(enabled)
+					ui.Row().Key(agent.ID).Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Box().Style(s.Position(s.Absolute), s.Height(1), s.Left(30), s.Right(0), s.Bottom(0), s.Background(mobilePalette.line)).PassThrough(true)
+						detail := ui.ButtonBase().Key("details").Style(s.MinHeight(func() float32 { return max(contentRowHeight, mobileTapSize()) }), s.Grow(1), s.MinWidth(0)).
+							Role(ui.RoleButton).Label(agent.Name).Value(status).OnClick(open)
+						mobileRowContent(detail, agent.Name, status, symbol, false, nil)
+						mobileSwitch("启用 "+agent.Name, enabledSig, func() { change(agent.ID, enabledSig.Get()) }).
+							Disabled(req.busy || !m.Connected || catalogEpoch == "" || catalogEpoch != m.ConnectionEpoch || agent.Installation == nil)
+						ui.Icon(rightSymbol).Style(s.Width(13), s.Height(13), s.TextColor(mobilePalette.secondary)).PassThrough(true)
+					})
 				}
-				mobileMessage(c, message)
-			}
-			if m.Connected && m.WorkerMinor > 0 && m.WorkerMinor < protocol.RuntimeAgentSelectionMinor {
-				mobileMessage(c, "更新设备执行服务后可启用或停用 Agent")
-			}
-			action(c, "刷新 Agent", load).Disabled(req.busy || !a.model.Connected)
-			req.status(c)
+				if (len(catalog) == 0 || managedProfiles && profileCount == 0) && !req.busy {
+					message := "正在连接执行服务…"
+					if a.model.Connected {
+						message = "该设备未报告可用的 Agent"
+						if managedProfiles {
+							message = "还没有 Profile"
+						}
+					} else if a.model.ConnectionError != "" {
+						message = a.model.ConnectionError
+					}
+					mobileMessage(message)
+				}
+				if m.Connected && m.WorkerMinor > 0 && m.WorkerMinor < protocol.RuntimeAgentSelectionMinor {
+					mobileMessage("更新设备执行服务后可启用或停用 Agent")
+				}
+				action("刷新 Agent", load).Disabled(req.busy || !a.model.Connected)
+				req.status()
+			})
 		})
-		mobilePullToRefresh(c, scroll, "remote-agents", req.busy, func() {
-			if !a.preview && m.Connected {
+		mobilePullToRefresh(scroll, func() bool {
+			_ = revSig.Get()
+			return req.busy
+		}, func() {
+			if !a.preview && a.model.Connected {
 				load()
 			}
 		})
@@ -769,6 +832,10 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 	}
 	delete(a.agentSettingsDrafts, draftKey)
 	usesRuntimeSettings := func() bool { return !a.preview && a.model.WorkerMinor >= protocol.RuntimeSettingsMinor }
+	revSig := ui.NewSignal(uint64(0))
+	bump := func() { revSig.Update(func(v uint64) uint64 { return v + 1 }) }
+	tabSig := ui.NewSignal(tab)
+	confirmDeleteSig := ui.NewSignal(false)
 	acceptSettings := func(next protocol.RuntimeSettings) {
 		settings.accept(next)
 		if agent.Installation != nil {
@@ -776,6 +843,7 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 			installation.Override, installation.Executable = next.Override, next.Executable
 			agent.Installation = &installation
 		}
+		bump()
 	}
 	settingsEpoch, accountEpoch := "", ""
 	effortModel := ""
@@ -801,10 +869,12 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 				previous := settings.base
 				if previous.Revision == next.Revision {
 					settings.stale = false
+					bump()
 					return nil
 				}
 				if previous.Revision != "" || previous.Override != next.Override {
 					settings.stale = true
+					bump()
 					return fmt.Errorf("设备上的运行设置已更新，草稿已保留")
 				}
 				keepPath = true
@@ -813,14 +883,17 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 			if keepPath {
 				settings.path = path
 			}
+			bump()
 			return nil
 		}))
+		bump()
 	}
 	applyAgent := func(r domain.Readiness) bool {
 		for _, next := range r.Harnesses {
 			if next.ID == agent.ID {
 				agent = redactRuntimeEnvironment(next)
 				delete(a.agentSignIns, agent.ID)
+				bump()
 				return true
 			}
 		}
@@ -837,11 +910,13 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 				return nil
 			}))
 		}
+		bump()
 		return nil
 	})
 	save := func() {
 		if usesRuntimeSettings() {
 			a.saveRuntimeSettings(w, &req, agent.ID, settings, acceptSettings)
+			bump()
 			return
 		}
 		a.pageJob(w, &req, "runtime.configure", protocol.RuntimeConfiguration{HarnessID: agent.ID, Executable: strings.TrimSpace(settings.path)},
@@ -850,252 +925,321 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 				if err == nil {
 					settings.base.Override = strings.TrimSpace(settings.path)
 				}
+				bump()
 				return err
 			})
+		bump()
 	}
 	refetch := func() {
 		accountEpoch = a.model.ConnectionEpoch
 		a.pageJob(w, &req, "runtime.check", protocol.RuntimeConfiguration{HarnessID: agent.ID}, applyReadiness)
+		bump()
 	}
 	title := agent.Name
 	if title == "" {
 		title = agent.ID
 	}
-	w = a.page(title, func(c *ui.Context) {
-		current := a.signedInAgent(agent)
-		attempt := a.agentSignIns[agent.ID]
-		authBusy := attempt != nil && attempt.status.Phase.Active()
-		configured := current.Installation != nil && current.Installation.Configurable
-		modern := usesRuntimeSettings()
-		epoch := a.model.ConnectionEpoch
-		if w != nil && modern && configured && !req.busy && a.model.Connected && epoch != "" && settingsEpoch != epoch {
-			loadSettings(false)
-		}
-		if w != nil && !a.preview && tab == "常规" && !req.busy && a.model.Connected && epoch != "" &&
-			current.Account == nil && current.Installation != nil && accountEpoch != epoch {
-			refetch()
-		}
-		unsaved := configured && settings.changed()
-		blocked := req.busy || !a.model.Connected || a.model.WorkerMinor < 16
-		settingsBlocked := blocked || authBusy || modern && (settings.base.Revision == "" || settings.stale)
-		apiSetup := tab == "常规" && account.selected(agentMobileSignInMethods(current, a.model.WorkerMinor)) == domain.SignInAPI &&
-			(current.Account == nil || current.Account.Mode != "api" || account.reauthorize)
-		tools.visible = tab == "MCP"
-		settingsContent := func() {
-			switch tab {
-			case "常规":
-				if current.Profile != nil && domain.IsCustomAgent(current.Profile.HarnessID) {
-					formRow(c, "图标", func() {
-						mobileProfileIcon(c, current.Icon, blocked || authBusy, func(icon string) {
-							in := protocol.ProfileIconInput{ID: current.ID, Previous: current.Profile.Icon, Icon: icon}
-							a.pageJob(w, &req, "runtime.profile.icon", in, decodePage(func(out protocol.AgentSetupResult) error {
-								if !out.Ready || !applyAgent(domain.Readiness{Harnesses: out.Catalog}) {
-									return fmt.Errorf("设备未确认图标修改")
-								}
-								if onReturn != nil {
-									onReturn()
-								}
-								return nil
-							}))
-						})
-					})
-				}
-				mobileSection(c, "账户")
-				a.agentAccountView(c, w, current, &account, blocked || unsaved, refetch)
-				if unsaved {
-					mobileMessage(c, "保存运行设置后可登录")
-				}
-				if current.Error != "" && !authBusy {
-					mobileMessage(c, current.Error)
-				}
-				if mobileCanDeleteProfile(current, a.model.WorkerMinor) {
-					confirmDelete := ui.Local(c.Root(), "delete-profile:"+current.ID, func() bool { return false })
-					mobileSection(c, "管理")
-					if *confirmDelete {
-						confirmMsg := "删除后将移除该 Profile 的隔离配置目录，不会删除历史会话记录。"
-						if current.Profile == nil {
-							confirmMsg = "移除后将不再在 Shioji 中使用此系统配置，不会删除目标 Mac 上的原生配置目录与历史会话。"
-						}
-						mobileMessage(c, confirmMsg)
-						ui.Row(c.Key("confirm-delete-profile-row")).FillWidth().Gap(8).Children(func() {
-							action(c, "取消", func() { *confirmDelete = false }).Grow(1).Disabled(req.busy)
-							action(c, "确认删除", func() {
-								epoch := a.model.ConnectionEpoch
-								a.pageJob(w, &req, "runtime.profile.delete", protocol.ProfileDeleteInput{ID: current.ID}, decodePage(func(out protocol.AgentSetupResult) error {
-									if a.model.ConnectionEpoch != epoch {
-										return fmt.Errorf("连接已变化，请重新查看 Profile 列表")
-									}
-									*confirmDelete = false
-									out.Readiness.Sessions = a.model.Readiness.Sessions
-									a.model.Readiness = out.Readiness
-									a.model.RefreshDevices()
-									if onReturn != nil {
-										onReturn()
-									}
-									w.Pop()
-									return nil
-								}))
-							}).Grow(1).Disabled(blocked || authBusy)
-						})
-					} else {
-						row := ui.ButtonBase(c.Key("delete-profile")).Role(ui.RoleButton).Label("删除此 Profile").Disabled(blocked || authBusy).OnClick(func() {
-							mygo.Haptics.Selection()
-							*confirmDelete = true
-						})
-						applyRowPress(c, row)
-						mobileRowContent(c, row.MinHeight(max(contentRowHeight, mobileTapSize(c))), "删除此 Profile", "", nil, false, nil)
-					}
-				}
-			case "模型":
-				a.agentModels(c, w, draftKey[0], current, req.busy || authBusy, refetch)
-				if a.model.WorkerMinor >= protocol.ProfileEffortsMinor {
-					mobileProfileEfforts(c, current, &effortModel, effortDrafts, blocked || authBusy, func(in protocol.ProfileEffortInput) {
-						if a.preview {
-							if agent.EffortOverrides == nil {
-								agent.EffortOverrides = map[string][]string{}
-							}
-							if in.Efforts == nil {
-								delete(agent.EffortOverrides, in.Model)
-							} else {
-								agent.EffortOverrides[in.Model] = slices.Clone(*in.Efforts)
-							}
-							delete(effortDrafts, in.Model)
-							w.Invalidate()
-							return
-						}
-						epoch := a.model.ConnectionEpoch
-						a.pageJob(w, &req, "runtime.profile.effort", in, decodePage(func(out protocol.AgentSetupResult) error {
-							if a.model.ConnectionEpoch != epoch {
-								return fmt.Errorf("连接已变化，请刷新模型以确认保存结果")
-							}
-							if !out.Ready || !applyAgent(domain.Readiness{Harnesses: out.Catalog}) {
-								return fmt.Errorf("设备未确认推理档位修改")
-							}
-							delete(effortDrafts, in.Model)
-							out.Readiness.Sessions = a.model.Readiness.Sessions
-							a.model.Readiness = out.Readiness
-							a.model.RefreshDevices()
-							return nil
-						}))
-					})
-				}
-				if a.model.WorkerMinor >= protocol.ProfileContextWindowMinor {
-					mobileProfileContextWindow(c, current, &effortModel, contextWindowDrafts, &contextWindowError, blocked || authBusy, func(in protocol.ProfileContextWindowInput) {
-						if a.preview {
-							if agent.ContextWindowOverrides == nil {
-								agent.ContextWindowOverrides = map[string]int64{}
-							}
-							if in.ContextWindow == nil {
-								delete(agent.ContextWindowOverrides, in.Model)
-							} else {
-								agent.ContextWindowOverrides[in.Model] = *in.ContextWindow
-								for idx := range agent.Models {
-									if agent.Models[idx].ID == in.Model {
-										agent.Models[idx].ContextWindow = *in.ContextWindow
-									}
-								}
-							}
-							delete(contextWindowDrafts, in.Model)
-							contextWindowError = ""
-							w.Invalidate()
-							return
-						}
-						epoch := a.model.ConnectionEpoch
-						a.pageJob(w, &req, "runtime.profile.context_window", in, decodePage(func(out protocol.AgentSetupResult) error {
-							if a.model.ConnectionEpoch != epoch {
-								return fmt.Errorf("连接已变化，请刷新模型以确认保存结果")
-							}
-							if !out.Ready || !applyAgent(domain.Readiness{Harnesses: out.Catalog}) {
-								return fmt.Errorf("设备未确认上下文窗口修改")
-							}
-							delete(contextWindowDrafts, in.Model)
-							contextWindowError = ""
-							out.Readiness.Sessions = a.model.Readiness.Sessions
-							a.model.Readiness = out.Readiness
-							a.model.RefreshDevices()
-							return nil
-						}))
-					})
-				}
-				if modern && settings.base.Support.TitleModel {
-					ui.Spacer(c).Height(12)
-					settings.titleModel(c, current.Models, settingsBlocked || current.State != domain.RuntimeReady || len(current.Models) == 0)
-				}
-			case "高级":
-				mobileSection(c, "启动")
-				if install := current.Installation; install != nil {
-					reportedPath := install.Executable
-					if modern && settings.base.Revision != "" {
-						reportedPath = settings.base.Executable
-					}
-					p := palette(c)
-					rowDivider(ui.Column(c).Padding(10, 0).Gap(3), p.line).Children(func() {
-						label(c, "当前可执行文件", bodyTextSize, p.ink)
-						if reportedPath != "" {
-							label(c, reportedPath, captionTextSize, p.secondary).Font("monospace").Selectable()
-						}
-					})
-					if install.Configurable {
-						if current.Profile == nil {
-							formField(c, "覆盖路径", "自动发现", &settings.path).Disabled(authBusy || req.busy)
-						}
-						if modern {
-							a.runtimeSettingsFields(c, w, agent.ID, settings, authBusy || req.busy)
-						}
-					}
-				}
+	w = a.page(title, func() {
+		a.capturePost()
+		maybeLoad := func() {
+			current := a.signedInAgent(agent)
+			configured := current.Installation != nil && current.Installation.Configurable
+			modern := usesRuntimeSettings()
+			epoch := a.model.ConnectionEpoch
+			if w != nil && modern && configured && !req.busy && a.model.Connected && epoch != "" && settingsEpoch != epoch {
+				loadSettings(false)
+			}
+			if w != nil && !a.preview && tabSig.Get() == "常规" && !req.busy && a.model.Connected && epoch != "" &&
+				current.Account == nil && current.Installation != nil && accountEpoch != epoch {
+				refetch()
 			}
 		}
-		saved := modern && settings.saved && !settings.changed() && req.err == ""
-		connect := apiSetup && !unsaved
-		canShowSave := configured && (unsaved || tab == "高级")
-		var footer func()
-		if req.busy || req.err != "" || modern && settings.stale || saved || connect || canShowSave {
-			footer = func() {
-				req.status(c)
+		type agentSyncKey struct {
+			devRev uint64
+			tab    string
+		}
+		ui.Watch(func() agentSyncKey {
+			return agentSyncKey{devRev: a.signals().devicesRev.Get(), tab: tabSig.Get()}
+		}, func(_, _ agentSyncKey) { maybeLoad() })
+		a.post(maybeLoad)
+
+		renderFooter := func(activeTab string) func() {
+			current := a.signedInAgent(agent)
+			attempt := a.agentSignIns[agent.ID]
+			authBusy := attempt != nil && attempt.status.Phase.Active()
+			configured := current.Installation != nil && current.Installation.Configurable
+			modern := usesRuntimeSettings()
+			unsaved := configured && settings.changed()
+			blocked := req.busy || !a.model.Connected || a.model.WorkerMinor < 16
+			settingsBlocked := blocked || authBusy || modern && (settings.base.Revision == "" || settings.stale)
+			apiSetup := activeTab == "常规" && account.selected(agentMobileSignInMethods(current, a.model.WorkerMinor)) == domain.SignInAPI &&
+				(current.Account == nil || current.Account.Mode != "api" || account.reauthorize)
+			saved := modern && settings.saved && !settings.changed() && req.err == ""
+			connect := apiSetup && !unsaved
+			canShowSave := configured && (unsaved || activeTab == "高级")
+			if !(req.busy || req.err != "" || modern && settings.stale || saved || connect || canShowSave) {
+				return nil
+			}
+			return func() {
+				req.status()
 				if modern && settings.stale {
-					action(c, "放弃修改并重新读取", func() { loadSettings(true) }).AlignSelf(ui.Start).Disabled(blocked)
+					action("放弃修改并重新读取", func() { loadSettings(true) }).Style(s.AlignSelf(s.Start)).Disabled(blocked)
 				} else if modern && settings.base.Revision == "" && req.err != "" {
-					action(c, "重新读取运行设置", func() { loadSettings(false) }).AlignSelf(ui.Start).Disabled(blocked)
+					action("重新读取运行设置", func() { loadSettings(false) }).Style(s.AlignSelf(s.Start)).Disabled(blocked)
 				}
 				if saved {
-					oneLine(c, "已保存运行设置", captionTextSize, palette(c).secondary).PaddingY(8).Role(ui.RoleStatus)
+					oneLine("已保存运行设置", captionTextSize, mobilePalette.secondary).Style(s.Padding(8, 0, 8, 0)).Role(ui.RoleStatus)
 				}
 				if connect {
-					primaryAction(c, "连接 API", func() { a.connectAgentAPI(current, &account) }).
+					primaryAction("连接 API", func() { a.connectAgentAPI(current, &account); bump() }).
 						Disabled(blocked || authBusy || !mobileAPICanConnect(current, &account))
 				} else if canShowSave {
-					if unsaved && (tab == "Skills" || tab == "MCP" || tab == "Hooks") {
-						action(c, "放弃未保存修改", func() {
+					if unsaved && (activeTab == "Skills" || activeTab == "MCP" || activeTab == "Hooks") {
+						action("放弃未保存修改", func() {
 							settings.accept(settings.base)
 							req.err = ""
-							w.Invalidate()
-						}).AlignSelf(ui.Start).Disabled(blocked || authBusy)
+							bump()
+						}).Style(s.AlignSelf(s.Start)).Disabled(blocked || authBusy)
 					}
-					primaryAction(c, "保存", save).Disabled(settingsBlocked)
+					primaryAction("保存", save).Disabled(settingsBlocked)
 				}
 			}
 		}
-		ui.Column(c).Fill().Background(palette(c).canvas).Children(func() {
-			mobilePageContent(c.Key("agent-header"), 8).Shrink(0).Children(func() {
-				mobilePageContext(c, a.deviceName())
-				mobileSegments(c, tabs, tab, func(value string) { tab = value })
+
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas)).Children(func() {
+			mobilePageContent(8).Key("agent-settings-header").Style(s.NoShrink(true)).Children(func() {
+				mobilePageContext(a.deviceName())
+				mobileSegments(tabs, tabSig.Get, func(value string) { tabSig.Set(value) })
 			})
-			mobileSettingsPanel(c.Key("agent-tabs"), tab, mobileSegmentIndex(tabs, tab), func() {
-				switch tab {
+			mobileSettingsPanel(func() (string, int) {
+				t := tabSig.Get()
+				return t, mobileSegmentIndex(tabs, t)
+			}, func(activeTab string) {
+				tools.visible = activeTab == "MCP"
+				switch activeTab {
 				case "Skills":
-					skills.view(a, c, w, current, nil, unsaved || req.busy)
+					ui.Dynamic(func() {
+						_ = a.signals().devicesRev.Get()
+						_ = revSig.Get()
+						current := a.signedInAgent(agent)
+						configured := current.Installation != nil && current.Installation.Configurable
+						unsaved := configured && settings.changed()
+						skills.view(a, w, current, nil, unsaved || req.busy)
+					})
 				case "MCP":
-					tools.view(a, c, w, unsaved || req.busy)
+					ui.Dynamic(func() {
+						_ = a.signals().devicesRev.Get()
+						_ = revSig.Get()
+						current := a.signedInAgent(agent)
+						configured := current.Installation != nil && current.Installation.Configurable
+						unsaved := configured && settings.changed()
+						tools.view(a, w, unsaved || req.busy)
+					})
 				case "Hooks":
-					hooks.view(a, c, w, current, nil, unsaved || req.busy)
+					ui.Dynamic(func() {
+						_ = a.signals().devicesRev.Get()
+						_ = revSig.Get()
+						current := a.signedInAgent(agent)
+						configured := current.Installation != nil && current.Installation.Configurable
+						unsaved := configured && settings.changed()
+						hooks.view(a, w, current, nil, unsaved || req.busy)
+					})
 				default:
-					mobilePageWithFooter(c, settingsContent, footer)
+					ui.Dynamic(func() {
+						_ = a.signals().devicesRev.Get()
+						_ = revSig.Get()
+						current := a.signedInAgent(agent)
+						attempt := a.agentSignIns[agent.ID]
+						authBusy := attempt != nil && attempt.status.Phase.Active()
+						configured := current.Installation != nil && current.Installation.Configurable
+						modern := usesRuntimeSettings()
+						unsaved := configured && settings.changed()
+						blocked := req.busy || !a.model.Connected || a.model.WorkerMinor < 16
+						settingsBlocked := blocked || authBusy || modern && (settings.base.Revision == "" || settings.stale)
+						footer := renderFooter(activeTab)
+						mobilePageWithFooter(func() {
+							switch activeTab {
+							case "常规":
+								if current.Profile != nil && domain.IsCustomAgent(current.Profile.HarnessID) {
+									formRow("图标", func() {
+										mobileProfileIcon(current.Icon, blocked || authBusy, func(icon string) {
+											in := protocol.ProfileIconInput{ID: current.ID, Previous: current.Profile.Icon, Icon: icon}
+											a.pageJob(w, &req, "runtime.profile.icon", in, decodePage(func(out protocol.AgentSetupResult) error {
+												if !out.Ready || !applyAgent(domain.Readiness{Harnesses: out.Catalog}) {
+													return fmt.Errorf("设备未确认图标修改")
+												}
+												if onReturn != nil {
+													onReturn()
+												}
+												bump()
+												return nil
+											}))
+										})
+									})
+								}
+								mobileSection("账户")
+								a.agentAccountView(w, current, &account, blocked || unsaved, refetch)
+								if unsaved {
+									mobileMessage("保存运行设置后可登录")
+								}
+								if current.Error != "" && !authBusy {
+									mobileMessage(current.Error)
+								}
+								if mobileCanDeleteProfile(current, a.model.WorkerMinor) {
+									mobileSection("管理")
+									ui.Show(confirmDeleteSig.Get, func() {
+										confirmMsg := "删除后将移除该 Profile 的隔离配置目录，不会删除历史会话记录。"
+										if current.Profile == nil {
+											confirmMsg = "移除后将不再在 Shioji 中使用此系统配置，不会删除目标 Mac 上的原生配置目录与历史会话。"
+										}
+										mobileMessage(confirmMsg)
+										ui.Row().Key("confirm-delete-profile-row").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+											action("取消", func() { confirmDeleteSig.Set(false) }).Style(s.Grow(1)).Disabled(req.busy)
+											action("确认删除", func() {
+												epoch := a.model.ConnectionEpoch
+												a.pageJob(w, &req, "runtime.profile.delete", protocol.ProfileDeleteInput{ID: current.ID}, decodePage(func(out protocol.AgentSetupResult) error {
+													if a.model.ConnectionEpoch != epoch {
+														return fmt.Errorf("连接已变化，请重新查看 Profile 列表")
+													}
+													confirmDeleteSig.Set(false)
+													out.Readiness.Sessions = a.model.Readiness.Sessions
+													a.model.Readiness = out.Readiness
+													a.model.RefreshDevices()
+													if onReturn != nil {
+														onReturn()
+													}
+													w.Pop()
+													return nil
+												}))
+											}).Style(s.Grow(1)).Disabled(blocked || authBusy)
+										})
+									}, func() {
+										row := ui.ButtonBase().Key("delete-profile").Role(ui.RoleButton).Label("删除此 Profile").Disabled(blocked || authBusy).OnClick(func() {
+											mygo.Haptics.Selection()
+											confirmDeleteSig.Set(true)
+										})
+										applyRowPress(row)
+										mobileRowContent(row.Style(s.MinHeight(func() float32 { return max(contentRowHeight, mobileTapSize()) })), "删除此 Profile", "", nil, false, nil)
+									})
+								}
+							case "模型":
+								a.agentModels(w, draftKey[0], current, req.busy || authBusy, refetch)
+								if a.model.WorkerMinor >= protocol.ProfileEffortsMinor {
+									mobileProfileEfforts(current, &effortModel, effortDrafts, blocked || authBusy, func(in protocol.ProfileEffortInput) {
+										if a.preview {
+											if agent.EffortOverrides == nil {
+												agent.EffortOverrides = map[string][]string{}
+											}
+											if in.Efforts == nil {
+												delete(agent.EffortOverrides, in.Model)
+											} else {
+												agent.EffortOverrides[in.Model] = slices.Clone(*in.Efforts)
+											}
+											delete(effortDrafts, in.Model)
+											bump()
+											return
+										}
+										epoch := a.model.ConnectionEpoch
+										a.pageJob(w, &req, "runtime.profile.effort", in, decodePage(func(out protocol.AgentSetupResult) error {
+											if a.model.ConnectionEpoch != epoch {
+												return fmt.Errorf("连接已变化，请刷新模型以确认保存结果")
+											}
+											if !out.Ready || !applyAgent(domain.Readiness{Harnesses: out.Catalog}) {
+												return fmt.Errorf("设备未确认推理档位修改")
+											}
+											delete(effortDrafts, in.Model)
+											out.Readiness.Sessions = a.model.Readiness.Sessions
+											a.model.Readiness = out.Readiness
+											a.model.RefreshDevices()
+											bump()
+											return nil
+										}))
+									})
+								}
+								if a.model.WorkerMinor >= protocol.ProfileContextWindowMinor {
+									mobileProfileContextWindow(current, &effortModel, contextWindowDrafts, &contextWindowError, blocked || authBusy, func(in protocol.ProfileContextWindowInput) {
+										if a.preview {
+											if agent.ContextWindowOverrides == nil {
+												agent.ContextWindowOverrides = map[string]int64{}
+											}
+											if in.ContextWindow == nil {
+												delete(agent.ContextWindowOverrides, in.Model)
+											} else {
+												agent.ContextWindowOverrides[in.Model] = *in.ContextWindow
+												for idx := range agent.Models {
+													if agent.Models[idx].ID == in.Model {
+														agent.Models[idx].ContextWindow = *in.ContextWindow
+													}
+												}
+											}
+											delete(contextWindowDrafts, in.Model)
+											contextWindowError = ""
+											bump()
+											return
+										}
+										epoch := a.model.ConnectionEpoch
+										a.pageJob(w, &req, "runtime.profile.context_window", in, decodePage(func(out protocol.AgentSetupResult) error {
+											if a.model.ConnectionEpoch != epoch {
+												return fmt.Errorf("连接已变化，请刷新模型以确认保存结果")
+											}
+											if !out.Ready || !applyAgent(domain.Readiness{Harnesses: out.Catalog}) {
+												return fmt.Errorf("设备未确认上下文窗口修改")
+											}
+											delete(contextWindowDrafts, in.Model)
+											contextWindowError = ""
+											out.Readiness.Sessions = a.model.Readiness.Sessions
+											a.model.Readiness = out.Readiness
+											a.model.RefreshDevices()
+											bump()
+											return nil
+										}))
+									})
+								}
+								if modern && settings.base.Support.TitleModel {
+									ui.Spacer().Style(s.Height(12))
+									settings.titleModel(current.Models, settingsBlocked || current.State != domain.RuntimeReady || len(current.Models) == 0)
+								}
+							case "高级":
+								mobileSection("启动")
+								if install := current.Installation; install != nil {
+									reportedPath := install.Executable
+									if modern && settings.base.Revision != "" {
+										reportedPath = settings.base.Executable
+									}
+									rowDivider(ui.Column().Style(s.Padding(10, 0), s.Gap(3)), mobilePalette.line).Children(func() {
+										label("当前可执行文件", bodyTextSize, mobilePalette.ink)
+										if reportedPath != "" {
+											label(reportedPath, captionTextSize, mobilePalette.secondary).Style(s.Font("monospace")).Selectable()
+										}
+									})
+									if install.Configurable {
+										if current.Profile == nil {
+											pathSig := a.stringSignal("agent-override-path:"+agent.ID, &settings.path)
+											formField("覆盖路径", "自动发现", pathSig).Disabled(authBusy || req.busy)
+										}
+										if modern {
+											a.runtimeSettingsFields(w, agent.ID, settings, authBusy || req.busy)
+										}
+									}
+								}
+							}
+						}, footer)
+					})
+				}
+			}).Key("agent-settings-panel")
+			ui.Dynamic(func() {
+				_ = a.signals().devicesRev.Get()
+				_ = revSig.Get()
+				activeTab := tabSig.Get()
+				current := a.signedInAgent(agent)
+				configured := current.Installation != nil && current.Installation.Configurable
+				unsaved := configured && settings.changed()
+				if unsaved && (activeTab == "Skills" || activeTab == "MCP" || activeTab == "Hooks") {
+					if footer := renderFooter(activeTab); footer != nil {
+						mobilePageFooter(footer)
+					}
 				}
 			})
-			if unsaved && (tab == "Skills" || tab == "MCP" || tab == "Hooks") {
-				mobilePageFooter(c, footer)
-			}
 		})
 	})
 	w.OnClosed(func() {
@@ -1142,6 +1286,9 @@ func (a *mobileApp) openWorkspaceTab(parent *mygo.Window, workspace domain.Works
 	if tab == "" {
 		tab = "常规"
 	}
+	tabSig := ui.NewSignal(tab)
+	revSig := ui.NewSignal(uint64(0))
+	bump := func() { revSig.Update(func(v uint64) uint64 { return v + 1 }) }
 	tabs := []mobileSegment{{title: "常规"}, {title: "Worktree"}, {title: "Skills"}, {title: "MCP"}, {title: "Hooks"}}
 	worktree := initialWorktree
 	if worktree == nil {
@@ -1158,7 +1305,7 @@ func (a *mobileApp) openWorkspaceTab(parent *mygo.Window, workspace domain.Works
 		}
 		if len(workspace.Folders) == 0 || strings.TrimSpace(workspace.Name) == "" {
 			req.err = "请填写名称并选择主目录"
-			w.Invalidate()
+			bump()
 			return
 		}
 		draft := workspace
@@ -1180,131 +1327,149 @@ func (a *mobileApp) openWorkspaceTab(parent *mygo.Window, workspace domain.Works
 			w.Pop()
 			return nil
 		})
+		bump()
 	}
-	w = a.page(title, func(c *ui.Context) {
-		menus := contextMenuFrame{zoom: c.Zoom()}
+	w = a.page(title, func() {
+		a.capturePost()
+		c := ui.Current()
+		var menus contextMenuFrame
 		publishDirectoryMenu := func(_ *ui.Painter, bounds ui.Rect) { directoryMenu.publish(a, w, menus, bounds) }
 		general := func() {
-			editFolders := func() bool { return !req.busy && tab == "常规" && a.pageCurrent(w) }
-			formField(c, "名称", "工作区名称", &workspace.Name).Disabled(req.busy)
-			current := a.workspace(workspace.ID)
-			if git := a.model.GitStatuses["workspace:"+workspace.ID]; git.Applicable &&
-				len(current.Folders) != 0 && len(workspace.Folders) != 0 && current.Folders[0] == workspace.Folders[0] {
-				formRow(c, "默认分支", func() {
-					oneLine(c, git.DefaultBranch, 15, palette(c).secondary).MaxWidthPercent(58)
-				})
-			}
-			mobileGroupHeading(c, "目录")
-			for index, path := range workspace.Folders {
-				title := "附加目录"
-				if index == 0 {
-					title = "主目录"
+			nameSig := a.stringSignal("ws-name:"+workspace.ID, &workspace.Name)
+			formField("名称", "工作区名称", nameSig).Disabled(func() bool {
+				_ = revSig.Get()
+				return req.busy
+			})
+			ui.Dynamic(func() {
+				_ = a.signals().devicesRev.Get()
+				_ = revSig.Get()
+				menus = contextMenuFrame{zoom: c.Zoom()}
+				editFolders := func() bool { return !req.busy && tabSig.Get() == "常规" && a.pageCurrent(w) }
+				current := a.workspace(workspace.ID)
+				if git := a.model.GitStatuses["workspace:"+workspace.ID]; git.Applicable &&
+					len(current.Folders) != 0 && len(workspace.Folders) != 0 && current.Folders[0] == workspace.Folders[0] {
+					formRow("默认分支", func() {
+						oneLine(git.DefaultBranch, 15, mobilePalette.secondary).Style(s.MaxWidth(s.Percent(58)))
+					})
 				}
-				row := c.Key(path)
-				promoteFolder := func() {
-					if i := slices.Index(workspace.Folders, path); i > 0 && editFolders() {
-						copy(workspace.Folders[1:i+1], workspace.Folders[:i])
-						workspace.Folders[0] = path
-						w.Invalidate()
+				mobileGroupHeading("目录")
+				for index, path := range workspace.Folders {
+					idx, pth := index, path
+					rowTitle := "附加目录"
+					if idx == 0 {
+						rowTitle = "主目录"
 					}
-				}
-				removeFolder := func() {
-					if i := slices.Index(workspace.Folders, path); i >= 0 && len(workspace.Folders) > 1 && editFolders() {
-						workspace.Folders = slices.Delete(workspace.Folders, i, i+1)
-						w.Invalidate()
+					promoteFolder := func() {
+						if i := slices.Index(workspace.Folders, pth); i > 0 && editFolders() {
+							copy(workspace.Folders[1:i+1], workspace.Folders[:i])
+							workspace.Folders[0] = pth
+							bump()
+						}
 					}
-				}
-				var trailing func()
-				if !req.busy && len(workspace.Folders) > 1 {
-					trailing = func() {
-						menus.exclude(iconButton(row.Key("folder-actions"), "更多目录操作", moreSymbol, 16, nil).Menu(func(m *ui.Menu) {
-							if index > 0 && m.Item("设为主目录").Chosen() {
-								promoteFolder()
+					removeFolder := func() {
+						if i := slices.Index(workspace.Folders, pth); i >= 0 && len(workspace.Folders) > 1 && editFolders() {
+							workspace.Folders = slices.Delete(workspace.Folders, i, i+1)
+							bump()
+						}
+					}
+					var trailing func()
+					if !req.busy && len(workspace.Folders) > 1 {
+						trailing = func() {
+							menus.exclude(iconButton("更多目录操作", moreSymbol, 16, nil).Key("more-" + pth).Menu(func(m *ui.Menu) {
+								if idx > 0 {
+									m.Item("设为主目录").OnClick(promoteFolder)
+								}
+								m.Item("移除目录").OnClick(removeFolder)
+							}))
+						}
+					}
+					folder := mobileDetailRow(rowTitle, pth, rowTitle, folderSymbol, func() {
+						a.openDirectory(w, pth, func(value string) {
+							if i := slices.Index(workspace.Folders, pth); i >= 0 && editFolders() && !slices.Contains(workspace.Folders, value) {
+								workspace.Folders[i] = value
+								bump()
 							}
-							if m.Item("移除目录").Chosen() {
-								removeFolder()
-							}
-						}))
+						})
+					}, trailing).Key("folder-" + pth).Value(pth).Disabled(req.busy).Style(mobilePanelStyle)
+					if !req.busy && len(workspace.Folders) > 1 {
+						var commands []contextMenuCommand
+						if idx > 0 {
+							commands = append(commands, contextMenuCommand{ID: "primary", Title: "设为主目录", Symbol: "checkmark.circle", run: promoteFolder})
+						}
+						commands = append(commands, contextMenuCommand{ID: "remove", Title: "移除目录", Symbol: "minus.circle", Destructive: true, run: removeFolder})
+						menus.add(folder, pth, contextMenuTarget{commands: commands})
 					}
 				}
-				folder := mobileDetailRow(row, title, path, title, folderSymbol, func() {
-					a.openDirectory(w, path, func(value string) {
-						if i := slices.Index(workspace.Folders, path); i >= 0 && editFolders() && !slices.Contains(workspace.Folders, value) {
-							workspace.Folders[i] = value
+				addDirectory := "添加附加目录"
+				if len(workspace.Folders) == 0 {
+					addDirectory = "添加主目录"
+				}
+				mobileRow(addDirectory, "", "", plusSymbol, func() {
+					a.openDirectory(w, "", func(value string) {
+						if editFolders() && !slices.Contains(workspace.Folders, value) {
+							workspace.Folders = append(workspace.Folders, value)
+							bump()
 						}
 					})
-				}, trailing).Value(path).Disabled(req.busy).Transition(mobilePanelTransition)
-				if !req.busy && len(workspace.Folders) > 1 {
-					var commands []contextMenuCommand
-					if index > 0 {
-						commands = append(commands, contextMenuCommand{ID: "primary", Title: "设为主目录", Symbol: "checkmark.circle", run: promoteFolder})
+				}).Disabled(req.busy)
+				if !newWorkspace {
+					mobileGroupHeading("终端")
+					terminalDir := workspacePrimaryFolder(workspace)
+					if terminalDir == "" {
+						terminalDir = workspacePrimaryFolder(current)
 					}
-					commands = append(commands, contextMenuCommand{ID: "remove", Title: "移除目录", Symbol: "minus.circle", Destructive: true, run: removeFolder})
-					menus.add(folder, path, contextMenuTarget{commands: commands})
+					mobileRow("打开终端", terminalDir, "", terminalSymbol, func() {
+						a.openRemoteTerminalInDir(w, terminalDir)
+					})
+					mobileGroupHeading("会话")
+					mobileRow("导入会话", "浏览该设备上的历史", "", filesSymbol, func() { a.openConversationImport(w, workspace) })
+					mobileDetailRow("归档工作区", "", "归档工作区", filesSymbol, func() {
+						a.confirmWorkspaceArchive(w, &req, current, func() { w.Pop() })
+					}, nil).Key("archive-workspace").Disabled(req.busy || current.Archived || !a.canChangeWorkspaceArchive(current))
 				}
-			}
-			addDirectory := "添加附加目录"
-			if len(workspace.Folders) == 0 {
-				addDirectory = "添加主目录"
-			}
-			mobileRow(c, addDirectory, "", "", plusSymbol, func() {
-				a.openDirectory(w, "", func(value string) {
-					if editFolders() && !slices.Contains(workspace.Folders, value) {
-						workspace.Folders = append(workspace.Folders, value)
-					}
-				})
-			}).Disabled(req.busy)
-			if !newWorkspace {
-				mobileGroupHeading(c, "终端")
-				terminalDir := workspacePrimaryFolder(workspace)
-				if terminalDir == "" {
-					terminalDir = workspacePrimaryFolder(current)
-				}
-				mobileRow(c, "打开终端", terminalDir, "", terminalSymbol, func() {
-					a.openRemoteTerminalInDir(w, terminalDir)
-				})
-				mobileGroupHeading(c, "会话")
-				mobileRow(c, "导入会话", "浏览该设备上的历史", "", filesSymbol, func() { a.openConversationImport(w, workspace) })
-				mobileDetailRow(c.Key("archive-workspace"), "归档工作区", "", "归档工作区", filesSymbol, func() {
-					a.confirmWorkspaceArchive(w, &req, current, func() { w.Pop() })
-				}, nil).Disabled(req.busy || current.Archived || !a.canChangeWorkspaceArchive(current))
-			}
-			req.status(c)
+				req.status()
+			})
 		}
 		if newWorkspace {
-			mobilePageBody(c, func() {
-				mobilePageContext(c, a.deviceName())
+			mobilePageBody(func() {
+				mobilePageContext(a.deviceName())
 				general()
 			}).DrawOver(publishDirectoryMenu)
 			return
 		}
-		ui.Column(c).Fill().Background(palette(c).canvas).Children(func() {
-			mobilePageContent(c.Key("workspace-header"), 8).Shrink(0).Children(func() {
-				mobilePageContext(c, a.deviceName())
-				mobileSegments(c, tabs, tab, func(next string) {
-					tab = next
-					if tab != "常规" {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas)).Children(func() {
+			mobilePageContent(8).Key("workspace-header").Style(s.NoShrink(true)).Children(func() {
+				mobilePageContext(a.deviceName())
+				mobileSegments(tabs, tabSig.Get, func(next string) {
+					tabSig.Set(next)
+					if next != "常规" {
 						directoryMenu.publish(a, w, contextMenuFrame{}, ui.Rect{})
 					}
 				})
 			})
-			mobileSettingsPanel(c.Key("workspace-tabs"), tab, mobileSegmentIndex(tabs, tab), func() {
-				switch tab {
+			mobileSettingsPanel(func() (string, int) {
+				t := tabSig.Get()
+				return t, mobileSegmentIndex(tabs, t)
+			}, func(activeTab string) {
+				switch activeTab {
 				case "Worktree":
-					a.mobileWorkspaceWorktreeTab(c, w, &workspace, worktree, req.busy)
+					a.mobileWorkspaceWorktreeTab(w, &workspace, worktree, req.busy)
 				case "Skills":
-					skills.workspaceView(a, c, w)
+					skills.workspaceView(a, w)
 				case "MCP":
-					tools.view(a, c, w)
+					tools.view(a, w)
 				case "Hooks":
-					hooks.workspaceView(a, c, w)
+					hooks.workspaceView(a, w)
 				default:
-					mobilePageBody(c, general).DrawOver(publishDirectoryMenu)
+					mobilePageBody(general).DrawOver(publishDirectoryMenu)
 				}
-				if tab != "常规" && (req.busy || req.err != "") {
-					mobileContent(c.Key("workspace-save-status"), contentMaxWidth).PaddingX(pageInset).Children(func() { req.status(c) })
-				}
-			})
+				ui.Dynamic(func() {
+					_ = revSig.Get()
+					if activeTab != "常规" && (req.busy || req.err != "") {
+						mobileContent(contentMaxWidth).Key("ws-req-status").Style(s.Padding(0, pageInset, 0, pageInset)).Children(func() { req.status() })
+					}
+				})
+			}).Key("workspace-panel")
 		})
 	})
 	directoryMenu.listen(a, w)
@@ -1313,19 +1478,21 @@ func (a *mobileApp) openWorkspaceTab(parent *mygo.Window, workspace domain.Works
 
 func (a *mobileApp) openDirectory(parent *mygo.Window, initial string, accept func(string)) {
 	req := mobileRequest{}
+	revSig := ui.NewSignal(uint64(0))
+	bump := func() { revSig.Update(func(v uint64) uint64 { return v + 1 }) }
 	current := domain.DirectoryPage{}
 	var back []string
 	var requested protocol.DirectoryQuery
 	var retry func()
 	var w *mygo.Window
-	input := initial
-	hidden := false
+	inputSig := ui.NewSignal(initial)
+	hiddenSig := ui.NewSignal(false)
 	direction := 1
 	read := func(name string, offset, move int) {
 		if req.busy {
 			return
 		}
-		requested = protocol.DirectoryQuery{Path: name, Offset: offset, Hidden: hidden}
+		requested = protocol.DirectoryQuery{Path: name, Offset: offset, Hidden: hiddenSig.Get()}
 		apply := func(next domain.DirectoryPage) error {
 			if offset > 0 {
 				if next.Path != current.Path {
@@ -1344,10 +1511,15 @@ func (a *mobileApp) openDirectory(parent *mygo.Window, initial string, accept fu
 			if move < 0 || name == current.Parent {
 				direction = -1
 			}
-			current, input = next, next.Path
+			current = next
+			inputSig.Set(next.Path)
+			bump()
 			return nil
 		}
-		retry = func() { a.pageJob(w, &req, "device.directories", requested, decodePage(apply)) }
+		retry = func() {
+			a.pageJob(w, &req, "device.directories", requested, decodePage(apply))
+			bump()
+		}
 		if !a.preview {
 			retry()
 			return
@@ -1358,84 +1530,114 @@ func (a *mobileApp) openDirectory(parent *mygo.Window, initial string, accept fu
 		next := domain.DirectoryPage{Path: name, Parent: filepath.Dir(name), Home: "/Users/shinya"}
 		names := map[string][]string{"shinya": {"work"}, "work": {"Shioji", "Design tools", "archive"}, "Shioji": {"internal", "scripts", "docs"}}
 		entries := names[filepath.Base(name)]
-		if hidden {
+		if hiddenSig.Get() {
 			entries = append(slices.Clone(entries), ".config")
 		}
 		for _, child := range entries {
 			next.Entries = append(next.Entries, domain.DirectoryEntry{Name: child, Path: filepath.Join(name, child)})
 		}
 		_ = apply(next)
-		w.Invalidate()
 	}
-	w = a.page("选择远程目录", func(c *ui.Context) {
-		p := palette(c)
-		ui.Column(c).Fill().Background(p.canvas).Children(func() {
-			mobilePageContent(c, 0).Children(func() {
-				mobilePageContext(c, a.deviceName())
-				ui.Row(c.Key("directory-controls")).FillWidth().AlignItems(ui.Center).Gap(2).Children(func() {
-					iconButton(c.Key("previous"), "返回上一目录", backSymbol, inlineIconSize, func() {
-						read(back[len(back)-1], 0, -1)
-					}).Disabled(req.busy || len(back) == 0)
-					iconButton(c.Key("parent"), "上一级目录", parentFolderSymbol, inlineIconSize, func() {
+	w = a.page("选择远程目录", func() {
+		a.capturePost()
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas)).Children(func() {
+			mobilePageContent(0).Children(func() {
+				mobilePageContext(a.deviceName())
+				ui.Row().Key("directory-controls").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(2)).Children(func() {
+					iconButton("返回上一目录", backSymbol, inlineIconSize, func() {
+						if len(back) > 0 {
+							read(back[len(back)-1], 0, -1)
+						}
+					}).Key("dir-back").Disabled(func() bool {
+						_ = revSig.Get()
+						return req.busy || len(back) == 0
+					})
+					iconButton("上一级目录", parentFolderSymbol, inlineIconSize, func() {
 						read(current.Parent, 0, 1)
-					}).Disabled(req.busy || current.Parent == "" || current.Parent == current.Path)
-					iconButton(c.Key("home"), "用户目录", folderSymbol, inlineIconSize, func() {
+					}).Key("dir-parent").Disabled(func() bool {
+						_ = revSig.Get()
+						return req.busy || current.Parent == "" || current.Parent == current.Path
+					})
+					iconButton("用户目录", folderSymbol, inlineIconSize, func() {
 						read(current.Home, 0, 1)
-					}).Disabled(req.busy || current.Home == "" || current.Home == current.Path)
+					}).Key("dir-home").Disabled(func() bool {
+						_ = revSig.Get()
+						return req.busy || current.Home == "" || current.Home == current.Path
+					})
 					goToPath := func() {
-						if name := strings.TrimSpace(input); name != "" && name != current.Path {
+						if name := strings.TrimSpace(inputSig.Get()); name != "" && name != current.Path {
 							read(name, 0, 1)
 						}
 					}
-					ui.TextInputBase(c.Key("path"), &input).Grow(1).MinWidth(0).MinHeight(mobileTapSize(c)).
-						PaddingX(6).Font("monospace").FontSize(captionTextSize * c.Preferences().TextScale).Label("远程目录路径").
-						Capitalize(ui.CapitalizeNone).Autocorrect(false).ReturnKey(ui.ReturnGo).OnSubmit(goToPath)
-					if name := strings.TrimSpace(input); name != "" && name != current.Path {
-						iconButton(c.Key("go-to-path"), "前往目录", rightSymbol, inlineIconSize, goToPath).
-							Disabled(req.busy)
+					ui.TextInputBase(inputSig).
+						Capitalize(ui.CapitalizeNone).Autocorrect(false).ReturnKey(ui.ReturnGo).OnSubmit(goToPath).
+						Key("path").Style(
+						s.Grow(1), s.MinWidth(0), s.MinHeight(mobileTapSize),
+						s.Padding(0, 6, 0, 6), s.Font("monospace"),
+						s.FontSize(mobileScaledSize(captionTextSize)),
+					).Label("远程目录路径")
+
+					ui.Show(func() bool {
+						_ = revSig.Get()
+						name := strings.TrimSpace(inputSig.Get())
+						return name != "" && name != current.Path
+					}, func() {
+						iconButton("前往目录", rightSymbol, inlineIconSize, goToPath).Key("dir-go").
+							Disabled(func() bool {
+								_ = revSig.Get()
+								return req.busy
+							})
+					})
+				})
+				formRow("显示隐藏文件夹", func() {
+					mobileSwitch("显示隐藏文件夹", hiddenSig, func() {
+						read(current.Path, 0, 0)
+					}).Disabled(func() bool {
+						_ = revSig.Get()
+						return req.busy || current.Path == ""
+					})
+				}).Key("dir-hidden")
+				ui.Dynamic(func() {
+					_ = revSig.Get()
+					req.status()
+					if req.err != "" && retry != nil {
+						action("重试", retry).Key("dir-retry")
 					}
 				})
-				toggle := hidden
-				formRow(c.Key("hidden"), "显示隐藏文件夹", func() {
-					mobileSwitch(c, "显示隐藏文件夹", &toggle, func() {
-						hidden = toggle
-						read(current.Path, 0, 0)
-					}).Disabled(req.busy || current.Path == "")
-				})
-				req.status(c)
-				if req.err != "" && retry != nil {
-					action(c.Key("retry"), "重试", retry)
-				}
 			})
-			ui.Box(c.Key("directory-stack")).FillWidth().Grow(1).Basis(0).MinHeight(0).Clip().Children(func() {
-				list := ui.Scroll(c.Key("folder:" + current.Path)).Fill()
-				if !c.Preferences().ReduceMotion {
-					list.Transition(ui.ElementTransition{Duration: mobileTabDuration, Ease: ui.EaseOut,
-						Enter: &ui.Motion{XPercent: float32(direction) * 100, Opacity: 1},
-						Exit:  &ui.Motion{XPercent: float32(-direction) * 100, Opacity: 1}})
-				}
-				list.Children(func() {
-					mobileContent(c, contentMaxWidth).Padding(0, pageInset, pageInset).Children(func() {
-						for _, entry := range current.Entries {
-							mobileRow(c.Key(entry.Path), entry.Name, "", "", folderSymbol, func() { read(entry.Path, 0, 1) }).Disabled(req.busy)
-						}
-						if current.Path != "" && len(current.Entries) == 0 && !req.busy && req.err == "" {
-							mobileMessage(c, "此目录为空，仍可选择。")
-						}
-						if current.More {
-							action(c, "加载更多", func() { read(current.Path, current.Next, 0) }).Disabled(req.busy)
-						}
+			ui.Box().Key("directory-stack").Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
+				ui.Dynamic(func() {
+					_ = revSig.Get()
+					list := ui.ScrollView().Key("folder:"+current.Path).Style(
+						s.Width(s.Fill), s.Height(s.Fill),
+						mobileHorizontalStyle(float32(direction)*100),
+					)
+					list.Children(func() {
+						mobileContent(contentMaxWidth).Style(s.Padding(0, pageInset, pageInset)).Children(func() {
+							for _, entry := range current.Entries {
+								ent := entry
+								mobileRow(ent.Name, "", "", folderSymbol, func() { read(ent.Path, 0, 1) }).Key("dir-entry-" + ent.Path).Disabled(req.busy)
+							}
+							if current.Path != "" && len(current.Entries) == 0 && !req.busy && req.err == "" {
+								mobileMessage("此目录为空，仍可选择。")
+							}
+							if current.More {
+								action("加载更多", func() { read(current.Path, current.Next, 0) }).Disabled(req.busy)
+							}
+						})
 					})
 				})
 			})
-			mobilePageFooter(c, func() {
-				ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-					secondaryAction(c, "取消", w.Pop)
-					primaryAction(c, "选择此目录", func() {
+			mobilePageFooter(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+					secondaryAction("取消", w.Pop)
+					primaryAction("选择此目录", func() {
 						accept(current.Path)
-						parent.Invalidate()
 						w.Pop()
-					}).Disabled(current.Path == "" || req.busy || req.err != "")
+					}).Disabled(func() bool {
+						_ = revSig.Get()
+						return current.Path == "" || req.busy || req.err != ""
+					})
 				})
 			})
 		})

@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -19,14 +20,15 @@ func TestAuditMobileSelectedAgentTabIsVisible(t *testing.T) {
 		width int
 	}{{"open narrow", 320}, {"resize to narrow", 540}} {
 		t.Run(tc.name, func(t *testing.T) {
-			selection := "高级"
-			tester := ui.NewTester(func(c *ui.Context) {
+			selection := ui.NewSignal("高级")
+			tester := ui.NewTester(func() {
+				c := ui.Current()
 				c.SetZoom(mobileBaselineZoom)
-				ui.Column(c).Fill().PaddingX(16).Children(func() {
-					mobileSegments(c, tabs, selection, func(value string) { selection = value })
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 16, 0, 16)).Children(func() {
+					mobileSegments(tabs, selection.Get, selection.Set)
 				})
-			}, tc.width, 220)
-			tester.SetSize(320, 220)
+			}, float32(tc.width), 220)
+			tester.Resize(320, 220)
 			tester.Advance(time.Second)
 			if err := tester.Click("高级"); err != nil {
 				t.Fatal(err)
@@ -56,9 +58,9 @@ func TestAuditMobileFormActionsAndValidation(t *testing.T) {
 			requests := []domain.PendingRequest{{ID: "form", SessionID: "session", Title: "配置", Revision: 1, Kind: "form",
 				State: domain.RequestPending, Fields: tc.fields}}
 			pager := mobileRequestPager{}
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() {
-					a.renderRequestPanel(c, nil, "session", "", false, requests, 0, -1, &pager)
+			tester := ui.NewTester(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					a.renderRequestPanel(nil, "session", "", false, requests, 0, -1, &pager)
 				})
 			}, 390, 600)
 			tester.Advance(time.Second)
@@ -79,9 +81,9 @@ func TestAuditMobileFormActionsAndValidation(t *testing.T) {
 
 func TestAuditMobilePageWithoutFooterUsesFullViewport(t *testing.T) {
 	var body ui.Rect
-	tester := ui.NewTester(func(c *ui.Context) {
-		mobilePageWithFooter(c, func() {
-			mobileMessage(c, "只读内容")
+	tester := ui.NewTester(func() {
+		mobilePageWithFooter(func() {
+			mobileMessage("只读内容")
 		}, nil).DrawOver(func(_ *ui.Painter, r ui.Rect) { body = r })
 	}, 320, 220)
 	tester.Advance(time.Second)
@@ -91,10 +93,11 @@ func TestAuditMobilePageWithoutFooterUsesFullViewport(t *testing.T) {
 }
 
 func TestAuditMobileRequestCaptionCenteredInHitArea(t *testing.T) {
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetZoom(mobileBaselineZoom)
-		ui.Column(c).Fill().Children(func() {
-			transcriptDisclosure(transcriptRequestAction(c, "运行命令", "查看请求来源", permissionSymbol, rightSymbol, func() {}))
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			transcriptDisclosure(transcriptRequestAction("运行命令", "查看请求来源", permissionSymbol, rightSymbol, func() {}))
 		})
 	}, 320, 220)
 	target, interactive := tester.Find("查看请求来源")

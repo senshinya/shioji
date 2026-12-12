@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -44,8 +45,8 @@ func newSessionListTestApp(t *testing.T, count int) (*mobileApp, *mobileApp) {
 
 func TestSessionListStatusOverlayDoesNotShiftOrRemountRows(t *testing.T) {
 	root, _ := newSessionListTestApp(t, 12)
-	tester := ui.NewTester(func(c *ui.Context) {
-		root.homeView(c)
+	tester := ui.NewTester(func() {
+		root.homeView()
 	}, 390, 500)
 	tester.Advance(time.Second)
 
@@ -55,7 +56,7 @@ func TestSessionListStatusOverlayDoesNotShiftOrRemountRows(t *testing.T) {
 	}
 
 	// Scroll down so resetting the scroll node ID would visibly snap back to top.
-	tester.Scroll(195, 250, 0, 120)
+	tester.Scroll(ui.Point{X: 195, Y: 250}, 0, 120)
 	tester.Advance(time.Second)
 
 	before, ok := tester.Find("会话 5")
@@ -67,6 +68,7 @@ func TestSessionListStatusOverlayDoesNotShiftOrRemountRows(t *testing.T) {
 	}
 
 	root.sessionListNotice = "正在连接所属设备…"
+	root.Sync()
 	tester.Frame()
 	tester.Advance(250 * time.Millisecond)
 
@@ -82,6 +84,7 @@ func TestSessionListStatusOverlayDoesNotShiftOrRemountRows(t *testing.T) {
 	}
 
 	root.sessionListNotice = ""
+	root.Sync()
 	tester.Frame()
 	tester.Advance(250 * time.Millisecond)
 
@@ -96,8 +99,8 @@ func TestSessionListStatusOverlayDoesNotShiftOrRemountRows(t *testing.T) {
 
 func TestSessionListArchiveBusyGracePeriodSuppressesBriefFlash(t *testing.T) {
 	root, _ := newSessionListTestApp(t, 3)
-	tester := ui.NewTester(func(c *ui.Context) {
-		root.homeView(c)
+	tester := ui.NewTester(func() {
+		root.homeView()
 	}, 390, 600)
 	tester.Advance(time.Second)
 
@@ -108,6 +111,7 @@ func TestSessionListArchiveBusyGracePeriodSuppressesBriefFlash(t *testing.T) {
 
 	// Brief archive RPC (< 250ms) must not flash a busy banner.
 	root.sessionArchiveRequest.busy = true
+	root.Sync()
 	tester.Frame()
 	tester.Advance(100 * time.Millisecond)
 	if _, ok := tester.Find("正在更新会话归档…"); ok {
@@ -115,6 +119,7 @@ func TestSessionListArchiveBusyGracePeriodSuppressesBriefFlash(t *testing.T) {
 	}
 
 	root.sessionArchiveRequest.busy = false
+	root.Sync()
 	tester.Frame()
 	tester.Advance(300 * time.Millisecond)
 	if _, ok := tester.Find("正在更新会话归档…"); ok {
@@ -123,6 +128,7 @@ func TestSessionListArchiveBusyGracePeriodSuppressesBriefFlash(t *testing.T) {
 
 	// Slow archive RPC (>= 250ms) shows busy status in overlay without shifting rows.
 	root.sessionArchiveRequest.busy = true
+	root.Sync()
 	tester.Frame()
 	tester.Advance(sessionListBusyDelay + 20*time.Millisecond)
 	if _, ok := tester.Find("正在更新会话归档…"); !ok {
@@ -139,6 +145,7 @@ func TestSessionListArchiveBusyGracePeriodSuppressesBriefFlash(t *testing.T) {
 	// Errors must still appear immediately without waiting for the busy grace period.
 	root.sessionArchiveRequest.busy = false
 	root.sessionArchiveRequest.err = "归档失败，请重试"
+	root.Sync()
 	tester.Frame()
 	if _, ok := tester.Find("归档失败，请重试"); !ok {
 		t.Fatal("expected archive error status immediately without grace delay")
@@ -147,8 +154,8 @@ func TestSessionListArchiveBusyGracePeriodSuppressesBriefFlash(t *testing.T) {
 
 func TestSessionListArchiveRowExitAnimatesSmoothlyWhileBusyToggles(t *testing.T) {
 	root, dev := newSessionListTestApp(t, 3)
-	tester := ui.NewTester(func(c *ui.Context) {
-		root.homeView(c)
+	tester := ui.NewTester(func() {
+		root.homeView()
 	}, 390, 600)
 	tester.Advance(time.Second)
 
@@ -280,34 +287,19 @@ func TestSessionListRowsSortEveryGroupByUpdatedAtDescending(t *testing.T) {
 		t.Fatalf("legacy manual grouping = %q, want %q", got, groupByStatus)
 	}
 
-	// Status grouping: pinned keeps manual order; running & recent sort by updatedAt desc.
-	root.sessionGroupings.Global = groupByStatus
-	statusGroups, _ := root.sessionListRows(catalogs, workspaces, true, now, false)
-	if got := rowIDs(statusGroups[0].rows); !slices.Equal(got, []string{"pin-1", "pin-2"}) {
+	// Flat sections: pinned keeps manual order; running, today & earlier sort by updatedAt desc.
+	groups, _ := root.sessionListRows(catalogs, workspaces, true, now, false)
+	if got := rowIDs(groups[0].rows); !slices.Equal(got, []string{"pin-1", "pin-2"}) {
 		t.Fatalf("pinned order = %v, want [pin-1 pin-2]", got)
 	}
-	if got := rowIDs(statusGroups[2].rows); !slices.Equal(got, []string{"run-new", "run-old"}) {
+	if got := rowIDs(groups[2].rows); !slices.Equal(got, []string{"run-new", "run-old"}) {
 		t.Fatalf("running order = %v, want [run-new run-old]", got)
 	}
-	if got := rowIDs(statusGroups[4].rows); !slices.Equal(got, []string{"idle-comp", "idle-old", "idle-zero"}) {
-		t.Fatalf("recent order = %v, want [idle-comp idle-old idle-zero]", got)
+	if got := rowIDs(groups[3].rows); !slices.Equal(got, []string{"idle-comp", "idle-old"}) {
+		t.Fatalf("today order = %v, want [idle-comp idle-old]", got)
 	}
-
-	// Workspace grouping: every workspace group sorts by updatedAt desc (including completion time).
-	root.sessionGroupings.Global = groupByWorkspace
-	wsGroups, _ := root.sessionListRows(catalogs, workspaces, true, now, false)
-	if got := rowIDs(wsGroups[1].rows); !slices.Equal(got, []string{"idle-comp", "run-new", "idle-old", "run-old", "idle-zero"}) {
-		t.Fatalf("workspace order = %v, want [idle-comp run-new idle-old run-old idle-zero]", got)
-	}
-
-	// Time grouping: uses updatedAt (so idle-comp with newer CompletedAt sorts first in today).
-	root.sessionGroupings.Global = groupByTime
-	timeGroups, _ := root.sessionListRows(catalogs, workspaces, true, now, false)
-	if got := rowIDs(timeGroups[1].rows); !slices.Equal(got, []string{"idle-comp", "run-new", "idle-old", "run-old"}) {
-		t.Fatalf("today order = %v, want [idle-comp run-new idle-old run-old]", got)
-	}
-	if got := rowIDs(timeGroups[4].rows); !slices.Equal(got, []string{"idle-zero"}) {
-		t.Fatalf("unknown time order = %v, want [idle-zero]", got)
+	if got := rowIDs(groups[5].rows); !slices.Equal(got, []string{"idle-zero"}) {
+		t.Fatalf("earlier order = %v, want [idle-zero]", got)
 	}
 
 	// Flat search list sorts all sessions by updatedAt desc.
@@ -327,15 +319,14 @@ func TestSessionListForkGroupsByItsOwnActivity(t *testing.T) {
 		{ID: "fork", WorkspaceID: ws.ID, ForkedFrom: "source", ForkActivityAt: &forkedAt},
 		{ID: "undated", WorkspaceID: ws.ID},
 	}
-	root.sessionGroupings.Global = groupByTime
 
 	catalogs := root.browseCatalogs()
 	groups, _ := root.sessionListRows(catalogs, root.orderedWorkspaces(catalogs), true, now, false)
-	if rows := groups[1].rows; len(rows) != 1 || rows[0].session.ID != "fork" {
+	if rows := groups[3].rows; len(rows) != 1 || rows[0].session.ID != "fork" {
 		t.Fatalf("today should contain the fork before loading its history: %+v", rows)
 	}
-	if rows := groups[4].rows; len(rows) != 1 || rows[0].session.ID != "undated" {
-		t.Fatalf("unknown should contain only the undated session: %+v", rows)
+	if rows := groups[5].rows; len(rows) != 1 || rows[0].session.ID != "undated" {
+		t.Fatalf("earlier should contain only the undated session: %+v", rows)
 	}
 }
 
@@ -356,20 +347,20 @@ func TestSessionListGroupingSwitchAnimatesSessionRows(t *testing.T) {
 		"s-idle-2": today.AddDate(0, 0, -1).Add(10 * time.Hour),
 		"s-run":    today.Add(9 * time.Hour),
 	}
-	root.sessionGroupings.Global = groupByWorkspace
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		root.homeView(c)
+	tester := ui.NewTester(func() {
+		root.homeView()
 	}, 390, 700)
 	tester.Advance(time.Second)
 
-	assertGroupingMove := func(label string, next sessionGrouping, title string) {
+	assertStatusMove := func(label string, next domain.ExecutionState, title string) {
 		t.Helper()
 		before, ok := tester.Find(title)
 		if !ok {
 			t.Fatalf("%s: missing %q before switch", label, title)
 		}
-		root.sessionGroupings.Global = next
+		dev.model.Snapshot.Sessions[2].Status = next
+		root.Sync()
 		tester.Frame()
 		tester.Advance(80 * time.Millisecond)
 		mid, ok := tester.Find(title)
@@ -390,26 +381,28 @@ func TestSessionListGroupingSwitchAnimatesSessionRows(t *testing.T) {
 		}
 	}
 
-	assertGroupingMove("workspace->status", groupByStatus, "进行中会话")
-	assertGroupingMove("status->workspace", groupByWorkspace, "进行中会话")
-	assertGroupingMove("workspace->time", groupByTime, "进行中会话")
+	// Move s-run below s-idle-2 by setting an earlier input time so running->earlier moves materially.
+	dev.model.Snapshot.SessionInputTimes["s-run"] = today.AddDate(0, 0, -3).Add(9 * time.Hour)
+	assertStatusMove("running->earlier", domain.ExecutionIdle, "进行中会话")
+	assertStatusMove("earlier->running", domain.ExecutionRunning, "进行中会话")
 
-	// ReduceMotion: switching grouping settles immediately without intermediate drift.
+	// ReduceMotion: section transition settles immediately without intermediate drift.
 	tester.SetPreferences(ui.Preferences{ReduceMotion: true})
 	beforeReduced, _ := tester.Find("进行中会话")
-	root.sessionGroupings.Global = groupByWorkspace
+	dev.model.Snapshot.Sessions[2].Status = domain.ExecutionIdle
+	root.Sync()
 	tester.Frame()
 	firstFrame, ok := tester.Find("进行中会话")
 	if !ok {
-		t.Fatal("missing session row on reduced-motion grouping switch")
+		t.Fatal("missing session row on reduced-motion status switch")
 	}
 	tester.Advance(time.Second)
 	settledReduced, _ := tester.Find("进行中会话")
 	if math.Abs(float64(settledReduced.Y-beforeReduced.Y)) < 20 {
-		t.Fatalf("expected reduced-motion grouping switch to move row: before.Y=%g settled.Y=%g", beforeReduced.Y, settledReduced.Y)
+		t.Fatalf("expected reduced-motion status switch to move row: before.Y=%g settled.Y=%g", beforeReduced.Y, settledReduced.Y)
 	}
 	if math.Abs(float64(firstFrame.Y-settledReduced.Y)) > 0.5 {
-		t.Fatalf("reduced-motion grouping switch did not settle on frame 1: first.Y=%g settled.Y=%g", firstFrame.Y, settledReduced.Y)
+		t.Fatalf("reduced-motion status switch did not settle on frame 1: first.Y=%g settled.Y=%g", firstFrame.Y, settledReduced.Y)
 	}
 }
 
@@ -486,8 +479,8 @@ func TestSessionListScopeFiltersByDeviceNotWorkspace(t *testing.T) {
 			nonEmpty = append(nonEmpty, g)
 		}
 	}
-	if len(nonEmpty) != 1 || nonEmpty[0].title != "cage" || nonEmpty[0].device != "" || nonEmpty[0].rows[0].session.ID != "sb2" || nonEmpty[0].rows[0].address != "" {
-		t.Fatalf("dev-b workspace groups = %+v", nonEmpty)
+	if len(nonEmpty) != 1 || nonEmpty[0].key != "time:earlier" || nonEmpty[0].device != "" || nonEmpty[0].rows[0].session.ID != "sb2" || nonEmpty[0].rows[0].address != "" {
+		t.Fatalf("dev-b scoped groups = %+v", nonEmpty)
 	}
 
 	// Inline search "device" filter keeps only hits on the selected device.
@@ -516,9 +509,9 @@ func TestSessionListDeviceFilterMenuAllDevicesIconAndSeparator(t *testing.T) {
 	root.savedDevices.Devices[1].Icon = app.DeviceIconLaptop
 
 	devices := root.sessionDeviceChoices(root.browseCatalogs())
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			root.sessionListToolbar(c, devices, nil, root.filter.DeviceID == "")
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			root.sessionListToolbar(devices, nil, root.filter.DeviceID == "")
 		})
 	}, 390, 120)
 	tester.Frame()
@@ -527,7 +520,7 @@ func TestSessionListDeviceFilterMenuAllDevicesIconAndSeparator(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected RoleMenuButton 切换会话范围, got texts=%v", tester.Texts())
 	}
-	tester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	tester.ClickAt(ui.Point{X: btn.Bounds.X + btn.Bounds.W/2, Y: btn.Bounds.Y + btn.Bounds.H/2})
 	tester.Frame()
 
 	want := []string{"全部设备", "-", "Studio Display Mac", "MacBook Pro"}
@@ -542,7 +535,7 @@ func TestSessionListDeviceFilterMenuAllDevicesIconAndSeparator(t *testing.T) {
 		t.Fatalf("filter.DeviceID = %q, want %q", root.filter.DeviceID, "dev-b")
 	}
 
-	tester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	tester.ClickAt(ui.Point{X: btn.Bounds.X + btn.Bounds.W/2, Y: btn.Bounds.Y + btn.Bounds.H/2})
 	tester.Frame()
 	if err := tester.ChooseMenuItem("全部设备"); err != nil {
 		t.Fatalf("choose all devices item: %v", err)
@@ -623,9 +616,9 @@ func TestContextMenuPublishDoesNotStarveOnRepeatedFrames(t *testing.T) {
 func TestArchiveUndoToastRepaintsWithoutRebuildingSessionList(t *testing.T) {
 	root, dev := newSessionListTestApp(t, 3)
 	builds := 0
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
 		builds++
-		root.homeView(c)
+		root.homeView()
 	}, 390, 600)
 	tester.Advance(time.Second)
 

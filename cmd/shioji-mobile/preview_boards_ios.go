@@ -294,8 +294,7 @@ func (a *mobileApp) openPreviewBoard(board string) {
 		if board == "session-list-refresh" {
 			a.seedSessionCatalogRefresh(other.DeviceID)
 		}
-		a.home.Invalidate()
-		a.devices.Invalidate()
+		a.refresh()
 	case "recent-operations":
 		a.seedArtboardConversation(false)
 		a.endpoint.DeviceID = workspace.DeviceID
@@ -413,7 +412,7 @@ func (a *mobileApp) openPreviewBoard(board string) {
 			cached.Items, cached.Turns = detail.Items[:8], detail.Turns[:8]
 			cached.History = &domain.HistoryWindow{First: 1, Last: 8, Newer: true}
 			a.model.Details[review.ID] = cached
-			a.home.Invalidate()
+			a.refresh()
 		} else {
 			a.openSession(review.ID)
 		}

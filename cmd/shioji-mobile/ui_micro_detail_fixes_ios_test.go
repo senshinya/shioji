@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -17,8 +18,8 @@ import (
 func TestSessionListRowMarginsAreSymmetric(t *testing.T) {
 	root, _ := newSessionListTestApp(t, 4)
 	root.model.SessionID = "s-1"
-	tester := ui.NewTester(func(c *ui.Context) {
-		root.homeView(c)
+	tester := ui.NewTester(func() {
+		root.homeView()
 	}, 390, 500)
 	tester.Advance(time.Second)
 
@@ -39,8 +40,8 @@ func TestPadSettingsSearchRoutesWithinSheet(t *testing.T) {
 	root.padSettingsQuery = "通知"
 
 	var selected mobileSetting
-	tester := ui.NewTester(func(c *ui.Context) {
-		root.settingsResults(c, []string{"通知"}, "0.17.0", func(s mobileSetting) {
+	tester := ui.NewTester(func() {
+		root.settingsResults([]string{"通知"}, "0.17.0", func(s mobileSetting) {
 			selected = s
 			root.padSettingsQuery = ""
 			if s.group == settingsNotices {
@@ -70,9 +71,10 @@ func TestDiffHeaderPathButtonLeftAligned(t *testing.T) {
 		diff:     &editor.DiffState{Old: editor.NewBuffer("old\n"), New: editor.NewBuffer("new\n"), Layout: editor.DiffUnified},
 		files:    []domain.ChangedFile{{Path: "internal/ui/device_details.go", Added: &added, Removed: &removed}},
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(palette(c).canvas).Children(func() {
-			a.reviewDiff(c, r)
+	tester := ui.NewTester(func() {
+		// TODO(mygo 1.0): .Background(palette().canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(palette().canvas)).Children(func() {
+			a.reviewDiff(r)
 		})
 	}, 390, 220)
 	tester.Advance(time.Second)
@@ -113,9 +115,10 @@ func TestApprovalPanelSuggestionsHaveSurfaceContrast(t *testing.T) {
 	a.model.Snapshot.PendingRequests = []domain.PendingRequest{req}
 	pager := &mobileRequestPager{direction: 1}
 	win := &mygo.Window{}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(16).Background(palette(c).canvas).Children(func() {
-			a.renderRequestPanel(c, win, "s-1", "", false, []domain.PendingRequest{req}, 0, -1, pager)
+	tester := ui.NewTester(func() {
+		// TODO(mygo 1.0): .Background(palette().canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16), style.Background(palette().canvas)).Children(func() {
+			a.renderRequestPanel(win, "s-1", "", false, []domain.PendingRequest{req}, 0, -1, pager)
 		})
 	}, 375, 420)
 	tester.SetScale(2)
@@ -151,9 +154,10 @@ func TestTwoToneToolTitleScalesWithDynamicType(t *testing.T) {
 	open := false
 
 	measureOutcomeX := func(scale float32) float32 {
-		tester := ui.NewTester(func(c *ui.Context) {
-			ui.Column(c).Fill().Padding(16).Background(palette(c).canvas).Children(func() {
-				a.toolItemWithTitle(c, nil, detail.Session, item, info, &open, nil, false, nil)
+		tester := ui.NewTester(func() {
+			// TODO(mygo 1.0): .Background(palette().canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16), style.Background(palette().canvas)).Children(func() {
+				a.toolItemWithTitle(nil, detail.Session, item, info, &open, nil, false, nil)
 			})
 		}, 390, 100)
 		tester.SetPreferences(ui.Preferences{TextScale: scale})
@@ -181,9 +185,10 @@ func TestMobileWorktreeDaysSegmentShowsActiveLabelAndFullHeight(t *testing.T) {
 		Worktree: &domain.WorktreePolicy{AutoCleanup: true, IdleDays: 30, RequireMerged: true},
 	}
 	st := &mobileWorktreeState{load: mobileWorktreeLoadTracker{phase: worktreeLoadReady}, status: protocol.WorktreeStatusResult{}}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(16).Background(palette(c).canvas).Children(func() {
-			a.mobileWorkspaceWorktreeTab(c, nil, &ws, st, false)
+	tester := ui.NewTester(func() {
+		// TODO(mygo 1.0): .Background(palette().canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16), style.Background(palette().canvas)).Children(func() {
+			a.mobileWorkspaceWorktreeTab(nil, &ws, st, false)
 		})
 	}, 390, 520)
 	tester.SetScale(2)

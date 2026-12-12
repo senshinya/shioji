@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -286,8 +285,8 @@ func (a *mobileApp) openAuditPreviewBoard(board string) bool {
 			strokeWidth:  0.009,
 		}
 		var w *mygo.Window
-		w = a.page("图片标注", func(c *ui.Context) {
-			a.mobileImageMarkupView(c, st, func() {})
+		w = a.page("图片标注", func() {
+			a.mobileImageMarkupView(st, func() {})
 		})
 		parent := a.home
 		if a.wide && a.detail != nil {
@@ -307,8 +306,8 @@ func (a *mobileApp) openAuditPreviewBoard(board string) bool {
 				{deviceID: "dev-mba", deviceName: "MBA at Home", workspaceID: "ws-mba-shioji", workspaceName: "shioji", sameDevice: false, connected: true},
 			},
 		}
-		w := a.page("迁移会话", func(c *ui.Context) {
-			a.mobileSessionMigrationView(c, st, func() {})
+		w := a.page("迁移会话", func() {
+			a.mobileSessionMigrationView(st, func() {})
 		})
 		a.pushWithCommit(a.home, w, "确认迁移", func() {})
 	case "audit-review-file-tree":

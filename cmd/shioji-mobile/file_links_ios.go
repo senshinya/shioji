@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -37,14 +38,17 @@ type mobileLinkedPreview struct {
 }
 
 func (a *mobileApp) bindMobileFileLinks(parent *mygo.Window, source domain.Session, sourcePath string, options *markdown.Options) {
-	options.LinkContextMenu = func(menu *ui.Menu, dest string) {
+	anchorSig := ui.NewSignal("")
+	options.Anchor = anchorSig.Get
+	options.LinkMenu = func(menu *ui.Menu, dest string) {
 		a.conversationLinkMenu(menu, parent, source, sourcePath, dest)
 	}
 	options.OnLink = func(dest string) {
 		if strings.HasPrefix(dest, "#") {
-			options.Anchor = dest
-			options.AnchorVersion++
-			a.refresh()
+			if anchorSig.Peek() == dest {
+				anchorSig.Set("")
+			}
+			anchorSig.Set(dest)
 			return
 		}
 		a.activateConversationLink(parent, source, sourcePath, dest)
@@ -82,9 +86,7 @@ func (a *mobileApp) replaceReview(r *reviewState) {
 		root.padInspectorTab = padInspectorChanges
 		root.syncPadSidebarForDetail()
 	}
-	if home := a.splitRoot().home; home != nil {
-		home.Invalidate()
-	}
+	a.bump(a.signals().reviewRev, a.signals().padLayoutRev)
 }
 
 func (p *mobileLinkedPreview) stop() {
@@ -133,7 +135,7 @@ func (a *mobileApp) openLinkedFile(parent *mygo.Window, source domain.Session, s
 			if p.req.err != "" {
 				transfer.problem = p.req.err
 				transfer.retry = func() { a.openLinkedFile(parent, source, sourcePath, p) }
-				parent.Invalidate()
+				a.bump(a.signals().overlayRev)
 				return
 			}
 			transfer.finish()
@@ -151,7 +153,7 @@ func (a *mobileApp) showLinkedFile(r *reviewState, sourcePath string) {
 		}
 		a.replaceReview(r)
 	} else {
-		window := a.page(path.Base(p.target), func(c *ui.Context) { a.linkedFileView(c, r, nil) })
+		window := a.page(path.Base(p.target), func() { a.linkedFileView(r, nil) })
 		r.parent = window
 		window.OnClosed(p.stop)
 		a.pushNative(parent, window)
@@ -287,115 +289,128 @@ func (p *mobileLinkedPreview) apply(file app.LinkedFile, text string, isText boo
 	}
 }
 
-func (a *mobileApp) linkedFileView(c *ui.Context, r *reviewState, close func()) {
+func (a *mobileApp) linkedFileView(r *reviewState, close func()) {
+	c := ui.Current()
 	p := r.linked
-	ink := palette(c)
-	root := ui.Column(c).Fill().MinWidth(0).Background(ink.canvas)
+	root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.Background(mobilePalette.canvas))
 	root.Children(func() {
 		if close != nil {
-			ui.Row(c).MinHeight(55).PaddingX(8).Gap(5).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(s.MinHeight(55), s.Padding(0, 8, 0, 8), s.Gap(5), s.Align(s.Center)).Children(func() {
 				if r.previous != nil {
-					iconButton(c, "返回上一个文件", backSymbol, toolbarIconSize, func() { a.replaceReview(r.previous); a.refresh() })
+					iconButton("返回上一个文件", backSymbol, toolbarIconSize, func() { a.replaceReview(r.previous); a.refresh() })
 				}
-				oneLine(c, path.Base(p.target), conversationTitle, ink.ink).Grow(1).PaddingX(8).FontWeight(650)
-				iconButton(c, "关闭文件预览", closeSymbol, toolbarIconSize, close)
+				oneLine(path.Base(p.target), conversationTitle, mobilePalette.ink).Style(s.Grow(1), s.Padding(0, 8, 0, 8), s.FontWeight(650))
+				iconButton("关闭文件预览", closeSymbol, toolbarIconSize, close)
 			})
 		}
-		mobilePageContent(c, 4).Gap(5).Children(func() {
-			if p.snapshot != nil {
-				oneLine(c, snapshotSize(p.snapshot.Size), captionTextSize, ink.secondary)
-			} else {
-				oneLine(c, p.target, captionTextSize, ink.secondary).Font("monospace")
-			}
-			if p.first != 0 {
-				location := fmt.Sprintf("第 %d 行", p.first)
-				if p.last > p.first {
-					location = fmt.Sprintf("第 %d–%d 行", p.first, p.last)
-				} else if p.position.Column > 0 {
-					location = fmt.Sprintf("第 %d 行，第 %d 列", p.first, p.position.Column)
+		ui.Dynamic(func() {
+			_ = a.signals().reviewRev.Get()
+			_ = a.signals().appearanceSig.Get()
+			_ = c.Theme()
+			prefs := c.Preferences()
+			ink := palette()
+			mobilePageContent(4).Style(s.Gap(5)).Children(func() {
+				if p.snapshot != nil {
+					oneLine(snapshotSize(p.snapshot.Size), captionTextSize, mobilePalette.secondary)
+				} else {
+					oneLine(p.target, captionTextSize, mobilePalette.secondary).Style(s.Font("monospace"))
 				}
-				label(c, location, captionTextSize, ink.secondary)
-			}
-			if p.markdown {
-				mobileSegments(c, []mobileSegment{{title: "预览"}, {title: "源码"}},
-					p.mode, func(title string) { p.mode = title; a.refresh() })
-			}
-			if p.req.busy {
-				ui.Row(c.Key("loading-file")).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Spinner(c).Size(14, 14).TextColor(ink.secondary).PassThrough()
-					oneLine(c, "正在读取文件…", captionTextSize, ink.secondary).Grow(1)
-					action(c.Key("cancel-file"), "取消", func() {
-						p.stop()
-						p.req.err = "已取消读取"
-						a.refresh()
-					}).PaddingX(4)
-				})
-			} else if p.req.err != "" {
-				p.req.status(c)
-				action(c, "重新读取", func() { a.loadLinkedFile(r, nil) }).AlignSelf(ui.Start)
-			}
-		})
-		switch {
-		case p.mode == "预览":
-			ui.Scroll(c).Grow(1).Basis(0).MinHeight(0).Children(func() {
-				mobileContent(c, contentMaxWidth).Padding(8, pageInset, 24).Children(func() {
-					p.options.WrapCode = true
-					p.options.Theme = &markdown.Theme{FontSize: bodyTextSize * c.Preferences().TextScale, CodeFont: a.codeFont()}
-					if p.file.Resource.Path != "" {
-						a.bindMobileFileLinks(r.parent, r.session, p.file.Resource.Path, &p.options)
-						a.bindMobileMarkdownImages(r.parent, r.session, p.file.Resource.Path, &p.options)
+				if p.first != 0 {
+					location := fmt.Sprintf("第 %d 行", p.first)
+					if p.last > p.first {
+						location = fmt.Sprintf("第 %d–%d 行", p.first, p.last)
+					} else if p.position.Column > 0 {
+						location = fmt.Sprintf("第 %d 行，第 %d 列", p.first, p.position.Column)
 					}
-					a.bindMobileDiagrams(c, root, p.target, &p.options)
-					markdown.View(c, p.text, &p.options).Selectable()
-				})
-			})
-		case p.reader != nil:
-			p.reader.Font = ui.Font{Family: a.codeFont(), Size: captionTextSize * c.Preferences().TextScale}
-			p.reader.Theme = editor.DefaultTheme(c.Theme())
-			p.reader.Theme.Background, p.reader.Theme.Text = ink.canvas, ink.ink
-			if p.first != 0 {
-				p.reader.LineBackgrounds = []editor.LineBackground{{First: p.first - 1, Last: p.last - 1, Color: ink.inset}}
-			}
-			editor.View(c, p.reader).Grow(1).Basis(0).MinHeight(0)
-		default:
-			if p.file.Path != "" {
-				reason := "当前文件不支持内联文本预览"
-				if p.file.Resource.Size > 2<<20 {
-					reason = fmt.Sprintf("文件大小 %s（超过 2 MB），不支持内联预览", snapshotSize(p.file.Resource.Size))
+					label(location, captionTextSize, mobilePalette.secondary)
 				}
-				ui.Column(c.Key("fallback-preview")).Grow(1).Basis(0).MinHeight(0).Padding(24, pageInset).
-					AlignItems(ui.Center).Justify(ui.Center).Gap(10).Children(func() {
-					ui.Icon(c, filesSymbol).Size(28, 28).TextColor(ink.secondary).PassThrough()
-					oneLine(c, p.file.Resource.Name, bodyTextSize, ink.ink).FontWeight(600)
-					label(c, reason, captionTextSize, ink.secondary)
-				})
-			} else {
-				ui.Spacer(c)
-			}
-		}
-		if p.file.Path != "" {
-			mobileContent(c, contentMaxWidth).Padding(4, pageInset, 8).Children(func() {
-				ui.Row(c).Wrap().Gap(8).Children(func() {
-					if !mobileMarkdownFile(p.file.Resource.Name, p.file.Resource.MIME) {
-						action(c, "原生预览", func() {
-							a.openNativeFilePreview(r.parent, p.file.Path, p.file.Resource.Name, p.file.Resource.MIME)
+				if p.markdown {
+					mobileSegments([]mobileSegment{{title: "预览"}, {title: "源码"}},
+						func() string {
+							_ = a.signals().reviewRev.Get()
+							return p.mode
+						}, func(title string) {
+							p.mode = title
+							a.bump(a.signals().reviewRev)
 						})
-					}
-					action(c, "另存为…", func() {
-						go func() {
-							saved, err := mygo.Dialog.SaveCopy(p.file.Path, p.file.Resource.Name)
-							mygo.RunOnMain(func() {
-								if err != nil {
-									p.req.err = "另存为失败：" + err.Error()
-									a.refresh()
-								} else if saved != "" {
-									c.AddToast(ui.Toast{ID: "file-saved", Title: "已保存文件", Timeout: 1800 * time.Millisecond})
-								}
-							})
-						}()
+				}
+				if p.req.busy {
+					ui.Row().Key("loading-file").Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Spinner().Style(s.Width(14), s.Height(14), s.TextColor(mobilePalette.secondary)).PassThrough(true)
+						oneLine("正在读取文件…", captionTextSize, mobilePalette.secondary).Style(s.Grow(1))
+						action("取消", func() {
+							p.stop()
+							p.req.err = "已取消读取"
+							a.bump(a.signals().reviewRev)
+						}).Style(s.Padding(0, 4, 0, 4))
+					})
+				} else if p.req.err != "" {
+					p.req.status()
+					action("重新读取", func() { a.loadLinkedFile(r, nil) }).Style(s.AlignSelf(s.Start))
+				}
+			})
+			switch {
+			case p.mode == "预览":
+				ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
+					mobileContent(contentMaxWidth).Style(s.Padding(8, pageInset, 24, pageInset)).Children(func() {
+						p.options.WrapCode = true
+						p.options.Theme = &markdown.Theme{FontSize: bodyTextSize * prefs.TextScale, CodeFont: a.codeFont()}
+						if p.file.Resource.Path != "" {
+							a.bindMobileFileLinks(r.parent, r.session, p.file.Resource.Path, &p.options)
+							a.bindMobileMarkdownImages(r.parent, r.session, p.file.Resource.Path, &p.options)
+						}
+						a.bindMobileDiagrams(root, p.target, &p.options)
+						markdown.View(p.text, &p.options).Selectable()
 					})
 				})
-			})
-		}
+			case p.reader != nil:
+				p.reader.Font = editor.Font{Family: a.codeFont(), Size: captionTextSize * prefs.TextScale}
+				p.reader.Theme = editor.DefaultTheme(c.Theme())
+				p.reader.Theme.Background, p.reader.Theme.Text = ink.canvas, ink.ink
+				if p.first != 0 {
+					p.reader.LineBackgrounds = []editor.LineBackground{{First: p.first - 1, Last: p.last - 1, Color: ink.inset}}
+				}
+				p.reader.Refresh()
+				editor.View(p.reader).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
+			default:
+				if p.file.Path != "" {
+					reason := "当前文件不支持内联文本预览"
+					if p.file.Resource.Size > 2<<20 {
+						reason = fmt.Sprintf("文件大小 %s（超过 2 MB），不支持内联预览", snapshotSize(p.file.Resource.Size))
+					}
+					ui.Column().Key("fallback-preview").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(24, pageInset), s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
+						ui.Icon(filesSymbol).Style(s.Width(28), s.Height(28), s.TextColor(mobilePalette.secondary)).PassThrough(true)
+						oneLine(p.file.Resource.Name, bodyTextSize, mobilePalette.ink).Style(s.FontWeight(600))
+						label(reason, captionTextSize, mobilePalette.secondary)
+					})
+				} else {
+					ui.Spacer()
+				}
+			}
+			if p.file.Path != "" {
+				mobileContent(contentMaxWidth).Style(s.Padding(4, pageInset, 8, pageInset)).Children(func() {
+					ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
+						if !mobileMarkdownFile(p.file.Resource.Name, p.file.Resource.MIME) {
+							action("原生预览", func() {
+								a.openNativeFilePreview(r.parent, p.file.Path, p.file.Resource.Name, p.file.Resource.MIME)
+							})
+						}
+						action("另存为…", func() {
+							go func() {
+								saved, err := mygo.Dialog.SaveCopy(p.file.Path, p.file.Resource.Name)
+								mygo.RunOnMain(func() {
+									if err != nil {
+										p.req.err = "另存为失败：" + err.Error()
+										a.bump(a.signals().reviewRev)
+									} else if saved != "" {
+										c.AddToast(ui.Toast{ID: "file-saved", Title: "已保存文件", Timeout: 1800 * time.Millisecond})
+									}
+								})
+							}()
+						})
+					})
+				})
+			}
+		})
 	})
 }

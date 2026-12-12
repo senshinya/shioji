@@ -8,7 +8,7 @@ import (
 	"shioji/internal/domain"
 )
 
-func (a *mobileApp) observeReadCompletion(c *ui.Context, footer ui.Element, list *ui.ListState, session domain.Session, turn domain.Turn, visit *[3]string) {
+func (a *mobileApp) observeReadCompletion(footer ui.Element, list *mobileTranscriptList, session domain.Session, turn domain.Turn, visit *[3]string) {
 	model := a.model
 	key := [3]string{session.ID, session.ThreadID, turn.ID}
 	if model.WorkerMinor >= 39 {
@@ -24,7 +24,10 @@ func (a *mobileApp) observeReadCompletion(c *ui.Context, footer ui.Element, list
 		return
 	}
 	footer.DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
-		viewport := list.Bounds(c)
+		if list == nil || list.el == nil {
+			return
+		}
+		viewport := list.el.LayoutBounds()
 		if viewport.H == 0 || bounds.H == 0 || bounds.Y >= viewport.Y+viewport.H || bounds.Y+bounds.H <= viewport.Y || *visit == key {
 			return
 		}

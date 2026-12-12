@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"shioji/internal/conversationui"
 )
@@ -11,17 +12,17 @@ import (
 type mobileToolSweep struct {
 	row              ui.Element
 	started          time.Time
-	highlight, green ui.Color
+	highlight, green style.Color
 	strength         float32
 }
 
-var mobileSweepMask = ui.RGB(255, 255, 255)
+var mobileSweepMask = style.RGB(255, 255, 255)
 
 // Tint the native text's alpha mask so line wrapping, ellipsis and baseline
 // remain under native layout. iOS uses tinted bitmap slices for this effect.
 type mobileTextSweepEffect struct {
 	started         time.Time
-	rest, highlight ui.Color
+	rest, highlight style.Color
 }
 
 func (mobileTextSweepEffect) EffectMargin() ui.Point { return ui.Point{} }
@@ -42,7 +43,7 @@ func (s mobileTextSweepEffect) PaintEffect(p *ui.Painter, box ui.Rect, content *
 	center, width := mobileSweepBand(box.W, p.Now().Sub(s.started))
 	left := max(0, min(w, int(inset.X+(center-width)*scale)))
 	right := max(left, min(w, int(math.Ceil(float64(inset.X+(center+width)*scale)))))
-	draw := func(first, end int, tint ui.Color) {
+	draw := func(first, end int, tint style.Color) {
 		if first == end {
 			return
 		}
@@ -62,34 +63,33 @@ func (s mobileTextSweepEffect) PaintEffect(p *ui.Painter, box ui.Rect, content *
 }
 
 // The caller paints affected text white to supply the mask's alpha.
-func mobileTextSweep(c *ui.Context, target ui.Element, phase ...time.Time) bool {
-	if c.Preferences().ReduceMotion {
+func mobileTextSweep(target ui.Element, phase ...time.Time) bool {
+	c := ui.Current()
+	if ui.Untrack(c.Preferences).ReduceMotion {
 		return false
 	}
-	started := *ui.Local(target, "text-sweep-start", c.Now)
-	if len(phase) != 0 {
+	started := c.Now()
+	if len(phase) != 0 && !phase[0].IsZero() {
 		started = phase[0]
 	}
-	p := palette(c)
+	p := palette()
 	target.Effect(mobileTextSweepEffect{started: started, rest: p.secondary, highlight: p.ink})
 	return true
 }
 
-func mobileShimmeredText(c *ui.Context, text ui.Element, phase ...time.Time) {
-	if mobileTextSweep(c, text, phase...) {
-		text.TextColor(mobileSweepMask)
+func mobileShimmeredText(text ui.Element, phase ...time.Time) {
+	if mobileTextSweep(text, phase...) {
+		text.Style(style.TextColor(mobileSweepMask))
 	}
 }
 
-func newMobileToolSweep(c *ui.Context, row ui.Element, started time.Time) *mobileToolSweep {
-	if c.Preferences().ReduceMotion {
+func newMobileToolSweep(row ui.Element, started time.Time) *mobileToolSweep {
+	c := ui.Current()
+	if ui.Untrack(c.Preferences).ReduceMotion {
 		return nil
 	}
-	green := ui.RGB(1, 107, 59)
-	if c.Theme().Dark {
-		green = ui.RGB(114, 255, 165)
-	}
-	return &mobileToolSweep{row: row, started: started, highlight: palette(c).ink, green: green, strength: 1}
+	green := style.LightDark(style.RGB(1, 107, 59), style.RGB(114, 255, 165))
+	return &mobileToolSweep{row: row, started: started, highlight: mobilePalette.ink, green: green, strength: 1}
 }
 
 // Use the same continuous band as the Mac status row. Paint the shaped
@@ -115,13 +115,13 @@ func mobileSweepBand(rowWidth float32, elapsed time.Duration) (center, width flo
 	return progress*(rowWidth+2*width) - width, width
 }
 
-func mobileSweepColor(ink, highlight ui.Color, center, width, x float32) ui.Color {
+func mobileSweepColor(ink, highlight style.Color, center, width, x float32) style.Color {
 	strength := max(0, 1-float32(math.Abs(float64(x-center)))/width)
 	strength = strength * strength * (3 - 2*strength)
 	return ink.Mix(highlight, strength)
 }
 
-func (s *mobileToolSweep) color(p *ui.Painter, r ui.Rect, ink ui.Color) ui.Color {
+func (s *mobileToolSweep) color(p *ui.Painter, r ui.Rect, ink style.Color) style.Color {
 	if s == nil || s.strength <= 0 {
 		return ink
 	}
@@ -130,13 +130,13 @@ func (s *mobileToolSweep) color(p *ui.Painter, r ui.Rect, ink ui.Color) ui.Color
 		return ink
 	}
 	highlight := s.highlight
-	if int(ink.G) > int(max(ink.R, ink.B))+20 {
+	if ink == mobilePalette.active || int(ink.G) > int(max(ink.R, ink.B))+20 {
 		highlight = s.green
 	}
 	return ink.Mix(mobileSweepColor(ink, highlight, center, width, r.X+r.W/2), s.strength)
 }
 
-func (s *mobileToolSweep) text(p *ui.Painter, glyphs []ui.Glyph, x, baseline float32, ink ui.Color) {
+func (s *mobileToolSweep) text(p *ui.Painter, glyphs []ui.Glyph, x, baseline float32, ink style.Color) {
 	if s == nil || s.strength <= 0 {
 		p.Glyphs(glyphs, x, baseline, ink)
 		return
@@ -161,8 +161,9 @@ func (s *mobileToolSweep) text(p *ui.Painter, glyphs []ui.Glyph, x, baseline flo
 	p.Glyphs(glyphs[start:], x, baseline, ink)
 }
 
-func mobileStatusFont(c *ui.Context, size float32) ui.Font {
-	return ui.Font{Family: c.Theme().Font, Size: size * c.Preferences().TextScale}
+func mobileStatusFont(size float32) ui.Font {
+	c := ui.Current()
+	return ui.Font{Family: ui.Untrack(c.Theme).Font, Size: size * ui.Untrack(c.Preferences).TextScale}
 }
 
 func mobileStatusLineHeight(font ui.Font) float32 {
@@ -171,75 +172,88 @@ func mobileStatusLineHeight(font ui.Font) float32 {
 
 // Place measured ink on the row's actual text baseline, including CJK fallback
 // and tabular digits. Centering two independent text boxes can shift the clock.
-func mobileInlineText(c *ui.Context, label string, font ui.Font, width float32, paint func(*ui.Painter, ui.Rect, float32)) ui.Element {
-	metrics := ui.ShapeText("国", font, 0).Lines()[0]
-	return ui.RichText(c, ui.Span{Text: "\uFFFC", ObjectWidth: width, ObjectHeight: metrics.Ascent, ObjectDescent: metrics.Descent}).
-		Font(font.Family).FontSize(font.Size).FontFeatures(font.Features).FixedLineHeight(mobileStatusLineHeight(font)).
-		SingleLine().Role(ui.RoleText).Label(label).DrawObjects(func(p *ui.Painter, _ int, r ui.Rect) {
-		paint(p, r, r.Y+metrics.Ascent)
-	})
+func mobileInlineText(label string, font ui.Font, width float32, paint func(*ui.Painter, ui.Rect, float32)) ui.Element {
+	metrics := ui.ShapeText("国", fontStyleAttr(font), 0).Lines[0]
+	return ui.RichText(func() {
+		ui.Box().Style(
+			style.Width(width),
+			style.Height(metrics.Ascent+metrics.Descent),
+			style.BaselineShift(-metrics.Descent),
+		).Draw(func(p *ui.Painter, r ui.Rect) {
+			paint(p, r, r.Y+metrics.Ascent)
+		})
+	}).Style(
+		fontStyleAttr(font),
+		style.FixedLineHeight(mobileStatusLineHeight(font)),
+		style.SingleLine(true),
+	).Role(ui.RoleText).Label(label)
 }
 
-func (s *mobileToolSweep) caption(c *ui.Context, title string, transition ui.ContentTransition) {
-	s.captionSized(c, title, captionTextSize, transition)
+func (s *mobileToolSweep) caption(title string, transition ui.ContentTransition) {
+	s.captionSized(title, captionTextSize, transition)
 }
 
 // Cross-fade two full-width titles inside a caller-clipped morph box so the
 // heading never inserts an ellipsis or flips element types mid-morph.
-func (s *mobileToolSweep) captionMorph(c *ui.Context, origin, target string, size, morphP float32) {
-	s.captionCrossDissolve(c, origin, target, size, morphP, 1-morphP)
+func (s *mobileToolSweep) captionMorph(origin, target string, size, morphP float32) {
+	s.captionCrossDissolve(origin, target, size, morphP, 1-morphP)
 }
 
-func (s *mobileToolSweep) captionCrossDissolve(c *ui.Context, origin, target string, size, outAlpha, inAlpha float32) {
-	ink := palette(c).secondary
-	font := mobileStatusFont(c, size)
-	targetW, _ := ui.ShapeText(target, font, 0).Size()
+func (s *mobileToolSweep) captionCrossDissolve(origin, target string, size, outAlpha, inAlpha float32) {
+	ink := palette().secondary
+	font := mobileStatusFont(size)
+	targetW := mobileSingleLineTextWidth(target, font)
 	targetGlyphs := ui.Shape(target, font)
-	mobileInlineText(c.Key("target"), target, font, targetW, func(p *ui.Painter, r ui.Rect, baseline float32) {
+	mobileInlineText(target, font, targetW, func(p *ui.Painter, r ui.Rect, baseline float32) {
 		s.text(p, targetGlyphs, r.X, baseline, ink)
-	}).Opacity(inAlpha)
+	}).Key("target").Style(style.Opacity(inAlpha))
 	if origin != "" && outAlpha > 0 {
-		originW, _ := ui.ShapeText(origin, font, 0).Size()
+		originW := mobileSingleLineTextWidth(origin, font)
 		originGlyphs := ui.Shape(origin, font)
-		mobileInlineText(c.Key("origin"), origin, font, originW, func(p *ui.Painter, r ui.Rect, baseline float32) {
+		mobileInlineText(origin, font, originW, func(p *ui.Painter, r ui.Rect, baseline float32) {
 			s.text(p, originGlyphs, r.X, baseline, ink)
-		}).Absolute().Left(0).Top(0).Opacity(outAlpha)
+		}).Key("origin").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Opacity(outAlpha))
 	}
 }
 
-func (s *mobileToolSweep) captionSized(c *ui.Context, title string, size float32, transition ui.ContentTransition) bool {
-	ink := palette(c).secondary
-	font := mobileStatusFont(c, size)
-	width := mobileSingleLineTextWidth(title, font)
+func (s *mobileToolSweep) captionSized(title string, size float32, transition ui.ContentTransition) bool {
+	return s.captionSizedReactive(func() string { return title }, size, transition)
+}
+
+func (s *mobileToolSweep) captionSizedReactive(titleFn func() string, size float32, transition ui.ContentTransition) bool {
+	c := ui.Current()
+	ink := palette().secondary
+	font := mobileStatusFont(size)
 	animDur := mobileReplyFade
-	if transition.Animation != nil && transition.Animation.Duration > 0 {
+	if transition.Animation.Duration > 0 {
 		animDur = transition.Animation.Duration
 	}
-	return conversationui.IndicatorAnimatedLabelSlot(c, mobileStatusLineHeight(font), title, width, animDur, true, func(slot ui.Element, shown float32, _ bool, tr ui.ElementTransition) {
-		if transition.Animation != nil && transition.Animation.Ease != nil {
-			tr.Ease = transition.Animation.Ease
-		}
-		text := []rune(title)
-		glyphs := ui.Shape(title, font)
-		available := width
-		inline := mobileInlineText(c.Key(title), title, font, width, func(p *ui.Painter, r ui.Rect, baseline float32) {
-			// Let slot.ClipX reveal width growth cleanly without shrinking into
+	reduce := ui.Untrack(c.Preferences).ReduceMotion
+	_, settled := conversationui.IndicatorAnimatedLabelSlot(mobileStatusLineHeight(font), func() (string, float32) {
+		title := titleFn()
+		return title, mobileSingleLineTextWidth(title, font)
+	}, animDur, true, func(slot conversationui.IndicatorLabelSlotRender) {
+		text := []rune(slot.Label)
+		glyphs := ui.Shape(slot.Label, font)
+		available := slot.NaturalWidth
+		inline := mobileInlineText(slot.Label, font, slot.NaturalWidth, func(p *ui.Painter, r ui.Rect, baseline float32) {
+			// Let slot clip reveal width growth cleanly without shrinking into
 			// mid-animation ellipsis truncation. Only elide when an outer container
 			// constrains slot below its animated extent.
-			space := width
-			if slot.Valid() {
-				if slotW := slot.LayoutBounds().W; slotW > 0 && slotW < shown-.5 {
+			space := slot.NaturalWidth
+			if slot.Slot.Valid() {
+				if slotW := slot.Slot.LayoutBounds().W; slotW > 0 && slotW < slot.ShownWidth()-.5 {
 					space = slotW
 				}
 			}
 			if space != available {
 				available = space
-				display := title
-				if width > space+.5 {
+				display := slot.Label
+				if slot.NaturalWidth > space+.5 {
 					lo, hi := 0, len(text)
 					for lo < hi {
 						mid := (lo + hi + 1) / 2
-						measured, _ := ui.ShapeText(string(text[:mid])+"…", font, 0).Size()
+						measured := mobileSingleLineTextWidth(string(text[:mid])+"…", font)
 						if measured <= space+.5 {
 							lo = mid
 						} else {
@@ -251,9 +265,10 @@ func (s *mobileToolSweep) captionSized(c *ui.Context, title string, size float32
 				glyphs = ui.Shape(display, font)
 			}
 			s.text(p, glyphs, r.X, baseline, ink)
-		}).Shrink(0)
-		if !c.Preferences().ReduceMotion {
-			inline.Transition(tr)
+		}).Style(style.NoShrink(true))
+		if !reduce {
+			inline.Style(slot.Transition)
 		}
 	})
+	return settled()
 }
