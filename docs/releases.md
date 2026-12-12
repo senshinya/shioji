@@ -1,12 +1,14 @@
 # Shioji 发布
 
-当前正式版为 `v0.20.5`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.21.0`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
 完整变更见 [CHANGELOG.md](../CHANGELOG.md)。每次发布前比较上一正式标签与待发布代码的实际差异，核对面向用户的行为、兼容性和升级要求；不能只根据 commit message 生成说明。
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
+
+v0.21.0 将 macOS、iPhone 和 iPad 全面升级至 MyGo v1.0.0-beta.12 保留模式响应式信号架构，为三端新增异步提问回答的气泡飞入与卡片收拢过渡，并在 macOS 自动更新清单接入域隔离的 `signature2` 签名（向后保留旧 `signature`）；同时修复 macOS 状态同步卡顿、右边栏悬浮轨动画缺失、顶栏标题与弹窗闪烁、多设备信号串扰、流式内存驻留、Antigravity 自定义回答、iOS Profile 入口及 Codex 过期配额 token 原地刷新等问题。Codex 过期配额 token 刷新修复需要更新所属设备的执行服务。本版沿用协议 2.75 和 schema 19。GitHub Release 分发 Apple Silicon macOS 安装包，移动端通过 TestFlight 分发，构建号为 89。
 
 v0.20.5 为三端的 Artideck 视觉卡片新增类 Telegram 的 Spoiler 加载微雪与圆形 Unspoiler 揭晓动效，支持卡片出现前预取元数据与独立通道加载；设备设置支持显式删除与手动添加系统 Agent Profile 而不再静默自动导入；macOS 优化 Artideck 宽画布宽度与顶栏图标对齐，并修复沙箱画板代理子资源 403、Artideck 更新重启注册项目目录与流式卡片闪暗问题。系统 Profile 管理和设备端 Artideck 改进需要更新所属设备的执行服务。本版使用协议 2.75，沿用 schema 19。GitHub Release 分发 Apple Silicon macOS 安装包，移动端通过 TestFlight 分发，构建号为 88。
 

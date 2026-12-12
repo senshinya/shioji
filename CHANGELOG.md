@@ -5,6 +5,28 @@
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-12
+
+[源码](https://github.com/senshinya/shioji/tree/v0.21.0) · [与上一正式版 v0.20.5 比较](https://github.com/senshinya/shioji/compare/v0.20.5...v0.21.0)
+
+### Added
+
+- macOS、iPhone 和 iPad 为异步提问回答新增过渡动效：提交后问题卡片平滑收拢为状态回执，所选选项或自定义回答直接飞入右对齐的用户消息气泡，并在执行服务确认后无缝交接；提交被拒绝时自动恢复原表单并保留已选内容。
+
+### Changed
+
+- macOS、iPhone 和 iPad 将底层原生界面运行时升级至 MyGo v1.0.0-beta.12 保留模式响应式信号架构，降低长会话、流式输出和跨页切换时的重绘与状态同步开销。
+- macOS 自动更新清单新增域隔离的 `signature2` 签名字段，同时向后保留既有 `signature` 字段以兼容旧版客户端。
+
+### Fixed
+
+- 修复 macOS 状态同步与持久化编码导致的界面卡顿、右边栏悬浮轨收起／显示动画缺失、展开右边栏时顶栏标题持续闪烁，以及设备诊断卡和顶栏弹窗展开时的闪现问题。
+- 修复多设备连接下 iPhone／iPad 相互触发无关会话刷新、历史淘汰后流式缓存未释放内存、macOS 回复用量更正未更新到界面，以及移动端流式回复补全 Artideck 链接时卡片延迟出现的问题。
+- 修复 macOS、iPhone 和 iPad 的 Antigravity 自定义回答提交，以及移动端设备运行环境页未展示 Profile 入口的问题。
+- 修复执行服务在 Codex 配额 token 过期时原地刷新令牌，并优先选用当前目录对应的会话。
+
+GitHub Release 分发 Apple Silicon macOS 安装包，可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发，构建号为 89。Codex 过期配额 token 刷新修复需要更新所属设备的执行服务。本版沿用协议 2.75 和 schema 19。
+
 ## [0.20.5] - 2026-12-11
 
 [源码](https://github.com/senshinya/shioji/tree/v0.20.5) · [与上一正式版 v0.20.4 比较](https://github.com/senshinya/shioji/compare/v0.20.4...v0.20.5)
