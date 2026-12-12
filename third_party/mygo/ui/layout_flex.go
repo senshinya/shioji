@@ -336,8 +336,14 @@ func (e *engine) measureWidths(id nodeID) (most, least float32) {
 			if hasMotion || cm.flags&lmHasCollapse != 0 {
 				if f = e.collapsed(c); f == 1 {
 					if shown, ok := e.sizing(c, cs, true); ok {
-						// Resizing: it takes the room it shows.
-						cmW, clW = shown, shown
+						// Resizing: it takes the room it shows without inflating a
+						// shrinkable item's min-content width.
+						cmW = shown
+						if cs.shrinkFactor() == 0 {
+							clW = shown
+						} else {
+							clW = min(clW, shown)
+						}
 					}
 				}
 			}
@@ -628,6 +634,9 @@ const (
 	// kidFixed is a kid whose room along the line its transition sets:
 	// collapsing, or resizing.
 	kidFixed
+	// kidSizing marks a shrinkable kid whose Size transition is active;
+	// its shown size is held in full until we know the line does not shrink it.
+	kidSizing
 )
 
 func (k *kid) has(f uint16) bool { return k.flags&f != 0 }
@@ -1094,8 +1103,16 @@ func (e *engine) flex(id nodeID, s *cstyle, cw, ch float32, commit, sx, sy bool,
 			k.flags |= kidFixed
 		} else if shown, ok := e.sizing(c, cs, row); ok {
 			// Resizing: laid out at its size, taking the room it shows.
-			k.full, k.base, k.hyp = k.hyp, shown, shown
-			k.flags |= kidFixed
+			// When the item can shrink in a bounded container, wait until we know
+			// the line does not overflow; otherwise fixing it to unshrunk k.hyp
+			// would override flex shrinking and oscillate against its Size track.
+			if k.shrink == 0 || mainSize >= inf {
+				k.full, k.base, k.hyp = k.hyp, shown, shown
+				k.flags |= kidFixed
+			} else {
+				k.full = shown
+				k.flags |= kidSizing
+			}
 		}
 		baselines = baselines || cs.AlignSelf == style.Baseline
 		n := len(e.kidsBuf)
@@ -1174,6 +1191,26 @@ func (e *engine) flex(id nodeID, s *cstyle, cw, ch float32, commit, sx, sy bool,
 			gaps += gap * kids[i].f
 		}
 		growing := ln.main-gaps < mainSize-gaps
+		if growing || ln.main <= mainSize {
+			// The line does not need to shrink any item, so shrinkable sizing
+			// items can safely occupy their animated shown size while laying out
+			// at their true target k.hyp.
+			promoted := false
+			for i := range kids {
+				if kids[i].has(kidSizing) {
+					shown := kids[i].full
+					target := kids[i].hyp
+					kids[i].full = target
+					kids[i].base, kids[i].hyp = shown, shown
+					kids[i].flags = (kids[i].flags &^ kidSizing) | kidFixed
+					ln.main += shown - target
+					promoted = true
+				}
+			}
+			if promoted {
+				growing = ln.main-gaps < mainSize-gaps
+			}
+		}
 		// Fast skip: if growing and no kid grows, or shrinking and no kid
 		// shrinks, every kid stays at hyp (saves float64 loops on wrap lines).
 		canFlex := false

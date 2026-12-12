@@ -308,6 +308,11 @@ following 1.0-specific adjustments are carried:
 - `ui/transition.go`: in `leaveLayer`, when the layer root itself starts an
   exit transition, start descendant exits without detaching ordinary content
   children that must remain painted while the backdrop exits.
+- `ui/layout_flex.go`: avoid freezing shrinkable `Transition{Size: true}` flex
+  items to their unshrunk hypothetical width (`kidFixed` / `k.full = k.hyp`)
+  when the flex line overflows, and do not inflate their min-content width with
+  their animated `shown` width; prevents shrinking flex items from overflowing
+  siblings and oscillating indefinitely against their `Size` track.
 - `ui/virtual.go`:
   - Sync `followingEndSig` inside `e.handle` when triggered outside a window
     context.
