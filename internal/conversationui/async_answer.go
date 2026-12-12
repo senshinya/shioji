@@ -313,7 +313,6 @@ func (a *AsyncAnswers) Bubble(bubble n.Element, item domain.Item, color s.Color,
 			n.Animate(&n.Transition{
 				From:      &fromBounds,
 				Position:  true,
-				Size:      true,
 				Lift:      true,
 				Animation: n.Animation{Duration: asyncAnswerFlight, Ease: asyncAnswerEase},
 			}),
