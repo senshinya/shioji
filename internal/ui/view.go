@@ -397,21 +397,30 @@ func (v *View) queueStateFrame() {
 	v.queueState()
 }
 
+func (v *View) syncStateWriterResult() {
+	if v.Saver == nil {
+		return
+	}
+	saved, err := v.Saver.Result()
+	v.lastState = saved
+	if !v.syncNavigationSave(saved, err) && err != nil {
+		v.Model.Error = "无法保存草稿：" + err.Error()
+		v.draftSaveError = err.Error()
+	}
+	if err == nil {
+		v.draftSaveError = ""
+	}
+}
+
 func (v *View) watchStateWriter() {
 	if v.Saver == nil {
 		return
 	}
+	v.syncStateWriterResult()
 	v.Saver.SetInvalidate(func() {
 		v.post(func() {
-			saved, err := v.Saver.Result()
-			v.lastState = saved
-			if !v.syncNavigationSave(saved, err) && err != nil {
-				v.Model.Error = "无法保存草稿：" + err.Error()
-				v.draftSaveError = err.Error()
-			}
-			if err == nil {
-				v.draftSaveError = ""
-			}
+			v.syncStateWriterResult()
+			v.Sync()
 			v.syncSettings()
 		})
 	})
