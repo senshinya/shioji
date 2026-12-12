@@ -3,3 +3,6 @@
 7d300653d0013ee7f26713456669fb914187a1e0:docs/ryugi/specs/2026-11-11-diff-comments-design.md:generic-api-key:18
 # Synthetic high-entropy test fixture string in a unit test (replaced with a low-entropy fixture).
 5276f8614518803cd6457c8133e56be4a3e9b007:internal/app/artideck_proxy_test.go:generic-api-key:408
+# False positives on Linux shared-library dependency names in vendored upstream MyGo CLI.
+2dcb1d1ff34225d269bc5257f418fa8a208bc336:third_party/mygo/cmd/mygo/deb.go:generic-api-key:147
+2dcb1d1ff34225d269bc5257f418fa8a208bc336:third_party/mygo/cmd/mygo/rpm.go:generic-api-key:66

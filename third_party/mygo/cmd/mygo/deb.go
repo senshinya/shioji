@@ -144,7 +144,7 @@ func (l *Linux) debDepends() []string {
 
 // debRecommends are the Debian packages every app recommends: the system
 // keyring for its secrets and the tray icon for its indicator.
-var debRecommends = []string{"libsecret-1-0", "libayatana-appindicator3-1"}
+var debRecommends = []string{"libsecret-1-0", "libayatana-appindicator3-1"} //gitleaks:allow
 
 // commandRe matches the names linux.command may take.
 var commandRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
