@@ -105,21 +105,27 @@ func (a *mobileApp) drawDeviceDetailBody(c *ui.Context, parent *mygo.Window) {
 		workerStatus = service.Label()
 	}
 	mobileRow(c, "Shioji Worker", "", workerStatus, terminalSymbol, func() { a.openWorker(parent) })
-	agentStatus := readinessName(a.model.Readiness.State)
-	if phase == app.ConnectionWorkerUnavailable {
-		agentStatus = "不可用"
-	} else if a.agentSetupNeedsPreparation() {
-		agentStatus = "执行服务需要更新"
-	} else if a.agentReadinessPending() && (a.model.Connected || a.controller != nil && isMobileTransientPhase(phase)) {
-		agentStatus = "正在检查"
-	}
-	mobileRow(c, "远程 Agent", "", agentStatus, terminalSymbol, func() {
-		if a.agentSetupNeedsPreparation() {
-			a.openWorker(parent)
-			return
+	if a.model.WorkerMinor >= protocol.AgentProfileMinor {
+		mobileRow(c.Key("device-profiles"), "Profile", "", "", mobileHarnessSymbol("profile-sliders"), func() {
+			a.openRemoteAgents(parent)
+		})
+	} else {
+		agentStatus := readinessName(a.model.Readiness.State)
+		if phase == app.ConnectionWorkerUnavailable {
+			agentStatus = "不可用"
+		} else if a.agentSetupNeedsPreparation() {
+			agentStatus = "执行服务需要更新"
+		} else if a.agentReadinessPending() && (a.model.Connected || a.controller != nil && isMobileTransientPhase(phase)) {
+			agentStatus = "正在检查"
 		}
-		a.openRemoteAgents(parent)
-	})
+		mobileRow(c, "远程 Agent", "", agentStatus, terminalSymbol, func() {
+			if a.agentSetupNeedsPreparation() {
+				a.openWorker(parent)
+				return
+			}
+			a.openRemoteAgents(parent)
+		})
+	}
 	if a.model.WorkerMinor >= protocol.OrchestrationMinor {
 		mobileRow(c, "Team Skills", "", "", layersSymbol, func() {
 			a.openDeviceTeamSkills(parent)
@@ -587,7 +593,11 @@ func (a *mobileApp) openRemoteAgents(parent *mygo.Window) {
 				return nil
 			}))
 	}
-	w = a.page("远程 Agent", func(c *ui.Context) {
+	title := "远程 Agent"
+	if a.model.WorkerMinor >= protocol.AgentProfileMinor {
+		title = "Profile"
+	}
+	w = a.page(title, func(c *ui.Context) {
 		m := a.model
 		if w != nil && !a.preview && !req.busy && m.Connected && m.ConnectionEpoch != "" && requestedEpoch != m.ConnectionEpoch {
 			load()
