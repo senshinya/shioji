@@ -21,6 +21,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 	"shioji/internal/portforward"
@@ -191,6 +192,7 @@ type mobileApp struct {
 	goalOperations          map[app.WorkKey]*mobileGoalOperation
 	goalEntranceSession     app.WorkKey
 	newSessionSend          *mobileFirstSubmission
+	asyncAnswers            conversationui.AsyncAnswers
 	promotedDraftSession    string
 	promotedDraftOperation  string
 	review                  *reviewState
@@ -1303,6 +1305,9 @@ func (a *mobileApp) deliverInputWithArrival(in domain.Submission, method string,
 			}
 			m.SubmissionError(in, err)
 		} else {
+			if in.QuestionReply != nil {
+				a.asyncAnswers.Receipt(operation)
+			}
 			m.Accepted(in, operation)
 			if arrival != nil {
 				arrival.confirmed = operation.State == domain.OperationConfirmed

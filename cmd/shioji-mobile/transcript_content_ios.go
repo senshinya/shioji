@@ -224,9 +224,11 @@ func (a *mobileApp) transcriptUserBubble(parent *mygo.Window, session domain.Ses
 			ui.LiveOpacity(0.78),
 		)
 	}
-	if motion != nil && motion.bubbleActive(item.ID) {
+	switch {
+	case a.asyncAnswers.Bubble(bubble, item, mobilePalette.inset, 18):
+	case motion != nil && motion.bubbleActive(item.ID):
 		motion.bubble(bubble, item.ID)
-	} else if morphing {
+	case morphing:
 		bubble.Style(mobileHistoryBubbleMotion)
 	}
 	bubble.Children(func() {

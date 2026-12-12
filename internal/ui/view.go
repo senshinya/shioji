@@ -192,6 +192,7 @@ type View struct {
 	toolsAnimating                                                                                                  bool
 	homeSend                                                                                                        *homeSendPresentation
 	previousSends                                                                                                   []presentedSend
+	asyncAnswers                                                                                                    conversationui.AsyncAnswers
 	sent                                                                                                            *sentMessageMotion
 	sessionEntry                                                                                                    *sessionEntryMotion
 	composerHadFocus                                                                                                bool
@@ -2889,11 +2890,15 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			v.refreshConversationFind()
 
 			detail := v.homeSendDetail(v.stoppingReplyDetail(m.Details[sid]))
+			var answerMotion bool
+			if detail.Session.ID == sid {
+				detail.Items, answerMotion = v.asyncAnswers.Project(c, m, detail)
+			}
 			detail.Items = v.projectQueuedSends(detail.Items)
 			v.prefetchSessionArtideckMeta(sid, detail.Items)
 
 			reopening := m.FoldToolHistory[sid]
-			if !v.reduceMotion && !reopening && v.historyExit == nil {
+			if !v.reduceMotion && !reopening && v.historyExit == nil && !answerMotion {
 				state.SetFollowAnimation(&conversationFollowAnimation)
 			} else {
 				state.ClearFollowAnimation()
@@ -2958,6 +2963,17 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				state.SetReveals(nil)
 			}
 			v.historySuffixReveals(state, rows)
+			if answerMotion {
+				var reveals []n.ListReveal
+				if state.reveals != nil {
+					reveals = append(reveals, state.reveals.Peek()...)
+				}
+				for i, row := range rows {
+					reveals = v.asyncAnswers.ReserveRow(c, reveals, i+1, row.item)
+				}
+				slices.SortFunc(reveals, func(a, b n.ListReveal) int { return a.First - b.First })
+				state.SetReveals(reveals)
+			}
 			if state.reveals != nil && len(state.reveals.Peek()) != 0 {
 				state.ClearFollowAnimation()
 			}

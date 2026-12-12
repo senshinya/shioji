@@ -359,8 +359,11 @@ func (v *View) questionValues(r domain.PendingRequest, q domain.Question) []stri
 }
 
 func (v *View) questionField(t *n.Theme, r domain.PendingRequest, q domain.Question, expanded func() bool) {
-	sig := v.signals()
-	key := requestKey(r, q.ID)
+	v.questionPrompt(t, q)
+	v.questionChoices(t, r, q, expanded, nil)
+}
+
+func (v *View) questionPrompt(t *n.Theme, q domain.Question) {
 	if q.Header != "" {
 		n.Text(q.Header).Key("header").Style(
 			style.AlignSelf(style.Start),
@@ -375,6 +378,11 @@ func (v *View) questionField(t *n.Theme, r domain.PendingRequest, q domain.Quest
 		)
 	}
 	n.Text(q.Text).Style(style.FontSize(13), style.FixedLineHeight(20))
+}
+
+func (v *View) questionChoices(t *n.Theme, r domain.PendingRequest, q domain.Question, expanded func() bool, answerSurface func(string, n.Element)) {
+	sig := v.signals()
+	key := requestKey(r, q.ID)
 	if q.Secret {
 		binding := textBinding(v.secretBindings, key, v.secretAnswers[key])
 		secretSig := v.stringSignal("req-secret:"+key, &binding.Text)
@@ -400,11 +408,21 @@ func (v *View) questionField(t *n.Theme, r domain.PendingRequest, q domain.Quest
 				n.Watch(sig.requestsRev.Get, func(_, _ uint64) {
 					checkedSig.Set(containsSelection(v.requestSelection(r, q.ID, nil), option.Label))
 				})
-				controlFeedback(requestCheckbox(t, checkedSig, option.Label).Tooltip(option.Description), 4).Key("multi:" + option.Label).OnChange(func() {
+				choice := controlFeedback(requestCheckbox(t, checkedSig, option.Label).Tooltip(option.Description), 4).Key("multi:" + option.Label).OnChange(func() {
 					selectedValues := toggleSelection(v.requestSelection(r, q.ID, nil), option.Label, checkedSig.Peek())
 					v.saveRequestSelection(r, q.ID, selectedValues)
 					v.bump(sig.requestsRev)
 				})
+				if answerSurface != nil {
+					if checkedSig.Peek() {
+						answerSurface(option.Label, choice)
+					}
+					n.Watch(checkedSig.Get, func(on, _ bool) {
+						if on {
+							answerSurface(option.Label, choice)
+						}
+					})
+				}
 				if option.Description != "" {
 					n.Text(option.Description).Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.Padding(0, 6, 6, requestChoiceTextIndent))
 				}
@@ -460,7 +478,7 @@ func (v *View) questionField(t *n.Theme, r domain.PendingRequest, q domain.Quest
 				if i > 0 {
 					processingPanelDivider(t)
 				}
-				controlFeedback(requestRadio(t, selectedSig, option.Label, option.Label).Tooltip(option.Description), 4).Key("single:" + option.Label).OnChange(func() {
+				choice := controlFeedback(requestRadio(t, selectedSig, option.Label, option.Label).Tooltip(option.Description), 4).Key("single:" + option.Label).OnChange(func() {
 					val := selectedSig.Peek()
 					v.Model.Answers[key] = val
 					v.Model.Answers["source:"+key] = "preset"
@@ -468,6 +486,16 @@ func (v *View) questionField(t *n.Theme, r domain.PendingRequest, q domain.Quest
 					selected.LastModel = val
 					v.bump(sig.requestsRev)
 				})
+				if answerSurface != nil {
+					if selectedSig.Peek() == option.Label {
+						answerSurface(option.Label, choice)
+					}
+					n.Watch(selectedSig.Get, func(val, _ string) {
+						if val == option.Label {
+							answerSurface(option.Label, choice)
+						}
+					})
+				}
 				if option.Description != "" {
 					n.Text(option.Description).Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.Padding(0, 6, 6, requestChoiceTextIndent))
 				}
@@ -531,6 +559,17 @@ func (v *View) questionField(t *n.Theme, r domain.PendingRequest, q domain.Quest
 			style.PlaceholderColor(colorSubtle),
 		).Label("自定义答案")
 		fieldFeedback(input)
+		if answerSurface != nil {
+			trackCustom := func() {
+				if (q.MultiSelect || v.customQuestionActive(key) || len(q.Options) == 0) && strings.TrimSpace(customSig.Peek()) != "" {
+					answerSurface(strings.TrimSpace(customSig.Peek()), input)
+				}
+			}
+			trackCustom()
+			n.Watch(sig.requestsRev.Get, func(_, _ uint64) {
+				trackCustom()
+			})
+		}
 	}
 }
 

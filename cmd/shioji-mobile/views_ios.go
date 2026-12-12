@@ -768,13 +768,17 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			timeline.disclosureVersion++
 		}
 		presentConnected := a.presentationConnected()
+		var answerMotion bool
+		if interactive && preview == nil {
+			detail.Items, answerMotion = a.asyncAnswers.Project(c, a.model, detail)
+		}
 		projection := a.transcriptProjection(session, detail, compaction, timeline, !newer, interactive || preview != nil,
 			!a.preview && preview == nil && historyVisual == nil && !stop.pending() && compaction.action(session) == nil, presentConnected)
 		items, transcript, groups := projection.items, projection.rows, projection.groups
 		liveCompaction := projection.liveCompaction
 		var questionStatuses map[string]string
 		if projection.hasQuestions {
-			questionStatuses = asyncQuestionStatuses(items, a.model, sid, interactive && preview == nil)
+			questionStatuses = a.asyncAnswers.Statuses(items, a.model, sid, interactive && preview == nil)
 		}
 		if preview != nil {
 			if older {
@@ -1412,10 +1416,17 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			return timeline.viewport
 		}
 		reveals := append([]ui.ListReveal(nil), toolReveals...)
+		if answerMotion {
+			for i, row := range transcript {
+				if row.Footer == "" {
+					reveals = a.asyncAnswers.ReserveRow(c, reveals, baseToDisplay[i]+offset, items[row.First])
+				}
+			}
+		}
 		var followAnim *ui.Animation
 		// Measure the cached tail while disconnected or awaiting history, so a
 		// background refresh has a starting position. Item entrances remain live-only.
-		if front && preview == nil && find == nil && initial.caption == "" && !reopening && !reduceMotion && !steer.holding(c.Now()) && timeline.toolStop == nil {
+		if front && preview == nil && find == nil && initial.caption == "" && !reopening && !reduceMotion && !steer.holding(c.Now()) && timeline.toolStop == nil && !answerMotion {
 			followAnim = &conversationui.TranscriptFollowAnimation
 		}
 		sendMotion := initial.motion
@@ -1825,9 +1836,13 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 				} else {
 					it := items[entry.First]
 					isReasoningWithBody := domain.ReasoningSummary(it) && (it.Text != "" || len(it.Parts) != 0 || len(it.Files) != 0 || it.Truncated)
+					asyncInFlight := it.Kind == "user" && it.ReplyTo != "" && a.asyncAnswers.InFlight(it.ID, c.Now(), reduceMotion)
 					mWriteStr(rh, it.ID)
 					mWriteStr(rh, it.Kind)
-					if !isReasoningWithBody {
+					if asyncInFlight {
+						mWriteBool(rh, it.Status == "failed")
+						mWriteBool(rh, true)
+					} else if !isReasoningWithBody {
 						mWriteStr(rh, it.Status)
 					}
 					mWriteStr(rh, it.Name)
@@ -1841,7 +1856,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 					mWriteInt(rh, len(it.Files))
 					mWriteInt(rh, len(it.Attachments))
 					mWriteInt(rh, len(it.Questions))
-					mWriteBool(rh, it.SentAt != nil)
+					if !asyncInFlight {
+						mWriteBool(rh, it.SentAt != nil)
+					}
 					if it.Kind != "assistant" && !isReasoningWithBody {
 						mWriteStr(rh, it.Text)
 					} else if it.Kind == "assistant" {
@@ -1961,7 +1978,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			latestStart:         workStart,
 			latestLive:          workLive,
 			latestPhase:         latestPhase,
-			historyNeedsFrame:   historyNeedsFrame,
+			historyNeedsFrame:   historyNeedsFrame || answerMotion,
 			footerStatus:        footerStatus,
 			footerLive:          footerLive,
 			hasFooterProgress:   hasFooterProgress,
@@ -2571,7 +2588,33 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 											a.refresh()
 										}
 									}
-									userMessageFooter(message, item.SentAt, item.Kind == "user" && item.Status == "failed", edit, canEdit && !restarting, previewTail, sendMotion.actionsOpacity(item.ID))
+									footerOpacity := sendMotion.actionsOpacity(item.ID)
+									var asyncOpacityFn func() float32
+									if preview == nil {
+										if op := a.asyncAnswers.ActionsOpacity(c, item); op < 1 {
+											alphaSig := ui.NewSignal(min(footerOpacity, op))
+											loop := ui.OnFrame(func(f ui.Frame) bool {
+												cur := min(footerOpacity, a.asyncAnswers.ActionsOpacity(c, item))
+												alphaSig.Set(cur)
+												if cur >= 1 {
+													return false
+												}
+												return a.asyncAnswers.InFlight(item.ID, f.Now, ui.Untrack(c.Preferences).ReduceMotion)
+											})
+											if !a.asyncAnswers.InFlight(item.ID, c.Now(), ui.Untrack(c.Preferences).ReduceMotion) {
+												loop.Stop()
+											}
+											ui.Watch(a.transcriptRev(sid).Get, func(_, _ uint64) {
+												cur := min(footerOpacity, a.asyncAnswers.ActionsOpacity(c, item))
+												alphaSig.Set(cur)
+												if cur < 1 && a.asyncAnswers.InFlight(item.ID, c.Now(), ui.Untrack(c.Preferences).ReduceMotion) {
+													loop.Start()
+												}
+											})
+											asyncOpacityFn = alphaSig.Get
+										}
+									}
+									userMessageFooterReactive(message, item.SentAt, item.Kind == "user" && item.Status == "failed", edit, canEdit && !restarting, previewTail, footerOpacity, asyncOpacityFn)
 								}
 								if preview != nil || item.Kind != "user" {
 									render(false)
@@ -3778,12 +3821,20 @@ func copyFooterAction(title, text string) footerAction {
 }
 
 func userMessageFooter(text string, stamp *time.Time, failed bool, edit func(), canEdit, previewTail bool, opacity float32) {
+	userMessageFooterReactive(text, stamp, failed, edit, canEdit, previewTail, opacity, nil)
+}
+
+func userMessageFooterReactive(text string, stamp *time.Time, failed bool, edit func(), canEdit, previewTail bool, opacity float32, opacityFn func() float32) {
 	footer := messageFooter(true).Style(
 		style.Margin(transcriptItemGap, 0, 0),
 		style.Padding(0, transcriptItemGap, 0, (footerActionWidth()-footerIconSize)/2),
 		style.Justify(style.End),
 	)
-	if opacity < 1 {
+	if opacityFn != nil {
+		footer.Style(ui.LiveOpacity(opacityFn)).
+			IgnoreInput(func() bool { return opacityFn() < 1 }).
+			AccessHidden(func() bool { return opacityFn() < 1 })
+	} else if opacity < 1 {
 		footer.Style(ui.LiveOpacity(opacity)).IgnoreInput(true).AccessHidden(true)
 	}
 	footer.Children(func() {

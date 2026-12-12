@@ -274,8 +274,9 @@ func (v *View) historyUserMessage(t *n.Theme, item domain.Item) {
 			if item.Kind == "user" && item.Status == "failed" {
 				bubble.Style(s.BorderWidth(1), s.BorderColor(s.Palette.Danger.Alpha(0.28)), n.LiveOpacity(float32(0.78)))
 			}
+			asyncFlying := !preview && v.asyncAnswers.Bubble(bubble, item, colorUserBubble, 14)
 			surfaceMatch := historyUserSurfaceMatch{view: v, id: item.ID, gen: st.surfaceGen}
-			if v.motionForInput(item.ID) == nil {
+			if !asyncFlying && v.motionForInput(item.ID) == nil {
 				if morphing {
 					bubble.Style(n.Animate(&n.Transition{
 						Animation: n.Animation{Duration: 280 * time.Millisecond, Ease: composerDescentEase},
@@ -304,7 +305,9 @@ func (v *View) historyUserMessage(t *n.Theme, item domain.Item) {
 					})
 				})
 			}
-			v.sentMessageBubble(t, bubble, item)
+			if !asyncFlying {
+				v.sentMessageBubble(t, bubble, item)
+			}
 			v.historyMessageActions(t, item, preview, begin)
 		})
 	})
@@ -313,6 +316,34 @@ func (v *View) historyUserMessage(t *n.Theme, item domain.Item) {
 func (v *View) historyMessageActions(t *n.Theme, item domain.Item, preview bool, begin func(domain.Item)) {
 	c := n.Current()
 	actions := n.Row().Key("user-actions:"+item.ID).Style(s.Gap(messageFooterGap), s.Height(24), s.Align(s.Center)).Unselectable().Label("用户消息操作")
+	if !preview {
+		if op := v.asyncAnswers.ActionsOpacity(c, item); op < 1 {
+			alphaSig := n.NewSignal(op)
+			sid := v.Model.SessionID
+			loop := n.OnFrame(func(f n.Frame) bool {
+				a := v.asyncAnswers.ActionsOpacity(c, item)
+				alphaSig.Set(a)
+				if a >= 1 {
+					return false
+				}
+				return v.asyncAnswers.InFlight(item.ID, f.Now, n.Untrack(c.Preferences).ReduceMotion)
+			})
+			if !v.asyncAnswers.InFlight(item.ID, c.Now(), n.Untrack(c.Preferences).ReduceMotion) {
+				loop.Stop()
+			}
+			n.Watch(v.transcriptRev(sid).Get, func(_, _ uint64) {
+				a := v.asyncAnswers.ActionsOpacity(c, item)
+				alphaSig.Set(a)
+				if a < 1 && v.asyncAnswers.InFlight(item.ID, c.Now(), n.Untrack(c.Preferences).ReduceMotion) {
+					loop.Start()
+				}
+			})
+			actions.Style(
+				s.Invisible(func() bool { return alphaSig.Get() == 0 }),
+				n.LiveOpacity(alphaSig.Get),
+			).IgnoreInput(func() bool { return alphaSig.Get() < 1 })
+		}
+	}
 	if motion := v.motionForInput(item.ID); motion != nil && (motion.queued || motion.steer || motion.fromNotice) && motion.source.W > 0 && !n.Untrack(c.Preferences).ReduceMotion {
 		// The action row stays in flow, but becomes visible only as the
 		// lifted bubble approaches its final position.

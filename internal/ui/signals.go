@@ -380,6 +380,9 @@ func (v *View) hasActiveTranscriptMotion() bool {
 	if v.historyExit != nil && v.historyExit.phase < historyDispatched {
 		return true
 	}
+	if v.asyncAnswers.Active(v.frameTime, v.reduceMotion) {
+		return true
+	}
 	return false
 }
 
@@ -1431,6 +1434,25 @@ func (v *View) hashTranscriptStructure(sid string, d *domain.SessionDetail) uint
 		writeUint64(h, v.Model.CollapsedVersion)
 		writeInt(h, len(v.Model.Collapsed))
 		writeBool(h, v.Model.Collapsed[sid])
+		if len(v.Model.Pending) > 0 {
+			pendingIDs := make([]string, 0, len(v.Model.Pending))
+			for id, in := range v.Model.Pending {
+				if in.SessionID == sid {
+					pendingIDs = append(pendingIDs, id)
+				}
+			}
+			slices.Sort(pendingIDs)
+			writeInt(h, len(pendingIDs))
+			for _, id := range pendingIDs {
+				in := v.Model.Pending[id]
+				writeStr(h, id)
+				writeBool(h, v.Model.UncertainSubmissions[id])
+				writeBool(h, in.QuestionReply != nil)
+				if in.QuestionReply != nil {
+					writeStr(h, in.QuestionReply.QuestionID)
+				}
+			}
+		}
 	}
 	writeBool(h, v.homeSend != nil)
 	if v.homeSend != nil {
