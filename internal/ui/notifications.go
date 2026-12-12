@@ -55,7 +55,7 @@ drained:
 		v.deliverNotifications()
 	}
 	if updated && v.Saver != nil {
-		v.queueState()
+		v.queueStateFrame()
 	}
 }
 

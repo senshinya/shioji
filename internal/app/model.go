@@ -113,6 +113,7 @@ type Model struct {
 	Answers                    map[string]string
 	Pager                      map[string]int
 	Collapsed                  map[string]bool
+	CollapsedVersion           uint64
 	// Transient: each visit starts with its hydrated tool history collapsed.
 	FoldToolHistory      map[string]bool
 	Pending              map[string]domain.Submission

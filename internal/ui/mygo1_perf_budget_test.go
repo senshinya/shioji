@@ -300,3 +300,144 @@ func TestMyGo1TurnUsageUpdateRefreshesReplyFooter(t *testing.T) {
 		t.Fatalf("expected stale input tokens (1.2k) to be replaced, texts=%v", tt.Texts())
 	}
 }
+
+func TestMyGo1SyncIsO1InCollapsedHistorySize(t *testing.T) {
+	m := mygo1BudgetModel(10)
+	for i := range 50000 {
+		m.Collapsed[fmt.Sprintf("tool-group:hist-%05d/item-%05d", i/20, i)] = true
+	}
+	for i := range 5 {
+		sid := m.Snapshot.Sessions[i].ID
+		m.Details[sid] = domain.SessionDetail{
+			Session: m.Snapshot.Sessions[i],
+			Turns:   []domain.Turn{{ID: "t1", Status: domain.ExecutionCompleted}},
+			Items: []domain.Item{
+				{ID: "u1", TurnID: "t1", Kind: "user", Text: "prompt", Final: true, Order: 1},
+				{ID: "a1", TurnID: "t1", Kind: "assistant", Text: "reply", Final: true, Order: 2},
+			},
+		}
+	}
+	v := New(m, nil, "")
+	v.Sync()
+
+	start := time.Now()
+	for range 10 {
+		v.Sync()
+	}
+	elapsed := time.Since(start)
+	t.Logf("10 Sync() calls with 50,000 Collapsed entries across 5 cached sessions: %v", elapsed)
+	if elapsed > 25*time.Millisecond {
+		t.Fatalf("v.Sync() scaled with Model.Collapsed size: 10 calls took %v (want < 25ms)", elapsed)
+	}
+
+	// SetToolDisclosure must still invalidate transcriptRev via CollapsedVersion.
+	revBefore := v.transcriptRev("s").Peek()
+	m.SetToolDisclosure("tool-group:s/g1", app.ToolOpenedBeforeProse)
+	v.Sync()
+	if got := v.transcriptRev("s").Peek(); got <= revBefore {
+		t.Fatalf("expected SetToolDisclosure to bump transcriptRev (before=%d after=%d)", revBefore, got)
+	}
+}
+
+func TestMyGo1FloatingInspectorRailHideShowAnimatesAndExpandKeepsToolbarStable(t *testing.T) {
+	m := mygo1BudgetModel(3)
+	m.Snapshot.Sessions[0].Title = "这是一个很长的测试会话标题用来验证右边栏展开时标题不会闪烁"
+	v := New(m, nil, "")
+	tt := n.NewTester(v.View, 1280, 820)
+	t.Cleanup(tt.Close)
+	v.Sync()
+	tt.Advance(300 * time.Millisecond)
+
+	railStart, ok := tt.Find("检查器悬浮入口")
+	if !ok {
+		t.Fatal("missing floating inspector rail before hide")
+	}
+
+	// 1. Clicking hide must smoothly animate the rail out (not teleport in 1 frame).
+	if err := tt.Click("收起悬浮轨"); err != nil {
+		t.Fatalf("click hide rail: %v", err)
+	}
+	tt.Advance(80 * time.Millisecond)
+	railMid, railMidOK := tt.Find("检查器悬浮入口")
+	edgeMid, edgeMidOK := tt.Find("显示检查器悬浮轨")
+	if !railMidOK || !edgeMidOK {
+		t.Fatalf("expected both rail and edge handle to cross-animate mid-hide (rail=%v edge=%v)", railMidOK, edgeMidOK)
+	}
+	if railMid.X <= railStart.X+2 {
+		t.Fatalf("expected floating rail to slide right during hide animation (startX=%.1f midX=%.1f)", railStart.X, railMid.X)
+	}
+	_ = edgeMid
+
+	tt.Advance(250 * time.Millisecond)
+	if _, stillVisible := tt.Find("检查器悬浮入口"); stillVisible {
+		t.Fatal("expected floating rail to unmount after hide animation settles")
+	}
+
+	// 2. Clicking show must smoothly animate the rail back in.
+	if err := tt.Click("显示检查器悬浮轨"); err != nil {
+		t.Fatalf("click show rail: %v", err)
+	}
+	tt.Advance(80 * time.Millisecond)
+	railBackMid, railBackMidOK := tt.Find("检查器悬浮入口")
+	if !railBackMidOK || railBackMid.X <= railStart.X+2 {
+		t.Fatalf("expected floating rail to slide back from right during show animation (ok=%v startX=%.1f midX=%.1f)", railBackMidOK, railStart.X, railBackMid.X)
+	}
+	tt.Advance(250 * time.Millisecond)
+	railBackEnd, ok := tt.Find("检查器悬浮入口")
+	if !ok || railBackEnd.X < railStart.X-1 || railBackEnd.X > railStart.X+1 {
+		t.Fatalf("expected floating rail to settle back at original X (ok=%v startX=%.1f endX=%.1f)", ok, railStart.X, railBackEnd.X)
+	}
+
+	// 3. Expanding the right sidebar must NOT bump headerRev, must keep the
+	// toolbar title strictly inside its heading container (no overflow/flicker),
+	// and must settle with FrameRequested()==false.
+	d := m.Details["s"]
+	d.Turns[0].Status = domain.ExecutionCompleted
+	d.Items[1].Final = true
+	m.Details["s"] = d
+	m.Snapshot.Sessions[0].Title = "开一个新分支做 mygo 升级 1.0.0，迁移指南和完整功能回归验证并且包含较长的会话标题"
+	m.Snapshot.Sessions[0].GitBranch = "deps/mygo-v1.0.0"
+	v.Sync()
+	tt.Resize(1240, 820)
+	tt.Advance(300 * time.Millisecond)
+
+	findToolbarTitle := func() (n.Rect, bool) {
+		for _, node := range tt.Access().Nodes {
+			if node.Label == m.Snapshot.Sessions[0].Title && node.Bounds.X > 250 {
+				return n.Rect{
+					X: float32(node.Bounds.X),
+					Y: float32(node.Bounds.Y),
+					W: float32(node.Bounds.W),
+					H: float32(node.Bounds.H),
+				}, true
+			}
+		}
+		return n.Rect{}, false
+	}
+
+	headerRevBefore := v.signals().headerRev.Peek()
+	if err := tt.Click("更改"); err != nil {
+		t.Fatalf("click inspector changes tab on rail: %v", err)
+	}
+	if got := v.signals().headerRev.Peek(); got != headerRevBefore {
+		t.Fatalf("expanding right inspector must not bump headerRev (before=%d after=%d)", headerRevBefore, got)
+	}
+	for i := range 25 {
+		tt.Frame()
+		heading, okH := tt.Find("会话名称")
+		titleRect, okT := findToolbarTitle()
+		if !okH || !okT {
+			t.Fatalf("frame %d: missing heading (%v) or toolbar title (%v)", i, okH, okT)
+		}
+		if titleRect.X+titleRect.W > heading.X+heading.W+1 {
+			t.Fatalf("frame %d: toolbar title [%.1f..%.1f] overflowed heading [%.1f..%.1f]",
+				i, titleRect.X, titleRect.X+titleRect.W, heading.X, heading.X+heading.W)
+		}
+	}
+	if tt.FrameRequested() {
+		t.Fatal("expected FrameRequested()==false after right sidebar expansion settled")
+	}
+	if got := v.signals().headerRev.Peek(); got != headerRevBefore {
+		t.Fatalf("headerRev bumped during right inspector expansion (before=%d after=%d)", headerRevBefore, got)
+	}
+}

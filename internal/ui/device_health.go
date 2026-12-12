@@ -56,10 +56,10 @@ func (v *View) changeKeepAwake(enabled bool) {
 	key, epoch := m.ConnectionID(), m.ConnectionEpoch
 	input := domain.KeepAwakeInput{Enabled: enabled, Revision: m.DeviceHealth.KeepAwake.Revision}
 	u.pending, u.error = &input, ""
-	v.bump(v.signals().devicesRev, v.signals().headerRev)
+	v.bump(v.signals().deviceHealthRev)
 	if !v.do(app.Job{ConnectionID: key, Method: "device.keepAwake", Input: input, Apply: func(model *app.Model, body json.RawMessage, err error) {
 		defer func() {
-			v.bump(v.signals().devicesRev, v.signals().headerRev)
+			v.bump(v.signals().deviceHealthRev)
 			v.Sync()
 		}()
 		currentEpoch := model.ConnectionEpoch
@@ -101,97 +101,188 @@ func (v *View) changeKeepAwake(enabled bool) {
 	}}) {
 		u.pending = nil
 		u.error = "设备操作队列繁忙，请重试"
-		v.bump(v.signals().devicesRev, v.signals().headerRev)
+		v.bump(v.signals().deviceHealthRev)
 	}
 }
 func (v *View) currentDeviceControl(t *n.Theme) {
 	c := n.Current()
 	m := v.Model
-	key := m.ConnectionID()
-	name := m.CurrentDeviceName()
-	presentationConnected := v.currentPresentationConnected()
-	phase := v.currentConnectionPhase()
-	if presentationConnected && !m.Connected {
-		phase = app.ConnectionIdle
-	}
-	status := connectionPhaseLabel(phase)
-	if v.agentCheckPending() {
-		status = "正在检查 Agent"
-	}
-	u := v.powerUI()
-	h := m.DeviceHealth
-	fresh := deviceHealthFresh(m, c.Now())
-	if fresh {
-		if delay := h.ObservedAt.Add(8 * time.Second).Sub(c.Now()); delay > 0 {
-			cancel := c.After(delay, func() {
-				v.bump(v.signals().devicesRev, v.signals().headerRev)
+	sig := v.signals()
+
+	n.DynamicOn(func() string {
+		sig.activeDeviceID.Get()
+		sig.devicesRev.Get()
+		return m.ConnectionID()
+	}, func(key string) {
+		var cancelStale func()
+		var scheduleStale func()
+		scheduleStale = func() {
+			if cancelStale != nil {
+				cancelStale()
+				cancelStale = nil
+			}
+			if !deviceHealthFresh(m, c.Now()) {
+				return
+			}
+			curH := m.DeviceHealth
+			if curH == nil {
+				return
+			}
+			delay := curH.ObservedAt.Add(8 * time.Second).Sub(c.Now())
+			if delay <= 0 {
+				v.bump(sig.deviceHealthRev)
+				return
+			}
+			cancelStale = c.After(delay, func() {
+				cancelStale = nil
+				if !deviceHealthFresh(m, c.Now()) {
+					v.bump(sig.deviceHealthRev)
+					return
+				}
+				scheduleStale()
 			})
-			n.OnCleanup(cancel)
 		}
-	}
-	device := control().Style(s.Height(toolbarActionSize), s.MaxWidth(200), s.MinWidth(0), s.Shrink(1), s.Padding(0, 6, 0, 6), s.Radius(6)).Label("当前设备").Tooltip(name)
-	if status != "" {
-		device.Description(status)
-	}
-	device.Children(func() {
-		n.Row().Style(s.Gap(6), s.Align(s.Baseline)).Children(func() {
-			color := s.Palette.TextMuted
-			if presentationConnected && phase == app.ConnectionIdle {
-				color = s.Palette.Success
-			} else if phase == app.ConnectionWorkerUnavailable {
-				color = s.Palette.Warning
-			}
-			font := n.Font{Family: t.Font, Size: 11, Weight: 400}
-			statusDotSize(name, font, color, 4, false).Label("设备连接指示")
-			inlineIconText(v.deviceGlyph(key), name, font, 14, 6, s.Palette.TextMuted).Style(s.MinWidth(0), s.Shrink(1), s.Ellipsis("…"))
-			if status != "" && (v.connectionBlocker() == "" || phase == app.ConnectionWorkerUnavailable) {
-				n.Text(status).Style(s.SingleLine(true), s.NoShrink(true), s.FontSize(11), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
-			}
-			inlineSymbol(chevron, name, font, 12, s.Palette.TextMuted)
+		scheduleStale()
+		n.Watch(func() uint64 { return sig.deviceHealthRev.Get() }, func(_, _ uint64) {
+			scheduleStale()
 		})
-	})
-	open := v.menuOpenSignal("device-panel:" + key)
-	trackPopupOpen(open)
-	device.OnClick(func() {
-		open.Set(!open.Peek())
-	})
-	known := fresh && !u.checking && h.KeepAwake.Available
-	on := known && h.KeepAwake.Enabled
-	pending := u.pending != nil
-	if pending {
-		on = !u.pending.Enabled
-	}
-	quickAttrs := []s.Attr{s.Width(toolbarActionSize), s.Height(toolbarActionSize), s.Radius(6), s.TextColor(s.Palette.TextMuted)}
-	if on {
-		quickAttrs = append(quickAttrs, s.Background(s.Palette.SurfacePressed))
-	}
-	quick := control().Style(quickAttrs...).Label("保持设备唤醒").
-		Tooltip("保持设备唤醒").Disabled(v.Controller == nil || !known || pending || u.checking)
-	quick.Children(func() {
-		if pending {
-			serviceSpinner("正在更新", n.Font{Family: t.Font, Size: 11}, s.Palette.TextMuted)
-		} else {
-			n.Icon(coffeeIcon).Key("coffee").Style(s.Width(16), s.Height(16))
+		n.OnCleanup(func() {
+			if cancelStale != nil {
+				cancelStale()
+				cancelStale = nil
+			}
+		})
+
+		deviceStatusFn := func() (string, string, app.ConnectionPhase, bool) {
+			name := m.CurrentDeviceName()
+			presentationConnected := v.currentPresentationConnected()
+			phase := v.currentConnectionPhase()
+			if presentationConnected && !m.Connected {
+				phase = app.ConnectionIdle
+			}
+			status := connectionPhaseLabel(phase)
+			if v.agentCheckPending() {
+				status = "正在检查 Agent"
+			}
+			return name, status, phase, presentationConnected
 		}
-	})
-	if pending {
-		quick.Tooltip("正在更新保持唤醒").Description("正在更新保持唤醒")
-	}
-	if on {
+
+		device := control().Key("current-device:" + key).Style(
+			s.Height(toolbarActionSize), s.MaxWidth(200), s.MinWidth(0), s.Shrink(1), s.Padding(0, 6, 0, 6), s.Radius(6),
+		).Label("当前设备").Tooltip(func() string {
+			sig.devicesRev.Get()
+			sig.headerRev.Get()
+			return m.CurrentDeviceName()
+		}).Description(func() string {
+			sig.devicesRev.Get()
+			sig.headerRev.Get()
+			_, status, _, _ := deviceStatusFn()
+			return status
+		})
+		device.Children(func() {
+			n.Dynamic(func() {
+				sig.devicesRev.Get()
+				sig.headerRev.Get()
+				theme := c.Theme()
+				name, status, phase, presentationConnected := deviceStatusFn()
+				n.Row().Style(s.Gap(6), s.Align(s.Baseline)).Children(func() {
+					color := s.Palette.TextMuted
+					if presentationConnected && phase == app.ConnectionIdle {
+						color = s.Palette.Success
+					} else if phase == app.ConnectionWorkerUnavailable {
+						color = s.Palette.Warning
+					}
+					font := n.Font{Family: theme.Font, Size: 11, Weight: 400}
+					statusDotSize(name, font, color, 4, false).Label("设备连接指示")
+					inlineIconText(v.deviceGlyph(key), name, font, 14, 6, s.Palette.TextMuted).Style(s.MinWidth(0), s.Shrink(1), s.Ellipsis("…"))
+					if status != "" && (v.connectionBlocker() == "" || phase == app.ConnectionWorkerUnavailable) {
+						n.Text(status).Style(s.SingleLine(true), s.NoShrink(true), s.FontSize(11), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
+					}
+					inlineSymbol(chevron, name, font, 12, s.Palette.TextMuted)
+				})
+			})
+		})
+		open := v.menuOpenSignal("device-panel:" + key)
+		trackPopupOpen(open)
+		device.OnClick(func() {
+			open.Set(!open.Peek())
+		})
+
+		keepAwakeState := func() (known, on, pending, checking bool) {
+			u := v.powerUI()
+			h := m.DeviceHealth
+			fresh := deviceHealthFresh(m, c.Now())
+			known = fresh && !u.checking && h != nil && h.KeepAwake.Available
+			on = known && h.KeepAwake.Enabled
+			pending = u.pending != nil
+			if pending {
+				on = !u.pending.Enabled
+			}
+			checking = u.checking
+			return known, on, pending, checking
+		}
+		quick := control().Key("keep-awake:" + key).Style(
+			s.Width(toolbarActionSize), s.Height(toolbarActionSize), s.Radius(6), s.TextColor(s.Palette.TextMuted),
+			s.Dynamic(func() s.Attr {
+				sig.deviceHealthRev.Get()
+				_, on, _, _ := keepAwakeState()
+				if on {
+					return s.Background(s.Palette.SurfacePressed)
+				}
+				return s.Of()
+			}),
+		).Label("保持设备唤醒").Tooltip(func() string {
+			sig.deviceHealthRev.Get()
+			_, _, pending, _ := keepAwakeState()
+			if pending {
+				return "正在更新保持唤醒"
+			}
+			return "保持设备唤醒"
+		}).Description(func() string {
+			sig.deviceHealthRev.Get()
+			_, _, pending, _ := keepAwakeState()
+			if pending {
+				return "正在更新保持唤醒"
+			}
+			return ""
+		}).Disabled(func() bool {
+			sig.deviceHealthRev.Get()
+			known, _, pending, checking := keepAwakeState()
+			return v.Controller == nil || !known || pending || checking
+		})
+		quick.Children(func() {
+			n.DynamicOn(func() bool {
+				sig.deviceHealthRev.Get()
+				_, _, pending, _ := keepAwakeState()
+				return pending
+			}, func(pending bool) {
+				if pending {
+					serviceSpinner("正在更新", n.Font{Family: n.Untrack(c.Theme).Font, Size: 11}, s.Palette.TextMuted)
+				} else {
+					n.Icon(coffeeIcon).Key("coffee").Style(s.Width(16), s.Height(16))
+				}
+			})
+		})
 		quick.Draw(func(p *n.Painter, r n.Rect) {
-			p.Fill(n.Rect{X: r.X + r.W/2 - 2, Y: r.Y + r.H - 4, W: 4, H: 2}, p.Theme().TextMuted, 1)
+			_, on, _, _ := keepAwakeState()
+			if on {
+				p.Fill(n.Rect{X: r.X + r.W/2 - 2, Y: r.Y + r.H - 4, W: 4, H: 2}, p.Theme().TextMuted, 1)
+			}
 		})
-	}
-	quick.OnClick(func() {
-		v.changeKeepAwake(!on)
-	})
-	n.PopoverBase(device, open, func(panel n.Element) {
-		informationPopoverSurface(panel, t).Key("device-panel:"+key).
-			Style(s.Width(292), popupMotionStyle()).Label("当前设备状态").Children(func() {
-			n.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
-				n.DynamicOn(func() uint64 {
-					return v.signals().devicesRev.Get() + v.signals().headerRev.Get() + v.signals().tailnetRev.Get()
-				}, func(uint64) {
+		n.Watch(func() uint64 { return sig.deviceHealthRev.Get() }, func(_, _ uint64) {
+			quick.Repaint()
+		})
+		quick.OnClick(func() {
+			_, on, _, _ := keepAwakeState()
+			v.changeKeepAwake(!on)
+		})
+		n.PopoverBase(device, open, func(panel n.Element) {
+			informationPopoverSurface(panel, n.Untrack(c.Theme)).Key("device-panel:"+key).
+				Style(s.Width(292), popupMotionStyle()).Label("当前设备状态").Children(func() {
+				n.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+					n.DynamicOn(func() uint64 {
+						return sig.deviceHealthRev.Get() + sig.devicesRev.Get() + sig.headerRev.Get() + sig.tailnetRev.Get()
+					}, func(uint64) {
 					theme := n.Untrack(c.Theme)
 					curKey := m.ConnectionID()
 					curName := m.CurrentDeviceName()
@@ -326,10 +417,11 @@ func (v *View) currentDeviceControl(t *n.Theme) {
 		})
 	}, n.Placement{Side: n.SideBottom, Align: s.End, Offset: 6})
 
-	n.DynamicOn(func() [2]uint64 {
-		return [2]uint64{v.signals().overlayRev.Get(), v.signals().devicesRev.Get()}
-	}, func(_ [2]uint64) {
-		v.workerUpgradeConfirmation(t, key, v.deviceState(key))
+		n.DynamicOn(func() [2]uint64 {
+			return [2]uint64{sig.overlayRev.Get(), sig.devicesRev.Get()}
+		}, func(_ [2]uint64) {
+			v.workerUpgradeConfirmation(n.Untrack(c.Theme), key, v.deviceState(key))
+		})
 	})
 }
 func deviceHealthRow(t *n.Theme, label, value string) {

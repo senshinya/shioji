@@ -50,8 +50,20 @@ func (m *Model) ToolDisclosure(key string) ToolDisclosure {
 func (m *Model) SetToolDisclosure(key string, state ToolDisclosure) {
 	// The prose boundary is written only when observed; ordinary toggles
 	// must not add a false marker to persisted layout state.
-	m.Collapsed[key] = state.Closed()
+	closed := state.Closed()
+	prevClosed, hadClosed := m.Collapsed[key]
+	changed := !hadClosed || prevClosed != closed
+	m.Collapsed[key] = closed
 	if state.SawProse() || m.Collapsed[key+":prose"] {
-		m.Collapsed[key+":prose"] = state.SawProse()
+		proseKey := key + ":prose"
+		sawProse := state.SawProse()
+		prevProse, hadProse := m.Collapsed[proseKey]
+		if !hadProse || prevProse != sawProse {
+			changed = true
+		}
+		m.Collapsed[proseKey] = sawProse
+	}
+	if changed {
+		m.CollapsedVersion++
 	}
 }

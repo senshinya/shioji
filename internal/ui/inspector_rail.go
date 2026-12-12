@@ -186,58 +186,69 @@ var (
 // During the open/close transition (0.01 < openProgress < 0.99), the capsule
 // shell smoothly dissolves while inspectorMorphOverlay flies each icon smoothly
 // between its vertical rail slot and its horizontal inspector header slot.
-func (v *View) floatingInspectorRail(t *n.Theme, openProgress float32, panelWidth, conversationWidth float32) {
+func (v *View) floatingInspectorRail(openProgressFn, panelWidthFn, conversationWidthFn func() float32) {
 	c := n.Current()
 	id := v.Model.SessionID
 	if id == "" || v.devices || v.workspaceEditor != nil || v.parent != nil {
 		return
 	}
 
-	reduce := c.Preferences().ReduceMotion
-	morphing := !reduce && openProgress > 0.01 && openProgress < 0.99
-	shellVis := float32(1)
-	if openProgress > 0 {
-		shellVis = max(0, 1-openProgress*2.2)
+	reduceFn := func() bool { return c.Preferences().ReduceMotion }
+	morphingFn := func() bool {
+		openProgress := openProgressFn()
+		return !reduceFn() && openProgress > 0 && openProgress < 1
+	}
+	shellVisFn := func() float32 {
+		openProgress := openProgressFn()
+		if openProgress > 0 {
+			return max(0, 1-openProgress*2.2)
+		}
+		return 1
 	}
 
 	hideProgress := n.AnimateTo(func() float32 {
 		v.signals().inspectorRev.Get()
 		// On very narrow windows where the composer reaches the right margin, auto-tuck
 		// the capsule rail to its compact edge handle so it never occludes right-edge buttons.
-		if v.Model.InspectorRailHidden || conversationWidth < 640 {
+		if v.Model.InspectorRailHidden || conversationWidthFn() < 640 {
 			return 1
 		}
 		return 0
 	}, motionAnimation(200*time.Millisecond))
 
-	railShadow := s.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: 0, Color: s.RGBA(0, 0, 0, .065)}
-	if t.Dark {
-		railShadow = s.BoxShadow{X: 0, Y: 3, Blur: 8, Spread: 0, Color: s.RGBA(0, 0, 0, .24)}
+	railShadowFn := func() s.BoxShadow {
+		if c.Theme().Dark {
+			return s.BoxShadow{X: 0, Y: 3, Blur: 8, Spread: 0, Color: s.RGBA(0, 0, 0, .24)}
+		}
+		return s.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: 0, Color: s.RGBA(0, 0, 0, .065)}
 	}
-	radius := 19 - 7*min(1, openProgress*2)
+	radiusFn := func() float32 {
+		return 19 - 7*min(1, openProgressFn()*2)
+	}
 
 	n.Show(func() bool {
-		return shellVis*(1-hideProgress.Get()) > 0.01
+		return shellVisFn()*(1-hideProgress.Get()) > 0.01
 	}, func() {
 		rail := n.Column().Key("inspector-floating-rail").Style(
 			s.Position(s.Absolute), s.Top(floatingRailEdgeInset), s.Right(floatingRailEdgeInset),
 			s.Width(floatingRailWidth), s.Padding(6, 5), s.Gap(3), s.Align(s.Center),
-			s.Radius(radius), s.Background(colorFloatingRailSurface),
+			s.Radius(radiusFn), s.Background(colorFloatingRailSurface),
 			s.BorderWidth(1), s.BorderColor(colorFloatingRailBorder),
-			s.Shadow(railShadow),
-			s.Opacity(func() float32 { return shellVis * (1 - hideProgress.Get()) }),
+			s.Shadow(railShadowFn),
+			s.Opacity(func() float32 { return shellVisFn() * (1 - hideProgress.Get()) }),
 			s.X(func() float32 {
-				if reduce {
+				if reduceFn() {
 					return 0
 				}
 				return 60 * hideProgress.Get()
 			}),
 		).IgnoreInput(func() bool {
-			return shellVis*(1-hideProgress.Get()) < 0.5 || morphing
+			return shellVisFn()*(1-hideProgress.Get()) < 0.5 || morphingFn()
 		}).Label("检查器悬浮入口")
 		rail.Children(func() {
 			n.Dynamic(func() {
 				v.signals().inspectorRev.Get()
+				v.signals().artideckRev.Get()
 				curTheme := c.Theme()
 				views, _ := v.unifiedInspectorViews(id)
 				for _, kind := range views {
@@ -246,10 +257,13 @@ func (v *View) floatingInspectorRail(t *n.Theme, openProgress float32, panelWidt
 					dotColor, hasDot, breathing := v.inspectorTabDot(curTheme, id, kind)
 					btn := control(14).Key("rail-btn:"+kind).Style(
 						s.Width(28), s.Height(28), s.Radius(14), s.TextColor(s.Palette.TextMuted),
+						s.Opacity(func() float32 {
+							if morphingFn() {
+								return 0
+							}
+							return 1
+						}),
 					).Label(label).Tooltip(label)
-					if morphing {
-						btn.Style(s.Opacity(0))
-					}
 					btn.Children(func() {
 						n.Icon(unifiedInspectorIcon(kind)).Style(s.Width(16), s.Height(16)).Role(n.RoleNone)
 						if hasDot {
@@ -282,21 +296,21 @@ func (v *View) floatingInspectorRail(t *n.Theme, openProgress float32, panelWidt
 
 	// Subtle edge restore handle when the floating rail is manually hidden and inspector is closed.
 	n.Show(func() bool {
-		return shellVis*hideProgress.Get() > 0.01
+		return shellVisFn()*hideProgress.Get() > 0.01
 	}, func() {
 		edge := control(7).Key("rail-restore-edge").Style(
 			s.Position(s.Absolute), s.Right(0), s.Top(160), s.Width(16), s.Height(46), s.Radius(7),
 			s.Background(colorFloatingRailSurface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-			s.Opacity(func() float32 { return shellVis * hideProgress.Get() }),
+			s.Opacity(func() float32 { return shellVisFn() * hideProgress.Get() }),
 			s.TextColor(s.Palette.TextMuted),
 			s.X(func() float32 {
-				if reduce {
+				if reduceFn() {
 					return 0
 				}
-				return 16 * (1 - shellVis*hideProgress.Get())
+				return 16 * (1 - shellVisFn()*hideProgress.Get())
 			}),
 		).IgnoreInput(func() bool {
-			return shellVis*hideProgress.Get() < 0.5
+			return shellVisFn()*hideProgress.Get() < 0.5
 		}).Label("显示检查器悬浮轨").Tooltip("显示检查器悬浮轨")
 		edge.Children(func() {
 			n.Icon(railExpandEdgeIcon).Style(s.Width(12), s.Height(12)).Role(n.RoleNone)
@@ -323,9 +337,9 @@ func unifiedInspectorHeaderMetrics(panelWidth float32, tabCount int) (leftPad, t
 // inspectorMorphOverlay renders the shared-element flying icons connecting the
 // vertical floating capsule rail (openProgress=0) directly to the horizontal
 // inspector header tab strip (openProgress=1) with zero jump at either endpoint.
-func (v *View) inspectorMorphOverlay(t *n.Theme, openProgress, windowWidth, panelWidth float32) {
+func (v *View) inspectorMorphOverlay(t *n.Theme, openProgressFn, windowWidthFn, panelWidthFn func() float32) {
 	c := n.Current()
-	if c.Preferences().ReduceMotion || openProgress <= 0.01 || openProgress >= 0.99 || v.Model.InspectorRailHidden {
+	if n.Untrack(c.Preferences).ReduceMotion || v.Model.InspectorRailHidden {
 		return
 	}
 	id := v.Model.SessionID
@@ -333,45 +347,46 @@ func (v *View) inspectorMorphOverlay(t *n.Theme, openProgress, windowWidth, pane
 		return
 	}
 	views, selectedKind := v.unifiedInspectorViews(id)
-	// Smooth cubic ease on top of the linear-to-eased progress for crisp arc choreography.
-	p := openProgress
-	// Exact start (vertical capsule rail) and end (horizontal inspector header) coordinates.
-	leftPad, tabGap, _ := unifiedInspectorHeaderMetrics(panelWidth, len(views))
-	tabPitch := inspectorTabSize + tabGap
-	startX := windowWidth - float32(mainWindowTopInset) - 38 + 5 // right: mainWindowTopInset (8), railW: 38, innerPadX: 5
-	startBaseY := float32(mainWindowTopInset) + 6
-	endBaseX := windowWidth - panelWidth + leftPad
-	endY := float32(mainWindowTopInset)
 
-	layer := n.Box().Key("inspector-morph-overlay").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0)).PassThrough(true).Role(n.RoleNone)
+	layer := n.Box().Key("inspector-morph-overlay").Style(
+		s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+	).PassThrough(true).Role(n.RoleNone)
 	layer.Children(func() {
-		arc := float32(math.Sin(math.Pi * float64(p)))
-		for i, kind := range views {
+		for idx, kind := range views {
+			idx := idx
 			kind := kind
-			x0 := startX
-			y0 := startBaseY + float32(i)*31
-			x1 := endBaseX + float32(i)*tabPitch
-			y1 := endY
-
-			// Stagger horizontal/vertical travel subtly by index so the vertical
-			// stack fans out gracefully into the horizontal tab strip.
-			x := x0 + (x1-x0)*p - arc*float32(i)*2.5
-			y := y0 + (y1-y0)*p - arc*6
-
 			selected := kind == selectedKind
 			dotColor, hasDot, breathing := v.inspectorTabDot(t, id, kind)
-			radius := 14 - 8*p // 14 (circle in capsule) -> 6 (rounded square tab)
 			ink := s.Palette.TextMuted
 			if selected {
 				ink = s.Palette.Text
 			}
 			chip := n.Box().Key("morph-icon:"+kind).Style(
-				s.Position(s.Absolute), s.Left(x), s.Top(y),
+				s.Position(s.Absolute),
+				s.Left(func() s.Length {
+					p := openProgressFn()
+					arc := float32(math.Sin(math.Pi * float64(p)))
+					windowWidth := windowWidthFn()
+					panelWidth := panelWidthFn()
+					leftPad, tabGap, _ := unifiedInspectorHeaderMetrics(panelWidth, len(views))
+					tabPitch := inspectorTabSize + tabGap
+					startX := windowWidth - float32(mainWindowTopInset) - 38 + 5
+					endX := windowWidth - panelWidth + leftPad + float32(idx)*tabPitch
+					return s.Offset(startX + (endX-startX)*p - arc*float32(idx)*2.5)
+				}),
+				s.Top(func() s.Length {
+					p := openProgressFn()
+					arc := float32(math.Sin(math.Pi * float64(p)))
+					startY := float32(mainWindowTopInset) + 6 + float32(idx)*31
+					endY := float32(mainWindowTopInset)
+					return s.Offset(startY + (endY-startY)*p - arc*6)
+				}),
 				s.Width(inspectorTabSize), s.Height(inspectorTabSize),
-				s.Radius(radius), s.Align(s.Center), s.Justify(s.Center),
+				s.Radius(func() float32 { return 14 - 8*openProgressFn() }),
+				s.Align(s.Center), s.Justify(s.Center),
 			).PassThrough(true).Role(n.RoleNone)
 			if selected {
-				chip.Style(s.Background(t.SurfacePressed.Alpha(p)))
+				chip.Style(s.Background(func() s.Color { return c.Theme().SurfacePressed.Alpha(openProgressFn()) }))
 			}
 			chip.Children(func() {
 				n.Icon(unifiedInspectorIcon(kind)).Style(s.Width(16), s.Height(16), s.TextColor(ink)).Role(n.RoleNone)
@@ -428,7 +443,7 @@ func (v *View) unifiedInspector(t *n.Theme, drawer bool, widthFn, limitFn, avail
 
 	morphingFn := func() bool {
 		openProgress := openProgressFn()
-		return !drawer && !c.Preferences().ReduceMotion && !v.Model.InspectorRailHidden && openProgress > 0.01 && openProgress < 0.99
+		return !drawer && !c.Preferences().ReduceMotion && !v.Model.InspectorRailHidden && openProgress > 0 && openProgress < 1
 	}
 	contentOpacityFn := func() float32 {
 		openProgress := openProgressFn()
@@ -503,7 +518,7 @@ func (v *View) unifiedInspector(t *n.Theme, drawer bool, widthFn, limitFn, avail
 				curTheme := c.Theme()
 				views, selectedKind := v.unifiedInspectorViews(id)
 				stageOpen := v.artideckStageOpen(id)
-				leftPad, tabGap, _ := unifiedInspectorHeaderMetrics(widthFn(), len(views))
+				leftPad, _, _ := unifiedInspectorHeaderMetrics(n.Untrack(widthFn), len(views))
 
 				st := dragState.Get()
 				displayViews := views
@@ -533,7 +548,10 @@ func (v *View) unifiedInspector(t *n.Theme, drawer bool, widthFn, limitFn, avail
 
 				tabs := n.TabsBase(selectedIdxSig)
 				tabs.List.Key("unified-tabs").Style(
-					s.Gap(tabGap), s.Shrink(0), s.Align(s.Center),
+					s.Gap(func() float32 {
+						_, tabGap, _ := unifiedInspectorHeaderMetrics(widthFn(), len(views))
+						return tabGap
+					}), s.Shrink(0), s.Align(s.Center),
 					s.Opacity(func() float32 {
 						if morphingFn() {
 							return 0

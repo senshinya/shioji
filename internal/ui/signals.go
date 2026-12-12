@@ -106,6 +106,7 @@ type viewSignals struct {
 
 	// Subpage & domain slice revision signals
 	devicesRev         *n.Signal[uint64]
+	deviceHealthRev    *n.Signal[uint64]
 	tailnetRev         *n.Signal[uint64]
 	skillsRev          *n.Signal[uint64]
 	hooksRev           *n.Signal[uint64]
@@ -158,6 +159,7 @@ type viewSignals struct {
 	lastBranchHash      uint64
 	lastOverlayHash     uint64
 	lastDevicesHash     uint64
+	lastDeviceHealthHash uint64
 	lastTailnetHash     uint64
 	lastSkillsHash      uint64
 	lastHooksHash       uint64
@@ -212,6 +214,7 @@ func newViewSignals() *viewSignals {
 		undoToastRev:  n.NewSignal(uint64(0)),
 
 		devicesRev:         n.NewSignal(uint64(0)),
+		deviceHealthRev:    n.NewSignal(uint64(0)),
 		tailnetRev:         n.NewSignal(uint64(0)),
 		skillsRev:          n.NewSignal(uint64(0)),
 		hooksRev:           n.NewSignal(uint64(0)),
@@ -1046,6 +1049,9 @@ func (v *View) syncBody(s *viewSignals) {
 
 		// 3. Per-session row signals (NEVER bumps sidebarRev on streaming/status change)
 		if v.Model != nil {
+			if !v.Model.FirstRun {
+				v.syncTitleRegenFeedback()
+			}
 			if p := v.runningProgress; p != nil && p.label != p.lastSyncedLabel {
 				p.lastSyncedLabel = p.label
 				rev := p.ensureCaptionRev()
@@ -1090,6 +1096,7 @@ func (v *View) syncBody(s *viewSignals) {
 		bumpIfChanged(&s.lastBranchHash, v.hashBranch(), s.branchRev)
 		bumpIfChanged(&s.lastOverlayHash, v.hashOverlay(), s.overlayRev)
 		bumpIfChanged(&s.lastDevicesHash, v.hashDevices(), s.devicesRev)
+		bumpIfChanged(&s.lastDeviceHealthHash, v.hashDeviceHealth(), s.deviceHealthRev)
 		bumpIfChanged(&s.lastTailnetHash, v.hashTailnet(), s.tailnetRev)
 		bumpIfChanged(&s.lastSkillsHash, v.hashSkills(), s.skillsRev)
 		bumpIfChanged(&s.lastHooksHash, v.hashHooks(), s.hooksRev)
@@ -1421,10 +1428,9 @@ func (v *View) hashTranscriptStructure(sid string, d *domain.SessionDetail) uint
 			writeBool(h, act.Restart)
 		}
 		writeBool(h, v.Model.FoldToolHistory[sid])
-		for _, k := range sortedMapKeys(v.Model.Collapsed) {
-			writeStr(h, k)
-			writeBool(h, v.Model.Collapsed[k])
-		}
+		writeUint64(h, v.Model.CollapsedVersion)
+		writeInt(h, len(v.Model.Collapsed))
+		writeBool(h, v.Model.Collapsed[sid])
 	}
 	writeBool(h, v.homeSend != nil)
 	if v.homeSend != nil {
@@ -1677,8 +1683,6 @@ func (v *View) hashHeader() uint64 {
 		writeStr(h, m.WorkspaceID)
 		writeStr(h, m.SecondarySessionID)
 		writeBool(h, m.FocusSecondary)
-		writeBool(h, m.SidebarCollapsed)
-		writeBool(h, m.Inspectors[m.SessionID])
 		writeBool(h, m.Connected)
 		writeStr(h, string(m.ConnectionPhase))
 		writeInt(h, len(m.DevicePaths))
@@ -1700,23 +1704,6 @@ func (v *View) hashHeader() uint64 {
 				writeStr(h, w.Name)
 				break
 			}
-		}
-		writeBool(h, m.DeviceHealth != nil)
-		if dh := m.DeviceHealth; dh != nil {
-			writeBool(h, dh.KeepAwake.Available)
-			writeBool(h, dh.KeepAwake.Enabled)
-			writeInt64(h, dh.KeepAwake.Revision)
-			writeStr(h, dh.KeepAwake.Error)
-			writeInt64(h, dh.ObservedAt.UnixNano())
-		}
-		if u := v.powerUI(); u != nil {
-			writeBool(h, u.pending != nil)
-			if u.pending != nil {
-				writeBool(h, u.pending.Enabled)
-				writeInt64(h, u.pending.Revision)
-			}
-			writeBool(h, u.checking)
-			writeStr(h, u.error)
 		}
 	}
 	return h.Sum64()
@@ -2107,8 +2094,36 @@ func (v *View) hashDevices() uint64 {
 			}
 		}
 		writeInt(h, len(m.DevicePaths))
-		writeBool(h, m.DeviceHealth != nil)
 		writeInt(h, len(m.PortForwards))
+	}
+	return h.Sum64()
+}
+
+func (v *View) hashDeviceHealth() uint64 {
+	h := fnv.New64a()
+	if m := v.Model; m != nil {
+		writeStr(h, m.ConnectionID())
+		writeBool(h, m.Connected)
+		writeStr(h, string(m.ConnectionPhase))
+		writeInt(h, m.WorkerMinor)
+		writeBool(h, m.DeviceHealth != nil)
+		if dh := m.DeviceHealth; dh != nil {
+			writeInt64(h, dh.ObservedAt.UnixNano())
+			writeInt(h, len(dh.Samples))
+			writeBool(h, dh.KeepAwake.Available)
+			writeBool(h, dh.KeepAwake.Enabled)
+			writeInt64(h, dh.KeepAwake.Revision)
+			writeStr(h, dh.KeepAwake.Error)
+		}
+		if u := v.powerUI(); u != nil {
+			writeBool(h, u.pending != nil)
+			if u.pending != nil {
+				writeBool(h, u.pending.Enabled)
+				writeInt64(h, u.pending.Revision)
+			}
+			writeBool(h, u.checking)
+			writeStr(h, u.error)
+		}
 	}
 	return h.Sum64()
 }

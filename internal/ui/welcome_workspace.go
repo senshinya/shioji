@@ -116,59 +116,72 @@ func (v *View) welcomeWorkspace(t *n.Theme, f *welcomeFlow) {
 			})
 		})
 		setupRow("附加目录", func() {
-			n.DynamicOn(func() any {
-				return [2]any{v.signals().welcomeRev.Get(), dirListRev.Get()}
-			}, func(_ any) {
+			n.For(func() []int {
+				v.signals().welcomeRev.Get()
+				dirListRev.Get()
 				now := c.Now()
+				ids := make([]int, 0, len(f.directories))
 				for i := range f.directories {
 					entry := &f.directories[i]
 					if !entry.removed.IsZero() && now.Sub(entry.removed) >= 240*time.Millisecond {
 						continue
 					}
-					entryID := entry.id
-					initialH := float32(32)
-					if entry.added {
-						initialH = 0
-						entry.added = false
-					} else if !entry.removed.IsZero() {
-						initialH = 0
+					ids = append(ids, entry.id)
+				}
+				return ids
+			}, func(id int) int { return id }, func(entryID int) {
+				var entry *welcomeDirectory
+				for i := range f.directories {
+					if f.directories[i].id == entryID {
+						entry = &f.directories[i]
+						break
 					}
-					targetH := n.NewSignal(initialH)
-					if initialH == 0 && entry.removed.IsZero() {
-						c.Post(func() { targetH.Set(32) })
-					}
-					heightAnim := n.AnimateTo(targetH.Get, motionAnimation(180*time.Millisecond))
-					pathSig := v.stringSignal("welcome-ws-extra:"+owner+":"+strconv.Itoa(entryID), &entry.path)
-					frame := n.Column().Key(entryID).Style(
-						s.Width(s.Fill),
-						s.Overflow(s.Clip),
-						s.Height(heightAnim.Get),
-					)
-					frame.Disabled(func() bool { return targetH.Get() == 0 }).Children(func() {
-						n.Row().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Height(32), s.Gap(8), s.Align(s.Start)).Children(func() {
-							ef := setupField("附加目录路径", pathSig, "文件夹绝对路径", false)
-							ef.OnChange(func() {
-								if f.error != "" {
-									f.error = ""
-									v.bump(v.signals().welcomeRev)
-								}
-							})
-							ef.Disabled(busyFn).Style(s.MinWidth(0), s.Grow(1))
-							choose := iconButton(workspaceIcon, "选择附加目录").Disabled(directoryDisabledFn)
-							choose.OnClick(func() {
-								v.chooseWelcomeDirectory(f, entryID)
-							})
-							iconButton(closeIcon, "移除附加目录").Style(s.MarginEnd(-6)).Disabled(busyFn).OnClick(func() {
-								entry.removed = migrationNow()
+				}
+				if entry == nil {
+					return
+				}
+				initialH := float32(32)
+				if entry.added {
+					initialH = 0
+					entry.added = false
+				} else if !entry.removed.IsZero() {
+					initialH = 0
+				}
+				targetH := n.NewSignal(initialH)
+				if initialH == 0 && entry.removed.IsZero() {
+					c.Post(func() { targetH.Set(32) })
+				}
+				heightAnim := n.AnimateTo(targetH.Get, motionAnimation(180*time.Millisecond))
+				pathSig := v.stringSignal("welcome-ws-extra:"+owner+":"+strconv.Itoa(entryID), &entry.path)
+				frame := n.Column().Key(entryID).Style(
+					s.Width(s.Fill),
+					s.Overflow(s.Clip),
+					s.Height(heightAnim.Get),
+				)
+				frame.Disabled(func() bool { return targetH.Get() == 0 }).Children(func() {
+					n.Row().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Height(32), s.Gap(8), s.Align(s.Start)).Children(func() {
+						ef := setupField("附加目录路径", pathSig, "文件夹绝对路径", false)
+						ef.OnChange(func() {
+							if f.error != "" {
 								f.error = ""
-								targetH.Set(0)
-								c.After(240*time.Millisecond, func() {
-									dirListRev.Set(dirListRev.Peek() + 1)
-								})
+								v.bump(v.signals().welcomeRev)
+							}
+						})
+						ef.Disabled(busyFn).Style(s.MinWidth(0), s.Grow(1))
+						choose := iconButton(workspaceIcon, "选择附加目录").Disabled(directoryDisabledFn)
+						choose.OnClick(func() {
+							v.chooseWelcomeDirectory(f, entryID)
+						})
+						iconButton(closeIcon, "移除附加目录").Style(s.MarginEnd(-6)).Disabled(busyFn).OnClick(func() {
+							entry.removed = migrationNow()
+							f.error = ""
+							targetH.Set(0)
+							c.After(240*time.Millisecond, func() {
+								dirListRev.Set(dirListRev.Peek() + 1)
 							})
 						})
 					})
-				}
+				})
 			})
 			n.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
 				choose := iconButton(plus, "添加文件夹").Tooltip("添加文件夹").Style(s.MarginEnd(-6)).Disabled(directoryDisabledFn)

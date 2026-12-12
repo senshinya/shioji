@@ -364,7 +364,30 @@ func (v *View) conversationOutline(_ *n.Theme, state *transcriptList, rows []tra
 			return h >= 0 && h < len(entries) && previewReady.Get() && !dismissedSig.Get() && !anyPopupOpen()
 		}, func() {
 			n.Overlay(func() {
-				n.DynamicOn(func() int { return hoveredSig.Get() }, func(h int) {
+				initH := hoveredSig.Peek()
+				var initHVal float32
+				if initH >= 0 && initH < len(entries) {
+					entry := entries[initH]
+					if outline.PreviewEntry != entry.ID {
+						outline.PreviewEntry = entry.ID
+						outline.PreviewHeight = outline.PreviewHeights[entry.ID]
+					}
+					initHVal = outline.PreviewHeight
+				}
+				previewHeightSig := n.NewSignal(initHVal)
+				size := c.Size()
+				bounds := state.el.Bounds()
+				_, _, dockHeight, _ := calcGeometry(listSize.Peek())
+				readingTop := bounds.Y + 48 + 8
+				readingBottom := bounds.Y + bounds.H - dockHeight - 8
+
+				targetYFn := func() float32 {
+					anchor := anchorSig.Get()
+					ph := previewHeightSig.Get()
+					return max(readingTop, min(anchor.Y+anchor.H/2-ph/2, readingBottom-ph))
+				}
+				previewY := n.NewAnimated(n.Untrack(targetYFn), motionAnimation(120*time.Millisecond))
+				n.Watch(hoveredSig.Get, func(h, _ int) {
 					if h < 0 || h >= len(entries) {
 						return
 					}
@@ -372,82 +395,79 @@ func (v *View) conversationOutline(_ *n.Theme, state *transcriptList, rows []tra
 					if outline.PreviewEntry != entry.ID {
 						outline.PreviewEntry = entry.ID
 						outline.PreviewHeight = outline.PreviewHeights[entry.ID]
+						previewHeightSig.Set(outline.PreviewHeight)
 					}
-					previewHeightSig := n.NewSignal(outline.PreviewHeight)
-					size := c.Size()
-					bounds := state.el.Bounds()
-					_, _, dockHeight, _ := calcGeometry(listSize.Peek())
-					readingTop := bounds.Y + 48 + 8
-					readingBottom := bounds.Y + bounds.H - dockHeight - 8
+				})
+				type previewPose struct {
+					anchor n.Rect
+					ph     float32
+				}
+				n.Watch(func() previewPose {
+					return previewPose{anchor: anchorSig.Get(), ph: previewHeightSig.Get()}
+				}, func(cur, prev previewPose) {
+					target := max(readingTop, min(cur.anchor.Y+cur.anchor.H/2-cur.ph/2, readingBottom-cur.ph))
+					if prev.ph == 0 && cur.ph > 0 {
+						previewY.Jump(target)
+						return
+					}
+					previewY.Animate(target, motionAnimation(120*time.Millisecond))
+				})
 
-					targetYFn := func() float32 {
-						anchor := anchorSig.Get()
-						ph := previewHeightSig.Get()
-						return max(readingTop, min(anchor.Y+anchor.H/2-ph/2, readingBottom-ph))
+				panel := n.Column().Key("outline-preview-card").Label("对话导航预览").Role(n.RoleTooltip).
+					Style(
+						s.Position(s.Absolute),
+						s.Left(func() s.Length {
+							return s.Offset(min(anchorSig.Get().X+40, size.Get().Width-328))
+						}),
+						s.Top(func() s.Length { return s.Offset(previewY.Get()) }),
+						s.Width(320),
+						s.MaxHeight(max(0, readingBottom-readingTop)),
+						s.Overflow(s.Clip),
+						s.Padding(8),
+						s.Gap(4),
+						s.Radius(12),
+						s.Background(colorRaised),
+						s.BorderWidth(1),
+						s.BorderColor(s.Palette.Border),
+						s.Shadow(s.BoxShadow{X: 0, Y: 4, Blur: 8, Spread: 0, Color: s.RGBA(0, 0, 0, .12)}),
+						s.Enter(s.Opacity(0)),
+						s.Exit(s.Opacity(0)),
+						n.Animate(&n.Transition{
+							Animation:    n.Animation{Duration: 120 * time.Millisecond, Ease: n.EaseOut},
+							ExitDuration: 100 * time.Millisecond,
+							Opacity:      true,
+						}),
+					).
+					PassThrough(true).
+					OverlayShortcut(0, n.KeyEscape, func() {
+						outline.Dismissed = true
+						dismissedSig.Set(true)
+					})
+
+				panelSize := panel.Size()
+				n.Watch(panelSize.Get, func(sz, _ n.Size) {
+					entryID := outline.PreviewEntry
+					if entryID == "" {
+						return
 					}
-					previewY := n.NewAnimated(n.Untrack(targetYFn), motionAnimation(120*time.Millisecond))
-					type previewPose struct {
-						anchor n.Rect
-						ph     float32
+					if sz.Height > 0 {
+						if outline.PreviewHeights == nil {
+							outline.PreviewHeights = map[string]float32{}
+						}
+						outline.PreviewHeights[entryID] = sz.Height
 					}
-					n.Watch(func() previewPose {
-						return previewPose{anchor: anchorSig.Get(), ph: previewHeightSig.Get()}
-					}, func(cur, prev previewPose) {
-						target := max(readingTop, min(cur.anchor.Y+cur.anchor.H/2-cur.ph/2, readingBottom-cur.ph))
-						if prev.ph == 0 && cur.ph > 0 {
-							previewY.Jump(target)
+					if math.Abs(float64(sz.Height-outline.PreviewHeight)) > .1 {
+						outline.PreviewHeight = sz.Height
+						previewHeightSig.Set(sz.Height)
+					}
+				})
+
+				panel.Children(func() {
+					n.DynamicOn(hoveredSig.Get, func(h int) {
+						if h < 0 || h >= len(entries) {
 							return
 						}
-						previewY.Animate(target, motionAnimation(120*time.Millisecond))
-					})
-
-					panel := n.Column().Key("outline-preview-card").Label("对话导航预览").Role(n.RoleTooltip).
-						Style(
-							s.Position(s.Absolute),
-							s.Left(func() s.Length {
-								return s.Offset(min(anchorSig.Get().X+40, size.Get().Width-328))
-							}),
-							s.Top(func() s.Length { return s.Offset(previewY.Get()) }),
-							s.Width(320),
-							s.MaxHeight(max(0, readingBottom-readingTop)),
-							s.Overflow(s.Clip),
-							s.Padding(8),
-							s.Gap(4),
-							s.Radius(12),
-							s.Background(colorRaised),
-							s.BorderWidth(1),
-							s.BorderColor(s.Palette.Border),
-							s.Shadow(s.BoxShadow{X: 0, Y: 4, Blur: 8, Spread: 0, Color: s.RGBA(0, 0, 0, .12)}),
-							s.Enter(s.Opacity(0)),
-							s.Exit(s.Opacity(0)),
-							n.Animate(&n.Transition{
-								Animation:    n.Animation{Duration: 120 * time.Millisecond, Ease: n.EaseOut},
-								ExitDuration: 100 * time.Millisecond,
-								Opacity:      true,
-							}),
-						).
-						PassThrough(true).
-						OverlayShortcut(0, n.KeyEscape, func() {
-							outline.Dismissed = true
-							dismissedSig.Set(true)
-						})
-
-					entryID := entry.ID
-					panelSize := panel.Size()
-					n.Watch(panelSize.Get, func(sz, _ n.Size) {
-						if sz.Height > 0 {
-							if outline.PreviewHeights == nil {
-								outline.PreviewHeights = map[string]float32{}
-							}
-							outline.PreviewHeights[entryID] = sz.Height
-						}
-						if outline.PreviewEntry == entryID && math.Abs(float64(sz.Height-outline.PreviewHeight)) > .1 {
-							outline.PreviewHeight = sz.Height
-							previewHeightSig.Set(sz.Height)
-						}
-					})
-
-					panel.Children(func() {
+						entry := entries[h]
 						prompt := strings.TrimSpace(entry.Prompt)
 						if prompt == "" {
 							prompt = "图片与附件"

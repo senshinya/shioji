@@ -980,7 +980,7 @@ func (v *View) feedbackButton(t *n.Theme) {
 			style.Radius(10),
 			style.BorderWidth(1),
 			style.BorderColor(style.Palette.Border),
-			style.Background(raised(t)),
+			style.Dynamic(func() style.Attr { return style.Background(raised(c.Theme())) }),
 		).Children(func() {
 			n.Row().Style(style.Width(style.Fill), style.Height(28), style.PaddingStart(8), style.Align(style.Center)).Children(func() {
 				n.Text("最近消息").Style(style.FontSize(13), style.FixedLineHeight(20), style.Grow(1))

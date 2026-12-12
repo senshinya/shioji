@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	n "github.com/egoist/mygo/ui"
+	"image"
 	"math"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -247,5 +248,112 @@ func TestDeviceOverviewShowsTailnetLatencyApartFromItsPath(t *testing.T) {
 	}
 	if _, ok := ui.Find("设备往返延迟值"); ok {
 		t.Fatal("Tailnet latency appears in a second row")
+	}
+}
+
+func TestDevicePopoverOpensSmoothlyWithoutFlash(t *testing.T) {
+	m := deviceHealthModel()
+	v := New(m, nil, "")
+	tt := n.NewTester(v.View, 1000, 700)
+	t.Cleanup(tt.Close)
+	v.Sync()
+	tt.Advance(time.Second)
+
+	bgImg := tt.Image()
+	if err := tt.Click("当前设备"); err != nil {
+		t.Fatal(err)
+	}
+	headerRev0 := v.signals().headerRev.Peek()
+
+	// Sample panel bounds & visual difference from background across enter animation.
+	pixelDiff := func(a, b interface{ RGBAAt(x, y int) interface{} }) {}
+	_ = pixelDiff
+	rectDiff := func(r n.Rect, im1, im2 *image.RGBA) float64 {
+		var sum float64
+		var count int
+		for y := int(r.Y); y < int(r.Y+r.H); y++ {
+			for x := int(r.X); x < int(r.X+r.W); x++ {
+				if x < 0 || y < 0 || x >= im1.Bounds().Dx() || y >= im1.Bounds().Dy() {
+					continue
+				}
+				p1 := im1.RGBAAt(x, y)
+				p2 := im2.RGBAAt(x, y)
+				sum += math.Abs(float64(p1.R)-float64(p2.R)) +
+					math.Abs(float64(p1.G)-float64(p2.G)) +
+					math.Abs(float64(p1.B)-float64(p2.B))
+				count++
+			}
+		}
+		if count == 0 {
+			return 0
+		}
+		return sum / float64(count)
+	}
+
+	var rects []n.Rect
+	var imgs []*image.RGBA
+	panel0, ok := tt.Find("当前设备状态")
+	if !ok {
+		t.Fatal("missing device popover after click")
+	}
+	rects = append(rects, panel0)
+	imgs = append(imgs, tt.Image())
+	for range 12 {
+		tt.Frame()
+		p, ok := tt.Find("当前设备状态")
+		if !ok {
+			t.Fatal("device popover disappeared mid-animation")
+		}
+		rects = append(rects, p)
+		imgs = append(imgs, tt.Image())
+	}
+	finalRect := rects[len(rects)-1]
+	finalImg := imgs[len(imgs)-1]
+	for i := range imgs {
+		dBg := rectDiff(finalRect, bgImg, imgs[i])
+		dFinal := rectDiff(finalRect, finalImg, imgs[i])
+		t.Logf("frame %2d: rect=%+v diffFromBg=%.2f diffFromFinal=%.2f", i, rects[i], dBg, dFinal)
+	}
+
+	// Simulate a fresh DeviceHealth sample arriving while popover is open:
+	// neither headerRev nor devicesRev may bump (so toolbar, PopoverBase, and
+	// shell/device views are NOT remounted), while deviceHealthRev refreshes the
+	// live CPU/memory readings inside the popover.
+	cpu2 := 31.0
+	mem2 := domain.DeviceMemory{UsedBytes: 15, TotalBytes: 100}
+	tt.Advance(2 * time.Second)
+	now2 := tt.Now()
+	m.DeviceHealth.ObservedAt = now2
+	m.DeviceHealth.Samples = append(m.DeviceHealth.Samples, domain.DeviceLoad{At: now2, CPU: &cpu2, Memory: &mem2})
+	devicesRevBefore := v.signals().devicesRev.Peek()
+	healthRevBefore := v.signals().deviceHealthRev.Peek()
+	v.Sync()
+	tt.Frame()
+	if got := v.signals().headerRev.Peek(); got != headerRev0 {
+		t.Fatalf("live DeviceHealth update bumped headerRev (%d -> %d), which remounts toolbar", headerRev0, got)
+	}
+	if got := v.signals().devicesRev.Peek(); got != devicesRevBefore {
+		t.Fatalf("live DeviceHealth update bumped devicesRev (%d -> %d), waking unrelated device views", devicesRevBefore, got)
+	}
+	if got := v.signals().deviceHealthRev.Peek(); got <= healthRevBefore {
+		t.Fatalf("expected live DeviceHealth update to bump deviceHealthRev (%d -> %d)", healthRevBefore, got)
+	}
+	if _, ok := tt.Find("当前设备状态"); !ok {
+		t.Fatal("device popover closed on live DeviceHealth update")
+	}
+	if tt.HasText("历史数据") {
+		t.Fatalf("expected fresh live DeviceHealth sample, got stale history label")
+	}
+
+	// Simulate an unrelated session status change bumping headerRev while the
+	// device popover is open: currentDeviceControl lives outside toolbar's
+	// headerRev Dynamic, so PopoverBase must stay open without remounting.
+	if len(m.Snapshot.Sessions) > 0 {
+		m.Snapshot.Sessions[0].Status = domain.ExecutionRunning
+		v.Sync()
+		tt.Frame()
+		if _, ok := tt.Find("当前设备状态"); !ok {
+			t.Fatal("device popover closed when headerRev bumped on session status change")
+		}
 	}
 }

@@ -222,6 +222,7 @@ type View struct {
 	lastState                                                                                                       []byte
 	lastQueueEncode                                                                                                 time.Time
 	stateEncodeDeferred                                                                                             bool
+	stateEncodeScheduled                                                                                            bool
 	Model                                                                                                           *app.Model
 	Controller                                                                                                      *app.Controller
 	StatePath                                                                                                       string
@@ -364,16 +365,20 @@ func (v *View) queueState() {
 	if v.Saver == nil {
 		return
 	}
+	v.stateEncodeScheduled = false
 	v.lastQueueEncode = time.Now()
 	data, err := v.Model.EncodeState()
-	if err == nil && !bytes.Equal(data, v.lastQueued) {
+	if err != nil {
+		return
+	}
+	sameData := len(data) == len(v.lastQueued) && (len(data) == 0 || &data[0] == &v.lastQueued[0])
+	if !sameData && !bytes.Equal(data, v.lastQueued) {
 		v.Saver.Queue(data)
 		v.lastQueued = data
 	}
 }
 
 func (v *View) queueStateFrame() {
-	c := n.TryCurrent()
 	if v.Saver != nil && v.Saver.Debounce() > 0 {
 		if v.toolsAnimating || len(v.toolMotions) > 0 {
 			// Defer JSON state encoding until the short disclosure animation
@@ -384,10 +389,18 @@ func (v *View) queueStateFrame() {
 		if !v.lastQueueEncode.IsZero() {
 			const minInterval = 200 * time.Millisecond
 			if elapsed := time.Since(v.lastQueueEncode); elapsed < minInterval {
-				if c != nil {
-					c.After(minInterval-elapsed, func() {
-						v.queueState()
-					})
+				if !v.stateEncodeScheduled {
+					c := v.uiContext()
+					if c == nil {
+						c = n.TryCurrent()
+					}
+					if c != nil {
+						v.stateEncodeScheduled = true
+						c.After(minInterval-elapsed, func() {
+							v.stateEncodeScheduled = false
+							v.queueState()
+						})
+					}
 				}
 				return
 			}
@@ -1084,6 +1097,19 @@ func (v *View) sessionShell(t *n.Theme, sidebarWidthFn func() float32) {
 		return max(0, availableFn()-animatedColumnWFn())
 	}
 
+	inspectorOwnerKeyFn := func() struct {
+		sid       string
+		secondary bool
+	} {
+		return struct {
+			sid       string
+			secondary bool
+		}{
+			sid:       sig.activeSessionID.Get(),
+			secondary: sig.focusSecondary.Get(),
+		}
+	}
+
 	// Conversation pane (isolated from inspector rebuilds!)
 	n.Show(func() bool {
 		_, inline := limitInlineFn()
@@ -1105,12 +1131,12 @@ func (v *View) sessionShell(t *n.Theme, sidebarWidthFn func() float32) {
 		conversation.Children(func() {
 			v.parallelConversation(t, conversationWidthFn)
 			n.Show(canInspectFn, func() {
-				n.Dynamic(func() {
-					sig.inspectorOpen.Get()
-					sig.inspectorRev.Get()
-					sig.artideckRev.Get()
+				n.DynamicOn(inspectorOwnerKeyFn, func(_ struct {
+					sid       string
+					secondary bool
+				}) {
 					owner := v.focusedView()
-					owner.floatingInspectorRail(c.Theme(), openProgressAnim.Get(), panelWidthFn(), conversationWidthFn())
+					owner.floatingInspectorRail(openProgressAnim.Get, panelWidthFn, conversationWidthFn)
 				})
 			})
 		})
@@ -1120,18 +1146,6 @@ func (v *View) sessionShell(t *n.Theme, sidebarWidthFn func() float32) {
 	limitOnlyFn := func() float32 {
 		limit, _ := limitInlineFn()
 		return limit
-	}
-	inspectorOwnerKeyFn := func() struct {
-		sid       string
-		secondary bool
-	} {
-		return struct {
-			sid       string
-			secondary bool
-		}{
-			sid:       sig.activeSessionID.Get(),
-			secondary: sig.focusSecondary.Get(),
-		}
 	}
 	n.Show(canInspectFn, func() {
 		n.Show(func() bool {
@@ -1176,13 +1190,15 @@ func (v *View) sessionShell(t *n.Theme, sidebarWidthFn func() float32) {
 
 		n.Show(func() bool {
 			_, inline := limitInlineFn()
-			return inline && openProgressAnim.Get() > 0 && openProgressAnim.Get() < 1
+			p := openProgressAnim.Get()
+			return inline && p > 0 && p < 1
 		}, func() {
-			n.Dynamic(func() {
-				sig.inspectorOpen.Get()
-				sig.inspectorRev.Get()
+			n.DynamicOn(inspectorOwnerKeyFn, func(_ struct {
+				sid       string
+				secondary bool
+			}) {
 				owner := v.focusedView()
-				owner.inspectorMorphOverlay(c.Theme(), openProgressAnim.Get(), size.Get().Width, panelWidthFn())
+				owner.inspectorMorphOverlay(n.Untrack(c.Theme), openProgressAnim.Get, func() float32 { return size.Get().Width }, panelWidthFn)
 			})
 		})
 	})
@@ -1336,49 +1352,16 @@ func (v *View) toolbar(t *n.Theme, switchPane func() bool) {
 	).DragWindow().Label("会话工具栏")
 
 	bar.Children(func() {
-		n.Dynamic(func() {
-			sig.headerRev.Get()
-			sig.activeSessionID.Get()
-			sig.activeWorkspaceID.Get()
-			sig.schedulesRev.Get()
-			sig.archivesRev.Get()
+		n.DynamicOn(func() bool {
+			sig.route.Get()
+			sig.devicesRev.Get()
+			return v.devices
+		}, func(isDevices bool) {
 			th := n.Untrack(c.Theme)
 			if t != nil {
 				th = t
 			}
-			titleAnimation := motionAnimation(160 * time.Millisecond)
-
-			if schedules := v.splitRoot().schedules; schedules != nil && schedules.session != "" && schedules.session == m.SessionID {
-				iconButton(conversationBackIcon, "返回定时任务").OnClick(func() {
-					v.splitRoot().openSchedulePage()
-					v.Sync()
-				})
-			}
-			if a := v.splitRoot().archive; a != nil && a.viewing == m.SessionID && m.SessionID != "" {
-				iconButton(conversationBackIcon, "返回已归档").OnClick(func() {
-					v.openArchive()
-					v.Sync()
-				})
-			}
-			var currentSess domain.Session
-			if m.SessionID != "" && !v.devices {
-				for _, s := range m.Snapshot.Sessions {
-					if s.ID == m.SessionID {
-						currentSess = s
-						break
-					}
-				}
-			}
-			parentID, parentTitle, parentDot, parentRunning, isDelegated := v.delegatedParentInfo(th, currentSess)
-			if isDelegated {
-				iconButton(conversationBackIcon, "返回父会话："+parentTitle).OnClick(func() {
-					if parentID != "" {
-						v.Model.SessionID = parentID
-						v.Sync()
-					}
-				})
-			}
-			if v.devices {
+			if isDevices {
 				n.Text("设备").Style(style.FontSize(13), style.Grow(1))
 				add := iconButton(plus, "添加设备")
 				v.choiceMenu(th, "add-device", add, []menuChoice{
@@ -1387,95 +1370,163 @@ func (v *View) toolbar(t *n.Theme, switchPane func() bool) {
 				})
 				return
 			}
-			if m.SessionID != "" {
-				sid := m.SessionID
-				initP := v.sessionEntryProgress(sid, true)
-				entryProg := n.NewSignal(initP)
-				if initP < 1 {
-					n.OnFrame(func(f n.Frame) bool {
-						v.frameTime = f.Now
-						p := v.sessionEntryProgress(sid, true)
-						entryProg.Set(p)
-						return p < 1
+			n.Dynamic(func() {
+				sig.headerRev.Get()
+				sig.activeSessionID.Get()
+				sig.activeWorkspaceID.Get()
+				sig.schedulesRev.Get()
+				sig.archivesRev.Get()
+				th := n.Untrack(c.Theme)
+				if t != nil {
+					th = t
+				}
+				titleAnimation := motionAnimation(160 * time.Millisecond)
+
+				if schedules := v.splitRoot().schedules; schedules != nil && schedules.session != "" && schedules.session == m.SessionID {
+					iconButton(conversationBackIcon, "返回定时任务").OnClick(func() {
+						v.splitRoot().openSchedulePage()
+						v.Sync()
 					})
 				}
-				heading := n.Row().Key("session-heading:" + sid).Style(
-					style.Grow(1), style.MinWidth(0), style.Gap(4), style.Align(style.Center),
-					style.Opacity(entryProg.Get),
-					style.Y(func() float32 { return 4 * (1 - entryProg.Get()) }),
-				).Label("会话名称")
-				heading.Children(func() {
-					if currentSess.ID != "" {
-						v.toolbarWorkspace(th)
-						n.Text("/").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted.Alpha(.5)), style.Margin(0, 2, 0, 2), style.NoShrink(true))
-						if isDelegated {
-							crumbFont := n.Font{Family: th.Font, Size: 13}
-							crumb := control(6).Style(style.Height(26), style.Padding(0, 6, 0, 6), style.Shrink(1), style.MinWidth(0)).Label("返回父会话：" + parentTitle)
-							crumb.Children(func() {
-								n.Row().Style(style.Gap(6), style.Align(style.Center), style.MinWidth(0)).Children(func() {
-									statusDot(parentTitle, crumbFont, parentDot, parentRunning)
-									n.Text(parentTitle).Style(style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(180), style.FontSize(13), style.TextColor(style.Palette.TextMuted)).TooltipTruncated()
+				if a := v.splitRoot().archive; a != nil && a.viewing == m.SessionID && m.SessionID != "" {
+					iconButton(conversationBackIcon, "返回已归档").OnClick(func() {
+						v.openArchive()
+						v.Sync()
+					})
+				}
+				var currentSess domain.Session
+				if m.SessionID != "" && !v.devices {
+					for _, s := range m.Snapshot.Sessions {
+						if s.ID == m.SessionID {
+							currentSess = s
+							break
+						}
+					}
+				}
+				parentID, parentTitle, parentDot, parentRunning, isDelegated := v.delegatedParentInfo(th, currentSess)
+				if isDelegated {
+					iconButton(conversationBackIcon, "返回父会话："+parentTitle).OnClick(func() {
+						if parentID != "" {
+							v.Model.SessionID = parentID
+							v.Sync()
+						}
+					})
+				}
+				if m.SessionID != "" {
+					sid := m.SessionID
+					initP := v.sessionEntryProgress(sid, true)
+					entryProg := n.NewSignal(initP)
+					if initP < 1 {
+						n.OnFrame(func(f n.Frame) bool {
+							v.frameTime = f.Now
+							p := v.sessionEntryProgress(sid, true)
+							entryProg.Set(p)
+							return p < 1
+						})
+					}
+					heading := n.Row().Key("session-heading:" + sid).Style(
+						style.Grow(1), style.MinWidth(0), style.Overflow(style.Clip), style.Gap(4), style.Align(style.Center),
+						style.Opacity(entryProg.Get),
+						style.Y(func() float32 { return 4 * (1 - entryProg.Get()) }),
+					).Label("会话名称")
+					heading.Children(func() {
+						if currentSess.ID != "" {
+							v.toolbarWorkspace(th)
+							n.Text("/").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted.Alpha(.5)), style.Margin(0, 2, 0, 2), style.NoShrink(true))
+							if isDelegated {
+								crumbFont := n.Font{Family: th.Font, Size: 13}
+								crumb := control(6).Style(style.Height(26), style.Padding(0, 6, 0, 6), style.Shrink(1), style.MinWidth(0)).Label("返回父会话：" + parentTitle)
+								crumb.Children(func() {
+									n.Row().Style(style.Gap(6), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+										statusDot(parentTitle, crumbFont, parentDot, parentRunning)
+										n.Text(parentTitle).Style(style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(180), style.FontSize(13), style.TextColor(style.Palette.TextMuted)).TooltipTruncated()
+									})
+								})
+								crumb.OnClick(func() {
+									if parentID != "" {
+										v.Model.SessionID = parentID
+										v.Sync()
+									}
+								})
+								inlineSymbol(chevron, currentSess.Title, crumbFont, 12, style.Palette.TextMuted, -90).Style(style.NoShrink(true))
+							}
+							weight := 400
+							if isDelegated {
+								weight = 500
+							}
+							titleGenerating := v.sessionTitleGenerating(currentSess)
+							rowSig := v.sessionRowSig(currentSess.ID)
+							titleFn := func() string {
+								if s := rowSig.title.Get(); s != "" {
+									return s
+								}
+								return currentSess.Title
+							}
+							titleSizing := n.NewSignal(false)
+							var stopTitleSizing func()
+							n.Watch(titleFn, func(next, prev string) {
+								if next == prev || next == "" || prev == "" {
+									return
+								}
+								if stopTitleSizing != nil {
+									stopTitleSizing()
+								}
+								titleSizing.Set(true)
+								stopTitleSizing = c.After(titleAnimation.Duration+40*time.Millisecond, func() {
+									stopTitleSizing = nil
+									titleSizing.Set(false)
 								})
 							})
-							crumb.OnClick(func() {
-								if parentID != "" {
-									v.Model.SessionID = parentID
-									v.Sync()
+							n.OnCleanup(func() {
+								if stopTitleSizing != nil {
+									stopTitleSizing()
 								}
 							})
-							inlineSymbol(chevron, currentSess.Title, crumbFont, 12, style.Palette.TextMuted, -90).Style(style.NoShrink(true))
-						}
-						weight := 400
-						if isDelegated {
-							weight = 500
-						}
-						titleGenerating := v.sessionTitleGenerating(currentSess)
-						rowSig := v.sessionRowSig(currentSess.ID)
-						titleFn := func() string {
-							if s := rowSig.title.Get(); s != "" {
-								return s
-							}
-							return currentSess.Title
-						}
-						titleTrigger := control(6).Style(
-							style.Height(26),
-							style.Padding(0, 6, 0, 6),
-							style.MinWidth(0),
-							style.Shrink(1),
-							n.Animate(&n.Transition{Animation: n.Animation{Duration: titleAnimation.Duration, Ease: n.EaseOut}, Size: true}),
-						).Label(titleFn).Children(func() {
-							n.Row().Style(style.Gap(4), style.Align(style.Center), style.MinWidth(0)).Children(func() {
-								titleText := n.Text(titleFn).
-									Style(style.SingleLine(true), style.MinWidth(0), style.Shrink(1), style.Ellipsis("…"), style.FontSize(13), style.FontWeight(style.Weight(weight))).
-									ContentTransition(n.ContentTransition{Animation: titleAnimation})
-								if titleGenerating {
-									titleText.Tooltip("正在重新生成标题…")
-									shimmer(titleText, th.TextMuted, th.Text, v.sessionTitleRegenStarted(currentSess.ID))
-									serviceSpinner(currentSess.Title, n.Font{Family: th.Font, Size: 12}, style.Palette.TextMuted).Label("正在重新生成标题")
-								} else {
-									titleText.TooltipTruncated()
-									n.Icon(disclosureDown).Style(style.Width(10), style.Height(10), style.TextColor(style.Palette.TextMuted), style.NoShrink(true)).Role(n.RoleNone)
-								}
+							titleTrigger := control(6).Key("session-title-menu:"+currentSess.ID).Style(
+								style.Height(26),
+								style.Padding(0, 6, 0, 6),
+								style.MinWidth(0),
+								style.Shrink(1),
+								style.Dynamic(func() style.Attr {
+									if titleSizing.Get() {
+										return n.Animate(&n.Transition{Animation: n.Animation{Duration: titleAnimation.Duration, Ease: n.EaseOut}, Size: true})
+									}
+									return style.Of()
+								}),
+							).Label(titleFn).Children(func() {
+								n.Row().Style(style.Gap(4), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+									titleText := n.Text(titleFn).
+										Style(style.SingleLine(true), style.MinWidth(0), style.Shrink(1), style.Ellipsis("…"), style.FontSize(13), style.FontWeight(style.Weight(weight))).
+										ContentTransition(n.ContentTransition{Animation: titleAnimation})
+									if titleGenerating {
+										titleText.Tooltip("正在重新生成标题…")
+										shimmer(titleText, th.TextMuted, th.Text, v.sessionTitleRegenStarted(currentSess.ID))
+										serviceSpinner(currentSess.Title, n.Font{Family: th.Font, Size: 12}, style.Palette.TextMuted).Label("正在重新生成标题")
+									} else {
+										titleText.TooltipTruncated()
+										n.Icon(disclosureDown).Style(style.Width(10), style.Height(10), style.TextColor(style.Palette.TextMuted), style.NoShrink(true)).Role(n.RoleNone)
+									}
+								})
 							})
-						})
-						deviceID := ""
-						for _, w := range m.Snapshot.Workspaces {
-							if w.ID == currentSess.WorkspaceID {
-								deviceID = w.DeviceID
-								break
+							deviceID := ""
+							for _, w := range m.Snapshot.Workspaces {
+								if w.ID == currentSess.WorkspaceID {
+									deviceID = w.DeviceID
+									break
+								}
 							}
+							ref := app.SessionLocation{DeviceID: deviceID, WorkspaceID: currentSess.WorkspaceID, SessionID: currentSess.ID}
+							titleTrigger.Menu(func(menu *n.Menu) { v.sessionMenu(menu, currentSess, ref) })
+							v.toolbarBranchControl(th)
 						}
-						ref := app.SessionLocation{DeviceID: deviceID, WorkspaceID: currentSess.WorkspaceID, SessionID: currentSess.ID}
-						titleTrigger.Menu(func(menu *n.Menu) { v.sessionMenu(menu, currentSess, ref) })
-						v.toolbarBranchControl(th)
-					}
-				})
-			} else {
-				n.Spacer().Style(style.Grow(1))
-			}
-			if isDelegated {
-				v.delegatedToolbarDetach(th, currentSess)
-			}
+					})
+				} else {
+					n.Spacer().Style(style.Grow(1))
+				}
+				if isDelegated {
+					v.delegatedToolbarDetach(th, currentSess)
+				}
+			})
 			v.currentDeviceControl(th)
 			if switchPane != nil {
 				n.Show(switchPane, func() {
