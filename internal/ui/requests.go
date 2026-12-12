@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"net/url"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"slices"
 	"strings"
@@ -89,7 +90,8 @@ func (v *View) requestBody(t *n.Theme, r domain.PendingRequest, question int, ex
 	}
 	switch r.Kind {
 	case "form":
-		for _, f := range r.Fields {
+		for i, f := range r.Fields {
+			f.Title = conversationui.FormFieldTitle(r.Fields, i)
 			v.formField(t, r, f)
 		}
 	case "permissions":

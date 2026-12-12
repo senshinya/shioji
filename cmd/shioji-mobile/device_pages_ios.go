@@ -108,21 +108,27 @@ func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
 			workerStatus = service.Label()
 		}
 		mobileRow("Shioji Worker", "", workerStatus, terminalSymbol, func() { a.openWorker(parent) })
-		agentStatus := readinessName(a.model.Readiness.State)
-		if phase == app.ConnectionWorkerUnavailable {
-			agentStatus = "不可用"
-		} else if a.agentSetupNeedsPreparation() {
-			agentStatus = "执行服务需要更新"
-		} else if a.agentReadinessPending() && (a.model.Connected || a.controller != nil && isMobileTransientPhase(phase)) {
-			agentStatus = "正在检查"
-		}
-		mobileRow("远程 Agent", "", agentStatus, terminalSymbol, func() {
-			if a.agentSetupNeedsPreparation() {
-				a.openWorker(parent)
-				return
+		if a.model.WorkerMinor >= protocol.AgentProfileMinor {
+			mobileRow("Profile", "", "", mobileHarnessSymbol("profile-sliders"), func() {
+				a.openRemoteAgents(parent)
+			}).Key("device-profiles")
+		} else {
+			agentStatus := readinessName(a.model.Readiness.State)
+			if phase == app.ConnectionWorkerUnavailable {
+				agentStatus = "不可用"
+			} else if a.agentSetupNeedsPreparation() {
+				agentStatus = "执行服务需要更新"
+			} else if a.agentReadinessPending() && (a.model.Connected || a.controller != nil && isMobileTransientPhase(phase)) {
+				agentStatus = "正在检查"
 			}
-			a.openRemoteAgents(parent)
-		})
+			mobileRow("远程 Agent", "", agentStatus, terminalSymbol, func() {
+				if a.agentSetupNeedsPreparation() {
+					a.openWorker(parent)
+					return
+				}
+				a.openRemoteAgents(parent)
+			})
+		}
 		if a.model.WorkerMinor >= protocol.OrchestrationMinor {
 			mobileRow("Team Skills", "", "", layersSymbol, func() {
 				a.openDeviceTeamSkills(parent)
@@ -636,7 +642,11 @@ func (a *mobileApp) openRemoteAgents(parent *mygo.Window) {
 			}))
 		bump()
 	}
-	w = a.page("远程 Agent", func() {
+	title := "远程 Agent"
+	if a.model.WorkerMinor >= protocol.AgentProfileMinor {
+		title = "Profile"
+	}
+	w = a.page(title, func() {
 		a.capturePost()
 		maybeLoad := func() {
 			m := a.model

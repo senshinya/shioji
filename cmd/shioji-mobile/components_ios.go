@@ -921,10 +921,18 @@ func formField(title, placeholder string, value *ui.Signal[string]) ui.Element {
 }
 
 func formInput(title, placeholder string, value *ui.Signal[string]) *ui.TextInputElement {
-	input := ui.TextInputBase(value).Placeholder(placeholder)
+	input := formInputBase(title, placeholder, value)
 	input.Style(
 		s.Width(s.Percent(58)),
 		s.MaxWidth(245),
+		s.TextAlign(s.End),
+	)
+	return input
+}
+
+func formInputBase(title, placeholder string, value *ui.Signal[string]) *ui.TextInputElement {
+	input := ui.TextInputBase(value).Placeholder(placeholder)
+	input.Style(
 		s.MinWidth(0),
 		s.MinHeight(mobileTapSize),
 		s.Padding(0, 10, 0, 10),
@@ -933,7 +941,6 @@ func formInput(title, placeholder string, value *ui.Signal[string]) *ui.TextInpu
 		s.TextColor(mobilePalette.ink),
 		s.PlaceholderColor(mobilePalette.secondary),
 		s.FontSize(mobileScaledSize(bodyTextSize)),
-		s.TextAlign(s.End),
 		mobileFieldFocusBorder,
 	).Label(title)
 	return input

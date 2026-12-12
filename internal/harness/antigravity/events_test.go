@@ -207,6 +207,11 @@ func TestAntigravityQuestionFormReturnsTypedAnswersToOriginalCallback(t *testing
 	if request == nil || request.Kind != "form" || request.ItemID != "question-item" || len(request.Fields) != 4 || request.Fields[0].ID != "q1" || request.Fields[2].ID != "q2" {
 		t.Fatalf("unexpected question projection: %+v", request)
 	}
+	for _, field := range []domain.FormField{request.Fields[1], request.Fields[3]} {
+		if field.Title != "其他答案" {
+			t.Errorf("custom answer field repeated the prompt: %q", field.Title)
+		}
+	}
 	answer := domain.Answer{RequestID: request.ID, Revision: request.Revision, Decision: "accept", Answers: map[string][]string{"q2": {"1"}}}
 	if err := r.Respond(answer); err == nil || writes.Len() != 0 {
 		t.Fatalf("incomplete answer left worker: %v / %s", err, writes)

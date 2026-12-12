@@ -1041,8 +1041,9 @@ func requestFields(request domain.PendingRequest, state *requestPanelState) {
 			})
 		})
 	}
-	for _, field := range request.Fields {
+	for i, field := range request.Fields {
 		field := field
+		field.Title = conversationui.FormFieldTitle(request.Fields, i)
 		if field.Description != "" {
 			label(field.Description, 12, mobilePalette.secondary)
 		}
@@ -1085,13 +1086,22 @@ func requestFields(request domain.PendingRequest, state *requestPanelState) {
 		}
 		if len(field.Options) == 0 {
 			textSig := state.textSignal(field.ID)
-			formRow(field.Title, func() {
-				formInput(field.Title, "", textSig).Key("field:" + field.ID).
-					OnChange(func() {
-						state.text[field.ID] = textSig.Peek()
-						delete(state.values, field.ID)
-						state.bump()
-					})
+			ui.Column().Key("field-col:" + field.ID).Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+				label(field.Title, 13, mobilePalette.ink).Key("title:" + field.ID).Style(style.FontWeight(600))
+				input := formInputBase(field.Title, "输入答案", textSig).Key("field:" + field.ID)
+				input.Style(style.Width(style.Fill), style.Background(mobilePalette.canvas))
+				input.OnChange(func() {
+					state.text[field.ID] = textSig.Peek()
+					delete(state.values, field.ID)
+					state.bump()
+				})
+				// Focusing reveals the field before the keyboard shrinks the viewport.
+				c := ui.Current()
+				ui.Watch(func() float32 { return c.SafeArea().Get().Bottom }, func(bottom, prev float32) {
+					if bottom > prev && input.Focused() {
+						input.ScrollIntoView(ui.ScrollIntoViewOptions{})
+					}
+				})
 			})
 			continue
 		}

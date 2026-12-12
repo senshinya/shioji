@@ -677,8 +677,15 @@ func (a *mobileApp) openPreviewBoard(board string) {
 	case "verify":
 		a.previewDeviceName = "Mac mini"
 		a.openHostVerification(a.home, mobileclient.Endpoint{Address: "mac-mini.local:22", User: "shinya", WorkerPath: mobileclient.DefaultWorkerPath})
-	case "device-detail", "device-scroll":
+	case "device-detail", "device-scroll", "device-profile":
 		a.seedArtboardDevices()
+		if board == "device-profile" {
+			a.model.WorkerMinor = protocol.Minor
+			a.model.Readiness.Harnesses = []domain.HarnessInfo{{
+				ID: "codex", Name: "Codex", Icon: "openai", State: domain.RuntimeReady,
+				Configured: true, SystemProfile: true,
+			}}
+		}
 		if board == "device-scroll" {
 			for i := 1; i <= 24; i++ {
 				a.model.Snapshot.Workspaces = append(a.model.Snapshot.Workspaces, domain.Workspace{

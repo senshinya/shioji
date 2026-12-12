@@ -1362,6 +1362,34 @@ final class ShiojiMobileUITests: XCTestCase {
         capture("Accepted answer leaves the composer draft intact", app: app)
     }
 
+    func testDeviceDetailsOpenProfilesDirectly() {
+        XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
+        let app = launch("--preview-board-device-profile")
+        XCTAssertTrue(app.navigationBars["Mac mini"].waitForExistence(timeout: 8))
+        capture("Device details", app: app)
+        let profile = app.buttons["Profile"].firstMatch
+        XCTAssertTrue(profile.waitForExistence(timeout: 5))
+        XCTAssertTrue(profile.isHittable)
+        let worker = app.buttons["Shioji Worker"].firstMatch
+        XCTAssertTrue(worker.exists)
+        XCTAssertLessThan(worker.frame.midY, profile.frame.midY)
+        XCTAssertFalse(app.buttons["远程 Agent"].exists)
+        profile.tap()
+        let page = app.navigationBars["Profile"]
+        XCTAssertTrue(page.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Codex"].firstMatch.exists)
+        capture("Device Profile list", app: app)
+        page.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Mac mini"].waitForExistence(timeout: 8))
+        XCTAssertTrue(profile.isHittable)
+
+        app.terminate()
+        let legacy = launch("--preview-board-device-detail")
+        XCTAssertTrue(legacy.navigationBars["Mac mini"].waitForExistence(timeout: 8))
+        XCTAssertTrue(legacy.buttons["远程 Agent"].firstMatch.exists)
+        XCTAssertFalse(legacy.buttons["Profile"].exists)
+    }
+
     func testDeviceHealthShowsLoadHistory() {
         if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
         let app = launch("--preview-board-device-health")

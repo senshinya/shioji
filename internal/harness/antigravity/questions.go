@@ -172,7 +172,7 @@ func nativeQuestionFields(schema questionSchema) []domain.FormField {
 		}
 		fields = append(fields,
 			domain.FormField{ID: key, Title: title, Type: field.Type, Options: choices},
-			domain.FormField{ID: otherKey, Title: "其他答案 · " + title, Type: "string"},
+			domain.FormField{ID: otherKey, Title: "其他答案", Type: "string"},
 		)
 	}
 	return fields
