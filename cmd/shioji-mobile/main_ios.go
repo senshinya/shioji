@@ -213,6 +213,9 @@ type mobileApp struct {
 	transcriptImages        *mobileImageCache
 	displayAttachmentCaches map[string]*app.AttachmentCache
 	requestReveal           mobileRequestReveal
+	streamItems             map[string]*mobileStreamItemSignals
+	transcriptRevs          map[string]*ui.Signal[uint64]
+	lastTranscriptHash      map[string]uint64
 }
 
 func main() {

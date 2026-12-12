@@ -544,7 +544,7 @@ func (a *mobileApp) padInspectorPane(
 					}
 				}
 				if sid != "" {
-					a.transcriptRev(sid).Get()
+					owner.transcriptRev(sid).Get()
 				}
 				tab := root.padInspectorTab
 				if tab == "" {

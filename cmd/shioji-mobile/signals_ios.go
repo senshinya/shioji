@@ -5,12 +5,14 @@ import (
 	"hash/fnv"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"shioji/internal/app"
 	"shioji/internal/domain"
 )
 
@@ -101,10 +103,8 @@ type mobileSignals struct {
 	padInspectorOpen  *ui.Signal[bool]
 	padInspectorTab   *ui.Signal[string]
 
-	// Per-session & per-item fine-grained signal maps
-	sessionRows    map[string]*mobileSessionRowSignals
-	streamItems    map[string]*mobileStreamItemSignals
-	transcriptRevs map[string]*ui.Signal[uint64]
+	// Per-session fine-grained row signals (keyed by deviceID + sessionID)
+	sessionRows map[string]*mobileSessionRowSignals
 
 	// Two-way pointer-backed form field signals
 	stringFieldSigs map[string]*mobileBoundStringField
@@ -116,8 +116,7 @@ type mobileSignals struct {
 	postFn func(func())
 
 	// Previous fingerprints for selective invalidation in Sync()
-	initialized        bool
-	lastTranscriptHash map[string]uint64
+	initialized      bool
 	lastSessionsHash   uint64
 	lastDevicesHash    uint64
 	lastSettingsHash   uint64
@@ -180,12 +179,9 @@ func newMobileSignals() *mobileSignals {
 		padInspectorOpen:  ui.NewSignal(false),
 		padInspectorTab:   ui.NewSignal(""),
 
-		sessionRows:        map[string]*mobileSessionRowSignals{},
-		streamItems:        map[string]*mobileStreamItemSignals{},
-		transcriptRevs:     map[string]*ui.Signal[uint64]{},
-		stringFieldSigs:    map[string]*mobileBoundStringField{},
-		boolFieldSigs:      map[string]*mobileBoundBoolField{},
-		lastTranscriptHash: map[string]uint64{},
+		sessionRows:     map[string]*mobileSessionRowSignals{},
+		stringFieldSigs: map[string]*mobileBoundStringField{},
+		boolFieldSigs:   map[string]*mobileBoundBoolField{},
 	}
 }
 
@@ -243,25 +239,29 @@ func (a *mobileApp) streamItemSig(key string) *mobileStreamItemSignals {
 }
 
 func (a *mobileApp) streamItemSigSeeded(key, text string, done bool) *mobileStreamItemSignals {
-	sig := a.signals()
-	item := sig.streamItems[key]
+	if a.streamItems == nil {
+		a.streamItems = map[string]*mobileStreamItemSignals{}
+	}
+	item := a.streamItems[key]
 	if item == nil {
 		item = &mobileStreamItemSignals{
 			text:      ui.NewSignal(text),
 			done:      ui.NewSignal(done),
 			updatedAt: ui.NewSignal(time.Time{}),
 		}
-		sig.streamItems[key] = item
+		a.streamItems[key] = item
 	}
 	return item
 }
 
 func (a *mobileApp) transcriptRev(sessionID string) *ui.Signal[uint64] {
-	sig := a.signals()
-	rev := sig.transcriptRevs[sessionID]
+	if a.transcriptRevs == nil {
+		a.transcriptRevs = map[string]*ui.Signal[uint64]{}
+	}
+	rev := a.transcriptRevs[sessionID]
 	if rev == nil {
 		rev = ui.NewSignal(uint64(0))
-		sig.transcriptRevs[sessionID] = rev
+		a.transcriptRevs[sessionID] = rev
 	}
 	return rev
 }
@@ -681,14 +681,18 @@ func isMobileStreamingTextKind(kind string) bool {
 	return kind == "assistant"
 }
 
-func (a *mobileApp) syncTranscriptsLocked(sig *mobileSignals) {
+func (a *mobileApp) syncTranscriptsLocked(_ *mobileSignals) {
 	now := time.Now()
 	for _, dev := range a.activeDevicesForSync() {
 		if dev == nil || dev.model == nil {
 			continue
 		}
 		m := dev.model
+		if dev.lastTranscriptHash == nil {
+			dev.lastTranscriptHash = map[string]uint64{}
+		}
 		seenSIDs := make(map[string]bool, len(m.Details)+2)
+		liveStreamKeys := make(map[string]struct{})
 		syncSID := func(sid string, detail domain.SessionDetail) {
 			if seenSIDs[sid] {
 				return
@@ -701,7 +705,8 @@ func (a *mobileApp) syncTranscriptsLocked(sig *mobileSignals) {
 					continue
 				}
 				key := mobileStreamItemKey(sid, it.ID)
-				itemSig := a.streamItemSig(key)
+				liveStreamKeys[key] = struct{}{}
+				itemSig := dev.streamItemSig(key)
 				if itemSig.text.Peek() != it.Text {
 					itemSig.text.Set(it.Text)
 					itemSig.updatedAt.Set(now)
@@ -709,12 +714,12 @@ func (a *mobileApp) syncTranscriptsLocked(sig *mobileSignals) {
 				itemSig.done.Set(it.Final)
 			}
 
-			// 2. Structural fingerprint excludes streaming Text of assistant items.
+			// 2. Structural fingerprint excludes plain streaming Text of assistant items.
 			h := dev.hashMobileTranscriptStructure(sid, &detail)
-			prev, existed := sig.lastTranscriptHash[sid]
-			sig.lastTranscriptHash[sid] = h
+			prev, existed := dev.lastTranscriptHash[sid]
+			dev.lastTranscriptHash[sid] = h
 			if !existed || prev != h {
-				rev := a.transcriptRev(sid)
+				rev := dev.transcriptRev(sid)
 				rev.Set(rev.Peek() + 1)
 			}
 		}
@@ -730,9 +735,23 @@ func (a *mobileApp) syncTranscriptsLocked(sig *mobileSignals) {
 		for sid := range m.HistoryReads {
 			syncSID(sid, m.Details[sid])
 		}
-		for sid := range sig.transcriptRevs {
+		for sid := range dev.transcriptRevs {
 			if sid != "" {
 				syncSID(sid, m.Details[sid])
+			}
+		}
+		// 3. Evict streaming signal entries whose items were evicted or removed from
+		// this device's history cache so large historical replies are reclaimed.
+		for key, itemSig := range dev.streamItems {
+			if _, ok := liveStreamKeys[key]; !ok {
+				itemSig.text.Set("")
+				itemSig.done.Set(true)
+				delete(dev.streamItems, key)
+			}
+		}
+		for sid := range dev.lastTranscriptHash {
+			if !seenSIDs[sid] {
+				delete(dev.lastTranscriptHash, sid)
 			}
 		}
 	}
@@ -796,19 +815,29 @@ func (a *mobileApp) hashMobileTranscriptStructure(sid string, d *domain.SessionD
 			mWriteStr(h, it.Text)
 		} else {
 			mWriteBool(h, it.Text != "")
+			if strings.Contains(it.Text, "://") {
+				blocks, links, inPlace := a.splitMobileArtideckBlocks(it.Text, it.Final)
+				mWriteBool(h, inPlace)
+				if inPlace {
+					mWriteInt(h, len(blocks))
+					for _, blk := range blocks {
+						mWriteBool(h, blk.Link != nil)
+						if blk.Link != nil {
+							mWriteStr(h, app.ArtideckLinkKey(*blk.Link))
+						}
+					}
+					mWriteStr(h, it.Text)
+				}
+				mWriteInt(h, len(links))
+				for _, lk := range links {
+					mWriteStr(h, app.ArtideckLinkKey(lk))
+				}
+			}
 		}
 	}
 	mWriteInt(h, len(d.Turns))
 	for i := range d.Turns {
-		t := &d.Turns[i]
-		mWriteStr(h, t.ID)
-		mWriteStr(h, string(t.Status))
-		mWriteStr(h, t.Error)
-		mWriteStr(h, t.StopReason)
-		mWriteBool(h, t.Retry != nil)
-		mWriteBool(h, t.Failure != nil)
-		mWriteBool(h, t.UsageLimit != nil)
-		mWriteBool(h, t.DurationMS != nil)
+		mWriteTurnHash(h, &d.Turns[i])
 	}
 	mWriteInt(h, len(d.Requests))
 	for i := range d.Requests {
@@ -1530,6 +1559,66 @@ func mWriteInt64(h interface{ Write([]byte) (int, error) }, v int64) {
 
 func mWriteFloat32(h interface{ Write([]byte) (int, error) }, v float32) {
 	mWriteUint64(h, uint64(math.Float32bits(v)))
+}
+
+func mWriteFloat64(h interface{ Write([]byte) (int, error) }, v float64) {
+	mWriteUint64(h, math.Float64bits(v))
+}
+
+func mWriteOptInt64(h interface{ Write([]byte) (int, error) }, v *int64) {
+	mWriteBool(h, v != nil)
+	if v != nil {
+		mWriteInt64(h, *v)
+	}
+}
+
+func mWriteOptTime(h interface{ Write([]byte) (int, error) }, t *time.Time) {
+	mWriteBool(h, t != nil)
+	if t != nil {
+		mWriteInt64(h, t.UnixNano())
+	}
+}
+
+func mWriteTurnHash(h interface{ Write([]byte) (int, error) }, t *domain.Turn) {
+	mWriteStr(h, t.ID)
+	mWriteStr(h, string(t.Status))
+	mWriteStr(h, t.Error)
+	mWriteStr(h, t.StopReason)
+	mWriteStr(h, t.Presentation)
+	mWriteStr(h, t.HarnessID)
+	mWriteStr(h, t.Model)
+	mWriteInt64(h, t.Order)
+	mWriteOptTime(h, t.StartedAt)
+	mWriteOptTime(h, t.CompletedAt)
+	mWriteOptInt64(h, t.DurationMS)
+	mWriteOptInt64(h, t.InputTokens)
+	mWriteOptInt64(h, t.OutputTokens)
+	mWriteOptInt64(h, t.CachedInputTokens)
+	mWriteOptInt64(h, t.ReasoningOutputTokens)
+	mWriteOptInt64(h, t.CacheWriteTokens)
+	mWriteBool(h, t.CostUSD != nil)
+	if t.CostUSD != nil {
+		mWriteFloat64(h, *t.CostUSD)
+	}
+	mWriteBool(h, t.Retry != nil)
+	if t.Retry != nil {
+		mWriteInt(h, t.Retry.Attempt)
+		mWriteInt(h, t.Retry.MaxAttempts)
+		mWriteInt64(h, t.Retry.DelayMS)
+		mWriteOptTime(h, t.Retry.RetryAt)
+		mWriteStr(h, t.Retry.Reason)
+	}
+	mWriteBool(h, t.Failure != nil)
+	if t.Failure != nil {
+		mWriteStr(h, t.Failure.Class)
+		mWriteStr(h, t.Failure.Code)
+		mWriteStr(h, t.Failure.Detail)
+		mWriteStr(h, t.Failure.VerificationURL)
+	}
+	mWriteBool(h, t.UsageLimit != nil)
+	if t.UsageLimit != nil {
+		mWriteOptTime(h, t.UsageLimit.ResetAt)
+	}
 }
 
 func mWriteUint64(h interface{ Write([]byte) (int, error) }, v uint64) {

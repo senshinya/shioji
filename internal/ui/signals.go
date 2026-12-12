@@ -10,6 +10,7 @@ import (
 	"time"
 
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
 	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
@@ -509,12 +510,24 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 			writeStr(h, p.Label)
 			writeStr(h, p.Text)
 		}
-		_, trailingLinks, hasInPlace := v.splitArtideckReplyBlocks(sid, item.Text, item.Final)
-		writeBool(h, hasInPlace)
-		writeInt(h, len(trailingLinks))
-		if hasInPlace {
-			writeStr(h, item.Text)
-			writeBool(h, item.Final)
+		if strings.Contains(item.Text, "://") {
+			blocks, trailingLinks, hasInPlace := v.splitArtideckReplyBlocks(sid, item.Text, item.Final)
+			writeBool(h, hasInPlace)
+			if hasInPlace {
+				writeInt(h, len(blocks))
+				for _, blk := range blocks {
+					writeBool(h, blk.Link != nil)
+					if blk.Link != nil {
+						writeStr(h, app.ArtideckLinkKey(*blk.Link))
+					}
+				}
+				writeStr(h, item.Text)
+				writeBool(h, item.Final)
+			}
+			writeInt(h, len(trailingLinks))
+			for _, lk := range trailingLinks {
+				writeStr(h, app.ArtideckLinkKey(lk))
+			}
 		}
 	} else if liveReasoningStream {
 		writeBool(h, true)
@@ -539,19 +552,7 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 	}
 	if entry.footer != "" {
 		turn := turns[entry.footer]
-		writeStr(h, turn.ID)
-		writeStr(h, string(turn.Status))
-		writeStr(h, turn.StopReason)
-		writeBool(h, turn.StartedAt != nil)
-		if turn.StartedAt != nil {
-			writeInt64(h, turn.StartedAt.UnixNano())
-		}
-		writeBool(h, turn.InputTokens != nil)
-		writeBool(h, turn.OutputTokens != nil)
-		writeBool(h, turn.DurationMS != nil)
-		writeBool(h, turn.CompletedAt != nil)
-		writeBool(h, turn.Retry != nil)
-		writeBool(h, turn.Failure != nil)
+		writeTurnHash(h, &turn)
 		writeBool(h, v.stoppingTurn(turn.ID))
 		writeBool(h, v.currentPresentationConnected())
 		writeStr(h, v.runningGroup)
@@ -1189,7 +1190,10 @@ func isStreamingTextKind(kind string) bool {
 func (v *View) syncTranscriptsLocked(s *viewSignals) {
 	m := v.Model
 	now := time.Now()
+	liveStreamKeys := make(map[string]struct{})
+	seenSIDs := make(map[string]bool, len(m.Details)+1)
 	syncOne := func(sid string, detail *domain.SessionDetail) {
+		seenSIDs[sid] = true
 		if detail != nil {
 			frozen := v.stoppingReplyDetail(*detail)
 			detail = &frozen
@@ -1198,6 +1202,7 @@ func (v *View) syncTranscriptsLocked(s *viewSignals) {
 				it := &detail.Items[i]
 				if isStreamingTextKind(it.Kind) {
 					key := streamItemKey(sid, it.ID)
+					liveStreamKeys[key] = struct{}{}
 					sig := v.streamItemSig(key)
 					prevText := sig.text.Peek()
 					grew := prevText != "" && it.Text != prevText && len(it.Text) > len(prevText) && strings.HasPrefix(it.Text, prevText)
@@ -1233,6 +1238,7 @@ func (v *View) syncTranscriptsLocked(s *viewSignals) {
 					}
 				} else if domain.ReasoningSummary(*it) {
 					key := streamItemKey(sid, it.ID)
+					liveStreamKeys[key] = struct{}{}
 					sig := v.streamItemSig(key)
 					rt := conversationui.ReasoningSummaryText(*it)
 					if sig.text.Peek() != rt {
@@ -1263,6 +1269,20 @@ func (v *View) syncTranscriptsLocked(s *viewSignals) {
 	}
 	if !seenActive {
 		syncOne(m.SessionID, nil)
+	}
+	// 3. Evict streaming signal entries whose history items were evicted or removed
+	// so large historical replies are not retained indefinitely in signal memory.
+	for key, itemSig := range s.streamItems {
+		if _, ok := liveStreamKeys[key]; !ok {
+			itemSig.text.Set("")
+			itemSig.done.Set(true)
+			delete(s.streamItems, key)
+		}
+	}
+	for sid := range s.lastTranscriptHash {
+		if !seenSIDs[sid] {
+			delete(s.lastTranscriptHash, sid)
+		}
 	}
 }
 
@@ -1335,32 +1355,29 @@ func (v *View) hashTranscriptStructure(sid string, d *domain.SessionDetail) uint
 				}
 			} else {
 				writeBool(h, it.Text != "")
-				if strings.Contains(it.Text, "/artboard/") || strings.Contains(it.Text, "/a/") {
+				if strings.Contains(it.Text, "://") {
 					blocks, links, inPlace := v.splitArtideckReplyBlocks(sid, it.Text, it.Final)
 					writeBool(h, inPlace)
-					writeInt(h, len(blocks))
+					if inPlace {
+						writeInt(h, len(blocks))
+						for _, blk := range blocks {
+							writeBool(h, blk.Link != nil)
+							if blk.Link != nil {
+								writeStr(h, app.ArtideckLinkKey(*blk.Link))
+							}
+						}
+						writeStr(h, it.Text)
+					}
 					writeInt(h, len(links))
+					for _, lk := range links {
+						writeStr(h, app.ArtideckLinkKey(lk))
+					}
 				}
 			}
 		}
 		writeInt(h, len(d.Turns))
 		for i := range d.Turns {
-			t := &d.Turns[i]
-			writeStr(h, t.ID)
-			writeStr(h, string(t.Status))
-			writeStr(h, t.Error)
-			writeStr(h, t.StopReason)
-			writeBool(h, t.StartedAt != nil)
-			if t.StartedAt != nil {
-				writeInt64(h, t.StartedAt.UnixNano())
-			}
-			writeBool(h, t.CompletedAt != nil)
-			writeBool(h, t.InputTokens != nil)
-			writeBool(h, t.OutputTokens != nil)
-			writeBool(h, t.Retry != nil)
-			writeBool(h, t.Failure != nil)
-			writeBool(h, t.UsageLimit != nil)
-			writeBool(h, t.DurationMS != nil)
+			writeTurnHash(h, &d.Turns[i])
 		}
 		writeInt(h, len(d.Requests))
 		for i := range d.Requests {
@@ -2475,6 +2492,66 @@ func writeInt64(h interface{ Write([]byte) (int, error) }, v int64) {
 
 func writeFloat32(h interface{ Write([]byte) (int, error) }, v float32) {
 	writeUint64(h, uint64(math.Float32bits(v)))
+}
+
+func writeFloat64(h interface{ Write([]byte) (int, error) }, v float64) {
+	writeUint64(h, math.Float64bits(v))
+}
+
+func writeOptInt64(h interface{ Write([]byte) (int, error) }, v *int64) {
+	writeBool(h, v != nil)
+	if v != nil {
+		writeInt64(h, *v)
+	}
+}
+
+func writeOptTime(h interface{ Write([]byte) (int, error) }, t *time.Time) {
+	writeBool(h, t != nil)
+	if t != nil {
+		writeInt64(h, t.UnixNano())
+	}
+}
+
+func writeTurnHash(h interface{ Write([]byte) (int, error) }, t *domain.Turn) {
+	writeStr(h, t.ID)
+	writeStr(h, string(t.Status))
+	writeStr(h, t.Error)
+	writeStr(h, t.StopReason)
+	writeStr(h, t.Presentation)
+	writeStr(h, t.HarnessID)
+	writeStr(h, t.Model)
+	writeInt64(h, t.Order)
+	writeOptTime(h, t.StartedAt)
+	writeOptTime(h, t.CompletedAt)
+	writeOptInt64(h, t.DurationMS)
+	writeOptInt64(h, t.InputTokens)
+	writeOptInt64(h, t.OutputTokens)
+	writeOptInt64(h, t.CachedInputTokens)
+	writeOptInt64(h, t.ReasoningOutputTokens)
+	writeOptInt64(h, t.CacheWriteTokens)
+	writeBool(h, t.CostUSD != nil)
+	if t.CostUSD != nil {
+		writeFloat64(h, *t.CostUSD)
+	}
+	writeBool(h, t.Retry != nil)
+	if t.Retry != nil {
+		writeInt(h, t.Retry.Attempt)
+		writeInt(h, t.Retry.MaxAttempts)
+		writeInt64(h, t.Retry.DelayMS)
+		writeOptTime(h, t.Retry.RetryAt)
+		writeStr(h, t.Retry.Reason)
+	}
+	writeBool(h, t.Failure != nil)
+	if t.Failure != nil {
+		writeStr(h, t.Failure.Class)
+		writeStr(h, t.Failure.Code)
+		writeStr(h, t.Failure.Detail)
+		writeStr(h, t.Failure.VerificationURL)
+	}
+	writeBool(h, t.UsageLimit != nil)
+	if t.UsageLimit != nil {
+		writeOptTime(h, t.UsageLimit.ResetAt)
+	}
 }
 
 func writeUint64(h interface{ Write([]byte) (int, error) }, v uint64) {

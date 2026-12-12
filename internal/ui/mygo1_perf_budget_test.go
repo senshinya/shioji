@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -207,5 +208,95 @@ func TestMyGo1HotPathSidebarRowSignalIsolation(t *testing.T) {
 	}
 	if bindings > 60 {
 		t.Fatalf("excessive bindings on 10 single-row title updates: Bindings=%d", bindings)
+	}
+}
+
+func TestMyGo1EvictedHistoryPrunesStreamItemSignalCache(t *testing.T) {
+	m := mygo1BudgetModel(3)
+	largeReply := strings.Repeat("历史回复内容", 32*1024)
+	m.Details["s-01"] = domain.SessionDetail{
+		Session: m.Snapshot.Sessions[1],
+		Turns:   []domain.Turn{{ID: "t-bg", Status: domain.ExecutionCompleted}},
+		Items: []domain.Item{
+			{ID: "a-bg", TurnID: "t-bg", Kind: "assistant", Text: largeReply, Final: true, Order: 1},
+		},
+	}
+	v := New(m, nil, "")
+	v.Sync()
+
+	bgKey := streamItemKey("s-01", "a-bg")
+	sig := v.signals().streamItems[bgKey]
+	if sig == nil || sig.text.Peek() != largeReply {
+		t.Fatalf("expected streamItems[%q] to hold large reply before eviction", bgKey)
+	}
+
+	// Evict background session history from model cache.
+	delete(m.Details, "s-01")
+	v.Sync()
+
+	if _, exists := v.signals().streamItems[bgKey]; exists {
+		t.Fatalf("expected evicted session streamItems[%q] to be pruned", bgKey)
+	}
+	if got := sig.text.Peek(); got != "" {
+		t.Fatalf("expected evicted signal text to be cleared, got len=%d", len(got))
+	}
+}
+
+func TestMyGo1TurnUsageUpdateRefreshesReplyFooter(t *testing.T) {
+	m := mygo1BudgetModel(2)
+	in1 := int64(1212)
+	out1 := int64(300)
+	dur1 := int64(2000)
+	completed := time.Now()
+	m.Details["s"] = domain.SessionDetail{
+		Session: m.Snapshot.Sessions[0],
+		Turns: []domain.Turn{{
+			ID:           "t1",
+			Status:       domain.ExecutionCompleted,
+			CompletedAt:  &completed,
+			DurationMS:   &dur1,
+			InputTokens:  &in1,
+			OutputTokens: &out1,
+		}},
+		Items: []domain.Item{
+			{ID: "u1", TurnID: "t1", Kind: "user", Text: "hello", Final: true, Order: 1},
+			{ID: "a1", TurnID: "t1", Kind: "assistant", Text: "world", Final: true, Order: 2},
+		},
+	}
+	v := New(m, nil, "")
+	tt := n.NewTester(v.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	tt.SetPreferences(n.Preferences{ReduceMotion: true})
+	v.Sync()
+	tt.Advance(200 * time.Millisecond)
+
+	hasText := func(substr string) bool {
+		for _, txt := range tt.Texts() {
+			if strings.Contains(txt, substr) {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasText("1.2k") {
+		t.Fatalf("expected initial formatted input tokens (1.2k) in reply footer, texts=%v", tt.Texts())
+	}
+
+	revBefore := v.transcriptRev("s").Peek()
+	in2 := int64(4321)
+	d := m.Details["s"]
+	d.Turns[0].InputTokens = &in2
+	m.Details["s"] = d
+	v.Sync()
+	tt.Frame()
+
+	if v.transcriptRev("s").Peek() == revBefore {
+		t.Fatal("expected transcriptRev to bump when turn InputTokens is corrected")
+	}
+	if !hasText("4.3k") {
+		t.Fatalf("expected corrected input tokens (4.3k) in reply footer, texts=%v", tt.Texts())
+	}
+	if hasText("1.2k") {
+		t.Fatalf("expected stale input tokens (1.2k) to be replaced, texts=%v", tt.Texts())
 	}
 }
