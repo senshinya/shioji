@@ -172,8 +172,10 @@ func (v *View) syncReplyStreams(detail domain.SessionDetail) {
 			continue
 		}
 		stream := v.replyStreams[item.ID]
-		stopping := v.stoppingTurn(item.TurnID)
-		if stopping || interrupted[item.TurnID] || stream != nil && stream.stopping {
+		// The mounted Markdown view keeps its reveal policy across Final.
+		// Keep late text instant after the local Stop receipt is retired.
+		stopping := v.stoppingTurn(item.TurnID) || interrupted[item.TurnID]
+		if stopping || stream != nil && stream.stopping {
 			if stream == nil {
 				stream = &replyStream{}
 				v.replyStreams[item.ID] = stream
