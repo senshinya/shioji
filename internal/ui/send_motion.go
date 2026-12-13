@@ -35,6 +35,7 @@ type sentMessageMotion struct {
 	focused, departed, queued, steer         bool
 	fromNotice                               bool
 	afterToolFooter                          bool
+	footerOriginY, footerOffsetY             float32
 }
 
 type sentMotionPhase uint8
@@ -158,6 +159,27 @@ func (v *View) anchorSentMessage(state *transcriptList, rows []transcriptRow) {
 		anchor(previous.motion)
 	}
 	anchor(v.sent)
+}
+
+// Measure the distance once on the first layout of the new footer. Anchoring
+// a long list can revise its estimated scroll extent without moving any of
+// the visible rows. The offset travels with the row through those revisions.
+func (sm *sentMessageMotion) glideFooter(content n.Element) {
+	p := sm.progress()
+	if p >= 1 {
+		return
+	}
+	content.TransformFunc(func(r n.Rect) s.Transform {
+		if sm.footerOffsetY == 0 {
+			sm.footerOffsetY = sm.footerOriginY - r.Y
+		}
+		return s.Transform{Y: sm.footerOffsetY * (1 - p)}
+	})
+	n.OnFrame(func(n.Frame) bool {
+		p = sm.progress()
+		content.Repaint()
+		return p < 1
+	})
 }
 
 func (v *View) sentMessagePose(content n.Element, item domain.Item) {

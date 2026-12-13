@@ -159,10 +159,8 @@ func TestToolSteerKeepsSourceBeforeMessageHandoff(t *testing.T) {
 				}
 				return dots[0]
 			}
-			var origin, firstStep renderedGreenDot
-			if !tc.prose {
-				origin = visibleDot(-1)
-			}
+			origin := visibleDot(-1)
+			var firstStep renderedGreenDot
 			ui.Key(n.Cmd, n.KeyEnter)
 			job := feedbackJob(t, v, "turn.steer")
 			in := job.Input.(protocol.SteerInput).Input
@@ -179,11 +177,7 @@ func TestToolSteerKeepsSourceBeforeMessageHandoff(t *testing.T) {
 			v.Sync()
 			ui.Render()
 			capture(1)
-			if tc.prose {
-				if outgoing, ok := ui.Find("工具组运行状态"); !ok || math.Abs(float64(outgoing.Y-source.Y)) > 1 {
-					t.Errorf("source dropped or moved before the reply handoff: before=%+v after=%+v", source, outgoing)
-				}
-			} else if dot := visibleDot(0); math.Abs(float64(dot.yCenter-origin.yCenter)) > 1 {
+			if dot := visibleDot(0); math.Abs(float64(dot.yCenter-origin.yCenter)) > 1 {
 				t.Errorf("source dot moved at the same instant: before=%+v after=%+v", origin, dot)
 			}
 			maxFooterH := float32(0)

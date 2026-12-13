@@ -296,7 +296,7 @@ func (v *View) syncRunningGroup(rows []transcriptRow, detail domain.SessionDetai
 		v.indicatorState.PrevOwner = conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerTurnFooter, Key: "turn-footer:" + turn.ID}
 		return
 	}
-	if h := v.steerFooterTransition(); h != nil && (h.tool != nil || h.reasoning != nil) && !h.toolOnly && h.turn == turn.ID {
+	if h := v.steerFooterTransition(); h != nil && !h.direct && h.turn == turn.ID {
 		v.progressFor(turn)
 		v.indicatorState.PrevOwner = conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerTurnFooter, Key: "turn-footer:" + turn.ID}
 		return
@@ -578,7 +578,7 @@ func (v *View) isLiveOrdinaryFooter(entry transcriptRow, turns map[string]domain
 	if !v.currentPresentationConnected() {
 		return false
 	}
-	if h := v.steerFooterTransition(); h != nil && h.toolOnly && h.turn == turn.ID {
+	if h := v.steerFooterTransition(); h != nil && h.direct && h.turn == turn.ID {
 		return false
 	}
 	if p := v.runningProgress; p != nil && p.turn == turn.ID && p.handoff != nil {
@@ -646,8 +646,9 @@ func (v *View) liveReplyFooter(t *n.Theme, readRow func() (domain.Turn, string))
 			phase = v.indicatorState.VisualPhase
 		}
 		return liveSnap{
-			label:   label,
-			running: a.sending == "",
+			label: label,
+			// A slow steer receipt changes the caption, not the active turn.
+			running: turn.Status.Active(),
 			started: a.started,
 			phase:   phase,
 		}

@@ -3178,7 +3178,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 							return
 						}
 					} else if prev.toolTitle {
-						if h := v.steerFooterTransition(); h != nil && h.tool != nil && h.tool.inline && h.tool.group == prev.group {
+						if h := v.steerFooterTransition(); h != nil && h.inline && h.toolGroup == prev.group {
 							p := h.bindFraction()
 							n.Column().Style(style.Height(func() style.Length { return style.Px((32 - 4) - 4*p()) }))
 							return
@@ -3272,7 +3272,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				bottom = 0
 			}
 			if entry.toolStatus && entry.toolParent == v.runningGroup {
-				if h := v.steerFooterTransition(); h != nil && h.toolOnly && h.turn == item.TurnID {
+				if h := v.steerFooterTransition(); h != nil && h.direct && h.turn == item.TurnID {
 					bottom = 0
 				}
 			}
@@ -3284,7 +3284,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				if motion := v.toolStopTransition(); motion != nil && motion.folded && motion.stop.toolGroup == entry.group {
 					bottom = 4 + 4*motion.fraction(c.Now())
 				}
-				if h := v.steerFooterTransition(); h != nil && h.tool != nil && h.tool.inline && h.tool.group == entry.group {
+				if h := v.steerFooterTransition(); h != nil && h.inline && h.toolGroup == entry.group {
 					curFrac := h.fraction(c.Now())
 					bottom = 4 + 4*curFrac
 					if curFrac < 1 {
@@ -3384,24 +3384,12 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				if (entry.group != "" || entry.toolParent == "" && !entry.restarting) && entry.opacity < 1 {
 					contentAttrs = append(contentAttrs, style.Opacity(entry.opacity))
 				}
-				if motion := v.motionForInput(entry.footerAfter); entry.footerAfter != "" && motion != nil && motion.afterToolFooter && motion.phase == sentAnimating &&
-					entry.replyBefore == nil && turns[entry.footer].Status.Active() && !v.reduceMotion {
-					landed := motion.started.Add(motion.animation().Duration)
-					fade := func(now time.Time) float32 {
-						return n.EaseOut(min(1, max(0, float32(now.Sub(landed))/float32(sentFooterFadeDuration))))
-					}
-					alpha := n.NewSignal(fade(c.Now()))
-					if alpha.Peek() < 1 {
-						n.OnFrame(func(f n.Frame) bool {
-							a := fade(f.Now)
-							alpha.Set(a)
-							return a < 1
-						})
-						contentAttrs = append(contentAttrs, n.LiveOpacity(alpha.Get))
+				content := n.Column().Style(contentAttrs...).Selectable()
+				if entry.footerAfter != "" && entry.replyBefore == nil && turns[entry.footer].Status.Active() && !v.reduceMotion {
+					if motion := v.motionForInput(entry.footerAfter); motion != nil && motion.footerOriginY > 0 && motion.phase == sentAnimating {
+						motion.glideFooter(content)
 					}
 				}
-
-				content := n.Column().Style(contentAttrs...).Selectable()
 				if drawTimeline != nil {
 					content.Draw(drawTimeline)
 				}
@@ -3962,38 +3950,15 @@ func (v *View) replyFooter(t *n.Theme, turn domain.Turn, preparing string) {
 	delegated := activity.sending == "" && turn.Status.Active() && ((v.runningGroup != "" && v.activityTurn == turn.ID) || liveEmptyReasoning || connected && standaloneCompaction)
 	waiting := activity.sending == "" && turn.Status.Active() && connected && activity.waiting
 
-	if h := v.steerFooterTransition(); h != nil && h.toolOnly && h.turn == turn.ID && turn.Status.Active() && !delegated && !waiting {
-		pSig := n.NewSignal(h.fraction(c.Now()))
-		glideSig := n.NewSignal(h.glideFraction(c.Now()))
-		sid := v.Model.SessionID
-		hh := h
-		if pSig.Peek() < 1 || glideSig.Peek() < 1 {
-			n.OnFrame(func(f n.Frame) bool {
-				hh.startAt(f.Now)
-				p := hh.fraction(f.Now)
-				g := hh.glideFraction(f.Now)
-				pSig.Set(p)
-				glideSig.Set(g)
-				if p >= 1 && g >= 1 {
-					v.bump(v.transcriptRev(sid))
-					return false
-				}
-				return true
-			})
-		}
+	if h := v.steerFooterTransition(); h != nil && h.direct && h.turn == turn.ID && turn.Status.Active() && !delegated && !waiting {
+		glideSig := v.bindSteerGlide(h)
 		frame.Style(
 			style.MinHeight(0),
-			style.Height(func() style.Length { return style.Px(24 * pSig.Get()) }),
+			style.Height(func() style.Length { return style.Px(24 * n.EaseOut(glideSig.Get())) }),
 		).Children(func() {
 			n.Column().Key("natural-content").Style(style.Width(style.Fill), style.NoShrink(true), style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0)).Children(func() {
 				replyFooterRow("running").Children(func() {
-					fromLabel := ""
-					if h.tool != nil {
-						fromLabel = h.tool.label
-					} else if h.reasoning != nil {
-						fromLabel = h.reasoning.label
-					}
-					v.runningStatusGlideReactive(t, turn, glideSig, h.originY, h.originScrollY, h.originX, fromLabel, nil)
+					v.runningStatusGlideReactive(t, turn, glideSig, h.originY, h.originScrollY, h.originX, h.label, nil)
 				})
 			})
 		})
@@ -4103,7 +4068,7 @@ func (v *View) replyFooter(t *n.Theme, turn domain.Turn, preparing string) {
 			}
 		}
 		base := float32(24)
-		if h := v.steerFooterTransition(); h != nil && h.toolOnly && h.turn == turn.ID {
+		if h := v.steerFooterTransition(); h != nil && h.direct && h.turn == turn.ID {
 			base *= h.fraction(c.Now())
 		}
 		frame.Style(style.Overflow(style.Clip), style.Height(base*remaining))
@@ -4279,56 +4244,32 @@ func (v *View) replyFooter(t *n.Theme, turn domain.Turn, preparing string) {
 	})
 }
 
+const steerSummaryHeight = 24
+
 func (v *View) replyBeforeInputFooter(t *n.Theme, turn domain.Turn, boundary *replyBoundary) {
-	c := n.Current()
-	frame := n.Column().Key("reply-footer").Label("回复信息").Style(style.Width(style.Fill), style.MinHeight(24), style.Overflow(style.Clip))
-	handoff := v.steerFooterTransition()
-	if handoff != nil && handoff.input == boundary.inputID && handoff.tool != nil && handoff.tool.inline {
-		p := handoff.bindFraction()
-		frame.Style(style.MinHeight(0), style.Height(func() style.Length { return style.Px(24 * p()) })).Children(func() {
-			n.Column().Key("natural-content").Style(style.Width(style.Fill), style.NoShrink(true), style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0)).Children(func() {
-				replyFooterRow("reply-before-input").Style(n.LiveOpacity(p)).IgnoreInput(true).Children(func() {
-					v.replyFooterSummary(t, turn, boundary, "")
-				})
+	frame := n.Column().Key("reply-footer").Label("回复信息").Style(style.Width(style.Fill), style.MinHeight(steerSummaryHeight), style.Overflow(style.Clip))
+	if h := v.steerFooterTransition(); h != nil && h.input == boundary.inputID {
+		// Move the whole live line into the clearance below the summary.
+		// The next stage starts here when the bubble enters the list.
+		u := v.bindSteerGlide(h)
+		if h.inline {
+			frame.Style(style.MinHeight(0), style.Height(func() style.Length { return style.Px(steerSummaryHeight * n.EaseOut(u.Get())) }))
+		}
+		// Leave the first half of the glide clear of overlapping text.
+		actions := func() float32 { return n.EaseOut(max(0, 2*u.Get()-1)) }
+		frame.Children(func() {
+			replyFooterRow("reply-before-input").Style(n.LiveOpacity(actions)).IgnoreInput(true).Children(func() {
+				v.replyFooterSummary(t, turn, boundary, "")
 			})
+		})
+		running := replyFooterRow("running").Style(style.Position(style.Absolute), style.Top(steerSummaryHeight), style.Left(0)).IgnoreInput(true)
+		running.Children(func() {
+			v.runningStatusGlideReactive(t, turn, u, h.originY, h.originScrollY, h.originX, h.label, nil)
 		})
 		return
 	}
 	v.transcriptContentHeight(frame, func() bool { return true }, true, steerFooterDuration, func() {
-		row := replyFooterRow("reply-before-input")
-		if h := v.steerFooterTransition(); h != nil && h.input == boundary.inputID {
-			if tool := h.tool; tool != nil {
-				p := h.bindFraction()
-				row.Style(n.LiveOpacity(p)).IgnoreInput(true)
-				if !tool.inline {
-					n.Column().Key("outgoing-tool-progress").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), n.LiveOpacity(func() float32 { return 1 - p() })).IgnoreInput(true).Children(func() {
-						v.toolProgressLine(t, tool.label, tool.elapsed, tool.shimmerAt, 1)
-					})
-				}
-			} else if !v.reduceMotion {
-				p := h.bindFraction()
-				row.Style(n.LiveOpacity(p)).IgnoreInput(true)
-				n.Column().Key("outgoing-running-footer").Style(
-					style.Position(style.Absolute),
-					style.Top(0),
-					style.Left(0),
-					style.Right(0),
-					n.LiveOpacity(func() float32 { return 1 - p() }),
-				).IgnoreInput(true).Children(func() {
-					replyFooterRow("outgoing-running").Children(func() {
-						font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-						statusRow := n.Row().Style(style.Gap(6), style.Align(style.Baseline))
-						statusRow.Children(func() {
-							transcriptStatusDot("进行中", font, t.Success, true, c.Now())
-							n.Text("进行中").Style(style.FontSize(transcriptCaptionSize), style.FixedLineHeight(20), style.SingleLine(true), style.TextColor(style.Palette.TextMuted))
-						})
-					})
-				})
-			} else {
-				row.Style(fadeStyle(steerFooterDuration)).IgnoreInput(true)
-			}
-		}
-		row.Children(func() { v.replyFooterSummary(t, turn, boundary, "") })
+		replyFooterRow("reply-before-input").Children(func() { v.replyFooterSummary(t, turn, boundary, "") })
 	})
 }
 

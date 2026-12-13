@@ -13,15 +13,15 @@ import (
 const steerFooterDuration = conversationui.IndicatorSteerDuration
 
 type steerFooterHandoff struct {
-	input, turn   string
-	started       time.Time
-	tool          *steerToolStatus
-	reasoning     *steerToolStatus
-	toolOnly      bool
-	originY       float32
-	originScrollY float32
-	originX       float32
-	tickCancel    func()
+	input, turn                 string
+	started                     time.Time
+	toolGroup, reasoning, label string
+	inline                      bool
+	direct                      bool // No reply summary to insert before the bubble.
+	originY                     float32
+	originScrollY               float32
+	originX                     float32
+	tickCancel                  func()
 }
 
 func (h *steerFooterHandoff) clearTick() {
@@ -29,13 +29,6 @@ func (h *steerFooterHandoff) clearTick() {
 		h.tickCancel()
 		h.tickCancel = nil
 	}
-}
-
-type steerToolStatus struct {
-	group, label string
-	shimmerAt    time.Time
-	elapsed      *time.Time
-	inline       bool
 }
 
 func (h *steerFooterHandoff) fraction(now time.Time) float32 {
@@ -55,6 +48,25 @@ func (h *steerFooterHandoff) bindFraction() func() float32 {
 	return p.Get
 }
 
+// The direct glide starts on its first painted frame. A reply summary
+// already has an acceptance time and its own scheduled release.
+func (v *View) bindSteerGlide(h *steerFooterHandoff) *n.Signal[float32] {
+	sid := v.Model.SessionID
+	u := n.NewSignal(h.glideFraction(n.Current().Now()))
+	n.OnFrame(func(f n.Frame) bool {
+		h.startAt(f.Now)
+		u.Set(h.glideFraction(f.Now))
+		if u.Peek() < 1 {
+			return true
+		}
+		if h.direct {
+			v.bump(v.transcriptRev(sid))
+		}
+		return false
+	})
+	return u
+}
+
 func (h *steerFooterHandoff) startAt(now time.Time) {
 	if h != nil && h.started.IsZero() {
 		h.started = now
@@ -69,14 +81,6 @@ func (h *steerFooterHandoff) glideFraction(now time.Time) float32 {
 	return min(1, max(0, float32(now.Sub(h.started))/float32(steerFooterDuration)))
 }
 
-func (h *steerFooterHandoff) outgoingOpacity(now time.Time) float32 {
-	return conversationui.SteerOutgoingOpacity(h.fraction(now), h.toolOnly)
-}
-
-func (h *steerFooterHandoff) incomingOpacity(now time.Time) float32 {
-	return conversationui.SteerIncomingOpacity(h.fraction(now), h.toolOnly)
-}
-
 func footerHandoffFraction(started, now time.Time) float32 {
 	return conversationui.SteerTransitionFraction(started, now, false)
 }
@@ -89,14 +93,14 @@ func (v *View) steerFooterTransition() *steerFooterHandoff {
 }
 
 func (v *View) outgoingSteerTool(group string) *steerFooterHandoff {
-	if h := v.steerFooterTransition(); h != nil && h.tool != nil && h.toolOnly && !h.tool.inline && h.tool.group == group {
+	if h := v.steerFooterTransition(); h != nil && h.direct && !h.inline && h.toolGroup == group {
 		return h
 	}
 	return nil
 }
 
 func (v *View) outgoingSteerReasoning(itemID string) *steerFooterHandoff {
-	if h := v.steerFooterTransition(); h != nil && h.reasoning != nil && h.reasoning.group == itemID {
+	if h := v.steerFooterTransition(); h != nil && h.direct && h.reasoning == itemID {
 		return h
 	}
 	return nil
@@ -157,7 +161,7 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 		turnActive := slices.ContainsFunc(detail.Turns, func(turn domain.Turn) bool {
 			return turn.ID == handoff.turn && turn.Status.Active()
 		})
-		if handoff.toolOnly && at >= 0 && turnActive && !v.reduceMotion && handoff.fraction(c.Now()) < 1 && !v.stoppingTurn(handoff.turn) {
+		if handoff.direct && at >= 0 && turnActive && !v.reduceMotion && handoff.fraction(c.Now()) < 1 && !v.stoppingTurn(handoff.turn) {
 			item := items[at]
 			pending := item.Status == "dispatching" && detail.Session.Status.Active() && !m.UncertainSubmissions[strings.TrimPrefix(item.ID, "input:")]
 			if acceptedReplyInput(item) || pending {
@@ -165,7 +169,7 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 				return items, nil
 			}
 		}
-		if !handoff.toolOnly && at >= 0 && turnActive && acceptedReplyInput(items[at]) && !v.stoppingTurn(handoff.turn) {
+		if !handoff.direct && at >= 0 && turnActive && acceptedReplyInput(items[at]) && !v.stoppingTurn(handoff.turn) {
 			if !v.reduceMotion && handoff.fraction(c.Now()) < 1 {
 				scheduleHandoff(handoff)
 				recordHeldItems(arrivals, items[at:])
@@ -178,6 +182,9 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 			}
 			if motion := v.motionForInput(handoff.input); motion != nil {
 				motion.afterToolFooter = true
+				if r := v.historyRowBounds["reply-before:"+handoff.input]; r.Y > 0 {
+					motion.footerOriginY = r.Y + steerSummaryHeight
+				}
 			}
 		}
 		handoff.clearTick()
@@ -190,12 +197,12 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 		return items, nil
 	}
 	toolOwnsProgress := v.runningGroup != "" && v.activityTurn == progress.turn
-	reasoningOwnsProgress := !toolOwnsProgress && v.runningReasoning != "" && v.activityTurn == progress.turn
+	reasoningOwnsProgress := v.runningReasoning != "" && v.activityTurn == progress.turn && v.indicatorState.PrevOwner.Kind == conversationui.IndicatorOwnerEmptyReasoning
 	delegatedProgress := toolOwnsProgress || reasoningOwnsProgress
 	if !delegatedProgress && v.historyRowBounds["turn-footer:"+progress.turn].H <= 0 {
 		return items, nil
 	}
-	replied := false
+	replied, hasInput := false, false
 	for i, item := range items {
 		if item.TurnID != progress.turn || item.WorkID != "" {
 			continue
@@ -207,9 +214,12 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 		if item.Kind != "user" {
 			continue
 		}
-		if (replied || delegatedProgress) && !arrivals.seen[item.ID] {
+		// The first authoritative input can arrive after the turn starts.
+		// Only animate an additional input or an explicit local steer.
+		localSteer := v.sent != nil && v.sent.steer && v.sent.input == item.ID
+		if !arrivals.seen[item.ID] && (replied || delegatedProgress || hasInput || localSteer) {
 			pending := item.Status == "dispatching" && detail.Session.Status.Active() && !m.UncertainSubmissions[strings.TrimPrefix(item.ID, "input:")]
-			if acceptedReplyInput(item) || pending && !replied && delegatedProgress {
+			if acceptedReplyInput(item) || pending && !replied {
 				if v.reduceMotion || v.stoppingTurn(progress.turn) {
 					return items, nil
 				}
@@ -217,40 +227,31 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 				if !replied {
 					started = time.Time{}
 				}
-				handoff := &steerFooterHandoff{input: item.ID, turn: progress.turn, started: started, toolOnly: !replied}
-				arrivals.steerFooter = handoff
-				scheduleHandoff(handoff)
+				handoff := &steerFooterHandoff{
+					input: item.ID, turn: progress.turn, started: started, direct: !replied,
+					label: progress.shownToolCaption(), originScrollY: v.historyScrollY,
+				}
+				originKey := "turn-footer:" + progress.turn
 				if toolOwnsProgress {
-					// The outgoing caption keeps its original phase and clock.
-					inline := v.Model.ToolDisclosure(v.runningGroup).Closed()
-					handoff.tool = &steerToolStatus{
-						group: v.runningGroup, label: progress.shownToolCaption(),
-						shimmerAt: progress.started, elapsed: progress.elapsed,
-						inline: inline,
-					}
-					if handoff.toolOnly {
-						originKey := v.runningGroup + ":status"
-						if inline {
-							originKey = v.runningGroup
+					handoff.toolGroup = v.runningGroup
+					handoff.inline = m.ToolDisclosure(v.runningGroup).Closed()
+					originKey = v.runningGroup + ":status"
+					if handoff.inline {
+						originKey = v.runningGroup
+						if state := arrivals.liveStates[originKey]; state != nil {
+							handoff.originX = state.captionOffset
 						}
-						if r, ok := v.historyRowBounds[originKey]; ok && r.Y > 0 {
-							handoff.originY = r.Y
-							handoff.originScrollY = v.historyScrollY
-						}
-						return items, nil
 					}
 				} else if reasoningOwnsProgress {
-					handoff.reasoning = &steerToolStatus{
-						group: v.runningReasoning, label: "正在思考",
-						shimmerAt: progress.started, elapsed: progress.elapsed,
-					}
-					if handoff.toolOnly {
-						if r, ok := v.historyRowBounds[v.runningReasoning]; ok && r.Y > 0 {
-							handoff.originY = r.Y
-							handoff.originScrollY = v.historyScrollY
-						}
-						return items, nil
-					}
+					handoff.reasoning = v.runningReasoning
+					handoff.label = "正在思考"
+					originKey = v.runningReasoning
+				}
+				handoff.originY = v.historyRowBounds[originKey].Y
+				arrivals.steerFooter = handoff
+				scheduleHandoff(handoff)
+				if handoff.direct {
+					return items, nil
 				}
 				recordHeldItems(arrivals, items[i:])
 				return items[:i], &items[i]
@@ -262,7 +263,7 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 			}
 		}
 		if acceptedReplyInput(item) {
-			replied = false
+			replied, hasInput = false, true
 		}
 	}
 	return items, nil

@@ -63,6 +63,7 @@ func TestSteerAfterProseAndToolsKeepsOneLayoutHandoff(t *testing.T) {
 				first, second, eventFrame = event, receipt, 5
 			}
 			previous := before
+			previousDotY := outgoing.Y + outgoing.H/2
 			movingFrames := 0
 			for frame := range 45 {
 				switch frame {
@@ -81,6 +82,11 @@ func TestSteerAfterProseAndToolsKeepsOneLayoutHandoff(t *testing.T) {
 					t.Logf("frame=%02d elapsed=%6.1f replyY=%6.1f inputY=%6.1f inputH=%5.1f summaryH=%5.1f dockY=%6.1f", frame, float64(ui.Now().Sub(sentAt))/float64(time.Millisecond), reply.Y, input.Y, input.H, summary.H, dock.Y)
 				}
 				saveNativeSkillImage(t, ui, fmt.Sprintf("prose-tool-%v-%v-%03d.png", eventFirst, collapsed, frame+1))
+				dots := detectRenderedGreenDots(ui.Image(), outgoing.X, outgoing.X+toolGlyphSlot, 56, dock.Y, 1)
+				if len(dots) != 1 || math.Abs(float64(dots[0].yCenter-previousDotY)) > 18 {
+					t.Fatalf("frame %d: dot disappeared or jumped during scroll: %.1f → %+v", frame, previousDotY, dots)
+				}
+				previousDotY = dots[0].yCenter
 				if frame < eventFrame {
 					if input.H != 0 || math.Abs(float64(reply.Y-before.Y)) > 1 {
 						t.Errorf("frame %d: pending operation moved the reply or mounted the input: reply Y %g → %g, input H=%g", frame, before.Y, reply.Y, input.H)
@@ -89,9 +95,8 @@ func TestSteerAfterProseAndToolsKeepsOneLayoutHandoff(t *testing.T) {
 					if math.Abs(float64(reply.Y-before.Y)) > 1 {
 						t.Errorf("frame %d: the insertion reserved its space in one frame: reply Y %g → %g", frame, before.Y, reply.Y)
 					}
-					status, visible := ui.Find("工具组运行状态")
-					if !visible || math.Abs(float64(status.Y-outgoing.Y)) > 1 {
-						t.Errorf("old running indicator did not begin its fade in place: before=%+v after=%+v", outgoing, status)
+					if math.Abs(float64(dots[0].yCenter-outgoing.Y-outgoing.H/2)) > 1 {
+						t.Errorf("live indicator did not begin its glide in place: before=%+v after=%+v", outgoing, dots)
 					}
 					if _, visible := ui.Find("用户消息操作"); visible {
 						t.Error("message actions appeared at the destination before the bubble")

@@ -523,15 +523,7 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 			s.Height(func() s.Length { return s.Px(24 * remSig.Get()) }),
 			s.Width(s.Fill),
 			s.Overflow(s.Clip),
-		).Children(func() {
-			if !h.toolOnly {
-				n.Show(func() bool { return remSig.Get() > 0 }, func() {
-					n.Column().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Opacity(remSig.Get)).Children(func() {
-						v.toolProgressLine(t, h.reasoning.label, h.reasoning.elapsed, h.reasoning.shimmerAt, remSig.Peek())
-					})
-				})
-			}
-		})
+		)
 		return
 	}
 	live := v.runningReasoning == item.ID && v.activityTurn == item.TurnID && item.WorkID == ""

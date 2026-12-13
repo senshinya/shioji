@@ -72,10 +72,11 @@ type toolArrivalState struct {
 }
 
 type toolGroupLiveState struct {
-	count     conversationui.IndicatorCount
-	handedOff bool
-	live      reasoningLiveState
-	exitAnim  persistentAnim
+	captionOffset float32
+	count         conversationui.IndicatorCount
+	handedOff     bool
+	live          reasoningLiveState
+	exitAnim      persistentAnim
 }
 
 type standaloneReasoningSnapshot struct {
@@ -687,6 +688,11 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 	rows := make([]transcriptRow, 0, max(16, rowCap))
 	for i := 0; i < len(items); {
 		item := items[i]
+		// A reply summary replaces the empty thinking slot in place.
+		if h := arrivals.steerFooter; h != nil && !h.direct && h.reasoning == item.ID && domain.HistorySpacer(item) {
+			i++
+			continue
+		}
 		outgoingReasoning := v.outgoingSteerReasoning(item.ID) != nil
 		liveEmptyReasoning := liveReasoningID != "" && item.ID == liveReasoningID && !inToolSpan[i] &&
 			domain.ReasoningSummary(item) && !item.Final && item.WorkID == "" && item.TurnID == activeTurn &&
@@ -1103,7 +1109,7 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 				// and tool rows reveal above its new position.
 				fromReplyFooter := progress != nil && progress.turn == item.TurnID && v.runningGroup == "" && v.runningReasoning == ""
 				sh := v.steerFooterTransition()
-				if fromReplyFooter || sh != nil && sh.toolOnly && sh.turn == item.TurnID {
+				if fromReplyFooter || sh != nil && sh.direct && sh.turn == item.TurnID {
 					if arrivals.keepStatus == nil {
 						arrivals.keepStatus = map[string]bool{}
 					}
@@ -1222,17 +1228,9 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 				phase, elapsed, shimmerAt = progress.toolCaption(), v.toolElapsed(row.item.TurnID), progress.started
 			}
 		}
-	} else if h := v.steerFooterTransition(); h != nil && h.tool != nil && h.tool.group == row.group && h.tool.inline {
+	} else if h := v.steerFooterTransition(); h != nil && h.inline && h.toolGroup == row.group {
+		// Both destinations take the entire live line from the folded title.
 		steerH = h
-		if h.toolOnly {
-			// Reply footer glides the single green dot across the newly inserted
-			// steer bubble from frame 0; vacate the folded heading's dot/caption
-			// immediately so two green dots never coexist and p=0.5 has no gap.
-			inline = 0
-		} else {
-			inline = 1 - h.fraction(c.Now())
-		}
-		phase, elapsed, shimmerAt = h.tool.label, h.tool.elapsed, h.tool.shimmerAt
 	}
 	stoppingExtent := float32(0)
 	stopLabel := "正在停止"
@@ -1319,9 +1317,11 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 	}
 	liveState.count.Observe(label, c.Now())
 	lastLive := &liveState.live
+	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 	liveFolded := live && !opened && !disclosing && !suppressInline
 	if liveFolded && phase != "" {
 		liveState.handedOff = false
+		liveState.captionOffset = v.singleLineTextWidth(label, font) + toolSummaryGap
 		lastLive.caption = phase
 		lastLive.started = elapsed
 		lastLive.phase = titleShimmerAt
@@ -1389,7 +1389,6 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 		return dotWeight
 	}
 	iconColor := s.Palette.TextMuted
-	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 	button.Children(func() {
 		line := n.Row().Key("heading-line").Style(s.Height(20), s.Align(s.Baseline))
 		shimmerWeight := dotWeight
@@ -1673,7 +1672,7 @@ func (v *View) toolGroupProgress(t *n.Theme, row transcriptRow) {
 	if progress == nil || v.runningGroup != row.toolParent {
 		return
 	}
-	if h := v.steerFooterTransition(); h != nil && h.toolOnly && h.turn == row.item.TurnID {
+	if h := v.steerFooterTransition(); h != nil && h.direct && h.turn == row.item.TurnID {
 		pSig := n.NewSignal(h.fraction(c.Now()))
 		glideSig := n.NewSignal(h.glideFraction(c.Now()))
 		if pSig.Peek() < 1 || glideSig.Peek() < 1 {
