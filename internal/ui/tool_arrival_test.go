@@ -10,6 +10,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
 	"shioji/internal/domain"
 )
 
@@ -418,5 +419,119 @@ func TestConversationScrollbarAvoidsTheWindowCornersAtBothEnds(t *testing.T) {
 				ui.Release(n.Point{X: 1194, Y: endY})
 			}
 		})
+	}
+}
+
+func TestExpandedToolGroupScrollDoesNotReplayStatusOrChevronEnterAnimation(t *testing.T) {
+	m := app.NewModel()
+	m.Connected = true
+	m.Snapshot.DeviceID = "dev-local"
+	m.Snapshot.Workspaces = []domain.Workspace{{ID: "ws-1", DeviceID: "dev-local", Name: "Shioji"}}
+	m.Snapshot.Sessions = []domain.Session{{ID: "s-tools", WorkspaceID: "ws-1", Title: "Tools", Status: domain.ExecutionIdle}}
+	m.WorkspaceID = "ws-1"
+	m.SessionID = "s-tools"
+
+	items := []domain.Item{
+		{ID: "u-1", Kind: "user", TurnID: "t-1", Text: "检查长工具组滚动", Final: true},
+	}
+	exitCode := 1
+	for i := 0; i < 40; i++ {
+		items = append(items, domain.Item{
+			ID:           fmt.Sprintf("tool-%02d", i),
+			Kind:         "tool",
+			TurnID:       "t-1",
+			Presentation: "command",
+			Name:         fmt.Sprintf("go test ./pkg/mod%02d", i),
+			Text:         fmt.Sprintf("FAIL pkg/mod%02d output details", i),
+			ExitCode:     &exitCode,
+			Status:       "failed",
+			Final:        true,
+		})
+	}
+	items = append(items, domain.Item{ID: "a-1", Kind: "assistant", TurnID: "t-1", Text: "已完成检查。", Final: true})
+	m.Details["s-tools"] = domain.SessionDetail{
+		Session:       m.Snapshot.Sessions[0],
+		HistoryLoaded: true,
+		Turns:         []domain.Turn{{ID: "t-1", Status: domain.ExecutionCompleted}},
+		Items:         items,
+	}
+
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1100, 760)
+	ui.Advance(300 * time.Millisecond)
+
+	// Expand the completed tool group and let its disclosure settle.
+	if err := ui.Click("40 次工具调用"); err != nil {
+		t.Fatalf("expand tool group failed: %v", err)
+	}
+	ui.Advance(500 * time.Millisecond)
+
+	// Scroll to top, then scroll down to bring a previously offscreen tool row into view.
+	ui.Scroll(n.Point{X: 600, Y: 360}, 0, -10000)
+	ui.Advance(300 * time.Millisecond)
+	ui.Scroll(n.Point{X: 600, Y: 360}, 0, -10000)
+	ui.Advance(300 * time.Millisecond)
+
+	// Scroll down into the middle of the expanded tool group while also triggering a list sync.
+	v.bump(v.transcriptRev("s-tools"))
+	ui.Scroll(n.Point{X: 600, Y: 360}, 0, 520)
+
+	// Find any freshly scrolled-in tool row well inside the viewport.
+	var targetRect n.Rect
+	var targetName string
+	for i := 10; i < 35; i++ {
+		name := fmt.Sprintf("go test ./pkg/mod%02d", i)
+		if r, ok := ui.Find(name); ok && r.Y > 140 && r.Y+r.H < 560 {
+			targetRect = r
+			targetName = name
+			break
+		}
+	}
+	if targetName == "" {
+		t.Fatalf("expected a scrolled-in tool row inside the viewport")
+	}
+
+	// Compare the row's rendered pixels immediately on mount vs 300ms later:
+	// neither the exit code nor the trailing '>' chevron may fade in from 0.
+	img0 := ui.Image()
+	x0 := max(0, int(targetRect.X))
+	y0 := max(0, int(targetRect.Y))
+	x1 := min(img0.Bounds().Max.X, int(targetRect.X+targetRect.W)+180)
+	y1 := min(img0.Bounds().Max.Y, int(targetRect.Y+targetRect.H))
+	snap0 := make([]byte, 0, (x1-x0)*(y1-y0)*4)
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			c := img0.RGBAAt(x, y)
+			snap0 = append(snap0, c.R, c.G, c.B, c.A)
+		}
+	}
+
+	ui.Advance(300 * time.Millisecond)
+	img1 := ui.Image()
+	diffPixels := 0
+	idx := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			c := img1.RGBAAt(x, y)
+			if snap0[idx] != c.R || snap0[idx+1] != c.G || snap0[idx+2] != c.B || snap0[idx+3] != c.A {
+				diffPixels++
+			}
+			idx += 4
+		}
+	}
+	if diffPixels > 0 {
+		t.Fatalf("scrolled-in tool row %q replayed enter animation (%d pixels changed between mount frame and +300ms)", targetName, diffPixels)
+	}
+
+	// Unit verify transition tracking: first sight never animates; live transition animates once.
+	now := time.Now()
+	if got := v.recordToolRowHasBody("live-tool", true, now); !got.IsZero() {
+		t.Fatalf("expected first sight with hasBody=true not to animate, got %v", got)
+	}
+	if got := v.recordToolRowHasBody("live-tool-2", false, now); !got.IsZero() {
+		t.Fatalf("expected first sight with hasBody=false not to animate, got %v", got)
+	}
+	if got := v.recordToolRowHasBody("live-tool-2", true, now.Add(50*time.Millisecond)); got.IsZero() {
+		t.Fatalf("expected live false->true hasBody transition to trigger fade")
 	}
 }

@@ -467,14 +467,27 @@ func (a *mobileApp) padInlineHomeView() {
 	root := a.splitRoot()
 	sig := root.signals()
 	p := mobilePalette
-	ui.Dynamic(func() {
+	type padHomeKey struct {
+		owner    *mobileApp
+		firstSub bool
+	}
+	ui.DynamicOn(func() padHomeKey {
 		sig.detailRev.Get()
 		sig.devicesRev.Get()
 		owner := root.draftOwner
 		if owner == nil || owner.closed {
 			owner = root.focusDevice()
 		}
-		if owner.firstSubmissionVisible(root.detail) {
+		return padHomeKey{
+			owner:    owner,
+			firstSub: owner != nil && owner.firstSubmissionVisible(root.detail),
+		}
+	}, func(k padHomeKey) {
+		owner := k.owner
+		if owner == nil {
+			return
+		}
+		if k.firstSub {
 			owner.conversation(root.detail, true)
 			return
 		}
@@ -482,18 +495,21 @@ func (a *mobileApp) padInlineHomeView() {
 			padTopBar("pad-home-header", func() {
 				mobileHeaderButton("切换侧栏", panelSymbol, func() { root.callUIKit("toggleSidebar", nil, nil) })
 				oneLine("新建会话", conversationTitle, p.ink).Style(s.FontWeight(650), s.Grow(1))
-				if name := owner.deviceName(); name != "" {
-					_, glyph := mobileDeviceIcon(root.savedDevice(owner.endpoint.DeviceID).Icon)
-					ui.ButtonBase().Key("pad-home-device").Style(s.MinHeight(mobileTapSize()), s.Padding(0, 8, 0, 8), s.Radius(8), s.Align(s.Center), s.Gap(5)).Role(ui.RoleButton).Label("查看设备").Value(name).
-						OnClick(func() {
-							root.padSelectedDeviceID = owner.endpoint.DeviceID
-							root.padRoute = padRouteDevices
-							root.refresh()
-						}).Children(func() {
-						ui.Icon(glyph).Style(s.Width(14), s.Height(14), s.TextColor(p.secondary)).PassThrough(true)
-						oneLine(name, captionTextSize, p.secondary).PassThrough(true)
-					})
-				}
+				ui.Dynamic(func() {
+					sig.devicesRev.Get()
+					if name := owner.deviceName(); name != "" {
+						_, glyph := mobileDeviceIcon(root.savedDevice(owner.endpoint.DeviceID).Icon)
+						ui.ButtonBase().Key("pad-home-device").Style(s.MinHeight(mobileTapSize()), s.Padding(0, 8, 0, 8), s.Radius(8), s.Align(s.Center), s.Gap(5)).Role(ui.RoleButton).Label("查看设备").Value(name).
+							OnClick(func() {
+								root.padSelectedDeviceID = owner.endpoint.DeviceID
+								root.padRoute = padRouteDevices
+								root.refresh()
+							}).Children(func() {
+							ui.Icon(glyph).Style(s.Width(14), s.Height(14), s.TextColor(p.secondary)).PassThrough(true)
+							oneLine(name, captionTextSize, p.secondary).PassThrough(true)
+						})
+					}
+				})
 			})
 			ui.Column().Key("pad-inline-home-body").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 				owner.newConversationView(false)

@@ -331,7 +331,6 @@ func (v *View) activityHeadingReactive(t *n.Theme, item domain.Item, openSig *n.
 	button.Children(func() {
 		n.Row().Style(s.Gap(6), s.Align(s.Baseline)).Children(func() {
 			font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-			metadataMotion := resultBlockMotion()
 			if item.Kind == "activity" {
 				transcriptSymbol(activityIcon(item.Presentation), label, font, verbColor)
 			}
@@ -403,9 +402,10 @@ func (v *View) activityHeadingReactive(t *n.Theme, item domain.Item, openSig *n.
 			c := n.Current()
 			status, statusColor := toolRowStatus(item, t)
 			statusFadeAt := v.recordToolRowStatus(item.ID, status, c.Now())
+			bodyFadeAt := v.recordToolRowHasBody(item.ID, hasBody, c.Now())
+			const fadeDur = 180 * time.Millisecond
 			if status != "" {
 				animation := motionAnimation(160 * time.Millisecond)
-				const fadeDur = 180 * time.Millisecond
 				fading := !statusFadeAt.IsZero() && !n.Untrack(c.Preferences).ReduceMotion && c.Now().Sub(statusFadeAt) < fadeDur
 				if fading {
 					fadeAt := statusFadeAt
@@ -422,20 +422,36 @@ func (v *View) activityHeadingReactive(t *n.Theme, item domain.Item, openSig *n.
 						return true
 					})
 				} else {
-					n.Text(status).Key("activity-status").Style(s.SingleLine(true), s.NoShrink(true), s.FontSize(font.Size), s.FixedLineHeight(20), s.TextColor(statusColor), metadataMotion).
+					n.Text(status).Key("activity-status").Style(s.SingleLine(true), s.NoShrink(true), s.FontSize(font.Size), s.FixedLineHeight(20), s.TextColor(statusColor)).
 						ContentTransition(n.ContentTransition{Animation: animation})
 				}
 			}
 			if hasBody {
+				var chev n.Element
 				if openSig != nil {
-					inlineSymbolRotated(transcriptChevron, label, font, 14, verbColor, motionAnimation(160*time.Millisecond), func() float32 {
+					chev = inlineSymbolRotated(transcriptChevron, label, font, 14, verbColor, motionAnimation(160*time.Millisecond), func() float32 {
 						if openSig.Get() {
 							return 0
 						}
 						return -90
-					}).Style(s.NoShrink(true), metadataMotion)
+					})
 				} else {
-					inlineSymbol(transcriptChevron, label, font, 14, verbColor, -90).Style(s.NoShrink(true), metadataMotion)
+					chev = inlineSymbol(transcriptChevron, label, font, 14, verbColor, -90)
+				}
+				chev.Style(s.NoShrink(true))
+				if !bodyFadeAt.IsZero() && !n.Untrack(c.Preferences).ReduceMotion && c.Now().Sub(bodyFadeAt) < fadeDur {
+					fadeAt := bodyFadeAt
+					alphaSig := n.NewSignal(n.EaseOut(max(0, float32(c.Now().Sub(fadeAt))/float32(fadeDur))))
+					chev.Style(s.Opacity(alphaSig.Get))
+					n.OnFrame(func(f n.Frame) bool {
+						p := float32(f.Now.Sub(fadeAt)) / float32(fadeDur)
+						if p >= 1 {
+							alphaSig.Set(1)
+							return false
+						}
+						alphaSig.Set(n.EaseOut(max(0, p)))
+						return true
+					})
 				}
 			}
 		})
@@ -1327,8 +1343,13 @@ func (v *View) activityItemLive(t *n.Theme, itemFn func() domain.Item, transcrip
 			n.Text(labelFn).
 				ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)}).
 				Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), textHoverStyle(targetColor), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+			initialHasBody := n.Untrack(hasBodyFn)
 			n.Show(hasBodyFn, func() {
-				n.Box().Key("activity-chevron").Style(s.NoShrink(true), resultBlockMotion()).Children(func() {
+				box := n.Box().Key("activity-chevron").Style(s.NoShrink(true))
+				if !initialHasBody {
+					box.Style(resultBlockMotion())
+				}
+				box.Children(func() {
 					inlineSymbolRotated(transcriptChevron, n.Untrack(labelFn), font, 14, verbColor, motionAnimation(160*time.Millisecond), func() float32 {
 						if openFn() {
 							return 0
@@ -1550,23 +1571,37 @@ type toolStatusMotionKey struct {
 }
 
 type toolStatusMotionState struct {
-	status string
-	fadeAt time.Time
+	status      string
+	fadeAt      time.Time
+	statusSeen  bool
+	hasBody     bool
+	bodyFadeAt  time.Time
+	hasBodySeen bool
 }
 
 var toolStatusMotions = map[toolStatusMotionKey]*toolStatusMotionState{}
+
+func (v *View) toolStatusMotionFor(itemID string) *toolStatusMotionState {
+	key := toolStatusMotionKey{view: v, itemID: itemID}
+	st := toolStatusMotions[key]
+	if st == nil {
+		if len(toolStatusMotions) > 4096 {
+			clear(toolStatusMotions)
+		}
+		st = &toolStatusMotionState{}
+		toolStatusMotions[key] = st
+	}
+	return st
+}
 
 func (v *View) recordToolRowStatus(itemID, status string, now time.Time) time.Time {
 	if itemID == "" {
 		return time.Time{}
 	}
-	key := toolStatusMotionKey{view: v, itemID: itemID}
-	st := toolStatusMotions[key]
-	if st == nil {
-		if len(toolStatusMotions) > 512 {
-			clear(toolStatusMotions)
-		}
-		toolStatusMotions[key] = &toolStatusMotionState{status: status}
+	st := v.toolStatusMotionFor(itemID)
+	if !st.statusSeen {
+		st.status = status
+		st.statusSeen = true
 		return time.Time{}
 	}
 	if st.status == "" && status != "" {
@@ -1577,6 +1612,26 @@ func (v *View) recordToolRowStatus(itemID, status string, now time.Time) time.Ti
 		st.fadeAt = time.Time{}
 	}
 	return st.fadeAt
+}
+
+func (v *View) recordToolRowHasBody(itemID string, hasBody bool, now time.Time) time.Time {
+	if itemID == "" {
+		return time.Time{}
+	}
+	st := v.toolStatusMotionFor(itemID)
+	if !st.hasBodySeen {
+		st.hasBody = hasBody
+		st.hasBodySeen = true
+		return time.Time{}
+	}
+	if !st.hasBody && hasBody {
+		st.hasBody = true
+		st.bodyFadeAt = now
+	} else if st.hasBody != hasBody {
+		st.hasBody = hasBody
+		st.bodyFadeAt = time.Time{}
+	}
+	return st.bodyFadeAt
 }
 
 func (v *View) activityDiff(t *n.Theme, key string, file domain.FileChange) {

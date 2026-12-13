@@ -158,15 +158,21 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 		newConvFirstSub
 		newConvNoWorkspaces
 	)
+	draftParent := func() *mygo.Window {
+		if a.draftPage != nil {
+			return a.draftPage
+		}
+		if a.wide {
+			return a.detail
+		}
+		return nil
+	}
 	modeFn := func() newConvMode {
 		sig.detailRev.Get()
 		sig.devicesRev.Get()
 		sig.sessionsRev.Get()
 		m := a.model
-		parent := a.draftPage
-		if parent == nil && a.wide {
-			parent = a.detail
-		}
+		parent := draftParent()
 		if a.firstSubmissionVisible(parent) {
 			return newConvFirstSub
 		}
@@ -178,10 +184,7 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 		return newConvCompose
 	}
 	ui.DynamicOn(modeFn, func(mode newConvMode) {
-		parent := a.draftPage
-		if parent == nil && a.wide {
-			parent = a.detail
-		}
+		parent := draftParent()
 		if mode == newConvFirstSub {
 			a.conversation(parent, parent == a.detail)
 			return
@@ -274,53 +277,88 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 			ui.Spacer().Style(style.MinHeight(0))
 			mobileContent(draftComposerWidth).Style(style.Padding(0, 12)).Children(func() {
 				ui.Column().Key("context-card").Style(style.Width(style.Fill), style.Radius(16), style.Background(p.panel), style.BorderWidth(1), style.BorderColor(p.line), style.Overflow(style.Clip), style.Margin(0, 0, 6)).Children(func() {
-					ui.Dynamic(func() {
+					type workspaceRowKey struct {
+						workspaceID   string
+						workspaceName string
+						deviceName    string
+						multiDevice   bool
+						disabled      bool
+						tapSize       float32
+					}
+					ui.DynamicOn(func() workspaceRowKey {
 						sig.detailRev.Get()
 						sig.devicesRev.Get()
 						sig.composerRev.Get()
 						sig.sessionsRev.Get()
+						sig.appearanceSig.Get()
 						m := a.model
 						ws := a.workspace(m.WorkspaceID)
+						curEd := a.bindDraftEditor(a.draftTarget())
+						return workspaceRowKey{
+							workspaceID:   ws.ID,
+							workspaceName: ws.Name,
+							deviceName:    a.deviceName(),
+							multiDevice:   len(a.savedDevices.Devices) > 1,
+							disabled:      curEd.pending() || m.HasPendingInputForSession(""),
+							tapSize:       mobileTapSize(),
+						}
+					}, func(rk workspaceRowKey) {
 						editor := a.bindDraftEditor(a.draftTarget())
-						title := ws.Name
+						title := rk.workspaceName
 						if title == "" {
 							title = "选择工作区"
 						}
 						rowHeight := mobileTapSize()
 						ui.ButtonBase().Key("workspace-row").Style(style.Width(style.Fill), style.MinHeight(rowHeight), style.Padding(0, 14, 0, 14), style.Align(style.Center), style.Gap(10)).
-							Disabled(editor.pending() || m.HasPendingInputForSession("")).
+							Disabled(rk.disabled).
 							Label("选择工作区，" + title).Role(ui.RoleButton).Children(func() {
 							ui.Row().Style(style.Width(16), style.Height(16), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).PassThrough(true).Children(func() {
 								ui.Icon(folderSymbol).Style(style.Width(16), style.Height(16), style.TextColor(p.secondary)).PassThrough(true)
 							})
 							ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Baseline), style.Gap(6)).PassThrough(true).Children(func() {
 								oneLine(title, 14.5, p.ink).Style(style.FontWeight(560), style.Shrink(1)).PassThrough(true)
-								if len(a.savedDevices.Devices) > 1 && a.deviceName() != "" && ws.Name != "" {
-									oneLine("· "+a.deviceName(), 12.5, p.secondary).Style(style.NoShrink(true)).PassThrough(true)
+								if rk.multiDevice && rk.deviceName != "" && rk.workspaceName != "" {
+									oneLine("· "+rk.deviceName, 12.5, p.secondary).Style(style.NoShrink(true)).PassThrough(true)
 								}
 							})
 							ui.Icon(pickerSymbol).Style(style.Width(13), style.Height(13), style.TextColor(p.secondary), style.NoShrink(true)).PassThrough(true)
 						}).Menu(func(menu *ui.Menu) {
+							curM := a.model
+							curWS := a.workspace(curM.WorkspaceID)
+							curDeviceID := curM.Snapshot.DeviceID
+							if curDeviceID == "" {
+								curDeviceID = a.endpoint.DeviceID
+							}
+							canSwitch := func() bool {
+								curParent := draftParent()
+								return a.pageCurrent(curParent) && a.model == curM && curM.SessionID == "" &&
+									!editor.pending() && !curM.HasPendingInputForSession("")
+							}
+							publishDraft := func() {
+								if editor.model == curM && editor.target.key == curM.DraftKey() {
+									editor.Publish(curM, editor.target.key)
+								}
+							}
 							allWorkspaces := a.orderedWorkspaces(a.browseCatalogs())
 							multiDevice := len(a.savedDevices.Devices) > 1
 							if len(allWorkspaces) == 0 {
-								for _, item := range m.Snapshot.Workspaces {
+								for _, item := range curM.Snapshot.Workspaces {
 									item := item
 									if !item.Archived {
-										menuChoice(menu, item.Name, item.ID == ws.ID, func() {
+										menuChoice(menu, item.Name, item.ID == curWS.ID, func() {
 											selected := a.workspace(item.ID)
-											if !editor.current(a, parent) || editor.pending() || m.HasPendingInputForSession("") ||
-												selected.ID == "" || selected.Archived || selected.DeviceID != editor.target.device ||
-												selected.ID == m.WorkspaceID {
+											if !canSwitch() || selected.ID == "" || selected.Archived ||
+												(curDeviceID != "" && selected.DeviceID != "" && selected.DeviceID != curDeviceID) ||
+												selected.ID == curM.WorkspaceID {
 												return
 											}
-											editor.Publish(m, editor.target.key)
-											m.WorkspaceID = item.ID
+											publishDraft()
+											curM.WorkspaceID = item.ID
 											a.rebindHomeDraftAttachments()
 											a.save()
 											a.gitSendWait = ""
-											if m.Error == mobileGitCheckingSubmissionError {
-												m.Error = ""
+											if curM.Error == mobileGitCheckingSubmissionError {
+												curM.Error = ""
 											}
 											a.loadGit(item.ID)
 											a.refresh()
@@ -335,23 +373,23 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 								if multiDevice && entry.device != "" {
 									choiceTitle = entry.name + " · " + entry.device
 								}
-								current := entry.location.DeviceID == a.model.Snapshot.DeviceID && entry.location.WorkspaceID == ws.ID
+								current := entry.location.DeviceID == curDeviceID && entry.location.WorkspaceID == curWS.ID
 								menuChoice(menu, choiceTitle, current, func() {
-									if !editor.current(a, parent) || editor.pending() || m.HasPendingInputForSession("") {
+									if !canSwitch() {
 										return
 									}
-									if entry.location.DeviceID == a.model.Snapshot.DeviceID {
+									if entry.location.DeviceID == curDeviceID {
 										selected := a.workspace(entry.location.WorkspaceID)
-										if selected.ID == "" || selected.Archived || selected.ID == m.WorkspaceID {
+										if selected.ID == "" || selected.Archived || selected.ID == curM.WorkspaceID {
 											return
 										}
-										editor.Publish(m, editor.target.key)
-										m.WorkspaceID = selected.ID
+										publishDraft()
+										curM.WorkspaceID = selected.ID
 										a.rebindHomeDraftAttachments()
 										a.save()
 										a.gitSendWait = ""
-										if m.Error == mobileGitCheckingSubmissionError {
-											m.Error = ""
+										if curM.Error == mobileGitCheckingSubmissionError {
+											curM.Error = ""
 										}
 										a.loadGit(selected.ID)
 										a.refresh()
@@ -359,11 +397,11 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 									}
 									dev, err := a.acquireDevice(entry.location.DeviceID, acquireDraft)
 									if err != nil {
-										m.Error = err.Error()
+										curM.Error = err.Error()
 										a.refresh()
 										return
 									}
-									editor.Publish(m, editor.target.key)
+									publishDraft()
 									a.save()
 									a.gitSendWait = ""
 									a.draftOwner = dev
@@ -432,7 +470,7 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 										epoch := m.ConnectionEpoch
 										applyBranch := func(branch string) bool {
 											latest := m.GitStatuses[gitKey]
-											if !editor.current(a, parent) || m.HasPendingInputForSession("") || m.ConnectionEpoch != epoch ||
+											if !editor.current(a, draftParent()) || m.HasPendingInputForSession("") || m.ConnectionEpoch != epoch ||
 												!latest.Applicable || latest.Repository != status.Repository || !slices.Contains(latest.Branches, branch) {
 												return false
 											}
@@ -474,13 +512,14 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 													})
 												} else {
 													trigger.Disabled(len(status.Branches) == 0 || editor.pending() || m.HasPendingInputForSession("")).OnClick(func() {
-														if !editor.current(a, parent) || editor.pending() || m.HasPendingInputForSession("") {
+														curParent := draftParent()
+														if !editor.current(a, curParent) || editor.pending() || m.HasPendingInputForSession("") {
 															return
 														}
 														if editor.Publish(m, editor.target.key) {
 															a.save()
 														}
-														a.openBranchPicker(parent, status.Branches, config.Branch, applyBranch)
+														a.openBranchPicker(curParent, status.Branches, config.Branch, applyBranch)
 													})
 												}
 											})
@@ -581,10 +620,11 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 			ui.DynamicOn(func() mobileDraftTarget {
 				sig.detailRev.Get()
 				sig.devicesRev.Get()
+				sig.composerRev.Get()
 				return a.draftTarget()
 			}, func(target mobileDraftTarget) {
 				curEditor := a.bindDraftEditor(target)
-				a.drawComposer(parent, a.session(), curEditor, true, false)
+				a.drawComposer(draftParent(), a.session(), curEditor, true, false)
 			})
 		})
 	})

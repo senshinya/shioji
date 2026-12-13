@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"hash"
 	"hash/fnv"
 	"math"
 	"slices"
@@ -1096,30 +1097,58 @@ func (a *mobileApp) hashMobileSettings() uint64 {
 	return h.Sum64()
 }
 
+func hashMobileDetailDevice(h hash.Hash64, dev *mobileApp) {
+	if dev == nil || dev.model == nil {
+		mWriteBool(h, false)
+		return
+	}
+	m := dev.model
+	mWriteBool(h, true)
+	mWriteStr(h, dev.endpoint.DeviceID)
+	mWriteStr(h, m.Snapshot.DeviceID)
+	mWriteStr(h, m.SessionID)
+	mWriteStr(h, m.WorkspaceID)
+	mWriteStr(h, dev.parallel)
+	mWriteBool(h, m.Connected)
+	mWriteStr(h, string(m.ConnectionPhase))
+	mWriteStr(h, m.ConnectionError)
+	mWriteStr(h, m.Error)
+	mWriteStr(h, string(m.Readiness.State))
+	mWriteStr(h, m.Readiness.Error)
+	mWriteStr(h, m.HarnessID())
+	mWriteStr(h, dev.latestSessionEntry)
+	mWriteStr(h, dev.promotedDraftSession)
+	mWriteStr(h, dev.promotedDraftOperation)
+	if first := dev.newSessionSend; first != nil {
+		mWriteBool(h, true)
+		mWriteStr(h, first.operation)
+		mWriteStr(h, first.session)
+		mWriteStr(h, first.workspace)
+		mWriteStr(h, m.FirstSubmissionProgressLabel(first.operation))
+		_, pending := m.Pending[first.operation]
+		mWriteBool(h, pending)
+		mWriteBool(h, m.Resolved[first.operation])
+		mWriteBool(h, m.UncertainSubmissions[first.operation])
+	} else {
+		mWriteBool(h, false)
+	}
+}
+
 func (a *mobileApp) hashMobileDetail(focus *mobileApp) uint64 {
 	h := fnv.New64a()
 	mWriteStr(h, a.focusedDeviceID)
 	mWriteBool(h, a.chat != nil)
 	mWriteBool(h, a.chatPending)
 	mWriteBool(h, a.draftPage != nil)
+	mWriteBool(h, a.draftOwner != nil)
+	mWriteBool(h, a.draftOwner != nil && a.draftOwner != focus)
 	mWriteBool(h, a.parallelDevice != nil)
 	mWriteBool(h, a.sessionOpening != nil)
 	mWriteStr(h, a.sessionLoadingTarget)
 	mWriteUint64(h, a.replyActivation)
-	if focus != nil && focus.model != nil {
-		m := focus.model
-		mWriteStr(h, m.SessionID)
-		mWriteStr(h, m.WorkspaceID)
-		mWriteStr(h, focus.parallel)
-		mWriteBool(h, m.Connected)
-		mWriteStr(h, string(m.ConnectionPhase))
-		mWriteStr(h, m.ConnectionError)
-		mWriteStr(h, m.Error)
-		mWriteStr(h, string(m.Readiness.State))
-		mWriteStr(h, m.Readiness.Error)
-		mWriteStr(h, focus.latestSessionEntry)
-		mWriteStr(h, focus.promotedDraftSession)
-		mWriteBool(h, focus.newSessionSend != nil)
+	hashMobileDetailDevice(h, focus)
+	if a.draftOwner != nil {
+		hashMobileDetailDevice(h, a.draftOwner)
 	}
 	return h.Sum64()
 }
@@ -1157,6 +1186,90 @@ func (a *mobileApp) hashMobileHeader(focus *mobileApp) uint64 {
 	return h.Sum64()
 }
 
+func hashMobileComposerDevice(h hash.Hash64, dev *mobileApp) {
+	if dev == nil || dev.model == nil {
+		mWriteBool(h, false)
+		return
+	}
+	m := dev.model
+	mWriteBool(h, true)
+	mWriteStr(h, dev.endpoint.DeviceID)
+	mWriteStr(h, m.WorkspaceID)
+	mWriteBool(h, dev.draftSaveFailed())
+	mWriteStr(h, dev.gitSendWait)
+	mWriteInt(h, len(dev.draftAttachmentUploads))
+	mWriteInt(h, len(dev.gitLoads))
+	mWriteStr(h, m.ConnectionEpoch)
+	if wsID := m.WorkspaceID; wsID != "" {
+		gitKey := "workspace:" + wsID
+		if gl := dev.gitLoads[gitKey]; gl != nil {
+			mWriteStr(h, gl.tag)
+			mWriteBool(h, gl.active != nil)
+			mWriteStr(h, gl.problem)
+			mWriteStr(h, gl.details)
+			mWriteBool(h, gl.showProblem)
+		}
+		gs := m.GitStatuses[gitKey]
+		mWriteBool(h, gs.Applicable)
+		mWriteStr(h, gs.Repository)
+		mWriteStr(h, gs.Branch)
+		mWriteInt(h, len(gs.Branches))
+		mWriteStr(h, m.GitEpochs[gitKey])
+		gd := m.GitDrafts[wsID]
+		mWriteStr(h, gd.Branch)
+		mWriteBool(h, gd.NewWorktree)
+	}
+	key := m.DraftKey()
+	mWriteStr(h, key)
+	mWriteStr(h, m.Drafts[key])
+	mWriteInt(h, len(m.Attachments[key]))
+	mWriteInt(h, len(m.DraftSkills[key]))
+	mWriteStr(h, m.PromptSuggestions[m.SessionID])
+	cfg := m.Config()
+	mWriteStr(h, cfg.Model)
+	mWriteStr(h, cfg.Effort)
+	mWriteStr(h, cfg.Permission)
+	mWriteBool(h, cfg.Plan)
+	mWriteBool(h, cfg.Fast)
+	mWriteBool(h, m.Connected)
+	mWriteStr(h, string(m.Readiness.State))
+	mWriteStr(h, m.HarnessID())
+	mWriteInt(h, len(m.Readiness.Models))
+	mWriteInt(h, len(m.Pending))
+	mWriteInt(h, len(m.UncertainSubmissions))
+	if m.SessionID != "" {
+		ha := m.HistoryActions[m.SessionID]
+		mWriteStr(h, ha.OperationID)
+		mWriteBool(h, ha.Restart)
+		he := m.HistoryEdits[m.SessionID]
+		mWriteStr(h, he.ItemID)
+		if hreq := dev.historyRequests[m.WorkKey(m.SessionID, "")]; hreq != nil {
+			mWriteBool(h, hreq.busy)
+			mWriteStr(h, hreq.err)
+			mWriteBool(h, hreq.visual != nil)
+			if hreq.visual != nil {
+				mWriteBool(h, hreq.visual.confirmed)
+			}
+		}
+		for _, sess := range m.Snapshot.Sessions {
+			if sess.ID == m.SessionID {
+				mWriteStr(h, string(sess.Status))
+				mWriteBool(h, sess.Archived)
+				mWriteBool(h, sess.ContextChanged)
+				mWriteStr(h, sess.HarnessID)
+				break
+			}
+		}
+	}
+	if ed := dev.conversationEditor; ed != nil {
+		mWriteBool(h, ed.focused)
+		mWriteBool(h, ed.keyboardVisible)
+		mWriteBool(h, ed.attachmentMenuOpen)
+		mWriteBool(h, ed.preparingAttachment)
+		mWriteStr(h, ed.attachmentError)
+	}
+}
+
 func (a *mobileApp) hashMobileComposer(focus *mobileApp) uint64 {
 	h := fnv.New64a()
 	mWriteBool(h, a.prominentCompose)
@@ -1164,80 +1277,9 @@ func (a *mobileApp) hashMobileComposer(focus *mobileApp) uint64 {
 	mWriteBool(h, a.keyboardMotion.Moving)
 	mWriteBool(h, a.keyboardMotion.Morphing)
 	mWriteInt(h, len(a.quoteTrayExpanded))
-	if focus != nil && focus.model != nil {
-		m := focus.model
-		mWriteBool(h, focus.draftSaveFailed())
-		mWriteStr(h, focus.gitSendWait)
-		mWriteInt(h, len(focus.draftAttachmentUploads))
-		mWriteInt(h, len(focus.gitLoads))
-		mWriteStr(h, m.ConnectionEpoch)
-		if wsID := m.WorkspaceID; wsID != "" {
-			gitKey := "workspace:" + wsID
-			if gl := focus.gitLoads[gitKey]; gl != nil {
-				mWriteStr(h, gl.tag)
-				mWriteBool(h, gl.active != nil)
-				mWriteStr(h, gl.problem)
-				mWriteStr(h, gl.details)
-				mWriteBool(h, gl.showProblem)
-			}
-			gs := m.GitStatuses[gitKey]
-			mWriteBool(h, gs.Applicable)
-			mWriteStr(h, gs.Repository)
-			mWriteStr(h, gs.Branch)
-			mWriteInt(h, len(gs.Branches))
-			mWriteStr(h, m.GitEpochs[gitKey])
-			gd := m.GitDrafts[wsID]
-			mWriteStr(h, gd.Branch)
-			mWriteBool(h, gd.NewWorktree)
-		}
-		key := m.DraftKey()
-		mWriteStr(h, key)
-		mWriteStr(h, m.Drafts[key])
-		mWriteInt(h, len(m.Attachments[key]))
-		mWriteInt(h, len(m.DraftSkills[key]))
-		mWriteStr(h, m.PromptSuggestions[m.SessionID])
-		cfg := m.Config()
-		mWriteStr(h, cfg.Model)
-		mWriteStr(h, cfg.Effort)
-		mWriteStr(h, cfg.Permission)
-		mWriteBool(h, cfg.Plan)
-		mWriteBool(h, cfg.Fast)
-		mWriteBool(h, m.Connected)
-		mWriteStr(h, string(m.Readiness.State))
-		mWriteInt(h, len(m.Readiness.Models))
-		mWriteInt(h, len(m.Pending))
-		mWriteInt(h, len(m.UncertainSubmissions))
-		if m.SessionID != "" {
-			ha := m.HistoryActions[m.SessionID]
-			mWriteStr(h, ha.OperationID)
-			mWriteBool(h, ha.Restart)
-			he := m.HistoryEdits[m.SessionID]
-			mWriteStr(h, he.ItemID)
-			if hreq := focus.historyRequests[m.WorkKey(m.SessionID, "")]; hreq != nil {
-				mWriteBool(h, hreq.busy)
-				mWriteStr(h, hreq.err)
-				mWriteBool(h, hreq.visual != nil)
-				if hreq.visual != nil {
-					mWriteBool(h, hreq.visual.confirmed)
-				}
-			}
-			for _, sess := range m.Snapshot.Sessions {
-				if sess.ID == m.SessionID {
-					mWriteStr(h, string(sess.Status))
-					mWriteBool(h, sess.Archived)
-					mWriteBool(h, sess.ContextChanged)
-					mWriteStr(h, sess.HarnessID)
-					break
-				}
-			}
-		}
-		if ed := focus.conversationEditor; ed != nil {
-			mWriteBool(h, ed.focused)
-			mWriteBool(h, ed.keyboardVisible)
-			mWriteBool(h, ed.attachmentMenuOpen)
-			mWriteBool(h, ed.preparingAttachment)
-			mWriteStr(h, ed.attachmentError)
-		}
+	hashMobileComposerDevice(h, focus)
+	if a.draftOwner != nil && a.draftOwner != focus {
+		hashMobileComposerDevice(h, a.draftOwner)
 	}
 	return h.Sum64()
 }

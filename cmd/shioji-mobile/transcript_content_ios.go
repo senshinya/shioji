@@ -1124,11 +1124,27 @@ func (a *mobileApp) toolItemWithTitle(parent *mygo.Window, session domain.Sessio
 			title.Style(s.SingleLine(true), s.Ellipsis("…"))
 		}
 		if status != "" && !(grouped && isCommand && !issue) {
-			oneLine(status, size, statusColor).Style(
+			statusFadeAt := a.recordMobileToolRowStatus(item.ID, status, c.Now())
+			statusEl := oneLine(status, size, statusColor).Style(
 				s.NoShrink(true),
 				s.FixedLineHeight(lineHeight),
-				mobileFeedbackFade(mobileReplyFade),
 			).ContentTransition(ui.ContentTransition{Animation: mobileTitleMotion})
+			if !statusFadeAt.IsZero() && !ui.Untrack(c.Preferences).ReduceMotion && c.Now().Sub(statusFadeAt) < mobileReplyFade {
+				fadeAt := statusFadeAt
+				alphaSig := ui.NewSignal(ui.EaseOut(max(0, float32(c.Now().Sub(fadeAt))/float32(mobileReplyFade))))
+				statusEl.Style(s.Opacity(alphaSig.Get))
+				ui.OnFrame(func(f ui.Frame) bool {
+					p := float32(f.Now.Sub(fadeAt)) / float32(mobileReplyFade)
+					if p >= 1 {
+						alphaSig.Set(1)
+						return false
+					}
+					alphaSig.Set(ui.EaseOut(max(0, p)))
+					return true
+				})
+			}
+		} else if item.ID != "" {
+			a.recordMobileToolRowStatus(item.ID, "", c.Now())
 		}
 		if !inlineWait && item.Final && item.DurationMS != nil && *item.DurationMS > 0 {
 			if dur := mobileFormatCompactDuration(*item.DurationMS); dur != "" {
@@ -1450,4 +1466,39 @@ func (a *mobileApp) transcriptPatch(file domain.FileChange) {
 			})
 		})
 	})
+}
+
+type mobileToolStatusMotionKey struct {
+	app    *mobileApp
+	itemID string
+}
+
+type mobileToolStatusMotionState struct {
+	status string
+	fadeAt time.Time
+}
+
+var mobileToolStatusMotions = map[mobileToolStatusMotionKey]*mobileToolStatusMotionState{}
+
+func (a *mobileApp) recordMobileToolRowStatus(itemID, status string, now time.Time) time.Time {
+	if itemID == "" {
+		return time.Time{}
+	}
+	key := mobileToolStatusMotionKey{app: a, itemID: itemID}
+	st := mobileToolStatusMotions[key]
+	if st == nil {
+		if len(mobileToolStatusMotions) > 4096 {
+			clear(mobileToolStatusMotions)
+		}
+		mobileToolStatusMotions[key] = &mobileToolStatusMotionState{status: status}
+		return time.Time{}
+	}
+	if st.status == "" && status != "" {
+		st.status = status
+		st.fadeAt = now
+	} else if st.status != status {
+		st.status = status
+		st.fadeAt = time.Time{}
+	}
+	return st.fadeAt
 }

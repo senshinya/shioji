@@ -1,6 +1,8 @@
 package main
 
 import (
+	"slices"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -32,8 +34,8 @@ type mobileTranscriptList struct {
 func newMobileTranscriptList() *mobileTranscriptList {
 	return &mobileTranscriptList{
 		scroll:            ui.NewScrollState(),
-		endOverlayRelease: ui.NewSignal(float64(0)),
-		reveals:           ui.NewSignalFunc([]ui.ListReveal(nil), nil),
+		endOverlayRelease: ui.NewSignal(float64(0)).OwnedWrite(),
+		reveals:           ui.NewSignalFunc([]ui.ListReveal(nil), slices.Equal).OwnedWrite(),
 	}
 }
 
@@ -43,10 +45,10 @@ func (l *mobileTranscriptList) attach(el *ui.ListElement[mobileTranscriptItem, s
 		l.scroll = ui.NewScrollState()
 	}
 	if l.endOverlayRelease == nil {
-		l.endOverlayRelease = ui.NewSignal(float64(0))
+		l.endOverlayRelease = ui.NewSignal(float64(0)).OwnedWrite()
 	}
 	if l.reveals == nil {
-		l.reveals = ui.NewSignalFunc([]ui.ListReveal(nil), nil)
+		l.reveals = ui.NewSignalFunc([]ui.ListReveal(nil), slices.Equal).OwnedWrite()
 	}
 	el.TrackScroll(l.scroll)
 	el.EndOverlayRelease(l.endOverlayRelease)
@@ -248,7 +250,7 @@ func (l *mobileTranscriptList) SetReveals(reveals []ui.ListReveal) {
 	}
 	cp := append([]ui.ListReveal(nil), reveals...)
 	if l.reveals == nil {
-		l.reveals = ui.NewSignalFunc(cp, nil)
+		l.reveals = ui.NewSignalFunc(cp, slices.Equal).OwnedWrite()
 	} else {
 		l.reveals.Set(cp)
 	}

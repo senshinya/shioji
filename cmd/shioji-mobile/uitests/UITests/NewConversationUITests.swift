@@ -94,6 +94,34 @@ final class NewConversationUITests: XCTestCase {
         capture("Both photos uploaded in the original draft")
     }
 
+    func testWorkspacePickerMenuSelectsWorkspaceAndUpdatesEcho() {
+        continueAfterFailure = false
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+        } else {
+            XCUIDevice.shared.orientation = .portrait
+        }
+        let app = XCUIApplication(bundleIdentifier: "ai.shioji.mobile")
+        app.launchArguments = ["--preview"]
+        app.launch()
+
+        let compose = app.buttons["新建会话"].firstMatch
+        XCTAssertTrue(compose.waitForExistence(timeout: 12), app.debugDescription)
+        compose.tap()
+
+        let source = app.buttons["选择工作区，Shioji iOS"].firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 8), app.debugDescription)
+        source.tap()
+
+        let choice = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Shioji Mac")).firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 6), app.debugDescription)
+        choice.tap()
+
+        let destination = app.buttons["选择工作区，Shioji Mac"].firstMatch
+        XCTAssertTrue(destination.waitForExistence(timeout: 6), app.debugDescription)
+        capture("Workspace picker switched to Shioji Mac")
+    }
+
     func testNewConversationShowsSubmissionFailureWithoutRecentOperationsEntry() {
         let app = launch("recent-operations")
         let compose = app.buttons["新建会话"].firstMatch

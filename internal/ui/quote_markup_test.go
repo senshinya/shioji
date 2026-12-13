@@ -5,9 +5,12 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"strings"
 	"testing"
+	"time"
 
+	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/markup"
@@ -105,5 +108,138 @@ func TestImageMarkupCommitReplacesDraftAndKeepsNonDestructiveSidecar(t *testing.
 	sc := v.imageMarkups[updated[0].Attachment.ID]
 	if sc == nil || !bytes.Equal(sc.BaseBytes, baseBytes) || len(sc.Doc.Annotations) != 1 {
 		t.Fatalf("expected non-destructive sidecar preserved for re-editing, got %+v", sc)
+	}
+}
+
+func TestSelectionQuoteOverlayAlignsWithActualSelectedTextAndTracksScroll(t *testing.T) {
+	m := app.NewModel()
+	m.Connected = true
+	m.Snapshot.DeviceID = "dev-local"
+	m.Snapshot.Workspaces = []domain.Workspace{{ID: "ws-1", DeviceID: "dev-local", Name: "Shioji"}}
+	m.Snapshot.Sessions = []domain.Session{{ID: "s-sel", WorkspaceID: "ws-1", Title: "Selection Test", Status: domain.ExecutionIdle}}
+	m.WorkspaceID = "ws-1"
+	m.SessionID = "s-sel"
+	longReply := strings.Join([]string{
+		"第一段顶部摘要说明，用于拉开整条回复的高度，避免选区位于回复顶部附近。",
+		"第二段补充上下文细节，包含多行布局信息与界面缩放坐标的参考基准。",
+		"第三段继续增加段落间距，让第四段位于距离回复顶部超过一百像素的位置。",
+		"第四段目标选区文本 alpha-selection-target 用于验证浮层紧贴实际选中位置。",
+		strings.Repeat("第五段额外填充内容用于让会话列表可滚动并验证滚动后的选区浮层跟踪效果。\n\n", 18),
+	}, "\n\n")
+	m.Details["s-sel"] = domain.SessionDetail{
+		Session:       m.Snapshot.Sessions[0],
+		HistoryLoaded: true,
+		Items: []domain.Item{
+			{ID: "u-1", Kind: "user", Text: "检查选区浮层位置", Final: true},
+			{ID: "a-1", Kind: "assistant", Text: longReply, Final: true},
+		},
+	}
+
+	v := New(m, nil, "")
+	tester := n.NewTester(v.View, 1100, 760)
+	tester.Advance(200 * time.Millisecond)
+
+	// Scroll to top so paragraphs 1..4 are visible and the list has room to scroll.
+	if list := v.lists["s-sel"]; list != nil {
+		list.JumpToTop()
+	}
+	tester.Advance(100 * time.Millisecond)
+
+	// Locate the fourth paragraph text box (far below the reply top).
+	targetPara, ok := tester.Find("第四段目标选区文本 alpha-selection-target 用于验证浮层紧贴实际选中位置。")
+	if !ok {
+		t.Fatalf("expected fourth paragraph in transcript")
+	}
+	firstPara, ok := tester.Find("第一段顶部摘要说明，用于拉开整条回复的高度，避免选区位于回复顶部附近。")
+	if !ok {
+		t.Fatalf("expected first paragraph in transcript")
+	}
+	if targetPara.Y-firstPara.Y < 80 {
+		t.Fatalf("expected fourth paragraph far below first paragraph: first=%+v target=%+v", firstPara, targetPara)
+	}
+
+	// Drag-select a substring inside the fourth paragraph.
+	dragY := targetPara.Y + targetPara.H/2
+	dragStartX := targetPara.X + 80
+	dragEndX := min(targetPara.X+targetPara.W-20, dragStartX+220)
+	tester.Drag(n.Point{X: dragStartX, Y: dragY}, n.Point{X: dragEndX, Y: dragY})
+	tester.Advance(180 * time.Millisecond)
+
+	if v.quoteSelection == nil {
+		tester.Key(n.Cmd, n.KeyC)
+		t.Fatalf("expected quoteSelection to activate after drag selection; first=%+v target=%+v drag=(%.1f..%.1f, %.1f) clip=%q", firstPara, targetPara, dragStartX, dragEndX, dragY, tester.Clipboard())
+	}
+	bar, ok := tester.Find("选区操作")
+	if !ok {
+		t.Fatalf("expected floating selection quote overlay to appear (quoteSelection=%+v)", v.quoteSelection)
+	}
+	selRect := v.quoteSelection.TopLine
+	if selRect.W <= 0 || selRect.H <= 0 {
+		t.Fatalf("expected non-empty TopLine selection rect, got %+v", selRect)
+	}
+	// The bar must sit directly above the selected line, NOT near the reply's first paragraph.
+	wantY := selRect.Y - bar.H - 8
+	if math.Abs(float64(bar.Y-wantY)) > 4 {
+		t.Fatalf("selection bar Y offset from actual selection: bar=%+v sel=%+v wantY=%.1f firstPara=%+v", bar, selRect, wantY, firstPara)
+	}
+	barCenterX := bar.X + bar.W/2
+	selCenterX := selRect.X + selRect.W/2
+	if math.Abs(float64(barCenterX-selCenterX)) > 16 {
+		t.Fatalf("selection bar X center offset from actual selection: bar=%+v sel=%+v (barCenter=%.1f selCenter=%.1f)", bar, selRect, barCenterX, selCenterX)
+	}
+
+	// Scroll the transcript down and verify the floating bar tracks the scrolled text.
+	tester.Scroll(n.Point{X: targetPara.X + 100, Y: targetPara.Y + 10}, 0, 48)
+	tester.Advance(100 * time.Millisecond)
+	targetAfterScroll, ok := tester.Find("第四段目标选区文本 alpha-selection-target 用于验证浮层紧贴实际选中位置。")
+	if !ok {
+		t.Fatalf("expected fourth paragraph still visible after small scroll")
+	}
+	barAfterScroll, ok := tester.Find("选区操作")
+	if !ok {
+		t.Fatalf("expected selection bar still visible after small scroll")
+	}
+	scrollDelta := targetAfterScroll.Y - targetPara.Y
+	barDelta := barAfterScroll.Y - bar.Y
+	if math.Abs(float64(scrollDelta)) < 10 {
+		t.Fatalf("expected scroll to move fourth paragraph (delta=%.1f)", scrollDelta)
+	}
+	if math.Abs(float64(barDelta-scrollDelta)) > 4 {
+		t.Fatalf("selection bar did not track scroll: scrollDelta=%.1f barDelta=%.1f (before=%+v after=%+v)", scrollDelta, barDelta, bar, barAfterScroll)
+	}
+
+	// Clicking "引用" inside the floating bar must stage the selected excerpt into the composer.
+	if err := tester.Click("引用选中内容到输入框"); err != nil {
+		t.Fatalf("click quote button failed: %v", err)
+	}
+	tester.Advance(80 * time.Millisecond)
+	drafts := v.Model.Attachments[v.Model.DraftKey()]
+	if len(drafts) != 1 || drafts[0].Attachment.Kind != domain.QuotedExcerptResource {
+		t.Fatalf("expected 1 staged quoted excerpt after clicking quote button, got %+v", drafts)
+	}
+}
+
+func TestPlaceSelectionQuoteBarFlipsBelowNearTopAndHidesOffscreen(t *testing.T) {
+	vp := n.Rect{X: 260, Y: 56, W: 800, H: 600}
+	barW, barH := float32(132), float32(30)
+
+	// Selection near the top of the viewport cannot fit above -> must flip below bottomLine without overlapping it.
+	nearTop := n.Rect{X: 420, Y: 68, W: 140, H: 20}
+	x, y, vis := placeSelectionQuoteBar(nearTop, nearTop, nearTop, vp, 1100, 760, barW, barH)
+	if !vis {
+		t.Fatalf("expected near-top selection bar to be visible")
+	}
+	if y < nearTop.Y+nearTop.H+6 {
+		t.Fatalf("expected bar to flip cleanly below near-top selection: barY=%.1f selBottom=%.1f", y, nearTop.Y+nearTop.H)
+	}
+	if math.Abs(float64((x+barW/2)-(nearTop.X+nearTop.W/2))) > 1 {
+		t.Fatalf("expected bar horizontally centered on selection: barX=%.1f sel=%+v", x, nearTop)
+	}
+
+	// Selection scrolled completely above viewport -> must hide.
+	offTop := n.Rect{X: 420, Y: 10, W: 140, H: 20}
+	_, _, vis = placeSelectionQuoteBar(offTop, offTop, offTop, vp, 1100, 760, barW, barH)
+	if vis {
+		t.Fatalf("expected bar to hide when selection is scrolled above viewport")
 	}
 }

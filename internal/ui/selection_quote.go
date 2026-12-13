@@ -23,12 +23,16 @@ var (
 )
 
 type quoteSelectionState struct {
-	SessionID string
-	ItemID    string
-	Source    string // "reply" or "plan"
-	Text      string
-	Anchor    n.Rect
-	Pinned    bool
+	SessionID  string
+	ItemID     string
+	Source     string // "reply" or "plan"
+	Text       string
+	Anchor     n.Rect
+	TopLine    n.Rect
+	BottomLine n.Rect
+	Scope      n.Element
+	List       *transcriptList
+	Pinned     bool
 }
 
 type quoteHighlightState struct {
@@ -91,21 +95,32 @@ func (v *View) observeQuoteSelection(el n.Element, item domain.Item, source stri
 		}
 		parts := el.SelectedTexts()
 		if el.Selecting() {
+			if v.quoteSelection != nil && v.quoteSelection.ItemID == item.ID && v.quoteSelection.SessionID == sessID && !v.quoteSelection.Pinned {
+				v.quoteSelection = nil
+				v.bump(v.signals().overlayRev)
+			}
 			return
 		}
 		selected := joinSelectedTexts(parts)
 		if utf8.RuneCountInString(selected) >= 2 {
-			r := el.Bounds()
-			anchor := n.Rect{X: r.X + r.W/2, Y: r.Y + 4, W: 1, H: 1}
-			if v.quoteSelection != nil && v.quoteSelection.ItemID == item.ID && v.quoteSelection.SessionID == sessID && v.quoteSelection.Text == selected {
+			bounds, topLine, bottomLine, ok := selectionGeometry(parts, el)
+			if !ok {
+				return
+			}
+			if cur := v.quoteSelection; cur != nil && cur.ItemID == item.ID && cur.SessionID == sessID &&
+				cur.Text == selected && cur.Anchor == bounds && cur.TopLine == topLine && cur.BottomLine == bottomLine {
 				return
 			}
 			v.quoteSelection = &quoteSelectionState{
-				SessionID: sessID,
-				ItemID:    item.ID,
-				Source:    source,
-				Text:      selected,
-				Anchor:    anchor,
+				SessionID:  sessID,
+				ItemID:     item.ID,
+				Source:     source,
+				Text:       selected,
+				Anchor:     bounds,
+				TopLine:    topLine,
+				BottomLine: bottomLine,
+				Scope:      el,
+				List:       v.lists[sessID],
 			}
 			v.bump(v.signals().overlayRev)
 		} else if v.quoteSelection != nil && v.quoteSelection.ItemID == item.ID && v.quoteSelection.SessionID == sessID && !v.quoteSelection.Pinned {
@@ -113,6 +128,120 @@ func (v *View) observeQuoteSelection(el n.Element, item domain.Item, source stri
 			v.bump(v.signals().overlayRev)
 		}
 	})
+}
+
+func unionRects(a, b n.Rect) n.Rect {
+	if a.W <= 0 || a.H <= 0 {
+		return b
+	}
+	if b.W <= 0 || b.H <= 0 {
+		return a
+	}
+	minX := min(a.X, b.X)
+	minY := min(a.Y, b.Y)
+	maxX := max(a.X+a.W, b.X+b.W)
+	maxY := max(a.Y+a.H, b.Y+b.H)
+	return n.Rect{X: minX, Y: minY, W: maxX - minX, H: maxY - minY}
+}
+
+// selectionGeometry computes the actual window-space DIP bounding boxes of the
+// selected text runes across one or more Text/RichText elements.
+func selectionGeometry(parts []n.SelectedText, fallback n.Element) (bounds, topLine, bottomLine n.Rect, ok bool) {
+	var boxes []n.Rect
+	for _, part := range parts {
+		if strings.TrimSpace(part.Text) == "" || !part.Element.Valid() {
+			continue
+		}
+		rects := part.Element.TextRangeRects(part.Start, part.End)
+		if len(rects) > 0 {
+			var dx, dy float32
+			if b, lb := part.Element.Bounds(), part.Element.LayoutBounds(); b.W > 0 && lb.W > 0 {
+				dx, dy = b.X-lb.X, b.Y-lb.Y
+			}
+			for _, r := range rects {
+				if r.W <= 0 || r.H <= 0 {
+					continue
+				}
+				r.X += dx
+				r.Y += dy
+				boxes = append(boxes, r)
+			}
+			continue
+		}
+		if r := part.Element.Bounds(); r.W > 0 && r.H > 0 {
+			boxes = append(boxes, r)
+		}
+	}
+	if len(boxes) == 0 {
+		if fallback.Valid() {
+			if r := fallback.Bounds(); r.W > 0 && r.H > 0 {
+				return r, r, r, true
+			}
+		}
+		return n.Rect{}, n.Rect{}, n.Rect{}, false
+	}
+	for _, r := range boxes {
+		bounds = unionRects(bounds, r)
+	}
+	topCutoff := bounds.Y + 4
+	bottomCutoff := bounds.Y + bounds.H - 4
+	for _, r := range boxes {
+		if r.Y <= topCutoff {
+			topLine = unionRects(topLine, r)
+		}
+		if r.Y+r.H >= bottomCutoff {
+			bottomLine = unionRects(bottomLine, r)
+		}
+	}
+	if topLine.W <= 0 {
+		topLine = bounds
+	}
+	if bottomLine.W <= 0 {
+		bottomLine = bounds
+	}
+	return bounds, topLine, bottomLine, true
+}
+
+func placeSelectionQuoteBar(bounds, topLine, bottomLine, viewport n.Rect, winW, winH, barW, barH float32) (x, y float32, visible bool) {
+	if bounds.W <= 0 && bounds.H <= 0 {
+		return 0, 0, false
+	}
+	if topLine.W <= 0 {
+		topLine = bounds
+	}
+	if bottomLine.W <= 0 {
+		bottomLine = bounds
+	}
+	minX, maxX := float32(12), max(float32(12), winW-12)
+	minY, maxY := float32(56), max(float32(56), winH-12)
+	if viewport.W > 0 && viewport.H > 0 {
+		if bounds.Y+bounds.H < viewport.Y || bounds.Y > viewport.Y+viewport.H {
+			return 0, 0, false
+		}
+		if vMinX, vMaxX := max(minX, viewport.X+8), min(maxX, viewport.X+viewport.W-8); vMaxX-vMinX >= barW {
+			minX, maxX = vMinX, vMaxX
+		}
+		if vMinY, vMaxY := max(minY, viewport.Y+8), min(maxY, viewport.Y+viewport.H-8); vMaxY-vMinY >= barH {
+			minY, maxY = vMinY, vMaxY
+		}
+	}
+	const gap = float32(8)
+	aboveY := topLine.Y - barH - gap
+	belowY := bottomLine.Y + bottomLine.H + gap
+	switch {
+	case aboveY >= minY && topLine.Y <= maxY:
+		x = topLine.X + topLine.W/2 - barW/2
+		y = aboveY
+	case belowY+barH <= maxY && bottomLine.Y+bottomLine.H >= minY:
+		x = bottomLine.X + bottomLine.W/2 - barW/2
+		y = belowY
+	default:
+		x = bounds.X + bounds.W/2 - barW/2
+		y = minY
+	}
+	x = min(max(minX, x), max(minX, maxX-barW))
+	y = min(max(minY, y), max(minY, maxY-barH))
+	return x, y, true
 }
 
 func joinSelectedTexts(parts []n.SelectedText) string {
@@ -535,62 +664,78 @@ func (v *View) selectionQuoteOverlay(_ *n.Theme) {
 				return
 			}
 			size := c.Size()
-			barW, barH := float32(126), float32(30)
-			bar := n.Row().Key(fmt.Sprintf("quote-bar:%s", sel.ItemID)).
-				Style(
-					s.Position(s.Absolute),
-					s.Left(func() s.Length {
-						w := size.Get().Width
-						return s.Px(min(max(12, sel.Anchor.X-barW/2), max(12, w-barW-12)))
-					}),
-					s.Top(func() s.Length {
-						h := size.Get().Height
-						y := sel.Anchor.Y - barH - 8
-						if y < 56 {
-							y = min(h-barH-12, sel.Anchor.Y+14)
+			barW, barH := float32(132), float32(30)
+			type quoteBarPose struct {
+				x, y    float32
+				visible bool
+			}
+			posMemo := n.NewMemo(func() quoteBarPose {
+				sz := size.Get()
+				if sel.List != nil && sel.List.scroll != nil {
+					_ = sel.List.scroll.Y()
+				}
+				bounds, topLine, bottomLine := sel.Anchor, sel.TopLine, sel.BottomLine
+				if !sel.Pinned && sel.Scope.Valid() {
+					if parts := sel.Scope.SelectedTexts(); len(parts) > 0 {
+						if b, tl, bl, ok := selectionGeometry(parts, sel.Scope); ok {
+							bounds, topLine, bottomLine = b, tl, bl
 						}
-						return s.Px(y)
-					}),
-					s.Height(barH),
-					s.Padding(3),
-					s.Gap(2),
-					s.Radius(7),
-					s.Background(colorRaised),
-					s.BorderWidth(1),
-					s.BorderColor(s.Palette.Border),
-					s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: 0, Color: s.RGBA(0, 0, 0, .16)}),
-					s.Align(s.Center),
-					liftFadeStyle(140*time.Millisecond, 110*time.Millisecond, 4, 4),
-				).Label("选区操作")
-			bar.OverlayShortcut(0, n.KeyEscape, func() {
-				v.quoteSelection = nil
-				v.bump(v.signals().overlayRev)
+					}
+				}
+				var viewport n.Rect
+				if !sel.Pinned && sel.List != nil && sel.List.el != nil && sel.List.el.Valid() {
+					viewport = sel.List.el.Bounds()
+				}
+				x, y, visible := placeSelectionQuoteBar(bounds, topLine, bottomLine, viewport, sz.Width, sz.Height, barW, barH)
+				return quoteBarPose{x: x, y: y, visible: visible}
 			})
 			snap := *sel
-			bar.Children(func() {
-				quoteBtn := control(4).
-					Style(s.Height(24), s.Padding(0, 8, 0, 8), s.Radius(4), s.Gap(5), s.Align(s.Center), s.Justify(s.Center)).
-					Label("引用选中内容到输入框").Tooltip("引用选中内容到输入框")
-				quoteBtn.Children(func() {
-					n.Icon(inlineTagQuoteIcon).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Text))
-					n.Text("引用").Style(s.FontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
-				})
-				quoteBtn.OnClick(func() {
-					v.quoteExcerptToComposer(snap)
-					v.Sync()
-				})
-				n.Box().Style(s.Width(1), s.Height(14), s.Margin(0, 2, 0, 2), s.Background(s.Palette.Border))
-				copyBtn := control(4).
-					Style(s.Height(24), s.Padding(0, 8, 0, 8), s.Radius(4), s.Gap(5), s.Align(s.Center), s.Justify(s.Center)).
-					Label("复制选中内容").Tooltip("复制选中内容")
-				copyBtn.Children(func() {
-					n.Icon(copyReplyIcon).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Text))
-					n.Text("复制").Style(s.FontSize(12), s.FontWeight(400), s.TextColor(s.Palette.Text), s.SingleLine(true))
-				})
-				copyBtn.OnClick(func() {
-					c.WriteClipboard(snap.Text)
+			n.Show(func() bool { return posMemo.Get().visible }, func() {
+				bar := n.Row().Key(fmt.Sprintf("quote-bar:%s", sel.ItemID)).
+					Style(
+						s.Position(s.Absolute),
+						s.Left(func() s.Length { return s.Px(posMemo.Get().x) }),
+						s.Top(func() s.Length { return s.Px(posMemo.Get().y) }),
+						s.Height(barH),
+						s.Padding(3),
+						s.Gap(2),
+						s.Radius(7),
+						s.Background(colorRaised),
+						s.BorderWidth(1),
+						s.BorderColor(s.Palette.Border),
+						s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: 0, Color: s.RGBA(0, 0, 0, .16)}),
+						s.Align(s.Center),
+						liftFadeStyle(140*time.Millisecond, 110*time.Millisecond, 4, 4),
+					).Label("选区操作")
+				bar.OverlayShortcut(0, n.KeyEscape, func() {
 					v.quoteSelection = nil
 					v.bump(v.signals().overlayRev)
+				})
+				bar.Children(func() {
+					quoteBtn := control(4).KeepFocus().
+						Style(s.Height(24), s.Padding(0, 8, 0, 8), s.Radius(4), s.Gap(5), s.Align(s.Center), s.Justify(s.Center)).
+						Label("引用选中内容到输入框").Tooltip("引用选中内容到输入框")
+					quoteBtn.Children(func() {
+						n.Icon(inlineTagQuoteIcon).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Text))
+						n.Text("引用").Style(s.FontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
+					})
+					quoteBtn.OnClick(func() {
+						v.quoteExcerptToComposer(snap)
+						v.Sync()
+					})
+					n.Box().Style(s.Width(1), s.Height(14), s.Margin(0, 2, 0, 2), s.Background(s.Palette.Border))
+					copyBtn := control(4).KeepFocus().
+						Style(s.Height(24), s.Padding(0, 8, 0, 8), s.Radius(4), s.Gap(5), s.Align(s.Center), s.Justify(s.Center)).
+						Label("复制选中内容").Tooltip("复制选中内容")
+					copyBtn.Children(func() {
+						n.Icon(copyReplyIcon).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Text))
+						n.Text("复制").Style(s.FontSize(12), s.FontWeight(400), s.TextColor(s.Palette.Text), s.SingleLine(true))
+					})
+					copyBtn.OnClick(func() {
+						c.WriteClipboard(snap.Text)
+						v.quoteSelection = nil
+						v.bump(v.signals().overlayRev)
+					})
 				})
 			})
 		})

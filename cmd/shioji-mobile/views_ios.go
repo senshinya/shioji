@@ -722,7 +722,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		if timeline.tick != nil {
 			_ = timeline.tick.Get()
 		}
-		if jump := a.historyJump; interactive && jump.session == sid && jump.thread == session.ThreadID && jump.center && (a.model.Connected || jump.workSource != nil) {
+		if jump := a.historyJump; interactive && jump.session != "" && jump.session == sid && jump.thread == session.ThreadID && jump.center && (a.model.Connected || jump.workSource != nil) {
 			if !jump.ready || jump.err != "" {
 				return &mobileTranscriptSnap{
 					mode:    mobileTranscriptJump,
@@ -733,7 +733,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			}
 		}
 		workAnchor := ""
-		if jump := a.historyJump; interactive && jump.session == sid && jump.thread == session.ThreadID && jump.workSource != nil && jump.ready {
+		if jump := a.historyJump; interactive && jump.session != "" && jump.session == sid && jump.thread == session.ThreadID && jump.workSource != nil && jump.ready {
 			workAnchor = mobileclient.WorkSourceAnchor(detail, *jump.workSource)
 			if workAnchor == "" {
 				c.AddToast(ui.Toast{ID: "missing-work-source", Title: "该任务在会话中没有可定位的消息"})
@@ -1389,7 +1389,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		}
 		target, reveal := "", false
 		jumpAnchorItem := ""
-		if jump := a.historyJump; interactive && jump.session == sid {
+		if jump := a.historyJump; interactive && jump.session != "" && jump.session == sid {
 			if jump.thread != session.ThreadID {
 				a.historyJump = transcriptJump{}
 			} else if jump.center {
@@ -1480,6 +1480,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 				sendMotion.began = c.Now()
 			}
 			if !front || reduceMotion || sendMotion.source.W <= 0 {
+				sendMotion.started = true
 				sendMotion.progress = 1
 				sendMotion.settledAt = c.Now().Add(-mobileSendSettleGrace)
 			} else if sendMotion.progress < 1 {
@@ -1499,13 +1500,15 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 					sendMotion.settledAt = c.Now()
 				}
 			} else if !sendMotion.settled(c.Now()) {
-				if rt.sendAfterCancel != nil {
-					rt.sendAfterCancel()
+				if remaining := mobileSendSettleGrace - c.Now().Sub(sendMotion.settledAt); remaining > 0 {
+					if rt.sendAfterCancel != nil {
+						rt.sendAfterCancel()
+					}
+					rt.sendAfterCancel = c.After(remaining, func() {
+						rt.sendAfterCancel = nil
+						a.bump(a.transcriptRev(sid))
+					})
 				}
-				rt.sendAfterCancel = c.After(mobileSendSettleGrace-c.Now().Sub(sendMotion.settledAt), func() {
-					rt.sendAfterCancel = nil
-					a.bump(a.transcriptRev(sid))
-				})
 			}
 		}
 		if draft != nil && sendMotion == nil {
@@ -1639,8 +1642,8 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			}
 		}
 		readVisit := &rt.readVisit
-		canReadReply := preview == nil && find == nil && parent != nil && winActive && mygo.App.IsActive() &&
-			!a.preview && a.model.Connected && detail.HasLoadedHistory() && !newer && !session.Archived && !a.workspace(session.WorkspaceID).Archived
+		canReadReply := preview == nil && find == nil && parent != nil && !a.preview && winActive && mygo.App.IsActive() &&
+			a.model.Connected && detail.HasLoadedHistory() && !newer && !session.Archived && !a.workspace(session.WorkspaceID).Archived
 		if !canReadReply {
 			*readVisit = [3]string{}
 		}
@@ -1749,7 +1752,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		slices.SortFunc(reveals, func(a, b ui.ListReveal) int { return a.First - b.First })
 		state.SetReveals(reveals)
 		state.SetFollowAnimation(followAnim)
-		if jump := a.forkMotionTarget; jump.session == sid && jump.thread == session.ThreadID {
+		if jump := a.forkMotionTarget; jump.session != "" && jump.turn != "" && jump.session == sid && jump.thread == session.ThreadID {
 			for i, row := range transcript {
 				if row.Footer == jump.turn && row.Receipt.BeforeInput == "" {
 					state.ScrollToEndFromRow(baseToDisplay[i]+offset, jump.y, mobilePositionMotion())
