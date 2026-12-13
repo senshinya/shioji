@@ -132,7 +132,6 @@ type mobileShared struct {
 	quoteTrayExpanded         map[string]bool
 	imageMarkups              map[string]*mobileImageMarkupCache
 	undoToast                 *mobileUndoToast
-	sessionListMotion         sessionListMotionState
 	sessionListBusy           sessionListBusyDelayState
 	sessionGroupExpanded      map[string]*ui.Signal[bool]
 	findShortcutPage          *mygo.Window

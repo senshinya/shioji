@@ -220,7 +220,7 @@ func (v *View) navigationDropAt(rows []navigationRow, d *navigationDragState, y 
 	}
 	for i := startIdx; i < endIdx; i++ {
 		r := rows[i]
-		b := v.navigationGeometry.bounds[r.key()]
+		b := v.navigationGeometry.mounted[r.key()].Bounds()
 		if b.H > 0 && y >= b.Y && y < b.Y+navigationRowHeight(r) {
 			at, box = i, b
 			break

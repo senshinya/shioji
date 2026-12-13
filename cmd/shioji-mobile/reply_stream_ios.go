@@ -108,6 +108,7 @@ type mobileReplyPresentation struct {
 	stream      replyStream
 	turn        string
 	drawnAt     time.Time
+	mounted     bool
 	revealAfter time.Time
 	catchupAt   time.Time
 	revealing   bool
@@ -255,7 +256,7 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 			}
 			s.streams[item.ID] = entry
 		}
-		mounted := !entry.drawnAt.IsZero() && (catchup || entry.drawnAt == s.frame || entry.drawnAt == s.previousFrame || entry.drawnAt == now)
+		mounted := entry.mounted || !entry.drawnAt.IsZero() && (catchup || entry.drawnAt == s.frame || entry.drawnAt == s.previousFrame || entry.drawnAt == now)
 		waiting := !entry.revealAfter.IsZero() && now.Before(entry.revealAfter)
 		// While waiting to reveal the reply, receive deltas normally but don't
 		// establish them as the already painted prefix.
@@ -317,7 +318,7 @@ func (entry *mobileReplyPresentation) holdsReceipt(tail *replyTail, previousFram
 		tail.scheduleWake(c, wait)
 		return true
 	}
-	if entry.drawnAt == c.Now() || !entry.drawnAt.IsZero() && entry.drawnAt == previousFrame || entry.stream.appendedAt == c.Now() {
+	if entry.mounted || entry.drawnAt == c.Now() || !entry.drawnAt.IsZero() && entry.drawnAt == previousFrame || entry.stream.appendedAt == c.Now() {
 		tail.requestFrame()
 		return true
 	}
@@ -422,6 +423,10 @@ func (s *replyTail) draw(item domain.Item, options *markdown.Options, list *mobi
 		if entry == nil || md == nil {
 			return
 		}
+		// Signal-driven Markdown can paint many frames between row builds.
+		// Keep the receipt pending until its actual reveal and fade finish.
+		entry.mounted = true
+		ui.OnCleanup(func() { entry.mounted = false })
 		entry.revealing = !md.Revealed().Peek()
 		ui.Watch(md.Revealed().Get, func(revealed, _ bool) {
 			if entry.revealing != !revealed {

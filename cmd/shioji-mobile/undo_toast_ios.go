@@ -139,7 +139,7 @@ func (a *mobileApp) showArchiveUndoToast(session domain.Session) {
 
 // sessionListUndoToast renders the floating monochrome Undo Toast at the bottom
 // of the session list (above the safe area / compose button) for 6 seconds.
-func (a *mobileApp) sessionListUndoToast(menu *contextMenuFrame) {
+func (a *mobileApp) sessionListUndoToast(item *ui.Element) {
 	c := ui.Current()
 	root := a.splitRoot()
 	sig := root.signals()
@@ -188,9 +188,7 @@ func (a *mobileApp) sessionListUndoToast(menu *contextMenuFrame) {
 			mobileLiftFadeStyle(200*time.Millisecond, 10),
 		).Children(func() {
 			card := floatingSurface(ui.Column().Key("undo-toast-card").Style(s.Width(s.Fill), s.Overflow(s.Clip), s.Gap(0)), 14)
-			if menu != nil {
-				menu.exclude(card)
-			}
+			*item = card
 			card.Children(func() {
 				ui.Row().Key("undo-toast-body").Style(s.Width(s.Fill), s.MinHeight(42), s.Padding(6, 10, 6, 14), s.Gap(8), s.Align(s.Center)).Children(func() {
 					oneLine(toast.message, 13.5, p.ink).Style(s.Grow(1), s.MinWidth(0), s.Ellipsis("…")).Role(ui.RoleStatus)

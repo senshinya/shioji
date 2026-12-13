@@ -562,3 +562,34 @@ func TestCodeAddedToAnOpenFenceFadesWithoutReplayingPreviousLines(t *testing.T) 
 		}
 	}
 }
+
+func TestLiveReplyKeepsVisiblePrefixAcrossTurnCompletion(t *testing.T) {
+	v := liveCompletionModel()
+	m := v.Model
+	d := m.Details["s"]
+	d.Items[1].Status = "running"
+	m.Details["s"] = d
+	ui := n.NewTester(v.View, 1440, 900)
+	d.Items[1].Text += " " + strings.Repeat("正文", 60) + "结束"
+	m.Details["s"] = d
+	v.Sync()
+	ui.Frame()
+	ui.Advance(120 * time.Millisecond)
+	visible := func() int { return strings.Count(strings.Join(ui.Texts(), ""), "正文") }
+	before := visible()
+	if before < 2 || before >= 60 {
+		t.Fatalf("expected a partly visible body, got %d", before)
+	}
+	d.Items[1].Status, d.Items[1].Final = "completed", true
+	d.Session.Status, d.Turns[0].Status, m.Snapshot.Sessions[0].Status = "completed", "completed", "completed"
+	m.Details["s"] = d
+	v.Sync()
+	ui.Frame()
+	if after := visible(); after < before || after >= 60 {
+		t.Fatalf("completion replaced the visible prefix, before=%d after=%d", before, after)
+	}
+	ui.Advance(time.Second)
+	if !ui.HasText("结束") {
+		t.Fatal("completed reply did not drain")
+	}
+}

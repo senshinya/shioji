@@ -96,7 +96,9 @@ func (rs *revealState) step(now time.Time, src string, streaming bool, r *Reveal
 	rs.seeded = true
 	// Text a stream left to reveal still comes in once it is done; other
 	// text a finished view is given shows at once, as does an edit.
-	pending := rs.revealing && rs.shown < len(rs.src) && !edited
+	// A smooth stream can receive its last suffix and done in one update,
+	// including when the previous prefix was already fully visible.
+	pending := rs.revealing && (rs.shown < len(rs.src) || r.Smooth && len(src) > rs.shown)
 	rs.src = src
 	if !streaming && !pending || r.Unit == AtOnce || edited {
 		rs.shown, rs.last, rs.revealing = len(src), now, streaming

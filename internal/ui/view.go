@@ -229,7 +229,7 @@ type View struct {
 	Controller                                                                                                      *app.Controller
 	StatePath                                                                                                       string
 	lists                                                                                                           map[string]*transcriptList
-	navList                                                                                                         *n.ListElement[navRow, string]
+	navList                                                                                                         *n.ListElement[navRow, navigationKey]
 	navReveals                                                                                                      *n.Signal[[]n.ListReveal]
 	navReveal                                                                                                       string
 	fileLink                                                                                                        *fileLinkState

@@ -16,7 +16,7 @@ import (
 	"shioji/internal/mobileclient"
 )
 
-func newSessionListTestApp(t *testing.T, count int) (*mobileApp, *mobileApp) {
+func newSessionListTestApp(t testing.TB, count int) (*mobileApp, *mobileApp) {
 	t.Helper()
 	root := newTestPoolApp(t)
 	dev := attachTestPoolDevice(root, "dev-a", "Mac A", true)
@@ -651,5 +651,96 @@ func TestArchiveUndoToastRepaintsWithoutRebuildingSessionList(t *testing.T) {
 	tester.Advance(mobileUndoToastDuration)
 	if root.undoToast != nil {
 		t.Fatal("expected archive undo toast to expire after duration")
+	}
+}
+
+func BenchmarkSessionListScroll(b *testing.B) {
+	for _, count := range []int{100, 500} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			root, _ := newSessionListTestApp(b, count)
+			tt := ui.NewTester(root.homeView, 390, 800)
+			b.Cleanup(tt.Close)
+			tt.Advance(time.Second)
+			point := ui.Point{X: 195, Y: 300}
+			tt.Scroll(point, 0, 112)
+			before := tt.Stats()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				dy := float32(28.25)
+				if i/80%2 == 1 {
+					dy = -dy
+				}
+				tt.Scroll(point, 0, dy)
+			}
+			b.StopTimer()
+			after := tt.Stats()
+			b.ReportMetric(float64(after.Made-before.Made)/float64(b.N), "nodes/op")
+			b.ReportMetric(float64(after.Painted-before.Painted)/float64(b.N), "painted/op")
+		})
+	}
+}
+
+func TestSessionListScrollDuringRefresh(t *testing.T) {
+	root, _ := newSessionListTestApp(t, 100)
+	tt := ui.NewTester(root.homeView, 390, 600)
+	t.Cleanup(tt.Close)
+	tt.Advance(time.Second)
+	point := ui.Point{X: 195, Y: 320}
+	tt.Scroll(point, 0, 200)
+	before, ok := tt.Find("会话 9")
+	if !ok {
+		t.Fatal("missing session before scroll")
+	}
+	root.bump(root.signals().sessionsRev)
+	tt.Frame()
+	tt.Scroll(point, 0, 48)
+	after, ok := tt.Find("会话 9")
+	if !ok || math.Abs(float64(after.Y-before.Y+48)) > 1 {
+		t.Fatalf("refresh interfered with scroll: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestSessionListMenuFollowsScrollAndFold(t *testing.T) {
+	root, _ := newSessionListTestApp(t, 100)
+	var layout sessionListLayout
+	var menu contextMenuFrame
+	tt := ui.NewTester(func() {
+		layout.zoom = 1
+		groups, _ := root.sessionListRows(root.browseCatalogs(), nil, true, ui.Current().Now(), true)
+		group := groups[0]
+		group.key, group.title = "test", "工作区"
+		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 16)).Children(func() {
+			root.sessionGroup(&layout, group)
+		}).DrawOver(func(_ *ui.Painter, r ui.Rect) { menu = layout.visibleMenu(r) })
+	}, 390, 500)
+	t.Cleanup(tt.Close)
+	tt.Advance(time.Second)
+	for _, delta := range []float32{0, 240, 48, 1234.5, -500, -5000} {
+		tt.Scroll(ui.Point{X: 195, Y: 250}, 0, delta)
+		if len(menu.rows) == 0 || len(menu.rows) > 13 {
+			t.Fatalf("got %d rows at delta %g", len(menu.rows), delta)
+		}
+		for _, row := range menu.rows {
+			target := menu.targets[row.Key]
+			box, ok := tt.Find(target.session.Title)
+			if !ok || math.Abs(float64(row.Rect[1]-box.Y)) > 1 || !row.Preview || row.Node == "" || len(row.Commands) == 0 {
+				t.Fatalf("wrong menu for %s: got %v want %v", row.Key, row.Rect, box)
+			}
+		}
+	}
+	if err := tt.Click("工作区"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if len(menu.rows) != 0 {
+		t.Fatal("folded rows kept menu targets", len(menu.rows))
+	}
+	if err := tt.Click("工作区"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if len(menu.rows) == 0 {
+		t.Fatal("reopened rows lost menu targets")
 	}
 }

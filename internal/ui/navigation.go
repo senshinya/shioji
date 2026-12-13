@@ -50,10 +50,6 @@ type navigationKey struct {
 	group string
 }
 
-func (k navigationKey) String() string {
-	return fmt.Sprintf("%d:%s:%s:%s:%s", k.kind, k.ref.DeviceID, k.ref.WorkspaceID, k.ref.SessionID, k.group)
-}
-
 type navigationRow struct {
 	kind      navigationRowKind
 	workspace domain.Workspace
@@ -111,7 +107,7 @@ type navigationGeometry struct {
 	keys             []navigationKey
 	tops             map[navigationKey]float32
 	offsets          map[navigationKey]navigationOffset
-	bounds           map[navigationKey]n.Rect
+	mounted          map[navigationKey]n.Element
 	archiveExits     map[app.SessionLocation]navigationSessionExit
 	grouping         app.NavigationGrouping
 	groupingSwitch   bool
@@ -368,15 +364,6 @@ func (v *View) prepareNavigationMotion(rows []navigationRow) {
 		g.groupingFadeKeys = nil
 	}
 	g.keys, g.tops = keys, tops
-	if g.bounds == nil {
-		g.bounds = make(map[navigationKey]n.Rect)
-	} else {
-		for k := range g.bounds {
-			if _, ok := tops[k]; !ok {
-				delete(g.bounds, k)
-			}
-		}
-	}
 	if !reduceMotion && g.startMotion != nil && (len(g.offsets) > 0 || len(g.groupingFadeKeys) > 0) {
 		g.startMotion()
 	}
@@ -939,6 +926,10 @@ func (v *View) sidebar(t *n.Theme, widthFn func() float32, dragWidthSig *n.Signa
 				}
 			})
 
+			// Keep only mounted handles. A drag reads their current positions even
+			// when MyGo translated the previous paint without calling DrawOver.
+			mounted := make(map[navigationKey]n.Element)
+			v.navigationGeometry.mounted = mounted
 			items := func() []navRow {
 				visible = rowsFn()
 				revealing = v.updateNavigationReveals(visible, c.Now())
@@ -962,19 +953,12 @@ func (v *View) sidebar(t *n.Theme, widthFn func() float32, dragWidthSig *n.Signa
 				}
 				return items
 			}
-			list := n.List(items, func(r navRow) string { return r.key.String() }, func(_ navRow, row n.ListRow) {
+			list := n.List(items, func(r navRow) navigationKey { return r.key }, func(_ navRow, row n.ListRow) {
 				r := visible[n.Untrack(row.Index)]
-				box := n.Column().Key("navigation-row-bounds").Style(style.Width(style.Fill))
-				rowKey := r.key()
-				box.DrawOver(func(_ *n.Painter, rect n.Rect) {
-					if rect.H > 0 {
-						if v.navigationGeometry.bounds == nil {
-							v.navigationGeometry.bounds = map[navigationKey]n.Rect{}
-						}
-						v.navigationGeometry.bounds[rowKey] = rect
-					}
-				})
-				box.Children(func() { v.navigationRow(t, r) })
+				key := r.key()
+				mounted[key] = row.Element()
+				n.OnCleanup(func() { delete(mounted, key) })
+				v.navigationRow(t, r)
 			}).
 				KeepOffset(true).
 				Reveals(v.navReveals).
@@ -1407,6 +1391,17 @@ func (v *View) navigationRow(t *n.Theme, r navigationRow) {
 	}
 }
 
+// Reuse the same immutable transition and state styles when virtual rows
+// enter the viewport. Distinct transition pointers defeat style interning.
+func navigationHoverStyles(duration time.Duration) (style.Attr, style.Attr) {
+	fade := n.Animate(&n.Transition{Animation: n.Animation{Duration: duration, Ease: n.EaseOut}, Opacity: true})
+	return style.Of(style.Opacity(1), style.GroupHover(style.Opacity(0)), style.GroupFocusWithin(style.Opacity(0)), fade),
+		style.Of(style.Opacity(0), style.GroupHover(style.Opacity(1)), style.GroupFocusWithin(style.Opacity(1)), fade)
+}
+
+var navigationMeta, navigationMore = navigationHoverStyles(120 * time.Millisecond)
+var navigationMetaReduced, navigationMoreReduced = navigationHoverStyles(60 * time.Millisecond)
+
 func (v *View) navigationSessionRow(t *n.Theme, r navigationRow) {
 	c := n.Current()
 	sig := v.signals()
@@ -1431,7 +1426,8 @@ func (v *View) navigationSessionRow(t *n.Theme, r navigationRow) {
 		return false
 	}
 
-	readLiveState := func() harnessMarkerState {
+	// The icon, label, tooltip and trailing controls share the same subscriptions.
+	liveState := n.NewMemo(func() harnessMarkerState {
 		sig.requestsRev.Get()
 		sig.sidebarRev.Get()
 		status := rowSig.status.Get()
@@ -1489,7 +1485,8 @@ func (v *View) navigationSessionRow(t *n.Theme, r navigationRow) {
 			stopLabel: stopLabel,
 			rowBg:     rowBg,
 		}
-	}
+	})
+	readLiveState := liveState.Get
 
 	descriptionFn := func() string {
 		st := readLiveState()
@@ -1586,7 +1583,10 @@ func (v *View) navigationSessionRow(t *n.Theme, r navigationRow) {
 	row.ContextMenu(openMenu)
 
 	const markerSize = 16
-	hoverFade := n.Animate(&n.Transition{Animation: motionAnimation(120 * time.Millisecond), Opacity: true})
+	metaHoverAttr, moreHoverAttr := navigationMeta, navigationMore
+	if n.Untrack(c.Preferences).ReduceMotion {
+		metaHoverAttr, moreHoverAttr = navigationMetaReduced, navigationMoreReduced
+	}
 
 	renderPrimaryLine := func() {
 		n.Row().Style(style.Width(style.Fill), style.Gap(gap), style.Align(style.Baseline)).Children(func() {
@@ -1627,20 +1627,6 @@ func (v *View) navigationSessionRow(t *n.Theme, r navigationRow) {
 
 			// Match the title's visible glyph center while retaining a 28px hit area.
 			top := (float32(20)-28)/2 - inlineCenterOffset(s.Title, font)
-
-			// Hover/focus swaps trailing meta with the overflow menu button using zero bindings!
-			metaHoverAttr := style.Of(
-				style.Opacity(1),
-				style.GroupHover(style.Opacity(0)),
-				style.GroupFocusWithin(style.Opacity(0)),
-				hoverFade,
-			)
-			moreHoverAttr := style.Of(
-				style.Opacity(0),
-				style.GroupHover(style.Opacity(1)),
-				style.GroupFocusWithin(style.Opacity(1)),
-				hoverFade,
-			)
 
 			trailingKindFn := func() string {
 				if archiving {

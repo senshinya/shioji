@@ -94,3 +94,41 @@ func TestTransitionFromAndLiftTracksMovingDestination(t *testing.T) {
 		t.Fatalf("settled bubble not painted at Y=75: %+v", px)
 	}
 }
+
+func TestRelativeFromFollowsScrollWhileMoving(t *testing.T) {
+	show := NewSignal(false)
+	from := Rect{Y: 20, W: 200, H: 30}
+	tt := NewTester(func() {
+		ScrollView().Style(style.Width(200), style.Height(200)).Children(func() {
+			Box().Style(style.Height(120), style.NoShrink(true))
+			Show(show.Get, func() {
+				Box().Label("row").Style(style.Width(200), style.Height(30), style.NoShrink(true),
+					Animate(&Transition{
+						Animation: Animation{Duration: 200 * time.Millisecond, Ease: Linear},
+						From:      &from, RelativeFrom: true, Position: true,
+					}))
+			})
+			Box().Style(style.Height(400), style.NoShrink(true))
+		})
+	}, 200, 200)
+	t.Cleanup(tt.Close)
+	show.Set(true)
+	tt.Frame()
+	tt.Advance(64 * time.Millisecond)
+	before, ok := tt.Find("row")
+	if !ok || before.Y <= 20 || before.Y >= 120 {
+		t.Fatalf("expected a moving row, got %v", before)
+	}
+	tt.Scroll(Point{X: 80, Y: 100}, 0, 40)
+	after, _ := tt.Find("row")
+	// The linear track advances eight points in 16 ms, while the whole
+	// content (including the origin) scrolls up forty.
+	if math.Abs(float64(after.Y-before.Y+32)) > 1 {
+		t.Fatalf("row failed to follow the scroll: %v -> %v", before, after)
+	}
+	tt.Advance(time.Second)
+	end, _ := tt.Find("row")
+	if math.Abs(float64(end.Y-80)) > 1 || tt.Animating() {
+		t.Fatalf("row failed to settle at its new location: %v", end)
+	}
+}

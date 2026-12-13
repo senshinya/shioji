@@ -228,3 +228,49 @@ func TestMobileCachedTranscriptRefreshFollowsOnlyAtEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestMobileLiveReplyKeepsVisiblePrefixAcrossTurnCompletion(t *testing.T) {
+	session := domain.Session{ID: "s", ThreadID: "thread", Status: domain.ExecutionRunning}
+	detail := domain.SessionDetail{Session: session, Sequence: 2, HistoryLoaded: true,
+		Turns: []domain.Turn{{ID: "t", Status: "running"}},
+		Items: []domain.Item{{ID: "question", TurnID: "t", Order: 1, Kind: "user", Text: "Explain rotation.", Final: true},
+			{ID: "live", TurnID: "t", Order: 2, Kind: "assistant", Status: "running", Text: "Prefix."}}}
+	a := newAlignmentTestApp(session, detail)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			a.renderTranscript(nil, session, a.model.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+		})
+	}, 393, 700)
+	tester.Advance(time.Second)
+	sync := func() {
+		a.model.Details[session.ID] = detail
+		a.model.Sequence++
+		a.Sync()
+		tester.Frame()
+	}
+	detail.Items = slices.Clone(detail.Items)
+	detail.Items[1].Text += " " + strings.Repeat("正文", 60) + "结束"
+	sync()
+	tester.Advance(120 * time.Millisecond)
+	visible := func() int { return strings.Count(strings.Join(tester.Texts(), ""), "正文") }
+	before := visible()
+	if before < 2 || before >= 60 {
+		t.Fatalf("expected a partly visible body, got %d", before)
+	}
+	detail.Items = slices.Clone(detail.Items)
+	detail.Turns = slices.Clone(detail.Turns)
+	detail.Items[1].Status, detail.Items[1].Final = "completed", true
+	detail.Session.Status, detail.Turns[0].Status, session.Status = "completed", "completed", "completed"
+	sync()
+	if after := visible(); after < before || after >= 60 {
+		t.Fatalf("completion replaced the visible prefix, before=%d after=%d", before, after)
+	}
+	tester.Advance(80 * time.Millisecond)
+	if tester.HasText("已完成") {
+		t.Fatal("receipt appeared before the visible reply finished")
+	}
+	tester.Advance(time.Second)
+	if !tester.HasText("结束") || !tester.HasText("已完成") {
+		t.Fatal("completed reply did not drain")
+	}
+}

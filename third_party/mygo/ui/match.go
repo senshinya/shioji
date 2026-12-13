@@ -312,6 +312,11 @@ func (e *engine) fromRetained(id nodeID, b *cstyle, tr *Transition) bool {
 	}
 	m := e.motionOf(id)
 	ms := &matchState{from: matchRec{box: *tr.From}, start: true, retained: true, lift: tr.Lift, scaled: tr.Size}
+	if tr.RelativeFrom && !tr.Lift {
+		// Use the normal Match layout tracks without registering a source
+		// to be measured after every frame.
+		ms.retained, ms.look = false, *b
+	}
 	m.match = ms
 	e.n(id).flags |= flagEntering
 	if tr.Lift {

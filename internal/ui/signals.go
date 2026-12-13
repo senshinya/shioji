@@ -511,7 +511,6 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 		writeFloat32(h, next.opacity)
 	}
 	writeStr(h, item.TurnID)
-	writeStr(h, item.Status)
 	writeInt(h, len(item.Parts))
 	writeInt(h, len(item.Files))
 	writeInt(h, len(item.Attachments))
@@ -533,6 +532,7 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 		}
 	}
 	if liveAssistantStream {
+		writeBool(h, turns[item.TurnID].Status == domain.ExecutionInterrupted)
 		for _, p := range item.Parts {
 			writeStr(h, p.Kind)
 			writeStr(h, p.Label)
@@ -558,9 +558,11 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 			}
 		}
 	} else if liveReasoningStream {
+		writeStr(h, item.Status)
 		writeBool(h, true)
 		writeBool(h, item.Final)
 	} else {
+		writeStr(h, item.Status)
 		writeBool(h, item.Final)
 		if item.Kind != "assistant" || item.Final {
 			writeStr(h, item.Text)
@@ -1240,7 +1242,6 @@ func (v *View) syncTranscriptsLocked(s *viewSignals) {
 					liveStreamKeys[key] = struct{}{}
 					sig := v.streamItemSig(key)
 					prevText := sig.text.Peek()
-					grew := prevText != "" && it.Text != prevText && len(it.Text) > len(prevText) && strings.HasPrefix(it.Text, prevText)
 					if prevText != it.Text {
 						sig.text.Set(it.Text)
 						sig.updatedAt.Set(now)
@@ -1262,16 +1263,7 @@ func (v *View) syncTranscriptsLocked(s *viewSignals) {
 							p.mergedOutline = nil
 						}
 					}
-					rs := v.replyStreams[it.ID]
-					if it.Final && grew && !sig.done.Peek() && !v.reduceMotion && s.uiCtx != nil && rs != nil && rs.live() && !rs.stopping {
-						sig.done.Set(false)
-						itemSig := sig
-						s.uiCtx.After(20*time.Millisecond, func() {
-							itemSig.done.Set(true)
-						})
-					} else {
-						sig.done.Set(it.Final)
-					}
+					sig.done.Set(it.Final)
 				} else if domain.ReasoningSummary(*it) {
 					key := streamItemKey(sid, it.ID)
 					liveStreamKeys[key] = struct{}{}

@@ -120,6 +120,9 @@ not expose the following appearance settings required by the frozen design:
   left-click behavior. Shioji uses the hook for device-scoped port forwarding;
   pending links retain their parent menu. Covered by Shioji's native Markdown
   link-context regression.
+- `ui.Transition.RelativeFrom` gives a retained rectangle the same scroll
+  behavior as a matched row. Session lists capture origins on refresh and
+  reuse the existing layout tracks without recording every row each frame.
 - `ui.ElementTransition.From` / `Lift`: retain a source rectangle through
   asynchronous acceptance and move sent text out of the editor into history.
   Lift only the moving message above ordinary content, below popovers, keeping
@@ -135,9 +138,10 @@ not expose the following appearance settings required by the frozen design:
   exposed prefix clips at the animated boundary, and hidden suffix rows are
   skipped. One viewport is measured ahead to stabilize mixed-height content.
 - Native Markdown offers an opt-in adaptive stream buffer measured in Unicode
-  characters, with arrival-rate estimation, a short live reserve, per-character
-  fade timestamps and a bounded completion drain. History and reduced-motion
-  rendering bypass the buffer.
+  characters. Throughput samples span at least 80 ms, and a low reserve
+  slows delivery without blocking it. Per-character fades and the bounded
+  completion drain also apply to a suffix delivered with the completion flag.
+  History and reduced-motion rendering bypass the buffer.
 - Native Markdown code blocks apply the stream reveal clock to highlighted
   source spans as well as prose. Newly appended code fades without replaying
   existing lines, retokenizing on animation frames, or changing copied code.

@@ -1877,25 +1877,31 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 						mWriteStr(rh, workCaption)
 						mWriteStr(rh, submissionCaption)
 					}
+					mWriteBool(rh, turn.Status == domain.ExecutionCompleted && tail.holdReceipt(turn.ID, ""))
 					turnFooterKey := "turn-footer:" + entry.Footer
-					if d.baseIndex == foldedHandoffFooter || timeline.toolStop != nil || timeline.handoff != nil || timeline.handoffs[turnFooterKey] != nil || (steer.active(c.Now()) && (steer.toolOnly || entry.Receipt.BeforeInput == steer.insertion)) || tail.holdReceipt(turn.ID, "") {
+					if d.baseIndex == foldedHandoffFooter || timeline.toolStop != nil || timeline.handoff != nil || timeline.handoffs[turnFooterKey] != nil || (steer.active(c.Now()) && (steer.toolOnly || entry.Receipt.BeforeInput == steer.insertion)) {
 						mWriteUint64(rh, frameSeq)
 					}
 				} else {
 					it := items[entry.First]
 					isReasoningWithBody := domain.ReasoningSummary(it) && (it.Text != "" || len(it.Parts) != 0 || len(it.Files) != 0 || it.Truncated)
+					// The mounted Markdown stream observes text and completion together.
+					// Retain its visible prefix and fade clock through turn completion.
+					turn, hasTurn := turns[it.TurnID]
+					streamedBody := it.Kind == "assistant" && hasTurn && turn.Status != domain.ExecutionInterrupted &&
+						it.PlanProposal == nil && len(it.Questions) == 0 && it.ID != warningItem && find == nil && preview == nil
 					asyncInFlight := it.Kind == "user" && it.ReplyTo != "" && a.asyncAnswers.InFlight(it.ID, c.Now(), reduceMotion)
 					mWriteStr(rh, it.ID)
 					mWriteStr(rh, it.Kind)
 					if asyncInFlight {
 						mWriteBool(rh, it.Status == "failed")
 						mWriteBool(rh, true)
-					} else if !isReasoningWithBody {
+					} else if !isReasoningWithBody && !streamedBody {
 						mWriteStr(rh, it.Status)
 					}
 					mWriteStr(rh, it.Name)
 					mWriteStr(rh, it.Presentation)
-					if !isReasoningWithBody {
+					if !isReasoningWithBody && !streamedBody {
 						mWriteBool(rh, it.Final)
 					}
 					mWriteBool(rh, isReasoningWithBody)
@@ -1917,6 +1923,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 						if _, trailing, hasInPlace := a.splitMobileArtideckBlocks(it.Text, it.Final); hasInPlace || len(trailing) > 0 {
 							mWriteInt(rh, len(trailing))
 							mWriteBool(rh, hasInPlace)
+							if hasInPlace {
+								mWriteBool(rh, it.Final)
+							}
 						}
 					}
 					if it.Kind == "user" {

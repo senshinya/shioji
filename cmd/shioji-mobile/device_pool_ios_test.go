@@ -15,7 +15,7 @@ import (
 	"shioji/internal/mobileclient"
 )
 
-func newTestPoolApp(t *testing.T) *mobileApp {
+func newTestPoolApp(t testing.TB) *mobileApp {
 	t.Helper()
 	root := &mobileApp{
 		mobileShared: newMobileShared(),
