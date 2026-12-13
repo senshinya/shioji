@@ -263,6 +263,8 @@ func (a *mobileApp) padSidebarBar() {
 	// Match the iPad dock in window coordinates, independent of content zoom.
 	navHeight, inset, rim := 56/zoom, 4/zoom, .6/zoom
 	size := navHeight - 2*inset
+	iconSize, textSize, gap := 20/zoom, 14/zoom, 6/zoom
+	caption := 2*textSize + gap
 	surface := func(el ui.Element) {
 		floatingSurface(el, navHeight/2).Style(s.Height(navHeight), s.BorderWidth(rim),
 			s.BorderColor(p.ink.Alpha(0.15)), padDockGlass)
@@ -270,16 +272,14 @@ func (a *mobileApp) padSidebarBar() {
 	motion := ui.Animation{Duration: mobileTabDuration, Ease: ui.EaseOut}
 	position := ui.AnimateTo(func() float32 { return float32(selected.Get()) }, motion)
 	ui.Row().Key("pad-sidebar-bar").Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center),
-		s.Padding(12/zoom, 11/zoom, 10/zoom), s.Gap(8/zoom)).Children(func() {
-		capsule := ui.Row().Key("pad-nav-capsule").Style(s.Grow(1), s.MinWidth(0), s.Padding(0, inset-rim), s.Align(s.Center))
+		s.Justify(s.Center), s.Padding(12/zoom, 11/zoom, 10/zoom), s.Gap(8/zoom)).Children(func() {
+		capsule := ui.Row().Key("pad-nav-capsule").Style(s.Width(3*size+caption+2*inset), s.Padding(0, inset-rim), s.Align(s.Center))
 		surface(capsule)
 		capsule.Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Height(size)).Children(func() {
-				// Two icon slots and one captioned slot always total 3.5 units.
-				const unit = 100 / 3.5
 				ui.Box().Key("pad-tab-selection").Style(s.Position(s.Absolute), s.Top(0),
-					s.Left(func() s.Length { return s.Percent(position.Get() * unit) }),
-					s.Width(s.Percent(1.5*unit)), s.Height(size), s.Radius(size/2), s.Background(p.ink.Alpha(0.08))).PassThrough(true)
+					s.Left(func() float32 { return position.Get() * size }),
+					s.Width(size+caption), s.Height(size), s.Radius(size/2), s.Background(p.ink.Alpha(0.08))).PassThrough(true)
 				for index, item := range []struct {
 					key, title string
 					icon       *ui.SVG
@@ -292,22 +292,19 @@ func (a *mobileApp) padSidebarBar() {
 						return 0
 					}, motion)
 					btn := ui.ButtonBase().Key("pad-tab-"+item.key).Style(
-						s.Basis(0), s.MinWidth(0), s.Height(size), s.Radius(size/2),
-						s.Grow(func() float32 { return 1 + .5*weight.Get() }),
-						s.Align(s.Center), s.Justify(s.Center),
+						s.Width(func() float32 { return size + caption*weight.Get() }), s.Height(size), s.Radius(size/2),
+						s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip),
 					).Role(ui.RoleTab).Label(item.title).AccessSelected(active).OnClick(func() {
 						mygo.Haptics.Selection()
 						root.selectPadTab(index)
 					})
 					applyButtonPress(btn)
 					btn.Children(func() {
-						iconSize := 20 / zoom
-						textSize := 14 / zoom
 						ui.Icon(item.icon).Style(s.Width(iconSize), s.Height(iconSize), s.NoShrink(true),
 							s.TextColor(p.ink)).PassThrough(true)
-						ui.Row().Style(s.Width(func() float32 { return (2*textSize + 6/zoom) * weight.Get() }),
+						ui.Row().Style(s.Width(func() float32 { return caption * weight.Get() }),
 							s.Opacity(weight.Get)).PassThrough(true).AccessHidden(true).Children(func() {
-							oneLine(item.title, textSize, p.ink).Style(s.Margin(0, 0, 0, 6/zoom), s.FontWeight(620), s.NoShrink(true)).PassThrough(true)
+							oneLine(item.title, textSize, p.ink).Style(s.Margin(0, 0, 0, gap), s.FontWeight(620), s.NoShrink(true)).PassThrough(true)
 						})
 					})
 				}

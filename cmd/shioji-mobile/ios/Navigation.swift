@@ -100,6 +100,13 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
             } else if #available(iOS 27.0, *), let tabs {
                 let dock = GlassTabDock(items: items, pencil: pencil, sidebar: false)
                 installComposeTab(in: tabs, image: pencil)
+                dock.onTap = { [weak self] index in
+                    if index == items.count {
+                        self?.openComposeTab()
+                    } else {
+                        self?.selectTab(index)
+                    }
+                }
                 dock.mirror(tabs.tabBar)
                 phoneDock = dock
             }
@@ -1013,14 +1020,15 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         PluginHost.emit("shiojiUIKit", "prominentCompose", true)
     }
 
+    private func openComposeTab() {
+        selectTab(0)
+        PluginHost.emit("shiojiUIKit", "compose", true)
+    }
+
     @available(iOS 18.0, *)
     func tabBarController(_ tabBarController: UITabBarController, shouldSelectTab tab: UITab) -> Bool {
         guard tab.identifier == composeTabID else { return true }
-        if let home = tabBarController.tabs.first {
-            tabBarController.selectedTab = home
-            syncSplitTabs()
-            PluginHost.emit("shiojiUIKit", "compose", true)
-        }
+        openComposeTab()
         return false
     }
 

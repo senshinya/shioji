@@ -1,8 +1,8 @@
 import UIKit
 
-// A single, constant-width selection travels underneath the icons. Keep
-// the labels laid out even when hidden so their width never drives the lens.
+// Each icon gets a square target. Only the selected tab adds a caption.
 final class GlassTabDock: UIView {
+    private let gap: CGFloat = 6
     private let track = UIVisualEffectView()
     private let selection = UIView()
     private let compose = UIVisualEffectView()
@@ -34,6 +34,7 @@ final class GlassTabDock: UIView {
         track.contentView.addSubview(selection)
         for item in items {
             let button = makeButton(item.title ?? "", in: track)
+            button.clipsToBounds = true
             let icon = UIImageView(image: item.image)
             icon.tintColor = .label
             icon.contentMode = .scaleAspectFit
@@ -79,11 +80,11 @@ final class GlassTabDock: UIView {
         ])
     }
 
-    // UIKit still owns hit testing, VoiceOver, the prominent action, safe
-    // area and navigation transitions. Only replace its stretching artwork.
+    // Keep UIKit's safe area and navigation transitions. The visible buttons
+    // own taps and VoiceOver because their frames no longer match UIKit's.
     func mirror(_ bar: UITabBar) {
         guard let parent = bar.superview else { return }
-        isUserInteractionEnabled = false
+        bar.accessibilityElements = buttons
         accessibilityElementsHidden = true
         parent.insertSubview(self, aboveSubview: bar)
         NSLayoutConstraint.activate([
@@ -92,7 +93,7 @@ final class GlassTabDock: UIView {
             topAnchor.constraint(equalTo: bar.topAnchor),
             heightAnchor.constraint(equalToConstant: 62),
         ])
-        bar.mask = UIView()
+        bar.layer.sublayerTransform = CATransform3DMakeScale(0, 0, 1)
         hiddenObservation = bar.observe(\.isHidden, options: [.initial, .new]) { [weak self] bar, _ in
             self?.isHidden = bar.isHidden
         }
@@ -103,8 +104,11 @@ final class GlassTabDock: UIView {
         guard bounds.size != lastSize, bounds.width > 0 else { return }
         lastSize = bounds.size
         let h = bounds.height
-        track.frame = CGRect(x: 0, y: 0, width: bounds.width - h - 8, height: h)
-        compose.frame = CGRect(x: bounds.width - h, y: 0, width: h, height: h)
+        let naturalWidth = (h - 8) * CGFloat(labels.count) + captionWidth + 8
+        let width = min(naturalWidth, bounds.width - h - 8)
+        let x = (bounds.width - width - h - 8) / 2
+        track.frame = CGRect(x: x, y: 0, width: width, height: h)
+        compose.frame = CGRect(x: track.frame.maxX + 8, y: 0, width: h, height: h)
         buttons.last?.frame = compose.bounds
         if #unavailable(iOS 26) {
             track.layer.cornerRadius = h/2
@@ -127,9 +131,11 @@ final class GlassTabDock: UIView {
         }
     }
 
+    private var captionWidth: CGFloat { labels[index].bounds.width + gap }
+
     private func layoutSelection() {
         let inner = track.bounds.insetBy(dx: 4, dy: 4)
-        let extra: CGFloat = sidebar ? 24 : 0
+        let extra = captionWidth
         let step = (inner.width - extra) / CGFloat(labels.count)
         let width = step + extra
         selection.bounds.size = CGSize(width: width, height: inner.height)
@@ -143,7 +149,6 @@ final class GlassTabDock: UIView {
                                   y: inner.minY, width: active ? width : step, height: inner.height)
             button.isSelected = active
             let label = labels[i]
-            let gap: CGFloat = 6
             let x = button.bounds.midX
             let y = button.bounds.midY
             icons[i].bounds.size = CGSize(width: side, height: side)

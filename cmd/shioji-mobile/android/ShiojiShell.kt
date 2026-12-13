@@ -250,15 +250,13 @@ class ShiojiShell : MyGoPlugin {
     private class Destination(context: Context, item: MenuItem, private val rail: Boolean) : FrameLayout(context) {
         private val icon = ImageView(context)
         private val label = TextView(context)
+        val iconSlot = dp(if (rail) 48 else 54)
+        val captionSize get() = if (rail) label.measuredHeight + dp(3) else label.measuredWidth + dp(6)
         var weight = 0f
             set(value) {
+                if (field == value) return
                 field = value
-                val shift = (if (rail) label.height + dp(3) else label.width + dp(6)) / 2f
-                if (rail) icon.translationY = -shift * value else icon.translationX = -shift * value
-                if (rail) label.translationY = icon.translationY + (icon.height + label.height) / 2f + dp(3)
-                else label.translationX = icon.translationX + (icon.width + label.width) / 2f + dp(6)
-                label.alpha = if (rail) (value * 2f - 1f).coerceAtLeast(0f) else value
-                alpha = if (rail) .58f + .42f * value else 1f
+                requestLayout()
             }
 
         init {
@@ -278,9 +276,25 @@ class ShiojiShell : MyGoPlugin {
             addView(label, LayoutParams(WRAP, WRAP, Gravity.CENTER))
         }
 
+        override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+            super.onMeasure(widthSpec, heightSpec)
+            val extent = iconSlot + (captionSize * weight).roundToInt()
+            if (rail) setMeasuredDimension(measuredWidth, extent)
+            else setMeasuredDimension(extent, measuredHeight)
+        }
+
         override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
             super.onLayout(changed, l, t, r, b)
-            weight = this.weight
+            val shift = -captionSize * weight / 2f
+            if (rail) {
+                icon.translationY = shift
+                label.translationY = shift + (icon.height + label.height) / 2f + dp(3)
+            } else {
+                icon.translationX = shift
+                label.translationX = shift + (icon.width + label.width) / 2f + dp(6)
+            }
+            label.alpha = if (rail) (weight * 2f - 1f).coerceAtLeast(0f) else weight
+            alpha = if (rail) .58f + .42f * weight else 1f
         }
 
         fun style(active: Boolean, ink: Int) {
@@ -379,10 +393,12 @@ class ShiojiShell : MyGoPlugin {
                     drawCapsule(canvas, first.left - dp(4), compose.left - dp(8), first)
                     drawCapsule(canvas, compose.left, compose.right, compose)
                 }
-                val x = first.left + first.width * (if (rail) .5f else position + .5f)
-                val y = first.top + first.height * (if (rail) position + .5f else .5f)
-                val rx = if (rail) first.width / 2f - dp(3) else first.width / 2f
-                val ry = first.height / 2f - dp(4)
+                val extent = first.iconSlot + first.captionSize
+                val offset = first.iconSlot * position + extent / 2f
+                val x = first.left + if (rail) first.width / 2f else offset
+                val y = first.top + if (rail) offset else first.height / 2f
+                val rx = if (rail) first.width / 2f - dp(3) else extent / 2f
+                val ry = (if (rail) extent else first.height) / 2f - dp(4)
                 canvas.drawRoundRect(x-rx, y-ry, x+rx, y+ry, ry, ry, fill)
             }
             super.dispatchDraw(canvas)
@@ -423,7 +439,7 @@ class ShiojiShell : MyGoPlugin {
                     }
                 }
             }
-            nav.addView(button,if (medium) LinearLayout.LayoutParams(FILL,dp(68)) else LinearLayout.LayoutParams(0,dp(62),1f))
+            nav.addView(button, if (medium) LinearLayout.LayoutParams(FILL, WRAP) else LinearLayout.LayoutParams(WRAP, dp(62)))
         }
         if (!medium) nav.addView(plus, LinearLayout.LayoutParams(dp(62),dp(62)).apply { leftMargin = dp(12) })
     }

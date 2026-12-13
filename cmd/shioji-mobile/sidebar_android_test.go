@@ -44,8 +44,14 @@ func TestAndroidPadSidebarTabTargets(t *testing.T) {
 					if math.Abs(float64(box.W-56)) > .5 || math.Abs(float64(box.H-56)) > .5 {
 						t.Fatalf("zoom %.2f, compose circle %+v", zoom, box)
 					}
-				} else if math.Abs(float64(box.H-48)) > .5 || (box.W > 70) != (title == selected) {
-					t.Fatalf("zoom %.2f, selected %s, unexpected target for %s: %+v", zoom, selected, title, box)
+				} else {
+					want := float32(48)
+					if title == selected {
+						want += 2*14 + 6
+					}
+					if math.Abs(float64(box.H-48)) > .5 || math.Abs(float64(box.W-want)) > .5 {
+						t.Fatalf("zoom %.2f, selected %s, unexpected target for %s: %+v", zoom, selected, title, box)
+					}
 				}
 				previous = box
 			}
