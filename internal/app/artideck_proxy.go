@@ -382,6 +382,10 @@ func (m *ArtideckProxyManager) Ensure(parent context.Context, connKey, deviceID 
 			req.URL.Scheme = "http"
 			req.URL.Host = upstreamHost
 			req.Host = upstreamHost
+			// The Hub checks Origin against its own listener, not the viewer's port.
+			if !sandboxCap && req.Header.Get("Origin") == entry.expectedOrig {
+				req.Header.Set("Origin", "http://"+upstreamHost)
+			}
 			stripProxyAuthHeaders(req)
 			// Never attach the upstream hubKey to capability-scoped sandboxed
 			// subresource requests; upstream authenticates /c/<cap>/... solely

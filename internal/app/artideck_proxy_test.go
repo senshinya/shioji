@@ -77,6 +77,10 @@ func TestArtideckProxyManagerSecurityPoolingAndLifecycle(t *testing.T) {
 			http.Error(w, "proxy cookie leaked", http.StatusBadRequest)
 			return
 		}
+		if r.URL.Path == "/index.js" && r.Header.Get("Origin") != "http://"+r.Host {
+			http.Error(w, "Forbidden origin", http.StatusForbidden)
+			return
+		}
 		if r.URL.Path == "/redirect" {
 			w.Header().Set("Location", "/artboard/ABC?key=hub-secret-99&page=2")
 			w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -195,6 +199,19 @@ func TestArtideckProxyManagerSecurityPoolingAndLifecycle(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || string(body) != "OK:/artboard/ABC" {
 		t.Fatalf("unexpected bootstrap response: status=%d body=%q", resp.StatusCode, string(body))
+	}
+
+	// Artideck 1.151.1 validates Origin on the viewer's module requests.
+	req, _ = http.NewRequest(http.MethodGet, baseURL+"/index.js", nil)
+	req.Header.Set("Origin", baseURL)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	resp, err = browserClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected authenticated viewer module to load, got %d", resp.StatusCode)
 	}
 
 	// 6. Upstream Location key stripping and wildcard CORS stripping.
