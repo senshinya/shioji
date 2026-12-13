@@ -258,17 +258,9 @@ func (m *mobileQueueMotion) syncArrivals(model *app.Model, q domain.QueueState) 
 	return active
 }
 
-func (a *mobileQueueArrival) progress() float32 {
-	c := ui.Current()
+func (a *mobileQueueArrival) progress(now time.Time) float32 {
 	if a == nil || a.started.IsZero() {
 		return 1
-	}
-	now := time.Now()
-	if c != nil {
-		if ui.Untrack(func() bool { return c.Preferences().ReduceMotion }) {
-			return 1
-		}
-		now = c.Now()
 	}
 	elapsed := now.Sub(a.started)
 	if elapsed >= mobileQueueArrivalDuration {

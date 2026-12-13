@@ -367,7 +367,7 @@ func (v *View) hasActiveTranscriptMotion() bool {
 	}
 	// Sends and steer handoffs animate on their mounted rows and list.
 	// Waiting for a receipt must not keep reprojecting the entire history.
-	if len(v.toolMotions) > 0 || len(v.queueArrivals) > 0 {
+	if len(v.toolMotions) > 0 {
 		return true
 	}
 	if a := v.toolArrivals; a != nil && (len(a.motions) > 0 || len(a.morphs) > 0 || len(a.footerHandoffs) > 0 || a.toolStop != nil) {

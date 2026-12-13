@@ -103,6 +103,13 @@ func (v *View) activeSendLabel(turn domain.Turn) string {
 		return ""
 	}
 	if h := v.steerFooterTransition(); h != nil && h.turn == turn.ID {
+		// A direct queue send carries its pending caption with the bubble.
+		// A delayed handoff still belongs to the preceding reply.
+		if h.direct && turn.Status.Active() && v.Model.Connected {
+			if _, preview := v.latestQueuedSendPreview(turn.ID); preview != nil && "input:"+preview.in.OperationID == h.input {
+				return preview.pendingLabel()
+			}
+		}
 		return ""
 	}
 	if label := v.steerProgressLabel(turn); label != "" {

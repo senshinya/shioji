@@ -96,16 +96,6 @@ func (a *queuedArrivalMotion) animating(now time.Time) bool {
 	return a != nil && !a.started.IsZero() && now.Sub(a.started) < queueArrivalDuration
 }
 
-// The arriving row's allocated height grows with the queue. The same
-// progress pushes its existing rows up and reveals the new row at the bottom.
-func (a *queuedArrivalMotion) progress() float32 {
-	c := n.Current()
-	if !a.animating(c.Now()) {
-		return 1
-	}
-	p := max(float32(c.Now().Sub(a.started))/float32(queueArrivalDuration), 0)
-	return composerDescentEase(p)
-}
 func (v *View) cancelQueuedEdit() {
 	m := v.Model
 	sid := m.SessionID
@@ -158,12 +148,10 @@ func (v *View) syncQueuedMotions() {
 		}
 		if v.reduceMotion || m.Preferences.ReduceMotion {
 			a.started = v.frameTime.Add(-queueArrivalDuration)
-		} else if a.started.IsZero() {
-			// Input callbacks can run after a long idle. Start on the first drawn frame.
-			a.started = v.frameTime
-			v.composerHeightUntil = v.frameTime.Add(queueArrivalDuration)
 		}
-		return hasRow && !pending && !a.animating(v.frameTime)
+		// Only the queue view starts the clock. Sync can run with the
+		// previous model update's timestamp after a long idle.
+		return hasRow && !pending && !a.started.IsZero() && !a.animating(v.frameTime)
 	})
 	newest := -1
 	for id, source := range v.queueSources {
@@ -440,9 +428,6 @@ func (v *View) queueDisclosure(t *n.Theme) {
 			if v.reduceMotion || v.Model.Preferences.ReduceMotion || n.Untrack(c.Preferences).ReduceMotion {
 				return 1
 			}
-			if a.started.IsZero() {
-				a.started = now
-			}
 			if !a.animating(now) {
 				return 1
 			}
@@ -474,7 +459,11 @@ func (v *View) queueDisclosure(t *n.Theme) {
 
 		contentOpacity := n.NewAnimated(initOpacity, motionAnimation(180*time.Millisecond))
 		presenceAnim := n.NewAnimated(initPresence, motionAnimation(160*time.Millisecond))
-		expandedAnim := n.NewAnimated(initExpanded, motionAnimation(160*time.Millisecond))
+		disclosure := n.Animation{Duration: 200 * time.Millisecond, Ease: toolDisclosureEase}
+		expandedAnim := n.NewAnimated(initExpanded, disclosure)
+		// A saved collapsed queue needs no rows until opened. Keep them
+		// mounted across subsequent toggles, including fast reversals.
+		rowsMounted := n.NewSignal(initExpanded > 0)
 		dragPreview := n.NewSignal(-1)
 		arrivalNow := n.NewSignal(c.Now())
 		queueScroll := n.NewScrollState()
@@ -483,6 +472,7 @@ func (v *View) queueDisclosure(t *n.Theme) {
 		lastMeasuredBodyH := initFull
 		followArrivalScroll := false
 
+		wasArriving := initSnap.arriving
 		arrivalLoop := n.OnFrame(func(f n.Frame) bool {
 			arrivalNow.Set(f.Now)
 			still := false
@@ -494,6 +484,10 @@ func (v *View) queueDisclosure(t *n.Theme) {
 			}
 			if !still {
 				followArrivalScroll = false
+				wasArriving = false
+				// Retire confirmed rows once, without waking the transcript.
+				v.frameTime = f.Now
+				v.syncQueuedMotions()
 			}
 			return still
 		})
@@ -532,7 +526,6 @@ func (v *View) queueDisclosure(t *n.Theme) {
 			}
 		})
 
-		wasArriving := initSnap.arriving
 		type queueWatchKey struct {
 			rev  uint64
 			size n.Size
@@ -589,8 +582,9 @@ func (v *View) queueDisclosure(t *n.Theme) {
 			targetExp := float32(0)
 			if queueIsExpanded() {
 				targetExp = 1
+				rowsMounted.Set(true)
 			}
-			expandedAnim.Animate(targetExp, motionAnimation(160*time.Millisecond))
+			expandedAnim.Set(targetExp)
 		})
 
 		n.Watch(func() bool {
@@ -747,7 +741,7 @@ func (v *View) queueDisclosure(t *n.Theme) {
 						trigger.Children(func() {
 							font := n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 500}
 							n.Row().Style(s.Gap(3), s.Align(s.Baseline), s.Y(inlineCenterOffset("待发送", font))).Children(func() {
-								inlineSymbolRotated(chevron, "待发送", font, 14, subtle(t), motionAnimation(160*time.Millisecond), func() float32 {
+								inlineSymbolRotated(chevron, "待发送", font, 14, subtle(t), disclosure, func() float32 {
 									_ = sig.queueRev.Get()
 									if v.Model.QueueExpanded[sid] {
 										return 0
@@ -819,8 +813,10 @@ func (v *View) queueDisclosure(t *n.Theme) {
 					}),
 				)
 				body.Children(func() {
-					n.Show(func() bool { return expandedAnim.Get() > .001 }, func() {
-						scroll := n.ScrollView().Key("queue-scroll").TrackScroll(queueScroll).Style(
+					n.Show(rowsMounted, func() {
+						scroll := n.ScrollView().Key("queue-scroll").TrackScroll(queueScroll).Hidden(func() bool {
+							return expandedAnim.Get() <= .001
+						}).Style(
 							s.Width(s.Fill),
 							s.NoShrink(true),
 							s.MaxHeight(func() s.Length { return s.Px(maxBodyH()) }),

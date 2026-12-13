@@ -136,11 +136,16 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 	heightAnim := ui.NewAnimated(initHeight, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
 	snapSig := ui.NewSignalFunc(initSnap, nil)
 
+	// The shared motion revision also drives the transcript and composer.
+	// Only the panel and entering slots need the animation clock.
+	arrivalNow := ui.NewSignal(time.Time{})
+	arrivalEnd := ui.NewSignal(time.Time{})
 	motionRev := motion.rev()
 	type queueWatchKey struct {
 		queueRev    uint64
 		composerRev uint64
 		motionRev   uint64
+		arrivalEnd  time.Time
 		detailRev   uint64
 		devicesRev  uint64
 		compact     bool
@@ -150,6 +155,7 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 			queueRev:    sig.queueRev.Get(),
 			composerRev: sig.composerRev.Get(),
 			motionRev:   motionRev.Get(),
+			arrivalEnd:  arrivalEnd.Get(),
 			detailRev:   sig.detailRev.Get(),
 			devicesRev:  sig.devicesRev.Get(),
 			compact:     compactFn(),
@@ -196,30 +202,27 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 		if departing {
 			heightAnim.Jump(full * remaining)
 		} else if arriving {
-			var rowsHeight float32
-			maxP := float32(0)
-			arrivingCount := 0
-			for _, entry := range q.Items {
-				pr := float32(1)
-				if arr := motion.arrivalForItem(entry); arr != nil {
-					pr = arr.progress()
-					if pr < 1 {
-						arrivingCount++
-					}
-					if pr > maxP {
-						maxP = pr
-					}
+			updateHeight := func(now time.Time) bool {
+				arrivalNow.Set(now)
+				var rowsHeight, headerScale float32
+				active := false
+				for _, entry := range q.Items {
+					p := motion.arrivalForItem(entry).progress(now)
+					rowsHeight += rowHeight * p
+					headerScale = max(headerScale, p)
+					active = active || p < 1
 				}
-				rowsHeight += rowHeight * pr
+				heightAnim.Jump(min(full-headerHeight, rowsHeight) + headerHeight*headerScale)
+				return active
 			}
-			headerScale := float32(1)
-			if len(q.Items) == arrivingCount {
-				headerScale = maxP
-			}
-			desired := min(viewportFor(rowHeight, len(q.Items), compact), rowsHeight) + headerHeight*headerScale
-			heightAnim.Jump(desired)
-			ui.OnFrame(func(_ ui.Frame) bool {
-				motion.bump()
+			updateHeight(c.Now())
+			// Watch disposes this loop on a new snapshot, including receipts
+			// and overlapping arrivals. Their original start times survive.
+			ui.OnFrame(func(f ui.Frame) bool {
+				if updateHeight(f.Now) {
+					return true
+				}
+				arrivalEnd.Set(f.Now)
 				return false
 			})
 		} else if reduceMotion {
@@ -350,19 +353,17 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 						if title == "" {
 							title = "附件"
 						}
-						slotHeight := rowHeight
 						arr := motion.arrivalForItem(entry)
 						local := arr != nil && arr.provisional
 						newRow := arriving && arr != nil
-						if newRow {
-							slotHeight *= arr.progress()
-						}
-						slot := ui.Column().Key(entry.ID).Style(s.Height(slotHeight), s.NoShrink(true))
+						slot := ui.Column().Key(entry.ID).Style(s.Height(rowHeight), s.NoShrink(true))
 						if lifting {
 							slot.Style(s.Invisible(true))
 						}
 						if newRow {
-							slot.Style(s.Overflow(s.Clip))
+							slot.Style(s.Overflow(s.Clip), s.Height(func() s.Length {
+								return s.Px(rowHeight * arr.progress(arrivalNow.Get()))
+							}))
 						} else if !arriving && !reduceMotion {
 							slot.Style(ui.Animate(&ui.Transition{Position: true, Animation: ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}}))
 						}

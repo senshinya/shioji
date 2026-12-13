@@ -657,6 +657,7 @@ func TestAuditMobileQueueMultiArrivalMotion(t *testing.T) {
 		},
 	}
 	a.model.Details[sid] = d
+	a.Sync()
 
 	tester.Frame()
 	// Advance 96ms (~26% of 360ms).
@@ -676,6 +677,7 @@ func TestAuditMobileQueueMultiArrivalMotion(t *testing.T) {
 		Input: domain.Submission{OperationID: "op-q2", Text: "第二条待发消息"},
 	})
 	a.model.Details[sid] = d
+	a.Sync()
 
 	tester.Frame()
 	tester.Advance(64 * time.Millisecond)
@@ -879,6 +881,7 @@ func TestAuditMobileQueueProvisionalProjectionAndWorkerIDMatch(t *testing.T) {
 	delete(a.model.Pending, sub.OperationID)
 	arr.confirmed = true
 	arr.provisional = false
+	a.Sync()
 
 	tester.Frame()
 	matched := editor.queueMotion.arrivalForItem(d.Queue.Items[0])
