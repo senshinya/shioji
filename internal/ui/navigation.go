@@ -82,19 +82,14 @@ func (r navigationRow) key() navigationKey {
 }
 
 const (
-	navigationMoveDuration         = 180 * time.Millisecond
-	navigationGroupingMoveDuration = 240 * time.Millisecond
-	navigationHeaderFadeDuration   = 160 * time.Millisecond
+	navigationMoveDuration          = 180 * time.Millisecond
+	navigationAttentionMoveDuration = 260 * time.Millisecond
+	navigationGroupingMoveDuration  = 240 * time.Millisecond
+	navigationHeaderFadeDuration    = 160 * time.Millisecond
 )
 
 type navigationSave struct {
 	before, after app.NavigationPreferences
-}
-
-type navigationOffset struct {
-	from     float32
-	started  time.Time
-	duration time.Duration
 }
 
 type navigationSessionExit struct {
@@ -106,7 +101,10 @@ type navigationSessionExit struct {
 type navigationGeometry struct {
 	keys             []navigationKey
 	tops             map[navigationKey]float32
-	offsets          map[navigationKey]navigationOffset
+	offsets          map[navigationKey]float32
+	moveStarted      time.Time
+	move             n.Animation
+	remaining        float32
 	mounted          map[navigationKey]n.Element
 	archiveExits     map[app.SessionLocation]navigationSessionExit
 	grouping         app.NavigationGrouping
@@ -119,20 +117,22 @@ type navigationGeometry struct {
 	startMotion      func()
 }
 
-func (v *View) hasNavigationMotion(now time.Time) bool {
+// Sample the whole reorder once per frame. The next reorder can then start
+// from the positions actually displayed, even if a receipt arrives between frames.
+func (v *View) advanceNavigationMotion(now time.Time) bool {
+	g := &v.navigationGeometry
 	if c := n.Current(); c != nil && n.Untrack(c.Preferences).ReduceMotion {
+		g.offsets = nil
+		g.groupingFadeKeys = nil
 		return false
 	}
-	g := &v.navigationGeometry
-	for key, o := range g.offsets {
-		dur := o.duration
-		if dur <= 0 {
-			dur = navigationMoveDuration
-		}
-		if now.Sub(o.started) < dur {
+	if len(g.offsets) > 0 {
+		elapsed := now.Sub(g.moveStarted)
+		if elapsed < g.move.Duration {
+			g.remaining = 1 - g.move.Ease(float32(max(0, elapsed))/float32(g.move.Duration))
 			return true
 		}
-		delete(g.offsets, key)
+		g.offsets = nil
 	}
 	if !g.groupingFadeAt.IsZero() && len(g.groupingFadeKeys) > 0 {
 		if now.Sub(g.groupingFadeAt) < navigationHeaderFadeDuration {
@@ -257,24 +257,8 @@ func (v *View) revealNavigationSession(s domain.Session) {
 }
 
 func (v *View) navigationOffset(key navigationKey) float32 {
-	c := n.Current()
-	o, ok := v.navigationGeometry.offsets[key]
-	if !ok || (c != nil && c.Preferences().ReduceMotion) {
-		return 0
-	}
-	duration := o.duration
-	if duration <= 0 {
-		duration = navigationMoveDuration
-	}
-	now := time.Now()
-	if c != nil {
-		now = c.Now()
-	}
-	p := min(1, float32(now.Sub(o.started))/float32(duration))
-	if p >= 1 {
-		return 0
-	}
-	return o.from * (1 - n.EaseOut(p))
+	g := &v.navigationGeometry
+	return g.offsets[key] * g.remaining
 }
 
 func (v *View) navigationHeaderOpacity(key navigationKey, presence float32) float32 {
@@ -298,9 +282,18 @@ func (v *View) navigationHeaderOpacity(key navigationKey, presence float32) floa
 	return presence * n.EaseOut(p)
 }
 
+func navigationSessionGroup(rows []navigationRow, id string) string {
+	for i := range rows {
+		if rows[i].kind == navigationSession && rows[i].session.ID == id {
+			return rows[i].groupKey
+		}
+	}
+	return ""
+}
+
 // Fixed row heights give content coordinates independently of list virtualization
 // and scrolling. Height reveals own their motion; only order changes retarget shifts.
-func (v *View) prepareNavigationMotion(rows []navigationRow) {
+func (v *View) prepareNavigationMotion(rows, previous []navigationRow) {
 	c := n.Current()
 	g := &v.navigationGeometry
 	grouping := v.navigationPreview().Navigation.EffectiveGrouping()
@@ -322,20 +315,27 @@ func (v *View) prepareNavigationMotion(rows []navigationRow) {
 		now = c.Now()
 	}
 	if g.tops != nil && (switched || !slices.Equal(g.keys, keys)) && !reduceMotion {
-		duration := navigationMoveDuration
+		move := n.Animation{Duration: navigationMoveDuration, Ease: n.EaseOut}
+		selected := v.focusedSessionID()
 		if switched {
-			duration = navigationGroupingMoveDuration
+			move.Duration = navigationGroupingMoveDuration
+		} else if navigationSessionGroup(previous, selected) == "live:attention" && strings.HasPrefix(navigationSessionGroup(rows, selected), "time:") {
+			// Opening history can move the selected row across several sections.
+			// Ease in as well as out so the first refresh doesn't skip a whole row.
+			move.Duration = navigationAttentionMoveDuration
+			move.Ease = func(p float32) float32 { return p * p * (3 - 2*p) }
 		}
-		next := map[navigationKey]navigationOffset{}
+		next := map[navigationKey]float32{}
 		for _, key := range keys {
 			if old, ok := g.tops[key]; ok {
 				delta := old + v.navigationOffset(key) - tops[key]
 				if math.Abs(float64(delta)) > .1 {
-					next[key] = navigationOffset{from: delta, started: now, duration: duration}
+					next[key] = delta
 				}
 			}
 		}
 		g.offsets = next
+		g.moveStarted, g.move, g.remaining = now, move, 1
 		// Retained rows must start at the previous position on this frame.
 		if g.motionTick != nil {
 			v.bump(g.motionTick)
@@ -884,6 +884,7 @@ func (v *View) sidebar(t *n.Theme, widthFn func() float32, dragWidthSig *n.Signa
 			var revealing bool
 			navMotionLoop := n.OnFrame(func(f n.Frame) bool {
 				v.frameTime = f.Now
+				moving := v.advanceNavigationMotion(f.Now)
 				if revealing {
 					revealing = v.updateNavigationReveals(visible, f.Now)
 					if !revealing {
@@ -893,7 +894,7 @@ func (v *View) sidebar(t *n.Theme, widthFn func() float32, dragWidthSig *n.Signa
 					}
 				}
 				v.bump(navMotionTick)
-				return revealing || v.hasNavigationMotion(f.Now)
+				return revealing || moving
 			})
 			navMotionLoop.Stop()
 			g.startMotion = navMotionLoop.Start
@@ -908,7 +909,7 @@ func (v *View) sidebar(t *n.Theme, widthFn func() float32, dragWidthSig *n.Signa
 						v.lastVisibleSessions = append(v.lastVisibleSessions, r.ref)
 					}
 				}
-				v.prepareNavigationMotion(rows)
+				v.prepareNavigationMotion(rows, visible)
 				return rows
 			}
 
@@ -1744,8 +1745,6 @@ func (v *View) navigationSessionRow(t *n.Theme, r navigationRow) {
 			}
 		}
 		v.navigateSession(s.ID, s.WorkspaceID)
-		v.devices = false
-		v.Sync()
 	})
 }
 
