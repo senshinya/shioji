@@ -193,7 +193,9 @@ func mobileInlineText(label string, font ui.Font, width float32, paint func(*ui.
 	}).Style(
 		fontStyleAttr(font),
 		style.FixedLineHeight(mobileStatusLineHeight(font)),
-		style.SingleLine(true),
+		// The entire caption is one inline box. Let its slot clip the
+		// reveal instead of replacing the whole box with an ellipsis.
+		style.NoWrap(true),
 	).Role(ui.RoleText).Label(label)
 }
 

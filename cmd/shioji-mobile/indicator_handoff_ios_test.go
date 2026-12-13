@@ -254,7 +254,7 @@ func TestMobileInPlaceIndicatorHandoffsKeepStationarySingleGreenDot(t *testing.T
 	// Verify that when the 200ms running -> folded tool handoff finishes and
 	// hands over to captionSized, "1 次工具调用" never flashes (opacity dip).
 	t.Run("folded_tool_title_no_post_handoff_flash", func(t *testing.T) {
-		a, sid, _ := newMobileIndicatorTestApp(true)
+		a, sid, started := newMobileIndicatorTestApp(true)
 		tester := ui.NewTester(func() {
 			a.capturePost()
 			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
@@ -277,7 +277,22 @@ func TestMobileInPlaceIndicatorHandoffsKeepStationarySingleGreenDot(t *testing.T
 		a.Sync()
 		tester.Frame()
 
-		tester.Advance(183 * time.Millisecond)
+		// No other model updates arrive while the prefix slides into place.
+		clockX := func() float32 {
+			clock, ok := tester.Find("本轮计时，开始于 " + started.Local().Format("15:04:05"))
+			if !ok {
+				t.Fatalf("missing elapsed clock during tool handoff: %v", tester.Texts())
+			}
+			return clock.X
+		}
+		startX := clockX()
+		tester.Advance(100 * time.Millisecond)
+		midX := clockX()
+		tester.Advance(83 * time.Millisecond)
+		endX := clockX()
+		if midX <= startX+1 || midX >= endX-1 {
+			t.Fatalf("tool title did not progressively push the clock right: %g -> %g -> %g", startX, midX, endX)
+		}
 		titleRect, ok := tester.Find("1 次工具调用")
 		if !ok {
 			t.Fatalf("missing 1 次工具调用 heading at handoff end")
@@ -301,14 +316,47 @@ func TestMobileInPlaceIndicatorHandoffsKeepStationarySingleGreenDot(t *testing.T
 		if baselineInk < 40 {
 			t.Fatalf("expected visible title ink before handoff settle, got %d pixels", baselineInk)
 		}
+		previousX := endX
 		for f := 1; f <= 8; f++ {
 			tester.Advance(frameStep)
+			x := clockX()
+			if x < previousX-1 {
+				t.Fatalf("clock reversed during phase change: %g -> %g", previousX, x)
+			}
+			previousX = x
 			curInk := countInk(tester.Image(), titleRect)
 			if curInk < baselineInk*7/10 {
 				t.Fatalf("post-handoff frame +%d: title flashed/dimmed when handing over to captionSized (baseline=%d now=%d)", f, baselineInk, curInk)
 			}
 		}
+		if previousX <= endX+1 {
+			t.Fatalf("delayed phase snapped to its final width at the end of the title reveal: %g -> %g", endX, previousX)
+		}
 	})
+}
+
+func TestMobileToolTitleKeepsInlineGlyphsDuringReveal(t *testing.T) {
+	const title = "1 次工具调用"
+	for _, fraction := range []float32{0.5, 1} {
+		painted := false
+		tester := ui.NewTester(func() {
+			font := mobileStatusFont(mobileToolTextSize)
+			width := mobileSingleLineTextWidth(title, font)
+			// The title slides behind a clip. Even near full width a pixel
+			// boundary can leave the slot slightly narrower than its contents.
+			ui.Column().Style(style.Width(width*fraction-0.25), style.Overflow(style.Clip)).Children(func() {
+				mobileInlineText(title, font, width, func(*ui.Painter, ui.Rect, float32) {
+					painted = true
+				})
+			})
+		}, 390, 60)
+		tester.SetScale(3)
+		tester.Frame()
+		tester.Image()
+		if !painted {
+			t.Fatalf("reveal %.0f%%: native line layout replaced the tool title with an ellipsis", fraction*100)
+		}
+	}
 }
 
 func TestMobileLiveToolDisclosureContinuousGlideNoDeadZone(t *testing.T) {

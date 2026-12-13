@@ -30,6 +30,21 @@ func (t *mobileToolTimeline) activeIndicatorHandoff(key any) (*mobileIndicatorHa
 	return h, h.LabelFraction(c.Now(), reduced)
 }
 
+// Schedule on the transcript, since a caption update can replace the row
+// (and cancel its frame callback) before the next display refresh.
+func (t *mobileToolTimeline) advanceIndicatorHandoffs(now time.Time, reduce bool) {
+	for key, h := range t.handoffs {
+		if !h.Active(now, reduce) {
+			delete(t.handoffs, key)
+			continue
+		}
+		t.requestFrame()
+	}
+	if live := t.lastLives[t.runningGroup]; live != nil && live.phaseFade != nil && live.phaseFade.Fraction(now, reduce) < 1 {
+		t.requestFrame()
+	}
+}
+
 func (t *mobileToolTimeline) recordIndicatorHandoff(key any, snap *mobileIndicatorHandoff) {
 	if t == nil || snap == nil {
 		return

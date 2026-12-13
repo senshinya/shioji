@@ -483,7 +483,8 @@ type mobileToolTimeline struct {
 }
 
 type mobileToolLiveExitState struct {
-	count conversationui.IndicatorCount
+	count     conversationui.IndicatorCount
+	phaseFade *conversationui.IndicatorLabelCrossfade
 	mobileReasoningLiveState
 	exitAnim *ui.Animated
 }
@@ -631,6 +632,7 @@ func (t *mobileToolTimeline) observeTranscript(projection *mobileTranscriptProje
 	c := ui.Current()
 	now := c.Now()
 	reduce := c.Preferences().ReduceMotion
+	t.advanceIndicatorHandoffs(now, reduce)
 	stamp := mobileObserveStamp{
 		projection:         projection,
 		transcriptFirst:    firstTranscriptEntry(transcript),
@@ -1725,13 +1727,30 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 	}
 	lastLive := timeline.liveExitStateFor(group.Key, liveTarget)
 	lastLive.count.Observe(title, c.Now())
+	reduce := ui.Untrack(c.Preferences).ReduceMotion
+	// The debounced phase can change just as the prefix finishes sliding in.
+	// Start its crossfade when the text actually changes, so the clock
+	// doesn't jump by the difference in caption widths on the last frame.
+	if !liveFolded || reduce || morph != nil {
+		lastLive.phaseFade = nil
+	} else if fh != nil && lastLive.caption != "" && lastLive.caption != displayPhase {
+		lastLive.phaseFade = &conversationui.IndicatorLabelCrossfade{
+			FromLabel: lastLive.caption, Started: c.Now(), Duration: mobileReplyFade,
+		}
+	}
+	phaseFrom, phaseU := fh.FromLabel(), fhU
+	if fade := lastLive.phaseFade; fade != nil {
+		phaseFrom, phaseU = fade.FromLabel, fade.Fraction(c.Now(), reduce)
+		if phaseU >= 1 {
+			lastLive.phaseFade = nil
+		}
+	}
 	if liveFolded && displayPhase != "" {
 		lastLive.caption = displayPhase
 		lastLive.started = started
 		lastLive.phase = sweepStart
 	}
 	hasExternalExit := (outgoing && !handoffToProse) || stoppingExtent > 0
-	reduce := ui.Untrack(c.Preferences).ReduceMotion
 	if group.Open || disclosing || hasExternalExit || reduce {
 		lastLive.exitAnim.Jump(liveTarget)
 	} else {
@@ -1987,7 +2006,7 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 					}
 					discloseTailSpacer = tailW * (1 - progress)
 				} else if inlineSlotExtent > 0 {
-					if fh != nil {
+					if fh != nil || lastLive.phaseFade != nil {
 						phaseRow := ui.Row().Key("inline-phase").Style(style.Gap(mobileToolSummaryGap), style.Align(style.Baseline))
 						if prefixLeadGapFn != nil {
 							if gapDelta := prefixLeadGapFn() - mobileToolSummaryGap; gapDelta < 0 {
@@ -2000,9 +2019,8 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 							phaseRow.TransformFunc(foldGlideFn)
 						}
 						phaseRow.Children(func() {
-							fromLabel := fh.FromLabel()
-							if fromLabel != "" && fromLabel != displayPhase && fhU < 1 {
-								mobileIndicatorCrossfadeLabel(fromLabel, displayPhase, mobileToolTextSize, fhU, sweep)
+							if phaseFrom != "" && phaseFrom != displayPhase && phaseU < 1 {
+								mobileIndicatorCrossfadeLabel(phaseFrom, displayPhase, mobileToolTextSize, phaseU, sweep)
 							} else {
 								// Keep fh alive for the full handoff duration so "N 次工具调用"
 								// and the chevron finish revealing smoothly while phase + clock glide right.
