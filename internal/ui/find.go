@@ -680,6 +680,7 @@ func (v *View) conversationFindBar(t *n.Theme, widthFn func() float32) {
 		return 24
 	}
 	bar := n.Row().Key("conversation-find").Style(
+		overlayHitArea,
 		style.Position(style.Absolute),
 		style.Top(56),
 		style.Right(func() style.Length { return style.Px(targetRightFn()) }),

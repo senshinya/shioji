@@ -309,7 +309,12 @@ func (v *View) workspaceFilesView(t *n.Theme, state *changesState, width float32
 
 	n.Box().Key("workspace-files-root").Style(style.Width(style.Fill), style.Height(style.Fill), style.Overflow(style.Clip)).Children(func() {
 		// Base layer: read-only workspace file tree (kept mounted underneath slide-in viewer).
-		n.Column().Key("workspace-files-tree").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		viewingFile := func() bool {
+			fb.signal().Get()
+			return fb.SelectedPath != ""
+		}
+		tree := n.Column().Key("workspace-files-tree").Style(style.Width(style.Fill), style.Height(style.Fill))
+		tree.IgnoreInput(viewingFile).AccessHidden(viewingFile).Children(func() {
 			n.Row().Style(style.Width(style.Fill), style.Padding(4, 12, 6, 12), style.Gap(6), style.Align(style.Center)).Children(func() {
 				filterInput := n.TextInput(filterSig).Placeholder("筛选文件名…").OnChange(func() {
 					fb.Filter = filterSig.Peek()

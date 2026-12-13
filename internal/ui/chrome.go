@@ -48,6 +48,10 @@ var branchIcon = designIcon("M6 3v12a4 4 0 0 0 8 0V8M6 5a2 2 0 1 0 0 .01M14 5a2 
 
 var colorAttentionWarning = s.LightDark(s.Hex("#8f4c00"), s.Hex("#c4a30a"))
 
+// An explicit cursor puts the whole surface in MyGo's pointer hit test.
+// Children still take priority, and blank space doesn't become a button.
+var overlayHitArea = s.Cursor(s.CursorDefault)
+
 // WindowTrafficLightPosition is shared by the main and preference windows.
 // Centered vertically with mainWindowTopInset(8) + toolbarActionSize(28)/2 = 22 DIP
 // (12 DIP diameter circles occupy Y=16..28, X=16..68, with the red button centered at X=22).

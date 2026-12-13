@@ -1699,7 +1699,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 	composerHeightRev := n.NewSignal(uint64(0))
 
 	stack := n.Column().Key("composer-stack:"+stackKey).Label("消息编辑区").
-		Style(style.Width(style.Fill), style.MaxWidth(768), style.Gap(0)).
+		Style(overlayHitArea, style.Width(style.Fill), style.MaxWidth(768), style.Gap(0)).
 		OnFileDrop(func(files []string) {
 			if len(files) > 0 {
 				v.addAttachmentFiles(key, files)

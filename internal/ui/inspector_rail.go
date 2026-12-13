@@ -230,6 +230,7 @@ func (v *View) floatingInspectorRail(openProgressFn, panelWidthFn, conversationW
 		return shellVisFn()*(1-hideProgress.Get()) > 0.01
 	}, func() {
 		rail := n.Column().Key("inspector-floating-rail").Style(
+			overlayHitArea,
 			s.Position(s.Absolute), s.Top(floatingRailEdgeInset), s.Right(floatingRailEdgeInset),
 			s.Width(floatingRailWidth), s.Padding(6, 5), s.Gap(3), s.Align(s.Center),
 			s.Radius(radiusFn), s.Background(colorFloatingRailSurface),
@@ -428,6 +429,7 @@ func (v *View) unifiedInspector(t *n.Theme, drawer bool, widthFn, limitFn, avail
 	).Label("更改侧栏")
 	if drawer {
 		panel.Style(
+			overlayHitArea,
 			s.Position(s.Absolute), s.Right(0), s.Top(0), s.Bottom(0),
 			s.Dynamic(func() s.Attr {
 				if widthFn() < availableFn()-1 {

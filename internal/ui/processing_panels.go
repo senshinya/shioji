@@ -29,7 +29,7 @@ const (
 var colorProcessingPanel = s.LightDark(s.Hex("#f6f6f6"), s.Hex("#1d1d1d"))
 
 func processingPanelSurface(e n.Element, _ *n.Theme) n.Element {
-	return e.Style(s.Radius(10), s.Background(colorProcessingPanel), s.BorderWidth(processingPanelBorder), s.BorderColor(s.Palette.Border))
+	return e.Style(overlayHitArea, s.Radius(10), s.Background(colorProcessingPanel), s.BorderWidth(processingPanelBorder), s.BorderColor(s.Palette.Border))
 }
 
 func processingPanelDisclosure() n.Element {

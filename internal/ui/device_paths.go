@@ -209,6 +209,7 @@ func (v *View) devicePathFeedback(t *n.Theme) {
 			n.OnCleanup(cancel)
 			theme := n.Untrack(c.Theme)
 			n.Row().Key("device-path-feedback").Style(
+				overlayHitArea,
 				style.Position(style.Absolute),
 				style.Right(func() style.Length {
 					width := size.Get().Width

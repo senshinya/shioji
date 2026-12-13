@@ -693,6 +693,7 @@ func (v *View) selectionQuoteOverlay(_ *n.Theme) {
 			n.Show(func() bool { return posMemo.Get().visible }, func() {
 				bar := n.Row().Key(fmt.Sprintf("quote-bar:%s", sel.ItemID)).
 					Style(
+						overlayHitArea,
 						s.Position(s.Absolute),
 						s.Left(func() s.Length { return s.Px(posMemo.Get().x) }),
 						s.Top(func() s.Length { return s.Px(posMemo.Get().y) }),

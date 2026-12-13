@@ -339,6 +339,7 @@ func (v *View) quickPanel(t *n.Theme, color style.Color, available func() float3
 				style.Width(style.Fill),
 				style.Height(style.Fill),
 				style.Background(color),
+				overlayHitArea,
 				style.BorderColor(style.Palette.Border),
 				style.BorderWidth(quickPanelBorderWidth, 0, 0, 0),
 				n.LiveOpacity(func() float32 {

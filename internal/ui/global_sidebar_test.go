@@ -9,6 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
+	"shioji/internal/domain"
 	"shioji/internal/tailnet"
 	"shioji/internal/transport"
 )
@@ -69,6 +70,45 @@ func TestGlobalSidebarPanelsFitContentCapHeightAndPreserveFooter(t *testing.T) {
 				t.Fatal("footer moved on close", r, footer)
 			}
 		})
+	}
+}
+
+func TestQuickQuotaHeadingBlocksSessionClicks(t *testing.T) {
+	m := layoutModel()
+	for i := range 24 {
+		id := fmt.Sprintf("covered-%d", i)
+		m.Snapshot.Sessions = append(m.Snapshot.Sessions, domain.Session{
+			ID: id, WorkspaceID: m.WorkspaceID, Title: id, Status: "completed",
+		})
+	}
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1240, 640)
+	ui.Advance(time.Second)
+	before := m.SessionID
+	if err := ui.Click("额度"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
+	title, ok := ui.Find("额度 概览标题")
+	if !ok {
+		t.Fatal("missing quota heading")
+	}
+	point := n.Point{X: title.X + title.W/2, Y: title.Y + title.H/2}
+	ui.ClickAt(point)
+	if m.SessionID != before {
+		t.Fatal("quota title selected the covered session", m.SessionID)
+	}
+	ui.ClickAt(n.Point{X: title.X + title.W + 12, Y: point.Y})
+	if m.SessionID != before {
+		t.Fatal("quota heading gap selected the covered session", m.SessionID)
+	}
+	if err := ui.Click("收起额度面板"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
+	ui.ClickAt(point)
+	if m.SessionID == before {
+		t.Fatal("same point should select a session after the panel closes", point)
 	}
 }
 

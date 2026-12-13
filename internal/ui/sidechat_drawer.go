@@ -316,7 +316,7 @@ func (v *View) sideChatDocked(t *n.Theme) {
 			}
 
 			panel := n.Column().Key("sidechat-panel:"+sid).
-				Style(s.Width(s.Fill), s.Radius(12), s.Background(colorRaised), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Shadow(s.BoxShadow{X: 0, Y: 4, Blur: 18, Spread: 0, Color: s.RGBA(0, 0, 0, .09)}), s.Overflow(s.Clip))
+				Style(overlayHitArea, s.Width(s.Fill), s.Radius(12), s.Background(colorRaised), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Shadow(s.BoxShadow{X: 0, Y: 4, Blur: 18, Spread: 0, Color: s.RGBA(0, 0, 0, .09)}), s.Overflow(s.Clip))
 			panel.Children(func() {
 				// 1. Stationary header with animated collapse chevron
 				n.Row().Key("sc-head").Style(
