@@ -1570,9 +1570,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 				}) {
 					if !initial.previewed {
 						initial.from, initial.composerProgress = sendMotion.composerProgress, sendMotion.composerProgress
-						tick, ctx, afterCancel := sendMotion.tick, sendMotion.ctx, sendMotion.afterCancel
+						tick, frames, ctx, afterCancel := sendMotion.tick, sendMotion.frames, sendMotion.ctx, sendMotion.afterCancel
 						*sendMotion = initial.mobileSendScroll
-						sendMotion.tick, sendMotion.ctx, sendMotion.afterCancel = tick, ctx, afterCancel
+						sendMotion.tick, sendMotion.frames, sendMotion.ctx, sendMotion.afterCancel = tick, frames, ctx, afterCancel
 					}
 					if a.draftPage == nil || !initial.previewed {
 						a.newSessionSend = nil
@@ -1966,8 +1966,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 						mWriteBool(rh, userEditBase)
 						mWriteBool(rh, a.model.HistoryEdits[sid].ItemID == it.ID)
 						mWriteBool(rh, historyVisual != nil && historyVisual.input.Restart && it.ID == historyVisual.preview.ID)
-						if sendMotion != nil && (sendMotion.operation != "" || len(sendMotion.previous) > 0) {
-							mWriteFloat32(rh, sendMotion.actionsOpacity(it.ID))
+						if motion := sendMotion.motionFor(it.ID); motion != nil && motion.started && (motion.progress < 1 || motion.bubbleDuration > 0) {
+							// Bind the flying row once, including its footer fade.
+							mWriteBool(rh, true)
 						}
 					}
 					if domain.ReasoningSummary(it) && !isReasoningWithBody {
@@ -2680,7 +2681,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 										}
 									}
 									footerOpacity := sendMotion.actionsOpacity(item.ID)
-									var asyncOpacityFn func() float32
+									var footerOpacityFn func() float32
 									if preview == nil {
 										if op := a.asyncAnswers.ActionsOpacity(c, item); op < 1 {
 											alphaSig := ui.NewSignal(min(footerOpacity, op))
@@ -2702,10 +2703,16 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 													loop.Start()
 												}
 											})
-											asyncOpacityFn = alphaSig.Get
+											footerOpacityFn = alphaSig.Get
 										}
 									}
-									userMessageFooterReactive(message, item.SentAt, item.Kind == "user" && item.Status == "failed", edit, canEdit && !restarting, previewTail, footerOpacity, asyncOpacityFn)
+									if footerOpacityFn == nil && footerOpacity < 1 {
+										footerOpacityFn = ui.NewMemo(func() float32 {
+											sendMotion.frames.Get()
+											return sendMotion.actionsOpacity(item.ID)
+										}).Get
+									}
+									userMessageFooterReactive(message, item.SentAt, item.Kind == "user" && item.Status == "failed", edit, canEdit && !restarting, previewTail, footerOpacity, footerOpacityFn)
 								}
 								if preview != nil || item.Kind != "user" {
 									render(false)
@@ -3539,7 +3546,7 @@ func (a *mobileApp) drawComposer(parent *mygo.Window, session domain.Session, ed
 		layoutMemo := ui.NewMemo(func() mobileclient.ComposerMetrics {
 			sig.composerRev.Get()
 			sig.appearanceSig.Get()
-			sendTick.Get()
+			send.frames.Get()
 			g := geometryMemo.Get()
 			kb := kbMemo.Get()
 			growth := mobileComposerExtraHeight(surface, editor, editor.VisibleText(a.model, key), g.EditorHeight,
@@ -3552,7 +3559,7 @@ func (a *mobileApp) drawComposer(parent *mygo.Window, session domain.Session, ed
 		surface.Style(style.Height(func() style.Length { return style.Px(layoutMemo.Get().Height) }))
 		if !home {
 			ui.Watch(func() float32 {
-				sendTick.Get()
+				send.frames.Get()
 				g := layoutMemo.Get()
 				kb := kbMemo.Get()
 				if send.operation != "" && !send.queued && send.started && send.progress < 1 {
@@ -3611,7 +3618,7 @@ func (a *mobileApp) drawComposer(parent *mygo.Window, session domain.Session, ed
 					)
 				}),
 				style.Opacity(func() float32 {
-					sendTick.Get()
+					send.frames.Get()
 					sig.composerRev.Get()
 					if send.hidingPlaceholder() && editor.Doc.Text().Len() == 0 && !editor.Doc.Composing() {
 						return 0

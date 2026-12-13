@@ -1548,6 +1548,9 @@ func (a *mobileApp) hashMobilePadLayout(focus *mobileApp) uint64 {
 
 func (a *mobileApp) hashMobileOverlay() uint64 {
 	h := fnv.New64a()
+	if a.preview {
+		mWriteBool(h, a.previewReleaseReceipt != nil)
+	}
 	mWriteInt(h, a.sessionListMenu.sequence)
 	mWriteInt(h, a.detailQueueMenu.sequence)
 	mWriteBool(h, a.forkConfirmation != nil)

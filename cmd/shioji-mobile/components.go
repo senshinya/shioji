@@ -177,14 +177,15 @@ func mobileComposerSurface(
 
 	defaultAnim := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
 	progress := ui.NewAnimated(initial, defaultAnim)
-	var sendTick *ui.Signal[uint64]
+	var sendFrames *ui.Signal[struct{}]
 	if send != nil {
-		sendTick = send.ensureTick()
+		send.ensureTick()
+		sendFrames = send.frames
 	}
 
 	ui.Effect(func() {
-		if sendTick != nil {
-			sendTick.Get()
+		if sendFrames != nil {
+			sendFrames.Get()
 		}
 		target := float32(0)
 		if expanded() {

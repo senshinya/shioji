@@ -235,7 +235,12 @@ func (s *steerFooterHandoff) project(scope replyHistoryScope, rows []mobileclien
 				remaining := mobileReplyFade - c.Now().Sub(s.started)
 				if remaining > 0 {
 					wake := s.onTick
-					s.tickCancel = c.After(min(remaining, 16*time.Millisecond), func() {
+					// A plain reply fades through its retained transition. Only
+					// delegated status rows sample a changing height or glide.
+					if s.toolOnly || s.tool != nil || s.reasoning != nil {
+						remaining = min(remaining, 16*time.Millisecond)
+					}
+					s.tickCancel = c.After(remaining, func() {
 						s.tickCancel = nil
 						wake()
 					})

@@ -58,10 +58,13 @@ type mobileSendScroll struct {
 	previous               []*mobileSendScroll
 	previousInputs         []mobileProvisionalInput
 	draftMetric            mobileDraftHeight
-	tick                   *ui.Signal[uint64]
-	ctx                    *ui.Context
-	frameRunning           bool
-	afterCancel            func()
+	// Only geometry and paint bindings follow frames. The transcript and
+	// composer controls observe tick for completion and timed handoffs.
+	tick         *ui.Signal[uint64]
+	frames       *ui.Signal[struct{}]
+	ctx          *ui.Context
+	frameRunning bool
+	afterCancel  func()
 }
 
 type mobileProvisionalInput struct {
@@ -96,7 +99,7 @@ func (s *mobileSendScroll) begin(operation, epoch string, source ui.Rect, steer,
 		}
 	}
 	provisional, provisionalEpoch := s.provisional, s.provisionalEpoch
-	tick, ctx, frameRunning, afterCancel := s.tick, s.ctx, s.frameRunning, s.afterCancel
+	tick, frames, ctx, afterCancel := s.tick, s.frames, s.ctx, s.afterCancel
 	*s = mobileSendScroll{
 		operation: operation, epoch: epoch,
 		composerProgress: s.composerProgress, from: s.composerProgress,
@@ -109,7 +112,7 @@ func (s *mobileSendScroll) begin(operation, epoch string, source ui.Rect, steer,
 		previousInputs:   s.previousInputs,
 		tick:             tick,
 		ctx:              ctx,
-		frameRunning:     frameRunning,
+		frames:           frames,
 		afterCancel:      afterCancel,
 	}
 	s.setSource(source)
@@ -214,6 +217,7 @@ func (s *mobileSendScroll) settled(now time.Time) bool {
 func (s *mobileSendScroll) ensureTick() *ui.Signal[uint64] {
 	if s.tick == nil {
 		s.tick = ui.NewSignal(uint64(0))
+		s.frames = ui.NewSignal(struct{}{})
 	}
 	if c := ui.TryCurrent(); c != nil {
 		s.ctx = c
@@ -227,6 +231,8 @@ func (s *mobileSendScroll) bumpTick() {
 	}
 	run := func() {
 		s.tick.Update(func(v uint64) uint64 { return v + 1 })
+		// A timeout can release the composer without a final animation frame.
+		s.frames.Notify()
 	}
 	if s.ctx != nil && ui.TryCurrent() == nil {
 		s.ctx.Batch(run)
@@ -373,6 +379,22 @@ func (s *mobileSendScroll) reveal(reveals *[]ui.ListReveal, frame ui.Element, li
 				*reveals = append(*reveals, ui.ListReveal{
 					First: index, End: index + 1, Progress: s.progress, LayoutOnly: true,
 				})
+				// This watch belongs to the snapshot that resolved the row index.
+				// A new projection replaces it, including on receipt or reordering.
+				ui.Watch(func() float32 {
+					s.frames.Get()
+					return s.progress
+				}, func(progress, _ float32) {
+					current := list.Reveals()
+					for i, r := range current {
+						if r.LayoutOnly && r.First == index && r.Progress != progress {
+							next := slices.Clone(current)
+							next[i].Progress = progress
+							list.reveals.Set(next)
+							break
+						}
+					}
+				})
 			}
 			// Keep single-owner scroll control while send/steer flight is active.
 			list.ClearFollowAnimation()
@@ -508,21 +530,24 @@ func (s *mobileSendScroll) advance(_ ui.Element) bool {
 	}
 	s.sampleProgress(c.Now())
 	if s.elapsed < 1 && !s.frameRunning {
+		s.ensureTick()
 		s.frameRunning = true
 		op := s.operation
-		var done bool
 		ui.OnFrame(func(f ui.Frame) bool {
-			done = true
-			s.frameRunning = false
 			if s.operation != op || !s.started {
 				return false
 			}
 			s.sampleProgress(f.Now)
+			if s.elapsed < 1 {
+				s.frames.Notify()
+				return true
+			}
+			s.frameRunning = false
 			s.bumpTick()
 			return false
 		})
 		ui.OnCleanup(func() {
-			if !done {
+			if s.operation == op {
 				s.frameRunning = false
 			}
 		})
@@ -581,19 +606,19 @@ func (s *mobileSendScroll) bubble(bubble ui.Element, id string) {
 	if motion == nil || !motion.started {
 		return
 	}
+	s.ensureTick()
+	progress := func() float32 {
+		s.frames.Get()
+		if current := s.motionFor(id); current != nil {
+			return current.progress
+		}
+		return 1
+	}
 	if motion.source.W <= 0 {
 		if motion.progress < 1 && !ui.Untrack(c.Preferences).ReduceMotion {
-			progSig := ui.NewSignal(motion.progress)
-			if progSig.Peek() < 1 {
-				ui.OnFrame(func(f ui.Frame) bool {
-					p := motion.sampleProgress(f.Now)
-					progSig.Set(p)
-					return p < 1
-				})
-			}
 			bubble.Style(
-				ui.LiveOpacity(progSig.Get),
-				style.Y(func() float32 { return 12 * (1 - progSig.Get()) }),
+				ui.LiveOpacity(progress),
+				style.Y(func() float32 { return 12 * (1 - progress()) }),
 			)
 		}
 		return
@@ -609,16 +634,8 @@ func (s *mobileSendScroll) bubble(bubble ui.Element, id string) {
 		motion.bubbleDuration = max(16*time.Millisecond, remaining)
 	}
 	if !motion.fromNotice {
-		progSig := ui.NewSignal(min(1, max(0, motion.progress)))
-		if progSig.Peek() < 1 {
-			ui.OnFrame(func(f ui.Frame) bool {
-				p := min(1, max(0, motion.sampleProgress(f.Now)))
-				progSig.Set(p)
-				return p < 1
-			})
-		}
 		bubble.Style(style.Background(func() style.Color {
-			return palette().inset.Alpha(progSig.Get())
+			return palette().inset.Alpha(progress())
 		}))
 	}
 	from := &motion.source

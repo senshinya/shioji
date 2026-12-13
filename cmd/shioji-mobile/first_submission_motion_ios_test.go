@@ -123,3 +123,71 @@ func TestFirstSubmissionKeepsSweepThroughPromotion(t *testing.T) {
 		tester.Advance(250 * time.Millisecond)
 	}
 }
+
+func TestFirstMessageFadesActionsWithoutRebuildingRow(t *testing.T) {
+	const op = "first"
+	d := domain.SessionDetail{
+		Session: domain.Session{Status: domain.ExecutionStarting}, HistoryLoaded: true,
+		Items: []domain.Item{{ID: "input:" + op, Kind: "user", Text: "第一条消息"}},
+	}
+	a, _ := newAuditMobileApp("", d)
+	send := &mobileSendScroll{operation: op, workspace: "work", source: ui.Rect{X: 20, Y: 610, W: 250, H: 40}}
+	tester := ui.NewTester(func() {
+		a.renderTranscript(nil, d.Session, d, true, nil, nil, nil, ui.Element{},
+			firstSubmissionView{key: op, caption: "正在发送", motion: send})
+	}, 390, 720)
+	tester.Advance(320 * time.Millisecond)
+	before := tester.Stats().Made
+	if _, ok := tester.AccessNamed("复制消息"); ok {
+		t.Fatal("message actions exposed before fade")
+	}
+	tester.Advance(64 * time.Millisecond)
+	if opacity := send.actionsOpacity(d.Items[0].ID); opacity <= 0 || opacity >= 1 {
+		t.Fatalf("expected partial action fade, got %v", opacity)
+	}
+	if made := tester.Stats().Made - before; made != 0 {
+		t.Fatalf("footer fade rebuilt %d nodes", made)
+	}
+	tester.Advance(150 * time.Millisecond)
+	if _, ok := tester.AccessNamed("复制消息"); !ok {
+		t.Fatal("message actions missing after landing")
+	}
+}
+
+func TestSteerGrowsRowWithoutRefreshingTranscriptEachFrame(t *testing.T) {
+	const sid, op = "active", "steer"
+	d := makeFilledAuditDetail(sid, 4, true)
+	d.Items = d.Items[:len(d.Items)-1] // No prose handoff, grow the row above the live footer.
+	a, editor := newAuditMobileApp(sid, d)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.renderTranscript(nil, d.Session, d, true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			a.drawComposer(nil, d.Session, editor, false, false)
+		})
+	}, 390, 720)
+	tester.Advance(500 * time.Millisecond)
+	send := &editor.sendScroll
+	send.begin(op, a.model.ConversationGeneration(), ui.Rect{X: 24, Y: 620, W: 300, H: 44}, true, false)
+	d.History.Last++
+	d.Items = append(d.Items, domain.Item{ID: "input:" + op, TurnID: "turn-4", Order: d.History.Last,
+		Kind: "user", Text: "插入当前执行轮的消息", Status: "sent", Final: true})
+	a.model.Details[sid] = d
+	a.Sync()
+	tester.Frame()
+	rev := send.tick.Peek()
+	for i := 0; i < 25; i++ {
+		before := send.progress
+		tester.Frame()
+		reveals := a.history[sid].Reveals()
+		if len(reveals) != 1 || !reveals[0].LayoutOnly || reveals[0].Progress != send.progress || send.progress <= before {
+			t.Fatalf("frame %d: row reveal %+v out of sync with flight %.3f", i, reveals, send.progress)
+		}
+		if send.tick.Peek() != rev {
+			t.Fatalf("frame %d invalidated transcript during flight", i)
+		}
+	}
+	tester.Advance(200 * time.Millisecond)
+	if send.operation != "" || len(a.history[sid].Reveals()) != 0 {
+		t.Fatal("steer did not release its row after landing")
+	}
+}
