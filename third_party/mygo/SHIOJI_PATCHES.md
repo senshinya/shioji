@@ -347,3 +347,29 @@ following 1.0-specific adjustments are carried:
   immediately while keeping beta.12's single prefix-proof per token.
 - `internal/text/layout.go`: keep `line.Height = max(m.lineHeight, line.Ascent+line.Descent)`
   consistent with Shioji's native single-line and wrapped typography metrics.
+
+## Android control client
+
+- A sliding detail pane keeps the EGL surface width stable and reports the
+  offscreen portion as a right inset. Android overlays use the visible width
+  so dialogs, menus and popovers stay inside the detail pane.
+
+- The host reports current activity metrics and tracks system bars, cutouts,
+  waterfall edges and animated IME insets separately. Surface.Insets uses
+  the larger bottom inset. Sheets observe their own window. The shell
+  consumes side bars and opaque navigation buttons outside the content.
+- Navigation can mount a second stack, restore toolbar items created before
+  a push, and hand tab layout and shortcuts to a native plugin. The default
+  Material theme does not sample wallpaper colors.
+- Paint takes language and OpenType settings through the generated mobile
+  protocol. DrawText at scale zero reads baseline-relative ink bounds.
+  Glyph copies are restricted to the rasterized rectangle. Standalone
+  Android test executables without an Activity estimate text advances in
+  UTF-16 order. Only the installed client exercises the real Paint bridge.
+- Android IME Return enters the text replacement path. Hardware keys keep
+  their modifiers. Cursor anchors, F1–F12, attachment focus, edge gesture
+  policy, embedded accessibility IDs and per-row actions are wired to the
+  Android surface. Native menus use the shared JSON tree and the presenting
+  window's coordinates.
+- The release APK build fails on ELF LOAD or stored-library alignment errors.
+  Regenerate protocol files from internal/mobile/wire with go run ./gen.

@@ -957,14 +957,16 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                     var attributes = state.titleTextAttributes
                     attributes[.font] = UIFont.systemFont(ofSize: 10, weight: .medium)
                     state.titleTextAttributes = attributes
+                    // Keep native titles for VoiceOver and keyboard navigation.
+                    // UIKit draws only the selected caption inside the bar.
+                    state.titlePositionAdjustment = state === layout.selected
+                        ? .zero : UIOffset(horizontal: 0, vertical: max(64, bar.bounds.height))
                 }
             }
             return appearance
         }
         bar.standardAppearance = styleLabels(bar.standardAppearance)
-        if let scrollEdge = bar.scrollEdgeAppearance {
-            bar.scrollEdgeAppearance = styleLabels(scrollEdge)
-        }
+        bar.scrollEdgeAppearance = styleLabels(bar.scrollEdgeAppearance ?? bar.standardAppearance)
     }
 
     @available(iOS 27.0, *)

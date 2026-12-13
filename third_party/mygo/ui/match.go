@@ -69,8 +69,8 @@ type matchState struct {
 	retained bool
 	lift     bool
 	look     cstyle
-	k      *track
-	w0, h0 float32
+	k        *track
+	w0, h0   float32
 	// w1×h1 is the size the layout gives it, where it goes.
 	w1, h1 float32
 	scaled bool

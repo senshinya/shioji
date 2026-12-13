@@ -58,7 +58,7 @@ class MyGoActivity : ComponentActivity() {
      * surfaceRedrawNeededAsync). What shows no first frame goes on after a while.
      */
     private fun holdSplash() {
-        val content = findViewById<android.view.View>(android.R.id.content)
+        val content = findViewById<android.view.View>(android.R.id.content) ?: return
         val until = android.os.SystemClock.uptimeMillis() + SurfaceWindow.FIRST_FRAME_WAIT_MS
         content.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
@@ -68,6 +68,9 @@ class MyGoActivity : ComponentActivity() {
             }
         })
     }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
+        Navigation.onKey?.invoke(event) == true || super.dispatchKeyEvent(event)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -117,6 +120,7 @@ class MyGoActivity : ComponentActivity() {
         lastConfig = Configuration(c)
         if (old == null) return
         val diff = old.diff(c)
+        Navigation.onConfiguration?.invoke()
         if (diff and (ActivityInfoChanges.UI_MODE or ActivityInfoChanges.FONT_SCALE) != 0) {
             HostImpl.applyBars()
             Navigation.themeChanged()

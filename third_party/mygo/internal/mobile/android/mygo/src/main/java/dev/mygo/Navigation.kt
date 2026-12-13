@@ -34,7 +34,6 @@ import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDragHandleView
 import com.google.android.material.appbar.MaterialToolbar
-import com.google.android.material.color.DynamicColors
 import com.google.android.material.shape.CornerFamily
 import com.google.android.material.shape.MaterialShapeDrawable
 import com.google.android.material.shape.ShapeAppearanceModel
@@ -66,6 +65,8 @@ object Navigation {
         val pages = ArrayList<Page>()
         var tabs: Tabs? = null
         var barAtRoot = ""
+        var consumesInsets = false
+        var splitRoot = false
     }
 
     /** A bar of tabs, a stack in each. */
@@ -89,6 +90,9 @@ object Navigation {
                 true
             }
         }
+
+        override fun onInterceptTouchEvent(event: MotionEvent): Boolean =
+            interceptTabs?.invoke(event) == true || super.onInterceptTouchEvent(event)
 
         fun select(i: Int) {
             if (i !in stacks.indices) return
@@ -117,6 +121,7 @@ object Navigation {
      * in front asked for it.
      */
     private fun updateTabsVisibility(t: Tabs) {
+        layoutTabs?.let { it(t); return }
         val hide = t.stacks.getOrNull(t.selected)?.pages?.any { hidesTabs(it) } == true
         val visibility = if (hide) View.GONE else View.VISIBLE
         if (t.bar.visibility != visibility) {
@@ -134,12 +139,46 @@ object Navigation {
         return routed[p.window.id]?.hideTabs?.any { it } == true
     }
 
-    /** A context with Material 3's theme, and the wallpaper's colors where the system has them. */
     fun material(context: Context): Context =
-        DynamicColors.wrapContextIfAvailable(ContextThemeWrapper(context, com.google.android.material.R.style.Theme_Material3_DayNight_NoActionBar))
+        ContextThemeWrapper(context, com.google.android.material.R.style.Theme_Material3_DayNight_NoActionBar)
+
+    // The app can place a second independent stack alongside the selected tab.
+    var reduceMotion = false
+    var layoutTabs: ((Tabs) -> Unit)? = null
+    var stylePage: ((Page) -> Unit)? = null
+    var secondary: Stack? = null
+    var onConfiguration: (() -> Unit)? = null
+    var dismissOverlay: (() -> Boolean)? = null
+    var interceptTabs: ((MotionEvent) -> Boolean)? = null
+    var onInsets: (() -> Unit)? = null
+    var onKey: ((android.view.KeyEvent) -> Boolean)? = null
+    var onForget: ((Long) -> Unit)? = null
+    fun stack(id: Long) = stacks[id]
+
+    fun mount(w: HostWindow, title: String? = null): Stack {
+        val s = Stack(w.context)
+        val p = page(w, title, false)
+        s.pages.add(p)
+        s.addView(p.view)
+        stacks[w.id] = s
+        restoreBar(p)
+        return s
+    }
+
+    private fun restoreBar(p: Page) {
+        barItems[p.window.id]?.let { setBarItems(p.window, it) }
+        stylePage?.invoke(p)
+    }
+
+    fun reveal(w: HostWindow) {
+        val s = stacks[w.id] ?: return
+        val i = s.pages.indexOfFirst { it.window === w }
+        if (i >= 0 && i + 1 < s.pages.size) truncate(s, i+1, false)
+    }
 
     private fun toolbar(w: HostWindow, title: String): Bar {
         val t = Bar(material(w.context))
+        t.minimumHeight = (56 * HostImpl.density).toInt()
         t.title = title
         t.setBackgroundColor(if (w.fill != 0) w.fill else HostImpl.themeColor(android.R.attr.colorBackground))
         return t
@@ -239,6 +278,7 @@ object Navigation {
     }
 
     fun forget(w: HostWindow) {
+        onForget?.invoke(w.id)
         routed.remove(w.id)
         barItems.remove(w.id)
         val s = stacks.remove(w.id) ?: return
@@ -257,10 +297,12 @@ object Navigation {
         s.pages.add(p)
         stacks[w.id] = s
         s.addView(p.view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        restoreBar(p)
         s.tabs?.let { updateTabsVisibility(it) }
         insetsChanged()
         tint(w)
-        if (animated && s.width > 0) {
+        if (s.splitRoot && below === s.pages.first()) return
+        if (animated && !reduceMotion && s.width > 0) {
             p.view.translationX = s.width.toFloat()
             p.view.animate().translationX(0f).setDuration(250).withEndAction { below?.view?.visibility = View.INVISIBLE }.start()
             below?.view?.animate()?.translationX(-s.width * 0.25f)?.setDuration(250)?.start()
@@ -287,7 +329,7 @@ object Navigation {
         for ((k, p) in gone.withIndex()) {
             stacks.remove(p.window.id)
             val last = k == gone.size - 1
-            if (animated && last && s.width > 0) {
+            if (animated && !reduceMotion && last && s.width > 0) {
                 below?.view?.translationX = -s.width * 0.25f
                 below?.view?.animate()?.translationX(0f)?.setDuration(220)?.start()
                 p.view.animate().translationX(s.width.toFloat()).setDuration(220).withEndAction { s.removeView(p.view) }.start()
@@ -303,7 +345,7 @@ object Navigation {
     fun canPop(): Boolean {
         for (k in root.childCount - 1 downTo 0) {
             val s = when (val v = root.getChildAt(k)) {
-                is Tabs -> v.stacks.getOrNull(v.selected)
+                is Tabs -> secondary?.takeIf { it.isShown && it.pages.size > 1 } ?: v.stacks.getOrNull(v.selected)
                 is Stack -> v
                 else -> null
             } ?: continue
@@ -314,10 +356,11 @@ object Navigation {
 
     /** back pops the window in front off its stack, and reports whether there was one to pop. */
     fun back(): Boolean {
+        if (dismissOverlay?.invoke() == true) return true
         for (k in root.childCount - 1 downTo 0) {
             val v = root.getChildAt(k)
             val s = when (v) {
-                is Tabs -> v.stacks.getOrNull(v.selected)
+                is Tabs -> secondary?.takeIf { it.isShown && it.pages.size > 1 } ?: v.stacks.getOrNull(v.selected)
                 is Stack -> v
                 else -> null
             } ?: continue
@@ -409,7 +452,7 @@ object Navigation {
             p.view.removeView(old)
             p.view.addView(t, at, old.layoutParams)
             p.toolbar = t
-            barItems[p.window.id]?.let { setBarItems(p.window, it) }
+            restoreBar(p)
         }
         for (s in sheets) styleSheetBackground(s)
         insetsChanged()
@@ -439,6 +482,7 @@ object Navigation {
         val i = t.stacks.size
         t.stacks.add(stack)
         t.content.addView(stack, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        restoreBar(p)
         val item = t.bar.menu.add(0, i, i, title)
         if (icon.isNotEmpty()) {
             BitmapFactory.decodeByteArray(icon, 0, icon.size)?.let { item.icon = BitmapDrawable(w.context.resources, it) }
@@ -510,6 +554,7 @@ object Navigation {
 
     private fun tint(w: HostWindow) {
         if (w.fill == 0) return
+        HostImpl.updateBarColors(w.fill)
         val s = stacks[w.id] ?: return
         s.tabs?.bar?.setBackgroundColor(w.fill)
     }
@@ -519,7 +564,8 @@ object Navigation {
     /** Buttons at the end of the window's toolbar. */
     fun setBarItems(w: HostWindow, c: SetBarItemsCall) {
         barItems[w.id] = c
-        val t = stacks[w.id]?.pages?.firstOrNull { it.window === w }?.toolbar ?: return
+        val page = stacks[w.id]?.pages?.firstOrNull { it.window === w } ?: return
+        val t = page.toolbar ?: return
         t.menu.clear()
         c.titles.forEachIndexed { i, title ->
             val item = t.menu.add(0, i, i, title)
@@ -533,6 +579,7 @@ object Navigation {
             Go.send(Event.barItemClicked(c.id, it.itemId.toLong()))
             true
         }
+        stylePage?.invoke(page)
     }
 
     fun setTitle(w: HostWindow, title: String) {
@@ -548,9 +595,10 @@ object Navigation {
     fun insetsChanged() {
         val b = HostImpl.bars
         for (s in stacks.values.toSet()) {
-            val inset = if (s in sheetByStack) Insets.NONE else b
+            val inset = if (s in sheetByStack || s.consumesInsets) Insets.NONE else b
             for (p in s.pages) p.toolbar?.inset(inset)
         }
+        onInsets?.invoke()
         for (w in HostImpl.windows.values) w.insetsChanged()
     }
 
@@ -706,7 +754,7 @@ object Navigation {
         dialog.setCancelable(!s.noDismiss)
         dialog.setCanceledOnTouchOutside(!s.noDismiss)
         dialog.dismissWithAnimation = true
-        dialog.window?.let { WindowCompat.setDecorFitsSystemWindows(it, false) }
+        dialog.window?.edgeToEdge(androidx.core.graphics.ColorUtils.calculateLuminance(s.window.fill) > 0.45)
 
         val rootH = if (root.height > 0) root.height else activity.resources.displayMetrics.heightPixels
         val avail = (rootH - HostImpl.bars.top).coerceAtLeast(1)
@@ -798,11 +846,10 @@ object Navigation {
         styleSheetBackground(s)
 
         dialog.window?.decorView?.let { decor ->
-            ViewCompat.setOnApplyWindowInsetsListener(decor) { _, insets ->
-                s.bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-                s.ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            decor.observeInsets({ s.stack.pages.lastOrNull()?.window }) { bars, ime, _ ->
+                s.bars = bars
+                s.ime = ime
                 for (p in s.stack.pages) p.window.reportSize()
-                insets
             }
         }
 

@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,8 +14,6 @@ import (
 
 	"github.com/ebitengine/purego"
 )
-
-var ErrUserAction = errors.New("Tailnet 身份需要本机授权，请在这台 Mac 上重新连接")
 
 const (
 	legacyKeychainService = "Shioji.Tailnet"

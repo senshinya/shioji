@@ -10,5 +10,19 @@
     "infoPlist": {
       "NSLocalNetworkUsageDescription": "连接你选择的 Shioji 执行设备。"
     }
+  },
+  "android": {
+    "identifier": "ai.shioji.mobile",
+    "minSdk": 30,
+    "abis": [
+      "arm64-v8a"
+    ],
+    "cleartextLocalhost": true,
+    "splash": "#FFFFFF",
+    "splashDark": "#111113",
+    "adaptiveIcon": {
+      "foreground": "../../packaging/assets/Shioji-iOS.png",
+      "background": "#111113"
+    }
   }
 }

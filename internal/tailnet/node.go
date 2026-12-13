@@ -1222,7 +1222,7 @@ func (n *Node) Route(peer, address string, port int) (string, error) {
 	defer n.mu.Unlock()
 	if n.bridgeDir == "" {
 		var err error
-		n.bridgeDir, err = os.MkdirTemp("/tmp", "shioji-tailnet-")
+		n.bridgeDir, err = os.MkdirTemp(socketDirectory(), "shioji-tailnet-")
 		if err != nil {
 			return "", err
 		}

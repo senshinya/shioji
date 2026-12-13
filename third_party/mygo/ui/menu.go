@@ -369,7 +369,7 @@ func (m *Menu) platformMenu(byID *[]*MenuItem) *platform.Menu {
 			Enabled: !it.disabled, Visible: true, Checked: it.checked, Destructive: it.danger,
 			ToolTip: it.tooltip, Accelerator: accelerator(it.mods, it.key), Icon: it.icon,
 		}
-		if runtime.GOOS == "ios" && p.Subtitle == "" {
+		if (runtime.GOOS == "ios" || runtime.GOOS == "android") && p.Subtitle == "" {
 			p.Subtitle = it.trailing
 		}
 		if it.sub != nil {

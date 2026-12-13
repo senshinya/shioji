@@ -643,7 +643,7 @@ func (s *surface) accessTree() []byte {
 		w.Int(int(n.States))
 		w.Int(int(n.Actions))
 		w.Int(n.Level)
-		if runtime.GOOS == "ios" {
+		if runtime.GOOS == "ios" || runtime.GOOS == "android" {
 			id := 0
 			if view, ok := n.WebView.(*window); ok {
 				id = view.id

@@ -23,6 +23,8 @@ abstract class HostWindow(val context: Context, val id: Long) {
      */
     fun covered(): IntArray {
         Navigation.sheetCovered(this)?.let { return it }
+        // A form's own window already clips its content to its insets.
+        if (Navigation.stack(id)?.consumesInsets == true) return IntArray(5)
         val root = HostImpl.root
         // Where layout puts it, without the translation of a page sliding
         // in, which ends where layout put it.

@@ -1117,12 +1117,16 @@ class HideMagnifierCall(
 
 class TextMetricsCall(
     @JvmField var family: String = "",
+    @JvmField var features: String = "",
+    @JvmField var lang: String = "",
     @JvmField var size: Double = 0.0,
     @JvmField var weight: Long = 0L,
     @JvmField var italic: Boolean = false,
 ) {
     constructor(r: WireReader) : this() {
         family = r.string()
+        features = r.string()
+        lang = r.string()
         size = r.float()
         weight = r.int()
         italic = r.bool()
@@ -1149,6 +1153,8 @@ class TextMetricsReply(
 
 class MeasureTextCall(
     @JvmField var family: String = "",
+    @JvmField var features: String = "",
+    @JvmField var lang: String = "",
     @JvmField var size: Double = 0.0,
     @JvmField var weight: Long = 0L,
     @JvmField var italic: Boolean = false,
@@ -1157,6 +1163,8 @@ class MeasureTextCall(
 ) {
     constructor(r: WireReader) : this() {
         family = r.string()
+        features = r.string()
+        lang = r.string()
         size = r.float()
         weight = r.int()
         italic = r.bool()
@@ -1175,6 +1183,8 @@ class MeasureTextReply(
 
 class TextAdvancesCall(
     @JvmField var family: String = "",
+    @JvmField var features: String = "",
+    @JvmField var lang: String = "",
     @JvmField var size: Double = 0.0,
     @JvmField var weight: Long = 0L,
     @JvmField var italic: Boolean = false,
@@ -1184,6 +1194,8 @@ class TextAdvancesCall(
 ) {
     constructor(r: WireReader) : this() {
         family = r.string()
+        features = r.string()
+        lang = r.string()
         size = r.float()
         weight = r.int()
         italic = r.bool()
@@ -1203,6 +1215,8 @@ class TextAdvancesReply(
 
 class MeasureTextRunCall(
     @JvmField var family: String = "",
+    @JvmField var features: String = "",
+    @JvmField var lang: String = "",
     @JvmField var size: Double = 0.0,
     @JvmField var weight: Long = 0L,
     @JvmField var italic: Boolean = false,
@@ -1214,6 +1228,8 @@ class MeasureTextRunCall(
 ) {
     constructor(r: WireReader) : this() {
         family = r.string()
+        features = r.string()
+        lang = r.string()
         size = r.float()
         weight = r.int()
         italic = r.bool()
@@ -1235,6 +1251,8 @@ class MeasureTextRunReply(
 
 class DrawTextCall(
     @JvmField var family: String = "",
+    @JvmField var features: String = "",
+    @JvmField var lang: String = "",
     @JvmField var size: Double = 0.0,
     @JvmField var weight: Long = 0L,
     @JvmField var italic: Boolean = false,
@@ -1247,6 +1265,8 @@ class DrawTextCall(
 ) {
     constructor(r: WireReader) : this() {
         family = r.string()
+        features = r.string()
+        lang = r.string()
         size = r.float()
         weight = r.int()
         italic = r.bool()
@@ -1557,7 +1577,7 @@ interface HostCalls {
     fun textAdvances(c: TextAdvancesCall): TextAdvancesReply
     /** how wide Text's UTF-16 units [Start, End) are laid out within the whole of Text, right to left if RTL, as a TextView measures a span (getRunAdvance) */
     fun measureTextRun(c: MeasureTextRunCall): MeasureTextRunReply
-    /** draws Text in white at Scale pixels per DIP, its pen DX pixels right of a pixel's edge: its ink's box from the pen and its pixels, a byte of coverage each, or premultiplied RGBA when Color. When End > 0, only its UTF-16 units [Start, End), laid out within the whole, right to left if RTL (drawTextRun), from the pen at their left */
+    /** Scale zero returns just ink bounds. Otherwise draws Text in white at Scale pixels per DIP, its pen DX pixels right of a pixel's edge: its ink's box from the pen and its pixels, a byte of coverage each, or premultiplied RGBA when Color. When End > 0, only its UTF-16 units [Start, End), laid out within the whole, right to left if RTL (drawTextRun), from the pen at their left */
     fun drawText(c: DrawTextCall): DrawTextReply
     /** adds a font file under Family, or its own family when empty */
     fun registerFont(c: RegisterFontCall): RegisterFontReply

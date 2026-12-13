@@ -1641,15 +1641,19 @@ func (*HideMagnifier) Wait() bool { return false }
 
 // TextMetrics is the metrics of a font (Android's Paint): ascent and descent, x-height, underline and strikethrough.
 type TextMetrics struct {
-	Family string
-	Size   float64
-	Weight int
-	Italic bool
+	Family   string
+	Features string
+	Lang     string
+	Size     float64
+	Weight   int
+	Italic   bool
 }
 
 func (m *TextMetrics) Encode(w *Writer) {
 	w.Uvarint(CallTextMetrics)
 	w.String(m.Family)
+	w.String(m.Features)
+	w.String(m.Lang)
 	w.Float(m.Size)
 	w.Int(m.Weight)
 	w.Bool(m.Italic)
@@ -1678,17 +1682,21 @@ func (m *TextMetricsReply) Decode(r *Reader) {
 
 // MeasureText is how wide each of Texts is in a font, kerned unless NoKern.
 type MeasureText struct {
-	Family string
-	Size   float64
-	Weight int
-	Italic bool
-	NoKern bool
-	Texts  []string
+	Family   string
+	Features string
+	Lang     string
+	Size     float64
+	Weight   int
+	Italic   bool
+	NoKern   bool
+	Texts    []string
 }
 
 func (m *MeasureText) Encode(w *Writer) {
 	w.Uvarint(CallMeasureText)
 	w.String(m.Family)
+	w.String(m.Features)
+	w.String(m.Lang)
 	w.Float(m.Size)
 	w.Int(m.Weight)
 	w.Bool(m.Italic)
@@ -1709,18 +1717,22 @@ func (m *MeasureTextReply) Decode(r *Reader) {
 
 // TextAdvances is the advance of each UTF-16 unit of Text laid out as a whole (getTextRunAdvances).
 type TextAdvances struct {
-	Family string
-	Size   float64
-	Weight int
-	Italic bool
-	NoKern bool
-	Text   string
-	RTL    bool
+	Family   string
+	Features string
+	Lang     string
+	Size     float64
+	Weight   int
+	Italic   bool
+	NoKern   bool
+	Text     string
+	RTL      bool
 }
 
 func (m *TextAdvances) Encode(w *Writer) {
 	w.Uvarint(CallTextAdvances)
 	w.String(m.Family)
+	w.String(m.Features)
+	w.String(m.Lang)
 	w.Float(m.Size)
 	w.Int(m.Weight)
 	w.Bool(m.Italic)
@@ -1742,20 +1754,24 @@ func (m *TextAdvancesReply) Decode(r *Reader) {
 
 // MeasureTextRun is how wide Text's UTF-16 units [Start, End) are laid out within the whole of Text, right to left if RTL, as a TextView measures a span (getRunAdvance).
 type MeasureTextRun struct {
-	Family string
-	Size   float64
-	Weight int
-	Italic bool
-	NoKern bool
-	Text   string
-	Start  int
-	End    int
-	RTL    bool
+	Family   string
+	Features string
+	Lang     string
+	Size     float64
+	Weight   int
+	Italic   bool
+	NoKern   bool
+	Text     string
+	Start    int
+	End      int
+	RTL      bool
 }
 
 func (m *MeasureTextRun) Encode(w *Writer) {
 	w.Uvarint(CallMeasureTextRun)
 	w.String(m.Family)
+	w.String(m.Features)
+	w.String(m.Lang)
 	w.Float(m.Size)
 	w.Int(m.Weight)
 	w.Bool(m.Italic)
@@ -1777,23 +1793,27 @@ func (m *MeasureTextRunReply) Decode(r *Reader) {
 	m.Width = r.Float()
 }
 
-// DrawText is draws Text in white at Scale pixels per DIP, its pen DX pixels right of a pixel's edge: its ink's box from the pen and its pixels, a byte of coverage each, or premultiplied RGBA when Color. When End > 0, only its UTF-16 units [Start, End), laid out within the whole, right to left if RTL (drawTextRun), from the pen at their left.
+// DrawText is Scale zero returns just ink bounds. Otherwise draws Text in white at Scale pixels per DIP, its pen DX pixels right of a pixel's edge: its ink's box from the pen and its pixels, a byte of coverage each, or premultiplied RGBA when Color. When End > 0, only its UTF-16 units [Start, End), laid out within the whole, right to left if RTL (drawTextRun), from the pen at their left.
 type DrawText struct {
-	Family string
-	Size   float64
-	Weight int
-	Italic bool
-	Text   string
-	Scale  float64
-	DX     float64
-	Start  int
-	End    int
-	RTL    bool
+	Family   string
+	Features string
+	Lang     string
+	Size     float64
+	Weight   int
+	Italic   bool
+	Text     string
+	Scale    float64
+	DX       float64
+	Start    int
+	End      int
+	RTL      bool
 }
 
 func (m *DrawText) Encode(w *Writer) {
 	w.Uvarint(CallDrawText)
 	w.String(m.Family)
+	w.String(m.Features)
+	w.String(m.Lang)
 	w.Float(m.Size)
 	w.Int(m.Weight)
 	w.Bool(m.Italic)

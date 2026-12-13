@@ -10,7 +10,7 @@ import android.graphics.fonts.FontStyle
 import android.graphics.fonts.SystemFonts
 import android.os.Build
 import java.io.File
-import java.nio.ByteBuffer
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -116,7 +116,7 @@ object Text {
     private fun weightOf(t: Typeface): Int =
         if (Build.VERSION.SDK_INT >= 28) t.weight else if (t.isBold) 700 else 400
 
-    private fun set(family: String, size: Double, weight: Long, italic: Boolean, noKern: Boolean = false, run: Boolean = false): Paint {
+    private fun set(family: String, features: String, lang: String, size: Double, weight: Long, italic: Boolean, noKern: Boolean = false, run: Boolean = false): Paint {
         paint.typeface = typeface(family, weight, italic)
         paint.textSize = size.toFloat()
         // Go draws clusters alone, which ligatures would join: "fl" would
@@ -124,12 +124,14 @@ object Text {
         // a word whose letters join laid out within the word, keeps them,
         // as a TextView's span does: fonts set Arabic with them, as
         // Scheherazade New puts an ayah's number inside its mark (U+06DD).
-        val f = when {
+        val baseFeatures = when {
             run && noKern -> "'kern' 0"
             run -> ""
             noKern -> "'liga' 0, 'clig' 0, 'kern' 0"
             else -> "'liga' 0, 'clig' 0"
         }
+        val f = if (features.isEmpty()) baseFeatures else listOf(baseFeatures, features).filter { it.isNotEmpty() }.joinToString(", ")
+        paint.textLocale = if (lang.isBlank()) Locale.getDefault() else Locale.forLanguageTag(lang)
         if (paint.fontFeatureSettings.orEmpty() != f) paint.fontFeatureSettings = f
         paint.color = Color.WHITE
         return paint
@@ -137,7 +139,7 @@ object Text {
 
     @Synchronized
     fun metrics(c: TextMetricsCall): TextMetricsReply {
-        val p = set(c.family, c.size, c.weight, c.italic)
+        val p = set(c.family, c.features, c.lang, c.size, c.weight, c.italic)
         val m = p.fontMetrics
         val r = TextMetricsReply()
         r.ascent = -m.ascent.toDouble()
@@ -158,7 +160,7 @@ object Text {
 
     @Synchronized
     fun measure(c: MeasureTextCall): MeasureTextReply {
-        val p = set(c.family, c.size, c.weight, c.italic, c.noKern)
+        val p = set(c.family, c.features, c.lang, c.size, c.weight, c.italic, c.noKern)
         val r = MeasureTextReply()
         r.widths = DoubleArray(c.texts.size) { i ->
             val t = c.texts[i]
@@ -169,7 +171,7 @@ object Text {
 
     @Synchronized
     fun measureRun(c: MeasureTextRunCall): MeasureTextRunReply {
-        val p = set(c.family, c.size, c.weight, c.italic, c.noKern, run = true)
+        val p = set(c.family, c.features, c.lang, c.size, c.weight, c.italic, c.noKern, run = true)
         val t = c.text
         val start = c.start.toInt().coerceIn(0, t.length)
         val end = c.end.toInt().coerceIn(start, t.length)
@@ -180,7 +182,7 @@ object Text {
 
     @Synchronized
     fun advances(c: TextAdvancesCall): TextAdvancesReply {
-        val p = set(c.family, c.size, c.weight, c.italic, c.noKern)
+        val p = set(c.family, c.features, c.lang, c.size, c.weight, c.italic, c.noKern)
         val chars = c.text.toCharArray()
         val out = FloatArray(chars.size)
         if (Build.VERSION.SDK_INT >= 29) {
@@ -212,8 +214,15 @@ object Text {
         if (t.substring(start, end).isBlank()) return r
         // The font at the size text was measured at, the canvas scaled, as
         // the measurements were made.
-        val p = set(c.family, c.size, c.weight, c.italic, run = run)
+        val p = set(c.family, c.features, c.lang, c.size, c.weight, c.italic, run = run)
         p.getTextBounds(t, 0, t.length, bounds)
+        if (c.scale == 0.0) {
+            r.left = bounds.left.toLong()
+            r.top = bounds.top.toLong()
+            r.width = bounds.width().toLong()
+            r.height = bounds.height().toLong()
+            return r
+        }
         if (run) {
             // The run draws from the pen at its left, where the whole
             // draws from its own: the whole's ink, moved there, and the
@@ -245,10 +254,16 @@ object Text {
         canvas.translate((c.dx - left).toFloat(), (-top).toFloat())
         canvas.scale(s.toFloat(), s.toFloat())
         if (run) canvas.drawTextRun(t, start, end, 0, t.length, 0f, 0f, c.rtl, p) else canvas.drawText(t, 0f, 0f, p)
-        val buf = ByteBuffer.allocate(bm.byteCount)
-        bm.copyPixelsToBuffer(buf)
-        val px = buf.array()
-        val stride = bm.width * 4
+        // getPixels gives straight ARGB. Preserve the premultiplied RGBA wire format.
+        val pixels = IntArray(w * h)
+        bm.getPixels(pixels, 0, w, 0, 0, w, h)
+        val stride = w * 4
+        val px = ByteArray(stride * h)
+        for ((i, argb) in pixels.withIndex()) {
+            val alpha = argb ushr 24
+            for (j in 0..2) px[4*i+j] = ((((argb ushr (16-8*j)) and 255) * alpha + 127) / 255).toByte()
+            px[4*i+3] = alpha.toByte()
+        }
         // A run's box holds its whole word's room: only the columns it
         // inked are kept, with the pad around them.
         var x0 = 0

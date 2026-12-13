@@ -1,3 +1,5 @@
+//go:build darwin && !ios
+
 // Package diagram renders Mermaid source into a bounded local SVG.
 package diagram
 
@@ -5,7 +7,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,9 +19,6 @@ import (
 	"time"
 )
 
-const MaxSource = 16 << 10
-const maxSVG = 8 << 20
-const Timeout = 4 * time.Second
 const HelperArgument = "--render-diagram"
 const HelperDaemonArgument = "--render-diagram-daemon"
 
@@ -29,14 +27,6 @@ const (
 	helperPoolIdleTTL    = 30 * time.Second
 	helperPoolMaxRenders = 64
 )
-
-//go:embed assets/pele.js
-var peleSource string
-
-type Request struct {
-	Source string
-	Dark   bool
-}
 
 type response struct {
 	SVG   string `json:",omitempty"`
@@ -215,20 +205,6 @@ func renderSourceContext(ctx context.Context, req Request) ([]byte, error) {
 	return evaluateSource(req, func(req Request) (string, error) {
 		return evaluatePeleContext(ctx, req)
 	})
-}
-
-func evaluateSource(req Request, evaluate func(Request) (string, error)) ([]byte, error) {
-	if strings.TrimSpace(req.Source) == "" || len(req.Source) > MaxSource || strings.ContainsRune(req.Source, 0) {
-		return nil, errors.New("图表内容为空或超出渲染范围")
-	}
-	svg, err := evaluate(req)
-	if err != nil {
-		return nil, err
-	}
-	if len(svg) > 2<<20 {
-		return nil, errors.New("图表超出渲染范围")
-	}
-	return normalizeSVG([]byte(svg), req.Dark)
 }
 
 type Client struct{ Executable, USVG string }

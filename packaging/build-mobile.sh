@@ -98,7 +98,7 @@ rm -f "$resource_dir/worker-macos-arm64.data" "$resource_dir/worker-runtime-maco
 notice_asset=$(mktemp "$resource_dir/.licenses.XXXXXX")
 trap 'rm -f "$notice_asset"' EXIT
 
-GOFLAGS="${mobile_goflags[*]}" python3 scripts/generate-third-party-notices.py --mobile-output "$notice_asset"
+GOFLAGS="${mobile_goflags[*]}" python3 scripts/generate-third-party-notices.py --goos "${platform%%/*}" --mobile-output "$notice_asset"
 chmod 644 "$notice_asset"
 mv -f "$notice_asset" "$resource_dir/THIRD_PARTY_NOTICES.json"
 
@@ -106,3 +106,8 @@ mygo="$PWD/build/mobile/mygo"
 mkdir -p "$(dirname "$mygo")"
 (cd third_party/mygo && go build -o "$mygo" ./cmd/mygo)
 GOFLAGS="${mobile_goflags[*]}" "$mygo" build -platform "$platform" "$@" cmd/shioji-mobile
+
+if [[ "$platform" == android ]]; then
+  version=$(python3 -c 'import json; print(json.load(open("cmd/shioji-mobile/mygo.json"))["version"])')
+  python3 scripts/verify-android-apk.py "build/mobile/android/shioji-$version.apk"
+fi

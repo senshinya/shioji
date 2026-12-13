@@ -1,6 +1,8 @@
 package text
 
 import (
+	"fmt"
+	"strings"
 	"unicode/utf16"
 
 	"github.com/egoist/mygo/internal/mobile"
@@ -31,23 +33,28 @@ type paintEngine struct {
 type paintFont struct {
 	spec   paintSpec
 	glyphs *glyphTexts
+	bounds map[uint32][4]float32
 }
 
 // paintSpec is a font as the host takes it.
 type paintSpec struct {
-	family string
-	size   float32
-	weight int
-	italic bool
+	family, features, lang string
+	size                   float32
+	weight                 int
+	italic                 bool
 }
 
 func (e *paintEngine) font(style Style) *Font {
-	key := paintSpec{style.Family, style.FontSize(), style.weight(), style.Italic}
+	var settings []string
+	for _, ft := range features(style.Features) {
+		settings = append(settings, fmt.Sprintf("'%s' %d", ft.tag, ft.value))
+	}
+	key := paintSpec{style.Family, strings.Join(settings, ", "), style.Lang, style.FontSize(), style.weight(), style.Italic}
 	if f, ok := e.fonts[key]; ok {
 		return f
 	}
-	f := &Font{Size: key.size, data: &paintFont{key, e.glyphs}}
-	m, ok := mobile.TextMetrics(key.family, float64(key.size), key.weight, key.italic)
+	f := &Font{Size: key.size, data: &paintFont{key, e.glyphs, make(map[uint32][4]float32)}}
+	m, ok := mobile.TextMetrics(key.family, key.features, key.lang, float64(key.size), key.weight, key.italic)
 	if ok && m.Ascent > 0 {
 		f.Ascent, f.Descent = float32(m.Ascent), float32(m.Descent)
 		f.underlineTop, f.underlineThick = -float32(m.UnderlinePosition), max(float32(m.UnderlineThickness), 0.5)
@@ -65,7 +72,7 @@ func (e *paintEngine) spec(f *Font) paintSpec { return f.data.(*paintFont).spec 
 
 func (e *paintEngine) measure(f *Font, text string, noKern bool) float32 {
 	s := e.spec(f)
-	if w := mobile.MeasureText(s.family, float64(s.size), s.weight, s.italic, noKern, []string{text}); len(w) == 1 {
+	if w := mobile.MeasureText(s.family, s.features, s.lang, float64(s.size), s.weight, s.italic, noKern, []string{text}); len(w) == 1 {
 		return float32(w[0])
 	}
 	return 0
@@ -76,7 +83,7 @@ func (e *paintEngine) measure(f *Font, text string, noKern bool) float32 {
 func (e *paintEngine) measureRun(f *Font, text []rune, run textRun, noKern bool) float32 {
 	s := e.spec(f)
 	start, end := utf16Index(text, run.start), utf16Index(text, run.end)
-	return float32(mobile.MeasureTextRun(s.family, float64(s.size), s.weight, s.italic, noKern, string(text), start, end, run.rtl))
+	return float32(mobile.MeasureTextRun(s.family, s.features, s.lang, float64(s.size), s.weight, s.italic, noKern, string(text), start, end, run.rtl))
 }
 
 // utf16Index returns the index in UTF-16 units of rune i of text.
@@ -93,7 +100,7 @@ func utf16Index(text []rune, i int) int {
 // the one before.
 func (e *paintEngine) pens(f *Font, text []rune, bounds []int, noKern bool) []float32 {
 	s := e.spec(f)
-	adv := mobile.TextAdvances(s.family, float64(s.size), s.weight, s.italic, noKern, string(text), false)
+	adv := mobile.TextAdvances(s.family, s.features, s.lang, float64(s.size), s.weight, s.italic, noKern, string(text), false)
 	if len(adv) == 0 {
 		return nil
 	}
@@ -122,6 +129,25 @@ func (e *paintEngine) pens(f *Font, text []rune, bounds []int, noKern bool) []fl
 	return pens
 }
 
+func (e *paintEngine) glyphBounds(f *Font, id uint32) (float32, float32, float32, float32) {
+	pf := f.data.(*paintFont)
+	if id == 0 || int(id) >= len(pf.glyphs.texts) {
+		return 0, 0, 0, 0
+	}
+	box, ok := pf.bounds[id]
+	if !ok {
+		s := pf.spec
+		text := pf.glyphs.texts[id]
+		if r := pf.glyphs.run(id); r.end > 0 {
+			text = string([]rune(text)[r.start:r.end])
+		}
+		b := mobile.DrawText(s.family, s.features, s.lang, float64(s.size), s.weight, s.italic, text, 0, 0, 0, 0, false)
+		box = [4]float32{float32(b.Left), float32(b.Top), float32(b.Width), float32(b.Height)}
+		pf.bounds[id] = box
+	}
+	return box[0], box[1], box[2], box[3]
+}
+
 func (e *paintEngine) glyph(f *Font, id uint32, scale, dx float32, _ Shade, _ bool) bitmap {
 	// The texts of the glyphs of f's time: the engine's may be newer.
 	pf := f.data.(*paintFont)
@@ -136,7 +162,7 @@ func (e *paintEngine) glyph(f *Font, id uint32, scale, dx float32, _ Shade, _ bo
 		rs := []rune(text)
 		start, end = utf16Index(rs, run.start), utf16Index(rs, run.end)
 	}
-	r := mobile.DrawText(s.family, float64(s.size), s.weight, s.italic, text, float64(scale), float64(dx), start, end, run.rtl)
+	r := mobile.DrawText(s.family, s.features, s.lang, float64(s.size), s.weight, s.italic, text, float64(scale), float64(dx), start, end, run.rtl)
 	if r.Width <= 0 || r.Height <= 0 {
 		return bitmap{}
 	}

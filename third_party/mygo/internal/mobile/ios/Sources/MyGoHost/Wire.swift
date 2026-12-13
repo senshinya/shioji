@@ -1100,12 +1100,16 @@ public struct HideMagnifierCall {
 
 public struct TextMetricsCall {
     public var family: String = ""
+    public var features: String = ""
+    public var lang: String = ""
     public var size: Double = 0
     public var weight: Int = 0
     public var italic: Bool = false
     public init() {}
     init(_ r: inout WireReader) {
         family = r.string()
+        features = r.string()
+        lang = r.string()
         size = r.float()
         weight = r.int()
         italic = r.bool()
@@ -1132,6 +1136,8 @@ public struct TextMetricsReply {
 
 public struct MeasureTextCall {
     public var family: String = ""
+    public var features: String = ""
+    public var lang: String = ""
     public var size: Double = 0
     public var weight: Int = 0
     public var italic: Bool = false
@@ -1140,6 +1146,8 @@ public struct MeasureTextCall {
     public init() {}
     init(_ r: inout WireReader) {
         family = r.string()
+        features = r.string()
+        lang = r.string()
         size = r.float()
         weight = r.int()
         italic = r.bool()
@@ -1158,6 +1166,8 @@ public struct MeasureTextReply {
 
 public struct TextAdvancesCall {
     public var family: String = ""
+    public var features: String = ""
+    public var lang: String = ""
     public var size: Double = 0
     public var weight: Int = 0
     public var italic: Bool = false
@@ -1167,6 +1177,8 @@ public struct TextAdvancesCall {
     public init() {}
     init(_ r: inout WireReader) {
         family = r.string()
+        features = r.string()
+        lang = r.string()
         size = r.float()
         weight = r.int()
         italic = r.bool()
@@ -1186,6 +1198,8 @@ public struct TextAdvancesReply {
 
 public struct MeasureTextRunCall {
     public var family: String = ""
+    public var features: String = ""
+    public var lang: String = ""
     public var size: Double = 0
     public var weight: Int = 0
     public var italic: Bool = false
@@ -1197,6 +1211,8 @@ public struct MeasureTextRunCall {
     public init() {}
     init(_ r: inout WireReader) {
         family = r.string()
+        features = r.string()
+        lang = r.string()
         size = r.float()
         weight = r.int()
         italic = r.bool()
@@ -1218,6 +1234,8 @@ public struct MeasureTextRunReply {
 
 public struct DrawTextCall {
     public var family: String = ""
+    public var features: String = ""
+    public var lang: String = ""
     public var size: Double = 0
     public var weight: Int = 0
     public var italic: Bool = false
@@ -1230,6 +1248,8 @@ public struct DrawTextCall {
     public init() {}
     init(_ r: inout WireReader) {
         family = r.string()
+        features = r.string()
+        lang = r.string()
         size = r.float()
         weight = r.int()
         italic = r.bool()
@@ -1541,7 +1561,7 @@ public protocol HostCalls: AnyObject {
     func textAdvances(_ c: TextAdvancesCall) -> TextAdvancesReply
     /// how wide Text's UTF-16 units [Start, End) are laid out within the whole of Text, right to left if RTL, as a TextView measures a span (getRunAdvance)
     func measureTextRun(_ c: MeasureTextRunCall) -> MeasureTextRunReply
-    /// draws Text in white at Scale pixels per DIP, its pen DX pixels right of a pixel's edge: its ink's box from the pen and its pixels, a byte of coverage each, or premultiplied RGBA when Color. When End > 0, only its UTF-16 units [Start, End), laid out within the whole, right to left if RTL (drawTextRun), from the pen at their left
+    /// Scale zero returns just ink bounds. Otherwise draws Text in white at Scale pixels per DIP, its pen DX pixels right of a pixel's edge: its ink's box from the pen and its pixels, a byte of coverage each, or premultiplied RGBA when Color. When End > 0, only its UTF-16 units [Start, End), laid out within the whole, right to left if RTL (drawTextRun), from the pen at their left
     func drawText(_ c: DrawTextCall) -> DrawTextReply
     /// adds a font file under Family, or its own family when empty
     func registerFont(_ c: RegisterFontCall) -> RegisterFontReply

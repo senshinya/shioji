@@ -951,7 +951,7 @@ func (e *engine) pointerDown(p Point, button, clicks int, mods Modifiers) {
 			return keep
 		})
 	}
-	if button == 0 && !keep && e.focused != 0 && runtime.GOOS == "ios" {
+	if button == 0 && !keep && e.focused != 0 && (runtime.GOOS == "ios" || runtime.GOOS == "android") {
 		if x := e.ext[e.focused]; x != nil {
 			if a, ok := x.widget.(*clientEditor); ok {
 				if keeper, ok := a.c.(interface{ KeepsFocusAtPoint(Point) bool }); ok {

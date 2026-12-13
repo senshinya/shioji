@@ -1,3 +1,6 @@
+//go:build darwin && !ios
+
+// This SSH fixture executes the target Mac shell commands on the test host.
 package mobileclient
 
 import (

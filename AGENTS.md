@@ -4,7 +4,7 @@
 
 Build a native macOS application for controlling parallel coding agents across multiple devices, using a self-contained Shioji worker on execution devices.
 
-Add native iOS and iPadOS clients for controlling the user's other Shioji execution devices. The mobile clients use the same device-owned workspaces, sessions and authorization boundaries.
+Add native iOS, iPadOS and Android (mobile and pad) clients for controlling the user's other Shioji execution devices. The mobile clients use the same device-owned workspaces, sessions and authorization boundaries.
 
 The confirmed requirements are:
 
@@ -17,8 +17,8 @@ The confirmed requirements are:
 ## Project constraints
 
 - Product name: Shioji (潮路 / しおじ); commands use `shioji` and `shioji-worker`. Preserve existing historical filenames and signed artifact identities rather than renaming them retroactively.
-- Target macOS on Apple Silicon (`darwin/arm64`) for the desktop client and execution devices. iOS and iPadOS are control clients. Intel, Linux, Windows and Android are out of scope. Minimum supported OS versions remain undecided.
-- Implement macOS, iOS and iPadOS in Go with MyGo native UI (`github.com/egoist/mygo/ui`). Use Shioji's pinned MyGo v1.0.0-beta.12 source in `third_party/mygo`. Prefer its native text, Markdown, code and diff components. Use UIKit for mobile system navigation and platform controls. Keep the main interface native on all three platforms.
+- Target macOS on Apple Silicon (`darwin/arm64`) for the desktop client and execution devices. iOS, iPadOS and Android (`arm64-v8a`, `minSdk = 30`) are control clients. Intel, Linux and Windows are out of scope. Minimum supported Apple OS versions remain undecided.
+- Implement macOS, iOS, iPadOS and Android in Go with MyGo native UI (`github.com/egoist/mygo/ui`). Use Shioji's pinned MyGo v1.0.0-beta.12 source in `third_party/mygo`. Prefer its native text, Markdown, code and diff components. Use UIKit on Apple mobile and thin Android/Kotlin host plugins on Android for system navigation and platform controls. Keep the main interface native on all platforms.
 - Use a complete, self-owned Go worker, including for this Mac as a local target. Do not require, bundle, install or invoke herdr-core as a runtime dependency.
 - Embed official `tailscale.com/tsnet` behind the transport interface; its network work and lifecycle stay independent of UI rendering. Support authorized inbound and outbound connections without assuming the system SSH listener is exposed by the embedded node or automatically enabling Remote Login.
 - Preserve the frozen design. Verify repository inputs with `python3 scripts/verify-design-freeze.py --repository`; the command without flags also checks the full local design archive.
@@ -37,6 +37,7 @@ The confirmed requirements are:
 - Implementation specification: `docs/ryugi/specs/2026-11-03-tahuna-implementation-design.md`.
 - Agent model and adapter boundary: `docs/agent-model.md`.
 - Shared device workspaces and independent client connections: `docs/multi-client-workspaces.md`.
+- Android mobile and pad architecture & specification: `docs/android-support.md`.
 - Research conclusions and acceptance limits: `docs/research-closeout-2026-11-03.md`, `docs/live-acceptance-2026-11-03.md` and `docs/signed-acceptance-2026-11-03.md`. Read as needed; keep process logs and temporary acceptance status in docs rather than this file.
 
 ## Domain boundaries

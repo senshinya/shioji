@@ -811,7 +811,13 @@ func buildAndroid(c *Config, opts buildOptions, arch string) ([]string, error) {
 	if err := tk.end(err, "Built for Android"); err != nil {
 		return nil, err
 	}
-	warnAPKPageSize(filepath.Join(dir, "app", "build", "outputs", "apk", "release", "app-release.apk"))
+	problems, err := apkPageSizeProblems(filepath.Join(dir, "app", "build", "outputs", "apk", "release", "app-release.apk"))
+	if err != nil {
+		return nil, err
+	}
+	if len(problems) > 0 {
+		return nil, fmt.Errorf("APK fails 16 KB page alignment: %s", strings.Join(problems, "\n"))
+	}
 	out := c.path(filepath.Join(c.Out, "android"))
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return nil, err

@@ -357,7 +357,7 @@ func (b *Backend) PopupMenu(m *platform.Menu, pw platform.Window, pos *platform.
 		return
 	}
 	var enc wire.Writer
-	if runtime.GOOS == "ios" {
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
 		enc.Buf, _ = json.Marshal(m.Items)
 	} else {
 		encodeMenu(&enc, m, "")

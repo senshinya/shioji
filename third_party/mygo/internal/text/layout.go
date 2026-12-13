@@ -1749,7 +1749,7 @@ func (s *System) InkBounds(p Params) (x, y, width, height float32) {
 
 // font returns the font of a style.
 func (s *System) font(style Style) *Font {
-	key := Style{Family: style.Family, Size: style.FontSize(), Weight: style.weight(), Italic: style.Italic}
+	key := Style{Family: style.Family, Features: style.Features, Lang: style.Lang, Size: style.FontSize(), Weight: style.weight(), Italic: style.Italic}
 	if f, ok := s.fonts[key]; ok {
 		return f
 	}

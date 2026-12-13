@@ -2,6 +2,9 @@ package dev.mygo
 
 import android.content.Context
 import android.graphics.Rect
+import android.graphics.SurfaceTexture
+import android.view.TextureView
+import android.widget.FrameLayout
 import android.os.Bundle
 import android.text.InputType
 import android.hardware.display.DisplayManager
@@ -217,8 +220,9 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             // Not now: Go waits for this call, and the surface going waits
             // for Go.
             box.post {
-                surface.setZOrderOnTop(true)
-                surface.holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
+                val renderer = surface.getChildAt(0) as? SurfaceView ?: return@post
+                renderer.setZOrderOnTop(true)
+                renderer.holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
                 box.removeView(surface)
                 box.addView(surface, android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.MATCH_PARENT))
             }
@@ -336,9 +340,24 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
     /** The virtual view that stands for the input in focus, to autofill. */
     private val autofillNode = 1
 
+    private var monitorCursor = false
+    private fun reportCursor() {
+        val pos = IntArray(2)
+        surface.getLocationOnScreen(pos)
+        val matrix = android.graphics.Matrix().apply { setTranslate(pos[0].toFloat(), pos[1].toFloat()) }
+        val c = input
+        val bottom = ((c.y+c.height)*density).toFloat()
+        val info = android.view.inputmethod.CursorAnchorInfo.Builder().setMatrix(matrix)
+            .setSelectionRange(c.selStart.toInt(), c.selEnd.toInt())
+            .setInsertionMarkerLocation((c.x*density).toFloat(), (c.y*density).toFloat(), bottom, bottom,
+                android.view.inputmethod.CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION).build()
+        context.getSystemService(InputMethodManager::class.java)?.updateCursorAnchorInfo(surface, info)
+    }
+
     fun setTextInput(c: SetTextInputCall) {
         val was = input
         input = c
+        if (!c.active) monitorCursor = false else if (monitorCursor) reportCursor()
         tellAutofill(was, c)
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         val traits = was.multiline != c.multiline || was.secure != c.secure || was.keyboard != c.keyboard || was.returnKey != c.returnKey ||
@@ -460,7 +479,14 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
         if (android.os.Build.VERSION.SDK_INT >= 28) magnifier?.dismiss()
     }
 
+    var rowActions: ((Node) -> List<Pair<String, () -> Unit>>)? = null
+    var observeTouch: ((MotionEvent) -> Unit)? = null
+
     fun accessibilityChanged(focus: Long) {
+        if (focus > 0 && focus.toInt() != accessFocus) {
+            accessFocus = focus.toInt()
+            sendVirtual(accessFocus, AccessibilityEvent.TYPE_VIEW_FOCUSED)
+        }
         nodes = null
         surface.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
     }
@@ -473,19 +499,67 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
         return n
     }
 
-    private inner class Surface(context: Context) : SurfaceView(context), SurfaceHolder.Callback2 {
+    private inner class Surface(context: Context) : FrameLayout(context), SurfaceHolder.Callback2, TextureView.SurfaceTextureListener {
+        private var textureTarget: android.view.Surface? = null
+
         init {
-            holder.addCallback(this)
             isFocusable = true
             isFocusableInTouchMode = true
         }
 
-        override fun surfaceCreated(h: SurfaceHolder) {
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            // A floating form needs the decor's rounded clip. A separate
+            // SurfaceView layer leaks through the corners. Keep the ordinary
+            // direct surface for app windows, including when a tab returns
+            // from a form to the activity.
+            val form = Navigation.stack(wid)?.consumesInsets == true
+            if (childCount > 0 && (getChildAt(0) is TextureView) == form) return
+            removeAllViews()
+            val renderer = if (form) TextureView(context).apply {
+                isOpaque = false
+                surfaceTextureListener = this@Surface
+            } else SurfaceView(context).apply {
+                holder.addCallback(this@Surface)
+                if (held.isNotEmpty()) {
+                    setZOrderOnTop(true)
+                    holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
+                }
+            }
+            renderer.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            addView(renderer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+
+        override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) {
+            val target = android.view.Surface(t)
+            textureTarget = target
+            attachTarget(target)
+            onSurfaceTextureSizeChanged(t, w, h)
+        }
+
+        override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) {
+            tellResized(w, h)
+            reportSize()
+            requestFrame()
+        }
+
+        override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
+
+        override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean {
+            detachTarget()
+            textureTarget?.release()
+            textureTarget = null
+            return true
+        }
+
+        override fun surfaceCreated(h: SurfaceHolder) = attachTarget(h.surface)
+
+        private fun attachTarget(target: android.view.Surface) {
             // The view takes keys from the start: without the focus, a TV
             // remote's first arrow only moves the focus to it. A web view
             // in focus as the surface comes back keeps it.
             if (rootView.findFocus() == null) requestFocus()
-            native = MyGoNative.nativeWindow(h.surface)
+            native = MyGoNative.nativeWindow(target)
             drawnOnSurface = false
             tellSurface(true)
             listenToDisplay(true)
@@ -548,7 +622,9 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             return true
         }
 
-        override fun surfaceDestroyed(h: SurfaceHolder) {
+        override fun surfaceDestroyed(h: SurfaceHolder) = detachTarget()
+
+        private fun detachTarget() {
             listenToDisplay(false)
             // Nothing is left to wait for on this surface.
             finishRedraws()
@@ -562,7 +638,18 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
         }
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
+            observeTouch?.invoke(e)
             val d = density
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+                    val claim = Go.ask(Event.touchBackPolicy(wid, e.x/d, e.y/d))?.let { TouchBackPolicyReply(it).policy }
+                    val radius = (48*d).toInt()
+                    systemGestureExclusionRects = if (claim == 3L) listOf(Rect(0, maxOf(0,e.y.toInt()-radius),
+                        width, minOf(height,e.y.toInt()+radius))) else emptyList()
+                } else if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    systemGestureExclusionRects = emptyList()
+                }
+            }
             fun kind(i: Int) = when (e.getToolType(i)) {
                 MotionEvent.TOOL_TYPE_MOUSE -> "mouse"
                 MotionEvent.TOOL_TYPE_STYLUS -> "pen"
@@ -856,11 +943,17 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             edit(Event.textSelect(wid, p, p))
         }
 
+        override fun requestCursorUpdates(mode: Int): Boolean {
+            monitorCursor = mode and InputConnection.CURSOR_UPDATE_MONITOR != 0
+            if (mode and InputConnection.CURSOR_UPDATE_IMMEDIATE != 0) reportCursor()
+            return true
+        }
+
         override fun sendKeyEvent(e: KeyEvent): Boolean {
             if (e.action == KeyEvent.ACTION_DOWN) when (e.keyCode) {
                 KeyEvent.KEYCODE_DEL -> edit(Event.textCommand(wid, "deleteBackward"))
                 KeyEvent.KEYCODE_FORWARD_DEL -> edit(Event.textCommand(wid, "deleteForward"))
-                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> edit(Event.textCommand(wid, "newline"))
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> edit(Event.textReplace(wid, false, 0, 0, "\n"))
                 KeyEvent.KEYCODE_TAB -> edit(Event.textCommand(wid, "tab"))
                 KeyEvent.KEYCODE_DPAD_LEFT -> edit(Event.textCommand(wid, "left"))
                 KeyEvent.KEYCODE_DPAD_RIGHT -> edit(Event.textCommand(wid, "right"))
@@ -872,7 +965,7 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
         }
 
         override fun performEditorAction(action: Int): Boolean {
-            edit(Event.textCommand(wid, "newline"))
+            edit(Event.textReplace(wid, false, 0, 0, "\n"))
             return true
         }
 
@@ -948,6 +1041,10 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             // which keeps it in the node's extras before, where TalkBack
             // reads it: the setters themselves would throw NoSuchMethodError.
             val compat = AccessibilityNodeInfoCompat.wrap(info)
+            HostImpl.windows[n.embeddedID]?.view?.let { info.addChild(it) }
+            rowActions?.invoke(n)?.forEachIndexed { i, pair ->
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction(0x01020000 + i, pair.first))
+            }
             info.setParent(surface)
             info.packageName = context.packageName
             info.className = n.className
@@ -989,6 +1086,12 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
         }
 
         override fun performAction(virtualId: Int, action: Int, args: Bundle?): Boolean {
+            if (action in 0x01020000..0x0102ffff) {
+                val n = tree().firstOrNull { it.id.toInt() == virtualId } ?: return false
+                val command = rowActions?.invoke(n)?.getOrNull(action - 0x01020000) ?: return false
+                command.second()
+                return true
+            }
             val name = when (action) {
                 AccessibilityNodeInfo.ACTION_CLICK -> "press"
                 AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> "increment"
@@ -1027,7 +1130,7 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
         // A TV remote's OK is DPAD_CENTER, as a game pad's A is once Go
         // leaves it (the system's fallback): Enter, as Android's
         // KeyEvent.isConfirmKey takes them both.
-        private val keyNames = mapOf(
+        private val keyNames = (KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12).associateWith { "F${it-KeyEvent.KEYCODE_F1+1}" } + mapOf(
             KeyEvent.KEYCODE_ENTER to "Enter", KeyEvent.KEYCODE_DPAD_CENTER to "Enter", KeyEvent.KEYCODE_ESCAPE to "Escape", KeyEvent.KEYCODE_DEL to "Backspace",
             KeyEvent.KEYCODE_TAB to "Tab", KeyEvent.KEYCODE_SPACE to "Space", KeyEvent.KEYCODE_FORWARD_DEL to "Delete",
             KeyEvent.KEYCODE_MOVE_HOME to "Home", KeyEvent.KEYCODE_MOVE_END to "End", KeyEvent.KEYCODE_PAGE_UP to "PageUp",
@@ -1042,7 +1145,7 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
 /** An element of native UI, as Go encodes it (AccessibilityTree). */
 class Node(
     val id: Long, val parent: Long, val role: Long, val label: String, val value: String, val hint: String,
-    val x: Double, val y: Double, val w: Double, val h: Double, val states: Long, val actions: Long,
+    val x: Double, val y: Double, val w: Double, val h: Double, val states: Long, val actions: Long, val level: Long, val embeddedID: Long,
 ) {
     val className: String
         get() = when (role) {
@@ -1063,8 +1166,7 @@ class Node(
             val out = ArrayList<Node>()
             while (true) {
                 val n = Node(r.int(), r.int(), r.int(), r.string(), r.string(), r.string(),
-                    r.float(), r.float(), r.float(), r.float(), r.int(), r.int())
-                r.int() // the level
+                    r.float(), r.float(), r.float(), r.float(), r.int(), r.int(), r.int(), r.int())
                 if (n.id == 0L) break
                 // Groups without a name hold others, which TalkBack reads.
                 if (n.role == 0L && n.label.isEmpty() && n.value.isEmpty()) continue

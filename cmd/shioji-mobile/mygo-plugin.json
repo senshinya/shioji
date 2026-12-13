@@ -2,9 +2,30 @@
   "mobile": {
     "id": "shiojiUIKit",
     "ios": {
-      "sources": ["ios/*.swift"],
-      "frameworks": ["SafariServices", "ImageIO", "PhotosUI"],
+      "sources": [
+        "ios/*.swift"
+      ],
+      "frameworks": [
+        "SafariServices",
+        "ImageIO",
+        "PhotosUI"
+      ],
       "class": "ShiojiUIKit"
+    },
+    "android": {
+      "sources": [
+        "android/*.kt"
+      ],
+      "class": "ShiojiShell",
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.POST_NOTIFICATIONS"
+      ],
+      "dependencies": [
+        "androidx.window:window:1.4.0",
+        "androidx.browser:browser:1.8.0",
+        "androidx.recyclerview:recyclerview:1.4.0"
+      ]
     }
   }
 }

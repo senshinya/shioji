@@ -6,6 +6,8 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"unicode"
+	"unicode/utf16"
 
 	"github.com/egoist/mygo/internal/mobile/wire"
 )
@@ -90,40 +92,78 @@ func AudioClose() {
 }
 
 // TextMetrics returns the metrics of a font.
-func TextMetrics(family string, size float64, weight int, italic bool) (r wire.TextMetricsReply, ok bool) {
-	ok = textCall(&wire.TextMetrics{Family: family, Size: size, Weight: weight, Italic: italic}, &r)
+func TextMetrics(family, features, lang string, size float64, weight int, italic bool) (r wire.TextMetricsReply, ok bool) {
+	ok = textCall(&wire.TextMetrics{Family: family, Features: features, Lang: lang, Size: size, Weight: weight, Italic: italic}, &r)
 	return r, ok
 }
 
+// A standalone Android Go process has no Activity or Paint bridge. Use
+// the same half-em convention as text.stubEngine, with a full em for
+// East Asian scripts. Keep UTF-16 indices consistent with Paint.
+func headlessAdvances(text string, size float64) []float64 {
+	adv := make([]float64, 0, len(text))
+	for _, r := range text {
+		var w float64
+		switch {
+		case unicode.IsMark(r) || !unicode.IsGraphic(r):
+		case unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul), r >= 0x1f000:
+			w = size
+		default:
+			w = size / 2
+		}
+		adv = append(adv, w)
+		if utf16.RuneLen(r) == 2 {
+			adv = append(adv, 0)
+		}
+	}
+	return adv
+}
+
 // MeasureText returns how wide each text is in a font.
-func MeasureText(family string, size float64, weight int, italic, noKern bool, texts []string) []float64 {
+func MeasureText(family, features, lang string, size float64, weight int, italic, noKern bool, texts []string) []float64 {
 	var r wire.MeasureTextReply
-	textCall(&wire.MeasureText{Family: family, Size: size, Weight: weight, Italic: italic, NoKern: noKern, Texts: texts}, &r)
+	if !textCall(&wire.MeasureText{Family: family, Features: features, Lang: lang, Size: size, Weight: weight, Italic: italic, NoKern: noKern, Texts: texts}, &r) {
+		r.Widths = make([]float64, len(texts))
+		for i, text := range texts {
+			for _, w := range headlessAdvances(text, size) {
+				r.Widths[i] += w
+			}
+		}
+	}
 	return r.Widths
 }
 
 // TextAdvances returns the advance of each UTF-16 unit of text laid out
 // as a whole.
-func TextAdvances(family string, size float64, weight int, italic, noKern bool, text string, rtl bool) []float64 {
+func TextAdvances(family, features, lang string, size float64, weight int, italic, noKern bool, text string, rtl bool) []float64 {
 	var r wire.TextAdvancesReply
-	textCall(&wire.TextAdvances{Family: family, Size: size, Weight: weight, Italic: italic, NoKern: noKern, Text: text, RTL: rtl}, &r)
+	if !textCall(&wire.TextAdvances{Family: family, Features: features, Lang: lang, Size: size, Weight: weight, Italic: italic, NoKern: noKern, Text: text, RTL: rtl}, &r) {
+		return headlessAdvances(text, size)
+	}
 	return r.Advances
 }
 
 // MeasureTextRun returns how wide text's UTF-16 units [start, end) are,
 // laid out within the whole of text, right to left if rtl.
-func MeasureTextRun(family string, size float64, weight int, italic, noKern bool, text string, start, end int, rtl bool) float64 {
+func MeasureTextRun(family, features, lang string, size float64, weight int, italic, noKern bool, text string, start, end int, rtl bool) float64 {
 	var r wire.MeasureTextRunReply
-	textCall(&wire.MeasureTextRun{Family: family, Size: size, Weight: weight, Italic: italic, NoKern: noKern, Text: text, Start: start, End: end, RTL: rtl}, &r)
+	if !textCall(&wire.MeasureTextRun{Family: family, Features: features, Lang: lang, Size: size, Weight: weight, Italic: italic, NoKern: noKern, Text: text, Start: start, End: end, RTL: rtl}, &r) {
+		adv := headlessAdvances(text, size)
+		if start >= 0 && start <= end && end <= len(adv) {
+			for _, w := range adv[start:end] {
+				r.Width += w
+			}
+		}
+	}
 	return r.Width
 }
 
 // DrawText draws text in white, as DrawText's reply tells: all of it, or,
 // when end > 0, its UTF-16 units [start, end) laid out within the whole,
 // right to left if rtl.
-func DrawText(family string, size float64, weight int, italic bool, text string, scale, dx float64, start, end int, rtl bool) wire.DrawTextReply {
+func DrawText(family, features, lang string, size float64, weight int, italic bool, text string, scale, dx float64, start, end int, rtl bool) wire.DrawTextReply {
 	var r wire.DrawTextReply
-	textCall(&wire.DrawText{Family: family, Size: size, Weight: weight, Italic: italic, Text: text, Scale: scale, DX: dx, Start: start, End: end, RTL: rtl}, &r)
+	textCall(&wire.DrawText{Family: family, Features: features, Lang: lang, Size: size, Weight: weight, Italic: italic, Text: text, Scale: scale, DX: dx, Start: start, End: end, RTL: rtl}, &r)
 	return r
 }
 

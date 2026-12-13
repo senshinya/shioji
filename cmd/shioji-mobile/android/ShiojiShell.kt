@@ -1,0 +1,585 @@
+package dev.mygo
+
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
+import android.app.Activity
+import android.app.Dialog
+import android.app.NotificationManager
+import android.content.Intent
+import android.graphics.*
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.util.Base64
+import android.view.*
+import android.view.animation.PathInterpolator
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT as FILL
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT as WRAP
+import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.EditorInfo
+import android.widget.*
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.graphics.ColorUtils
+import androidx.core.widget.doAfterTextChanged
+import androidx.window.layout.FoldingFeature
+import androidx.window.layout.WindowInfoTracker
+import androidx.window.layout.WindowMetricsCalculator
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.roundToInt
+
+internal fun emit(name: String, value: Any? = null) = PluginHost.emit("shiojiUIKit", name, value)
+internal fun window(id: Long) = HostImpl.windows[id]
+internal val activity get() = PluginHost.activity ?: throw PluginFailure("Unavailable","窗口不可用")
+internal val canvasColor get() = if (activity.resources.configuration.uiMode and 48 == 32) 0xff111113.toInt() else Color.WHITE
+internal val lightCanvas get() = ColorUtils.calculateLuminance(canvasColor) > .45
+internal fun Dialog.present() {
+    show()
+    window?.edgeToEdge(lightCanvas)
+}
+internal fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
+
+class ShiojiShell : MyGoPlugin {
+    private val root get() = HostImpl.root
+    private lateinit var tabs: Navigation.Tabs
+    private lateinit var detail: Navigation.Stack
+    private lateinit var nav: LinearLayout
+    private lateinit var home: JSONObject
+    private val headers = mutableMapOf<Long, JSONObject>()
+    private val terminals = mutableSetOf<Long>()
+    private val files = ShiojiFileBridge()
+    private val menus = ShiojiContextMenus()
+    private val forms = mutableMapOf<Long,Dialog>()
+    private val network by lazy { ShiojiTailnetNetwork().apply { start() } }
+    private var hinge: Rect? = null
+    private var foldingJob: Job? = null
+    private var width = 0
+    private var density = 0f
+    private var sidebar = true
+    private var sidebarProgress = 1f
+    private var sidebarAnimation: ValueAnimator? = null
+    private var drawer = false
+    private var startX = 0f
+    private var startY = 0f
+    private var tracking = false
+    private lateinit var shade: View
+    private var search: EditText? = null
+    private var reduced = false
+        set(value) { field = value; Navigation.reduceMotion = value }
+    private val wide get() = width >= 840
+    private val medium get() = width in 600..839
+    private val resize = Runnable { resizeNow() }
+
+    private fun watchFolding() {
+        foldingJob?.cancel()
+        val a = activity
+        foldingJob = CoroutineScope(Dispatchers.Main).launch {
+            WindowInfoTracker.getOrCreate(a).windowLayoutInfo(a).collect { info ->
+                hinge = info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull {
+                    it.isSeparating && it.orientation == FoldingFeature.Orientation.VERTICAL
+                }?.bounds
+                scheduleLayout()
+            }
+        }
+    }
+
+    private fun scheduleLayout() {
+        root.removeCallbacks(resize)
+        root.postDelayed(resize,120)
+    }
+
+    private fun configure(args: JSONObject) {
+        home = args
+        menus.icons = args.optJSONObject("icons") ?: JSONObject()
+        reduced = args.optBoolean("reduceMotion")
+        tabs = Navigation.tabs.values.first()
+        tabs.bar.visibility = View.GONE
+        detail = Navigation.mount(requireNotNull(window(args.getLong("detail"))))
+        Navigation.secondary = detail
+        tabs.content.addView(detail)
+        // The surface retains its full width. Moving its parent changes
+        // the covered right edge even when the surface itself did not resize.
+        detail.addOnLayoutChangeListener { _,l,_,_,_,oldL,_,_,_ ->
+            if (l != oldL) detail.pages.forEach { it.window.reportSize() }
+        }
+        val ctx = tabs.context
+        shade = View(ctx).apply {
+            setBackgroundColor(0x44000000)
+            setOnClickListener { setDrawer(false) }
+            elevation = dp(2).toFloat()
+            visibility = View.GONE
+        }
+        tabs.stacks.first().addView(shade,FrameLayout.LayoutParams(FILL,FILL))
+        Navigation.dismissOverlay = { if (drawer) { setDrawer(false); true } else false }
+        Navigation.interceptTabs = ::intercept
+        nav = LinearLayout(ctx)
+        tabs.addView(nav)
+        Navigation.onConfiguration = ::scheduleLayout
+        Navigation.layoutTabs = { arrange() }
+        Navigation.onInsets = { if (width > 0) arrange() }
+        Navigation.stylePage = ::style
+        Navigation.onKey = ::key
+        Navigation.onForget = { id -> headers.remove(id); terminals.remove(id); menus.forget(id); forms[id]?.dismiss() }
+        tabs.stacks.forEach { it.pages.forEach(::style) }
+        root.addOnLayoutChangeListener { _,l,t,r,b,ol,ot,or,ob ->
+            if (r-l != or-ol || b-t != ob-ot) scheduleLayout()
+        }
+        root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) { watchFolding(); scheduleLayout() }
+            override fun onViewDetachedFromWindow(v: View) {
+                foldingJob?.cancel()
+                root.removeCallbacks(resize)
+                settleSidebar()
+            }
+        })
+        watchFolding()
+        emit("prominentCompose")
+        resizeNow()
+    }
+
+    private fun resizeNow() {
+        if (PluginHost.activity == null) return
+        val bounds = WindowMetricsCalculator.getOrCreate().computeCurrentWindowMetrics(activity).bounds
+        val w = (bounds.width()/HostImpl.density + .5f).toInt()
+        val changed = width == 0 || wide != (w >= 840)
+        val rebuild = width == 0 || medium != (w in 600..839) || density != HostImpl.density
+        density = HostImpl.density
+        width = w
+        emit("windowClass",w)
+        if (changed) {
+            sidebar = true
+            settleSidebar()
+            if (wide) tabs.select(0)
+            emit("wideChanged",wide)
+        }
+        if (rebuild) buildNavigation()
+        arrange()
+        reportSplit()
+    }
+
+    private fun reportSplit() {
+        emit("splitMetrics",mapOf("width" to width,"sidebarVisible" to (wide && sidebar)))
+    }
+
+    private fun settleSidebar() {
+        val animation = sidebarAnimation
+        sidebarAnimation = null
+        animation?.cancel()
+        sidebarProgress = if (sidebar) 1f else 0f
+    }
+
+    private fun showSidebar(show: Boolean) {
+        if (!wide || sidebar == show) return
+        sidebar = show
+        val start = sidebarProgress
+        settleSidebar()
+        val end = sidebarProgress
+        if (!reduced && ValueAnimator.areAnimatorsEnabled() && tabs.selected == 0 &&
+            tabs.isLaidOut && start != end) {
+            // Retarget from the displayed position, including a mid-swipe reversal.
+            sidebarProgress = start
+            val motion = ValueAnimator.ofFloat(start, end)
+            sidebarAnimation = motion
+            motion.duration = (260 * kotlin.math.abs(end-start)).toLong().coerceAtLeast(90)
+            motion.interpolator = PathInterpolator(.22f, .61f, .36f, 1f)
+            motion.addUpdateListener {
+                sidebarProgress = it.animatedValue as Float
+                layoutSplit()
+            }
+            motion.addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (sidebarAnimation !== animation) return
+                    sidebarAnimation = null
+                    layoutSplit()
+                }
+            })
+            motion.start()
+        }
+        layoutSplit()
+        reportSplit()
+    }
+
+    private fun canDrawList() = medium && tabs.selected == 0 && tabs.stacks[0].pages.size > 1 && hinge == null
+
+    private fun setDrawer(open: Boolean) {
+        if (open == drawer || open && !canDrawList()) return
+        drawer = open
+        arrange()
+        if (open && !reduced) {
+            val list = tabs.stacks[0].pages.first().view
+            list.translationX = -dp(304).toFloat()
+            list.animate().translationX(0f).setDuration(200).start()
+        }
+    }
+
+    // Limit horizontal swipes to the rail, drawer or sidebar separator.
+    // Leave Android's back edge and the Diff scrolling surface alone.
+    private fun intercept(e: MotionEvent): Boolean {
+        val x = e.x - tabs.paddingLeft
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                startX = x
+                startY = e.y
+                tracking = tabs.selected == 0 && x > dp(24) && when {
+                    canDrawList() -> x < dp(if (drawer) 376 else 72)
+                    wide && sidebar -> kotlin.math.abs(x-tabs.stacks[0].width) < dp(18)
+                    wide -> x < dp(48)
+                    else -> false
+                }
+            }
+            MotionEvent.ACTION_MOVE -> if (tracking) {
+                val dx = x-startX
+                if (e.pointerCount != 1 || kotlin.math.abs(e.y-startY) > dp(20)) tracking = false
+                else if (kotlin.math.abs(dx) > dp(32)) {
+                    tracking = false
+                    if (wide) showSidebar(dx > 0) else setDrawer(dx > 0)
+                    return true
+                }
+            }
+            else -> tracking = false
+        }
+        return false
+    }
+
+    private fun buildNavigation() {
+        nav.removeAllViews()
+        tabs.orientation = if (medium) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        nav.orientation = if (medium) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        tabs.removeView(nav)
+        tabs.addView(nav,if (medium) 0 else tabs.childCount,if (medium) LinearLayout.LayoutParams(dp(72),FILL) else LinearLayout.LayoutParams(FILL,WRAP))
+        tabs.content.layoutParams = if (medium) LinearLayout.LayoutParams(0,FILL,1f) else LinearLayout.LayoutParams(FILL,0,1f)
+        nav.gravity = if (medium) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER
+        val plus = ImageButton(nav.context).apply {
+            contentDescription = "新建会话"
+            val bytes = Base64.decode(home.getString("composeIcon"), Base64.DEFAULT)
+            setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(12),dp(12),dp(12),dp(12))
+            setOnClickListener { setDrawer(false); tabs.select(0); emit("compose") }
+        }
+        val margin = LinearLayout.LayoutParams(dp(48),dp(48)).apply { setMargins(dp(10),dp(5),dp(10),dp(5)) }
+        if (medium) nav.addView(plus, margin)
+        tabs.stacks.indices.forEach { i ->
+            val item = tabs.bar.menu.getItem(i)
+            val button = TextView(nav.context).apply {
+                tag = i
+                contentDescription = item.title
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                includeFontPadding = false
+                textSize = 12f
+                compoundDrawablePadding = dp(3)
+                val icon = item.icon?.mutate()
+                icon?.setBounds(0,0,dp(21),dp(21))
+                setCompoundDrawables(null,icon,null,null)
+                setOnClickListener {
+                    if (i == 0 && canDrawList()) setDrawer(!drawer)
+                    else if (medium && i == 2) showSettings()
+                    else {
+                        if (tabs.selected == i) Navigation.reveal(tabs.stacks[i].pages.first().window)
+                        tabs.select(i)
+                        Go.send(Event.tabSelected(tabs.id,i.toLong()))
+                    }
+                }
+            }
+            nav.addView(button,if (medium) LinearLayout.LayoutParams(FILL,dp(68)) else LinearLayout.LayoutParams(0,dp(58),1f))
+        }
+        if (!medium) nav.addView(plus,margin)
+    }
+
+    private fun arrange() {
+        if (width == 0 || PluginHost.activity == null) return
+        val b = HostImpl.bars
+        val ink = if (lightCanvas) 0xff202023.toInt() else 0xfff2f2f3.toInt()
+        val bg = canvasColor
+        tabs.setBackgroundColor(bg)
+        nav.setBackgroundColor(bg)
+        val pushed = tabs.stacks[tabs.selected].pages.size > 1
+        nav.visibility = if (wide || (!medium && pushed)) View.GONE else View.VISIBLE
+        val buttons = HostImpl.tappable
+        val base = if (buttons.bottom > 0) b.bottom else 0
+        tabs.setPadding(b.left,0,b.right,base)
+        nav.setPadding(0,if (medium) b.top else 0,0,b.bottom-base)
+        val selected = if (tabs.stacks[2].consumesInsets) 2 else tabs.selected
+        for (i in 0 until nav.childCount) {
+            val v = nav.getChildAt(i)
+            if (v is TextView) {
+                v.isSelected = v.tag == selected
+                val caption = if (v.isSelected) v.contentDescription else ""
+                if (v.text != caption) v.text = caption
+                val height = (v.compoundDrawables[1]?.bounds?.height() ?: 0) +
+                    if (v.isSelected) v.compoundDrawablePadding + v.lineHeight else 0
+                v.setPadding(0, maxOf(0, (v.layoutParams.height - height) / 2), 0, 0)
+                v.setTextColor(ink)
+                v.compoundDrawables[1]?.setTint(ink)
+                v.alpha = if (v.isSelected) 1f else .58f
+            } else if (v is ImageButton) {
+                v.setColorFilter(bg)
+                v.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ink) }
+            }
+        }
+        layoutSplit()
+        for (s in tabs.stacks + detail) {
+            for (p in s.pages) {
+                p.toolbar?.minimumHeight = dp(56)
+                p.toolbar?.setPadding(0,if (s.parent === tabs.content) b.top else 0,0,0)
+                p.toolbar?.visibility = if (p.window.id == home.optLong("home")) View.GONE else View.VISIBLE
+            }
+        }
+        HostImpl.updateBarColors(bg)
+    }
+
+    private fun layoutSplit() {
+        val b = HostImpl.bars
+        val fold = hinge?.takeIf { width >= 600 && it.left > dp(200) && it.right < root.width - dp(200) }
+        val split = wide && tabs.selected == 0
+        val left = tabs.stacks.first()
+        val sidebarWidth = fold?.left?.minus(b.left) ?: dp((width * .25).coerceIn(280.0,304.0))
+        val exposed = if (split) (sidebarWidth * sidebarProgress).roundToInt() else 0
+        left.visibility = if (tabs.selected != 0 || split && !sidebar && sidebarAnimation == null) View.GONE else View.VISIBLE
+        left.translationX = if (split) (exposed - sidebarWidth).toFloat() else 0f
+        detail.visibility = if (split) View.VISIBLE else View.GONE
+        fun place(s: View, w: Int, x: Int) {
+            val lp = s.layoutParams as FrameLayout.LayoutParams
+            if (lp.width != w || lp.leftMargin != x) {
+                lp.width = w
+                lp.leftMargin = x
+                // Keep the EGL buffer stable through every animation frame.
+                // HostWindow.covered reports the part outside the viewport.
+                if (s === detail) lp.rightMargin = -x
+                s.layoutParams = lp
+            }
+        }
+        if (!canDrawList()) drawer = false
+        val list = left.pages.first().view
+        val book = medium && fold != null && tabs.selected == 0 && left.pages.size > 1
+        left.splitRoot = book
+        val railEnd = b.left + dp(72)
+        val wasOpen = list.elevation > 0f
+        if (book || drawer || wasOpen) {
+            list.animate().cancel()
+            list.visibility = if (book || drawer || left.pages.size == 1) View.VISIBLE else View.INVISIBLE
+            list.translationX = 0f
+            list.elevation = if (book || drawer) dp(3).toFloat() else 0f
+            shade.visibility = if (drawer) View.VISIBLE else View.GONE
+            place(list, when { book -> fold!!.left-railEnd; drawer -> dp(304); else -> FILL },0)
+        }
+        for (p in left.pages.drop(1)) place(p.view,FILL,if (book) fold!!.right-railEnd else 0)
+        place(left,if (split) sidebarWidth else FILL,0)
+        place(detail,FILL,if (split && fold != null) fold.right-b.left else exposed)
+    }
+
+    private fun style(p: Navigation.Page) {
+        val id = p.window.id
+        val t = p.toolbar ?: return
+        val header = headers[id]
+        if (header != null) {
+            if (header.has("title")) t.title = header.optString("title")
+            t.subtitle = header.optString("subtitle")
+        }
+        t.setBackgroundColor(canvasColor)
+        val ink = if (lightCanvas) Color.BLACK else Color.WHITE
+        t.setTitleTextColor(ink)
+        t.setSubtitleTextColor(ColorUtils.setAlphaComponent(ink,190))
+        t.overflowIcon?.setTint(ink)
+        t.navigationIcon?.setTint(ink)
+        for (i in 0 until t.menu.size()) {
+            val item = t.menu.getItem(i)
+            item.iconTintList = android.content.res.ColorStateList.valueOf(ink)
+            item.icon = item.icon?.mutate()?.apply { setTint(ink) }
+        }
+        if (id in terminals) {
+            t.setOnClickListener { emit("terminalTitleTapped",id) }
+            t.menu.clear()
+            listOf("查找" to "find","新建终端" to "new","粘贴" to "paste","复制全部" to "copyAll","清屏" to "clear",
+                "放大" to "zoomIn","缩小" to "zoomOut","恢复默认" to "zoomReset","上翻页" to "pageUp","下翻页" to "pageDown").forEach { (label,action) ->
+                t.menu.add(label).setOnMenuItemClickListener {
+                    emit("terminalMenuAction",mapOf("window" to id,"action" to action)); true
+                }
+            }
+        }
+    }
+
+    private fun key(e: KeyEvent): Boolean {
+        if (e.action != KeyEvent.ACTION_DOWN || e.isAltPressed || !(e.isCtrlPressed || e.isMetaPressed)) return false
+        if (e.keyCode == KeyEvent.KEYCODE_ENTER || e.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) return false
+        val key = when(e.keyCode) {
+            KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_PLUS -> "+"
+            else -> e.getUnicodeChar(0).toChar().lowercase()
+        }
+        val shortcut = home.getJSONArray("shortcuts").objects().firstOrNull {
+            it.getString("key") == key && (key == "+" || it.optBoolean("shift") == e.isShiftPressed)
+        } ?: return false
+        val source = if (wide && detail.isShown) detail.pages.last().window else HostImpl.front() ?: return false
+        emit("navigationShortcut",mapOf("action" to shortcut.getString("action"),"window" to source.id))
+        return true
+    }
+
+    private fun closeSearch() {
+        search?.let { field ->
+            field.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(field.windowToken,0)
+            (field.parent as? ViewGroup)?.removeView(field)
+            search = null
+            emit("searchActive",false)
+        }
+    }
+
+    private fun toggleSearch() {
+        if (search != null) { closeSearch(); return }
+        tabs.select(0)
+        showSidebar(true)
+        val stack = tabs.stacks.first()
+        val field = EditText(stack.context).apply {
+            hint = "搜索会话"
+            isSingleLine = true
+            setBackgroundColor(canvasColor)
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setOnEditorActionListener { _,_,_ -> emit("searchSubmit"); true }
+            setOnKeyListener { _,code,event ->
+                if (event.action != KeyEvent.ACTION_DOWN) false else when(code) {
+                    KeyEvent.KEYCODE_ESCAPE,KeyEvent.KEYCODE_BACK -> { closeSearch(); true }
+                    KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN -> { emit("searchMove",if (code == KeyEvent.KEYCODE_DPAD_UP) -1 else 1); true }
+                    else -> false
+                }
+            }
+            doAfterTextChanged { emit("searchQuery",it.toString()) }
+        }
+        search = field
+        stack.addView(field,FrameLayout.LayoutParams(FILL,dp(48)).apply { topMargin=HostImpl.bars.top })
+        emit("searchActive",true)
+        field.requestFocus()
+        field.post { field.context.getSystemService(InputMethodManager::class.java)?.showSoftInput(field,0) }
+    }
+
+    private fun showSettings() {
+        val stack = tabs.stacks[2]
+        if (stack.parent !== tabs.content) return
+        tabs.content.removeView(stack)
+        stack.visibility = View.VISIBLE
+        showForm(stack,JSONObject().put("window",stack.pages.first().window.id).put("title","设置"),true)
+    }
+
+    private fun showForm(stack: Navigation.Stack,args: JSONObject,settings: Boolean=false) {
+        val id = args.getLong("window")
+        val dialog = Dialog(activity)
+        forms[id] = dialog
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val box = FrameLayout(activity)
+        stack.consumesInsets = true
+        stack.pages.forEach { it.toolbar?.setPadding(0,0,0,0) }
+        box.addView(stack,FrameLayout.LayoutParams(FILL,FILL,Gravity.CENTER))
+        dialog.setContentView(box)
+        box.observeInsets({stack.pages.lastOrNull()?.window}) { bars, ime, _ ->
+            box.setPadding(bars.left,bars.top,bars.right,maxOf(bars.bottom,ime.bottom))
+        }
+        val bar = stack.pages.first().toolbar
+        bar?.setNavigationIcon(android.R.drawable.ic_menu_close_clear_cancel)
+        bar?.setNavigationOnClickListener { dialog.dismiss() }
+        dialog.setOnKeyListener { _,code,e ->
+            when {
+                code == KeyEvent.KEYCODE_BACK && stack.pages.size > 1 -> {
+                    if (e.action == KeyEvent.ACTION_UP) Navigation.pop(stack.pages.last().window,true)
+                    true
+                }
+                code == KeyEvent.KEYCODE_BACK -> false
+                else -> key(e)
+            }
+        }
+        dialog.setOnDismissListener {
+            forms.remove(id)
+            stack.pages.firstOrNull()?.let { Navigation.reveal(it.window) }
+            box.removeView(stack)
+            stack.consumesInsets = false
+            if (settings) {
+                bar?.navigationIcon = null
+                stack.visibility = View.GONE
+                tabs.content.addView(stack)
+                tabs.select(tabs.selected)
+            } else emit("formDismissed",id)
+        }
+        dialog.present()
+        if (settings) arrange()
+        dialog.window?.setLayout(minOf(dp(args.optInt("width",560)),root.width),minOf(dp(args.optInt("height",560)),root.height))
+    }
+
+    override fun call(method: String,args: JSONObject,reply: PluginReply) {
+        val id = args.optLong("window")
+        val w = window(id)
+        when (method) {
+            "watchNetwork" -> network
+            "configureHome" -> configure(args)
+            "configurePage","conversationTitle","configureTerminalPage","updateTerminalTitle" -> {
+                headers[id] = args
+                if (method == "configureTerminalPage") terminals += id
+                Navigation.stack(id)?.pages?.firstOrNull { it.window.id == id }?.let(::style)
+            }
+            "selectTab" -> if (medium && args.getInt("index")==2) showSettings() else tabs.select(args.getInt("index"))
+            "showPage" -> w?.let { setDrawer(false); Navigation.reveal(it) }
+            "popPage" -> w?.let { Navigation.pop(it,false) }
+            "tabMotion" -> {
+                reduced = args.optBoolean("reduceMotion")
+                if (reduced) sidebarAnimation?.end()
+            }
+            "tabsHidden" -> arrange()
+            "attentionSource" -> return reply.success(w?.view?.isShown == true && Navigation.stack(id)?.pages?.lastOrNull()?.window == w)
+            "toggleSidebar","hideSidebar","showSidebar" -> {
+                showSidebar(when(method) { "toggleSidebar" -> !sidebar; "showSidebar" -> true; else -> false })
+            }
+            "presentForm" -> {
+                val title = if (args.optBoolean("hideBar")) null else args.optString("title","新建会话")
+                showForm(Navigation.mount(requireNotNull(w),title),args)
+            }
+            "dismissForm" -> forms[id]?.dismiss()
+            "search" -> toggleSearch()
+            "closeSearch" -> closeSearch()
+            "resetDeviceNavigation" -> {
+                forms.values.toList().forEach { it.dismiss() }
+                val roots = args.getJSONArray("roots")
+                for (i in 0 until roots.length()) window(roots.getLong(i))?.let { Navigation.reveal(it) }
+            }
+            "notificationSettings" -> {
+                val allowed = activity.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true
+                return reply.success(mapOf("authorization" to if (allowed) "allowed" else "denied"))
+            }
+            "authorizeNotifications" -> if (Build.VERSION.SDK_INT >= 33) {
+                PluginHost.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS)) {
+                    if (it) reply.success(null) else reply.failure(PluginFailure("NotificationsDenied","请在系统设置中允许通知"))
+                }
+                return
+            }
+            "openNotificationSettings" -> activity.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE,activity.packageName))
+            "openForwardedPage","openAgentAuthorization" -> {
+                val uri = Uri.parse(args.getString("url"))
+                val valid = if (method == "openAgentAuthorization") uri.scheme == "https" && !uri.host.isNullOrEmpty()
+                    else uri.scheme in listOf("http","https") && uri.host in listOf("127.0.0.1","localhost","[::1]")
+                if (!valid || uri.userInfo != null || w?.view?.isShown != true) throw PluginFailure("InvalidURL","无法打开此页面")
+                CustomTabsIntent.Builder().build().launchUrl(activity,uri)
+            }
+            "confirmAction","confirmArchiveDeletion","confirmWorkspaceArchive","confirmDevicePathRemoval","confirmStorageCleanup" -> {
+                if (w?.view?.isShown != true) return reply.success(false)
+                val label = when(method) {
+                    "confirmArchiveDeletion" -> "彻底删除"
+                    "confirmStorageCleanup" -> "清理"
+                    "confirmWorkspaceArchive" -> "归档"
+                    "confirmDevicePathRemoval" -> "移除"
+                    else -> args.optString("confirmTitle","确认")
+                }
+                MaterialAlertDialogBuilder(Navigation.material(activity)).setTitle(args.getString("title"))
+                    .setMessage(args.getString("detail")).setPositiveButton(label) { _,_ -> reply.success(w.view.isShown) }
+                    .setNegativeButton("取消") { _,_ -> reply.success(false) }
+                    .setOnCancelListener { reply.success(false) }.create().present()
+                return
+            }
+            "rowContextMenus","fitContextPreview","mountContextPreview" -> menus.call(method,args)
+            "reorderNavigation" -> return reorderDialog(args,reply)
+            "composerAttachments" -> return attachments(args,reply)
+            "thumbnail","quickLook","beginLinkExport","finishLinkExport" -> return files.call(method,args,reply)
+            else -> throw PluginFailure("Unsupported",method)
+        }
+        reply.success(null)
+    }
+}

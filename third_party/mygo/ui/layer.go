@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"runtime"
 	"slices"
 	"time"
 
@@ -507,10 +508,16 @@ func (l *layer) flipped() (across, down bool) {
 // layerWidth returns the width l is laid out in: the window's, less the
 // inspector's panel (engine.dock) but for its own layers.
 func (e *engine) layerWidth(l *layer) float32 {
-	if inspectorBuilt && l.flags&layerWindow == 0 {
-		return e.width - e.dock
+	w := e.width
+	if runtime.GOOS == "android" {
+		// A sliding split pane keeps its EGL surface at full width. Its
+		// offscreen right edge is unavailable to popovers and dialogs too.
+		w = max(0, w-float32(e.insets.Right))
 	}
-	return e.width
+	if inspectorBuilt && l.flags&layerWindow == 0 {
+		return w - e.dock
+	}
+	return w
 }
 
 // layerHeight returns the height l is laid out in: the window's, less the

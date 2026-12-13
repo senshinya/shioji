@@ -66,6 +66,8 @@ object HostImpl : HostCalls {
 
     // What covers the screen's edges, in pixels: the system's bars and
     // the cutout, and the keyboard.
+    var tappable = androidx.core.graphics.Insets.NONE
+        private set
     var bars = androidx.core.graphics.Insets.NONE
         private set
     var ime = androidx.core.graphics.Insets.NONE
@@ -81,11 +83,11 @@ object HostImpl : HostCalls {
             app = c.applicationContext
             context = MutableContextWrapper(c)
             root = FrameLayout(context)
-            ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
-                bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-                ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            root.observeInsets(::front) { safe, keyboard, buttons ->
+                bars = safe
+                ime = keyboard
+                tappable = buttons
                 Navigation.insetsChanged()
-                insets
             }
             root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
                 if (r - l != or - ol || b - t != ob - ot) for (w in windows.values) w.reportSize()
@@ -184,7 +186,7 @@ object HostImpl : HostCalls {
         return c
     }
 
-    val density get() = app.resources.displayMetrics.density
+    val density get() = (activity ?: app).resources.displayMetrics.density
 
     /** The window in front: the visible window highest on screen. */
     fun front(): HostWindow? {
@@ -332,9 +334,10 @@ object HostImpl : HostCalls {
 
     override fun screen(): ScreenReply {
         val r = ScreenReply()
-        val m = app.resources.displayMetrics
-        r.width = m.widthPixels / m.density.toDouble()
-        r.height = m.heightPixels / m.density.toDouble()
+        val m = (activity ?: app).resources.displayMetrics
+        val bounds = if (Build.VERSION.SDK_INT >= 30) activity?.windowManager?.currentWindowMetrics?.bounds else null
+        r.width = (bounds?.width() ?: m.widthPixels) / m.density.toDouble()
+        r.height = (bounds?.height() ?: m.heightPixels) / m.density.toDouble()
         r.scale = m.density.toDouble()
         return r
     }
@@ -443,6 +446,7 @@ object HostImpl : HostCalls {
         w.fill = argb
         w.setBackground(argb)
         Navigation.backgroundChanged(w)
+        if (w.view.isShown && front() === w) updateBarColors(argb)
     }
 
     override fun focus(c: FocusCall) {
@@ -886,11 +890,20 @@ object HostImpl : HostCalls {
             "light" -> false
             else -> !darkMode
         }
-        ctl.isAppearanceLightStatusBars = darkIcons
-        ctl.isAppearanceLightNavigationBars = darkIcons
+        a.window.edgeToEdge(darkIcons)
         ctl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         if (barsHidden) ctl.hide(WindowInsetsCompat.Type.systemBars()) else ctl.show(WindowInsetsCompat.Type.systemBars())
         a.requestedOrientation = orientationAsked
+    }
+
+    fun updateBarColors(fill: Int) {
+        val a = activity ?: return
+        if (fill == 0 || barStyle == "dark" || barStyle == "light") return
+        val light = androidx.core.graphics.ColorUtils.calculateLuminance(fill) > 0.45
+        WindowCompat.getInsetsController(a.window, a.window.decorView).apply {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
     }
 
     override fun setOrientations(c: SetOrientationsCall) {
@@ -1001,43 +1014,11 @@ object HostImpl : HostCalls {
             Go.send(Event.menuPicked(c.req, 0))
             return
         }
-        // Where it shows: a view at the point, gone as the menu goes.
-        val anchor = View(a)
-        val d = density
-        val lp = FrameLayout.LayoutParams(1, 1)
-        lp.leftMargin = (c.x * d).toInt()
-        lp.topMargin = (c.y * d).toInt()
-        root.addView(anchor, lp)
-        val menu = android.widget.PopupMenu(a, anchor)
-        val r = WireReader(c.items)
-        var group = 0
-        var order = 0
-        while (!r.done()) {
-            val id = r.int()
-            val label = r.string()
-            val enabled = r.bool()
-            val checked = r.bool()
-            if (id == 0L) {
-                group++
-                continue
-            }
-            val item = menu.menu.add(group, id.toInt(), order++, label)
-            item.isEnabled = enabled
-            if (checked) {
-                item.isCheckable = true
-                item.isChecked = true
-            }
+        host.post {
+            val items = runCatching { org.json.JSONArray(String(c.items, Charsets.UTF_8)) }.getOrNull()
+            if (items == null || !host.isAttachedToWindow) Go.send(Event.menuPicked(c.req, 0))
+            else anchoredMenu(host, c.x, c.y, items) { Go.send(Event.menuPicked(c.req, it)) }
         }
-        var picked = 0L
-        menu.setOnMenuItemClickListener {
-            picked = it.itemId.toLong()
-            true
-        }
-        menu.setOnDismissListener {
-            root.removeView(anchor)
-            Go.send(Event.menuPicked(c.req, picked))
-        }
-        root.post { menu.show() }
     }
 
     override fun setBarItems(c: SetBarItemsCall) {

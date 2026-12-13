@@ -9,12 +9,13 @@ import subprocess
 parser = argparse.ArgumentParser()
 parser.add_argument('--check', action='store_true')
 parser.add_argument('--mobile-output', type=Path)
+parser.add_argument('--goos', choices=['ios', 'android'], default='ios')
 args = parser.parse_args()
 root = Path(__file__).resolve().parent.parent
 command = ['go', 'list', '-deps', '-json']
 if args.mobile_output:
     output = subprocess.check_output(command + ['./cmd/shioji-mobile'], cwd=root, text=True,
-                                     env={**os.environ, 'GOOS': 'ios', 'GOARCH': 'arm64', 'CGO_ENABLED': '1'})
+                                     env={**os.environ, 'GOOS': args.goos, 'GOARCH': 'arm64', 'CGO_ENABLED': '1'})
 else:
     output = subprocess.check_output(command + ['./cmd/shioji', './cmd/shioji-worker'], cwd=root, text=True)
 decoder = json.JSONDecoder()
@@ -33,6 +34,8 @@ for name, module in sorted(modules.items()):
         raise SystemExit(f'Missing license for {name} in {directory}')
     text = '\n\n'.join(p.name + '\n\n' + p.read_text() for p in files)
     notices.append({'module': name, 'version': module.get('Version', ''), 'text': text})
+if args.mobile_output and args.goos == 'android':
+    notices.append({'module': 'github.com/quickjs-ng/quickjs', 'version': 'v0.11.0', 'text': (root / 'third_party/quickjs-ng/LICENSE').read_text()})
 # Static assets are not part of Go's module dependency graph.
 if not args.mobile_output:
     notices.append({'module': 'Lucide icons (book-open, minimize-2)', 'version': '0.468.0', 'text': (root / 'third_party/lucide/LICENSE').read_text()})

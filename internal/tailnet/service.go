@@ -71,7 +71,7 @@ func randomID() string {
 func ServiceSocket(directory string) string {
 	abs, _ := filepath.Abs(directory)
 	sum := sha256.Sum256([]byte(abs))
-	return filepath.Join("/tmp", fmt.Sprintf("shioji-network-%d-%x", os.Getuid(), sum[:12]), "control.sock")
+	return filepath.Join(socketDirectory(), fmt.Sprintf("shioji-network-%d-%x", os.Getuid(), sum[:12]), "control.sock")
 }
 
 func privateServiceListener(directory string) (*net.UnixListener, error) {

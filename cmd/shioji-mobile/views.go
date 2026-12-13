@@ -1,0 +1,4258 @@
+//go:build ios || android
+
+package main
+
+import (
+	"fmt"
+	"hash/fnv"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/richtext"
+
+	"shioji/internal/app"
+	"shioji/internal/conversationui"
+	"shioji/internal/domain"
+	"shioji/internal/mobileclient"
+)
+
+type mobileCompNoticeSnap struct {
+	message string
+	unknown bool
+}
+
+type mobileStopSnap struct {
+	errMsg  string
+	problem string
+	prog    bool
+}
+
+type mobileTranscriptRuntime struct {
+	prefetch           transcriptPrefetch
+	submission         mobileSubmissionProgress
+	refreshPosition    transcriptRefreshPosition
+	steer              steerFooterHandoff
+	tail               replyTail
+	readVisit          [3]string
+	activityCaptions   map[string]*mobileActivityCaption
+	dockEl             ui.Element
+	emergingFade       bool
+	emergingAnim       *ui.Animated
+	historyEditorFit   [2]float32
+	stopMeasuredH      map[string]float32
+	compNoticeSnap     mobileCompNoticeSnap
+	stopSnap           mobileStopSnap
+	attachErrSnap      string
+	suggestionSnap     string
+	historyFrameStop   func()
+	historyAfterCancel func()
+	sendAfterCancel    func()
+}
+
+func (rt *mobileTranscriptRuntime) stopTimers() {
+	if rt == nil {
+		return
+	}
+	if rt.historyFrameStop != nil {
+		rt.historyFrameStop()
+		rt.historyFrameStop = nil
+	}
+	if rt.historyAfterCancel != nil {
+		rt.historyAfterCancel()
+		rt.historyAfterCancel = nil
+	}
+	if rt.sendAfterCancel != nil {
+		rt.sendAfterCancel()
+		rt.sendAfterCancel = nil
+	}
+}
+
+func (a *mobileApp) transcriptRuntimeFor(key string) *mobileTranscriptRuntime {
+	if a.transcriptRuntime == nil {
+		a.transcriptRuntime = make(map[string]*mobileTranscriptRuntime)
+	}
+	rt := a.transcriptRuntime[key]
+	if rt == nil {
+		rt = &mobileTranscriptRuntime{}
+		a.transcriptRuntime[key] = rt
+	}
+	return rt
+}
+
+func (rt *mobileTranscriptRuntime) activityCaption(turnID string) *mobileActivityCaption {
+	if rt.activityCaptions == nil {
+		rt.activityCaptions = make(map[string]*mobileActivityCaption)
+	}
+	cap := rt.activityCaptions[turnID]
+	if cap == nil {
+		cap = &mobileActivityCaption{}
+		rt.activityCaptions[turnID] = cap
+	}
+	return cap
+}
+
+func (a *mobileApp) homeView() {
+	c := ui.Current()
+	a.capturePost()
+	sig := a.signals()
+	p := mobilePalette
+	root := c.Root()
+	root.Style(style.Dynamic(func() style.Attr {
+		sig.padLayoutRev.Get()
+		if a.wide {
+			if runtime.GOOS == "android" {
+				return style.Background(p.panel)
+			}
+			return style.Of(
+				style.Background(p.panel),
+				style.BorderWidth(style.Pad(0, 1, 0, 0).Logical()),
+				style.BorderColor(p.line),
+			)
+		}
+		return style.Background(p.canvas)
+	}))
+	searching := func() bool {
+		sig.sessionsRev.Get()
+		return a.searching
+	}
+	progress := ui.AnimateTo(func() float32 {
+		if searching() {
+			return 1
+		}
+		return 0
+	}, ui.Animation{Duration: 230 * time.Millisecond, Ease: ui.EaseOut})
+
+	// Both panes share the root content area, including the native safe-area insets.
+	ui.Column().Key("home-panes").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Column().Key("session-browser").Style(
+			style.Width(style.Fill), style.Height(style.Fill),
+			style.Opacity(func() float32 { return 1 - progress.Get() }),
+		).IgnoreInput(searching).AccessHidden(searching).Children(func() {
+			a.sessionList()
+			ui.Dynamic(func() {
+				sig.sessionsRev.Get()
+				sig.devicesRev.Get()
+				sig.requestsRev.Get()
+				sig.padLayoutRev.Get()
+				if a.wide {
+					a.homeComposeBounds = ui.Rect{}
+					a.padSidebarBar()
+				} else if !a.prominentCompose {
+					noDevice := !a.hasSavedDevices() && !a.preview
+					size := mobileTapSize()
+					button := iconButton("新建会话", composeSymbol, toolbarIconSize, func() {
+						if noDevice {
+							a.openPair(a.home, mobileclient.Endpoint{})
+							return
+						}
+						a.openDraft(a.home)
+					}).Key("compose-fab").Style(
+						style.Position(style.Absolute), style.Width(size), style.Height(size),
+						style.Right(16), style.Bottom(12),
+					).Disabled(noDevice)
+					fab := floatingSurface(button, size/2)
+					fab.DrawOver(func(_ *ui.Painter, bounds ui.Rect) { a.homeComposeBounds = bounds })
+				} else {
+					a.homeComposeBounds = ui.Rect{}
+				}
+			})
+		})
+		ui.Show(func() bool { return searching() || progress.Get() > 0 }, func() {
+			ui.Column().Key("session-search-pane").Style(
+				style.Position(style.Absolute), style.Top(mobileHeaderSize()+6),
+				style.Left(0), style.Right(0), style.Bottom(0),
+				style.Opacity(progress.Get),
+			).IgnoreInput(func() bool { return !searching() }).AccessHidden(func() bool { return !searching() }).Children(func() {
+				ui.Dynamic(func() {
+					sig.sessionsRev.Get()
+					sig.devicesRev.Get()
+					a.inlineSearch.signal().Get()
+					if a.searching {
+						a.inlineSearch.update(a, a.home)
+					}
+					a.sessionSearchResults()
+				})
+			})
+		})
+	})
+}
+
+func (a *mobileApp) detailView() {
+	sig := a.signals()
+	p := mobilePalette
+	ui.Show(sig.wide.Get, func() {
+		a.padDetailView()
+	}, func() {
+		ui.Dynamic(func() {
+			sig.detailRev.Get()
+			sig.queueRev.Get()
+			left := a.focusDevice()
+			a.detailQueueMenu.drawQueues(left, a.detail)
+		})
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.canvas)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
+				label("选择会话", 16, p.secondary)
+			})
+		})
+	})
+}
+
+func splitColumn(visible func() bool, render func()) {
+	c := ui.Current()
+	weight := ui.AnimateTo(func() float32 {
+		if visible() {
+			return 1
+		}
+		return 0
+	}, mobileLayoutMotion)
+	effWeight := func() float32 {
+		if ui.Untrack(c.Preferences).ReduceMotion {
+			if visible() {
+				return 1
+			}
+			return 0
+		}
+		return weight.Get()
+	}
+	pane := ui.Column().Style(
+		style.Basis(0), style.MinWidth(0), style.Height(style.Percent(100)), style.Overflow(style.Clip),
+		style.Grow(effWeight),
+		style.Exit(style.Collapse(true), style.Opacity(1)),
+		ui.Animate(&ui.Transition{
+			Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut},
+			Colors:    true,
+		}),
+	).Disabled(func() bool { return !visible() })
+	pane.Children(func() {
+		ui.Show(func() bool { return effWeight() > 0 }, render)
+	})
+}
+
+func (a *mobileApp) conversation(parent *mygo.Window, split bool) {
+	c := ui.Current()
+	sig := a.signals()
+	p := mobilePalette
+	c.Root().Style(style.Background(p.canvas))
+	rightOwnsShortcut := func() bool {
+		rightVisible := split && a.review == nil && (a.parallelDevice != nil || a.parallel != "")
+		return rightVisible && a.parallelFindEl.Valid() && a.parallelFindEl.FocusWithin()
+	}
+	ui.Shortcut(ui.Cmd, ui.KeyF, func() {
+		if rightOwnsShortcut() {
+			return
+		}
+		if s := a.session(); s.ID != "" {
+			a.openConversationFind(parent, s, false)
+		}
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyG, func() {
+		if rightOwnsShortcut() {
+			return
+		}
+		if f := *a.findSlot(false); f != nil {
+			f.step(a, 1)
+		}
+	})
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyG, func() {
+		if rightOwnsShortcut() {
+			return
+		}
+		if f := *a.findSlot(false); f != nil {
+			f.step(a, -1)
+		}
+	})
+	type convShellKey struct {
+		sid            string
+		opening        bool
+		findOpen       bool
+		archived       bool
+		initialCaption string
+		covered        bool
+	}
+	shellKey := func() convShellKey {
+		sig.detailRev.Get()
+		sig.activeSessionID.Get()
+		sig.findRev.Get()
+		sig.overlayRev.Get()
+		if a.openingConversation(split) {
+			return convShellKey{opening: true}
+		}
+		s := a.session()
+		if !split && a.takeFindShortcut(parent) {
+			a.openConversationFind(parent, s, false)
+		}
+		detail := a.model.Details[s.ID]
+		initial := a.initialSubmissionDetail(parent, c.Now(), s, &detail)
+		covered := parent != nil && parent == a.detail && a.draftPage != nil &&
+			s.ID != "" && s.ID == a.promotedDraftSession
+		archived := s.Archived || a.workspace(s.WorkspaceID).Archived
+		return convShellKey{
+			sid:            s.ID,
+			findOpen:       *a.findSlot(false) != nil,
+			archived:       archived,
+			initialCaption: initial.caption,
+			covered:        covered,
+		}
+	}
+	ui.DynamicOn(shellKey, func(sk convShellKey) {
+		if sk.opening {
+			return
+		}
+		s := a.session()
+		detail := a.model.Details[s.ID]
+		initial := a.initialSubmissionDetail(parent, c.Now(), s, &detail)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.canvas)).AccessHidden(sk.covered).Children(func() {
+			if split {
+				ui.Dynamic(func() {
+					sig.headerRev.Get()
+					sig.padLayoutRev.Get()
+					sig.devicesRev.Get()
+					sig.requestsRev.Get()
+					sig.detailRev.Get()
+					cur := a.session()
+					a.conversationHeader(cur.Title, a.conversationHeaderScope(cur),
+						func() { a.openDevice(parent) }, func() { a.openActivity(parent, cur.ID) })
+				})
+			}
+			find := a.resolveConversationFind(parent, s, detail, false, func(ui.Modifiers, ui.Key) bool { return false })
+			var draft *mobileDraftEditor
+			if (initial.caption == "" || s.ID != "") && find == nil && !s.Archived && !a.workspace(s.WorkspaceID).Archived {
+				draft = a.bindDraftEditor(a.draftTarget())
+			}
+			ui.Box().Key("conversation-stage").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
+				a.conversationBody(parent, s, detail, find, draft, false, initial)
+				a.conversationTopOverlay(parent, s, detail, find, false, true, true)
+				ui.Dynamic(func() {
+					sig.detailRev.Get()
+					sig.devicesRev.Get()
+					sig.overlayRev.Get()
+					if release := a.previewReleaseReceipt; a.preview && release != nil {
+						action("确认测试回执", release).Key("preview-release-receipt").
+							Style(style.Position(style.Absolute), style.Top(2), style.Right(16), style.ZIndex(3), style.Background(p.panel)).KeepFocus()
+					}
+				})
+			})
+		})
+	})
+}
+
+func (a *mobileApp) conversationHeader(title, scope string, device, activity func()) {
+	p := mobilePalette
+	root := a.splitRoot()
+	inspectorOpen := root.padInspectorOpen || a.currentSplitReview().state != nil
+	padTopBar("conversation-header", func() {
+		mobileHeaderButton("切换侧栏", panelSymbol, func() { a.callUIKit("toggleSidebar", nil, nil) })
+		ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(8)).Children(func() {
+			oneLine(title, conversationTitle, p.ink).Key("conversation-title").Style(style.FontWeight(650), style.Grow(1), style.Shrink(1)).
+				ContentTransition(ui.ContentTransition{Animation: mobileTitleMotion})
+			if scope == "" {
+				return
+			}
+			var row ui.Element
+			if device != nil {
+				row = ui.ButtonBase().Key("conversation-scope").Style(style.MinHeight(mobileTapSize())).
+					Role(ui.RoleButton).Label("打开设备详情").Value(scope).OnClick(device)
+			} else {
+				row = ui.Row().Key("conversation-scope")
+			}
+			row.Style(
+				style.MinWidth(0), style.MaxWidth(style.Percent(48)),
+				style.Align(style.Center), style.Justify(style.End), style.Shrink(1),
+			).Children(func() {
+				ui.Row().Style(style.MinWidth(0), style.Align(style.Baseline), style.Gap(4)).PassThrough(true).Children(func() {
+					_, glyph := mobileDeviceIcon(a.splitRoot().savedDevice(a.endpoint.DeviceID).Icon)
+					transcriptSymbol(glyph, scope, mobileStatusFont(captionTextSize), 11, p.secondary)
+					oneLine(scope, captionTextSize, p.secondary).Style(style.Shrink(1))
+				})
+			})
+		})
+		if activity != nil {
+			sid := a.model.SessionID
+			activeWorks, pendingCount := a.sessionActivityCounts(sid)
+			inspSlot := ui.Box().Key("inspector-toggle-slot").Style(style.NoShrink(true))
+			inspSlot.Children(func() {
+				btn := mobileHeaderButton("切换检查器", filesSymbol, func() { root.togglePadInspector() }).
+					Key("inspector-toggle").AccessSelected(inspectorOpen)
+				if inspectorOpen {
+					btn.Style(style.Background(p.selected))
+				}
+				if pendingCount > 0 || activeWorks > 0 {
+					dotColor := p.active
+					if pendingCount > 0 {
+						dotColor = p.warning
+					}
+					ui.Box().Key("inspector-badge").Style(style.Position(style.Absolute), style.Top(6), style.Right(6), style.Width(8), style.Height(8), style.Radius(4), style.Background(dotColor)).PassThrough(true)
+				}
+			})
+			mobileHeaderButton("会话活动", moreSymbol, activity).Key("session-activity")
+		}
+	})
+}
+
+func (a *mobileApp) sessionActivityCounts(sid string) (activeWorks, pendingRequests int) {
+	if sid == "" {
+		return 0, 0
+	}
+	for _, req := range a.model.Snapshot.PendingRequests {
+		if req.SessionID == sid && req.WorkID != "" && pendingRequest(req) {
+			pendingRequests++
+		}
+	}
+	for _, work := range a.model.Details[sid].Works {
+		if work.Active() {
+			activeWorks++
+		}
+	}
+	return activeWorks, pendingRequests
+}
+
+const dockHeightPercent = 92
+
+func (a *mobileApp) conversationBody(parent *mygo.Window, session domain.Session, detail domain.SessionDetail,
+	find *mobileConversationFind, draft *mobileDraftEditor, right bool, initial firstSubmissionView) {
+	a.prefetchMobileSessionArtideckMeta(session, detail.Items)
+	ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+		// When the IME or a growing draft leaves too little space for all
+		// panels, keep the input controls visible. Panels remain scrollable.
+		dock := ui.ScrollView().Key("conversation-dock").FollowEnd().Style(
+			style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0),
+			style.MaxHeight(style.Percent(dockHeightPercent)), style.ZIndex(1),
+		).PassThrough(true)
+		latest := a.renderTranscript(parent, session, detail, !right, find, nil, draft, dock, initial)
+		dock.Children(func() {
+			sig := a.signals()
+			liveSession := func() (domain.Session, domain.SessionDetail) {
+				curSession := session
+				curDetail := detail
+				if curSession.ID != "" && a.model != nil {
+					if s := a.sessionByID(curSession.ID); s.ID != "" {
+						curSession = s
+					}
+					if d, ok := a.model.Details[curSession.ID]; ok {
+						curDetail = d
+					}
+				}
+				return curSession, curDetail
+			}
+			ui.Dynamic(func() {
+				sig.detailRev.Get()
+				sig.devicesRev.Get()
+				sig.composerRev.Get()
+				a.transcriptRev(session.ID).Get()
+				curSession, _ := liveSession()
+				a.historyStatus(parent, curSession)
+			})
+			type conversationDockMode uint8
+			const (
+				conversationDockNone conversationDockMode = iota
+				conversationDockFirstSubmission
+				conversationDockArchived
+				conversationDockImportFooter
+				conversationDockComposer
+			)
+			type conversationDockKey struct {
+				mode      conversationDockMode
+				sessionID string
+				draftKey  string
+				queueEdit string
+			}
+			dockKeyFn := func() conversationDockKey {
+				sig.detailRev.Get()
+				sig.devicesRev.Get()
+				sig.sessionsRev.Get()
+				sig.queueRev.Get()
+				a.transcriptRev(session.ID).Get()
+				curSession, curDetail := liveSession()
+				if initial.caption != "" && draft == nil {
+					if curSession.ID == "" && a.firstSubmissionVisible(parent) {
+						return conversationDockKey{mode: conversationDockFirstSubmission}
+					}
+					return conversationDockKey{mode: conversationDockNone}
+				}
+				if workspace := a.workspace(curSession.WorkspaceID); workspace.Archived || curSession.Archived {
+					return conversationDockKey{mode: conversationDockArchived, sessionID: curSession.ID}
+				}
+				if a.hasImportedHistoryFooter(curSession, curDetail) {
+					return conversationDockKey{mode: conversationDockImportFooter, sessionID: curSession.ID}
+				}
+				if find != nil || draft == nil {
+					return conversationDockKey{mode: conversationDockNone}
+				}
+				queueEdit := ""
+				if curSession.ID != "" && a.model != nil {
+					queueEdit = a.model.ActiveQueueEdit(curSession.ID).Token
+				}
+				return conversationDockKey{
+					mode:      conversationDockComposer,
+					sessionID: curSession.ID,
+					draftKey:  draft.target.key,
+					queueEdit: queueEdit,
+				}
+			}
+			ui.DynamicOn(dockKeyFn, func(k conversationDockKey) {
+				curSession, _ := liveSession()
+				switch k.mode {
+				case conversationDockFirstSubmission:
+					// The submitted input is already in the transcript. Keep the
+					// read-only dock separate from the pending home draft.
+					if a.firstSubmissionEditor == nil {
+						a.firstSubmissionEditor = &mobileDraftEditor{
+							Doc: richtext.NewDocument(richtext.NewText("")),
+						}
+					}
+					editor := a.firstSubmissionEditor
+					editor.model = a.model
+					editor.target = mobileDraftTarget{workspace: a.model.WorkspaceID}
+					a.drawComposer(parent, curSession, editor, false, right)
+				case conversationDockArchived:
+					ui.Dynamic(func() {
+						sig.detailRev.Get()
+						sig.devicesRev.Get()
+						sig.sessionsRev.Get()
+						s, _ := liveSession()
+						a.archivedConversationFooter(parent, s, a.workspace(s.WorkspaceID))
+					})
+				case conversationDockImportFooter:
+					ui.Dynamic(func() {
+						sig.detailRev.Get()
+						sig.devicesRev.Get()
+						sig.sessionsRev.Get()
+						a.transcriptRev(session.ID).Get()
+						s, d := liveSession()
+						a.importedHistoryFooter(parent, s, d)
+					})
+				case conversationDockComposer:
+					activeDraft := draft
+					if activeDraft != nil && curSession.ID != "" && a.model != nil && k.queueEdit != activeDraft.target.queueEdit {
+						target := activeDraft.target
+						target.queueEdit = k.queueEdit
+						activeDraft = a.bindDraftEditor(target)
+					}
+					if !right {
+						a.conversationEditor = activeDraft
+					} else if a.isParallelPane() {
+						a.parallelEditor = activeDraft
+					}
+					a.drawComposer(parent, curSession, activeDraft, false, right)
+				}
+			})
+		})
+		if latest != nil {
+			latest()
+		}
+	})
+}
+
+type mobileTranscriptMode uint8
+
+const (
+	mobileTranscriptReady mobileTranscriptMode = iota
+	mobileTranscriptJump
+	mobileTranscriptEntryLoading
+	mobileTranscriptEmpty
+)
+
+type mobileTranscriptSnap struct {
+	mode                mobileTranscriptMode
+	jumpErr             string
+	session             domain.Session
+	detail              domain.SessionDetail
+	warningItem         string
+	detachedEdit        bool
+	stop                *mobileSessionStop
+	timeline            *mobileToolTimeline
+	compaction          *mobileCompaction
+	older, newer        bool
+	recovering          bool
+	emerging            bool
+	reduceMotion        bool
+	historyVisual       *mobileHistoryVisual
+	historyPose         conversationui.HistoryExitFrame
+	presentConnected    bool
+	items               []domain.Item
+	transcript          []mobileclient.TranscriptRow
+	groups              map[int]mobileclient.ToolGroup
+	liveCompaction      string
+	questionStatuses    map[string]string
+	submissionCaption   string
+	turns               map[string]domain.Turn
+	workTurn            domain.Turn
+	workCaption         string
+	workStart           *time.Time
+	workLive            bool
+	toolsShowProgress   bool
+	liveReasoning       string
+	liveSweepStart      time.Time
+	progressRow         int
+	offset              int
+	target              string
+	reveal              bool
+	displayRows         []mobileTranscriptDisplayRow
+	baseToDisplay       []int
+	sendMotion          *mobileSendScroll
+	skipAnchor          func(int) bool
+	rowKeyAt            func(int) any
+	rowArrival          map[any]float32
+	foldedHandoffFooter int
+	foldedHandoffRem    float32
+	followEnd           bool
+	wasFollowingEnd     bool
+	animateArrivals     bool
+	canAnimate          bool
+	canReadReply        bool
+	lastReply           domain.Item
+	startGap            float32
+	endGap              float32
+	userEditSource      domain.Session
+	userEditBase        bool
+	listItems           []mobileTranscriptItem
+	rowHash             map[string]uint64
+	rowIndex            map[string]int
+	listBounds          func() ui.Rect
+	current             func() bool
+	latestShow          bool
+	latestCaption       string
+	latestStart         *time.Time
+	latestLive          bool
+	latestPhase         time.Time
+	historyNeedsFrame   bool
+	footerStatus        string
+	footerLive          bool
+	hasFooterProgress   bool
+}
+
+func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session, detail domain.SessionDetail,
+	interactive bool, find *mobileConversationFind, preview *archiveTranscript, draft *mobileDraftEditor, dock ui.Element, initial firstSubmissionView) func() {
+	a.capturePost()
+	c := ui.Current()
+	p := mobilePalette
+	sid := session.ID
+	viewKey := sid
+	if initial.key != "" {
+		viewKey = initial.key
+	}
+	if initial.caption != "" {
+		interactive = false
+	}
+	historyActions := interactive || preview != nil || parent != nil && parent == a.detail
+	var state *mobileTranscriptList
+	if preview != nil {
+		if preview.list == nil {
+			preview.list = newMobileTranscriptList()
+		}
+		state = preview.list
+	} else {
+		if first := a.newSessionSend; first != nil && viewKey == first.operation {
+			state = &first.list
+		} else {
+			state = a.transcriptListFor(sid)
+		}
+	}
+	rt := a.transcriptRuntimeFor(viewKey)
+	ui.OnCleanup(rt.stopTimers)
+	prefetch := &rt.prefetch
+	tail := &rt.tail
+	steer := &rt.steer
+	tailTick := tail.ensureTick()
+	var draftSendTick, draftQueueTick, initialSendTick *ui.Signal[uint64]
+	if draft != nil {
+		draftSendTick = draft.sendScroll.ensureTick()
+		draftQueueTick = draft.queueMotion.rev()
+	}
+	if initial.motion != nil {
+		initialSendTick = initial.motion.ensureTick()
+	}
+	var initTimeline *mobileToolTimeline
+	if preview != nil {
+		initTimeline = &preview.timeline
+	} else {
+		initTimeline = a.toolTimeline(session)
+	}
+	timelineTick := initTimeline.ensureTick()
+	rowBounds := make(map[any]ui.Rect, 16)
+	var frameSeq uint64
+
+	computeSnap := func() *mobileTranscriptSnap {
+		frameSeq++
+		_ = a.transcriptRev(sid).Get()
+		if sid == "" {
+			_ = a.signals().detailRev.Get()
+		}
+		_ = a.signals().appearanceSig.Get()
+		_ = tailTick.Get()
+		_ = timelineTick.Get()
+		if draftSendTick != nil {
+			_ = draftSendTick.Get()
+		}
+		if draftQueueTick != nil {
+			_ = draftQueueTick.Get()
+		}
+		if initialSendTick != nil {
+			_ = initialSendTick.Get()
+		}
+		prefs := c.Preferences()
+		reduceMotion := prefs.ReduceMotion
+		textScale := prefs.TextScale
+
+		curSession := session
+		curDetail := detail
+		if preview == nil && initial.caption == "" && sid != "" && a.model != nil {
+			if s := a.sessionByID(sid); s.ID != "" {
+				curSession = s
+			} else if d, ok := a.model.Details[sid]; ok && d.Session.ID != "" {
+				curSession = d.Session
+			}
+			if d, ok := a.model.Details[sid]; ok {
+				curDetail = d
+			}
+		}
+
+		session := curSession
+		detail := curDetail
+		var warningItem string
+		if draft != nil && find == nil && preview == nil {
+			_, warningItem = conversationui.ComposerWarning(detail, a.model.UsageLimitForSession(sid, c.Now()), a.model.Readiness.HarnessKind(session.HarnessID))
+		}
+		detachedEdit := historyActions && preview == nil && a.detachedHistoryEdit(sid).ItemID != ""
+		var stop *mobileSessionStop
+		var timeline *mobileToolTimeline
+		var compaction *mobileCompaction
+		if preview != nil {
+			timeline, compaction = &preview.timeline, &preview.compaction
+		} else {
+			stop = a.sessionStop(session)
+			detail = stop.transcript(detail)
+			timeline, compaction = a.toolTimeline(session), a.compaction(session)
+		}
+		if timeline.tick != nil {
+			_ = timeline.tick.Get()
+		}
+		if jump := a.historyJump; interactive && jump.session != "" && jump.session == sid && jump.thread == session.ThreadID && jump.center && (a.model.Connected || jump.workSource != nil) {
+			if !jump.ready || jump.err != "" {
+				return &mobileTranscriptSnap{
+					mode:    mobileTranscriptJump,
+					jumpErr: jump.err,
+					session: session,
+					detail:  detail,
+				}
+			}
+		}
+		workAnchor := ""
+		if jump := a.historyJump; interactive && jump.session != "" && jump.session == sid && jump.thread == session.ThreadID && jump.workSource != nil && jump.ready {
+			workAnchor = mobileclient.WorkSourceAnchor(detail, *jump.workSource)
+			if workAnchor == "" {
+				c.AddToast(ui.Toast{ID: "missing-work-source", Title: "该任务在会话中没有可定位的消息"})
+				a.historyJump = transcriptJump{}
+			}
+		}
+		older := detail.History != nil && detail.History.Older
+		newer := detail.History != nil && detail.History.Newer
+		recovering := a.connectionPresentation().recovering()
+		var emerging bool
+		if sid != "" && a.latestSessionEntry == sid && interactive && preview == nil {
+			if !hasDisplayableLatestSessionHistory(detail, session) {
+				return &mobileTranscriptSnap{
+					mode:       mobileTranscriptEntryLoading,
+					session:    session,
+					detail:     detail,
+					recovering: recovering,
+				}
+			}
+			emerging = true
+			a.latestSessionEntry = ""
+		}
+		var historyVisual *mobileHistoryVisual
+		var historyPose conversationui.HistoryExitFrame
+		var historyNeedsFrame bool
+		if preview == nil {
+			a.reduceConversationMotion = reduceMotion
+			detail, historyVisual = a.historyVisualDetail(detail, sid)
+			if historyVisual != nil {
+				if historyVisual.started.IsZero() {
+					historyVisual.started = c.Now()
+				}
+				historyPose = conversationui.HistoryExitAt(c.Now(), historyVisual.started, historyVisual.input.Restart, a.reduceConversationMotion)
+				if !historyPose.Dispatch {
+					historyNeedsFrame = true
+				} else if !historyVisual.sent && historyVisual.dispatch != nil {
+					dispatch := historyVisual.dispatch
+					dispatch()
+					// A fork can replace the session as soon as it is dispatched.
+					// Finish painting this source frame with its suffix still faded.
+					if historyVisual.input.Restart || !historyVisual.sent {
+						detail, historyVisual = a.historyVisualDetail(detail, sid)
+					}
+				}
+				if historyVisual != nil && historyVisual.confirmed {
+					if historyVisual.confirmedAt.IsZero() {
+						historyVisual.confirmedAt = c.Now()
+					}
+					if remaining := mobileHistoryRestartWait - c.Now().Sub(historyVisual.confirmedAt); remaining > 0 {
+						if rt.historyAfterCancel != nil {
+							rt.historyAfterCancel()
+						}
+						rt.historyAfterCancel = c.After(remaining, func() {
+							rt.historyAfterCancel = nil
+							a.bump(a.transcriptRev(sid))
+						})
+					} else {
+						a.historyRequest(a.model.WorkKey(sid, "")).visual = nil
+						historyVisual = nil
+					}
+				}
+			}
+		}
+		reopening := preview == nil && a.model.FoldToolHistory[sid]
+		if reopening && (detail.HasLoadedHistory() || len(detail.Items) > 0) {
+			delete(a.model.FoldToolHistory, sid)
+			timeline.ResetDisclosures()
+			clear(timeline.lastOpen)
+			clear(timeline.bodies)
+			clear(timeline.motions)
+			clear(timeline.morphs)
+			clear(timeline.foldedHandoff)
+			clear(timeline.keepStatus)
+			timeline.projection = nil
+			timeline.displayValid = false
+			timeline.observeValid = false
+			timeline.disclosureVersion++
+		}
+		presentConnected := a.presentationConnected()
+		var answerMotion bool
+		if interactive && preview == nil {
+			detail.Items, answerMotion = a.asyncAnswers.Project(c, a.model, detail)
+		}
+		projection := a.transcriptProjection(session, detail, compaction, timeline, !newer, interactive || preview != nil,
+			!a.preview && preview == nil && historyVisual == nil && !stop.pending() && compaction.action(session) == nil, presentConnected)
+		items, transcript, groups := projection.items, projection.rows, projection.groups
+		liveCompaction := projection.liveCompaction
+		var questionStatuses map[string]string
+		if projection.hasQuestions {
+			questionStatuses = a.asyncAnswers.Statuses(items, a.model, sid, interactive && preview == nil)
+		}
+		if preview != nil {
+			if older {
+				first, last := state.Visible()
+				before, _ := state.ScrollEdges()
+				if len(transcript) == 0 || first == 0 && last >= 0 && before < .5 && state.AtEnd() {
+					preview.fillEarlier()
+				}
+			}
+			older, newer = false, false
+		}
+		current := func() bool {
+			if interactive || a.isParallelPane() {
+				return a.model.SessionID == sid
+			}
+			return parent == a.detail && a.parallel == sid && a.review == nil
+		}
+		a.reloadInvalidatedTranscript(parent, detail, prefetch, current, parent != nil && preview == nil && historyActions && historyVisual == nil)
+		var submission *mobileSubmissionProgress
+		if draft != nil && preview == nil && !newer {
+			submission = &rt.submission
+			submission.update(a, draft, detail, items)
+			draft.sendScroll.awaitingTurn = submission.caption != "" && !draft.sendScroll.steer && !draft.sendScroll.queued
+		}
+		submissionCaption := initial.caption
+		if submission != nil && submission.caption != "" {
+			submissionCaption = submission.caption
+		}
+		localSteerInput := ""
+		if draft != nil && preview == nil && !newer {
+			if draft.sendScroll.steer && !draft.sendScroll.queued {
+				if op := draft.sendScroll.provisionalOperation(); op != "" {
+					localSteerInput = "input:" + op
+				}
+			}
+			failed := func(operation string) bool {
+				return slices.ContainsFunc(a.operationFeedbackRecords(draft.target.workspace, sid), func(feedback app.Feedback) bool {
+					return feedback.ID == operation && feedback.Kind == app.FeedbackSubmissionFailed
+				})
+			}
+			appendInput := func(pending *domain.Item) {
+				// The worker's item uses the same key and takes over this row.
+				if pending.SentAt == nil || pending.SentAt.IsZero() {
+					now := c.Now()
+					pending.SentAt = &now
+				}
+				first := len(items)
+				items = append(slices.Clip(items), *pending)
+				at := len(transcript)
+				if pending.TurnID != "" && at > 0 && transcript[at-1].Footer == pending.TurnID {
+					at--
+				}
+				transcript = slices.Insert(slices.Clip(transcript), at, mobileclient.TranscriptRow{First: first, End: first + 1})
+			}
+			for _, old := range draft.sendScroll.syncPreviousInputs(a.model, items, failed) {
+				appendInput(old.item)
+			}
+			if pending := draft.sendScroll.syncProvisional(a.model, items, submission); pending != nil {
+				appendInput(pending)
+			}
+			if pending := draft.queueMotion.manualInput(a.model.ConversationGeneration(), items); pending != nil {
+				appendInput(pending)
+				submissionCaption = mobileWaitingCaption(a.model)
+				if pending.TurnID != "" {
+					localSteerInput = pending.ID
+				}
+			}
+		}
+		if submissionCaption == "" && !newer && preview == nil && historyVisual == nil {
+			submissionCaption = a.acceptedInputProgress(session, detail, items, transcript)
+		}
+		if len(transcript) == 0 && !older && !newer && submissionCaption == "" {
+			return &mobileTranscriptSnap{
+				mode:       mobileTranscriptEmpty,
+				session:    session,
+				detail:     detail,
+				recovering: recovering,
+				current:    current,
+			}
+		}
+		if dock.Valid() {
+			dock.Ref(&rt.dockEl)
+		}
+		if emerging {
+			rt.emergingFade = true
+		}
+		scope := replyHistoryScope{session: sid, thread: session.ThreadID, connection: a.model.ConnectionEpoch,
+			snapshot: detail.Sequence, activation: a.replyActivation}
+		// UIKit keeps a pushed page mounted while another view is in front.
+		winActive := c.WindowActive().Get()
+		front := parent == nil || parent != a.chat || winActive
+		refreshPosition := &rt.refreshPosition
+		// The catalog and refreshed page can arrive in the same frame. Remember
+		// the cached window during reconnect even if no invalidated frame is drawn.
+		reconnecting := !a.model.Connected || a.connectionPhase() == app.ConnectionSyncing
+		// Pause end following for the layout that installs a refreshed page with
+		// appended history. The list keeps its keyed reading anchor and can follow
+		// the end again once the reader scrolls to the new messages.
+		followEnd := !refreshPosition.preserve(c.Now(), detail, reconnecting, a.model.Snapshot.Sequence) && !newer
+		wasFollowingEnd := state.FollowingEnd()
+		reading := a.model.HistoryReads[sid]
+		motionAllowed := find == nil && !session.Archived && !session.ReadOnlyHistory() &&
+			a.model.Connected && detail.HasLoadedHistory() && (detail.History == nil || !detail.History.Invalidated && !newer) &&
+			(reading == nil || !reading.Pending) && front && initial.caption == "" && !reduceMotion
+		canAnimate := motionAllowed && wasFollowingEnd
+		animateArrivals := interactive && canAnimate
+		steer.onTick = func() { a.bump(a.transcriptRev(sid)) }
+		var onSteerHandoff func(string)
+		if draft != nil {
+			onSteerHandoff = draft.sendScroll.markAfterToolFooter
+		}
+		transcript = steer.project(scope, transcript, items, a.model.UncertainSubmissions, animateArrivals, onSteerHandoff, localSteerInput)
+		turns := projection.turns
+
+		var workTurn domain.Turn
+		var workCaption string
+		var workStart *time.Time
+		var workLive bool
+		var hiddenLiveReasoning domain.Item
+		var hasHiddenLiveReasoning bool
+		for _, turn := range slices.Backward(detail.Turns) {
+			if turn.Status.Active() {
+				workTurn = turn
+				workCaption, workStart, workLive = a.liveTurnStatus(sid, turn, detail.Requests, items, presentConnected)
+				if workLive {
+					if empty, ok := liveEmptyReasoningItem(detail.Items, turn.ID); ok {
+						hiddenLiveReasoning, hasHiddenLiveReasoning = empty, true
+						workCaption = "正在思考"
+					}
+				}
+				break
+			}
+		}
+		var toolsShowProgress bool
+		var liveToolGroupKey string
+		groupOpen := make(map[string]bool, len(groups))
+		for _, group := range groups {
+			groupOpen[group.Key] = group.Open
+		}
+		localSteer := localSteerInput != "" || submission != nil && submission.operation != "" && draft.sendScroll.steer && !draft.sendScroll.queued
+		if workLive && workTurn.ID != "" && (submissionCaption == "" || localSteer) {
+			for first, group := range groups {
+				if group.Live && items[first].TurnID == workTurn.ID {
+					toolsShowProgress = true
+					liveToolGroupKey = group.Key
+					break
+				}
+			}
+		}
+		prevActiveTurn, prevRunningGroup, prevRunningTurn, prevRunningReasoning, prevShowingProgressRow := timeline.activeTurn, timeline.runningGroup, timeline.runningTurn, timeline.runningReasoning, timeline.showingProgressRow
+		prevOwner := timeline.indicatorState.PrevOwner
+		prevFooterLabel := timeline.prevFooterCaption
+		timeline.syncToolStopMotion(stop, detail.Turns, groupOpen, canAnimate)
+		if workLive && workTurn.ID != "" {
+			timeline.indicatorState.SyncTurn(sid, session.ThreadID, workTurn.ID, workStart, c.Now())
+		} else if !workLive && workTurn.ID == "" {
+			timeline.indicatorState.PrevOwner = conversationui.IndicatorOwner{}
+		}
+		if toolsShowProgress {
+			timeline.runningGroup, timeline.runningTurn = liveToolGroupKey, workTurn.ID
+		} else {
+			timeline.runningGroup, timeline.runningTurn = "", ""
+		}
+		compactionGrouped := false
+		if liveCompaction != "" {
+			for _, row := range transcript {
+				if row.Footer != "" {
+					continue
+				}
+				if _, ok := groups[row.First]; !ok {
+					continue
+				}
+				for idx := row.First; idx < row.End; idx++ {
+					if items[idx].ID == liveCompaction {
+						compactionGrouped = true
+						break
+					}
+				}
+				if compactionGrouped {
+					break
+				}
+			}
+		}
+		standaloneLiveCompaction := liveCompaction != "" && !compactionGrouped
+		var liveReasoning string
+		if workLive && !standaloneLiveCompaction && !toolsShowProgress && workTurn.ID != "" && (submissionCaption == "" || localSteer) {
+			lastIdx := len(transcript) - 1
+			if lastIdx >= 0 && transcript[lastIdx].Footer == workTurn.ID && transcript[lastIdx].Receipt.BeforeInput == "" {
+				lastIdx--
+			}
+			if lastIdx >= 0 && transcript[lastIdx].Footer == "" {
+				row := transcript[lastIdx]
+				if row.First+1 == row.End && groups[row.First].Key == "" {
+					item := items[row.First]
+					if domain.ReasoningSummary(item) && !item.Final && item.TurnID == workTurn.ID && item.WorkID == "" {
+						liveReasoning = item.ID
+					}
+				}
+			}
+			if liveReasoning == "" && hasHiddenLiveReasoning {
+				afterToolGroup := lastIdx >= 0 && transcript[lastIdx].Footer == "" &&
+					groups[transcript[lastIdx].First].Key != "" && items[transcript[lastIdx].First].TurnID == workTurn.ID
+				if !afterToolGroup {
+					// Cache augmented slices by (projection, hiddenLiveReasoning.ID, lastIdx)
+					// so steady-state 60fps frames preserve slice pointers and hit both
+					// observeTranscript and buildDisplayRows caches.
+					if timeline.emptyReasonProj == projection && timeline.emptyReasonID == hiddenLiveReasoning.ID && timeline.emptyReasonIdx == lastIdx && len(timeline.emptyReasonItems) == len(items)+1 {
+						items = timeline.emptyReasonItems
+						transcript = timeline.emptyReasonRows
+					} else {
+						idx := len(items)
+						nextItems := append(slices.Clone(items), hiddenLiveReasoning)
+						insertAt := lastIdx + 1
+						updated := make([]mobileclient.TranscriptRow, 0, len(transcript)+1)
+						updated = append(updated, transcript[:insertAt]...)
+						updated = append(updated, mobileclient.TranscriptRow{First: idx, End: idx + 1})
+						updated = append(updated, transcript[insertAt:]...)
+						timeline.emptyReasonProj = projection
+						timeline.emptyReasonID = hiddenLiveReasoning.ID
+						timeline.emptyReasonIdx = lastIdx
+						timeline.emptyReasonItems = nextItems
+						timeline.emptyReasonRows = updated
+						items = nextItems
+						transcript = updated
+					}
+					liveReasoning = hiddenLiveReasoning.ID
+				}
+			}
+		}
+		if workLive && workTurn.ID != "" {
+			timeline.activeTurn = workTurn.ID
+		} else {
+			timeline.activeTurn = ""
+		}
+		timeline.runningReasoning = liveReasoning
+		lastIsAssistant := false
+		for i := len(transcript) - 1; i >= 0; i-- {
+			if transcript[i].Footer != "" {
+				continue
+			}
+			lastItem := items[transcript[i].First]
+			lastIsAssistant = lastItem.Kind == "assistant" && lastItem.TurnID == workTurn.ID
+			break
+		}
+		timeline.syncProgressHandoff(prevRunningGroup, prevRunningTurn, workTurn.ID, prevOwner, groups, toolsShowProgress, liveReasoning, lastIsAssistant, canAnimate && !stop.pending())
+		captionOwner := ""
+		if toolsShowProgress && liveToolGroupKey != "" {
+			captionOwner = "group:" + liveToolGroupKey
+		} else if liveReasoning != "" {
+			captionOwner = "reasoning:" + liveReasoning
+		} else if liveCompaction != "" {
+			captionOwner = "compaction:" + liveCompaction
+		}
+		if workLive {
+			caption := rt.activityCaption(workTurn.ID)
+			workCaption = caption.update(captionOwner, workCaption, func() {
+				a.bump(a.transcriptRev(sid))
+			})
+		}
+		if liveCompaction != "" {
+			workCaption = "正在压缩上下文"
+		}
+		fromReplyFooter := workLive && workTurn.ID != "" &&
+			(prevOwner.Kind == conversationui.IndicatorOwnerTurnFooter ||
+				((prevActiveTurn == workTurn.ID || (prevActiveTurn == "" && prevShowingProgressRow)) && prevRunningGroup == "" && prevRunningReasoning == "") ||
+				(steer.active(c.Now()) && steer.toolOnly && steer.insertionTurn == workTurn.ID))
+		liveEmptyReasoning := liveReasoning != "" && hasHiddenLiveReasoning && liveReasoning == hiddenLiveReasoning.ID
+		var handoffKey any
+		switch {
+		case toolsShowProgress && liveToolGroupKey != "" && !groupOpen[liveToolGroupKey]:
+			handoffKey = liveToolGroupKey
+		case standaloneLiveCompaction:
+			handoffKey = compaction.rowKey(liveCompaction)
+		case liveEmptyReasoning:
+			handoffKey = liveReasoning
+		}
+		var currentOwner conversationui.IndicatorOwner
+		if workLive && workTurn.ID != "" && !stop.pending() {
+			switch {
+			case toolsShowProgress && liveToolGroupKey != "":
+				if !groupOpen[liveToolGroupKey] && timeline.motions[liveToolGroupKey] == nil {
+					currentOwner = conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerFoldedTool, Key: liveToolGroupKey}
+				} else {
+					currentOwner = conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerExpandedTool, Key: liveToolGroupKey}
+				}
+			case standaloneLiveCompaction:
+				currentOwner = conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerCompaction, Key: compaction.rowKey(liveCompaction)}
+			case liveEmptyReasoning:
+				currentOwner = conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerEmptyReasoning, Key: liveReasoning}
+			default:
+				currentOwner = conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerTurnFooter, Key: "turn-footer:" + workTurn.ID}
+			}
+		}
+		timeline.indicatorState.PrevOwner = currentOwner
+		clear(timeline.foldedHandoff)
+		// Unified single-slot & cross-row indicator handoffs (matching macOS 26943bab):
+		// never render two simultaneous green dots or two clocks via foldedHandoffFooter.
+		handoffSuppressKey := any(nil)
+		if canAnimate && !reduceMotion && workLive && workTurn.ID != "" && !stop.pending() {
+			visualPhase := timeline.indicatorState.VisualPhase
+			if visualPhase.IsZero() && !timeline.prepSweepStart.IsZero() {
+				visualPhase = timeline.prepSweepStart
+			}
+			if visualPhase.IsZero() && workStart != nil && !workStart.IsZero() {
+				visualPhase = *workStart
+			}
+			if visualPhase.IsZero() {
+				visualPhase = c.Now()
+			}
+			if handoffKey != nil && (prevOwner.Key != currentOwner.Key || prevOwner.Kind != currentOwner.Kind) {
+				switch prevOwner.Kind {
+				case conversationui.IndicatorOwnerTurnFooter:
+					if fromReplyFooter {
+						outLabel := prevFooterLabel
+						if outLabel == "" {
+							outLabel = "进行中"
+						}
+						timeline.recordIndicatorHandoff(handoffKey, conversationui.NewInPlaceHandoff(
+							outLabel,
+							workStart,
+							visualPhase,
+							c.Now(),
+							mobileIndicatorHandoffDuration,
+						))
+						handoffSuppressKey = handoffKey
+					}
+				case conversationui.IndicatorOwnerEmptyReasoning:
+					// Empty live reasoning vanished without body -> in-place handoff into
+					// folded tool or standalone compaction.
+					vanished := true
+					for _, it := range items {
+						if it.ID == prevOwner.Key && !domain.HistorySpacer(it) {
+							vanished = false
+							break
+						}
+					}
+					if vanished && prevRunningReasoning == prevOwner.Key {
+						outLabel := "正在思考"
+						if snap, ok := timeline.standalone[prevOwner.Key]; ok && snap.label != "" {
+							outLabel = snap.label
+						}
+						timeline.recordIndicatorHandoff(handoffKey, conversationui.NewInPlaceHandoff(
+							outLabel,
+							workStart,
+							visualPhase,
+							c.Now(),
+							mobileIndicatorHandoffDuration,
+						))
+						handoffSuppressKey = handoffKey
+					}
+				case conversationui.IndicatorOwnerCompaction:
+					// Standalone live compaction settled above newly starting empty reasoning
+					// or folded tool group: glide the single indicator smoothly downward.
+					originY := timeline.rowBounds[prevOwner.Key].Y
+					var glide *conversationui.IndicatorGlide
+					if originY > 0 {
+						glide = &conversationui.IndicatorGlide{
+							FromKind:      conversationui.IndicatorOwnerCompaction,
+							FromKey:       prevOwner.Key,
+							OriginY:       originY,
+							OriginScrollY: timeline.scrollY,
+							Started:       c.Now(),
+							Duration:      conversationui.IndicatorGlideDuration,
+						}
+					}
+					timeline.recordIndicatorHandoff(handoffKey, conversationui.NewGlideHandoff(
+						"正在压缩上下文",
+						workStart,
+						visualPhase,
+						c.Now(),
+						conversationui.IndicatorGlideDuration,
+						glide,
+					))
+					handoffSuppressKey = handoffKey
+				}
+			} else if currentOwner.Kind == conversationui.IndicatorOwnerTurnFooter && prevOwner.Kind != conversationui.IndicatorOwnerTurnFooter && prevActiveTurn == workTurn.ID {
+				footerKey := "turn-footer:" + workTurn.ID
+				switch prevOwner.Kind {
+				case conversationui.IndicatorOwnerCompaction:
+					originY := timeline.rowBounds[prevOwner.Key].Y
+					var glide *conversationui.IndicatorGlide
+					if originY > 0 {
+						glide = &conversationui.IndicatorGlide{
+							FromKind:      conversationui.IndicatorOwnerCompaction,
+							FromKey:       prevOwner.Key,
+							OriginY:       originY,
+							OriginScrollY: timeline.scrollY,
+							Started:       c.Now(),
+							Duration:      conversationui.IndicatorGlideDuration,
+						}
+					}
+					timeline.recordIndicatorHandoff(footerKey, conversationui.NewGlideHandoff(
+						"正在压缩上下文",
+						workStart,
+						visualPhase,
+						c.Now(),
+						conversationui.IndicatorGlideDuration,
+						glide,
+					))
+				case conversationui.IndicatorOwnerEmptyReasoning:
+					vanished := true
+					for _, it := range items {
+						if it.ID == prevOwner.Key && !domain.HistorySpacer(it) {
+							vanished = false
+							break
+						}
+					}
+					outLabel := "正在思考"
+					if snap, ok := timeline.standalone[prevOwner.Key]; ok && snap.label != "" {
+						outLabel = snap.label
+					}
+					if vanished {
+						// Empty reasoning vanished -> same-slot crossfade back into footer.
+						timeline.recordIndicatorHandoff(footerKey, conversationui.NewInPlaceHandoff(
+							outLabel,
+							workStart,
+							visualPhase,
+							c.Now(),
+							mobileIndicatorHandoffDuration,
+						))
+					} else {
+						// Empty reasoning gained body (streaming OR single-packet Final):
+						// glide the single indicator smoothly down from reasoning row to footer.
+						originY := timeline.rowBounds[prevOwner.Key].Y
+						var glide *conversationui.IndicatorGlide
+						if originY > 0 {
+							glide = &conversationui.IndicatorGlide{
+								FromKind:      conversationui.IndicatorOwnerEmptyReasoning,
+								FromKey:       prevOwner.Key,
+								OriginY:       originY,
+								OriginScrollY: timeline.scrollY,
+								Started:       c.Now(),
+								Duration:      conversationui.IndicatorGlideDuration,
+							}
+						}
+						timeline.recordIndicatorHandoff(footerKey, conversationui.NewGlideHandoff(
+							outLabel,
+							workStart,
+							visualPhase,
+							c.Now(),
+							conversationui.IndicatorGlideDuration,
+							glide,
+						))
+					}
+				}
+			}
+		}
+		foldedHandoffFooter := -1
+		recoveringDelegated := false
+		recoveringToolGroupKey := ""
+		if !presentConnected && recovering && workTurn.ID != "" && !stop.pending() && submissionCaption == "" &&
+			!toolsShowProgress && !liveEmptyReasoning && !standaloneLiveCompaction && len(transcript) >= 2 {
+			last := transcript[len(transcript)-1]
+			if last.Footer == workTurn.ID && last.Receipt.BeforeInput == "" {
+				if _, _, wouldBeLive := a.liveTurnStatus(sid, workTurn, detail.Requests, items, true); wouldBeLive {
+					prev := transcript[len(transcript)-2]
+					if prev.Footer == "" {
+						if group, ok := groups[prev.First]; ok && items[prev.First].TurnID == workTurn.ID {
+							if latest := mobileclient.LatestTurnActivity(items, workTurn.ID); latest != nil &&
+								slices.ContainsFunc(items[prev.First:prev.End], func(item domain.Item) bool { return item.ID == latest.ID }) {
+								recoveringDelegated = true
+								if group.Open {
+									recoveringToolGroupKey = group.Key
+								}
+							}
+						} else if compID := a.currentLiveCompaction(session, detail, items, true); compID != "" &&
+							slices.ContainsFunc(items[prev.First:prev.End], func(item domain.Item) bool { return item.ID == compID }) {
+							recoveringDelegated = true
+						}
+					}
+				}
+			}
+		}
+		if (toolsShowProgress || liveEmptyReasoning || standaloneLiveCompaction) && !stop.pending() && len(transcript) > 0 {
+			last := transcript[len(transcript)-1]
+			if last.Footer == workTurn.ID && last.Receipt.BeforeInput == "" {
+				if animateArrivals {
+					var toolStatus, reasoningStatus *steerToolStatus
+					if toolsShowProgress && liveToolGroupKey != "" {
+						originKey := any(transcriptToolStatusKey(liveToolGroupKey))
+						if !groupOpen[liveToolGroupKey] {
+							originKey = liveToolGroupKey
+						}
+						originY := timeline.rowBounds[originKey].Y
+						if originY <= 0 {
+							originY = timeline.rowBounds[liveToolGroupKey].Y
+						}
+						toolStatus = &steerToolStatus{groupKey: liveToolGroupKey, phase: workCaption, started: workStart, originY: originY, originScrollY: timeline.scrollY}
+					} else if liveEmptyReasoning {
+						originY := timeline.rowBounds[liveReasoning].Y
+						reasoningStatus = &steerToolStatus{groupKey: liveReasoning, phase: workCaption, started: workStart, originY: originY, originScrollY: timeline.scrollY}
+					}
+					steer.observeDelegated(workTurn.ID, last.Receipt.AfterInput, toolStatus, reasoningStatus)
+				}
+				// The tool group, standalone compaction, or empty live reasoning row
+				// owns the single live green dot immediately (in-place or via glide).
+				// Strip the trailing footer to guarantee zero dual green dots.
+				transcript = transcript[:len(transcript)-1]
+			}
+		} else if recoveringDelegated && len(transcript) > 0 {
+			// While reconnecting, the top banner owns recovery status and
+			// disconnectedReplyProgress renders only an empty height placeholder.
+			// Keep the trailing footer stripped when live status was delegated so
+			// recovery does not append an invisible row at the bottom of the list.
+			transcript = transcript[:len(transcript)-1]
+		}
+		// The local receipt can arrive before the Worker has published the turn.
+		// Reserve its eventual footer row while the journal catches up.
+		progressRow := -1
+		if !newer && !toolsShowProgress && !liveEmptyReasoning && !standaloneLiveCompaction && !recoveringDelegated && !stop.pending() {
+			if last := len(transcript) - 1; last >= 0 && transcript[last].Footer != "" &&
+				transcript[last].Footer == workTurn.ID && transcript[last].Receipt.BeforeInput == "" {
+				progressRow = last
+			}
+			if progressRow < 0 && historyVisual.showRunning(c.Now(), a.reduceConversationMotion) {
+				insertAt := len(transcript)
+				for i, row := range transcript {
+					if row.Footer != "" {
+						continue
+					}
+					id := items[row.First].ID
+					if id == historyVisual.preview.ID || id == "input:"+historyVisual.input.OperationID {
+						insertAt = i + 1
+						break
+					}
+				}
+				progressRow = insertAt
+				transcript = slices.Insert(slices.Clone(transcript), insertAt, mobileclient.TranscriptRow{Footer: viewKey})
+				if submissionCaption == "" {
+					submissionCaption = "进行中"
+				}
+			} else if progressRow < 0 && submissionCaption != "" {
+				progressRow = len(transcript)
+				transcript = append(slices.Clone(transcript), mobileclient.TranscriptRow{Footer: viewKey})
+			}
+		}
+		timeline.showingProgressRow = progressRow >= 0
+		if submissionCaption != "" || historyVisual.showRunning(c.Now(), a.reduceConversationMotion) {
+			if timeline.prepSweepStart.IsZero() {
+				timeline.prepSweepStart = c.Now()
+				if localSteer && prevActiveTurn == workTurn.ID && !timeline.liveSweepStart.IsZero() {
+					timeline.prepSweepStart = timeline.liveSweepStart
+				}
+			}
+		} else if !workLive {
+			timeline.prepSweepStart = time.Time{}
+		}
+		var liveSweepStart time.Time
+		if !timeline.indicatorState.VisualPhase.IsZero() && timeline.indicatorState.TurnID == workTurn.ID && workTurn.ID != "" {
+			liveSweepStart = timeline.indicatorState.VisualPhase
+		} else if !timeline.prepSweepStart.IsZero() {
+			liveSweepStart = timeline.prepSweepStart
+		} else if workStart != nil && !workStart.IsZero() {
+			liveSweepStart = *workStart
+		}
+		timeline.liveSweepStart = liveSweepStart
+		timeline.observeTranscript(projection, transcript, items, groups, toolsShowProgress, liveReasoning, liveEmptyReasoning, liveCompaction, recovering, canAnimate, fromReplyFooter, detail.Items)
+		replyOrder, lastReply := projection.replyOrder, projection.lastReply
+
+		offset := 0
+		if older {
+			offset = 1
+		}
+		target, reveal := "", false
+		jumpAnchorItem := ""
+		if jump := a.historyJump; interactive && jump.session != "" && jump.session == sid {
+			if jump.thread != session.ThreadID {
+				a.historyJump = transcriptJump{}
+			} else if jump.center {
+				if jump.ready && jump.err == "" {
+					target, reveal = jump.item, true
+					if jump.workSource != nil {
+						target = workAnchor
+					}
+				}
+				a.historyJump = transcriptJump{}
+			} else {
+				jumpAnchorItem = jump.item
+				a.historyJump = transcriptJump{}
+			}
+		}
+		if find != nil && find.run.mark != nil {
+			reveal = find.run.mark.reveal
+			if reveal {
+				target = find.run.mark.item
+			}
+		}
+		revealBaseIndex := -1
+		if reveal {
+			for index, entry := range transcript {
+				if entry.Footer != "" {
+					continue
+				}
+				matched := slices.IndexFunc(items[entry.First:entry.End], func(item domain.Item) bool { return item.ID == target })
+				if matched < 0 {
+					continue
+				}
+				if group, ok := groups[entry.First]; ok && !group.Open {
+					timeline.Toggle(group.Key)
+					group.Open = true
+					groups[entry.First] = group
+				}
+				switch items[entry.First+matched].Kind {
+				case "tool", "activity", "reasoning":
+					timeline.bodies[target] = new(true)
+				}
+				revealBaseIndex = index
+				break
+			}
+		}
+		var steerTool *steerToolStatus
+		var steerOutOpacity, steerOutSlot float32
+		if steer.active(c.Now()) && steer.tool != nil {
+			steerTool = steer.tool
+			if steer.toolOnly {
+				// Reply footer glides the single live indicator across the steer bubble
+				// from frame 0; vacate the outgoing tool row's dot while shrinking space.
+				steerOutOpacity = 0
+			} else {
+				steerOutOpacity = steer.outgoingOpacity()
+			}
+			steerOutSlot = 1 - steer.progress()
+		}
+		displayRows, baseToDisplay, toolReveals := timeline.buildDisplayRows(
+			projection, transcript, items, groups, state, dock, workCaption, workStart, liveSweepStart, toolsShowProgress, liveCompaction, recoveringToolGroupKey, target != "", offset, preview != nil, steerTool, steerOutOpacity, steerOutSlot,
+		)
+		rows := len(displayRows) + offset
+		if newer {
+			rows++
+		}
+		listBounds := func() ui.Rect {
+			if state != nil && state.el != nil {
+				return state.el.Bounds()
+			}
+			return timeline.viewport
+		}
+		reveals := append([]ui.ListReveal(nil), toolReveals...)
+		if answerMotion {
+			for i, row := range transcript {
+				if row.Footer == "" {
+					reveals = a.asyncAnswers.ReserveRow(c, reveals, baseToDisplay[i]+offset, items[row.First])
+				}
+			}
+		}
+		var followAnim *ui.Animation
+		// Measure the cached tail while disconnected or awaiting history, so a
+		// background refresh has a starting position. Item entrances remain live-only.
+		if front && preview == nil && find == nil && initial.caption == "" && !reopening && !reduceMotion && !steer.holding(c.Now()) && timeline.toolStop == nil && !answerMotion {
+			followAnim = &conversationui.TranscriptFollowAnimation
+		}
+		sendMotion := initial.motion
+		if sendMotion != nil {
+			if sendMotion.began.IsZero() {
+				sendMotion.began = c.Now()
+			}
+			if !front || reduceMotion || sendMotion.source.W <= 0 {
+				sendMotion.started = true
+				sendMotion.progress = 1
+				sendMotion.settledAt = c.Now().Add(-mobileSendSettleGrace)
+			} else if sendMotion.progress < 1 {
+				if sendMotion.advance(ui.Element{}) {
+					for i, row := range transcript {
+						if row.Footer == "" && items[row.First].ID == "input:"+sendMotion.operation {
+							di := i
+							if i < len(baseToDisplay) {
+								di = baseToDisplay[i]
+							}
+							state.AnchorRow(offset+di, 100, sendMotion.animation())
+							break
+						}
+					}
+				}
+				if sendMotion.progress >= 1 && sendMotion.settledAt.IsZero() {
+					sendMotion.settledAt = c.Now()
+				}
+			} else if !sendMotion.settled(c.Now()) {
+				if remaining := mobileSendSettleGrace - c.Now().Sub(sendMotion.settledAt); remaining > 0 {
+					if rt.sendAfterCancel != nil {
+						rt.sendAfterCancel()
+					}
+					rt.sendAfterCancel = c.After(remaining, func() {
+						rt.sendAfterCancel = nil
+						a.bump(a.transcriptRev(sid))
+					})
+				}
+			}
+		}
+		if draft != nil && sendMotion == nil {
+			sendMotion = &draft.sendScroll
+			if initial := a.newSessionSend; initial != nil {
+				if initial.began.IsZero() {
+					initial.began = c.Now()
+				}
+				_, initialPending := a.model.Pending[initial.operation]
+				initialExpired := false
+				if !initialPending {
+					if a.model.Resolved[initial.operation] {
+						if initial.receiptWithoutRow.IsZero() {
+							initial.receiptWithoutRow = c.Now()
+						}
+						initialExpired = c.Now().Sub(initial.receiptWithoutRow) > mobileSendJournalWait
+					} else {
+						initialExpired = c.Now().Sub(initial.began) > mobileSendJournalWait
+					}
+				}
+				if initial.epoch != a.model.ConversationGeneration() || initialExpired {
+					a.newSessionSend = nil
+				} else if session.WorkspaceID == initial.workspace && slices.ContainsFunc(items, func(item domain.Item) bool {
+					return item.ID == "input:"+initial.operation
+				}) {
+					if !initial.previewed {
+						initial.from, initial.composerProgress = sendMotion.composerProgress, sendMotion.composerProgress
+						tick, ctx, afterCancel := sendMotion.tick, sendMotion.ctx, sendMotion.afterCancel
+						*sendMotion = initial.mobileSendScroll
+						sendMotion.tick, sendMotion.ctx, sendMotion.afterCancel = tick, ctx, afterCancel
+					}
+					if a.draftPage == nil || !initial.previewed {
+						a.newSessionSend = nil
+					}
+				}
+			}
+			draft.queueMotion.observe(detail.Queue, items, a.model.ConversationGeneration(), sendMotion, canAnimate)
+			sendFailed := sendMotion.operation != "" && slices.ContainsFunc(a.operationFeedbackRecords(draft.target.workspace, draft.target.session), func(feedback app.Feedback) bool {
+				return feedback.ID == sendMotion.operation && feedback.Kind == app.FeedbackSubmissionFailed
+			})
+			sendMotion.reveal(&reveals, ui.Element{}, state, a.model, items, transcript, baseToDisplay, offset, motionAllowed, steer.holding(c.Now()), sendFailed)
+		}
+		skipAnchor := func(index int) bool {
+			if index < offset || index-offset >= len(displayRows) {
+				return true
+			}
+			d := displayRows[index-offset]
+			return d.row.Footer != "" || d.kind == mobileRowToolStatus || d.kind == mobileRowToolGap
+		}
+		rowKeyAt := func(index int) any {
+			switch {
+			case index < offset:
+				return transcriptOlder
+			case index-offset < len(displayRows):
+				d := displayRows[index-offset]
+				switch d.kind {
+				case mobileRowToolHeading:
+					if key := timeline.groupKeys[d.group.Key]; key != "" {
+						return key
+					}
+					return d.group.Key
+				case mobileRowToolItem:
+					return transcriptToolItemKey(items[d.itemIndex].ID)
+				case mobileRowToolStatus:
+					return transcriptToolStatusKey(d.group.Key)
+				case mobileRowToolGap:
+					return transcriptToolGapKey(d.gapKey)
+				}
+				row := d.row
+				if d.baseIndex == progressRow || !steer.toolOnly && steer.insertion != "" && row.Receipt.BeforeInput == steer.insertion {
+					return transcriptProgressKey{}
+				}
+				if row.Footer != "" {
+					if row.Receipt.AfterInput != "" {
+						return transcriptReplyKey(row.Receipt.AfterInput)
+					}
+					return transcriptTurnKey(row.Footer)
+				}
+				return compaction.rowKey(items[row.First].ID)
+			}
+			return transcriptNewer
+		}
+		if interactive && detail.History != nil && !detail.History.Invalidated {
+			first, last := state.Visible()
+			if wasFollowingEnd && !newer {
+				delete(a.model.HistoryAnchors, sid)
+			} else {
+				for index := max(first, offset); index <= last && index-offset < len(displayRows); index++ {
+					d := displayRows[index-offset]
+					if d.row.Footer != "" || d.kind == mobileRowToolStatus || d.kind == mobileRowToolGap {
+						continue
+					}
+					itemIdx := d.row.First
+					if d.kind == mobileRowToolItem {
+						itemIdx = d.itemIndex
+					}
+					item := items[itemIdx]
+					if _, ok := projection.detailItemIDs[item.ID]; ok {
+						a.model.HistoryAnchors[sid] = item.ID
+						break
+					}
+				}
+			}
+		}
+		if jumpAnchorItem != "" {
+			for index, row := range transcript {
+				if row.Footer == "" && items[row.First].ID == jumpAnchorItem {
+					state.KeepRowWithinContent(baseToDisplay[index]+offset, 10)
+					a.model.HistoryAnchors[sid] = jumpAnchorItem
+					break
+				}
+			}
+		}
+		if reveal {
+			if revealBaseIndex >= 0 {
+				scrollRow := baseToDisplay[revealBaseIndex] + offset
+				for i := baseToDisplay[revealBaseIndex]; i < len(displayRows) && displayRows[i].baseIndex == revealBaseIndex; i++ {
+					if displayRows[i].kind == mobileRowToolItem && items[displayRows[i].itemIndex].ID == target {
+						scrollRow = i + offset
+						break
+					}
+				}
+				state.ScrollToRowWithinContent(scrollRow, listBounds().H*.25, mobilePositionMotion())
+				if find != nil {
+					find.run.mark.row = scrollRow
+					find.run.mark.reveal = false
+				}
+			}
+			if find != nil {
+				target, reveal = "", false
+			}
+		}
+		readVisit := &rt.readVisit
+		canReadReply := preview == nil && find == nil && parent != nil && !a.preview && winActive && mygo.App.IsActive() &&
+			a.model.Connected && detail.HasLoadedHistory() && !newer && !session.Archived && !a.workspace(session.WorkspaceID).Archived
+		if !canReadReply {
+			*readVisit = [3]string{}
+		}
+		tail.observe(c.Now(), scope, replyOrder, items, mobileReplyMotion{
+			stream:   motionAllowed && preview == nil,
+			arrivals: animateArrivals,
+			recovering: find == nil && !reduceMotion &&
+				(reconnecting || detail.History != nil && detail.History.Invalidated || reading != nil && reading.Pending),
+		}, projection, steer.itemHeld, turns)
+		rowArrival := tail.revealEvents(&reveals, transcript, items, displayRows, baseToDisplay, offset, func(row mobileclient.TranscriptRow) bool {
+			if row.Footer == "" {
+				if group, ok := groups[row.First]; ok {
+					if timeline.groupKeys[group.Key] != "" || timeline.motions[group.Key] != nil {
+						return true
+					}
+					if handoffSuppressKey == group.Key || (timeline.handoffs != nil && timeline.handoffs[group.Key] != nil) {
+						return true
+					}
+				}
+				itemID := items[row.First].ID
+				if handoffSuppressKey == itemID || handoffSuppressKey == compaction.rowKey(itemID) {
+					return true
+				}
+				if timeline.handoffs != nil && (timeline.handoffs[itemID] != nil || timeline.handoffs[compaction.rowKey(itemID)] != nil) {
+					return true
+				}
+			}
+			return false
+		})
+		foldedHandoffRemaining := float32(0)
+		_ = foldedHandoffFooter
+		_ = foldedHandoffRemaining
+		timeline.observeLiveArrivals(transcript, items, groups, canAnimate && (tail.continuous || !interactive && preview == nil), target != "", func(key string) bool {
+			return !tail.arrivals[key].IsZero()
+		})
+		if len(reveals) != 0 {
+			followAnim = nil
+		}
+		if historyVisual != nil {
+			followAnim = nil
+			exitStart, exitEnd := -1, -1
+			flushExitRange := func() {
+				if exitStart >= 0 && exitEnd > exitStart {
+					reveals = append(reveals, ui.ListReveal{First: exitStart, End: exitEnd, Progress: historyPose.Height})
+				}
+				exitStart, exitEnd = -1, -1
+			}
+			collapsing := historyPose.Height < 1 || (!historyVisual.started.IsZero() && c.Now().Sub(historyVisual.started) >= conversationui.HistoryShatterDuration)
+			for i, d := range displayRows {
+				index := i + offset
+				if d.baseIndex != progressRow && historyVisual.rowExits(d.row, items) && historyPose.Height < 1 {
+					covered := false
+					for _, rv := range reveals {
+						if index >= rv.First && index < rv.End {
+							covered = true
+							break
+						}
+					}
+					if !covered {
+						if exitStart < 0 {
+							exitStart, exitEnd = index, index+1
+						} else if index == exitEnd {
+							exitEnd = index + 1
+						} else {
+							flushExitRange()
+							exitStart, exitEnd = index, index+1
+						}
+					} else {
+						flushExitRange()
+					}
+				} else {
+					flushExitRange()
+				}
+				if d.kind == mobileRowNormal && d.row.Footer == "" && historyVisual.input.Restart {
+					id := items[d.row.First].ID
+					if id == historyVisual.preview.ID && historyVisual.placed {
+						if !historyVisual.bound {
+							if reduceMotion || collapsing {
+								state.KeepRowWithinContent(index, historyVisual.y)
+								historyVisual.bounded = true
+							} else {
+								state.KeepRow(index, historyVisual.y)
+							}
+							historyVisual.bound = true
+						} else if collapsing && !historyVisual.bounded {
+							state.KeepRowWithinContent(index, historyVisual.y)
+							historyVisual.bounded = true
+						}
+					}
+					if id == "input:"+historyVisual.input.OperationID && !historyVisual.handedOff {
+						if historyVisual.placed {
+							state.AnchorRow(index, historyVisual.y)
+						}
+						historyVisual.handedOff = true
+					}
+				}
+			}
+			flushExitRange()
+			if historyVisual.hasNewTurn(detail) {
+				a.historyRequest(a.model.WorkKey(sid, "")).visual = nil
+			}
+		}
+		if sendMotion != nil && sendMotion.started && sendMotion.progress < 1 {
+			followAnim = nil
+		}
+		slices.SortFunc(reveals, func(a, b ui.ListReveal) int { return a.First - b.First })
+		state.SetReveals(reveals)
+		state.SetFollowAnimation(followAnim)
+		if jump := a.forkMotionTarget; jump.session != "" && jump.turn != "" && jump.session == sid && jump.thread == session.ThreadID {
+			for i, row := range transcript {
+				if row.Footer == jump.turn && row.Receipt.BeforeInput == "" {
+					state.ScrollToEndFromRow(baseToDisplay[i]+offset, jump.y, mobilePositionMotion())
+					a.forkMotionTarget = mobileForkPosition{}
+					break
+				}
+			}
+		}
+		var startGap float32
+		if preview == nil {
+			// Leave room below the header in addition to the half-row gap.
+			startGap = 4 + transcriptItemGap/2
+		}
+		timeline.applyPendingToolReveal(state, displayRows, offset, startGap, newer)
+		endGap := float32(2)
+		if draft != nil || initial.key != "" {
+			endGap = 8
+		}
+		var userEditSource domain.Session
+		userEditBase := false
+		if historyActions {
+			userEditSource = a.sessionByID(sid)
+			userEditBase = !userEditSource.Archived && a.historyActionAvailable(userEditSource) &&
+				a.model.SessionReadiness(userEditSource).Capabilities.Restart &&
+				a.model.HistoryActions[sid].OperationID == "" && !detachedEdit
+		}
+		listItems := make([]mobileTranscriptItem, rows)
+		rowHash := make(map[string]uint64, rows)
+		rowIndex := make(map[string]int, rows)
+		var footerStatus string
+		var footerLive bool
+		var hasFooterProgress bool
+		for i := 0; i < rows; i++ {
+			rk := fmt.Sprintf("%T:%v", rowKeyAt(i), rowKeyAt(i))
+			listItems[i] = mobileTranscriptItem{key: rk}
+			rowIndex[rk] = i
+			rh := fnv.New64a()
+			mWriteBool(rh, reduceMotion)
+			mWriteFloat32(rh, textScale)
+			if find != nil && find.run.mark != nil {
+				mWriteStr(rh, find.run.term)
+				mWriteInt(rh, find.run.current)
+				mWriteStr(rh, find.run.mark.item)
+			}
+			if i < offset || i-offset >= len(displayRows) {
+				mWriteBool(rh, older)
+				mWriteBool(rh, newer)
+				mWriteBool(rh, detail.History != nil && detail.History.Invalidated)
+				if rd := a.model.HistoryReads[sid]; rd != nil {
+					mWriteBool(rh, rd.Pending)
+					mWriteStr(rh, rd.Error)
+				}
+			} else {
+				d := displayRows[i-offset]
+				entry := d.row
+				mWriteInt(rh, int(d.kind))
+				mWriteInt(rh, d.groupPos)
+				mWriteInt(rh, d.groupLen)
+				mWriteBool(rh, d.outside)
+				mWriteBool(rh, d.keepStatus)
+				mWriteBool(rh, d.hasOutgoing)
+				mWriteFloat32(rh, d.reveal)
+				mWriteFloat32(rh, d.outgoingSlot)
+				mWriteFloat32(rh, d.morphP)
+				mWriteBool(rh, d.group.Open)
+				mWriteBool(rh, d.group.Live)
+				mWriteInt(rh, d.group.Count)
+				mWriteStr(rh, d.group.Key)
+				mWriteStr(rh, entry.Footer)
+				if historyVisual != nil && historyVisual.rowExits(entry, items) {
+					mWriteUint64(rh, frameSeq)
+				}
+				if d.kind == mobileRowToolHeading || d.kind == mobileRowToolItem || d.kind == mobileRowToolStatus {
+					if d.kind == mobileRowToolHeading || d.kind == mobileRowToolStatus {
+						mWriteStr(rh, workCaption)
+						mWriteBool(rh, toolsShowProgress)
+						mWriteBool(rh, presentConnected)
+						mWriteBool(rh, stop != nil && stop.pending())
+						mWriteBool(rh, timeline.toolStop != nil)
+						if d.morph != nil || d.reveal < 1 || d.hasOutgoing || d.group.Live || timeline.toolStop != nil || len(timeline.handoffs) > 0 || timeline.handoff != nil || steer.active(c.Now()) {
+							mWriteUint64(rh, frameSeq)
+						}
+					} else {
+						it := items[d.itemIndex]
+						mWriteStr(rh, it.ID)
+						mWriteStr(rh, it.Status)
+						mWriteStr(rh, it.Name)
+						mWriteStr(rh, it.Text)
+						mWriteBool(rh, it.Final)
+						mWriteInt(rh, len(it.Parts))
+						mWriteInt(rh, len(it.Files))
+						mWriteBool(rh, d.group.Live && it.ID == liveCompaction)
+						if _, arriving := rowArrival[d.group.Key]; arriving {
+							mWriteUint64(rh, frameSeq)
+						}
+					}
+				} else if entry.Footer != "" {
+					turn := turns[entry.Footer]
+					mWriteStr(rh, string(turn.Status))
+					mWriteStr(rh, turn.Error)
+					mWriteStr(rh, turn.StopReason)
+					mWriteBool(rh, turn.DurationMS != nil)
+					mWriteBool(rh, d.baseIndex == progressRow)
+					mWriteBool(rh, workLive)
+					mWriteBool(rh, presentConnected)
+					mWriteBool(rh, toolsShowProgress)
+					mWriteBool(rh, stop != nil && stop.pending())
+					mWriteBool(rh, !presentConnected && submissionCaption == "")
+					if d.baseIndex == progressRow {
+						status, start, live := a.liveTurnStatus(sid, turn, detail.Requests, items, presentConnected)
+						if live && workCaption != "" {
+							status = workCaption
+						}
+						if submissionCaption != "" {
+							status, live = submissionCaption, submissionCaption == "进行中"
+						}
+						footerStatus = status
+						footerLive = live
+						hasFooterProgress = true
+						mWriteBool(rh, start != nil && !start.IsZero())
+					} else {
+						mWriteStr(rh, workCaption)
+						mWriteStr(rh, submissionCaption)
+					}
+					mWriteBool(rh, turn.Status == domain.ExecutionCompleted && tail.holdReceipt(turn.ID, ""))
+					turnFooterKey := "turn-footer:" + entry.Footer
+					if d.baseIndex == foldedHandoffFooter || timeline.toolStop != nil || timeline.handoff != nil || timeline.handoffs[turnFooterKey] != nil || (steer.active(c.Now()) && (steer.toolOnly || entry.Receipt.BeforeInput == steer.insertion)) {
+						mWriteUint64(rh, frameSeq)
+					}
+				} else {
+					it := items[entry.First]
+					isReasoningWithBody := domain.ReasoningSummary(it) && (it.Text != "" || len(it.Parts) != 0 || len(it.Files) != 0 || it.Truncated)
+					// The mounted Markdown stream observes text and completion together.
+					// Retain its visible prefix and fade clock through turn completion.
+					turn, hasTurn := turns[it.TurnID]
+					streamedBody := it.Kind == "assistant" && hasTurn && turn.Status != domain.ExecutionInterrupted &&
+						it.PlanProposal == nil && len(it.Questions) == 0 && it.ID != warningItem && find == nil && preview == nil
+					asyncInFlight := it.Kind == "user" && it.ReplyTo != "" && a.asyncAnswers.InFlight(it.ID, c.Now(), reduceMotion)
+					mWriteStr(rh, it.ID)
+					mWriteStr(rh, it.Kind)
+					if asyncInFlight {
+						mWriteBool(rh, it.Status == "failed")
+						mWriteBool(rh, true)
+					} else if !isReasoningWithBody && !streamedBody {
+						mWriteStr(rh, it.Status)
+					}
+					mWriteStr(rh, it.Name)
+					mWriteStr(rh, it.Presentation)
+					if !isReasoningWithBody && !streamedBody {
+						mWriteBool(rh, it.Final)
+					}
+					mWriteBool(rh, isReasoningWithBody)
+					mWriteBool(rh, it.Truncated)
+					mWriteInt(rh, len(it.Parts))
+					mWriteInt(rh, len(it.Files))
+					mWriteInt(rh, len(it.Attachments))
+					mWriteInt(rh, len(it.Questions))
+					if !asyncInFlight {
+						mWriteBool(rh, it.SentAt != nil)
+					}
+					if it.Kind != "assistant" && !isReasoningWithBody {
+						mWriteStr(rh, it.Text)
+					} else if it.Kind == "assistant" {
+						mWriteBool(rh, it.Text != "")
+						if it.ID == warningItem {
+							mWriteStr(rh, it.Text)
+						}
+						if _, trailing, hasInPlace := a.splitMobileArtideckBlocks(it.Text, it.Final); hasInPlace || len(trailing) > 0 {
+							mWriteInt(rh, len(trailing))
+							mWriteBool(rh, hasInPlace)
+							if hasInPlace {
+								mWriteBool(rh, it.Final)
+							}
+						}
+					}
+					if it.Kind == "user" {
+						mWriteBool(rh, userEditBase)
+						mWriteBool(rh, a.model.HistoryEdits[sid].ItemID == it.ID)
+						mWriteBool(rh, historyVisual != nil && historyVisual.input.Restart && it.ID == historyVisual.preview.ID)
+						if sendMotion != nil && (sendMotion.operation != "" || len(sendMotion.previous) > 0) {
+							mWriteFloat32(rh, sendMotion.actionsOpacity(it.ID))
+						}
+					}
+					if domain.ReasoningSummary(it) && !isReasoningWithBody {
+						mWriteBool(rh, it.ID == liveReasoning)
+						if it.ID != liveReasoning {
+							mWriteStr(rh, workCaption)
+						}
+						if fh := timeline.handoffs[it.ID]; fh != nil && fh.FromLabel() != "" && fh.FromLabel() != workCaption {
+							mWriteUint64(rh, frameSeq)
+						}
+					}
+					if it.Presentation == "compaction" {
+						mWriteStr(rh, liveCompaction)
+						mWriteBool(rh, presentConnected)
+						mWriteStr(rh, workCaption)
+						if liveCompaction != "" || timeline.handoffs[compaction.rowKey(it.ID)] != nil || timeline.handoffs[it.ID] != nil || !it.Final {
+							mWriteUint64(rh, frameSeq)
+						}
+					}
+					if it.Kind == "request" {
+						if _, arriving := rowArrival[rowKeyAt(i)]; arriving {
+							mWriteUint64(rh, frameSeq)
+						}
+					}
+				}
+			}
+			rowHash[rk] = rh.Sum64()
+		}
+		state.SetRowKey(rowKeyAt)
+
+		latestShow := interactive && find == nil && (newer || !state.AtEnd() && !wasFollowingEnd) &&
+			a.model.HistoryEdits[sid].ItemID == "" && historyVisual == nil
+		latestCaption := workCaption
+		if !workLive {
+			latestCaption = "最新消息"
+		}
+		latestPhase := timeline.indicatorState.ResolvePhase(workTurn.ID, workStart, liveSweepStart)
+
+		return &mobileTranscriptSnap{
+			mode:                mobileTranscriptReady,
+			session:             session,
+			detail:              detail,
+			warningItem:         warningItem,
+			detachedEdit:        detachedEdit,
+			stop:                stop,
+			timeline:            timeline,
+			compaction:          compaction,
+			older:               older,
+			newer:               newer,
+			recovering:          recovering,
+			emerging:            emerging,
+			reduceMotion:        reduceMotion,
+			historyVisual:       historyVisual,
+			historyPose:         historyPose,
+			presentConnected:    presentConnected,
+			items:               items,
+			transcript:          transcript,
+			groups:              groups,
+			liveCompaction:      liveCompaction,
+			questionStatuses:    questionStatuses,
+			submissionCaption:   submissionCaption,
+			turns:               turns,
+			workTurn:            workTurn,
+			workCaption:         workCaption,
+			workStart:           workStart,
+			workLive:            workLive,
+			toolsShowProgress:   toolsShowProgress,
+			liveReasoning:       liveReasoning,
+			liveSweepStart:      liveSweepStart,
+			progressRow:         progressRow,
+			offset:              offset,
+			target:              target,
+			reveal:              reveal,
+			displayRows:         displayRows,
+			baseToDisplay:       baseToDisplay,
+			sendMotion:          sendMotion,
+			skipAnchor:          skipAnchor,
+			rowKeyAt:            rowKeyAt,
+			rowArrival:          rowArrival,
+			foldedHandoffFooter: foldedHandoffFooter,
+			foldedHandoffRem:    foldedHandoffRemaining,
+			followEnd:           followEnd,
+			wasFollowingEnd:     wasFollowingEnd,
+			animateArrivals:     animateArrivals,
+			canAnimate:          canAnimate,
+			canReadReply:        canReadReply,
+			lastReply:           lastReply,
+			startGap:            startGap,
+			endGap:              endGap,
+			userEditSource:      userEditSource,
+			userEditBase:        userEditBase,
+			listItems:           listItems,
+			rowHash:             rowHash,
+			rowIndex:            rowIndex,
+			listBounds:          listBounds,
+			current:             current,
+			latestShow:          latestShow,
+			latestCaption:       latestCaption,
+			latestStart:         workStart,
+			latestLive:          workLive,
+			latestPhase:         latestPhase,
+			historyNeedsFrame:   historyNeedsFrame || answerMotion,
+			footerStatus:        footerStatus,
+			footerLive:          footerLive,
+			hasFooterProgress:   hasFooterProgress,
+		}
+	}
+
+	snapMemo := ui.NewMemoFunc(computeSnap, func(a, b *mobileTranscriptSnap) bool { return false })
+	historyNeedsFrameMemo := ui.NewMemo(func() bool {
+		return snapMemo.Get().historyNeedsFrame
+	})
+	ui.Effect(func() {
+		if historyNeedsFrameMemo.Get() {
+			ui.OnFrame(func(ui.Frame) bool {
+				a.bump(a.transcriptRev(sid))
+				return true
+			})
+		}
+	})
+	workCaptionMemo := ui.NewMemo(func() string {
+		s := snapMemo.Get()
+		if s.workLive {
+			return s.workCaption
+		}
+		return ""
+	})
+	footerStatusMemo := ui.NewMemo(func() string {
+		s := snapMemo.Get()
+		if s.hasFooterProgress {
+			return s.footerStatus
+		}
+		return ""
+	})
+	footerLiveMemo := ui.NewMemo(func() bool {
+		s := snapMemo.Get()
+		return s.footerLive
+	})
+
+	ui.DynamicOn(func() mobileTranscriptMode { return snapMemo.Get().mode }, func(mode mobileTranscriptMode) {
+		switch mode {
+		case mobileTranscriptJump:
+			ui.Dynamic(func() {
+				snap := snapMemo.Get()
+				mobileContent(contentMaxWidth).Key("history-jump-status").Style(style.Grow(1), style.Padding(pageInset)).Children(func() {
+					if snap.jumpErr == "" {
+						mobileMessage("正在定位消息…")
+						return
+					}
+					mobileMessage(snap.jumpErr)
+					action("打开最新消息", func() {
+						a.historyJump = transcriptJump{}
+						if a.controller != nil {
+							a.controller.Select(sid)
+						}
+						a.refresh()
+					}).Style(style.AlignSelf(style.Start), style.Padding(0, 0, 0, 0))
+				})
+			})
+		case mobileTranscriptEntryLoading:
+			loading := ui.Column().Key("session-entry:"+viewKey+":loading").Style(style.Grow(1), mobileFeedbackFade(120*time.Millisecond))
+			loading.Children(func() {
+				ui.Dynamic(func() {
+					snap := snapMemo.Get()
+					if !a.model.Connected {
+						caption, problem, retry := a.disconnectedSessionLoadingState(loading)
+						mobileSessionLoading(caption, problem, false, retry)
+					} else if read := a.model.HistoryReads[sid]; !snap.recovering && read != nil && read.Error != "" {
+						mobileSessionLoading("", "无法读取会话历史", false, func() {
+							if a.controller != nil {
+								a.controller.Select(sid)
+							}
+						})
+					} else {
+						mobileSessionLoading("正在读取会话", "", true, nil)
+					}
+				})
+			})
+		case mobileTranscriptEmpty:
+			emptyFrame := ui.Column().Key("session-entry:"+viewKey+":empty").Style(style.Grow(1), style.Basis(0), style.MinHeight(0))
+			emptyFrame.Children(func() {
+				ui.Dynamic(func() {
+					snap := snapMemo.Get()
+					if preview != nil {
+						label("暂无会话记录", controlTextSize, p.secondary).Style(style.Padding(4, pageInset, transcriptItemGap)).Role(ui.RoleStatus).
+							DrawOver(func(_ *ui.Painter, r ui.Rect) { preview.fitHeight((r.Y + r.H) * ui.Untrack(c.Zoom)) })
+						return
+					}
+					read := a.model.HistoryReads[sid]
+					if !snap.recovering && read != nil && read.Error != "" {
+						var retry func()
+						if a.controller != nil && a.model.Connected {
+							if interactive {
+								retry = func() { a.controller.Select(sid) }
+							} else if historyActions && a.model.WorkerMinor >= 37 {
+								retry = func() {
+									a.beginTranscriptHistory(sid, domain.SessionDetail{Session: snap.session}, domain.HistoryQuery{}, parent, snap.current, nil)
+								}
+							}
+						}
+						mobileSessionLoading("", "无法读取会话历史", false, retry)
+					} else if !snap.detail.HasLoadedHistory() && (!a.preview || read != nil && read.Pending) && a.model.Connected {
+						mobileSessionLoading("正在读取会话", "", true, nil)
+					}
+				})
+			})
+		case mobileTranscriptReady:
+			initSnap := snapMemo.Peek()
+			frame := ui.Column().Key("session-entry:"+viewKey+":transcript").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0))
+			if rt.emergingFade {
+				emergingAnim := ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true}
+				rt.emergingAnim = ui.NewAnimated(0, emergingAnim)
+				rt.emergingAnim.Animate(1, emergingAnim)
+				frame.Style(ui.LiveOpacity(rt.emergingAnim.Get))
+				ui.Watch(rt.emergingAnim.Settled, func(settled, _ bool) {
+					if settled {
+						rt.emergingFade = false
+					}
+				})
+			}
+			frame.Children(func() {
+				listItemsFn := func() []mobileTranscriptItem {
+					return snapMemo.Get().listItems
+				}
+				listEl := ui.List(listItemsFn, func(it mobileTranscriptItem) string { return it.key }, func(it mobileTranscriptItem, _ ui.ListRow) {
+					rk := it.key
+					ui.DynamicOn(func() uint64 {
+						return snapMemo.Get().rowHash[rk]
+					}, func(_ uint64) {
+						snap := snapMemo.Peek()
+						index, ok := snap.rowIndex[rk]
+						if !ok {
+							return
+						}
+						session := snap.session
+						detail := snap.detail
+						warningItem := snap.warningItem
+						stop := snap.stop
+						timeline := snap.timeline
+						compaction := snap.compaction
+						newer := snap.newer
+						reduceMotion := snap.reduceMotion
+						historyVisual := snap.historyVisual
+						historyPose := snap.historyPose
+						presentConnected := snap.presentConnected
+						items := snap.items
+						transcript := snap.transcript
+						liveCompaction := snap.liveCompaction
+						submissionCaption := snap.submissionCaption
+						turns := snap.turns
+						workTurn := snap.workTurn
+						workCaption := snap.workCaption
+						workStart := snap.workStart
+						toolsShowProgress := snap.toolsShowProgress
+						liveReasoning := snap.liveReasoning
+						liveSweepStart := snap.liveSweepStart
+						progressRow := snap.progressRow
+						offset := snap.offset
+						target := snap.target
+						reveal := snap.reveal
+						displayRows := snap.displayRows
+						sendMotion := snap.sendMotion
+						rowKeyAt := snap.rowKeyAt
+						rowArrival := snap.rowArrival
+						foldedHandoffFooter := snap.foldedHandoffFooter
+						foldedHandoffRemaining := snap.foldedHandoffRem
+						animateArrivals := snap.animateArrivals
+						canAnimate := snap.canAnimate
+						canReadReply := snap.canReadReply
+						lastReply := snap.lastReply
+						readVisit := &rt.readVisit
+						startGap := snap.startGap
+						userEditSource := snap.userEditSource
+						userEditBase := snap.userEditBase
+						listBounds := snap.listBounds
+						current := snap.current
+						if index < offset {
+							a.transcriptHistoryControl(parent, detail, prefetch, transcriptOlder, current)
+							return
+						}
+						displayIdx := index - offset
+						if displayIdx == len(displayRows) {
+							a.transcriptHistoryControl(parent, detail, prefetch, transcriptNewer, current)
+							return
+						}
+						d := displayRows[displayIdx]
+						entry := d.row
+						baseIdx := d.baseIndex
+						atEnd := !newer && displayIdx+1 == len(displayRows)
+						previewTail := preview != nil && atEnd
+						if d.kind == mobileRowToolGap {
+							ui.Box().Key(rowKeyAt(index)).Style(style.Width(style.Fill), style.Height(transcriptTurnGap-transcriptItemGap)).PassThrough(true)
+							return
+						}
+						if d.kind == mobileRowToolHeading || d.kind == mobileRowToolItem || d.kind == mobileRowToolStatus {
+							lastInGroup := displayIdx+1 >= len(displayRows) || displayRows[displayIdx+1].baseIndex != baseIdx || displayRows[displayIdx+1].kind == mobileRowToolGap
+							groupBottom := float32(transcriptItemGap / 2)
+							if previewTail {
+								groupBottom = transcriptItemGap
+							}
+							closingStatusMorph := d.morph != nil && d.morph.keepStatus && !d.group.Open && d.morphP > 0
+							var topPad, bottomPad float32
+							switch d.kind {
+							case mobileRowToolHeading:
+								topPad = transcriptItemGap / 2
+								if closingStatusMorph {
+									bottomPad = d.morph.closingHeadingBottom(c.Now())
+								} else if lastInGroup {
+									bottomPad = groupBottom
+								} else {
+									bottomPad = transcriptItemGap / 2
+								}
+							case mobileRowToolItem:
+								if !closingStatusMorph {
+									if d.groupPos == 0 {
+										topPad = mobileToolRowGap - transcriptItemGap/2
+									}
+									if lastInGroup {
+										bottomPad = groupBottom
+									}
+								}
+							case mobileRowToolStatus:
+								if closingStatusMorph {
+									topPad = d.morph.closingStatusTop(c.Now())
+								} else if d.outside {
+									start := float32(transcriptItemGap - transcriptItemGap/2)
+									target := float32(0)
+									if d.groupLen == 0 {
+										target = mobileToolRowGap - transcriptItemGap/2
+									}
+									topPad = start + (target-start)*d.reveal
+								} else if arrivalP, arriving := rowArrival[d.group.Key]; arriving && d.keepStatus {
+									start := float32(transcriptItemGap / 2)
+									target := float32(0)
+									if d.groupLen == 0 {
+										target = mobileToolRowGap - transcriptItemGap/2
+									}
+									topPad = start + (target-start)*arrivalP
+								} else if d.groupLen == 0 {
+									topPad = mobileToolRowGap - transcriptItemGap/2
+								}
+								if lastInGroup {
+									bottomPad = groupBottom
+								}
+								if d.hasOutgoing {
+									topPad *= d.outgoingSlot
+									bottomPad *= d.outgoingSlot
+								}
+							}
+							content := mobileContent(contentMaxWidth).Key(rowKeyAt(index)).Style(style.Padding(topPad, pageInset, bottomPad))
+							if d.kind == mobileRowToolHeading {
+								groupKey := d.group.Key
+								pad := topPad
+								content.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+									rowBounds[groupKey] = ui.Rect{X: r.X, Y: r.Y + pad, W: r.W, H: r.H - pad}
+								})
+							} else if d.kind == mobileRowToolStatus {
+								statusKey := transcriptToolStatusKey(d.group.Key)
+								pad := topPad
+								content.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+									rowBounds[statusKey] = ui.Rect{X: r.X, Y: r.Y + pad, W: r.W, H: r.H - pad}
+								})
+							}
+							if arrivalP, arriving := rowArrival[d.group.Key]; arriving {
+								if d.kind == mobileRowToolHeading || d.kind == mobileRowToolItem {
+									content.Style(ui.LiveOpacity(arrivalP))
+									if d.kind == mobileRowToolItem && !reduceMotion {
+										content.Style(style.Y(-4 * (1 - arrivalP)))
+									}
+								}
+							}
+							if historyVisual != nil && historyVisual.rowExits(entry, items) {
+								keyID := d.group.Key
+								if d.kind == mobileRowToolItem {
+									keyID = items[d.itemIndex].ID
+								}
+								historyVisual.paint(content, keyID, historyPose)
+							}
+							if previewTail {
+								preview.fitTail(content)
+							}
+							content.Children(func() {
+								var decorate func(domain.Item) *markdown.RangeDecoration
+								if find != nil && find.run.mark != nil {
+									decorate = func(item domain.Item) *markdown.RangeDecoration {
+										return find.decoration(item, state, content.Bounds)
+									}
+								}
+								switch d.kind {
+								case mobileRowToolHeading:
+									a.toolGroupHeading(d, timeline, state, dock, index, startGap, workCaption, workStart, toolsShowProgress)
+								case mobileRowToolItem:
+									a.toolGroupItem(parent, session, items[d.itemIndex], d, lastInGroup, timeline, state, index, topPad, liveCompaction, target, reveal, func(id string) bool { return tail.reasoningFresh[id] }, decorate)
+								case mobileRowToolStatus:
+									a.toolGroupStatus(d, timeline)
+								}
+							})
+							return
+						}
+						if entry.Footer != "" {
+							rowKey := rowKeyAt(index)
+							if baseIdx == foldedHandoffFooter {
+								if foldedHandoffRemaining <= 0 {
+									ui.Column().Key(rowKey).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.Height(0)).Hidden(true)
+									return
+								}
+								statusFont := mobileStatusFont(mobileToolTextSize)
+								baseHeight := mobileStatusLineHeight(statusFont) + transcriptItemGap
+								shell := ui.Column().Key(rowKey).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.Height(baseHeight*foldedHandoffRemaining), style.Opacity(foldedHandoffRemaining))
+								shell.Children(func() {
+									mobileContent(contentMaxWidth).Style(style.Padding(transcriptItemGap/2, pageInset, transcriptItemGap/2)).Children(func() {
+										turn := turns[entry.Footer]
+										_, start, live := a.liveTurnStatus(sid, turn, detail.Requests, items, presentConnected)
+										status := timeline.prevFooterCaption
+										if status == "" {
+											status = "进行中"
+										}
+										mobileReplyProgress(status, start, nil, live, liveSweepStart)
+									})
+								})
+								return
+							}
+							turn := turns[entry.Footer]
+							receipt := entry.Receipt
+							intermediate := receipt.BeforeInput != ""
+							hold := !intermediate && turn.Status == domain.ExecutionCompleted && tail.holdReceipt(turn.ID, "")
+							settled := baseIdx != progressRow && !hold && (intermediate || !turn.Status.Active() && turn.Status != domain.ExecutionInterrupted)
+							bottom := float32(transcriptItemGap / 2)
+							if previewTail {
+								bottom = transcriptItemGap
+							} else if baseIdx != progressRow && (receipt.BeforeInput != "" || baseIdx+1 < len(transcript) && transcript[baseIdx+1].Footer == "" && items[transcript[baseIdx+1].First].Kind == "user") {
+								bottom = transcriptTurnGap - transcriptItemGap/2
+							}
+							footerKey := rowKey
+							if settled {
+								footerKey = fmt.Sprintf("%v:settled-footer", rowKey)
+							}
+							fadeStyle := style.Of()
+							if settled && canAnimate {
+								if delay := sendMotion.replyFooterDelay(receipt.BeforeInput); delay > 0 {
+									// Give the expanding row room to paint its full status line.
+									fadeStyle = style.Of(
+										style.Enter(style.Opacity(0)),
+										style.Exit(style.Opacity(0)),
+										ui.Animate(&ui.Transition{
+											Animation: ui.Animation{Duration: mobileReplyFade, Delay: delay, Ease: ui.EaseOut},
+											Opacity:   true,
+											ExitDelay: -1,
+										}),
+									)
+								} else {
+									fadeStyle = mobileFeedbackFade(mobileReplyFade)
+								}
+							}
+							footer := mobileContent(contentMaxWidth).Key(footerKey).Style(style.Padding(transcriptItemGap/2, pageInset, bottom), fadeStyle)
+							if previewTail {
+								preview.fitTail(footer)
+							}
+							if historyVisual != nil && baseIdx != progressRow && historyVisual.rowExits(entry, items) {
+								historyVisual.paint(footer, entry.Footer, historyPose)
+							}
+
+							if !intermediate && canReadReply && !hold {
+								a.observeReadCompletion(footer, state, session, turn, readVisit)
+							}
+							footer.Children(func() {
+								if baseIdx == progressRow {
+									runAnim := ui.Transition{
+										Animation: ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut},
+										Opacity:   true,
+									}
+									enterAttr := style.Of()
+									if canAnimate && !steer.toolOnly && timeline.handoff == nil {
+										if motion := sendMotion.motionFor(entry.Receipt.AfterInput); motion != nil && motion.steer {
+											if delay := sendMotion.replyFooterDelay(entry.Receipt.AfterInput); delay > 0 {
+												enterAttr = style.Enter(style.Opacity(0))
+												runAnim.Animation.Delay = delay
+												runAnim.ExitDelay = -1
+											}
+										}
+									}
+									turnFooterKey := "turn-footer:" + workTurn.ID
+									running := ui.Column().Key("running-footer").Style(
+										style.Width(style.Fill),
+										enterAttr,
+										style.Exit(style.Opacity(0)),
+										ui.Animate(&runAnim),
+									).DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
+										if animateArrivals && bounds.H > 0 {
+											steer.observeRunning(entry)
+										}
+										if bounds.H > 0 {
+											rowBounds[turnFooterKey] = bounds
+										}
+									})
+									fh, fhU := timeline.activeIndicatorHandoff(turnFooterKey)
+									var glideOriginY, glideOriginScrollY, glideOriginX float32
+									var glideFromLabel string
+									var glideU float32 = 1
+									if steer.toolOnly && steer.active(c.Now()) {
+										statusFont := mobileStatusFont(mobileToolTextSize)
+										p := steer.progress()
+										running.Style(style.Height(mobileStatusLineHeight(statusFont) * p))
+										glideU = p
+										if steer.tool != nil {
+											glideOriginY = steer.tool.originY
+											glideOriginScrollY = steer.tool.originScrollY
+											glideFromLabel = steer.tool.phase
+										} else if steer.reasoning != nil {
+											glideOriginY = steer.reasoning.originY
+											glideOriginScrollY = steer.reasoning.originScrollY
+											glideFromLabel = steer.reasoning.phase
+										}
+									} else if timeline.handoff != nil && timeline.handoff.Turn == workTurn.ID {
+										glideU = timeline.handoff.Fraction(c.Now())
+										glideOriginY = timeline.handoff.OriginY
+										glideOriginScrollY = timeline.handoff.OriginScrollY
+										glideOriginX = timeline.handoff.OriginX
+										glideFromLabel = timeline.handoff.Label
+									} else if fh != nil && fh.Glide != nil && fh.Glide.OriginY > 0 {
+										if gu := fh.GlideFraction(c.Now(), reduceMotion); gu < 1 {
+											glideU = gu
+											glideOriginY = fh.Glide.OriginY
+											glideOriginScrollY = fh.Glide.OriginScrollY
+											glideOriginX = fh.Glide.OriginX
+											glideFromLabel = fh.FromLabel()
+											// Match macOS view.go: expand footer height smoothly from 0 -> lineHeight
+											// in lockstep with the downward compaction/reasoning glide.
+											statusFont := mobileStatusFont(mobileToolTextSize)
+											lineH := mobileStatusLineHeight(statusFont)
+											height := lineH * ui.EaseOut(gu)
+											running.Style(style.MinHeight(0), style.Height(height))
+										}
+									}
+									running.Children(func() {
+										if !presentConnected && submissionCaption == "" {
+											a.disconnectedReplyProgress()
+											return
+										}
+										status, start, live := a.liveTurnStatus(sid, turn, detail.Requests, items, presentConnected)
+										sweeping := live
+										if live && workCaption != "" {
+											status = workCaption
+										}
+										if submissionCaption != "" {
+											status, live = submissionCaption, submissionCaption == "进行中"
+											sweeping = presentConnected
+										}
+										timeline.prevFooterCaption = status
+										mobileTranscriptProgressWithGlide(state, timeline, status, start, liveSweepStart, live, sweeping, turnFooterKey, fh, fhU, glideOriginY, glideOriginScrollY, glideOriginX, glideFromLabel, glideU, footerStatusMemo.Get, footerLiveMemo.Get)
+									})
+									return
+								}
+								if intermediate {
+									a.replyFooter(parent, sid, turn, receipt, historyActions, "", previewTail)
+									return
+								}
+								if turn.StopReason == "" && a.toolStopFooter(parent, sid, turn, receipt, historyActions, previewTail, stop, timeline.toolStop) {
+									return
+								}
+								a.turnReceipt(parent, sid, turn, receipt, detail.Requests, items,
+									historyActions, hold, toolsShowProgress && turn.ID == workTurn.ID, previewTail, workCaption, liveSweepStart, presentConnected)
+							})
+							return
+						}
+						first, end := entry.First, entry.End
+						item := items[first]
+						rowKey := rowKeyAt(index)
+						bottom := float32(transcriptItemGap / 2)
+						if previewTail {
+							bottom = transcriptItemGap
+						} else if end < len(items) && items[end].Kind == "user" && item.Kind != "user" &&
+							baseIdx+1 < len(transcript) && transcript[baseIdx+1].Footer == "" {
+							bottom = transcriptTurnGap - transcriptItemGap/2
+						}
+						content := mobileContent(contentMaxWidth).Key(rowKey).Style(style.Padding(transcriptItemGap/2, pageInset, bottom))
+						if item.Presentation == "compaction" || domain.ReasoningSummary(item) {
+							boundKey := any(item.ID)
+							if item.Presentation == "compaction" {
+								boundKey = compaction.rowKey(item.ID)
+							}
+							const pad = float32(transcriptItemGap) / 2
+							content.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+								rowBounds[boundKey] = ui.Rect{X: r.X, Y: r.Y + pad, W: r.W, H: r.H - pad}
+							})
+						}
+						var historyRow ui.Element
+						if historyActions && item.Kind == "user" {
+							content.Ref(&historyRow)
+						}
+						if historyVisual != nil {
+							if historyVisual.rowExits(entry, items) {
+								historyVisual.paint(content, item.ID, historyPose)
+							} else if historyVisual.bound && item.ID == historyVisual.preview.ID {
+								content.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+									if viewport := listBounds(); viewport.H > 0 && r.H > 0 {
+										historyVisual.y = r.Y - viewport.Y
+									}
+								})
+							}
+						}
+						if arrivalP, arriving := rowArrival[rowKey]; arriving && !reduceMotion && item.Kind == "request" {
+							content.Style(ui.LiveOpacity(.25+.75*arrivalP), style.Y(4*(1-arrivalP)))
+						}
+						if previewTail {
+							preview.fitTail(content)
+						}
+						content.Children(func() {
+							var decorate func(domain.Item) *markdown.RangeDecoration
+							if find != nil && find.run.mark != nil {
+								decorate = func(item domain.Item) *markdown.RangeDecoration {
+									return find.decoration(item, state, content.Bounds)
+								}
+							}
+							if item.Presentation == domain.GoalContinuationPresentation {
+								goalContinuation(item.Name)
+								return
+							}
+							if item.Presentation == domain.WorkContinuationPresentation {
+								if item.DelegationReport != nil && len(item.DelegationReport.Events) > 0 {
+									a.mobileDelegationReportRow(parent, sid, item, true, state, index)
+									return
+								}
+								workContinuation(item.Name)
+								return
+							}
+							if item.DelegationReport != nil && len(item.DelegationReport.Events) > 0 {
+								a.mobileDelegationReportRow(parent, sid, item, false, state, index)
+								return
+							}
+							if item.Presentation == "compaction" {
+								live := liveCompaction != "" && item.ID == liveCompaction
+								if action := compaction.action(session); presentConnected && action != nil && action.State.Active() && !item.Final &&
+									item.ID == "context-compaction:"+action.OperationID {
+									live = true
+								}
+								turn := turns[item.TurnID]
+								clockStart := workStart
+								if clockStart == nil || item.TurnID != workTurn.ID {
+									clockStart = turn.StartedAt
+								}
+								if clockStart == nil && live && !compaction.started.IsZero() {
+									startedCopy := compaction.started
+									clockStart = &startedCopy
+								}
+								compactionStopping := stop != nil && stop.pending() && stop.turn == item.TurnID
+								a.compactionRow(session, item, live, turn, clockStart, interactive, compaction, timeline, state, liveSweepStart, compactionStopping)
+								return
+							}
+							var mark *markdown.RangeDecoration
+							if decorate != nil {
+								mark = decorate(item)
+							}
+							switch item.Kind {
+							case "user", "command":
+								editing := item.Kind == "user" && historyActions && preview == nil && a.model.HistoryEdits[sid].ItemID == item.ID
+								restarting := historyVisual != nil && historyVisual.input.Restart && item.ID == historyVisual.input.ItemID
+								if editing && !restarting {
+									content.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+										viewport, dockBounds := listBounds(), rt.dockEl.Bounds()
+										if viewport.H > 0 && r.H > 0 {
+											req := a.historyRequest(a.model.WorkKey(sid, ""))
+											req.anchorY, req.hasAnchor = r.Y-viewport.Y, true
+										}
+										if viewport.H > 0 && dockBounds.H > 0 && rt.historyEditorFit != [2]float32{r.H, dockBounds.Y} {
+											rt.historyEditorFit = [2]float32{r.H, dockBounds.Y}
+											if overflow := r.Y + r.H - dockBounds.Y; overflow > 0 {
+												state.ScrollToRowWithinContent(index, max(8, r.Y-viewport.Y-overflow-8), mobilePositionMotion())
+												a.post(func() { a.bump(a.transcriptRev(sid)) })
+											}
+										}
+									})
+								}
+								render := func(morphing bool) {
+									if editing && !restarting && a.historyEditor(parent, session, item) {
+										return
+									}
+									runs := mobileclient.SentMessageRuns(item)
+									message := sentMessageText(runs)
+									if item.Kind == "command" && item.Presentation == "compact" {
+										message = "压缩上下文"
+										compactCommandChip(message)
+									} else {
+										if item.Kind == "command" && item.Name != "" {
+											message = item.Name
+										}
+										a.transcriptUserBubble(parent, session, item, runs, mark, sendMotion, morphing)
+									}
+									var edit func()
+									canEdit := false
+									if item.Kind == "user" && historyActions && !userEditSource.Archived {
+										source := userEditSource
+										canEdit = userEditBase && detail.EditItemRestriction(item, a.model.SessionReadiness(source).Capabilities) == ""
+										edit = func() {
+											if !a.visibleLinkSource(parent, source) || a.detachedHistoryEdit(sid).ItemID != "" {
+												return
+											}
+											if err := a.model.BeginSessionHistoryEdit(sid, item); err != nil {
+												a.model.Error = err.Error()
+											} else {
+												req := a.historyRequest(a.model.WorkKey(sid, ""))
+												bounds := historyRow.Bounds()
+												req.anchorY, req.hasAnchor = bounds.Y-listBounds().Y, bounds.H > 0
+												if req.hasAnchor {
+													state.KeepRowWithinContent(index, req.anchorY)
+												}
+												a.save()
+											}
+											a.refresh()
+										}
+									}
+									footerOpacity := sendMotion.actionsOpacity(item.ID)
+									var asyncOpacityFn func() float32
+									if preview == nil {
+										if op := a.asyncAnswers.ActionsOpacity(c, item); op < 1 {
+											alphaSig := ui.NewSignal(min(footerOpacity, op))
+											loop := ui.OnFrame(func(f ui.Frame) bool {
+												cur := min(footerOpacity, a.asyncAnswers.ActionsOpacity(c, item))
+												alphaSig.Set(cur)
+												if cur >= 1 {
+													return false
+												}
+												return a.asyncAnswers.InFlight(item.ID, f.Now, ui.Untrack(c.Preferences).ReduceMotion)
+											})
+											if !a.asyncAnswers.InFlight(item.ID, c.Now(), ui.Untrack(c.Preferences).ReduceMotion) {
+												loop.Stop()
+											}
+											ui.Watch(a.transcriptRev(sid).Get, func(_, _ uint64) {
+												cur := min(footerOpacity, a.asyncAnswers.ActionsOpacity(c, item))
+												alphaSig.Set(cur)
+												if cur < 1 && a.asyncAnswers.InFlight(item.ID, c.Now(), ui.Untrack(c.Preferences).ReduceMotion) {
+													loop.Start()
+												}
+											})
+											asyncOpacityFn = alphaSig.Get
+										}
+									}
+									userMessageFooterReactive(message, item.SentAt, item.Kind == "user" && item.Status == "failed", edit, canEdit && !restarting, previewTail, footerOpacity, asyncOpacityFn)
+								}
+								if preview != nil || item.Kind != "user" {
+									render(false)
+								} else {
+									mobileHistoryMessageHeight(editing, restarting, render, state)
+								}
+							case "assistant":
+								turn, hasTurn := turns[item.TurnID]
+								if item.PlanProposal != nil {
+									a.mobileProposedPlanCard(parent, session, item, interactive && preview == nil)
+								} else if len(item.Questions) != 0 {
+									if preamble := mobileAssistantQuestionPreamble(item); preamble != "" {
+										a.transcriptMarkdown(parent, session, preamble, float32(a.model.Preferences.ReplySize), mark)
+									}
+									a.asyncQuestionMessageReactive(parent, session, item, func(qid string) string {
+										return snapMemo.Get().questionStatuses[qid]
+									}, interactive && preview == nil, state)
+								} else if item.Text != "" {
+									reply := item
+									if item.ID == warningItem {
+										var regional bool
+										reply.Text, regional = conversationui.SplitRegionalAccessWarning(item)
+										if !regional {
+											reply.Text, _, _ = conversationui.SplitAntigravityQuotaWarning(a.model.Readiness.HarnessKind(session.HarnessID), item)
+										}
+									}
+									var embedDelta float32
+									var streamSig *mobileStreamItemSignals
+									blocks, trailingArtideck, hasInPlace := a.splitMobileArtideckBlocks(reply.Text, item.Final)
+									if !hasInPlace && reply.Text == item.Text {
+										streamSig = a.streamItemSigSeeded(mobileStreamItemKey(sid, item.ID), item.Text, item.Final)
+									}
+									// Keep the same container ("artideck-reply-blocks") and stable segment key ("md:0")
+									// from frame 1 so standalone link promotion never remounts preceding prose.
+									ui.Column().Key("artideck-reply-blocks").Style(style.Width(style.Fill), style.Gap(mobileArtideckReplyCardGap)).Children(func() {
+										if hasInPlace {
+											for bi, blk := range blocks {
+												if blk.Link != nil {
+													slotKey := item.ID + ":" + app.ArtideckLinkKey(*blk.Link)
+													a.mobileArtideckCard(parent, session, slotKey, *blk.Link)
+													continue
+												}
+												if bi == len(blocks)-1 {
+													seg := reply
+													seg.Text = blk.Markdown
+													a.drawTranscriptMarkdown(parent, session, float32(a.model.Preferences.ReplySize), mark, func(options *markdown.Options) {
+														tail.draw(seg, options, state, &embedDelta)
+													}, &embedDelta)
+												} else {
+													a.transcriptMarkdown(parent, session, blk.Markdown, float32(a.model.Preferences.ReplySize), mark)
+												}
+											}
+											return
+										}
+										a.drawTranscriptMarkdown(parent, session, float32(a.model.Preferences.ReplySize), mark, func(options *markdown.Options) {
+											tail.draw(reply, options, state, &embedDelta, streamSig)
+										}, &embedDelta)
+									})
+									if len(trailingArtideck) > 0 {
+										a.mobileArtideckTrailingCards(parent, session, item.ID, trailingArtideck)
+									}
+								}
+								a.contentParts(parent, session, item.Parts)
+								for _, attachment := range item.Attachments {
+									if parent == nil || attachment.InlineReference() {
+										continue
+									}
+									if imageAttachment(attachment) {
+										a.transcriptImageAttachment(parent, session, attachment, false)
+										continue
+									}
+									att := attachment
+									action(att.Name, func() {
+										a.openAttachment(parent, a.sessionByID(session.ID), att)
+									})
+								}
+								if item.Truncated {
+									label("内容过长，已截断显示", captionTextSize, p.secondary)
+								}
+								if item.Final && !hasTurn && (!session.Status.Active() || item.ID != lastReply.ID) {
+									// A reply from old history can have a message but no turn
+									// metadata. Its actions and unknown fields are still useful.
+									turn.ID = item.TurnID
+									ui.Column().Key("reply-footer").Style(style.Width(style.Fill), style.Margin(transcriptItemGap, 0, 0)).Children(func() {
+										if tail.holdReceipt(turn.ID, item.ID) {
+											mobileReplyProgress("正在回复", nil, nil, true)
+										} else {
+											receipt := mobileclient.ReplyReceipt{Reply: []string{item.Text}}
+											a.replyFooter(parent, sid, turn, receipt, historyActions, "", previewTail)
+										}
+									})
+								}
+							case "request":
+								if item.AutoApprovalReview != nil {
+									a.mobileAutoApprovalReviewCard(item)
+								} else {
+									a.requestSource(parent, sid, item, detail.Requests, historyActions, tail.receiptProgress(item.ID), nil, state)
+								}
+							case "request_result":
+								a.requestResult(parent, session, item, tail.receiptProgress(item.ID))
+							case "system":
+								if item.SystemNotice != nil {
+									a.mobileSystemNoticeItem(item)
+								} else if item.Text != "" {
+									label(item.Text, captionTextSize, p.secondary).Selectable()
+								}
+							case "activity", "reasoning":
+								if item.SystemNotice != nil {
+									a.mobileSystemNoticeItem(item)
+									break
+								}
+								if item.AutoApprovalReview != nil {
+									a.mobileAutoApprovalReviewCard(item)
+									break
+								}
+								if item.PlanProposal != nil {
+									a.mobileProposedPlanCard(parent, session, item, interactive && preview == nil)
+									break
+								}
+								if item.McpApp != nil {
+									a.mobileMcpAppSurfaceCard(item)
+									break
+								}
+								var body *bool
+								if target != "" || mark != nil {
+									body = timeline.bodies[item.ID]
+								}
+								if domain.ReasoningSummary(item) {
+									if steer.active(c.Now()) && steer.reasoning != nil && item.ID == steer.reasoning.groupKey {
+										statusFont := mobileStatusFont(mobileToolTextSize)
+										remaining := 1 - steer.progress()
+										outOp := steer.outgoingOpacity()
+										if steer.toolOnly {
+											outOp = 0
+										}
+										ui.Column().Key("steer-reasoning-out").Style(style.Width(style.Fill), style.Overflow(style.Clip), style.Height(mobileStatusLineHeight(statusFont)*remaining), style.Opacity(outOp)).Children(func() {
+											if outOp > 0 {
+												a.reasoningItem(parent, session, item, body, mark, true, steer.reasoning.phase, steer.reasoning.started, state, timeline, false)
+											}
+										})
+									} else {
+										itemLiveFn := func() (domain.Item, bool) {
+											cur := snapMemo.Get()
+											if curIdx, ok := cur.rowIndex[rk]; ok && curIdx >= cur.offset && curIdx-cur.offset < len(cur.displayRows) {
+												cd := cur.displayRows[curIdx-cur.offset]
+												if cd.kind == mobileRowNormal && cd.row.Footer == "" && cd.row.First < len(cur.items) {
+													ci := cur.items[cd.row.First]
+													if ci.ID == item.ID {
+														return ci, ci.ID == cur.liveReasoning
+													}
+												}
+											}
+											return item, item.ID == liveReasoning
+										}
+										a.reasoningItem(parent, session, item, body, mark, item.ID == liveReasoning, workCaption, workStart, state, timeline, tail.reasoningFresh[item.ID], workCaptionMemo.Get, itemLiveFn)
+									}
+								} else {
+									a.toolItem(parent, session, item, body, mark, false, state)
+								}
+							default:
+								if item.SystemNotice != nil {
+									a.mobileSystemNoticeItem(item)
+								} else if item.AutoApprovalReview != nil {
+									a.mobileAutoApprovalReviewCard(item)
+								} else if item.PlanProposal != nil {
+									a.mobileProposedPlanCard(parent, session, item, interactive && preview == nil)
+								} else if item.McpApp != nil {
+									a.mobileMcpAppSurfaceCard(item)
+								} else {
+									if item.Text != "" {
+										label(item.Text, 13, p.secondary).Selectable()
+									}
+									a.contentParts(parent, session, item.Parts)
+								}
+							}
+						})
+					})
+				})
+				state.attach(listEl)
+				if initSnap.followEnd {
+					listEl.FollowEnd()
+					if !initSnap.wasFollowingEnd {
+						listEl.HoldPlace()
+					}
+				}
+				state.SetEndOverlay(dock)
+				list := listEl.Key(viewKey).Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0), style.Padding(initSnap.startGap, 0, initSnap.endGap))
+				list.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+					snap := snapMemo.Peek()
+					if snap != nil && snap.timeline != nil {
+						snap.timeline.rowBounds = rowBounds
+						snap.timeline.scrollY, _ = state.ScrollEdges()
+						snap.timeline.viewport = r
+					}
+				})
+				prevFollowEnd := initSnap.followEnd
+				ui.Effect(func() {
+					snap := snapMemo.Get()
+					if snap.mode != mobileTranscriptReady {
+						return
+					}
+					if prevFollowEnd && !snap.followEnd {
+						listEl.HoldPlace()
+					}
+					prevFollowEnd = snap.followEnd
+					listEl.SkipAnchor(snap.skipAnchor)
+					a.prefetchTranscript(list, state, prefetch, parent, snap.detail, snap.current, parent != nil && preview == nil && historyActions && find == nil && !snap.reveal)
+				})
+			})
+		}
+	})
+
+	if !interactive || find != nil {
+		return nil
+	}
+	return func() {
+		ui.Show(func() bool {
+			snap := snapMemo.Get()
+			return snap.mode == mobileTranscriptReady && snap.latestShow
+		}, func() {
+			snap := snapMemo.Peek()
+			a.transcriptLatestReactive(
+				dock,
+				sid,
+				snap.detail,
+				state,
+				prefetch,
+				snap.newer,
+				func() string { return snapMemo.Get().latestCaption },
+				snap.latestStart,
+				func() bool { return snapMemo.Get().latestLive },
+				snap.latestPhase,
+			)
+		})
+	}
+}
+
+func (a *mobileApp) drawComposer(parent *mygo.Window, session domain.Session, editor *mobileDraftEditor, home, right bool) {
+	c := ui.Current()
+	sig := a.signals()
+	p := mobilePalette
+	targetRef := editor.target
+	key, sid := targetRef.key, targetRef.session
+	rt := a.transcriptRuntimeFor(key)
+	waitingForSession := !home && sid == ""
+	send := &editor.sendScroll
+	sendTick := send.ensureTick()
+	queueMotionRev := editor.queueMotion.rev()
+	var parentHandle uintptr
+	if parent != nil {
+		parentHandle = parent.NativeHandle()
+	}
+
+	currentSession := func() domain.Session {
+		if sid != "" && a.model != nil {
+			if s := a.sessionByID(sid); s.ID != "" {
+				return s
+			}
+		}
+		return session
+	}
+
+	type composerLiveState struct {
+		m                *app.Model
+		session          domain.Session
+		draftText        string
+		sending          bool
+		uncertain        []domain.Submission
+		firstPending     bool
+		firstUncertain   bool
+		ready            domain.Readiness
+		runtimeBlocked   bool
+		config           domain.RunConfig
+		modelUnavailable bool
+		active           bool
+		stop             *mobileSessionStop
+		stopping         bool
+		connected        bool
+		readyPhase       bool
+		saveFailed       bool
+		queueEdit        app.QueueEdit
+		queue            *mobileRequest
+		compact          *mobileCompaction
+		manualCompaction bool
+		attachmentsReady bool
+	}
+
+	readState := func() composerLiveState {
+		m := a.model
+		curSession := currentSession()
+		draftText := editor.VisibleText(m, key)
+		sending, _, uncertain := mobileclient.SubmissionPresentation(m, targetRef.workspace, sid)
+		firstInput, firstPending := m.Pending[a.promotedDraftOperation]
+		firstPending = firstPending && sid != "" && sid == a.promotedDraftSession
+		firstUncertain := firstPending && m.UncertainSubmissions[firstInput.OperationID]
+		if firstUncertain {
+			uncertain = append(uncertain, firstInput)
+		}
+		ready := editor.readiness()
+		runtimeBlocked := ready.State != domain.RuntimeReady
+		var config domain.RunConfig
+		if home || waitingForSession {
+			config = m.Config()
+		} else {
+			config = m.SessionConfig(curSession)
+		}
+		modelUnavailable := ready.ModelUnavailable(config.Model)
+		active := curSession.Status.Active()
+		stop := a.sessionStop(curSession)
+		stopping := stop.pending()
+		connected := m.Connected && (!right || m.ConnectionEpoch != "")
+		readyPhase := m.ConnectionPhase == app.ConnectionIdle || m.ConnectionPhase == app.ConnectionSwitching
+		saveFailed := a.draftSaveFailed()
+		queueEdit := m.ActiveQueueEdit(sid)
+		queue := a.queueRequest(sid)
+		compact := a.compaction(curSession)
+		work := compact.action(curSession)
+		manualCompaction := work != nil && work.State.Active()
+		attachmentsReady := a.preview || a.draftAttachmentsReady(targetRef)
+		return composerLiveState{
+			m:                m,
+			session:          curSession,
+			draftText:        draftText,
+			sending:          sending,
+			uncertain:        uncertain,
+			firstPending:     firstPending,
+			firstUncertain:   firstUncertain,
+			ready:            ready,
+			runtimeBlocked:   runtimeBlocked,
+			config:           config,
+			modelUnavailable: modelUnavailable,
+			active:           active,
+			stop:             stop,
+			stopping:         stopping,
+			connected:        connected,
+			readyPhase:       readyPhase,
+			saveFailed:       saveFailed,
+			queueEdit:        queueEdit,
+			queue:            queue,
+			compact:          compact,
+			manualCompaction: manualCompaction,
+			attachmentsReady: attachmentsReady,
+		}
+	}
+
+	canComposeFor := func(st composerLiveState) bool {
+		return !waitingForSession && st.connected && st.readyPhase && !st.session.ContextChanged && !a.draftSaveFailed() && st.attachmentsReady && !st.firstPending && !st.m.HasPendingInputForSession(sid) && !st.m.PermissionChangePending(sid) && st.queueEdit.ID == "" && !editor.pending() && !editor.attachmentMenuOpen && st.m.HasDraftContent(key)
+	}
+	canSubmitFor := func(st composerLiveState) bool {
+		return canComposeFor(st) && ((!st.runtimeBlocked && !st.modelUnavailable) || mobileCompactCommand(st.m.Drafts[key]))
+	}
+	canStopFor := func(st composerLiveState) bool {
+		return st.active && !st.stopping && st.connected && (a.preview || st.ready.Capabilities.Interrupt)
+	}
+	canSteerFor := func(st composerLiveState) bool {
+		_, goalDraft := domain.GoalCommand(st.m.Drafts[key])
+		if !st.active || st.stopping || st.manualCompaction || goalDraft || mobileCompactCommand(st.m.Drafts[key]) || !canComposeFor(st) ||
+			!st.ready.Capabilities.Steer || st.m.ActiveTurnForSession(sid) == "" ||
+			(st.session.Config.Model != "" && st.session.Config.Model != st.config.Model) {
+			return false
+		}
+		// A catalog refresh can retire a model while the old process still
+		// accepts input for the turn it is executing.
+		if live, ok := st.ready.Sessions[sid]; ok && live.ID == targetRef.harness {
+			return live.State == domain.RuntimeReady && live.Capabilities.Steer
+		}
+		return st.ready.State == domain.RuntimeReady && !st.modelUnavailable
+	}
+	canSaveQueueFor := func(st composerLiveState) bool {
+		return st.connected && !a.draftSaveFailed() && st.attachmentsReady && !st.queue.busy && !editor.pending() &&
+			st.m.HasDraftContent(key) && editableQueueItem(st.m.Details[sid].Queue, st.queueEdit.ID)
+	}
+	stopTurn := func() {
+		st := readState()
+		if canStopFor(st) && editor.current(a, parent) {
+			a.stopSession(sid)
+		}
+	}
+	submit := func(steer bool) {
+		if !editor.current(a, parent) {
+			return
+		}
+		st := readState()
+		if steer && canSteerFor(st) || !steer && canSubmitFor(st) {
+			a.submit(steer, editor)
+		}
+	}
+	saveQueue := func() {
+		st := readState()
+		if editor.current(a, parent) && canSaveQueueFor(st) {
+			a.saveQueueEdit(parent, st.session, editor, st.queue)
+		}
+	}
+
+	// Keep the draft document synced on external updates (send clear, rollback,
+	// path upload completion) without remounting richtext.EditorBase.
+	ui.WatchFunc(func() [3]uint64 {
+		return [3]uint64{sig.composerRev.Get(), sig.detailRev.Get(), sig.queueRev.Get()}
+	}, func(_, _ [3]uint64) {
+		if a.model == nil {
+			return
+		}
+		editor.chipColors = ui.Untrack(palette)
+		editor.chipColors.canvas = editor.chipColors.inset
+		chip := editor.chipMaker()
+		editor.Sync(a.model, key, chip)
+		if editor.AdoptPathUploads(a.model, key, targetRef.device, targetRef.workspace, chip) {
+			a.save()
+		}
+	}, nil)
+
+	type composerKBState struct {
+		keyboard      bool
+		dismissed     bool
+		bottomInset   float32
+		needsSpace    bool
+		expanded      bool
+		kbProgressVal float32
+		hasKBProgress bool
+		queueResize   bool
+	}
+	kbMemo := ui.NewMemo(func() composerKBState {
+		sig.composerRev.Get()
+		sig.queueRev.Get()
+		sig.detailRev.Get()
+		sig.devicesRev.Get()
+		sig.appearanceSig.Get()
+		sendTick.Get()
+		queueMotionRev.Get()
+		covered := c.SafeArea().Get().Bottom
+		zoom := c.Zoom()
+		visibleCover := covered * zoom
+		keyboard := mobileclient.ComposerKeyboardVisible(visibleCover)
+		root := a.splitRoot()
+		dismissed := !home && !keyboard && editor.keyboardVisible && parentHandle != 0 && root.composerKeyboardDismissed == parentHandle
+		if keyboard && editor.focused {
+			editor.keyboardVisible = true
+		}
+		if dismissed {
+			root.composerKeyboardDismissed = 0
+			editor.keyboardVisible = false
+		} else if !keyboard && parentHandle != 0 && root.composerKeyboardDismissed == parentHandle {
+			root.composerKeyboardDismissed = 0
+		}
+		motion := root.keyboardMotion
+		moving := !home && motion.Moving
+		wasTracking := editor.trackingKeyboard
+		editor.trackingKeyboard = moving && (editor.focused || editor.keyboardVisible || dismissed || wasTracking)
+		bottomInset := float32(0)
+		if home {
+			bottomInset = composerBottomGap
+		} else if runtime.GOOS == "android" && visibleCover > 0 && visibleCover < 2*composerBottomGap {
+			// A transient taskbar can report a smaller inset than its handle.
+			// Keep the composer clear without moving the canvas or padding lists.
+			bottomInset = min(composerBottomGap, 2*composerBottomGap-visibleCover) / zoom
+		} else {
+			// The keyboard extends past the bottom system bar. Keep this gap in
+			// the dock so the last message follows the same geometry.
+			bottomInset = composerBottomGap / zoom * min(1, max(0, (visibleCover-40)/60))
+		}
+		st := readState()
+		needsSpace := editor.Doc.Text().Len() != 0 || len(editor.VisibleAttachments(st.m, key)) != 0 || st.queueEdit.ID != "" || st.modelUnavailable
+		expanded := needsSpace || editor.focused
+		usingKeyboardMotion := editor.trackingKeyboard && motion.Morphing && motion.Peak > motion.Bottom
+		if !usingKeyboardMotion || needsSpace {
+			editor.keyboardTransition = mobileclient.ComposerKeyboardTransition{}
+		}
+		var kbProgressVal float32
+		hasKBProgress := false
+		if !home && !needsSpace && (editor.trackingKeyboard || wasTracking || dismissed || keyboard && editor.focused) {
+			hasKBProgress = true
+			switch {
+			case usingKeyboardMotion:
+				kbProgressVal = editor.keyboardTransition.Progress(visibleCover, motion.Bottom, motion.Peak)
+			case expanded:
+				kbProgressVal = 1
+			}
+		}
+		if editor.queueMotion.editID != st.queueEdit.ID {
+			editor.queueMotion.editID = st.queueEdit.ID
+			editor.queueMotion.composerHeightUntil = c.Now().Add(mobileQueueArrivalDuration)
+		}
+		queueResize := c.Now().Before(editor.queueMotion.composerHeightUntil) || st.queueEdit.ID != ""
+		return composerKBState{
+			keyboard:      keyboard,
+			dismissed:     dismissed,
+			bottomInset:   bottomInset,
+			needsSpace:    needsSpace,
+			expanded:      expanded,
+			kbProgressVal: kbProgressVal,
+			hasKBProgress: hasKBProgress,
+			queueResize:   queueResize,
+		}
+	})
+
+	width, inset, topInset := float32(conversationComposerWidth), float32(conversationComposerInset), float32(4)
+	if home {
+		width, inset, topInset = draftComposerWidth, 12, 2
+	}
+	// Let scrollable panels give up height before the fixed input surface.
+	mobileContent(width).Style(
+		style.MinHeight(0),
+		style.Gap(composerPanelGap),
+		style.Dynamic(func() style.Attr {
+			return style.Padding(topInset, inset, kbMemo.Get().bottomInset)
+		}),
+	).PassThrough(true).Children(func() {
+		if !home && !waitingForSession {
+			a.requestPanels(parent, sid, "", false)
+			ui.Dynamic(func() {
+				sig.detailRev.Get()
+				sig.devicesRev.Get()
+				sig.composerRev.Get()
+				sig.overlayRev.Get()
+				a.transcriptRev(sid).Get()
+				st := readState()
+				a.recoveryControls(parent, st.session, editor)
+				if st.session.ContextChanged {
+					a.branchContextNotice(parent, st.session, editor, right, st.connected)
+				}
+				a.goalControl(parent, st.session)
+			})
+			// While the inline editor owns the keyboard, give its actions room above
+			// the ordinary composer. The queue resumes drawing as soon as focus leaves.
+			showQueue := func() bool {
+				sig.composerRev.Get()
+				sig.detailRev.Get()
+				kb := kbMemo.Get()
+				return !kb.keyboard || editor.focused || a.model.HistoryEdits[sid].ItemID == ""
+			}
+			ui.Show(showQueue, func() {
+				a.queueReactive(parent, currentSession(), editor, a.queueRequest(sid), func() bool {
+					sig.mentionRev.Get()
+					kb := kbMemo.Get()
+					if !kb.keyboard {
+						return false
+					}
+					if !isTablet() && editor.query.Marker != 0 && editor.query != editor.dismissed {
+						return true
+					}
+					// A wide tablet can have very little vertical room above
+					// a split keyboard. Budget for the expanded input first.
+					safe := c.SafeArea().Get()
+					available := c.Size().Get().Height - safe.Top - safe.Bottom
+					if isTablet() {
+						available -= padBarHeight()
+					}
+					queue := a.model.Details[sid].Queue
+					row, header := queueDimensions(queue.Paused, c.Preferences().TextScale)
+					input := mobileclient.ComposerGeometry(1, false, composerLineHeight(), mobileTapSize())
+					rows := mobileclient.QueueViewport(len(queue.Items)) / mobileclient.QueueRowHeight
+					need := topInset + header + rows*row + composerPanelGap + input.Height + kb.bottomInset
+					return need > available*dockHeightPercent/100
+				})
+			})
+			compNoticeFrame := ui.Column().Key("compaction-notice-presence:"+sid).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
+			compVisible := func() bool {
+				sig.detailRev.Get()
+				sig.devicesRev.Get()
+				sig.composerRev.Get()
+				a.transcriptRev(sid).Get()
+				compact := a.compaction(currentSession())
+				if compact.message != "" {
+					rt.compNoticeSnap = mobileCompNoticeSnap{message: compact.message, unknown: compact.phase == mobileCompactionUnknown}
+					return true
+				}
+				return false
+			}
+			mobileDockPanelPresence(compNoticeFrame, compVisible, mobileReplyFade, func() {
+				ui.Dynamic(func() {
+					sig.detailRev.Get()
+					sig.devicesRev.Get()
+					a.transcriptRev(sid).Get()
+					curSession := currentSession()
+					compact := a.compaction(curSession)
+					if compact.message != "" {
+						rt.compNoticeSnap = mobileCompNoticeSnap{message: compact.message, unknown: compact.phase == mobileCompactionUnknown}
+					}
+					snap := rt.compNoticeSnap
+					if snap.message == "" {
+						return
+					}
+					ui.Row().Key("compaction-notice").Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+						label(snap.message, 12, p.warning).Style(style.Grow(1), style.MinWidth(0))
+						if snap.unknown {
+							action("核对压缩结果", func() { a.queryCompaction(curSession, compact) }).KeepFocus().Disabled(!a.model.Connected).Style(style.Padding(0, 2, 0, 2))
+						}
+					})
+				})
+			})
+		}
+		ui.Dynamic(func() {
+			sig.composerRev.Get()
+			sig.detailRev.Get()
+			sig.devicesRev.Get()
+			sig.requestsRev.Get()
+			st := readState()
+			for _, submission := range st.uncertain {
+				a.operationReceipt(parent, submission)
+			}
+			if len(st.uncertain) == 0 {
+				a.composerOperationError(parent, editor, !right || a.isParallelPane())
+			}
+		})
+		stopFrame := ui.Column().Key("stop-feedback-presence:"+sid).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
+		stopVisible := func() bool {
+			sig.detailRev.Get()
+			sig.devicesRev.Get()
+			sig.composerRev.Get()
+			a.transcriptRev(sid).Get()
+			curSession := currentSession()
+			stop := a.sessionStop(curSession)
+			stopping := stop.pending()
+			stopErrVisible := stop != nil && stop.err != ""
+			stopProgVisible := !stopErrVisible && stopping && stop.turn == ""
+			if stopErrVisible {
+				msg := stop.problem
+				if msg == "" {
+					msg = stop.err
+				}
+				rt.stopSnap = mobileStopSnap{errMsg: msg, problem: stop.problem}
+			} else if stopProgVisible {
+				rt.stopSnap = mobileStopSnap{prog: true}
+			}
+			return stopErrVisible || stopProgVisible
+		}
+		mobileDockPanelPresence(stopFrame, stopVisible, mobileReplyFade, func() {
+			ui.Dynamic(func() {
+				sig.detailRev.Get()
+				sig.devicesRev.Get()
+				sig.composerRev.Get()
+				a.transcriptRev(sid).Get()
+				_ = stopVisible()
+				snap := rt.stopSnap
+				if snap.errMsg != "" {
+					mobileInlinePanel().Key("stop-err-panel").Style(style.Padding(2, panelInset)).Children(func() {
+						ui.Row().Style(style.MinHeight(mobileTapSize()), style.Align(style.Center), style.Gap(6)).Children(func() {
+							label(snap.errMsg, captionTextSize, p.warning).Role(ui.RoleStatus).Style(style.Grow(1))
+							if snap.problem == "停止结果待确认" {
+								if !a.model.Connected {
+									action("重新连接", a.retryConnection).KeepFocus()
+								}
+							} else {
+								action("重试停止", func() { a.stopSession(sid) }).Disabled(!a.model.Connected).KeepFocus()
+							}
+						})
+					})
+				} else if snap.prog {
+					mobileProgressRow("正在停止…", nil, true, nil)
+				}
+			})
+		})
+		prepFrame := ui.Column().Key("preparing-attachment-presence:"+key).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
+		mobileDockPanelPresence(prepFrame, func() bool {
+			sig.composerRev.Get()
+			return editor.preparingAttachment
+		}, mobileReplyFade, func() {
+			mobileProgressRow("正在处理附件…", nil, true, nil)
+		})
+		attachErrFrame := ui.Column().Key("attachment-error-presence:"+key).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
+		attachErrVisible := func() bool {
+			sig.composerRev.Get()
+			if editor.attachmentError != "" {
+				rt.attachErrSnap = editor.attachmentError
+				return true
+			}
+			return false
+		}
+		mobileDockPanelPresence(attachErrFrame, attachErrVisible, mobileReplyFade, func() {
+			ui.Dynamic(func() {
+				sig.composerRev.Get()
+				if editor.attachmentError != "" {
+					rt.attachErrSnap = editor.attachmentError
+				}
+				msg := rt.attachErrSnap
+				if msg == "" {
+					return
+				}
+				mobileInlinePanel().Key("attach-err-panel").Style(style.Padding(2, panelInset), style.NoShrink(true)).Children(func() {
+					ui.Row().Style(style.MinHeight(mobileTapSize()), style.Align(style.Center), style.Gap(6)).Children(func() {
+						label(msg, captionTextSize, p.warning).Key("attach-err-msg").Style(style.Grow(1), style.MinWidth(0)).Role(ui.RoleStatus)
+						iconButton("关闭附件提示", closeSymbol, 13, func() {
+							editor.attachmentError = ""
+							a.refresh()
+						}).Key("attach-err-close").KeepFocus()
+					})
+				})
+			})
+		})
+		queueEditFrame := ui.Column().Key("queue-edit-banner-presence:"+sid).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
+		mobileDockPanelPresence(queueEditFrame, func() bool {
+			sig.queueRev.Get()
+			sig.composerRev.Get()
+			return a.model.ActiveQueueEdit(sid).ID != ""
+		}, mobileReplyFade, func() {
+			mobileInlinePanel().Key("queue-edit-banner").Style(style.Padding(6, panelInset), style.NoShrink(true)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+					ui.Icon(pencilSymbol).Style(style.Width(13), style.Height(13), style.TextColor(p.secondary)).PassThrough(true)
+					oneLine("正在编辑待发消息", captionTextSize, p.secondary).Style(style.Grow(1), style.MinWidth(0))
+				})
+			})
+		})
+		ui.Dynamic(func() {
+			sig.composerRev.Get()
+			sig.detailRev.Get()
+			sig.devicesRev.Get()
+			st := readState()
+			if st.saveFailed {
+				a.draftSaveRecovery(parent, editor)
+			}
+			if st.connected && st.readyPhase && st.runtimeBlocked && !a.agentReadinessPending() {
+				a.composerRuntimeStatus(parent, editor, st.ready.State, st.active)
+			}
+		})
+		if !home {
+			canRetryNotice := func() bool {
+				st := readState()
+				return st.connected && st.readyPhase && !st.firstPending && !a.draftSaveFailed() && st.m.CanRetryMessage(sid)
+			}
+			conversationui.ComposerNotice(conversationui.ComposerNoticeOptions{
+				Warning: func() (domain.Turn, string) {
+					sig.detailRev.Get()
+					sig.devicesRev.Get()
+					sig.composerRev.Get()
+					a.transcriptRev(sid).Get()
+					m := a.model
+					return conversationui.ComposerWarning(m.Details[sid], m.UsageLimitForSession(sid, c.Now()), m.Readiness.HarnessKind(m.Details[sid].Session.HarnessID))
+				},
+				Surface:     p.panel,
+				Ink:         p.ink,
+				Muted:       p.secondary,
+				TextScale:   func() float32 { return c.Preferences().TextScale },
+				TideWidth:   52,
+				BottomGap:   0,
+				RetryHeight: mobileTapSize,
+				CanRetry: func() bool {
+					sig.detailRev.Get()
+					sig.devicesRev.Get()
+					sig.composerRev.Get()
+					a.transcriptRev(sid).Get()
+					m := a.model
+					limit, item := conversationui.ComposerWarning(m.Details[sid], m.UsageLimitForSession(sid, c.Now()), m.Readiness.HarnessKind(m.Details[sid].Session.HarnessID))
+					return (limit.ID != "" || item != "") && canRetryNotice()
+				},
+				OnRetry: func(button ui.Rect) {
+					m := a.model
+					limit, item := conversationui.ComposerWarning(m.Details[sid], m.UsageLimitForSession(sid, c.Now()), m.Readiness.HarnessKind(m.Details[sid].Session.HarnessID))
+					if !editor.current(a, parent) || !canRetryNotice() || (limit.ID == "" && item == "") {
+						return
+					}
+					in, err := m.BeginRetryMessage(sid)
+					if err != nil {
+						m.Error = err.Error()
+						return
+					}
+					size := float32(m.Preferences.ReplySize) * ui.Untrack(c.Preferences).TextScale
+					w := ui.ShapeText(in.Text, style.Of(style.Font(ui.Untrack(c.Theme).Font), style.FontSize(size)), 0).Width
+					source := conversationui.MessageFlightOrigin(button, w+2*mobileUserBubbleInsetX, size*transcriptLeading+2*mobileUserBubbleInsetY)
+					a.presentAndDeliverSubmission(editor, in, "session.submit", "", source)
+				},
+			}).Key("usage-limit:" + key)
+			if !waitingForSession {
+				a.mobileContextUsageStripReactive(currentSession)
+				suggestVisible := func() bool {
+					sig.detailRev.Get()
+					sig.composerRev.Get()
+					a.transcriptRev(sid).Get()
+					m := a.model
+					curSession := currentSession()
+					var suggestion string
+					if !curSession.Status.Active() && editor.VisibleText(m, key) == "" && m.PromptSuggestions != nil &&
+						m.HistoryEdits[sid].ItemID == "" && a.activeHistoryVisual(sid) == nil {
+						suggestion = strings.TrimSpace(m.PromptSuggestions[sid])
+					}
+					if suggestion != "" {
+						rt.suggestionSnap = suggestion
+						return true
+					}
+					return false
+				}
+				suggestFrame := ui.Column().Key("prompt-suggestion-presence:"+sid).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
+				mobileDockPanelPresence(suggestFrame, suggestVisible, mobileReplyFade, func() {
+					ui.Dynamic(func() {
+						sig.detailRev.Get()
+						sig.composerRev.Get()
+						_ = suggestVisible()
+						text := rt.suggestionSnap
+						if text == "" {
+							return
+						}
+						mobileButton("填入建议："+text, func() {
+							if !editor.current(a, parent) {
+								return
+							}
+							prevLen := editor.Doc.Text().Len()
+							editor.Doc.Edit(func(edit *richtext.Edit) {
+								edit.ReplaceString(0, prevLen, text, richtext.Attributes{})
+								caret := utf8.RuneCountInString(text)
+								edit.Select(caret, caret)
+							})
+							if editor.Publish(a.model, key) {
+								a.save()
+								a.refresh()
+							}
+						}).Key("prompt-suggestion-btn").Style(style.Width(style.Fill), style.MinHeight(36), style.Padding(6, 10), style.Radius(panelRadius), style.Background(p.panel), style.BorderWidth(1), style.BorderColor(p.line), style.Align(style.Center), style.Justify(style.Start), style.Gap(6)).KeepFocus().Children(func() {
+							oneLine("建议", mobileToolTextSize, p.secondary).Key("prompt-suggestion-tag").Style(style.FontWeight(500), style.NoShrink(true))
+							oneLine(text, captionTextSize, p.ink).Key("prompt-suggestion-text").Style(style.Grow(1), style.MinWidth(0))
+						})
+					})
+				})
+			}
+		}
+		if !home {
+			a.mobileSideChatPanel(sid)
+		}
+		a.mobileQuoteTray(parent, editor)
+		a.pathAttachmentPanel(parent, editor)
+		a.draftReferences(parent, editor)
+		editor.referencePanel(a, parent)
+
+		surface, geometryMemo := mobileComposerSurface(
+			key, home,
+			func() bool { return kbMemo.Get().expanded },
+			send,
+			func() (float32, bool) {
+				kb := kbMemo.Get()
+				return kb.kbProgressVal, kb.hasKBProgress
+			},
+			func() bool { return kbMemo.Get().queueResize },
+		)
+		layoutMemo := ui.NewMemo(func() mobileclient.ComposerMetrics {
+			sig.composerRev.Get()
+			sig.appearanceSig.Get()
+			sendTick.Get()
+			g := geometryMemo.Get()
+			kb := kbMemo.Get()
+			growth := mobileComposerExtraHeight(surface, editor, editor.VisibleText(a.model, key), g.EditorHeight,
+				g.ControlsProgress, kb.queueResize)
+			g.Height += growth
+			g.EditorHeight += growth
+			g.ControlsY += growth
+			return g
+		})
+		surface.Style(style.Height(func() style.Length { return style.Px(layoutMemo.Get().Height) }))
+		if !home {
+			ui.Watch(func() float32 {
+				sendTick.Get()
+				g := layoutMemo.Get()
+				kb := kbMemo.Get()
+				if send.operation != "" && !send.queued && send.started && send.progress < 1 {
+					// Aim the sent or steered message past the parts of the dock closing with it.
+					settledProgress := float32(0)
+					if kb.expanded {
+						settledProgress = 1
+					}
+					settled := mobileclient.ComposerGeometry(settledProgress, false, composerLineHeight(), mobileTapSize())
+					return max(0, g.Height-settled.Height)
+				}
+				return 0
+			}, func(px, _ float32) {
+				if list := a.history[sid]; list != nil {
+					list.SetComposerOverlayRelease(px)
+				}
+			})
+		}
+		surface.DrawOver(func(_ *ui.Painter, r ui.Rect) { editor.sendScroll.composerBounds = r })
+		if editor.sendScroll.workspace != "" && editor.sendScroll.started && editor.sendScroll.composerSource.W > 0 && !ui.Untrack(c.Preferences).ReduceMotion {
+			surface.Style(ui.Animate(&ui.Transition{
+				From:      &editor.sendScroll.composerSource,
+				Animation: ui.Animation{Duration: 400 * time.Millisecond, Ease: mobileComposerMotionEase},
+				Position:  true,
+				Size:      true,
+			}))
+		}
+		ui.Watch(func() bool {
+			return kbMemo.Get().dismissed && editor.focused
+		}, func(shouldBlur, _ bool) {
+			if shouldBlur {
+				surface.FocusRing(false)
+				surface.Focus(ui.FocusOptions{PreventScroll: true})
+			}
+		})
+		surface.Children(func() {
+			placeholder := "发消息…"
+			if home {
+				harness := "Agent"
+				for _, entry := range a.model.Readiness.Harnesses {
+					if entry.ID == a.model.HarnessID() && entry.Name != "" {
+						harness = entry.Name
+						break
+					}
+				}
+				placeholder = "与 " + harness + " 一起工作…"
+			}
+			var editorEl ui.Element
+			ui.Column().Style(
+				style.Padding(mobileclient.ComposerEditorPadding, 4),
+				style.Dynamic(func() style.Attr {
+					g := layoutMemo.Get()
+					return style.Of(
+						style.Margin(g.TextTop, g.TextRight, 0, g.TextInset),
+						style.Height(g.EditorHeight),
+					)
+				}),
+				style.Opacity(func() float32 {
+					sendTick.Get()
+					sig.composerRev.Get()
+					if send.hidingPlaceholder() && editor.Doc.Text().Len() == 0 && !editor.Doc.Composing() {
+						return 0
+					}
+					return 1
+				}),
+			).Children(func() {
+				title := "消息"
+				if right {
+					title = "右侧会话草稿"
+				}
+				editorEl = editor.field(a, parent, title, placeholder, waitingForSession, 0, func(steer bool) {
+					if a.model.ActiveQueueEdit(sid).ID != "" && !steer {
+						saveQueue()
+					} else {
+						submit(steer)
+					}
+				})
+			})
+			ui.Watch(sig.composerRev.Get, func(_, _ uint64) {
+				if editor.focusRequested && !waitingForSession && editorEl != (ui.Element{}) {
+					editorEl.Focus(ui.FocusOptions{PreventScroll: true})
+					editor.focusRequested = false
+				}
+			})
+			ui.Row().Style(
+				style.Position(style.Absolute),
+				style.Left(mobileclient.ComposerControlInset),
+				style.Right(mobileclient.ComposerControlInset),
+				style.Top(func() style.Length { return style.Px(layoutMemo.Get().ControlsY) }),
+				style.Height(mobileTapSize()),
+				style.Align(style.Center),
+				style.Gap(mobileclient.ComposerControlGap),
+			).PassThrough(true).Children(func() {
+				ui.Dynamic(func() {
+					sig.composerRev.Get()
+					sig.queueRev.Get()
+					sig.requestsRev.Get()
+					sig.mentionRev.Get()
+					sig.devicesRev.Get()
+					sig.detailRev.Get()
+					sig.overlayRev.Get()
+					sig.appearanceSig.Get()
+					a.transcriptRev(sid).Get()
+					sendTick.Get()
+					st := readState()
+					m := st.m
+					curSession := st.session
+					attachmentSize := float32(17)
+					if home {
+						attachmentSize = 12
+					}
+					attachmentTitle := "添加附件"
+					if right {
+						attachmentTitle = "添加右侧附件"
+					}
+					a.composerAttachmentMenu(parent, editor, attachmentTitle, attachmentSize).Disabled(waitingForSession).DimDisabled(false)
+					controlsOpacity := func() float32 { return geometryMemo.Get().ControlsOpacity }
+					controlsInert := func() bool { return waitingForSession || geometryMemo.Get().ControlsOpacity < 1 }
+					row := ui.Row().Key("run-controls").Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(mobileclient.ComposerControlGap), style.Opacity(controlsOpacity)).
+						PassThrough(true).IgnoreInput(controlsInert).AccessHidden(controlsInert)
+					row.Children(func() {
+						a.runControls(parent, editor, st.ready, st.config, st.modelUnavailable, home, right)
+					})
+					canSubmit := canSubmitFor(st)
+					canStop := canStopFor(st)
+					canSteer := canSteerFor(st)
+					canSaveQueue := canSaveQueueFor(st)
+					switch {
+					case st.queueEdit.ID != "":
+						action("取消", func() { m.CancelQueueEdit(sid); a.save() }).KeepFocus().Disabled(st.queue.busy)
+						sendButton("保存待发消息", checkSymbol, home, !canSaveQueue, saveQueue).Key("composer-action").KeepFocus()
+					case !st.active && mobileCompactCommand(m.Drafts[key]):
+						title := "执行压缩命令"
+						if right {
+							title = "执行右侧压缩命令"
+						}
+						sendButton(title, sendSymbol, home, !canSubmit, func() { submit(false) }).Key("composer-action")
+					case (st.sending || !home && !st.active && !st.stopping && editor.sendScroll.awaitingTurn || st.firstPending && !st.firstUncertain) && st.connected:
+						title := "正在发送"
+						if right {
+							title = "正在发送右侧消息"
+						}
+						sendButton(title, nil, home, true, nil).Key("composer-action")
+					case st.active && !st.stopping && (st.saveFailed || curSession.ContextChanged || st.runtimeBlocked && !canSteer ||
+						!m.HasDraftContent(key) || curSession.Status == domain.ExecutionStarting && m.HasPendingInputForSession(sid)):
+						title := "停止"
+						if right {
+							title = "停止右侧回复"
+						}
+						sendButton(title, stopSymbol, home, !canStop, stopTurn).Key("composer-action")
+					case st.active && !st.stopping && (canStop || st.ready.Capabilities.Steer):
+						title := "发送选项"
+						if right {
+							title = "右侧发送选项"
+						}
+						isCompact := mobileCompactCommand(m.Drafts[key])
+						canQueueDraft := canSubmit && !isCompact
+						sendButton(title, sendSymbol, home, !canQueueDraft && !canSteer && !canStop, nil).Key("composer-action").Menu(func(menu *ui.Menu) {
+							if st.ready.Capabilities.Steer {
+								menu.Item("立即介入").Disabled(!canSteer).OnClick(func() {
+									submit(true)
+								})
+							}
+							queueItem := menu.Item("加入队列").Disabled(!canQueueDraft).OnClick(func() {
+								submit(false)
+							})
+							if isCompact {
+								queueItem.Subtitle("等待当前轮完成后再执行 /compact")
+							}
+							menu.Item("停止当前").Disabled(!canStop).OnClick(func() {
+								stopTurn()
+							})
+						})
+					default:
+						title := "发送"
+						if right {
+							title = "发送右侧消息"
+						}
+						if st.active && (!st.stopping || m.HasDraftContent(key)) || curSession.Goal.Active() || len(m.Details[sid].Queue.Items) > 0 {
+							title = "加入待发队列"
+							if right {
+								title = "加入右侧待发队列"
+							}
+						}
+						awaitingCompaction := st.compact.phase == mobileCompactionSending && !st.active
+						sendButton(title, sendSymbol, home, !canSubmit || awaitingCompaction, func() { submit(false) }).Key("composer-action")
+					}
+				})
+			})
+		})
+	})
+}
+
+func sendButton(title string, symbol *ui.SVG, home, disabled bool, onClick func()) ui.Element {
+	return sendButtonReactive(
+		func() string { return title },
+		func() *ui.SVG { return symbol },
+		home,
+		func() bool { return disabled },
+		onClick,
+	)
+}
+
+func sendButtonReactive(title func() string, symbol func() *ui.SVG, home bool, disabled func() bool, onClick func()) ui.Element {
+	p := mobilePalette
+	size, glyph := tapSize, float32(17)
+	if home {
+		size, glyph = 30, 14
+	}
+	fillFn := func() style.Color {
+		if home && disabled != nil && disabled() {
+			return p.selected
+		}
+		return p.ink
+	}
+	inkFn := func() style.Color {
+		if home && disabled != nil && disabled() {
+			return p.secondary
+		}
+		return p.canvas
+	}
+	normSym := ui.NewMemo(func() *ui.SVG {
+		if symbol == nil {
+			return nil
+		}
+		sym := symbol()
+		if sym == sendSymbol {
+			return composerSendSymbol
+		}
+		return sym
+	})
+	arrow := ui.AnimateTo(func() float32 {
+		if !home && normSym.Get() == composerSendSymbol {
+			return 1
+		}
+		return 0
+	}, ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseInOut})
+	morphing := ui.NewMemo(func() bool {
+		if home {
+			return false
+		}
+		sym := normSym.Get()
+		if sym != stopSymbol && sym != composerSendSymbol {
+			return false
+		}
+		a := arrow.Get()
+		return a > 0 && a < 1
+	})
+	initTitle := ""
+	if title != nil {
+		initTitle = ui.Untrack(title)
+	}
+	button := mobileButton(initTitle, onClick).KeepFocus().Style(
+		style.Width(mobileTapSize()), style.Height(mobileTapSize()), style.NoShrink(true),
+		style.Align(style.Center), style.Justify(style.Center),
+	).Disabled(disabled).DimDisabled(!home)
+	if title != nil {
+		button.Label(title)
+	}
+	return button.Children(func() {
+		ui.Column().Style(
+			style.Width(size), style.Height(size), style.Radius(size/2),
+			style.Align(style.Center), style.Justify(style.Center), style.Background(fillFn),
+		).PassThrough(true).Children(func() {
+			glyphBox := ui.Box().Style(style.Width(glyph), style.Height(glyph)).PassThrough(true)
+			glyphBox.DrawOver(func(painter *ui.Painter, r ui.Rect) {
+				if morphing.Peek() {
+					drawComposerActionMorph(painter, r, inkFn(), arrow.Peek())
+				}
+			})
+			ui.Effect(func() {
+				_ = arrow.Get()
+				_ = morphing.Get()
+				glyphBox.Repaint()
+			})
+			glyphBox.Children(func() {
+				ui.Show(func() bool { return !morphing.Get() }, func() {
+					ui.DynamicOn(normSym.Get, func(sym *ui.SVG) {
+						if sym == nil {
+							ui.Spinner().Style(style.Width(glyph), style.Height(glyph), style.TextColor(inkFn)).PassThrough(true)
+						} else {
+							ui.Icon(sym).Style(style.Width(glyph), style.Height(glyph), style.TextColor(inkFn)).PassThrough(true)
+						}
+					})
+				})
+			})
+		})
+	})
+}
+
+func (a *mobileApp) toolStopFooter(parent *mygo.Window, sid string, turn domain.Turn, receipt mobileclient.ReplyReceipt,
+	historyActions, previewTail bool, stop *mobileSessionStop, motion *mobileToolStopMotion) bool {
+	c := ui.Current()
+	isPending := stop != nil && stop.pending() && stop.turn == turn.ID && (stop.toolGroup != "" || stop.duringTool)
+	if motion != nil && motion.stop.turn != turn.ID {
+		motion = nil
+	}
+	if !isPending && (motion == nil || turn.Status != domain.ExecutionInterrupted) {
+		return false
+	}
+	font := mobileStatusFont(mobileToolTextSize)
+	lineHeight := mobileStatusLineHeight(font)
+	frame := ui.Column().Key("interrupted-reply-footer").Style(style.Width(style.Fill), style.Overflow(style.Clip))
+	opacity := float32(1)
+	rt := a.transcriptRuntimeFor(sid)
+	if rt.stopMeasuredH == nil {
+		rt.stopMeasuredH = make(map[string]float32)
+	}
+	measuredHeight := rt.stopMeasuredH[turn.ID]
+	animatingStop := false
+	if motion != nil {
+		p := motion.fraction(c.Now())
+		if p < 1 {
+			animatingStop = true
+			height := lineHeight
+			if !isPending {
+				height = max(height, measuredHeight)
+				if !previewTail {
+					height = max(height, mobileTapSize())
+				}
+			}
+			frame.Style(style.Height(height * p))
+		}
+		opacity = max(0, (p-.25)/.75)
+	}
+	reduceMotion := ui.Untrack(c.Preferences).ReduceMotion
+	if !animatingStop && !reduceMotion {
+		frame.Style(ui.Animate(&ui.Transition{
+			Animation: ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut},
+			Height:    true,
+		}))
+	}
+	frame.Children(func() {
+		body := ui.Column().Key("natural-content").Style(style.Width(style.Fill), style.NoShrink(true)).DrawOver(func(_ *ui.Painter, r ui.Rect) {
+			rt.stopMeasuredH[turn.ID] = r.H
+		})
+		if opacity < 1 {
+			body.Style(ui.LiveOpacity(opacity))
+		}
+		body.Children(func() {
+			if isPending {
+				enterAttr := style.Of()
+				if !reduceMotion && motion == nil {
+					enterAttr = style.Of(
+						style.Enter(style.Opacity(0)),
+						ui.Animate(&ui.Transition{
+							Animation: ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut},
+							Opacity:   true,
+						}),
+					)
+				}
+				row := ui.Row().Key("tool-stop").Style(style.MinHeight(lineHeight), style.Align(style.Baseline), enterAttr)
+				row.Children(func() {
+					oneLine("正在停止", mobileToolTextSize, mobilePalette.secondary).Style(style.Font(font.Family), style.FixedLineHeight(lineHeight)).Label("回复状态：正在停止")
+				})
+				return
+			}
+			a.replyFooter(parent, sid, turn, receipt, historyActions, "已停止", previewTail)
+		})
+	})
+	return true
+}
+
+func (a *mobileApp) turnReceipt(parent *mygo.Window, sid string, turn domain.Turn, receipt mobileclient.ReplyReceipt, requests []domain.PendingRequest, items []domain.Item,
+	historyActions, holding, toolsShowProgress, previewTail bool, caption string, sweepPhase time.Time, showLiveTurn bool) {
+	if holding {
+		mobileReplyProgress("正在回复", turn.StartedAt, turn.CompletedAt, true, sweepPhase)
+		return
+	}
+	if turn.Status.Active() {
+		if turn.Retry != nil {
+			mobileTurnRetryBanner(turn.Retry)
+		}
+		if !showLiveTurn {
+			a.disconnectedReplyProgress()
+			return
+		}
+		if !toolsShowProgress {
+			status, start, live := a.liveTurnStatus(sid, turn, requests, items, showLiveTurn)
+			if live && caption != "" {
+				status = caption
+			}
+			if status != "" {
+				mobileReplyProgress(status, start, nil, live, sweepPhase)
+			}
+		}
+		return
+	}
+	if turn.StopReason != "" {
+		mobileTurnStopNotice(turn)
+		if turn.Presentation == "compaction" {
+			return
+		}
+	}
+	status := ""
+	failed := false
+	switch turn.Status {
+	case domain.ExecutionCompleted:
+		status = "已完成"
+	case domain.ExecutionInterrupted:
+		if turn.StopReason == "" {
+			status = "已停止"
+		}
+	case domain.ExecutionFailed:
+		failed = true
+		status = "本轮失败"
+		if turn.UsageLimit != nil {
+			status = "用量耗尽"
+		}
+	case domain.ExecutionAbandoned:
+		status = "已结束 · 结果未确认"
+	default:
+		status = "执行状态待核实"
+	}
+	a.replyFooter(parent, sid, turn, receipt, historyActions, status, previewTail)
+	if failed && turn.Failure != nil {
+		mobileTurnFailureCard(turn.Failure)
+	} else if failed && turn.Error != "" && turn.UsageLimit == nil {
+		label(turn.Error, captionTextSize, mobilePalette.warning).Selectable()
+	}
+}
+
+const waitingForRequest = "等待处理"
+
+func mobileReplyProgress(status string, start, finish *time.Time, live bool, sweepPhase ...time.Time) {
+	var sharedPhase time.Time
+	if len(sweepPhase) > 0 {
+		sharedPhase = sweepPhase[0]
+	}
+	font := mobileStatusFont(mobileToolTextSize)
+	mobileProgressRowSized(status, start, sharedPhase, live, mobileToolTextSize, func(sweep *mobileToolSweep) {
+		if start != nil && !start.IsZero() {
+			slot := ui.Row().Key("elapsed").Style(style.NoShrink(true), mobileFeedbackFade(120*time.Millisecond))
+			slot.Children(func() {
+				mobileClock(*start, finish, font, sweep)
+			})
+		}
+	})
+}
+
+func mobileProgressRow(status string, started *time.Time, live bool, details func(*mobileToolSweep)) {
+	mobileProgressRowSized(status, started, time.Time{}, live, captionTextSize, details)
+}
+
+func mobileProgressRowSized(status string, started *time.Time, sweepPhase time.Time, live bool, textSize float32, details func(*mobileToolSweep)) {
+	c := ui.Current()
+	p := mobilePalette
+	font := mobileStatusFont(textSize)
+	minH := float32(transcriptMetadataHeight)
+	gap := float32(6)
+	if textSize == mobileToolTextSize {
+		minH = mobileStatusLineHeight(font)
+		gap = mobileToolSummaryGap
+	}
+	ui.Row().Style(style.MinHeight(minH), style.Align(style.Center)).Children(func() {
+		row := ui.Row().Key("line").Style(style.MinWidth(0), style.MinHeight(minH), style.AlignSelf(style.Start), style.Shrink(1), style.Gap(gap), style.Align(style.Baseline))
+		var sweep *mobileToolSweep
+		if live {
+			phase := c.Now()
+			if !sweepPhase.IsZero() {
+				phase = sweepPhase
+			} else if started != nil && !started.IsZero() {
+				phase = *started
+			}
+			sweep = newMobileToolSweep(row, phase)
+		}
+		row.Children(func() {
+			if live {
+				mobileToolStatusDotAt(status, font, sweep, sweepPhase)
+			} else if status == waitingForRequest {
+				transcriptStatusDot(status, font, p.warning, false)
+			}
+			sweep.captionSized(status, textSize, ui.ContentTransition{Animation: ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}})
+			if details != nil {
+				details(sweep)
+			}
+		})
+	})
+}
+
+func mobileClock(start time.Time, finish *time.Time, font ui.Font, sweep *mobileToolSweep) {
+	metrics := ui.ShapeText("国", fontStyleAttr(font), 0).Lines[0]
+	conversationui.IndicatorClock(start, finish, conversationui.IndicatorClockStyle{
+		Font:    font,
+		Metrics: conversationui.IndicatorMetrics{Ascent: metrics.Ascent, Descent: metrics.Descent, LineHeight: mobileStatusLineHeight(font)},
+		Ink:     mobilePalette.secondary,
+		Label:   "本轮计时，开始于 " + start.Local().Format("15:04:05"),
+		Paint:   sweep.text,
+	})
+}
+
+func liveEmptyReasoningItem(items []domain.Item, turnID string) (domain.Item, bool) {
+	if turnID == "" {
+		return domain.Item{}, false
+	}
+	var latest *domain.Item
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if item.TurnID != turnID || item.WorkID != "" {
+			continue
+		}
+		eligible := item.Kind == "tool" ||
+			item.Kind == "assistant" && !(item.Final && domain.HistorySpacer(item)) && (item.ActivityOrder > 0 || strings.TrimSpace(item.Text) != "") ||
+			item.Kind == "activity" && item.Presentation == "compaction" ||
+			domain.ReasoningSummary(item)
+		if eligible && (latest == nil || item.ActivityOrder > latest.ActivityOrder) {
+			latest = &items[i]
+		}
+	}
+	if latest != nil && domain.ReasoningSummary(*latest) && !latest.Final && domain.HistorySpacer(*latest) {
+		return *latest, true
+	}
+	return domain.Item{}, false
+}
+
+func (a *mobileApp) liveTurnStatus(sid string, turn domain.Turn, requests []domain.PendingRequest, items []domain.Item, showLiveTurn bool) (string, *time.Time, bool) {
+	if !showLiveTurn {
+		return "", nil, false
+	}
+	waiting := func(r domain.PendingRequest) bool {
+		return r.SessionID == sid && r.WorkID == "" && (r.TurnID == "" || r.TurnID == turn.ID) && pendingRequest(r)
+	}
+	if slices.ContainsFunc(requests, waiting) || slices.ContainsFunc(a.model.Snapshot.PendingRequests, waiting) {
+		return waitingForRequest, nil, false
+	}
+	latest := mobileclient.LatestTurnActivity(items, turn.ID)
+	start := turn.StartedAt
+	for _, item := range slices.Backward(items) {
+		if item.TurnID != turn.ID {
+			continue
+		}
+		if start != nil && item.Kind == "user" && (item.Status == "" || item.Status == "sent") && item.SentAt != nil && item.SentAt.After(*start) {
+			start = item.SentAt
+		}
+	}
+	status := "进行中"
+	if turn.Status == domain.ExecutionStarting {
+		status = "正在准备"
+	}
+	if latest != nil && !latest.Final {
+		switch latest.Kind {
+		case "assistant":
+			status = "正在回复"
+		case "tool":
+			status = "正在执行工具"
+			if latest.Presentation == "command" || latest.Presentation == "" {
+				status = "正在执行命令"
+			}
+		case "reasoning", "activity":
+			if domain.ReasoningSummary(*latest) {
+				status = "正在思考"
+			} else if domain.ContextCompaction(*latest) {
+				status = "正在压缩上下文"
+			}
+		}
+	}
+	return status, start, true
+}
+
+func footerMetadataHeight() float32 {
+	c := ui.Current()
+	height := ui.ShapeText("用时 00:00", style.FontSize(captionTextSize*ui.Untrack(c.Preferences).TextScale), 0).Height
+	return max(transcriptMetadataHeight, height)
+}
+
+func footerMetadata() ui.Element {
+	return ui.Row().Style(style.MinHeight(footerMetadataHeight()), style.Align(style.Center)).PassThrough(true)
+}
+
+func footerLabel(text string) {
+	footerMetadata().Children(func() {
+		oneLine(text, captionTextSize, mobilePalette.secondary).PassThrough(true).
+			ContentTransition(ui.ContentTransition{Numeric: true, Animation: mobileTitleMotion})
+	})
+}
+
+func footerClock(stamp *time.Time, unknownLabel string) {
+	text := "—"
+	valid := stamp != nil && !stamp.IsZero()
+	if valid {
+		text = stamp.Local().Format("15:04")
+	}
+	footerMetadata().Children(func() {
+		clock := oneLine(text, captionTextSize, mobilePalette.secondary).Style(style.Font("monospace")).PassThrough(true).ContentTransition(ui.ContentTransition{Numeric: true, Animation: mobileTitleMotion})
+		if !valid {
+			clock.Label(unknownLabel)
+		}
+	})
+}
+
+func messageFooter(trailing bool) ui.Element {
+	row := ui.Row().Style(style.Align(style.Start), style.Wrap(true), style.GapX(footerElementGap), style.GapY(transcriptItemGap))
+	if trailing {
+		return row.Style(style.AlignSelf(style.End), style.MaxWidth(style.Percent(100)))
+	}
+	return row.Style(style.Width(style.Fill))
+}
+
+type footerAction struct {
+	title    string
+	icon     *ui.SVG
+	copy     string
+	click    func()
+	disabled bool
+}
+
+func footerActionWidth() float32 {
+	c := ui.Current()
+	return footerActionSize / min(1, ui.Untrack(c.Zoom))
+}
+
+func footerActions(previewTail, atEnd bool, actions ...footerAction) {
+	// User-message actions share the space beside the bubble while retaining a full vertical hit area.
+	actionWidth := footerActionWidth()
+	edgeInset := (actionWidth - footerIconSize) / 2
+	lineHeight := footerMetadataHeight()
+	targetHeight := max(mobileTapSize(), lineHeight)
+	if previewTail {
+		// The preview is tapped as a card. Its last row needs only the visible footer line.
+		targetHeight = lineHeight
+	}
+	padding := targetHeight - lineHeight
+	// Preserve full targets while reserving only six points for the space
+	// they share with adjacent transcript rows.
+	touchOverflow := max(0, (padding-6)/2)
+	if atEnd {
+		touchOverflow = padding / 2
+	}
+	ui.Row().Style(style.NoShrink(true), style.Margin(-touchOverflow, -edgeInset)).Children(func() {
+		for _, action := range actions {
+			footerActionButton(actionWidth, targetHeight, action).Key(action.title).
+				Style(style.Padding(touchOverflow, 0, padding-touchOverflow))
+		}
+	})
+}
+
+func footerActionButton(width, height float32, action footerAction) ui.Element {
+	c := ui.Current()
+	activate := action.click
+	copiedSig := ui.NewSignal(false)
+	var cancelTimer func()
+	ui.OnCleanup(func() {
+		if cancelTimer != nil {
+			cancelTimer()
+		}
+	})
+	button := mobileButton(action.title, nil).Style(style.MinHeight(height), style.Width(width), style.Height(height), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Disabled(action.disabled)
+	if action.copy != "" {
+		activate = func() {
+			action.click()
+			mygo.Haptics.Light()
+			copiedSig.Set(true)
+			if cancelTimer != nil {
+				cancelTimer()
+			}
+			cancelTimer = c.After(2*time.Second, func() {
+				copiedSig.Set(false)
+			})
+		}
+	}
+	if activate != nil {
+		button.OnClick(activate)
+	}
+	button.Children(func() {
+		ui.Dynamic(func() {
+			glyph := action.icon
+			key := "icon"
+			if copiedSig.Get() {
+				glyph = checkSymbol
+				key = "copied"
+			}
+			alignedSymbol(glyph, "00:00", mobileStatusFont(captionTextSize), footerIconSize, mobilePalette.secondary).
+				Key(key).Style(mobileFeedbackFade(120 * time.Millisecond))
+		})
+	})
+	return button
+}
+
+func copyFooterAction(title, text string) footerAction {
+	return footerAction{title: title, icon: copySymbol, copy: text, click: func() { mygo.Clipboard.WriteText(text) }}
+}
+
+func userMessageFooter(text string, stamp *time.Time, failed bool, edit func(), canEdit, previewTail bool, opacity float32) {
+	userMessageFooterReactive(text, stamp, failed, edit, canEdit, previewTail, opacity, nil)
+}
+
+func userMessageFooterReactive(text string, stamp *time.Time, failed bool, edit func(), canEdit, previewTail bool, opacity float32, opacityFn func() float32) {
+	footer := messageFooter(true).Style(
+		style.Margin(transcriptItemGap, 0, 0),
+		style.Padding(0, transcriptItemGap, 0, (footerActionWidth()-footerIconSize)/2),
+		style.Justify(style.End),
+	)
+	if opacityFn != nil {
+		footer.Style(ui.LiveOpacity(opacityFn)).
+			IgnoreInput(func() bool { return opacityFn() < 1 }).
+			AccessHidden(func() bool { return opacityFn() < 1 })
+	} else if opacity < 1 {
+		footer.Style(ui.LiveOpacity(opacity)).IgnoreInput(true).AccessHidden(true)
+	}
+	footer.Children(func() {
+		if failed {
+			footerMetadata().Children(func() {
+				oneLine("未送达", captionTextSize, mobilePalette.danger).PassThrough(true)
+			})
+		}
+		copy := copyFooterAction("复制消息", text)
+		if edit == nil {
+			footerActions(previewTail, false, copy)
+		} else {
+			footerActions(previewTail, false, footerAction{title: "编辑消息", icon: pencilSymbol, click: edit, disabled: !canEdit}, copy)
+		}
+		footerClock(stamp, "发送时间未知")
+	})
+}
+
+func mobileElapsed(milliseconds int64) string {
+	seconds := max(0, milliseconds/1000)
+	if seconds < 60 {
+		return fmt.Sprintf("%d 秒", seconds)
+	}
+	if seconds < 3600 {
+		return fmt.Sprintf("%d 分 %02d 秒", seconds/60, seconds%60)
+	}
+	return fmt.Sprintf("%d 小时 %02d 分", seconds/3600, seconds/60%60)
+}

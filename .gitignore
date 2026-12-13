@@ -117,3 +117,4 @@ coverage.out
 /packaging/assets/*.iconset/
 
 /cmd/shioji-mobile/resources/THIRD_PARTY_NOTICES.json
+/cmd/shioji-mobile/.mygo/
