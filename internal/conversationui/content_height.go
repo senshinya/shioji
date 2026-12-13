@@ -49,6 +49,7 @@ type ContentHeight struct {
 	hasReported   *n.Signal[bool]
 
 	fromNatural      bool
+	opening          *n.FrameLoop
 	lastWidth        float32
 	reported         float32
 	wasVisible       bool
@@ -58,6 +59,30 @@ type ContentHeight struct {
 	collapseDuration time.Duration
 	parent           *ContentHeight
 	onDelta          func(float32)
+}
+
+// openMeasured drives only the first opening. Limit the first steps so a
+// slow frame laying out native controls cannot consume the entire entrance.
+// Subsequent content changes use the normal measured height animation.
+func (h *ContentHeight) openMeasured(duration time.Duration) {
+	var elapsed time.Duration
+	h.opening = n.OnFrame(func(f n.Frame) bool {
+		natural := h.natural.Peek()
+		if natural <= 0 || h.isNaturalFlow.Peek() {
+			h.opening = nil
+			return false
+		}
+		elapsed += min(f.Delta, time.Second/50)
+		progress := min(1, float32(elapsed)/float32(duration))
+		h.anim.Jump(natural * n.EaseOut(progress))
+		if progress == 1 {
+			h.opening = nil
+			return false
+		}
+		return true
+	})
+	// Row creation can precede its first measurement by a frame.
+	h.opening.Stop()
 }
 
 // Element returns the frame element controlled by h.
@@ -347,6 +372,10 @@ func AnimatedContentHeightWith(
 			newVal := max(0, anim.Peek()+off)
 			natural.Set(newNat)
 			anim.Jump(newVal)
+			// Jump estimates velocity from consecutive updates. This offset is
+			// already animated by the child. A subsequent parent reflow must
+			// not inherit that velocity and overshoot its measured height.
+			anim.Stop()
 			childOffset.Set(0)
 		}
 
@@ -365,12 +394,16 @@ func AnimatedContentHeightWith(
 			if math.Abs(float64(curNat-base)) > .5 {
 				jump := (curNat == 0 && h.fromNatural) || widthChanged || snap.anim == nil || snap.reduce
 				natural.Set(base)
+				if h.opening != nil {
+					h.opening.Start()
+					return
+				}
 				if jump {
 					anim.Jump(base)
 				} else {
 					anim.Animate(base, *snap.anim)
 				}
-			} else if curNat > 0 && math.Abs(float64(anim.Target()-curNat)) > .5 {
+			} else if h.opening == nil && curNat > 0 && math.Abs(float64(anim.Target()-curNat)) > .5 {
 				if snap.anim == nil || snap.reduce {
 					anim.Jump(curNat)
 				} else {

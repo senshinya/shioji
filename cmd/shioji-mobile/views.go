@@ -950,7 +950,14 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		if draft != nil {
 			onSteerHandoff = draft.sendScroll.markAfterToolFooter
 		}
+		prevInsertion := steer.insertion
 		transcript = steer.project(scope, transcript, items, a.model.UncertainSubmissions, animateArrivals, onSteerHandoff, localSteerInput)
+		if steer.toolOnly && steer.active(c.Now()) {
+			if prevInsertion != steer.insertion {
+				steer.captureGlide(timeline, groups)
+			}
+			timeline.requestFrame()
+		}
 		turns := projection.turns
 
 		var workTurn domain.Turn
@@ -1089,14 +1096,21 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			timeline.activeTurn = ""
 		}
 		timeline.runningReasoning = liveReasoning
-		lastIsAssistant := false
+		var lastItem domain.Item
 		for i := len(transcript) - 1; i >= 0; i-- {
 			if transcript[i].Footer != "" {
 				continue
 			}
-			lastItem := items[transcript[i].First]
-			lastIsAssistant = lastItem.Kind == "assistant" && lastItem.TurnID == workTurn.ID
+			lastItem = items[transcript[i].First]
 			break
+		}
+		lastIsAssistant := lastItem.Kind == "assistant" && lastItem.TurnID == workTurn.ID
+		firstReply := conversationui.FirstVisibleReply(prevOwner, timeline.tailItem, lastItem, workTurn.ID)
+		timeline.tailItem = lastItem.ID
+		if canAnimate && !stop.pending() && !steer.active(c.Now()) && prevActiveTurn == workTurn.ID && firstReply && timeline.handoff == nil {
+			if origin := timeline.rowBounds[prevOwner.Key]; origin.Y > 0 {
+				timeline.handoff = &mobileProgressHandoff{Turn: workTurn.ID, FadeAt: c.Now(), OriginY: origin.Y, OriginScrollY: timeline.scrollY, Label: prevFooterLabel, FromKind: prevOwner.Kind}
+			}
 		}
 		timeline.syncProgressHandoff(prevRunningGroup, prevRunningTurn, workTurn.ID, prevOwner, groups, toolsShowProgress, liveReasoning, lastIsAssistant, canAnimate && !stop.pending())
 		captionOwner := ""
@@ -1171,13 +1185,13 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 						if outLabel == "" {
 							outLabel = "进行中"
 						}
-						timeline.recordIndicatorHandoff(handoffKey, conversationui.NewInPlaceHandoff(
-							outLabel,
-							workStart,
-							visualPhase,
-							c.Now(),
-							mobileIndicatorHandoffDuration,
-						))
+						handoff := conversationui.NewInPlaceHandoff(outLabel, workStart, visualPhase, c.Now(), mobileIndicatorHandoffDuration)
+						// A tool or reasoning row can replace the destination while the
+						// indicator is still moving across an accepted input.
+						if steer.toolOnly && steer.active(c.Now()) && steer.insertionTurn == workTurn.ID {
+							handoff.Glide = &steer.glide
+						}
+						timeline.recordIndicatorHandoff(handoffKey, handoff)
 						handoffSuppressKey = handoffKey
 					}
 				case conversationui.IndicatorOwnerEmptyReasoning:
@@ -1207,25 +1221,8 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 				case conversationui.IndicatorOwnerCompaction:
 					// Standalone live compaction settled above newly starting empty reasoning
 					// or folded tool group: glide the single indicator smoothly downward.
-					originY := timeline.rowBounds[prevOwner.Key].Y
-					var glide *conversationui.IndicatorGlide
-					if originY > 0 {
-						glide = &conversationui.IndicatorGlide{
-							FromKind:      conversationui.IndicatorOwnerCompaction,
-							FromKey:       prevOwner.Key,
-							OriginY:       originY,
-							OriginScrollY: timeline.scrollY,
-							Started:       c.Now(),
-							Duration:      conversationui.IndicatorGlideDuration,
-						}
-					}
-					timeline.recordIndicatorHandoff(handoffKey, conversationui.NewGlideHandoff(
-						"正在压缩上下文",
-						workStart,
-						visualPhase,
-						c.Now(),
-						conversationui.IndicatorGlideDuration,
-						glide,
+					timeline.recordIndicatorHandoff(handoffKey, conversationui.RowHandoff(
+						prevOwner, timeline.rowBounds[prevOwner.Key].Y, timeline.scrollY, "正在压缩上下文", workStart, visualPhase, c.Now(),
 					))
 					handoffSuppressKey = handoffKey
 				}
@@ -1233,25 +1230,8 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 				footerKey := "turn-footer:" + workTurn.ID
 				switch prevOwner.Kind {
 				case conversationui.IndicatorOwnerCompaction:
-					originY := timeline.rowBounds[prevOwner.Key].Y
-					var glide *conversationui.IndicatorGlide
-					if originY > 0 {
-						glide = &conversationui.IndicatorGlide{
-							FromKind:      conversationui.IndicatorOwnerCompaction,
-							FromKey:       prevOwner.Key,
-							OriginY:       originY,
-							OriginScrollY: timeline.scrollY,
-							Started:       c.Now(),
-							Duration:      conversationui.IndicatorGlideDuration,
-						}
-					}
-					timeline.recordIndicatorHandoff(footerKey, conversationui.NewGlideHandoff(
-						"正在压缩上下文",
-						workStart,
-						visualPhase,
-						c.Now(),
-						conversationui.IndicatorGlideDuration,
-						glide,
+					timeline.recordIndicatorHandoff(footerKey, conversationui.RowHandoff(
+						prevOwner, timeline.rowBounds[prevOwner.Key].Y, timeline.scrollY, "正在压缩上下文", workStart, visualPhase, c.Now(),
 					))
 				case conversationui.IndicatorOwnerEmptyReasoning:
 					vanished := true
@@ -1265,7 +1245,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 					if snap, ok := timeline.standalone[prevOwner.Key]; ok && snap.label != "" {
 						outLabel = snap.label
 					}
-					if vanished {
+					if vanished && !lastIsAssistant {
 						// Empty reasoning vanished -> same-slot crossfade back into footer.
 						timeline.recordIndicatorHandoff(footerKey, conversationui.NewInPlaceHandoff(
 							outLabel,
@@ -1277,25 +1257,8 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 					} else {
 						// Empty reasoning gained body (streaming OR single-packet Final):
 						// glide the single indicator smoothly down from reasoning row to footer.
-						originY := timeline.rowBounds[prevOwner.Key].Y
-						var glide *conversationui.IndicatorGlide
-						if originY > 0 {
-							glide = &conversationui.IndicatorGlide{
-								FromKind:      conversationui.IndicatorOwnerEmptyReasoning,
-								FromKey:       prevOwner.Key,
-								OriginY:       originY,
-								OriginScrollY: timeline.scrollY,
-								Started:       c.Now(),
-								Duration:      conversationui.IndicatorGlideDuration,
-							}
-						}
-						timeline.recordIndicatorHandoff(footerKey, conversationui.NewGlideHandoff(
-							outLabel,
-							workStart,
-							visualPhase,
-							c.Now(),
-							conversationui.IndicatorGlideDuration,
-							glide,
+						timeline.recordIndicatorHandoff(footerKey, conversationui.RowHandoff(
+							prevOwner, timeline.rowBounds[prevOwner.Key].Y, timeline.scrollY, outLabel, workStart, visualPhase, c.Now(),
 						))
 					}
 				}
@@ -1333,18 +1296,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 				if animateArrivals {
 					var toolStatus, reasoningStatus *steerToolStatus
 					if toolsShowProgress && liveToolGroupKey != "" {
-						originKey := any(transcriptToolStatusKey(liveToolGroupKey))
-						if !groupOpen[liveToolGroupKey] {
-							originKey = liveToolGroupKey
-						}
-						originY := timeline.rowBounds[originKey].Y
-						if originY <= 0 {
-							originY = timeline.rowBounds[liveToolGroupKey].Y
-						}
-						toolStatus = &steerToolStatus{groupKey: liveToolGroupKey, phase: workCaption, started: workStart, originY: originY, originScrollY: timeline.scrollY}
+						toolStatus = &steerToolStatus{groupKey: liveToolGroupKey, phase: workCaption, started: workStart}
 					} else if liveEmptyReasoning {
-						originY := timeline.rowBounds[liveReasoning].Y
-						reasoningStatus = &steerToolStatus{groupKey: liveReasoning, phase: workCaption, started: workStart, originY: originY, originScrollY: timeline.scrollY}
+						reasoningStatus = &steerToolStatus{groupKey: liveReasoning, phase: workCaption, started: workStart}
 					}
 					steer.observeDelegated(workTurn.ID, last.Receipt.AfterInput, toolStatus, reasoningStatus)
 				}
@@ -1687,6 +1641,14 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			recovering: find == nil && !reduceMotion &&
 				(reconnecting || detail.History != nil && detail.History.Invalidated || reading != nil && reading.Pending),
 		}, projection, steer.itemHeld, turns)
+		// Local sends already have a composer or queue flight. A remote
+		// insertion opens only when its footer releases the actual row.
+		if id := steer.remoteArrival; id != "" && tail.continuous && sendMotion.motionFor(id) == nil {
+			if tail.arrivals == nil {
+				tail.arrivals = make(map[any]time.Time)
+			}
+			tail.arrivals[id] = c.Now()
+		}
 		rowArrival := tail.revealEvents(&reveals, transcript, items, displayRows, baseToDisplay, offset, func(row mobileclient.TranscriptRow) bool {
 			if row.Footer == "" {
 				if group, ok := groups[row.First]; ok {
@@ -1976,7 +1938,8 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 						if it.ID != liveReasoning {
 							mWriteStr(rh, workCaption)
 						}
-						if fh := timeline.handoffs[it.ID]; fh != nil && fh.FromLabel() != "" && fh.FromLabel() != workCaption {
+						// Position still changes when the retained caption matches.
+						if timeline.handoffs[it.ID] != nil {
 							mWriteUint64(rh, frameSeq)
 						}
 					}
@@ -1988,7 +1951,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 							mWriteUint64(rh, frameSeq)
 						}
 					}
-					if it.Kind == "request" {
+					if it.Kind == "request" || it.Kind == "user" {
 						if _, arriving := rowArrival[rowKeyAt(i)]; arriving {
 							mWriteUint64(rh, frameSeq)
 						}
@@ -2363,7 +2326,12 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 								case mobileRowToolItem:
 									a.toolGroupItem(parent, session, items[d.itemIndex], d, lastInGroup, timeline, state, index, topPad, liveCompaction, target, reveal, func(id string) bool { return tail.reasoningFresh[id] }, decorate)
 								case mobileRowToolStatus:
-									a.toolGroupStatus(d, timeline)
+									if d.group.Live && !d.hasOutgoing && steer.toolOnly && steer.active(c.Now()) && steer.glide.OriginY > 0 {
+										g := steer.glide
+										mobileTranscriptProgressWithGlide(state, timeline, d.trailing.phase, d.trailing.started, d.sweepStart, true, true, nil, nil, 1, g.OriginY, g.OriginScrollY, g.OriginX, timeline.prevFooterCaption, g.Fraction(c.Now(), reduceMotion))
+									} else {
+										a.toolGroupStatus(d, timeline)
+									}
 								}
 							})
 							return
@@ -2472,14 +2440,12 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 										statusFont := mobileStatusFont(mobileToolTextSize)
 										p := steer.progress()
 										running.Style(style.Height(mobileStatusLineHeight(statusFont) * p))
-										glideU = p
+										glideU = conversationui.SteerGlideFraction(steer.started, c.Now())
+										glideOriginY, glideOriginScrollY, glideOriginX = steer.glide.OriginY, steer.glide.OriginScrollY, steer.glide.OriginX
+										glideFromLabel = timeline.prevFooterCaption
 										if steer.tool != nil {
-											glideOriginY = steer.tool.originY
-											glideOriginScrollY = steer.tool.originScrollY
 											glideFromLabel = steer.tool.phase
 										} else if steer.reasoning != nil {
-											glideOriginY = steer.reasoning.originY
-											glideOriginScrollY = steer.reasoning.originScrollY
 											glideFromLabel = steer.reasoning.phase
 										}
 									} else if timeline.handoff != nil && timeline.handoff.Turn == workTurn.ID {
@@ -2570,7 +2536,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 								})
 							}
 						}
-						if arrivalP, arriving := rowArrival[rowKey]; arriving && !reduceMotion && item.Kind == "request" {
+						if arrivalP, arriving := rowArrival[rowKey]; arriving && !reduceMotion && item.Kind == "user" {
+							content.Style(ui.LiveOpacity(arrivalP), style.Y(12*(1-arrivalP)))
+						} else if arriving && !reduceMotion && item.Kind == "request" {
 							content.Style(ui.LiveOpacity(.25+.75*arrivalP), style.Y(4*(1-arrivalP)))
 						}
 						if previewTail {
@@ -2725,11 +2693,20 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 									a.mobileProposedPlanCard(parent, session, item, interactive && preview == nil)
 								} else if len(item.Questions) != 0 {
 									if preamble := mobileAssistantQuestionPreamble(item); preamble != "" {
-										a.transcriptMarkdown(parent, session, preamble, float32(a.model.Preferences.ReplySize), mark)
+										reply := item
+										reply.Text = preamble
+										var embedDelta float32
+										a.drawTranscriptMarkdown(parent, session, float32(a.model.Preferences.ReplySize), mark, func(options *markdown.Options) {
+											tail.draw(reply, options, state, &embedDelta)
+										}, &embedDelta)
 									}
-									a.asyncQuestionMessageReactive(parent, session, item, func(qid string) string {
+									entering := false
+									if entry := tail.streams[item.ID]; entry != nil {
+										entering = entry.questions.TakeEntrance()
+									}
+									a.asyncQuestionCards(parent, session, item, func(qid string) string {
 										return snapMemo.Get().questionStatuses[qid]
-									}, interactive && preview == nil, state)
+									}, interactive && preview == nil, entering, state)
 								} else if item.Text != "" {
 									reply := item
 									if item.ID == warningItem {
@@ -4066,6 +4043,11 @@ func liveEmptyReasoningItem(items []domain.Item, turnID string) (domain.Item, bo
 		if item.TurnID != turnID || item.WorkID != "" {
 			continue
 		}
+		// An earlier invisible reasoning record cannot follow an accepted
+		// insertion to the other side of its bubble.
+		if item.Kind == "user" && (item.Status == "" || item.Status == "sent") {
+			break
+		}
 		eligible := item.Kind == "tool" ||
 			item.Kind == "assistant" && !(item.Final && domain.HistorySpacer(item)) && (item.ActivityOrder > 0 || strings.TrimSpace(item.Text) != "") ||
 			item.Kind == "activity" && item.Presentation == "compaction" ||
@@ -4091,15 +4073,7 @@ func (a *mobileApp) liveTurnStatus(sid string, turn domain.Turn, requests []doma
 		return waitingForRequest, nil, false
 	}
 	latest := mobileclient.LatestTurnActivity(items, turn.ID)
-	start := turn.StartedAt
-	for _, item := range slices.Backward(items) {
-		if item.TurnID != turn.ID {
-			continue
-		}
-		if start != nil && item.Kind == "user" && (item.Status == "" || item.Status == "sent") && item.SentAt != nil && item.SentAt.After(*start) {
-			start = item.SentAt
-		}
-	}
+	start := conversationui.RunningElapsedStart(turn, items)
 	status := "进行中"
 	if turn.Status == domain.ExecutionStarting {
 		status = "正在准备"

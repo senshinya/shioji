@@ -19,12 +19,15 @@ import (
 // live additions from opening/recovering history and remounting virtual rows.
 type replyStream struct {
 	text         string
+	turn         string
+	continuation markdown.RevealContinuation
 	phase        replyPhase
 	changedAt    time.Time
 	revealAfter  time.Time
 	recoveredAt  time.Time
 	revealing    bool
 	stopping     bool
+	questions    conversationui.InlineQuestions
 	mounts       int
 	mountedOnce  bool
 	seen         uint64
@@ -68,6 +71,7 @@ func (s *replyStream) mountMarkdown(frame uint64) {
 	n.OnCleanup(func() {
 		s.mounts--
 		if s.mounts == 0 {
+			s.continuation = markdown.RevealContinuation{}
 			s.revealing = false
 		}
 	})
@@ -112,13 +116,13 @@ const (
 )
 
 type replyHistorySource struct {
-	device, session, thread string
+	device, session, thread, generation string
 }
 
 func (v *View) syncReplyStreams(detail domain.SessionDetail) {
 	m := v.Model
 	v.replyFrame++
-	source := replyHistorySource{m.Snapshot.DeviceID, m.SessionID, historySessionSource(m, m.SessionID, detail)}
+	source := replyHistorySource{m.Snapshot.DeviceID, m.SessionID, historySessionSource(m, m.SessionID, detail), m.Snapshot.Generation}
 	sourceChanged := v.replySource != source
 	opening := m.FoldToolHistory[m.SessionID] && detail.Session.ID != ""
 	reconnected := v.replyEpoch != m.ConnectionEpoch
@@ -141,7 +145,8 @@ func (v *View) syncReplyStreams(detail domain.SessionDetail) {
 		}
 		v.replyCatchupAfter = 0
 	}
-	reset := v.replyStreams == nil || sourceChanged || reconnected || opening
+	prior := v.replyStreams
+	reset := v.replyStreams == nil || sourceChanged || reconnected || opening || v.historyBaseline
 	if reset {
 		v.replySource, v.replyEpoch = source, m.ConnectionEpoch
 		v.replyStreams = make(map[string]*replyStream)
@@ -186,6 +191,15 @@ func (v *View) syncReplyStreams(detail domain.SessionDetail) {
 			continue
 		}
 		stream := v.replyStreams[item.ID]
+		// A transport epoch can change twice during a single reveal. Only
+		// continue a mounted reply on the same worker, thread and turn.
+		if reset && !sourceChanged && !opening && !v.reduceMotion && item.TurnID != "" {
+			if old := prior[item.ID]; old != nil && old.turn == item.TurnID && old.mounts > 0 &&
+				old.revealing && strings.HasPrefix(item.Text, old.text) {
+				stream = old
+				v.replyStreams[item.ID] = old
+			}
+		}
 		// The mounted Markdown view keeps its reveal policy across Final.
 		// Keep late text instant after the local Stop receipt is retired.
 		stopping := v.stoppingTurn(item.TurnID) || interrupted[item.TurnID]
@@ -198,16 +212,17 @@ func (v *View) syncReplyStreams(detail domain.SessionDetail) {
 			// an interrupted reply. A rejected stop can stream subsequent data.
 			stream.text, stream.phase, stream.revealing = item.Text, replyHistorical, false
 			stream.revealAfter = time.Time{}
+			stream.continuation = markdown.RevealContinuation{}
 			stream.stopping = stopping
 			continue
 		}
 		if stream == nil {
 			recovered := catchupAfter > 0 && item.Order > catchupAfter && item.Kind == "assistant" && item.Final && item.Text != ""
-			live := !reset && !recovered
+			live := !reset && !recovered && !(item.Final && item.Order > 0 && item.Order < previousOrder)
 			if item.Kind == "request_result" && ((item.Order > 0 && item.Order <= previousOrder) || (catchupAfter > 0 && item.Order > catchupAfter)) {
 				live = false
 			}
-			stream = &replyStream{text: item.Text, phase: replyPhaseFor(live, live), changedAt: v.frameTime, revealing: live && !v.reduceMotion && item.Text != ""}
+			stream = &replyStream{text: item.Text, turn: item.TurnID, phase: replyPhaseFor(live, live), changedAt: v.frameTime, revealing: live && !v.reduceMotion && item.Text != ""}
 			if recovered {
 				stream.recoveredAt = v.frameTime
 			}
@@ -219,6 +234,9 @@ func (v *View) syncReplyStreams(detail domain.SessionDetail) {
 			stream.replace(strings.HasPrefix(item.Text, stream.text))
 			stream.text, stream.changedAt = item.Text, v.frameTime
 			stream.revealing = stream.live() && !v.reduceMotion && item.Text != ""
+		}
+		if item.Kind == "assistant" {
+			stream.questions.Observe(len(item.Questions) > 0, !reset && !v.reduceMotion && m.Connected && (stream.mounts > 0 || stream.fresh()))
 		}
 		if item.Kind == "request_result" && stream.live() {
 			receiptUntil = stream.changedAt.Add(receiptEntranceDuration)
@@ -501,6 +519,9 @@ func (v *View) assistantReply(item domain.Item) {
 					// Deltas bypass the row builder. Resume at the actual Markdown
 					// cursor, even when a following tool replaces the row mid-reveal.
 					if stream != nil {
+						if !stream.stopping && !v.reduceMotion {
+							opts.Continuation = &stream.continuation
+						}
 						opts.OnRevealProgress = func(shown int) { stream.presentedLen = shown }
 					}
 					var md *markdown.ViewElement
@@ -571,9 +592,11 @@ func (v *View) assistantReply(item domain.Item) {
 			list.ClearFollowAnimation()
 		}
 	})
-	// Only embedded media (images/Mermaid) suppress adding new List.FollowAnimation
-	// lag on top of the already-animated row height.
-	if list != nil && childDelta != 0 {
+	// A live reply can gain a card, attachment, or notice on remount.
+	// Let its layout own that first height change (including spacing).
+	// Existing follow lag still drains, but don't add a second glide.
+	hasExtras := len(item.Questions) > 0 || len(item.Parts) > 0 || len(item.Attachments) > 0 || item.Truncated
+	if list != nil && (childDelta != 0 || live && hasExtras) {
 		list.ClearFollowAnimation()
 	}
 }

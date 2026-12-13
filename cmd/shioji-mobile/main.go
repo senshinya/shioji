@@ -180,6 +180,8 @@ type mobileApp struct {
 	stateWriter             *app.StateWriter
 	draftEncodingFailed     bool
 	catalogWriter           *app.StateWriter
+	lastUpdateSave          time.Time
+	updateSaveTimer         *time.Timer
 	cachedGeneration        string
 	cachedSequence          int64
 	previewResources        *previewImageResources
@@ -983,6 +985,11 @@ func (a *mobileApp) save() error {
 }
 
 func (a *mobileApp) flushDrafts() error {
+	if a.updateSaveTimer != nil {
+		a.updateSaveTimer.Stop()
+		a.updateSaveTimer = nil
+		a.saveCatalog()
+	}
 	if err := a.save(); err != nil {
 		return err
 	}
@@ -1067,9 +1074,16 @@ func (a *mobileApp) connect(endpoint mobileclient.Endpoint) {
 	a.controller = c
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
+	var queued atomic.Bool
 	c.SetInvalidate(func() {
-		mygo.RunOnMain(func() {
-			if a.controller == c {
+		// Let the controller keep accepting events while the UI is busy.
+		// Clear before draining so arrivals during the drain get a wake too.
+		if !queued.CompareAndSwap(false, true) {
+			return
+		}
+		go mygo.RunOnMain(func() {
+			queued.Store(false)
+			if a.controller == c && len(c.Updates) != 0 {
 				a.applyUpdates(c)
 			}
 		})
@@ -1133,8 +1147,7 @@ func (a *mobileApp) applyUpdates(controller *app.Controller) {
 			}
 			a.resumeAgentSignIns()
 			a.reconcileQueueEdits()
-			a.save()
-			a.saveCatalog()
+			a.queueUpdateSave()
 			a.deliverNotifications()
 			a.completeSessionListOpening()
 			a.syncSessionStops()
@@ -1143,6 +1156,35 @@ func (a *mobileApp) applyUpdates(controller *app.Controller) {
 			return
 		}
 	}
+}
+
+// Throttle encoding from the event pump only. Explicit draft saves and
+// operation persistence stay synchronous, including the flush on suspend.
+func (a *mobileApp) queueUpdateSave() {
+	if a.updateSaveTimer != nil || a.stateWriter == nil && a.catalogWriter == nil {
+		return
+	}
+	if delay := 200*time.Millisecond - time.Since(a.lastUpdateSave); delay > 0 {
+		a.updateSaveTimer = time.AfterFunc(delay, func() {
+			mygo.RunOnMain(func() {
+				if !a.closed && a.updateSaveTimer != nil {
+					a.saveUpdates()
+				}
+			})
+		})
+		return
+	}
+	a.saveUpdates()
+}
+
+func (a *mobileApp) saveUpdates() {
+	if a.updateSaveTimer != nil {
+		a.updateSaveTimer.Stop()
+		a.updateSaveTimer = nil
+	}
+	a.lastUpdateSave = time.Now()
+	a.save()
+	a.saveCatalog()
 }
 
 func (a *mobileApp) saveCatalog() {

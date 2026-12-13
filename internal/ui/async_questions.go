@@ -30,6 +30,10 @@ func (v *View) asyncQuestionMessage(t *n.Theme, item domain.Item) {
 		sess := v.Model.Details[sessionID].Session
 		return item.Final && v.Controller != nil && v.Model.CanReplyToQuestion(sess.ID, sess.ThreadID) && !v.sessionStopInFlight(sess.ID)
 	}
+	entering := false
+	if stream := v.replyStreams[item.ID]; stream != nil {
+		entering = stream.questions.TakeEntrance()
+	}
 	group := domain.PendingRequest{SessionID: sessionID, ID: "async:" + item.ID, Questions: item.Questions}
 	n.Column().Key(item.ID).Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 		for i, question := range item.Questions {
@@ -45,8 +49,8 @@ func (v *View) asyncQuestionMessage(t *n.Theme, item domain.Item) {
 				s.Radius(requestRadius),
 				s.Overflow(s.Clip),
 			)
-			v.transcriptContentHeight(card, func() bool { return true }, true, conversationui.AsyncQuestionCollapse, func() {
-				n.Column().Key("card-body").Style(s.Width(s.Fill), s.Gap(8), s.Padding(10, 12)).Children(func() {
+			v.transcriptContentHeight(card, func() bool { return true }, !entering, conversationui.AsyncQuestionCollapse, func() {
+				conversationui.InlineQuestionBody(entering).Style(s.Width(s.Fill), s.Gap(8), s.Padding(10, 12)).Children(func() {
 					v.questionPrompt(t, question)
 					conversationui.AsyncQuestionBody(func() string {
 						return statusOf(question.ID)

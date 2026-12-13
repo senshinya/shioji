@@ -2,6 +2,10 @@
 
 Upstream: `github.com/egoist/mygo` v1.0.0-beta.12 (`72c2188ea9563fe1d226d68a096395be4a1d74c9`). The upstream LICENSE is retained.
 
+Markdown's optional `RevealContinuation` carries the visible prefix, timing and
+pending per-character fades between mounts of one native conversation row.
+The caller scopes it to the lifetime of the source message.
+
 Client settings additionally use `ui.Context.ReduceMotion` to request less
 motion for the current frame, including native scrolling and Markdown. It
 preserves the desktop preference and cannot disable system Reduce Motion.

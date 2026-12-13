@@ -410,3 +410,72 @@ func TestAnimatedContentHeightNestedChildAutomaticallyForwardsDelta(t *testing.T
 	}
 	assertTesterClean(t, tester)
 }
+
+func TestInlineQuestionOpensOnceAtMeasuredHeight(t *testing.T) {
+	var q InlineQuestions
+	q.Observe(true, false)
+	q.Observe(true, true)
+	if q.TakeEntrance() {
+		t.Fatal("replayed a previously loaded question")
+	}
+	q.Observe(false, true)
+	q.Observe(true, true)
+	q.Observe(true, true)
+	enter := q.TakeEntrance()
+	if !enter || q.TakeEntrance() {
+		t.Fatal("expected a single entrance for the newly appended form")
+	}
+	var card *ContentHeight
+	tt := n.NewTester(func() {
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			card = AnimatedContentHeight(n.Column().Style(s.Width(s.Fill), s.Overflow(s.Clip)), nil, !enter, AsyncQuestionCollapse, func() {
+				InlineQuestionBody(enter).Style(s.Width(s.Fill), s.Height(140))
+			})
+		})
+	}, 360, 600)
+	defer tt.Close()
+	tt.Frame()
+	start, _, _, _ := card.CollapseState()
+	for range 4 {
+		tt.Frame()
+	}
+	middle, _, _, _ := card.CollapseState()
+	tt.Advance(300 * time.Millisecond)
+	end, _, _, _ := card.CollapseState()
+	if start >= middle || middle >= end || end != 140 {
+		t.Fatalf("form height: %v -> %v -> %v", start, middle, end)
+	}
+}
+
+// A child can grow while its surroundings reflow by just a few pixels.
+// Accounting for the child's height must not launch the parent's spring.
+func TestChildGrowthDoesNotLaunchParentSpring(t *testing.T) {
+	padding := n.NewSignal(float32(58))
+	child := n.NewSignal(float32(0))
+	var parent *ContentHeight
+	var shown float32
+	tt := n.NewTester(func() {
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			frame := n.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
+			parent = AnimatedContentHeightWith(frame, nil, true, func() *n.Animation { return &TranscriptFollowAnimation }, func() {
+				n.Box().Style(s.Width(s.Fill), s.Height(padding))
+				n.Box().Style(s.Width(s.Fill), s.Height(child))
+			})
+			frame.DrawOver(func(_ *n.Painter, r n.Rect) { shown = r.H })
+		})
+	}, 320, 500)
+	defer tt.Close()
+	tt.Frame()
+	padding.Set(56)
+	var previous float32
+	for _, height := range []float32{37, 68, 93, 112, 127, 138, 145, 149, 151, 151, 151, 151, 151, 151, 151, 151} {
+		parent.AddChildDelta(height - previous)
+		child.Set(height)
+		tt.Frame()
+		if shown > 58+height+.5 || shown < 56+height-.5 {
+			t.Fatalf("parent height %v outside [%.1f, %.1f] after child grew to %v", shown, 56+height, 58+height, height)
+		}
+		previous = height
+	}
+	assertTesterClean(t, tt)
+}

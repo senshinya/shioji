@@ -53,6 +53,7 @@ type mobileSessionRowSignals struct {
 type mobileStreamItemSignals struct {
 	text      *ui.Signal[string]
 	done      *ui.Signal[bool]
+	seen      bool
 	updatedAt *ui.Signal[time.Time]
 }
 
@@ -695,7 +696,7 @@ func (a *mobileApp) syncTranscriptsLocked(_ *mobileSignals) {
 			dev.lastTranscriptHash = map[string]uint64{}
 		}
 		seenSIDs := make(map[string]bool, len(m.Details)+2)
-		liveStreamKeys := make(map[string]struct{})
+
 		syncSID := func(sid string, detail domain.SessionDetail) {
 			if seenSIDs[sid] {
 				return
@@ -708,8 +709,8 @@ func (a *mobileApp) syncTranscriptsLocked(_ *mobileSignals) {
 					continue
 				}
 				key := mobileStreamItemKey(sid, it.ID)
-				liveStreamKeys[key] = struct{}{}
 				itemSig := dev.streamItemSig(key)
+				itemSig.seen = true
 				if itemSig.text.Peek() != it.Text {
 					itemSig.text.Set(it.Text)
 					itemSig.updatedAt.Set(now)
@@ -717,11 +718,16 @@ func (a *mobileApp) syncTranscriptsLocked(_ *mobileSignals) {
 				itemSig.done.Set(it.Final)
 			}
 
-			// 2. Structural fingerprint excludes plain streaming Text of assistant items.
+			// Cached history still owns its text signals. Only compute layout
+			// fingerprints for visible sessions and other registered readers.
+			unobserved := sid != m.SessionID && sid != dev.parallel && dev.transcriptRevs[sid] == nil && m.HistoryReads[sid] == nil
+			if _, seeded := dev.lastTranscriptHash[sid]; unobserved && seeded {
+				return
+			}
 			h := dev.hashMobileTranscriptStructure(sid, &detail)
 			prev, existed := dev.lastTranscriptHash[sid]
 			dev.lastTranscriptHash[sid] = h
-			if !existed || prev != h {
+			if !unobserved && (!existed || prev != h) {
 				rev := dev.transcriptRev(sid)
 				rev.Set(rev.Peek() + 1)
 			}
@@ -751,7 +757,9 @@ func (a *mobileApp) syncTranscriptsLocked(_ *mobileSignals) {
 		// 3. Evict streaming signal entries whose items were evicted or removed from
 		// this device's history cache so large historical replies are reclaimed.
 		for key, itemSig := range dev.streamItems {
-			if _, ok := liveStreamKeys[key]; !ok {
+			if itemSig.seen {
+				itemSig.seen = false
+			} else {
 				itemSig.text.Set("")
 				itemSig.done.Set(true)
 				delete(dev.streamItems, key)

@@ -189,7 +189,7 @@ type View struct {
 	toolArrivals                                                                                                    *toolArrivalState
 	footerDelegation                                                                                                map[string]*footerDelegationState
 	frameTime                                                                                                       time.Time
-	transientDisconnect                                                                                             map[string]time.Time
+	transientDisconnect                                                                                             map[string]*disconnectWait
 	toolsAnimating                                                                                                  bool
 	homeSend                                                                                                        *homeSendPresentation
 	previousSends                                                                                                   []presentedSend

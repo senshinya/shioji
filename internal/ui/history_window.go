@@ -288,9 +288,9 @@ func (v *View) requestHistory(q domain.HistoryQuery, replace bool) {
 			return
 		}
 		v.historyBaseline = true
-		v.toolArrivals = nil
-		v.replyStreams = nil
 		if replace {
+			v.toolArrivals = nil
+			v.replyStreams = nil
 			pendingForkGlide := v.historyExit != nil && !v.historyExit.in.Restart && v.historyExit.targetSession == p.session
 			if q.AroundID != "" {
 				if !fromFind {

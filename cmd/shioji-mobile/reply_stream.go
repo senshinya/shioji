@@ -107,13 +107,15 @@ type mobileReplyMotion struct {
 }
 
 type mobileReplyPresentation struct {
-	stream      replyStream
-	turn        string
-	drawnAt     time.Time
-	mounted     bool
-	revealAfter time.Time
-	catchupAt   time.Time
-	revealing   bool
+	stream       replyStream
+	turn         string
+	drawnAt      time.Time
+	questions    conversationui.InlineQuestions
+	mounts       int
+	continuation markdown.RevealContinuation
+	revealAfter  time.Time
+	catchupAt    time.Time
+	revealing    bool
 }
 
 const mobileReceiptEntrance = 200 * time.Millisecond
@@ -248,7 +250,7 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		known[item.ID] = true
 		entry := s.streams[item.ID]
 		fresh := revealActive && item.Order > s.previousOrder
-		if entry == nil {
+		if entry == nil || entry.turn != item.TurnID {
 			entry = &mobileReplyPresentation{turn: item.TurnID}
 			if fresh && item.TurnID == receiptTurn && now.Before(receiptUntil) {
 				entry.revealAfter = receiptUntil
@@ -258,7 +260,7 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 			}
 			s.streams[item.ID] = entry
 		}
-		mounted := entry.mounted || !entry.drawnAt.IsZero() && (catchup || entry.drawnAt == s.frame || entry.drawnAt == s.previousFrame || entry.drawnAt == now)
+		mounted := entry.mounts > 0 || !entry.drawnAt.IsZero() && (catchup || entry.drawnAt == s.frame || entry.drawnAt == s.previousFrame || entry.drawnAt == now)
 		waiting := !entry.revealAfter.IsZero() && now.Before(entry.revealAfter)
 		// While waiting to reveal the reply, receive deltas normally but don't
 		// establish them as the already painted prefix.
@@ -272,6 +274,7 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		deferred := !entry.revealAfter.IsZero()
 		entry.revealAfter = time.Time{}
 		itemContinuous := revealActive && (turnMap == nil || turnMap[item.TurnID].Status != domain.ExecutionInterrupted)
+		entry.questions.Observe(len(item.Questions) > 0, itemContinuous && continuous && mounted && motion.arrivals)
 		// For a newly caught-up already-final reply, keep full text mounted on frame 0
 		// and fade it in instead of pacing characters.
 		streamFresh := (fresh && !(catchup && item.Final)) || deferred
@@ -320,7 +323,7 @@ func (entry *mobileReplyPresentation) holdsReceipt(tail *replyTail, previousFram
 		tail.scheduleWake(c, wait)
 		return true
 	}
-	if entry.mounted || entry.drawnAt == c.Now() || !entry.drawnAt.IsZero() && entry.drawnAt == previousFrame || entry.stream.appendedAt == c.Now() {
+	if entry.mounts > 0 || entry.drawnAt == c.Now() || !entry.drawnAt.IsZero() && entry.drawnAt == previousFrame || entry.stream.appendedAt == c.Now() {
 		tail.requestFrame()
 		return true
 	}
@@ -367,7 +370,7 @@ func (s *replyTail) draw(item domain.Item, options *markdown.Options, list *mobi
 		// Keep stream.live active for unfinished streams so subsequent deltas
 		// still animate smoothly after a single dropped/missed frame.
 		firstDelta := entry.drawnAt.IsZero() && entry.stream.appendedAt == c.Now()
-		if !firstDelta && entry.drawnAt != c.Now() && entry.drawnAt != s.previousFrame {
+		if entry.mounts == 0 && !firstDelta && entry.drawnAt != c.Now() && entry.drawnAt != s.previousFrame {
 			entry.stream.initialShown = len(item.Text)
 			entry.revealing = false
 			if item.Final {
@@ -376,6 +379,7 @@ func (s *replyTail) draw(item domain.Item, options *markdown.Options, list *mobi
 		}
 		entry.drawnAt = c.Now()
 		stream = entry.stream
+		stream.continuation = &entry.continuation
 		if !entry.catchupAt.IsZero() {
 			if ui.Untrack(c.Preferences).ReduceMotion {
 				entry.catchupAt = time.Time{}
@@ -427,8 +431,13 @@ func (s *replyTail) draw(item domain.Item, options *markdown.Options, list *mobi
 		}
 		// Signal-driven Markdown can paint many frames between row builds.
 		// Keep the receipt pending until its actual reveal and fade finish.
-		entry.mounted = true
-		ui.OnCleanup(func() { entry.mounted = false })
+		entry.mounts++
+		ui.OnCleanup(func() {
+			entry.mounts--
+			if entry.mounts == 0 {
+				entry.continuation = markdown.RevealContinuation{}
+			}
+		})
 		entry.revealing = !md.Revealed().Peek()
 		ui.Watch(md.Revealed().Get, func(revealed, _ bool) {
 			if entry.revealing != !revealed {
@@ -545,9 +554,12 @@ func (s *replyTail) revealEvents(outReveals *[]ui.ListReveal, rows []mobileclien
 		}
 		item := items[row.First]
 		switch item.Kind {
-		case "command", "user":
-			// The send transition owns user bubbles, including receipt handoff.
+		case "command":
 			continue
+		case "user":
+			if s.arrivals[item.ID].IsZero() {
+				continue // only remote insertions are seeded here
+			}
 		case "assistant":
 			entry := s.streams[item.ID]
 			catchupFinal := entry != nil && !entry.catchupAt.IsZero()
@@ -640,6 +652,7 @@ func (s *replyTail) revealEvents(outReveals *[]ui.ListReveal, rows []mobileclien
 // Markdown owns pacing, selection and the reveal buffer. Prepare the latest
 // reply before layout so its completion row works in either build order.
 type replyStream struct {
+	continuation *markdown.RevealContinuation
 	live         bool
 	previous     string
 	appendedAt   time.Time
@@ -675,7 +688,10 @@ func (s replyStream) draw(item domain.Item, options *markdown.Options, allowStre
 		return nil
 	}
 	opts := cloneMobileMarkdownOptions(options)
-	if s.live {
+	if allowStream {
+		opts.Continuation = s.continuation
+	}
+	if s.live && allowStream {
 		opts.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: mobileReplyFade, Smooth: true, InitialShown: s.initialShown}
 	} else if allowStream && !item.Final && len(streamSig) > 0 && streamSig[0] != nil {
 		// Unfinished assistant items keep streaming via signal without rebuilding the row:
@@ -686,17 +702,9 @@ func (s replyStream) draw(item domain.Item, options *markdown.Options, allowStre
 	}
 	if len(streamSig) > 0 && streamSig[0] != nil {
 		sig := streamSig[0]
-		fallbackText := item.Text
-		fallbackDone := item.Final
-		md := markdown.Stream(func() string {
-			t := sig.text.Get()
-			if t == "" || (len(fallbackText) > len(t) && strings.HasPrefix(fallbackText, t)) {
-				return fallbackText
-			}
-			return t
-		}, func() bool {
-			return sig.done.Get() || fallbackDone
-		}, &opts)
+		// streamItemSigSeeded supplies the initial value. Later corrections
+		// (including an empty or shorter final prefix) are authoritative.
+		md := markdown.Stream(sig.text, sig.done, &opts)
 		md.Key("text")
 		return md
 	}

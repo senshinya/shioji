@@ -127,19 +127,7 @@ func (v *View) activeSendLabel(turn domain.Turn) string {
 // timestamps keep it stable across clients and history reloads; the original
 // turn start and totals remain intact.
 func (v *View) runningElapsedStart(turn domain.Turn) *time.Time {
-	start := turn.StartedAt
-	items := v.Model.Details[v.Model.SessionID].Items
-	for i := len(items) - 1; i >= 0; i-- {
-		item := items[i]
-		if item.TurnID != turn.ID || !acceptedReplyInput(item) || item.SentAt == nil || item.SentAt.IsZero() {
-			continue
-		}
-		if start == nil || item.SentAt.After(*start) {
-			start = item.SentAt
-		}
-		break
-	}
-	return start
+	return conversationui.RunningElapsedStart(turn, v.Model.Details[v.Model.SessionID].Items)
 }
 
 func (v *View) activeConversationTurn() (domain.Turn, bool) {
@@ -350,9 +338,8 @@ func (v *View) syncRunningGroup(rows []transcriptRow, detail domain.SessionDetai
 	// The first visible prose replaces an invisible stream placeholder.
 	// Keep the old footer as the origin only for that insertion, never for
 	// later text deltas or a newly mounted history.
-	if p == oldProgress && p.handoff == nil && prevOwner.Kind == conversationui.IndicatorOwnerTurnFooter &&
-		p.tailItem != "" && p.tailItem != row.item.ID && row.item.Kind == "assistant" &&
-		row.item.TurnID == turn.ID && !v.reduceMotion && v.steerFooterTransition() == nil {
+	if p == oldProgress && p.handoff == nil && conversationui.FirstVisibleReply(prevOwner, p.tailItem, row.item, turn.ID) &&
+		!v.reduceMotion && v.steerFooterTransition() == nil {
 		if origin := v.historyRowBounds[prevOwner.Key]; origin.Y > 0 {
 			p.handoff = &progressHandoff{
 				Turn: turn.ID, FadeAt: c.Now(), OriginY: origin.Y, OriginScrollY: v.historyScrollY,

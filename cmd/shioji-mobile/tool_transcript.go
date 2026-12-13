@@ -311,6 +311,30 @@ const (
 // mobileProgressHandoff aliases the unified cross-platform ToolToProseHandoff.
 type mobileProgressHandoff = conversationui.ToolToProseHandoff
 
+func (t *mobileToolTimeline) toolIndicatorOrigin(prevGroup string, fromFold bool, groups map[int]mobileclient.ToolGroup) (float32, float32) {
+	var originY, originX float32
+
+	if fromFold {
+		if r, ok := t.rowBounds[prevGroup]; ok && r.Y > 0 {
+			originY = r.Y
+		}
+		for _, g := range groups {
+			if g.Key == prevGroup {
+				font := mobileStatusFont(mobileToolTextSize)
+				originX = mobileSingleLineTextWidth(fmt.Sprintf("%d 次工具调用", g.Count), font) + mobileToolSummaryGap
+				break
+			}
+		}
+	} else {
+		if r, ok := t.rowBounds[transcriptToolStatusKey(prevGroup)]; ok && r.Y > 0 {
+			originY = r.Y
+		} else if r, ok := t.rowBounds[prevGroup]; ok && r.Y > 0 {
+			originY = r.Y
+		}
+	}
+	return originY, originX
+}
+
 func (t *mobileToolTimeline) syncProgressHandoff(prevGroup, prevTurn, workTurn string, prevOwner conversationui.IndicatorOwner, groups map[int]mobileclient.ToolGroup, toolsShowProgress bool, liveReasoning string, lastIsAssistant, canAnimate bool) {
 	c := ui.Current()
 	if !canAnimate || c.Preferences().ReduceMotion || workTurn == "" || toolsShowProgress || liveReasoning != "" {
@@ -332,26 +356,8 @@ func (t *mobileToolTimeline) syncProgressHandoff(prevGroup, prevTurn, workTurn s
 			}
 		}
 		fromFold := fromKind == conversationui.IndicatorOwnerFoldedTool
-		var originY, originX float32
+		originY, originX := t.toolIndicatorOrigin(prevGroup, fromFold, groups)
 		originScrollY := t.scrollY
-		if fromFold {
-			if r, ok := t.rowBounds[prevGroup]; ok && r.Y > 0 {
-				originY = r.Y
-			}
-			for _, g := range groups {
-				if g.Key == prevGroup {
-					font := mobileStatusFont(mobileToolTextSize)
-					originX = mobileSingleLineTextWidth(fmt.Sprintf("%d 次工具调用", g.Count), font) + mobileToolSummaryGap
-					break
-				}
-			}
-		} else {
-			if r, ok := t.rowBounds[transcriptToolStatusKey(prevGroup)]; ok && r.Y > 0 {
-				originY = r.Y
-			} else if r, ok := t.rowBounds[prevGroup]; ok && r.Y > 0 {
-				originY = r.Y
-			}
-		}
 		t.handoff = &mobileProgressHandoff{
 			Group:         prevGroup,
 			Turn:          workTurn,
@@ -448,6 +454,7 @@ type mobileToolTimeline struct {
 	runningReasoning   string
 	showingProgressRow bool
 	prevFooterCaption  string
+	tailItem           string
 	prepSweepStart     time.Time
 	liveSweepStart     time.Time
 	indicatorState     conversationui.IndicatorTurnState

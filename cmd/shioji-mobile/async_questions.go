@@ -53,6 +53,10 @@ func (a *mobileApp) asyncQuestionMessage(parent *mygo.Window, session domain.Ses
 }
 
 func (a *mobileApp) asyncQuestionMessageReactive(parent *mygo.Window, session domain.Session, item domain.Item, statusFn func(string) string, interactive bool, list ...*mobileTranscriptList) {
+	a.asyncQuestionCards(parent, session, item, statusFn, interactive, false, list...)
+}
+
+func (a *mobileApp) asyncQuestionCards(parent *mygo.Window, session domain.Session, item domain.Item, statusFn func(string) string, interactive, entering bool, list ...*mobileTranscriptList) {
 	c := ui.Current()
 	m := a.model
 	editable := interactive && item.Final && !session.Archived && !session.ReadOnlyHistory() && !a.workspace(session.WorkspaceID).Archived
@@ -64,8 +68,8 @@ func (a *mobileApp) asyncQuestionMessageReactive(parent *mygo.Window, session do
 			question := question
 			var source conversationui.AsyncAnswerSource
 			card := ui.Column().Key(question.ID).Style(s.Width(s.Fill), s.Radius(panelRadius), s.Background(mobilePalette.panel), s.Overflow(s.Clip))
-			ch := conversationui.AnimatedContentHeight(card, func() bool { return true }, true, conversationui.AsyncQuestionCollapse, func() {
-				ui.Column().Key("card-body").Style(s.Width(s.Fill), s.Gap(panelContentGap), s.Padding(panelInset)).Children(func() {
+			ch := conversationui.AnimatedContentHeight(card, func() bool { return true }, !entering, conversationui.AsyncQuestionCollapse, func() {
+				conversationui.InlineQuestionBody(entering).Style(s.Width(s.Fill), s.Gap(panelContentGap), s.Padding(panelInset)).Children(func() {
 					if header := strings.TrimSpace(question.Header); header != "" {
 						oneLine(header, captionTextSize, mobilePalette.secondary).Style(s.FontWeight(600))
 					}

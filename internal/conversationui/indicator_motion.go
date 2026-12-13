@@ -5,6 +5,7 @@ import (
 	"time"
 
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/domain"
 )
 
 const (
@@ -110,6 +111,16 @@ func NewInPlaceHandoff(label string, started *time.Time, phase, at time.Time, du
 		Started:     started,
 		VisualPhase: phase,
 	}
+}
+
+// RowHandoff transfers a live indicator from the last painted row. When
+// no origin was painted, only the caption can transition.
+func RowHandoff(owner IndicatorOwner, originY, scrollY float32, label string, started *time.Time, phase, now time.Time) *IndicatorHandoff {
+	var glide *IndicatorGlide
+	if originY > 0 {
+		glide = &IndicatorGlide{FromKind: owner.Kind, FromKey: owner.Key, OriginY: originY, OriginScrollY: scrollY, Started: now, Duration: IndicatorGlideDuration}
+	}
+	return NewGlideHandoff(label, started, phase, now, IndicatorGlideDuration, glide)
 }
 
 // NewGlideHandoff constructs an IndicatorHandoff carrying a cross-row spatial
@@ -604,13 +615,21 @@ func (m ToolClosingMorph) ChevronAngle(now time.Time, chevronDuration time.Durat
 	return -90 * n.EaseOut(u)
 }
 
+// SteerGlideFraction is linear. IndicatorGlideOffset applies easing after layout.
+func SteerGlideFraction(started, now time.Time) float32 {
+	if started.IsZero() {
+		return 0
+	}
+	return min(1, max(0, float32(now.Sub(started))/float32(IndicatorSteerDuration)))
+}
+
 // SteerTransitionFraction returns the eased [0, 1] progress for a steer footer
-// handoff shared by macOS and iOS.
+// handoff shared by macOS, iOS and Android.
 func SteerTransitionFraction(started, now time.Time, reduce bool) float32 {
 	if reduce {
 		return 1
 	}
-	return n.EaseOut(min(1, max(0, float32(now.Sub(started))/float32(IndicatorSteerDuration))))
+	return n.EaseOut(SteerGlideFraction(started, now))
 }
 
 // SteerOutgoingOpacity returns the outgoing status opacity for a steer handoff.
@@ -629,4 +648,26 @@ func SteerIncomingOpacity(p float32, toolOnly bool) float32 {
 		return max(0, 2*p-1)
 	}
 	return 1
+}
+
+// RunningElapsedStart keeps the worker's original turn start intact. Only
+// an accepted same-turn input can start a new visible interval.
+func RunningElapsedStart(turn domain.Turn, items []domain.Item) *time.Time {
+	for i := len(items) - 1; i >= 0; i-- {
+		it := &items[i]
+		if it.TurnID != turn.ID || it.Kind != "user" || it.WorkID != "" || (it.Status != "" && it.Status != "sent") || it.SentAt == nil || it.SentAt.IsZero() {
+			continue
+		}
+		if turn.StartedAt == nil || it.SentAt.After(*turn.StartedAt) {
+			return it.SentAt
+		}
+		break
+	}
+	return turn.StartedAt
+}
+
+// FirstVisibleReply identifies a new visible row below an existing footer.
+// Later text deltas in that row must not restart the glide.
+func FirstVisibleReply(prev IndicatorOwner, previousTail string, item domain.Item, turnID string) bool {
+	return prev.Kind == IndicatorOwnerTurnFooter && previousTail != "" && previousTail != item.ID && item.Kind == "assistant" && item.TurnID == turnID && !domain.HistorySpacer(item)
 }

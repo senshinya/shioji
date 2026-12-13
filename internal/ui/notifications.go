@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
 )
@@ -22,8 +23,13 @@ func (v *View) AttachWindow(window *mygo.Window, settings *Settings) {
 		v.closeArtideckWebView()
 	})
 	if v.Controller != nil {
+		var queued atomic.Bool
 		v.Controller.SetInvalidate(func() {
+			if !queued.CompareAndSwap(false, true) {
+				return
+			}
 			window.Update(func() {
+				queued.Store(false)
 				if !window.IsDestroyed() {
 					v.pumpUpdates()
 				}
@@ -47,6 +53,11 @@ func (v *View) pumpUpdates() {
 	}
 drained:
 	v.syncArchivePolicies()
+	// Sync can drain the queue before the window wake arrives. A queued
+	// native notification still needs delivery, even on a minimized window.
+	if !updated && v.signals().initialized && len(v.Model.Notifications) == 0 {
+		return
+	}
 	v.readVisibleCompletedReplies()
 	// Sync reconciles only the reactive signals whose slice changed and only
 	// wakes Settings or RemoteTerminal when their relevant data changed.

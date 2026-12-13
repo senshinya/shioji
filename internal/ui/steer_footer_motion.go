@@ -75,10 +75,10 @@ func (h *steerFooterHandoff) startAt(now time.Time) {
 
 // The post-layout glide applies its own easing; send it linear time.
 func (h *steerFooterHandoff) glideFraction(now time.Time) float32 {
-	if h == nil || h.started.IsZero() {
+	if h == nil {
 		return 0
 	}
-	return min(1, max(0, float32(now.Sub(h.started))/float32(steerFooterDuration)))
+	return conversationui.SteerGlideFraction(h.started, now)
 }
 
 func footerHandoffFraction(started, now time.Time) float32 {
@@ -143,6 +143,12 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 		return items, nil
 	}
 	sid := m.SessionID
+	// An insertion sent from another client has no composer origin.
+	beginRemote := func(input string) {
+		if v.sent == nil && v.motionForInput(input) == nil {
+			v.sent = &sentMessageMotion{input: input, origin: sid, session: sid, epoch: m.ConversationGeneration(), queued: true, focused: true}
+		}
+	}
 	scheduleHandoff := func(h *steerFooterHandoff) {
 		if h == nil || h.tickCancel != nil {
 			return
@@ -175,10 +181,8 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 				recordHeldItems(arrivals, items[at:])
 				return items[:at], &items[at]
 			}
-			if !v.reduceMotion && v.motionForInput(handoff.input) == nil && v.sent == nil {
-				// An insertion sent from another client has no composer origin.
-				v.sent = &sentMessageMotion{input: handoff.input, origin: m.SessionID, session: m.SessionID,
-					epoch: m.ConversationGeneration(), queued: true, focused: true}
+			if !v.reduceMotion {
+				beginRemote(handoff.input)
 			}
 			if motion := v.motionForInput(handoff.input); motion != nil {
 				motion.afterToolFooter = true
@@ -251,6 +255,9 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 				arrivals.steerFooter = handoff
 				scheduleHandoff(handoff)
 				if handoff.direct {
+					if acceptedReplyInput(item) {
+						beginRemote(item.ID)
+					}
 					return items, nil
 				}
 				recordHeldItems(arrivals, items[i:])

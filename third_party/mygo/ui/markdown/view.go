@@ -173,6 +173,10 @@ type Options struct {
 	// OnRevealProgress reports the source byte offset shown after each update.
 	// A virtualized view can resume from this offset with Reveal.InitialShown.
 	OnRevealProgress func(shown int)
+
+	// Continuation belongs to one logical text run. A replacement view can
+	// resume its cursor, pacing and fades without retaining the old UI tree.
+	Continuation *RevealContinuation
 	// ShareSelection leaves the selection to a Selectable container around
 	// the view, as one across a chat's messages, rather than giving the
 	// view one of its own. Within another view, as a block its CodeBlock,
@@ -492,10 +496,35 @@ type viewInput struct {
 	tick      int
 }
 
+// RevealContinuation is UI-thread state. Use a separate value for each
+// stream, and discard it when switching documents.
+type RevealContinuation struct {
+	state revealState
+}
+
+func (st *viewState) resumeReveal(text string) {
+	prev := st.o.Continuation.state
+	if !prev.seeded || st.o.Reveal == nil || st.o.Reveal.Unit == AtOnce ||
+		!strings.HasPrefix(text, prev.src[:prev.shown]) {
+		return
+	}
+	if !strings.HasPrefix(text, prev.src) {
+		// A suffix was split off into another block before it appeared.
+		prev.src = prev.src[:prev.shown]
+		prev.cadence = revealCadence{}
+	}
+	prev.marks = slices.Clone(prev.marks)
+	st.reveal = prev
+	st.blockSeeded = prev.shown
+}
+
 // update shows text, being written while streaming: as much of it as the
 // reveal shows by now.
 func (st *viewState) update(text string, streaming bool) {
 	now := st.c.Now()
+	if !st.reveal.seeded && st.o.Continuation != nil {
+		st.resumeReveal(text)
+	}
 	freshSeed := !st.reveal.seeded && st.o.Reveal != nil && st.o.Reveal.InitialShown > 0 && streaming
 	if st.reveal.last.IsZero() {
 		// Text comes in from the next tick on, a unit per frame, not as
@@ -603,6 +632,13 @@ afterDoc:
 		st.o.OnRevealProgress(shown)
 	}
 	active := revealing || st.reveal.fading() || st.blockFading
+	if c := st.o.Continuation; c != nil {
+		c.state = st.reveal
+		if !active {
+			c.state.last = time.Time{}
+			c.state.marks = nil
+		}
+	}
 	if st.o.OnRevealState != nil {
 		st.o.OnRevealState(active)
 	}

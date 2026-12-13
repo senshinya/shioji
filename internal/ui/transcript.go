@@ -626,24 +626,9 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 				if originY <= 0 {
 					originY = v.historyRowBounds[it.ID].Y
 				}
-				var glide *conversationui.IndicatorGlide
-				if originY > 0 {
-					glide = &conversationui.IndicatorGlide{
-						FromKind:      conversationui.IndicatorOwnerCompaction,
-						FromKey:       compKey,
-						OriginY:       originY,
-						OriginScrollY: v.historyScrollY,
-						Started:       v.frameTime,
-						Duration:      conversationui.IndicatorGlideDuration,
-					}
-				}
-				prevSettledCompaction = conversationui.NewGlideHandoff(
-					prevSnap.label,
-					prevSnap.started,
-					prevSnap.phase,
-					v.frameTime,
-					conversationui.IndicatorGlideDuration,
-					glide,
+				prevSettledCompaction = conversationui.RowHandoff(
+					conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerCompaction, Key: compKey},
+					originY, v.historyScrollY, prevSnap.label, prevSnap.started, prevSnap.phase, v.frameTime,
 				)
 				break
 			}

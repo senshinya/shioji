@@ -1,3 +1,5 @@
+//go:build ios || android
+
 package main
 
 import (
@@ -687,5 +689,125 @@ func TestMobileLongToolGroupFastPathCachesDisplayRowsDuringDisclosure(t *testing
 		if len(dots) != 1 {
 			t.Fatalf("frame %d: expected 1 green dot during 60-tool expand, got %d", f, len(dots))
 		}
+	}
+}
+
+func TestMobileIndicatorFirstFrameAndTravel(t *testing.T) {
+	for _, source := range []string{"expanded", "folded", "reasoning", "footer", "reasoningToReply", "firstDelta", "toolFirstDelta", "followTool", "followExpanded", "followReason", "followSecond", "followProse", "compactionSteer", "compactionToThinking", "compactionToFold", "compactionToFooter", "reasoningToSummary"} {
+		t.Run(source, func(t *testing.T) {
+			a, sid, _ := newMobileIndicatorTestApp(source != "expanded" && source != "followExpanded")
+			d := a.model.Details[sid]
+			next := func(it domain.Item) {
+				it.TurnID = "t1"
+				it.Order = int64(len(d.Items) + 1)
+				it.ActivityOrder = it.Order
+				d.Items = append(d.Items, it)
+			}
+			switch source {
+			case "expanded", "folded", "toolFirstDelta", "followTool", "followProse", "followReason", "followExpanded", "followSecond":
+				next(domain.Item{ID: "tool", Kind: "tool", Presentation: "command", Name: "go test", Status: "running"})
+			case "reasoning", "reasoningToReply", "reasoningToSummary":
+				next(domain.Item{ID: "reason", Kind: "activity", Presentation: "reasoning", Status: "running"})
+			case "compactionSteer", "compactionToThinking", "compactionToFold", "compactionToFooter":
+				next(domain.Item{ID: "compact", Kind: "activity", Presentation: "compaction", Name: "正在压缩上下文", Status: "running"})
+			}
+			if source == "firstDelta" || source == "toolFirstDelta" {
+				next(domain.Item{ID: "a", Kind: "assistant", Status: "running"})
+			}
+			sync := func() {
+				d.Sequence++
+				d.History = &domain.HistoryWindow{First: 1, Last: int64(len(d.Items))}
+				a.model.Details[sid] = d
+				a.Sync()
+			}
+			sync()
+			tt := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
+					a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+				})
+			}, 394, 700)
+			defer tt.Close()
+			tt.SetScale(2)
+			tt.Frame()
+			tt.Advance(time.Second)
+			var ys []float32
+			sample := func() {
+				dots := detectMobileGreenDots2D(tt.Image(), 0, 120, 0, 650, 2)
+				if len(dots) != 1 {
+					t.Fatalf("wanted one live indicator after %v, got %+v", ys, dots)
+				}
+				ys = append(ys, dots[0].yCenter)
+			}
+			sample()
+			d.Items = append([]domain.Item(nil), d.Items...)
+			switch source {
+			case "compactionToThinking", "compactionToFold", "compactionToFooter":
+				d.Items[1].Final = true
+				d.Items[1].Name = "上下文已压缩"
+				d.Items[1].Status = "completed"
+				if source == "compactionToThinking" {
+					next(domain.Item{ID: "reason", Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Status: "running"})
+				} else if source == "compactionToFold" {
+					next(domain.Item{ID: "tool", Kind: "tool", Presentation: "command", Name: "go test", Status: "running"})
+				}
+			case "reasoningToSummary":
+				d.Items[1].Final = true
+				d.Items[1].Status = "completed"
+				d.Items[1].Text = "这是结论。"
+			case "reasoningToReply":
+				d.Items[1].Final = true
+				d.Items[1].Status = "completed"
+				next(domain.Item{ID: "a", Kind: "assistant", Text: "检查已经完成。"})
+			case "firstDelta", "toolFirstDelta":
+				d.Items[len(d.Items)-1].Text = "检查已经完成。"
+			default:
+				now := tt.Now()
+				next(domain.Item{ID: "input:remote", Kind: "user", Text: "请把断线恢复也一起检查。", Status: "sent", SentAt: &now, Final: true})
+			}
+			sync()
+			tt.Render()
+			sample()
+			for frame := range 16 {
+				if frame == 3 {
+					d.Items = append([]domain.Item(nil), d.Items...)
+					switch source {
+					case "followTool", "followExpanded":
+						next(domain.Item{ID: "next", Kind: "tool", Presentation: "command", Name: "go build", Status: "running"})
+					case "followProse":
+						next(domain.Item{ID: "next", Kind: "assistant", Text: "收到消息。"})
+					case "followReason":
+						next(domain.Item{ID: "next", Kind: "activity", Presentation: "reasoning", Status: "running"})
+					case "followSecond":
+						next(domain.Item{ID: "input:r2", Kind: "user", Text: "再插入。", Status: "sent", Final: true})
+					}
+					sync()
+				}
+				tt.Frame()
+				sample()
+			}
+			t.Logf("%s %v", source, ys)
+			// A settled compaction merged into the next tool group shares
+			// its heading slot. No travel should occur on this path.
+			if source == "compactionToFold" || source == "compactionSteer" {
+				if source == "compactionToFold" && !tt.HasText("1 次工具调用") {
+					t.Fatal("missing folded group")
+				}
+				for _, y := range ys {
+					if math.Abs(float64(y-ys[0])) > 1 {
+						t.Fatalf("same-slot indicator drifted: %v", ys)
+					}
+				}
+				return
+			}
+			distance := ys[len(ys)-1] - ys[0]
+			if distance < 18 || math.Abs(float64(ys[1]-ys[0])) > 3 {
+				t.Fatalf("incorrect first frame or no travel: %v", ys)
+			}
+			for i, y := range ys[1:] {
+				if y-ys[i] > distance*.34+1 || y < ys[i]-3 {
+					t.Fatalf("jump on frame %d: %v", i, ys)
+				}
+			}
+		})
 	}
 }

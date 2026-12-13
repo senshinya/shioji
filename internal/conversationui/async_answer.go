@@ -16,6 +16,45 @@ const asyncAnswerFlight = 260 * time.Millisecond
 
 var asyncAnswerEase = n.CubicBezier(.25, .05, .25, 1)
 
+// InlineQuestions tracks the first addition to an already visible reply.
+// A repeated snapshot or a virtual row remount must not reopen the form.
+type InlineQuestions struct {
+	present, entering bool
+}
+
+func (q *InlineQuestions) Observe(present, animate bool) {
+	if !present || !animate {
+		q.entering = false
+	} else if !q.present {
+		q.entering = true
+	}
+	q.present = present
+}
+
+func (q *InlineQuestions) TakeEntrance() bool {
+	entering := q.entering
+	q.entering = false
+	return entering
+}
+
+// InlineQuestionBody follows the measured opening of its card. The blocking
+// request dock and the later answer receipt have their own transitions.
+func InlineQuestionBody(entering bool) n.Element {
+	body := n.Column().Key("card-body")
+	if entering {
+		height := CurrentContentHeight()
+		height.openMeasured(AsyncQuestionCollapse)
+		var shown float32
+		body.Style(n.LiveOpacity(func() float32 {
+			if shown < 1 {
+				shown = max(shown, height.ShownFraction())
+			}
+			return shown
+		}))
+	}
+	return body
+}
+
 // AsyncAnswerSource is the last painted surface of the selected answer.
 type AsyncAnswerSource struct {
 	Text    string

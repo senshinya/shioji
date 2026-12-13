@@ -2836,7 +2836,10 @@ func (c *Controller) Run(ctx context.Context) {
 				cancelHistory(wanted)
 				lastReadiness = time.Time{}
 				for _, id := range visible {
-					if !previous[id] {
+					// The first catalog can make the already selected session
+					// visible after its opening read has started or even finished.
+					// Only a newly visible secondary needs another opening.
+					if id != selected && !previous[id] {
 						history[id] = historyOpening
 					}
 				}

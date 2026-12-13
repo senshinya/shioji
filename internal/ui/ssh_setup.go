@@ -120,6 +120,12 @@ func (v *View) retireSSHSetupTerminal() {
 
 // CloseTransient releases UI-owned work when the window exits.
 func (v *View) CloseTransient() {
+	for key, wait := range v.transientDisconnect {
+		if wait.cancel != nil {
+			wait.cancel()
+		}
+		delete(v.transientDisconnect, key)
+	}
 	v.closeSchedulePage()
 	v.stopQuotaTimers()
 	for key, job := range v.remoteUploadJobs {

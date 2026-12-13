@@ -15,11 +15,9 @@ import (
 )
 
 type steerToolStatus struct {
-	groupKey      string
-	phase         string
-	started       *time.Time
-	originY       float32
-	originScrollY float32
+	groupKey string
+	phase    string
+	started  *time.Time
 }
 
 type steerFooterHandoff struct {
@@ -31,8 +29,10 @@ type steerFooterHandoff struct {
 	insertion, released string
 	insertionTurn       string
 	localInput          string
+	remoteArrival       string
 	localInsertion      bool
 	toolOnly            bool
+	glide               conversationui.IndicatorGlide
 	tool                *steerToolStatus
 	reasoning           *steerToolStatus
 	started             time.Time
@@ -51,7 +51,7 @@ func (s *steerFooterHandoff) clearTick() {
 }
 
 func (s *steerFooterHandoff) active(now time.Time) bool {
-	return s != nil && s.insertion != "" && now.Sub(s.started) < mobileReplyFade
+	return s != nil && s.insertion != "" && now.Sub(s.started) < conversationui.IndicatorSteerDuration
 }
 
 func (s *steerFooterHandoff) holding(now time.Time) bool {
@@ -131,13 +131,17 @@ func (s *steerFooterHandoff) project(scope replyHistoryScope, rows []mobileclien
 		return rows
 	}
 	s.scope = scope
+	s.remoteArrival = ""
 	if localInput != "" {
 		s.localInput = localInput
 	}
 	localInput = s.localInput
 	s.holdingDispatch = false
 	clear(s.heldItems)
-	if s.insertion != "" && c.Now().Sub(s.started) >= mobileReplyFade {
+	if s.insertion != "" && c.Now().Sub(s.started) >= conversationui.IndicatorSteerDuration {
+		if !s.toolOnly && !s.localInsertion {
+			s.remoteArrival = s.insertion
+		}
 		s.released, s.insertion = s.insertion, ""
 		s.localInsertion = false
 		s.insertionTurn = ""
@@ -165,8 +169,8 @@ func (s *steerFooterHandoff) project(scope replyHistoryScope, rows []mobileclien
 				break
 			}
 		}
-		if s.insertion == "" && delegated {
-			// Tool-only or empty-reasoning steers have no prose summary boundary;
+		if s.insertion == "" {
+			// Inputs before the first prose have no summary boundary;
 			// hand off when an accepted same-turn user input arrives, and hold a
 			// local dispatching input until confirmed or rejected.
 			for i, row := range slices.Backward(rows) {
@@ -181,13 +185,21 @@ func (s *steerFooterHandoff) project(scope replyHistoryScope, rows []mobileclien
 					break
 				}
 				if item.Kind == "user" && item.WorkID == "" && (!s.seen[item.ID] || item.ID == localInput) {
+					if !delegated && item.ID != localInput && !slices.ContainsFunc(items[:row.First], func(prev domain.Item) bool {
+						return prev.Kind == "user" && prev.TurnID == turn && prev.WorkID == "" && s.seen[prev.ID]
+					}) {
+						break
+					}
 					if (item.Status == "" || item.Status == "sent") && item.ID != s.released {
 						s.insertion, s.started = item.ID, c.Now()
+						if item.ID != localInput {
+							s.remoteArrival = item.ID
+						}
 						s.insertionTurn = turn
 						s.toolOnly, s.tool, s.reasoning = true, tool, reasoning
 						break
 					}
-					if item.ID != localInput && item.Status == "dispatching" && !uncertain[strings.TrimPrefix(item.ID, "input:")] {
+					if delegated && item.ID != localInput && item.Status == "dispatching" && !uncertain[strings.TrimPrefix(item.ID, "input:")] {
 						s.runningTurn, s.after, s.runningDelegated = turn, after, true
 						s.runningTool, s.runningReasoning = tool, reasoning
 						s.holdingDispatch = true
@@ -231,13 +243,13 @@ func (s *steerFooterHandoff) project(scope replyHistoryScope, rows []mobileclien
 			return row.Footer == "" && items[row.First].ID == s.insertion
 		})
 		if cut >= 0 {
-			if s.onTick != nil && s.tickCancel == nil {
-				remaining := mobileReplyFade - c.Now().Sub(s.started)
+			if !s.toolOnly && s.onTick != nil && s.tickCancel == nil {
+				remaining := conversationui.IndicatorSteerDuration - c.Now().Sub(s.started)
 				if remaining > 0 {
 					wake := s.onTick
 					// A plain reply fades through its retained transition. Only
 					// delegated status rows sample a changing height or glide.
-					if s.toolOnly || s.tool != nil || s.reasoning != nil {
+					if s.tool != nil || s.reasoning != nil {
 						remaining = min(remaining, 16*time.Millisecond)
 					}
 					s.tickCancel = c.After(remaining, func() {
@@ -247,8 +259,17 @@ func (s *steerFooterHandoff) project(scope replyHistoryScope, rows []mobileclien
 				}
 			}
 			if s.toolOnly {
-				// Tool-only and empty-reasoning handoffs fade the old status out
-				// and the new footer in while the steered message mounts directly.
+				// A second accepted input can arrive before this glide ends.
+				// Reveal its own bubble without restarting the indicator.
+				for _, row := range rows[cut+1:] {
+					if row.Footer != "" {
+						continue
+					}
+					item := items[row.First]
+					if item.TurnID == s.insertionTurn && item.Kind == "user" && item.WorkID == "" && (item.Status == "" || item.Status == "sent") && !s.seen[item.ID] && item.ID != localInput {
+						s.remoteArrival = item.ID
+					}
+				}
 				s.recordSeen(rows, items)
 				return rows
 			}
@@ -281,4 +302,17 @@ func (s *steerFooterHandoff) observeRunning(row mobileclient.TranscriptRow) {
 func (s *steerFooterHandoff) observeDelegated(turn, after string, tool, reasoning *steerToolStatus) {
 	s.runningTurn, s.after, s.runningDelegated = turn, after, true
 	s.runningTool, s.runningReasoning = tool, reasoning
+}
+
+// Snapshot only when ownership changes. The previous row may not have
+// painted yet when observeDelegated first runs, and will shrink after this.
+func (s *steerFooterHandoff) captureGlide(t *mobileToolTimeline, groups map[int]mobileclient.ToolGroup) {
+	owner := t.indicatorState.PrevOwner
+	g := conversationui.IndicatorGlide{FromKind: owner.Kind, FromKey: owner.Key, OriginScrollY: t.scrollY, Started: s.started, Duration: conversationui.IndicatorSteerDuration}
+	if s.tool != nil {
+		g.OriginY, g.OriginX = t.toolIndicatorOrigin(s.tool.groupKey, owner.Kind == conversationui.IndicatorOwnerFoldedTool, groups)
+	} else {
+		g.OriginY = t.rowBounds[owner.Key].Y
+	}
+	s.glide = g
 }

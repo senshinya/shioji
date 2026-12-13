@@ -52,6 +52,7 @@ type sessionRowSignals struct {
 type streamItemSignals struct {
 	text      *n.Signal[string]
 	done      *n.Signal[bool]
+	seen      bool
 	updatedAt *n.Signal[time.Time]
 }
 
@@ -1230,7 +1231,7 @@ func isStreamingTextKind(kind string) bool {
 func (v *View) syncTranscriptsLocked(s *viewSignals) {
 	m := v.Model
 	now := time.Now()
-	liveStreamKeys := make(map[string]struct{})
+
 	seenSIDs := make(map[string]bool, len(m.Details)+1)
 	syncOne := func(sid string, detail *domain.SessionDetail) {
 		seenSIDs[sid] = true
@@ -1242,8 +1243,8 @@ func (v *View) syncTranscriptsLocked(s *viewSignals) {
 				it := &detail.Items[i]
 				if isStreamingTextKind(it.Kind) {
 					key := streamItemKey(sid, it.ID)
-					liveStreamKeys[key] = struct{}{}
 					sig := v.streamItemSig(key)
+					sig.seen = true
 					prevText := sig.text.Peek()
 					if prevText != it.Text {
 						sig.text.Set(it.Text)
@@ -1269,8 +1270,8 @@ func (v *View) syncTranscriptsLocked(s *viewSignals) {
 					sig.done.Set(it.Final)
 				} else if domain.ReasoningSummary(*it) {
 					key := streamItemKey(sid, it.ID)
-					liveStreamKeys[key] = struct{}{}
 					sig := v.streamItemSig(key)
+					sig.seen = true
 					rt := conversationui.ReasoningSummaryText(*it)
 					if sig.text.Peek() != rt {
 						sig.text.Set(rt)
@@ -1281,11 +1282,16 @@ func (v *View) syncTranscriptsLocked(s *viewSignals) {
 			}
 		}
 
-		// 2. Structural fingerprint excludes plain streaming Text growth on assistant items.
+		// Cached history still owns its text signals. Only compute layout
+		// fingerprints for visible sessions and other registered readers.
+		unobserved := sid != m.SessionID && sid != m.SecondarySessionID && s.transcriptRevs[sid] == nil && m.HistoryReads[sid] == nil
+		if _, seeded := s.lastTranscriptHash[sid]; unobserved && seeded {
+			return
+		}
 		h := v.hashTranscriptStructure(sid, detail)
 		prev, existed := s.lastTranscriptHash[sid]
 		s.lastTranscriptHash[sid] = h
-		if s.initialized && (!existed || prev != h) {
+		if !unobserved && s.initialized && (!existed || prev != h) {
 			rev := v.transcriptRev(sid)
 			rev.Set(rev.Peek() + 1)
 		}
@@ -1304,7 +1310,9 @@ func (v *View) syncTranscriptsLocked(s *viewSignals) {
 	// 3. Evict streaming signal entries whose history items were evicted or removed
 	// so large historical replies are not retained indefinitely in signal memory.
 	for key, itemSig := range s.streamItems {
-		if _, ok := liveStreamKeys[key]; !ok {
+		if itemSig.seen {
+			itemSig.seen = false
+		} else {
 			itemSig.text.Set("")
 			itemSig.done.Set(true)
 			delete(s.streamItems, key)

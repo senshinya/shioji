@@ -25,13 +25,18 @@ func readinessCheckPending(readiness domain.Readiness) bool {
 		(readiness.State == "" && len(readiness.Harnesses) == 0 && readiness.Error == "")
 }
 
-func (v *View) transientDisconnectMap() map[string]time.Time {
+type disconnectWait struct {
+	start  time.Time
+	cancel func()
+}
+
+func (v *View) transientDisconnectMap() map[string]*disconnectWait {
 	root := v
 	if root.parent != nil {
 		root = root.parent
 	}
 	if root.transientDisconnect == nil {
-		root.transientDisconnect = map[string]time.Time{}
+		root.transientDisconnect = map[string]*disconnectWait{}
 	}
 	return root.transientDisconnect
 }
@@ -41,16 +46,14 @@ func (v *View) deviceTransientDeferred(key string, connected bool, rawPhase app.
 	if c == nil {
 		c = v.uiContext()
 	}
-	if connected {
-		delete(v.transientDisconnectMap(), key)
-		return false
-	}
-	if v.Controller == nil && rawPhase == app.ConnectionIdle {
-		delete(v.transientDisconnectMap(), key)
-		return false
-	}
-	if !isTransientConnectionPhase(connectionPhase(connected, rawPhase, paths)) {
-		delete(v.transientDisconnectMap(), key)
+	m := v.transientDisconnectMap()
+	wait := m[key]
+	if connected || v.Controller == nil && rawPhase == app.ConnectionIdle ||
+		!isTransientConnectionPhase(connectionPhase(connected, rawPhase, paths)) {
+		if wait != nil && wait.cancel != nil {
+			wait.cancel()
+		}
+		delete(m, key)
 		return false
 	}
 	now := v.frameTime
@@ -60,18 +63,20 @@ func (v *View) deviceTransientDeferred(key string, connected bool, rawPhase app.
 	if now.IsZero() {
 		return false
 	}
-	m := v.transientDisconnectMap()
-	start, ok := m[key]
-	if !ok {
-		start = now
-		m[key] = start
+	if wait == nil {
+		wait = &disconnectWait{start: now}
+		m[key] = wait
 	}
-	remaining := transientConnectionGrace - now.Sub(start)
+	remaining := transientConnectionGrace - now.Sub(wait.start)
 	if remaining <= 0 {
 		return false
 	}
-	if c != nil {
-		c.After(remaining, func() {
+	if c != nil && wait.cancel == nil {
+		wait.cancel = c.After(remaining, func() {
+			if m[key] != wait {
+				return
+			}
+			wait.cancel = nil
 			s := v.signals()
 			sid := ""
 			if v.Model != nil {
@@ -86,20 +91,14 @@ func (v *View) deviceTransientDeferred(key string, connected bool, rawPhase app.
 
 func (v *View) currentPresentationConnected() bool {
 	m := v.Model
-	if m.Connected {
-		delete(v.transientDisconnectMap(), m.ConnectionID())
-		return true
-	}
-	return v.deviceTransientDeferred(m.ConnectionID(), m.Connected, m.ConnectionPhase, m.DevicePaths)
+	deferred := v.deviceTransientDeferred(m.ConnectionID(), m.Connected, m.ConnectionPhase, m.DevicePaths)
+	return m.Connected || deferred
 }
 
 func (v *View) devicePresentationConnected(key string) bool {
 	state := v.deviceState(key)
-	if state.Connected {
-		delete(v.transientDisconnectMap(), key)
-		return true
-	}
-	return v.deviceTransientDeferred(key, state.Connected, state.ConnectionPhase, state.Paths)
+	deferred := v.deviceTransientDeferred(key, state.Connected, state.ConnectionPhase, state.Paths)
+	return state.Connected || deferred
 }
 
 func connectionPhase(connected bool, phase app.ConnectionPhase, paths []app.DevicePathStatus) app.ConnectionPhase {
