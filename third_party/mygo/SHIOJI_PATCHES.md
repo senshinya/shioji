@@ -115,6 +115,8 @@ not expose the following appearance settings required by the frozen design:
 - `ui/markdown.Options.OnRevealState`: report native buffered-text and fade
   activity so the visible conversation can defer its sidebar check until output
   settles, independently of authoritative execution completion.
+- `ui/markdown.Options.OnRevealProgress`: expose the byte offset actually shown
+  to resume a rebuilt reply with `Reveal.InitialShown` while its tail drains.
 - `ui/markdown.Options.LinkContextMenu`: extend the native context menu of the
   exact completed link under the pointer, preserving its destination and normal
   left-click behavior. Shioji uses the hook for device-scoped port forwarding;

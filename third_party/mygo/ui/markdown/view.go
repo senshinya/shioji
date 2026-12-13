@@ -170,6 +170,9 @@ type Options struct {
 	// OnRevealState reports buffered text or text still fading in after each
 	// update. It describes presentation only, independently of model execution.
 	OnRevealState func(active bool)
+	// OnRevealProgress reports the source byte offset shown after each update.
+	// A virtualized view can resume from this offset with Reveal.InitialShown.
+	OnRevealProgress func(shown int)
 	// ShareSelection leaves the selection to a Selectable container around
 	// the view, as one across a chat's messages, rather than giving the
 	// view one of its own. Within another view, as a block its CodeBlock,
@@ -596,6 +599,9 @@ afterDoc:
 		st.scrollToAnchor(st.anchor)
 	}
 	st.revealed.Set(st.reveal.revealed() && !st.blockFading)
+	if st.o.OnRevealProgress != nil {
+		st.o.OnRevealProgress(shown)
+	}
 	active := revealing || st.reveal.fading() || st.blockFading
 	if st.o.OnRevealState != nil {
 		st.o.OnRevealState(active)

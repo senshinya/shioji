@@ -25,7 +25,7 @@ type replyStream struct {
 	recoveredAt  time.Time
 	revealing    bool
 	stopping     bool
-	mounted      bool
+	mounts       int
 	mountedOnce  bool
 	seen         uint64
 	presentedLen int
@@ -59,6 +59,20 @@ func (s *replyStream) live() bool          { return s.phase == replyFresh || s.p
 func (s *replyStream) fresh() bool         { return s.phase == replyFresh || s.phase == replyReplacedFresh }
 func (s *replyStream) mount()              { s.phase = replyPhaseFor(s.live(), false) }
 func (s *replyStream) replace(prefix bool) { s.phase = replyPhaseFor(prefix, s.fresh()) }
+
+func (s *replyStream) mountMarkdown(frame uint64) {
+	s.mount()
+	s.seen, s.mountedOnce = frame, true
+	// DynamicOn builds the replacement before disposing the old row.
+	s.mounts++
+	n.OnCleanup(func() {
+		s.mounts--
+		if s.mounts == 0 {
+			s.revealing = false
+		}
+	})
+}
+
 func (s *replyStream) claimCardEntrance(slotKey string) bool {
 	if s == nil {
 		return false
@@ -144,7 +158,7 @@ func (v *View) syncReplyStreams(detail domain.SessionDetail) {
 			continue
 		}
 		// An unmounted virtual row has no animation to wait for.
-		if (stream.mountedOnce && !stream.mounted) || v.reduceMotion {
+		if (stream.mountedOnce && stream.mounts == 0) || v.reduceMotion {
 			stream.revealing = false
 		}
 	}
@@ -227,14 +241,7 @@ func (v *View) requestSourceLabel(t *n.Theme, label string, stream *replyStream)
 		options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 	}
 	if stream != nil {
-		stream.mount()
-		stream.seen = v.replyFrame
-		stream.mounted = true
-		stream.mountedOnce = true
-		n.OnCleanup(func() {
-			stream.mounted = false
-			stream.revealing = false
-		})
+		stream.mountMarkdown(v.replyFrame)
 	}
 	var literal strings.Builder
 	for _, ch := range label {
@@ -334,17 +341,7 @@ func (v *View) assistantReply(item domain.Item) {
 				initialShown = len(item.Text)
 			}
 		}
-		stream.mount()
-		stream.seen = v.replyFrame
-		stream.mounted = true
-		stream.mountedOnce = true
-		n.OnCleanup(func() {
-			stream.mounted = false
-			stream.revealing = false
-		})
-		if len(item.Text) > stream.presentedLen {
-			stream.presentedLen = len(item.Text)
-		}
+		stream.mountMarkdown(v.replyFrame)
 	}
 	opts := cloneMarkdownOptions(&v.md)
 	opts.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true, InitialShown: initialShown}
@@ -467,6 +464,9 @@ func (v *View) assistantReply(item domain.Item) {
 				// preceding prose.
 				n.Column().Key("reply-blocks").Style(style.Width(style.Fill), style.Gap(artideckReplyCardGap)).Children(func() {
 					if hasInPlaceArtideck {
+						if stream != nil {
+							stream.presentedLen = len(item.Text)
+						}
 						for bi, blk := range blocks {
 							if blk.Link != nil {
 								slotKey := item.ID + ":" + app.ArtideckLinkKey(*blk.Link)
@@ -498,16 +498,17 @@ func (v *View) assistantReply(item domain.Item) {
 						}
 						return
 					}
+					// Deltas bypass the row builder. Resume at the actual Markdown
+					// cursor, even when a following tool replaces the row mid-reveal.
+					if stream != nil {
+						opts.OnRevealProgress = func(shown int) { stream.presentedLen = shown }
+					}
 					var md *markdown.ViewElement
 					if useLiveSig {
-						// #1 Upgrade Dividend: feed signal text & done directly into
-						// markdown.Stream without swapping to markdown.View on completion!
-						// If the item is already Final when mounting a fresh live stream
-						// (e.g. after a receipt entrance delay or final-payload addition),
-						// hold done=false for the mount frame so revealState enters
-						// progressive reveal and drains smoothly instead of snapping.
+						// A final payload needs one streaming frame only when it
+						// still has unseen text to reveal.
 						doneSource := func() bool { return streamSig.done.Get() }
-						if live && !v.reduceMotion && streamSig.done.Peek() {
+						if live && !v.reduceMotion && streamSig.done.Peek() && initialShown < len(item.Text) {
 							holdDone := n.NewSignal(true)
 							n.OnFrame(func(_ n.Frame) bool {
 								holdDone.Set(false)
@@ -640,6 +641,7 @@ func cloneMarkdownOptions(src *markdown.Options) markdown.Options {
 		Block:              src.Block,
 		Reveal:             src.Reveal,
 		OnRevealState:      src.OnRevealState,
+		OnRevealProgress:   src.OnRevealProgress,
 		ShareSelection:     src.ShareSelection,
 	}
 }
