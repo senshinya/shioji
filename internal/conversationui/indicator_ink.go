@@ -2,7 +2,6 @@ package conversationui
 
 import (
 	"fmt"
-	"math"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -98,7 +97,7 @@ func IndicatorElapsedLabel(elapsed time.Duration) string {
 	return fmt.Sprintf("%d 分 %d 秒", seconds/60, seconds%60)
 }
 
-type IndicatorClockStyle struct {
+type IndicatorNumberStyle struct {
 	Font                ui.Font
 	Metrics             IndicatorMetrics
 	Ink                 s.Color
@@ -111,93 +110,35 @@ type IndicatorClockStyle struct {
 // IndicatorClock shapes on second boundaries and only updates layout width
 // when the measured width changes. Its clock stays independent of the label
 // crossfade and can use the same placement as the marker during a glide.
-func IndicatorClock(start time.Time, finish *time.Time, style IndicatorClockStyle) (ui.Element, float32) {
+func IndicatorClock(start time.Time, finish *time.Time, style IndicatorNumberStyle) (ui.Element, float32) {
 	c := ui.Current()
-	elapsedAt := func(now time.Time) time.Duration {
-		if finish != nil && !finish.IsZero() {
-			return max(0, finish.Sub(start))
+	style.Font.Features = "tnum"
+	if finish != nil && !finish.IsZero() {
+		el, width, _ := indicatorNumber(IndicatorCount{current: IndicatorElapsedLabel(finish.Sub(start))}, style)
+		return el, width
+	}
+	// Anchor the roll to the worker's second boundary so a new owner can
+	// pick up a tick mid-flight instead of jumping to the final glyph.
+	at := func(now time.Time) IndicatorCount {
+		elapsed := max(0, now.Sub(start))
+		boundary := start.Add(elapsed.Truncate(time.Second))
+		count := IndicatorCount{current: IndicatorElapsedLabel(elapsed), changed: boundary}
+		if elapsed >= time.Second && now.Sub(boundary) < indicatorRollDuration {
+			count.previous = IndicatorElapsedLabel(elapsed - time.Second)
 		}
-		return max(0, now.Sub(start))
+		return count
 	}
-	font := style.Font
-	font.Features = "tnum"
-	fontAttr := fontStyleAttr(font)
-	label := IndicatorElapsedLabel(elapsedAt(c.Now()))
-	layout := ui.ShapeText(label, fontAttr, 0)
-	width := layout.Width + style.Inset
-	if style.ReservedText != "" {
-		width = ui.ShapeText(style.ReservedText, fontAttr, 0).Width + style.Inset
-	}
-	var glyphs []ui.Glyph
-	if style.Paint != nil {
-		glyphs = ui.Shape(label, font)
-	}
-
-	widthSig := ui.NewSignal(width)
-	metrics := style.Metrics
-	var box ui.Element
-	el := ui.RichText(func() {
-		ui.Box().Ref(&box).Style(
-			s.Width(widthSig),
-			s.Height(metrics.Ascent+metrics.Descent),
-			s.BaselineShift(-metrics.Descent),
-		).Draw(func(p *ui.Painter, r ui.Rect) {
-			if style.Place != nil {
-				offset := style.Place()
-				r.X += offset.X
-				r.Y += offset.Y
-			}
-			if style.Paint == nil {
-				if len(layout.Lines) > 0 {
-					p.Text(layout, r.X+style.Inset, r.Y+metrics.Ascent-layout.Lines[0].Ascent, style.Ink)
-				}
-			} else {
-				style.Paint(p, glyphs, r.X+style.Inset, r.Y+metrics.Ascent, style.Ink)
-			}
-		})
-	}).Style(
-		fontAttr,
-		s.FixedLineHeight(metrics.LineHeight),
-		s.TextColor(style.Ink),
-		s.SingleLine(true),
-		s.NoShrink(true),
-	)
-	if style.Label != "" {
-		el.Label(style.Label)
-	}
-
-	if finish == nil || finish.IsZero() {
-		var cancel func()
-		var schedule func()
-		schedule = func() {
-			elap := elapsedAt(c.Now())
-			wait := time.Second - elap%time.Second
-			cancel = c.After(wait, func() {
-				cancel = nil
-				nextElapsed := elapsedAt(c.Now())
-				if next := IndicatorElapsedLabel(nextElapsed); next != label {
-					label = next
-					layout = ui.ShapeText(next, fontAttr, 0)
-					if style.Paint != nil {
-						glyphs = ui.Shape(next, font)
-					}
-					if style.ReservedText == "" {
-						if measured := layout.Width + style.Inset; math.Abs(float64(measured-widthSig.Peek())) > .5 {
-							widthSig.Set(measured)
-						}
-					}
-					box.Repaint()
-				}
-				schedule()
-			})
-		}
-		schedule()
-		ui.OnCleanup(func() {
-			if cancel != nil {
-				cancel()
-				cancel = nil
-			}
+	el, width, update := indicatorNumber(at(c.Now()), style)
+	var cancel func()
+	var schedule func()
+	schedule = func() {
+		wait := time.Second - max(0, c.Now().Sub(start))%time.Second
+		cancel = c.After(wait, func() {
+			update(at(c.Now()))
+			schedule()
 		})
 	}
+	schedule()
+	ui.OnCleanup(func() { cancel() })
 	return el, width
 }

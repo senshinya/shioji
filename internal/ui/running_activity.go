@@ -483,7 +483,7 @@ func runningElapsed(started *time.Time, color s.Color, compact bool) (n.Element,
 	}
 	font := n.Font{Family: n.Untrack(c.Theme).Font, Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
 	m := inlineFontMetrics("秒", font)
-	style := conversationui.IndicatorClockStyle{
+	style := conversationui.IndicatorNumberStyle{
 		Font:         font,
 		Metrics:      conversationui.IndicatorMetrics{Ascent: m.ascent, Descent: m.descent, LineHeight: 20},
 		Ink:          color,

@@ -72,6 +72,7 @@ type toolArrivalState struct {
 }
 
 type toolGroupLiveState struct {
+	count     conversationui.IndicatorCount
 	handedOff bool
 	live      reasoningLiveState
 	exitAnim  persistentAnim
@@ -1174,6 +1175,16 @@ func toolGlyph(icon *n.SVG, label string, font n.Font, color s.Color) n.Element 
 	return transcriptMarkerSlot().Children(func() { transcriptSymbol(icon, label, font, color) })
 }
 
+func toolCountLabel(count conversationui.IndicatorCount, label string, font n.Font) {
+	m := inlineFontMetrics(label, font)
+	count.Render(conversationui.IndicatorNumberStyle{
+		Font: font, Metrics: conversationui.IndicatorMetrics{Ascent: m.ascent, Descent: m.descent, LineHeight: 20},
+		Ink: s.Palette.TextMuted,
+	}, func() {
+		n.Text(label).Key("heading-label").Style(s.FontSize(font.Size), s.FixedLineHeight(20), s.SingleLine(true))
+	})
+}
+
 func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 	c := n.Current()
 	label := fmt.Sprintf("%d 次工具调用", row.count)
@@ -1306,6 +1317,7 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 	} else {
 		liveState = &toolGroupLiveState{}
 	}
+	liveState.count.Observe(label, c.Now())
 	lastLive := &liveState.live
 	liveFolded := live && !opened && !disclosing && !suppressInline
 	if liveFolded && phase != "" {
@@ -1529,8 +1541,7 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 						n.Text(label).Key("heading-label").Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.SingleLine(true)).
 							ContentTransition(n.ContentTransition{Animation: morphAnim})
 					} else {
-						n.Text(label).Key("heading-label").Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.SingleLine(true)).
-							ContentTransition(n.ContentTransition{Numeric: true, Animation: countAnimation})
+						toolCountLabel(liveState.count, label, font)
 					}
 				})
 			}

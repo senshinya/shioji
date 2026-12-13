@@ -4031,15 +4031,20 @@ func mobileProgressRowSized(status string, started *time.Time, sweepPhase time.T
 	})
 }
 
-func mobileClock(start time.Time, finish *time.Time, font ui.Font, sweep *mobileToolSweep) {
+func mobileNumberStyle(font ui.Font, sweep *mobileToolSweep) conversationui.IndicatorNumberStyle {
 	metrics := ui.ShapeText("国", fontStyleAttr(font), 0).Lines[0]
-	conversationui.IndicatorClock(start, finish, conversationui.IndicatorClockStyle{
+	return conversationui.IndicatorNumberStyle{
 		Font:    font,
 		Metrics: conversationui.IndicatorMetrics{Ascent: metrics.Ascent, Descent: metrics.Descent, LineHeight: mobileStatusLineHeight(font)},
 		Ink:     mobilePalette.secondary,
-		Label:   "本轮计时，开始于 " + start.Local().Format("15:04:05"),
 		Paint:   sweep.text,
-	})
+	}
+}
+
+func mobileClock(start time.Time, finish *time.Time, font ui.Font, sweep *mobileToolSweep) {
+	style := mobileNumberStyle(font, sweep)
+	style.Label = "本轮计时，开始于 " + start.Local().Format("15:04:05")
+	conversationui.IndicatorClock(start, finish, style)
 }
 
 func liveEmptyReasoningItem(items []domain.Item, turnID string) (domain.Item, bool) {

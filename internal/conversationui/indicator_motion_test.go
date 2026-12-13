@@ -276,7 +276,7 @@ func TestIndicatorClockTicksOnSecondBoundariesAndFinishedSchedulesNoTimer(t *tes
 	// Finished clock schedules zero timers.
 	finishedTester := n.NewTesterWith(func() {
 		n.Row().Style(s.Width(200), s.Height(30)).Children(func() {
-			IndicatorClock(start, &finishedAt, IndicatorClockStyle{
+			IndicatorClock(start, &finishedAt, IndicatorNumberStyle{
 				Font:    font,
 				Metrics: metrics,
 				Ink:     s.Hex("#66666e"),
@@ -294,7 +294,7 @@ func TestIndicatorClockTicksOnSecondBoundariesAndFinishedSchedulesNoTimer(t *tes
 	var clockEl n.Element
 	liveTester := n.NewTesterWith(func() {
 		n.Row().Style(s.Width(200), s.Height(30)).Children(func() {
-			clockEl, _ = IndicatorClock(start, nil, IndicatorClockStyle{
+			clockEl, _ = IndicatorClock(start, nil, IndicatorNumberStyle{
 				Font:    font,
 				Metrics: metrics,
 				Ink:     s.Hex("#66666e"),

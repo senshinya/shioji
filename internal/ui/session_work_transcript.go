@@ -83,8 +83,8 @@ func (v *View) projectChildWorkRows(w domain.WorkActivity, u *workDetailUI, entr
 			latestTool = i
 		}
 	}
-	if u.toolSeen == nil {
-		u.toolSeen = map[string]bool{}
+	if u.toolCounts == nil {
+		u.toolCounts = map[string]*conversationui.IndicatorCount{}
 	}
 	if u.toolMotions == nil {
 		u.toolMotions = map[string]*toolDisclosureMotion{}
@@ -115,8 +115,8 @@ func (v *View) projectChildWorkRows(w domain.WorkActivity, u *workDetailUI, entr
 		hasLaterContent := following < len(raw)
 		liveTail := liveWork && latestTool < end && !hasLaterContent
 		disclosure := v.Model.ToolDisclosure(groupKey)
-		if !u.toolSeen[groupKey] {
-			u.toolSeen[groupKey] = true
+		if u.toolCounts[groupKey] == nil {
+			u.toolCounts[groupKey] = &conversationui.IndicatorCount{}
 			if _, known := v.Model.Collapsed[groupKey]; !known {
 				disclosure = disclosure.OpenHistory()
 				if !v.Model.Preferences.CollapseLatestTools && liveTail && span.Unfinished {
@@ -321,8 +321,9 @@ func (v *View) childToolGroupTitle(t *n.Theme, w domain.WorkActivity, u *workDet
 				nil,
 			)
 			countAnimation := motionAnimation(180 * time.Millisecond)
-			n.Text(label).Key("heading-label").Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.SingleLine(true)).
-				ContentTransition(n.ContentTransition{Numeric: true, Animation: countAnimation})
+			count := u.toolCounts[row.group]
+			count.Observe(label, c.Now())
+			toolCountLabel(*count, label, font)
 			if outcome != "" {
 				n.Text(outcome).Key("outcome").Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.MarginStart(toolSummaryGap)).
 					ContentTransition(n.ContentTransition{Numeric: true, Animation: countAnimation})

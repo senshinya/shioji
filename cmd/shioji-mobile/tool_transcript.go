@@ -483,6 +483,7 @@ type mobileToolTimeline struct {
 }
 
 type mobileToolLiveExitState struct {
+	count conversationui.IndicatorCount
 	mobileReasoningLiveState
 	exitAnim *ui.Animated
 }
@@ -1723,6 +1724,7 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 		liveTarget = 1
 	}
 	lastLive := timeline.liveExitStateFor(group.Key, liveTarget)
+	lastLive.count.Observe(title, c.Now())
 	if liveFolded && displayPhase != "" {
 		lastLive.caption = displayPhase
 		lastLive.started = started
@@ -1881,7 +1883,7 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 				})
 				return
 			}
-			numeric := ui.ContentTransition{Numeric: true, Animation: ui.Animation{Duration: mobileReplyFade}}
+
 			var prefixLeadGapFn func() float32
 			if fh != nil {
 				targetW := mobileSingleLineTextWidth(title, font)
@@ -1913,7 +1915,9 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 				)
 			} else {
 				ui.Column().Key("title-box").Style(style.MinWidth(0), style.NoShrink(true)).Children(func() {
-					sweep.captionSized(title, mobileToolTextSize, numeric)
+					lastLive.count.Render(mobileNumberStyle(font, sweep), func() {
+						sweep.captionSized(title, mobileToolTextSize, ui.ContentTransition{})
+					})
 				})
 			}
 			inlineSlotExtent := inlineSlotWeight * inlineFactor
@@ -1936,7 +1940,7 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 				ui.DynamicOn(func() bool { return lastLive.exitAnim.Get() > 0 }, func(exiting bool) {
 					if !exiting {
 						if outcome != "" {
-							sweep.captionSized(outcome, mobileToolTextSize, numeric)
+							sweep.captionSized(outcome, mobileToolTextSize, ui.ContentTransition{})
 						}
 						return
 					}
@@ -1972,7 +1976,7 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 				})
 			} else {
 				if outcome != "" && !live && !outgoing {
-					sweep.captionSized(outcome, mobileToolTextSize, numeric)
+					sweep.captionSized(outcome, mobileToolTextSize, ui.ContentTransition{})
 				}
 				if ridingDisclose && morph == nil && displayPhase != "" {
 					tailW := mobileSingleLineTextWidth(displayPhase, font) + mobileToolSummaryGap

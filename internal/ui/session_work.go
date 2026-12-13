@@ -50,7 +50,7 @@ type workDetailUI struct {
 	markdown          markdown.Options
 	markdownTheme     markdown.Theme
 	toolMotions       map[string]*toolDisclosureMotion
-	toolSeen          map[string]bool
+	toolCounts        map[string]*conversationui.IndicatorCount
 	savedAnchorRow    int
 	savedAnchorSet    bool
 }
