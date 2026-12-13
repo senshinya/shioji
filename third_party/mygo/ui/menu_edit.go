@@ -17,8 +17,17 @@ import "github.com/egoist/mygo/internal/l10n"
 //		m.EditItems()
 //	})
 func (m *Menu) EditItems() {
+	m.EditItemsWithCopyFallback(nil)
+}
+
+// EditItemsWithCopyFallback keeps the normal editing commands, using copy
+// when the menu target has no selection to copy (for example, a link).
+func (m *Menu) EditItemsWithCopyFallback(copy func()) {
 	cm, readOnly, selectable := m.textCommander()
 	if cm == nil {
+		if copy != nil {
+			m.Item(editLabel("copy")).OnClick(copy)
+		}
 		return
 	}
 	for _, name := range editItems(readOnly, selectable) {
@@ -26,7 +35,12 @@ func (m *Menu) EditItems() {
 			m.Separator()
 			continue
 		}
-		m.Item(editLabel(name)).Disabled(!cm.Command(name, false)).OnClick(func() { cm.Command(name, true) })
+		enabled := cm.Command(name, false)
+		if name == "copy" && !enabled && copy != nil {
+			m.Item(editLabel(name)).OnClick(copy)
+			continue
+		}
+		m.Item(editLabel(name)).Disabled(!enabled).OnClick(func() { cm.Command(name, true) })
 	}
 }
 

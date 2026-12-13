@@ -61,6 +61,48 @@ func hashLinkedFile(ctx context.Context, path string, size int64) (string, error
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+func resolveLinkedFile(ctx context.Context, client *protocol.Client, q protocol.FileResourceQuery) (domain.FileResource, error) {
+	var meta domain.FileResource
+	if client.Minor < 35 {
+		return meta, errors.New("请先更新此设备的执行服务以打开文件链接")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if err := client.Call(ctx, "file.resolve", q, &meta); err != nil {
+		return meta, err
+	}
+	if !filepath.IsAbs(meta.Path) || meta.Version == "" || len(meta.Version) > 256 || meta.Size < 0 || meta.Name == "" || meta.Name == "." || meta.Name == ".." || len(meta.Name) > 256 || !utf8.ValidString(meta.Name) || strings.ContainsAny(meta.Name, "/\\\x00\r\n") {
+		return meta, errors.New("设备返回了无效的文件信息")
+	}
+	return meta, nil
+}
+
+func IsHTMLFile(path string) bool {
+	ext := filepath.Ext(path)
+	return strings.EqualFold(ext, ".html") || strings.EqualFold(ext, ".htm")
+}
+
+// ResolveLocalHTML keeps sibling assets relative to the original document.
+// Only the local worker socket may supply a path for the Mac's browser.
+func (t AttachmentTarget) ResolveLocalHTML(ctx context.Context, session, path string) (string, error) {
+	if t.dial != nil || t.SSH != nil || t.Directory == "" || !IsHTMLFile(path) {
+		return "", errors.New("只能直接打开本机 HTML 文件")
+	}
+	client, err := t.connect(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer client.Close()
+	meta, err := resolveLinkedFile(ctx, client, protocol.FileResourceQuery{WorkspaceID: t.WorkspaceID, SessionID: session, Path: path})
+	if err != nil {
+		return "", err
+	}
+	if !IsHTMLFile(meta.Path) {
+		return "", errors.New("文件不是 HTML 页面")
+	}
+	return meta.Path, nil
+}
+
 // FetchFile always resolves on the authenticated owning worker first. No remote
 // path is interpreted or opened on the controlling Mac. Download chunks use an
 // independent connection and bounded memory, separate from model attachments.
@@ -74,21 +116,15 @@ func (t AttachmentTarget) FetchFile(ctx context.Context, directory, session, pat
 		return result, err
 	}
 	defer client.Close()
-	if client.Minor < 35 {
-		return result, errors.New("请先更新此设备的执行服务以打开文件链接")
-	}
 	call := func(method string, q protocol.FileResourceQuery, out any) error {
 		next, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		return client.Call(next, method, q, out)
 	}
 	q := protocol.FileResourceQuery{WorkspaceID: t.WorkspaceID, SessionID: session, Path: path}
-	var meta domain.FileResource
-	if err = call("file.resolve", q, &meta); err != nil {
+	meta, err := resolveLinkedFile(ctx, client, q)
+	if err != nil {
 		return result, err
-	}
-	if !filepath.IsAbs(meta.Path) || meta.Version == "" || len(meta.Version) > 256 || meta.Size < 0 || meta.Name == "" || meta.Name == "." || meta.Name == ".." || len(meta.Name) > 256 || !utf8.ValidString(meta.Name) || strings.ContainsAny(meta.Name, "/\\\x00\r\n") {
-		return result, errors.New("设备返回了无效的文件信息")
 	}
 	if progress != nil {
 		progress(meta, 0)

@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -26,6 +27,7 @@ import (
 type fileLinkState struct {
 	action                                 fileLinkAction
 	session, workspace, epoch, path, error string
+	destination                            string
 	loading, saving, openPending           bool
 	cancel                                 context.CancelFunc
 	bytes, total                           atomic.Int64
@@ -39,6 +41,7 @@ const (
 	fileLinkPreview fileLinkAction = iota
 	fileLinkSave
 	fileLinkOpen
+	fileLinkBrowser
 )
 
 type fileLinkPosition = app.FileLinkPosition
@@ -58,7 +61,6 @@ func (v *View) fileLinkCurrent(s *fileLinkState) bool {
 	return v.fileLink == s && v.Model.SessionID == s.session && v.Model.ConnectionEpoch == s.epoch && v.Model.Details[s.session].Session.WorkspaceID == s.workspace
 }
 func (v *View) bindMarkdownLinks(options *markdown.Options) {
-	c := n.Current()
 	bindMermaid(options, &v.mermaid, v.Model.SessionID+"|"+v.Model.ConnectionEpoch, true)
 	if v.mermaid != nil {
 		v.mermaid.onHeightDelta = func(float32) {
@@ -67,8 +69,6 @@ func (v *View) bindMarkdownLinks(options *markdown.Options) {
 			}
 		}
 	}
-	source := v.Model.Details[v.Model.SessionID].Session
-	v.bindMarkdownImages(options, source)
 	sig := v.signals()
 	n.Watch(func() string {
 		sid := sig.activeSessionID.Get()
@@ -76,8 +76,16 @@ func (v *View) bindMarkdownLinks(options *markdown.Options) {
 		s := v.Model.Details[sid].Session
 		return sid + "\x00" + s.WorkspaceID + "\x00" + v.Model.ConnectionEpoch + "\x00" + s.Context.CWD + "\x00" + strings.Join(s.Context.AdditionalDirectories, "\x00")
 	}, func(_, _ string) {
-		v.bindMarkdownImages(options, v.Model.Details[v.Model.SessionID].Session)
+		source := v.Model.Details[v.Model.SessionID].Session
+		v.bindMarkdownImages(options, source)
+		v.bindMarkdownDestinations(options, source)
 	})
+}
+
+// The shared Markdown options outlive the session that mounted the window.
+// Bind each copy to the displayed session, including its context menu.
+func (v *View) bindMarkdownDestinations(options *markdown.Options, source domain.Session) {
+	c := n.Current()
 	anchorSig := n.NewSignal("")
 	options.Anchor = anchorSig.Get
 	options.LinkMenu = v.forwardLinkMenu(source)
@@ -103,7 +111,7 @@ func (v *View) bindMarkdownLinks(options *markdown.Options) {
 			v.Sync()
 			return
 		}
-		v.startFileLink(source, path, position)
+		v.startFileDestination(source, path, fileLinkPreview, position, dest)
 	}
 }
 func (v *View) linkedFileDirectory() string {
@@ -119,15 +127,20 @@ func (v *View) cancelFileLink() {
 	}
 }
 
-func (v *View) startFileLink(source domain.Session, path string, position ...fileLinkPosition) {
-	v.startLinkResource(source, path, fileLinkPreview, position...)
+func (v *View) startFileLink(source domain.Session, path string) {
+	v.startLinkResource(source, path, fileLinkPreview)
 }
 
-func (v *View) startLinkResource(source domain.Session, path string, action fileLinkAction, position ...fileLinkPosition) {
-	s := &fileLinkState{action: action, session: source.ID, workspace: source.WorkspaceID, epoch: v.Model.ConnectionEpoch, path: path, loading: true}
-	if len(position) > 0 {
-		s.position = position[0]
+func (v *View) startLinkResource(source domain.Session, path string, action fileLinkAction) {
+	v.startFileDestination(source, path, action, fileLinkPosition{}, "")
+}
+
+func (v *View) startFileDestination(source domain.Session, path string, action fileLinkAction, position fileLinkPosition, dest string) {
+	if action != fileLinkSave && position.Line == 0 && app.IsHTMLFile(path) && v.Model.WorkspaceConnection(source.WorkspaceID) == "local" {
+		action = fileLinkBrowser
 	}
+	s := &fileLinkState{action: action, session: source.ID, workspace: source.WorkspaceID, epoch: v.Model.ConnectionEpoch, path: path, loading: true}
+	s.position, s.destination = position, dest
 	v.startLinkedFile(source, s, nil)
 }
 
@@ -153,6 +166,10 @@ func (v *View) startLinkedFile(source domain.Session, s *fileLinkState, audio *d
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	s.cancel = cancel
+	if s.action == fileLinkBrowser {
+		v.openLocalHTML(ctx, target, s)
+		return
+	}
 	directory, controller := v.linkedFileDirectory(), v.Controller
 	var cache *app.AttachmentCache
 	var originals *attachments.Repository
@@ -198,6 +215,7 @@ func (v *View) startLinkedFile(source domain.Session, s *fileLinkState, audio *d
 			s.loading = false
 			if err != nil {
 				s.error = err.Error()
+				v.bump(v.signals().overlayRev)
 				return
 			}
 			s.result = &result
@@ -220,6 +238,59 @@ func (v *View) startLinkedFile(source domain.Session, s *fileLinkState, audio *d
 		}
 	})
 }
+
+// Ask Launch Services for the HTTPS handler. The HTML document association
+// can point at an editor instead of the user's preferred browser.
+var openHTMLInBrowser = func(ctx context.Context, address string) error {
+	browser, err := mygo.Shell.DefaultApp("https://localhost/")
+	if err != nil {
+		return err
+	}
+	return exec.CommandContext(ctx, "/usr/bin/open", "-a", browser.Path, "-u", address).Run()
+}
+
+func (v *View) openLocalHTML(ctx context.Context, target app.AttachmentTarget, s *fileLinkState) {
+	controller := v.Controller
+	finish := func(err error) app.Update {
+		return func(*app.Model) {
+			s.cancel()
+			if !v.fileLinkCurrent(s) {
+				return
+			}
+			s.loading = false
+			if err != nil {
+				s.error = "无法打开网页：" + err.Error()
+			} else {
+				v.fileLink = nil
+			}
+			v.bump(v.signals().overlayRev)
+		}
+	}
+	controller.AttachmentTask(func() app.Update {
+		path, err := target.ResolveLocalHTML(ctx, s.session, s.path)
+		if err != nil {
+			return finish(err)
+		}
+		page := url.URL{Scheme: "file", Path: path}
+		if dest, err := url.Parse(s.destination); err == nil {
+			page.RawQuery, page.Fragment, page.RawFragment = dest.RawQuery, dest.Fragment, dest.RawFragment
+		}
+		return func(*app.Model) {
+			if !v.fileLinkCurrent(s) {
+				s.cancel()
+				return
+			}
+			if v.Model.WorkspaceConnection(s.workspace) != "local" {
+				v.cancelFileLink()
+				return
+			}
+			controller.AttachmentTask(func() app.Update {
+				return finish(openHTMLInBrowser(ctx, page.String()))
+			})
+		}
+	})
+}
+
 func prepareLinkedPreview(result app.LinkedFile, workspace, session, epoch string) (*attachmentPreview, error) {
 	return prepareLinkedPreviewSize(result, workspace, session, epoch, 1600)
 }
@@ -288,7 +359,12 @@ func defaultFileApplication(path string) bool {
 }
 func (v *View) fileLinkDialog(t *n.Theme) {
 	c := n.Current()
-	open := n.NewSignal(v.fileLink != nil)
+	// Local pages need no download UI. Only show the dialog on failure.
+	visible := func() bool {
+		s := v.fileLink
+		return s != nil && (s.action != fileLinkBrowser || !s.loading)
+	}
+	open := n.NewSignal(visible())
 	n.Watch(v.signals().overlayRev.Get, func(_, _ uint64) {
 		s := v.fileLink
 		if s != nil && !v.fileLinkCurrent(s) {
@@ -310,10 +386,10 @@ func (v *View) fileLinkDialog(t *n.Theme) {
 				v.bump(v.signals().overlayRev)
 			})
 		}
-		open.Set(v.fileLink != nil)
+		open.Set(visible())
 	})
 	n.Watch(open.Get, func(isOpen, wasOpen bool) {
-		if wasOpen && !isOpen && v.fileLink != nil {
+		if wasOpen && !isOpen && visible() {
 			v.cancelFileLink()
 		}
 	})
@@ -409,7 +485,7 @@ func (v *View) fileLinkDialog(t *n.Theme) {
 					})
 				} else {
 					configurationAction("重试").Style(style.MarginStart(-configurationHoverInset)).OnClick(func() {
-						v.startLinkResource(v.Model.Details[s.session].Session, s.path, s.action, s.position)
+						v.startFileDestination(v.Model.Details[s.session].Session, s.path, s.action, s.position, s.destination)
 					})
 				}
 			})

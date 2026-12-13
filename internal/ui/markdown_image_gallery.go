@@ -62,7 +62,10 @@ func (v *View) bindMarkdownImages(options *markdown.Options, source domain.Sessi
 		if label == "" {
 			label = "图片"
 		}
-		n.Column().Style(s.Width(224), s.MaxWidth(s.Percent(100)), s.Gap(6)).Children(func() {
+		card := n.Column().Style(s.Width(224), s.MaxWidth(s.Percent(100)), s.Gap(6))
+		menu := v.forwardLinkMenu(source)
+		card.ContextMenu(func(m *n.Menu) { menu(m, dest) })
+		card.Children(func() {
 			n.Dynamic(func() {
 				_ = cache.rev.Get()
 				entry := v.requestMarkdownImage(cache, source, dest)

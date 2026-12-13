@@ -79,6 +79,11 @@ func TestMarkdownImagesOpenOwningWorkerPreview(t *testing.T) {
 					t.Fatal("missing Markdown image description", ui.Texts())
 				}
 				saveNativeSkillImage(t, ui, fmt.Sprintf("image-entry-dark-%v-inline-%v.png", dark, inline))
+				ui.RightClickAt(n.Point{X: r.X + 5, Y: r.Y + r.H/2})
+				if err := ui.Click("Copy"); err != nil || ui.Clipboard() != "docs/comparison.png" {
+					t.Fatal("thumbnail did not copy its source path", err, ui.Clipboard())
+				}
+				ui.Advance(250 * time.Millisecond)
 				ui.ClickAt(n.Point{X: r.X + 5, Y: r.Y + r.H/2})
 				waitNative(t, ui, func() bool {
 					return v.attachmentPreview != nil && v.attachmentPreview.SourcePath == path || v.fileLink != nil && !v.fileLink.loading

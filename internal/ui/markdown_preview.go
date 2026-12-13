@@ -207,7 +207,7 @@ func (v *View) bindPreviewMarkdown(p *attachmentPreview) {
 			m.errorSig.Set(m.error)
 			return
 		}
-		v.startFileLink(session, path, position)
+		v.startFileDestination(session, path, fileLinkPreview, position, dest)
 	}
 	menu := v.forwardLinkMenu(session)
 	m.options.LinkMenu = func(menuView *n.Menu, dest string) {

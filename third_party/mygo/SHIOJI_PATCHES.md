@@ -301,6 +301,8 @@ following 1.0-specific adjustments are carried:
 - `ui/list.go`: guard right-click list focus takeover against active IME
   composition (`!e.focusComposing()`); validate `EndOverlay` node ownership and
   bounds before wiring `endOverlayFor`.
+- `ui/menu_edit.go`: allow link menus to offer a Copy action when the
+  clicked text has no selection, retaining native selection commands.
 - `ui/menu.go`: apply custom `MenuStyle` and per-menu `Panel`/`Item`/`Separator`
   overrides via `.Style(...)` on top of base menu styles so Shioji's menu
   density and geometry stay authoritative over default bundle tokens.

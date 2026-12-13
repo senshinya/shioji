@@ -17,11 +17,9 @@ func (v *View) forwardLinkMenu(session domain.Session) func(*n.Menu, string) {
 	c := n.Current()
 	connection := v.Model.WorkspaceConnection(session.WorkspaceID)
 	device := v.Model.ConnectionDeviceID(connection)
-	if session.ID == "" || session.Context.DeviceID != "" && session.Context.DeviceID != device {
-		return nil
-	}
+	owned := session.ID != "" && (session.Context.DeviceID == "" || session.Context.DeviceID == device)
 	return func(menu *n.Menu, dest string) {
-		if _, err := portforward.URLTarget(dest); err == nil && connection != "" && connection != "local" && device != "" {
+		if _, err := portforward.URLTarget(dest); owned && err == nil && connection != "" && connection != "local" && device != "" {
 			menu.Item("端口转发并打开").Disabled(v.Controller == nil).OnClick(func() {
 				v.openForwardedLink(session, dest)
 			})
@@ -31,10 +29,10 @@ func (v *View) forwardLinkMenu(session domain.Session) func(*n.Menu, string) {
 		web := address != nil && (address.Scheme == "http" || address.Scheme == "https") && address.Hostname() != "" && address.User == nil
 		path, fileErr := fileLinkPath(dest)
 		file := fileErr == nil && !n.SafeToOpen(dest) && !strings.HasPrefix(dest, "#")
-		if web || file || n.SafeToOpen(dest) {
+		if owned && (web || file || n.SafeToOpen(dest)) {
 			menu.Item("用默认应用打开").Disabled(file && (!defaultFileApplication(path) || v.Controller == nil || !v.Model.Connected)).OnClick(func() {
 				if file {
-					v.startLinkResource(session, path, fileLinkOpen)
+					v.startFileDestination(session, path, fileLinkOpen, fileLinkPosition{}, dest)
 				} else if _, err := portforward.URLTarget(dest); err == nil && connection != "" && connection != "local" {
 					v.openForwardedLink(session, dest)
 				} else {
@@ -47,7 +45,7 @@ func (v *View) forwardLinkMenu(session domain.Session) func(*n.Menu, string) {
 				}
 			})
 		}
-		if web || file {
+		if owned && (web || file) {
 			menu.Item("另存为…").Disabled(v.Controller == nil || !v.Model.Connected).OnClick(func() {
 				resource := dest
 				if file {
@@ -59,7 +57,13 @@ func (v *View) forwardLinkMenu(session domain.Session) func(*n.Menu, string) {
 		menu.Item("复制链接").OnClick(func() {
 			c.WriteClipboard(dest)
 		})
-		menu.EditItems()
+		menu.EditItemsWithCopyFallback(func() {
+			if file {
+				c.WriteClipboard(path)
+			} else {
+				c.WriteClipboard(dest)
+			}
+		})
 	}
 }
 
@@ -117,7 +121,7 @@ func (v *View) userMessageLinks(text string) {
 		if target == "" {
 			link.OnClick(func() {
 				if path, position, err := fileLinkTarget(rawURL); err == nil {
-					v.startFileLink(v.Model.Details[v.Model.SessionID].Session, path, position)
+					v.startFileDestination(v.Model.Details[v.Model.SessionID].Session, path, fileLinkPreview, position, rawURL)
 				}
 			})
 		}
