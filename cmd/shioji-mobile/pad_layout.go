@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"path"
+	"runtime"
 	"strings"
 	"time"
 
@@ -45,6 +46,7 @@ const (
 // Compact-width iPad and iPhone never read or mutate these fields.
 type padLayoutState struct {
 	padRoute             string
+	padBarRevision       uint64
 	padSettingsPage      *mygo.Window
 	padSettingsSection   string
 	padSettingsQuery     string
@@ -194,120 +196,127 @@ func (a *mobileApp) enterPadInlineDraft() {
 	root.refresh()
 }
 
+func (a *mobileApp) selectPadTab(index int) {
+	switch index {
+	case 0:
+		a.padRoute = padRouteSessions
+		a.syncPadSidebarForDetail()
+	case 1:
+		a.padRoute = padRouteDevices
+	case 2:
+		a.openPadSettingsSheet("")
+		return
+	case 3:
+		a.openDraft(a.home)
+		return
+	}
+	a.refresh()
+}
+
+// Use the same top highlight and bottom reflection as Android's phone TabStrip.
+var padDockGlass = ui.GradientFill(ui.LinearGradient{
+	Angle: 180,
+	Stops: []ui.GradientStop{
+		{At: 0, Color: s.LightDark(s.Hex("#ffffff"), s.Hex("#303034")).Alpha(.9)},
+		{At: .5, Color: s.LightDark(s.Hex("#f7f7f8"), s.Hex("#212124")).Alpha(.85)},
+		{At: 1, Color: s.LightDark(s.Hex("#fbfbfc"), s.Hex("#27272a")).Alpha(.9)},
+	},
+})
+
 func (a *mobileApp) padSidebarBar() {
 	p := mobilePalette
 	root := a.splitRoot()
 	sig := root.signals()
-	c := ui.Current()
-	zoom := c.Zoom()
-	size := max(48/zoom, min(44, 52/zoom))
-	navHeight := size + 6
-	// Only the selected destination needs room for a caption. Preserve the
-	// other two touch targets at the narrowest supported sidebar width.
-	ui.Row().Key("pad-sidebar-bar").Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center),
-		s.Padding(10, 11/zoom, 12), s.Gap(8/zoom)).Children(func() {
-		capsule := floatingSurface(ui.Row().Key("pad-nav-capsule").Style(s.Grow(1), s.MinWidth(0), s.Height(navHeight), s.Padding(3), s.Gap(2), s.Align(s.Center)), navHeight/2)
-		capsule.Children(func() {
-			type navItem struct {
-				key    string
-				title  string
-				icon   *ui.SVG
-				active func() bool
-				click  func()
-			}
-			items := []navItem{
-				{
-					key:   "sessions",
-					title: "会话",
-					icon:  conversationsSymbol,
-					active: func() bool {
-						sig.padLayoutRev.Get()
-						return root.padSettingsPage == nil && sig.padRoute.Get() == padRouteSessions
-					},
-					click: func() {
-						root.padRoute = padRouteSessions
-						root.syncPadSidebarForDetail()
-						root.refresh()
-					},
-				},
-				{
-					key:   "devices",
-					title: "设备",
-					icon:  deviceSymbol,
-					active: func() bool {
-						sig.padLayoutRev.Get()
-						return root.padSettingsPage == nil && sig.padRoute.Get() == padRouteDevices
-					},
-					click: func() {
-						root.padRoute = padRouteDevices
-						root.refresh()
-					},
-				},
-				{
-					key:   "settings",
-					title: "设置",
-					icon:  gearSymbol,
-					active: func() bool {
-						sig.padLayoutRev.Get()
-						return root.padSettingsPage != nil
-					},
-					click: func() {
-						root.openPadSettingsSheet("")
-					},
-				},
-			}
-			for _, item := range items {
-				item := item
-				isActive := ui.NewMemo(item.active)
-				inkFn := func() s.Color {
-					if isActive.Get() {
-						return p.ink
-					}
-					return p.secondary
-				}
-				btn := ui.ButtonBase().Key("pad-tab-"+item.key).Style(
-					s.Basis(0), s.MinWidth(0), s.Height(size), s.Radius(size/2),
-					s.Grow(func() float32 {
-						if isActive.Get() {
-							return 1.5
-						}
-						return 1
-					}),
-					s.Align(s.Center), s.Justify(s.Center), s.Gap(5/zoom),
-					s.Background(func() s.Color {
-						if isActive.Get() {
-							return p.selected
-						}
-						return p.selected.Alpha(0)
-					}),
-				).Role(ui.RoleTab).Label(item.title).AccessSelected(isActive).
-					OnClick(func() {
-						mygo.Haptics.Selection()
-						item.click()
-					})
-				applyButtonPress(btn)
-				btn.Children(func() {
-					iconSize := min(17, 22/zoom)
-					ui.Icon(item.icon).Style(s.Width(iconSize), s.Height(iconSize), s.TextColor(inkFn), s.NoShrink(true)).PassThrough(true)
-					ui.Show(isActive.Get, func() {
-						oneLine(item.title, min(12.5, 17/zoom), p.ink).Style(s.FontWeight(620)).PassThrough(true)
-					})
-				})
-			}
-		})
-
-		noDevice := func() bool {
-			sig.devicesRev.Get()
-			return !a.hasSavedDevices() && !a.preview
+	selected := ui.NewMemo(func() int {
+		sig.padLayoutRev.Get()
+		if root.padSettingsPage != nil {
+			return 2
 		}
-		compose := iconButton("新建会话", composeSymbol, toolbarIconSize, func() {
-			if noDevice() {
-				a.openPair(a.home, mobileclient.Endpoint{})
-				return
-			}
-			a.openDraft(a.home)
-		}).Key("pad-compose").Style(s.Width(size), s.Height(size), s.MinWidth(size), s.MinHeight(size)).Disabled(noDevice)
-		floatingSurface(compose, size/2)
+		if sig.padRoute.Get() == padRouteDevices {
+			return 1
+		}
+		return 0
+	})
+	noDevice := func() bool {
+		sig.devicesRev.Get()
+		return !a.hasSavedDevices() && !a.preview
+	}
+	zoom := ui.Current().Zoom()
+	if runtime.GOOS == "ios" {
+		// The glass controls live over the primary UIKit page, above the MyGo canvas.
+		ui.Box().Style(s.Height(78/zoom), s.NoShrink(true)).PassThrough(true)
+		hidden := ui.NewMemo(func() bool {
+			sig.sessionsRev.Get()
+			return root.searching
+		})
+		disabled := ui.NewMemo(noDevice)
+		ui.Effect(func() {
+			root.padBarRevision++
+			root.callUIKit("padBar", map[string]any{
+				"index": selected.Get(), "disabled": disabled.Get(), "hidden": hidden.Get(),
+				"revision": root.padBarRevision,
+			}, nil)
+		})
+		return
+	}
+
+	// Match the iPad dock in window coordinates, independent of content zoom.
+	navHeight, inset, rim := 56/zoom, 4/zoom, .6/zoom
+	size := navHeight - 2*inset
+	surface := func(el ui.Element) {
+		floatingSurface(el, navHeight/2).Style(s.Height(navHeight), s.BorderWidth(rim),
+			s.BorderColor(p.ink.Alpha(0.15)), padDockGlass)
+	}
+	motion := ui.Animation{Duration: mobileTabDuration, Ease: ui.EaseOut}
+	position := ui.AnimateTo(func() float32 { return float32(selected.Get()) }, motion)
+	ui.Row().Key("pad-sidebar-bar").Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center),
+		s.Padding(12/zoom, 11/zoom, 10/zoom), s.Gap(8/zoom)).Children(func() {
+		capsule := ui.Row().Key("pad-nav-capsule").Style(s.Grow(1), s.MinWidth(0), s.Padding(0, inset-rim), s.Align(s.Center))
+		surface(capsule)
+		capsule.Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(size)).Children(func() {
+				// Two icon slots and one captioned slot always total 3.5 units.
+				const unit = 100 / 3.5
+				ui.Box().Key("pad-tab-selection").Style(s.Position(s.Absolute), s.Top(0),
+					s.Left(func() s.Length { return s.Percent(position.Get() * unit) }),
+					s.Width(s.Percent(1.5*unit)), s.Height(size), s.Radius(size/2), s.Background(p.ink.Alpha(0.08))).PassThrough(true)
+				for index, item := range []struct {
+					key, title string
+					icon       *ui.SVG
+				}{{"sessions", "会话", conversationsSymbol}, {"devices", "设备", deviceSymbol}, {"settings", "设置", gearSymbol}} {
+					active := func() bool { return index == selected.Get() }
+					weight := ui.AnimateTo(func() float32 {
+						if active() {
+							return 1
+						}
+						return 0
+					}, motion)
+					btn := ui.ButtonBase().Key("pad-tab-"+item.key).Style(
+						s.Basis(0), s.MinWidth(0), s.Height(size), s.Radius(size/2),
+						s.Grow(func() float32 { return 1 + .5*weight.Get() }),
+						s.Align(s.Center), s.Justify(s.Center),
+					).Role(ui.RoleTab).Label(item.title).AccessSelected(active).OnClick(func() {
+						mygo.Haptics.Selection()
+						root.selectPadTab(index)
+					})
+					applyButtonPress(btn)
+					btn.Children(func() {
+						iconSize := 20 / zoom
+						textSize := 14 / zoom
+						ui.Icon(item.icon).Style(s.Width(iconSize), s.Height(iconSize), s.NoShrink(true),
+							s.TextColor(p.ink)).PassThrough(true)
+						ui.Row().Style(s.Width(func() float32 { return (2*textSize + 6/zoom) * weight.Get() }),
+							s.Opacity(weight.Get)).PassThrough(true).AccessHidden(true).Children(func() {
+							oneLine(item.title, textSize, p.ink).Style(s.Margin(0, 0, 0, 6/zoom), s.FontWeight(620), s.NoShrink(true)).PassThrough(true)
+						})
+					})
+				}
+			})
+		})
+		compose := iconButton("新建会话", composeSymbol, 22/zoom, func() {
+			root.selectPadTab(3)
+		}).Key("pad-compose").Style(s.Width(navHeight), s.MinWidth(navHeight), s.MinHeight(navHeight)).Disabled(noDevice)
+		surface(compose)
 	})
 }
 
@@ -329,8 +338,27 @@ func (a *mobileApp) padDetailView() {
 	})
 	c.Root().Style(s.Background(p.canvas))
 
+	// Use the safe-area content box as the containing block for both sliding
+	// pages. Android keeps the full surface behind the expanded sidebar.
+	ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
+		ui.DynamicOn(sig.padRoute.Get, func(route string) {
+			offset := float32(-100)
+			if route == padRouteDevices {
+				offset = 100
+			}
+			ui.Column().Key("pad-route:"+route).Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill),
+				s.Background(p.canvas), mobileHorizontalStyle(offset)).Children(func() {
+				root.padRouteContent(size, route)
+			})
+		})
+	})
+}
+
+func (a *mobileApp) padRouteContent(size ui.Reader[ui.Size], route string) {
+	root := a.splitRoot()
+	sig := root.signals()
+	p := mobilePalette
 	type padDetailRouteKey struct {
-		route      string
 		opening    bool
 		hasSession bool
 		owner      *mobileApp
@@ -339,16 +367,14 @@ func (a *mobileApp) padDetailView() {
 		sig.detailRev.Get()
 		sig.sessionsRev.Get()
 		sig.padLayoutRev.Get()
-		route := sig.padRoute.Get()
 		left := root.focusDevice()
 		if route == padRouteDevices {
-			return padDetailRouteKey{route: padRouteDevices}
+			return padDetailRouteKey{}
 		}
 		if root.sessionOpening != nil && root.sessionOpening.location.SessionID != "" {
-			return padDetailRouteKey{route: route, opening: true, owner: left}
+			return padDetailRouteKey{opening: true, owner: left}
 		}
 		return padDetailRouteKey{
-			route:      route,
 			hasSession: left != nil && left.model.SessionID != "",
 			owner:      left,
 		}
@@ -358,7 +384,7 @@ func (a *mobileApp) padDetailView() {
 			left = root.focusDevice()
 		}
 		root.detailQueueMenu.drawQueues(left, root.detail)
-		if k.route == padRouteDevices {
+		if route == padRouteDevices {
 			root.padDevicesView()
 			return
 		}

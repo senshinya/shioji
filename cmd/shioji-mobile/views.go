@@ -137,15 +137,19 @@ func (a *mobileApp) homeView() {
 			style.Opacity(func() float32 { return 1 - progress.Get() }),
 		).IgnoreInput(searching).AccessHidden(searching).Children(func() {
 			a.sessionList()
-			ui.Dynamic(func() {
-				sig.sessionsRev.Get()
-				sig.devicesRev.Get()
-				sig.requestsRev.Get()
-				sig.padLayoutRev.Get()
-				if a.wide {
-					a.homeComposeBounds = ui.Rect{}
-					a.padSidebarBar()
-				} else if !a.prominentCompose {
+			ui.Show(sig.wide.Get, func() {
+				a.homeComposeBounds = ui.Rect{}
+				a.padSidebarBar()
+			}, func() {
+				ui.Dynamic(func() {
+					sig.sessionsRev.Get()
+					sig.devicesRev.Get()
+					sig.requestsRev.Get()
+					sig.padLayoutRev.Get()
+					if a.prominentCompose {
+						a.homeComposeBounds = ui.Rect{}
+						return
+					}
 					noDevice := !a.hasSavedDevices() && !a.preview
 					size := mobileTapSize()
 					button := iconButton("新建会话", composeSymbol, toolbarIconSize, func() {
@@ -160,9 +164,7 @@ func (a *mobileApp) homeView() {
 					).Disabled(noDevice)
 					fab := floatingSurface(button, size/2)
 					fab.DrawOver(func(_ *ui.Painter, bounds ui.Rect) { a.homeComposeBounds = bounds })
-				} else {
-					a.homeComposeBounds = ui.Rect{}
-				}
+				})
 			})
 		})
 		ui.Show(func() bool { return searching() || progress.Get() > 0 }, func() {

@@ -6,6 +6,7 @@ import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.Dialog
 import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
@@ -47,7 +48,7 @@ class ShiojiShell : MyGoPlugin {
     private val root get() = HostImpl.root
     private lateinit var tabs: Navigation.Tabs
     private lateinit var detail: Navigation.Stack
-    private lateinit var nav: LinearLayout
+    private lateinit var nav: TabStrip
     private lateinit var home: JSONObject
     private val headers = mutableMapOf<Long, JSONObject>()
     private val terminals = mutableSetOf<Long>()
@@ -68,6 +69,7 @@ class ShiojiShell : MyGoPlugin {
     private var tracking = false
     private lateinit var shade: View
     private var search: EditText? = null
+    private var pageSlide: ValueAnimator? = null
     private var reduced = false
         set(value) { field = value; Navigation.reduceMotion = value }
     private val wide get() = width >= 840
@@ -116,7 +118,7 @@ class ShiojiShell : MyGoPlugin {
         tabs.stacks.first().addView(shade,FrameLayout.LayoutParams(FILL,FILL))
         Navigation.dismissOverlay = { if (drawer) { setDrawer(false); true } else false }
         Navigation.interceptTabs = ::intercept
-        nav = LinearLayout(ctx)
+        nav = TabStrip(ctx)
         tabs.addView(nav)
         Navigation.onConfiguration = ::scheduleLayout
         Navigation.layoutTabs = { arrange() }
@@ -245,8 +247,150 @@ class ShiojiShell : MyGoPlugin {
         return false
     }
 
+    private class Destination(context: Context, item: MenuItem, private val rail: Boolean) : FrameLayout(context) {
+        private val icon = ImageView(context)
+        private val label = TextView(context)
+        var weight = 0f
+            set(value) {
+                field = value
+                val shift = (if (rail) label.height + dp(3) else label.width + dp(6)) / 2f
+                if (rail) icon.translationY = -shift * value else icon.translationX = -shift * value
+                if (rail) label.translationY = icon.translationY + (icon.height + label.height) / 2f + dp(3)
+                else label.translationX = icon.translationX + (icon.width + label.width) / 2f + dp(6)
+                label.alpha = if (rail) (value * 2f - 1f).coerceAtLeast(0f) else value
+                alpha = if (rail) .58f + .42f * value else 1f
+            }
+
+        init {
+            contentDescription = item.title
+            icon.setImageDrawable(item.icon?.mutate())
+            val side = dp(if (rail) 21 else 24)
+            addView(icon, LayoutParams(side, side, Gravity.CENTER))
+            label.text = item.title
+            label.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            label.isSingleLine = true
+            label.includeFontPadding = false
+            label.textSize = if (rail) 12f else 14f
+            if (!rail) {
+                label.typeface = Typeface.create(Typeface.DEFAULT, 600, false)
+                label.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+            }
+            addView(label, LayoutParams(WRAP, WRAP, Gravity.CENTER))
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            super.onLayout(changed, l, t, r, b)
+            weight = this.weight
+        }
+
+        fun style(active: Boolean, ink: Int) {
+            isSelected = active
+            label.setTextColor(ink)
+            icon.setColorFilter(ink)
+        }
+    }
+
+    private inner class TabStrip(context: Context) : LinearLayout(context) {
+        // The full-height session SurfaceView and the pages with a native
+        // toolbar leave different holes in the window. While they move,
+        // let the compositor use actual alpha instead of a stationary hole.
+        override fun gatherTransparentRegion(region: Region?): Boolean {
+            val result = super.gatherTransparentRegion(region)
+            if (pageSlide != null) region?.setEmpty()
+            return result
+        }
+
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val glass = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val surfaces = arrayOf(glass, rim)
+        private var tint: Int? = null
+
+        // Match the two surfaces of GlassTabDock over the solid navigation
+        // background. The system navigation inset stays outside both capsules.
+        private fun styleDock(ink: Int) {
+            if (tint == ink) return
+            tint = ink
+            val stops = if (lightCanvas) {
+                intArrayOf(Color.WHITE, 0xfff7f7f8.toInt(), 0xfffbfbfc.toInt())
+            } else {
+                intArrayOf(0xff303034.toInt(), 0xff212124.toInt(), 0xff27272a.toInt())
+            }
+            glass.shader = LinearGradient(0f, paddingTop.toFloat(), 0f, (paddingTop + dp(62)).toFloat(),
+                stops, null, Shader.TileMode.CLAMP)
+            glass.setShadowLayer(dp(6).toFloat(), 0f, dp(2).toFloat(), if (lightCanvas) 0x13000000 else 0x48000000)
+            rim.color = ColorUtils.setAlphaComponent(ink, if (lightCanvas) 38 else 45)
+            rim.strokeWidth = HostImpl.density * .6f
+        }
+
+        private fun drawCapsule(canvas: Canvas, left: Int, right: Int, button: View) {
+            val r = button.height / 2f
+            for (paint in surfaces) {
+                canvas.drawRoundRect(left.toFloat(), button.top.toFloat(), right.toFloat(), button.bottom.toFloat(), r, r, paint)
+            }
+        }
+
+        private var selected = -1
+        private var position = 0f
+        private var motion: ValueAnimator? = null
+        private val buttons get() = (0 until childCount).mapNotNull { getChildAt(it) as? Destination }
+
+        fun reset() {
+            motion?.cancel()
+            selected = -1
+            tint = null
+            removeAllViews()
+        }
+
+        fun select(index: Int, ink: Int, animated: Boolean) {
+            if (orientation == HORIZONTAL) styleDock(ink)
+            fill.color = ColorUtils.setAlphaComponent(ink, if (orientation == HORIZONTAL) 20 else 22)
+            val items = buttons
+            items.forEachIndexed { i, item -> item.style(index == i, ink) }
+            val move = animated && isLaidOut && isShown && selected >= 0 && ValueAnimator.areAnimatorsEnabled()
+            if (index == selected && move) return
+            motion?.cancel()
+            selected = index
+            val start = position
+            val weights = items.map { it.weight }
+            fun place(progress: Float) {
+                position = start + (index - start) * progress
+                items.forEachIndexed { i, item ->
+                    val end = if (index == i) 1f else 0f
+                    item.weight = weights[i] + (end - weights[i]) * progress
+                }
+                invalidate()
+            }
+            if (!move) return place(1f)
+            motion = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 260
+                interpolator = PathInterpolator(.22f, .61f, .36f, 1f)
+                addUpdateListener { place(it.animatedValue as Float) }
+                start()
+            }
+        }
+
+        override fun dispatchDraw(canvas: Canvas) {
+            val first = getChildAt(if (orientation == VERTICAL) 1 else 0)
+            if (selected >= 0 && first is Destination) {
+                val rail = orientation == VERTICAL
+                if (!rail) {
+                    val compose = getChildAt(childCount - 1)
+                    drawCapsule(canvas, first.left - dp(4), compose.left - dp(8), first)
+                    drawCapsule(canvas, compose.left, compose.right, compose)
+                }
+                val x = first.left + first.width * (if (rail) .5f else position + .5f)
+                val y = first.top + first.height * (if (rail) position + .5f else .5f)
+                val rx = if (rail) first.width / 2f - dp(3) else first.width / 2f
+                val ry = first.height / 2f - dp(4)
+                canvas.drawRoundRect(x-rx, y-ry, x+rx, y+ry, ry, ry, fill)
+            }
+            super.dispatchDraw(canvas)
+        }
+    }
+
     private fun buildNavigation() {
-        nav.removeAllViews()
+        nav.reset()
         tabs.orientation = if (medium) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
         nav.orientation = if (medium) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
         tabs.removeView(nav)
@@ -258,70 +402,99 @@ class ShiojiShell : MyGoPlugin {
             val bytes = Base64.decode(home.getString("composeIcon"), Base64.DEFAULT)
             setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
             scaleType = ImageView.ScaleType.FIT_CENTER
-            setPadding(dp(12),dp(12),dp(12),dp(12))
-            setOnClickListener { setDrawer(false); tabs.select(0); emit("compose") }
+            val inset = dp(if (medium) 12 else 19)
+            setPadding(inset, inset, inset, inset)
+            if (!medium) background = null
+            setOnClickListener { setDrawer(false); pageSlide?.end(); tabs.select(0); emit("compose") }
         }
-        val margin = LinearLayout.LayoutParams(dp(48),dp(48)).apply { setMargins(dp(10),dp(5),dp(10),dp(5)) }
-        if (medium) nav.addView(plus, margin)
+        if (medium) nav.addView(plus, LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+            setMargins(dp(10), dp(5), dp(10), dp(5))
+        })
         tabs.stacks.indices.forEach { i ->
             val item = tabs.bar.menu.getItem(i)
-            val button = TextView(nav.context).apply {
-                tag = i
-                contentDescription = item.title
-                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                includeFontPadding = false
-                textSize = 12f
-                compoundDrawablePadding = dp(3)
-                val icon = item.icon?.mutate()
-                icon?.setBounds(0,0,dp(21),dp(21))
-                setCompoundDrawables(null,icon,null,null)
+            val button = Destination(nav.context, item, medium).apply {
                 setOnClickListener {
                     if (i == 0 && canDrawList()) setDrawer(!drawer)
                     else if (medium && i == 2) showSettings()
                     else {
                         if (tabs.selected == i) Navigation.reveal(tabs.stacks[i].pages.first().window)
-                        tabs.select(i)
+                        selectDestination(i)
                         Go.send(Event.tabSelected(tabs.id,i.toLong()))
                     }
                 }
             }
-            nav.addView(button,if (medium) LinearLayout.LayoutParams(FILL,dp(68)) else LinearLayout.LayoutParams(0,dp(58),1f))
+            nav.addView(button,if (medium) LinearLayout.LayoutParams(FILL,dp(68)) else LinearLayout.LayoutParams(0,dp(62),1f))
         }
-        if (!medium) nav.addView(plus,margin)
+        if (!medium) nav.addView(plus, LinearLayout.LayoutParams(dp(62),dp(62)).apply { leftMargin = dp(12) })
+    }
+
+    private fun selectDestination(index: Int) {
+        val previous = tabs.selected
+        val old = tabs.stacks[previous]
+        val next = tabs.stacks[index]
+        val distance = tabs.content.width * (if (index > previous) 1f else -1f)
+        val start = if (pageSlide != null && next.visibility == View.VISIBLE) next.translationX else distance
+        val from = old.translationX
+        pageSlide?.cancel()
+        tabs.select(index)
+        if (previous == index || medium || wide || reduced || !ValueAnimator.areAnimatorsEnabled() ||
+            distance == 0f || old.pages.size > 1 || next.pages.size > 1) return
+
+        // Navigation owns the active stack. Keep its outgoing neighbour visible
+        // only while the two native surfaces slide in the content viewport.
+        old.visibility = View.VISIBLE
+        old.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        next.translationX = start
+        val slide = ValueAnimator.ofFloat(0f, 1f)
+        pageSlide = slide
+        tabs.requestTransparentRegion(nav)
+        slide.duration = 260
+        slide.interpolator = PathInterpolator(.22f, .61f, .36f, 1f)
+        slide.addUpdateListener {
+            val t = it.animatedValue as Float
+            old.translationX = from - (distance + from) * t
+            next.translationX = start * (1 - t)
+        }
+        slide.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                pageSlide = null
+                tabs.requestTransparentRegion(nav)
+                old.visibility = View.GONE
+                old.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                old.translationX = 0f
+                next.translationX = 0f
+            }
+        })
+        slide.start()
     }
 
     private fun arrange() {
         if (width == 0 || PluginHost.activity == null) return
         val b = HostImpl.bars
-        val ink = if (lightCanvas) 0xff202023.toInt() else 0xfff2f2f3.toInt()
+        val ink = if (medium) {
+            if (lightCanvas) 0xff202023.toInt() else 0xfff2f2f3.toInt()
+        } else if (lightCanvas) Color.BLACK else Color.WHITE
         val bg = canvasColor
         tabs.setBackgroundColor(bg)
         nav.setBackgroundColor(bg)
         val pushed = tabs.stacks[tabs.selected].pages.size > 1
+        if (wide || medium || reduced || pushed) pageSlide?.end()
         nav.visibility = if (wide || (!medium && pushed)) View.GONE else View.VISIBLE
         val buttons = HostImpl.tappable
         val base = if (buttons.bottom > 0) b.bottom else 0
         tabs.setPadding(b.left,0,b.right,base)
-        nav.setPadding(0,if (medium) b.top else 0,0,b.bottom-base)
+        if (medium) nav.setPadding(0,b.top,0,b.bottom-base)
+        else nav.setPadding(dp(24),dp(8),dp(20),dp(8)+b.bottom-base)
         val selected = if (tabs.stacks[2].consumesInsets) 2 else tabs.selected
+        nav.select(selected, ink, !reduced)
         for (i in 0 until nav.childCount) {
             val v = nav.getChildAt(i)
-            if (v is TextView) {
-                v.isSelected = v.tag == selected
-                val caption = if (v.isSelected) v.contentDescription else ""
-                if (v.text != caption) v.text = caption
-                val height = (v.compoundDrawables[1]?.bounds?.height() ?: 0) +
-                    if (v.isSelected) v.compoundDrawablePadding + v.lineHeight else 0
-                v.setPadding(0, maxOf(0, (v.layoutParams.height - height) / 2), 0, 0)
-                v.setTextColor(ink)
-                v.compoundDrawables[1]?.setTint(ink)
-                v.alpha = if (v.isSelected) 1f else .58f
-            } else if (v is ImageButton) {
-                v.setColorFilter(bg)
-                v.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ink) }
+            if (v is ImageButton) {
+                v.setColorFilter(if (medium) bg else ink)
+                if (medium) v.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ink) }
             }
         }
-        layoutSplit()
+        if (pageSlide == null) layoutSplit()
         for (s in tabs.stacks + detail) {
             for (p in s.pages) {
                 p.toolbar?.minimumHeight = dp(56)
@@ -516,12 +689,15 @@ class ShiojiShell : MyGoPlugin {
                 if (method == "configureTerminalPage") terminals += id
                 Navigation.stack(id)?.pages?.firstOrNull { it.window.id == id }?.let(::style)
             }
-            "selectTab" -> if (medium && args.getInt("index")==2) showSettings() else tabs.select(args.getInt("index"))
+            "selectTab" -> {
+                pageSlide?.end()
+                if (medium && args.getInt("index")==2) showSettings() else tabs.select(args.getInt("index"))
+            }
             "showPage" -> w?.let { setDrawer(false); Navigation.reveal(it) }
             "popPage" -> w?.let { Navigation.pop(it,false) }
             "tabMotion" -> {
                 reduced = args.optBoolean("reduceMotion")
-                if (reduced) sidebarAnimation?.end()
+                if (reduced) { sidebarAnimation?.end(); arrange() }
             }
             "tabsHidden" -> arrange()
             "attentionSource" -> return reply.success(w?.view?.isShown == true && Navigation.stack(id)?.pages?.lastOrNull()?.window == w)

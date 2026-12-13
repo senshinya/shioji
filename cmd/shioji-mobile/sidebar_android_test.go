@@ -1,7 +1,9 @@
 package main
 
 import (
+	"math"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -26,17 +28,50 @@ func TestAndroidPadSidebarTabTargets(t *testing.T) {
 			}
 			sig.padLayoutRev.Set(sig.padLayoutRev.Peek() + 1)
 			tester.Frame()
+			tester.Advance(mobileTabDuration)
 			var previous ui.Rect
 			for _, title := range []string{"会话", "设备", "设置", "新建会话"} {
 				box, ok := tester.Find(title)
-				if !ok || box.W < 47.9 || box.H < 47.9 || box.X < previous.X+previous.W || box.X+box.W > 280 {
+				if !ok || box.W < 47.9 || box.H < 47.9 || box.X+0.001 < previous.X+previous.W || box.X+box.W > 280.001 {
 					t.Fatalf("zoom %.2f, %s target %+v after %+v", zoom, title, box, previous)
 				}
-				if title != "新建会话" && (box.W > 70) != (title == selected) {
-					t.Fatalf("zoom %.2f, selected %s, unexpected width for %s: %.1f", zoom, selected, title, box.W)
+				// The 56 dp compose circle and the tabs inside the 4 dp
+				// capsule inset share a centerline at every content zoom.
+				if math.Abs(float64(box.Y+box.H/2-40)) > .5 {
+					t.Fatalf("zoom %.2f, %s off center: %+v", zoom, title, box)
+				}
+				if title == "新建会话" {
+					if math.Abs(float64(box.W-56)) > .5 || math.Abs(float64(box.H-56)) > .5 {
+						t.Fatalf("zoom %.2f, compose circle %+v", zoom, box)
+					}
+				} else if math.Abs(float64(box.H-48)) > .5 || (box.W > 70) != (title == selected) {
+					t.Fatalf("zoom %.2f, selected %s, unexpected target for %s: %+v", zoom, selected, title, box)
 				}
 				previous = box
 			}
 		}
+	}
+}
+
+func TestPadTabsMoveThroughIntermediateWidths(t *testing.T) {
+	a := &mobileApp{mobileShared: newMobileShared(), model: app.NewModel()}
+	a.preview, a.wide = true, true
+	tester := ui.NewTester(a.padSidebarBar, 304, 140)
+	tester.Frame()
+	width := func() float32 {
+		r, ok := tester.Find("设备")
+		if !ok {
+			t.Fatal("missing devices tab")
+		}
+		return r.W
+	}
+	before := width()
+	a.signals().padRoute.Set(padRouteDevices)
+	tester.Advance(64 * time.Millisecond)
+	mid := width()
+	tester.Advance(mobileTabDuration)
+	after := width()
+	if !(before < mid && mid < after) {
+		t.Fatalf("tab jumped instead of moving: %g → %g → %g", before, mid, after)
 	}
 }

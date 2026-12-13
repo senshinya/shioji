@@ -21,6 +21,9 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     private let composerPhotoPicker = ComposerPhotoPicker()
     private var split: SessionSplitController?
     private weak var tabs: UITabBarController?
+    private var phoneDock: GlassTabDock?
+    private var padDock: GlassTabDock?
+    private var padBarRevision = 0
     private weak var returningTabBar: ReturningTabBar?
     private var canvasColor = UIColor.systemBackground
     private var sidebarColor = UIColor.secondarySystemBackground
@@ -83,15 +86,24 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                     configureInlineBar(root)
                 }
             }
+            let pencil = (args["composeIcon"] as? String)
+                .flatMap { Data(base64Encoded: $0) }
+                .flatMap { UIImage(data: $0, scale: 3)?.withRenderingMode(.alwaysTemplate) }
+            let items = tabs?.tabBar.items ?? []
             if let detailID = args["detail"] as? Int, let detail = controller(detailID) {
+                let dock = GlassTabDock(items: items, pencil: pencil, sidebar: true)
+                dock.isHidden = true
+                dock.onTap = { index in PluginHost.emit("shiojiUIKit", "padTab", index) }
+                dock.install(in: home.view)
+                padDock = dock
                 installSplit(home: home, detail: detail, minimumWidth: args["minimumWidth"] as? Double ?? 840)
             } else if #available(iOS 27.0, *), let tabs {
-                let image = (args["composeIcon"] as? String)
-                    .flatMap { Data(base64Encoded: $0) }
-                    .flatMap { UIImage(data: $0, scale: 3)?.withRenderingMode(.alwaysTemplate) }
-                installComposeTab(in: tabs, image: image)
+                let dock = GlassTabDock(items: items, pencil: pencil, sidebar: false)
+                installComposeTab(in: tabs, image: pencil)
+                dock.mirror(tabs.tabBar)
+                phoneDock = dock
             }
-            if let bar = tabs?.tabBar { configureTabBarLabels(bar) }
+            if phoneDock == nil, let bar = tabs?.tabBar { configureTabBarLabels(bar) }
             installNavigationShortcuts(args["shortcuts"] as? [[String: Any]] ?? [])
             reply(.success(nil))
         case "search":
@@ -262,6 +274,13 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         case "hideSidebar":
             if let split, !split.isCollapsed, split.displayMode != .secondaryOnly {
                 split.hide(.primary)
+            }
+            reply(.success(nil))
+        case "padBar":
+            if let revision = args["revision"] as? Int, revision > padBarRevision, let index = args["index"] as? Int {
+                padBarRevision = revision
+                padDock?.select(index, disabled: args["disabled"] as? Bool == true, animated: !effectiveReduceMotion)
+                padDock?.isHidden = split?.wideLayout != true || args["hidden"] as? Bool == true
             }
             reply(.success(nil))
         case "selectTab":
@@ -872,6 +891,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
 
     private func syncSplitTabs() {
         guard let tabs else { return }
+        phoneDock?.select(tabs.selectedIndex, animated: !effectiveReduceMotion)
         let hidden = shouldHideSplitTabs
         if #available(iOS 18.0, *) {
             if tabs.isTabBarHidden != hidden {
@@ -888,7 +908,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
               tabs.traitCollection.userInterfaceIdiom == .phone,
               let page = nav.topViewController?.viewIfLoaded else { return nil }
         returningTabBar?.finish()
-        let bar = tabs.tabBar
+        let bar: UIView = phoneDock ?? tabs.tabBar
         guard let window = bar.window, page.window === window, !bar.isHidden else { return nil }
         let frame = window.convert(bar.bounds, from: bar).intersection(window.bounds)
         guard !frame.isEmpty else { return nil }
@@ -925,7 +945,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
               let incoming = transition.view(forKey: .to), let outgoing = transition.view(forKey: .from) else { return }
         returningTabBar?.finish()
         let content = transition.containerView.layer
-        let bar = ReturningTabBar(tabs.tabBar, incoming: incoming, outgoing: outgoing, destinationX: content.convert(content.bounds, to: nil).minX)
+        let bar = ReturningTabBar(phoneDock ?? tabs.tabBar, incoming: incoming, outgoing: outgoing, destinationX: content.convert(content.bounds, to: nil).minX)
         returningTabBar = bar
         bar.start(moving: !effectiveReduceMotion)
         if !transition.animate(alongsideTransition: { _ in }, completion: { _ in
@@ -950,23 +970,25 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     }
 
     private func configureTabBarLabels(_ bar: UITabBar) {
-        func styleLabels(_ appearance: UITabBarAppearance) -> UITabBarAppearance {
-            for layout in [appearance.stackedLayoutAppearance, appearance.inlineLayoutAppearance,
-                           appearance.compactInlineLayoutAppearance] {
-                for state in [layout.normal, layout.selected, layout.disabled, layout.focused] {
-                    var attributes = state.titleTextAttributes
-                    attributes[.font] = UIFont.systemFont(ofSize: 10, weight: .medium)
-                    state.titleTextAttributes = attributes
-                    // Keep native titles for VoiceOver and keyboard navigation.
-                    // UIKit draws only the selected caption inside the bar.
-                    state.titlePositionAdjustment = state === layout.selected
-                        ? .zero : UIOffset(horizontal: 0, vertical: max(64, bar.bounds.height))
-                }
-            }
-            return appearance
+        // Use the icon-only slot so UIKit centers both states in the capsule.
+        // UITab retains its own title for VoiceOver and keyboard navigation.
+        for item in bar.items ?? [] {
+            guard let title = item.title, let icon = item.image else { continue }
+            item.accessibilityLabel = title
+            item.selectedImage = tabSelection(icon, title: title)
+            item.title = nil
         }
-        bar.standardAppearance = styleLabels(bar.standardAppearance)
-        bar.scrollEdgeAppearance = styleLabels(bar.scrollEdgeAppearance ?? bar.standardAppearance)
+    }
+
+    private func tabSelection(_ icon: UIImage, title: String) -> UIImage {
+        let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 14, weight: .semibold)]
+        let textSize = title.size(withAttributes: attributes)
+        let textX = icon.size.width + 6
+        let size = CGSize(width: textX + ceil(textSize.width), height: icon.size.height)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            icon.draw(at: .zero)
+            title.draw(at: CGPoint(x: textX, y: (size.height - textSize.height) / 2), withAttributes: attributes)
+        }.withRenderingMode(.alwaysTemplate)
     }
 
     @available(iOS 27.0, *)
@@ -990,6 +1012,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         guard tab.identifier == composeTabID else { return true }
         if let home = tabBarController.tabs.first {
             tabBarController.selectedTab = home
+            syncSplitTabs()
             PluginHost.emit("shiojiUIKit", "compose", true)
         }
         return false
@@ -1011,6 +1034,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         if let page = split.detailPage { observeTextDismissal(page) }
         split.tabHost = tabs
         split.updateSidebar = { [weak self, weak home] wide in
+            if !wide { self?.padDock?.isHidden = true }
             if let home { self?.sidebarBackground(for: home, wide: wide) }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -1052,7 +1076,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
 // UIKit keeps the tab bar above the navigation stack. Follow the incoming
 // page's presentation position and clip where the outgoing page covers it.
 private final class ReturningTabBar: NSObject {
-    private let bar: UITabBar
+    private let bar: UIView
     private let incoming: UIView
     private let outgoing: UIView
     private let destinationX: CGFloat
@@ -1062,7 +1086,7 @@ private final class ReturningTabBar: NSObject {
     private let reveal = CALayer()
     private var displayLink: CADisplayLink?
 
-    init(_ bar: UITabBar, incoming: UIView, outgoing: UIView, destinationX: CGFloat) {
+    init(_ bar: UIView, incoming: UIView, outgoing: UIView, destinationX: CGFloat) {
         self.bar = bar
         self.incoming = incoming
         self.outgoing = outgoing

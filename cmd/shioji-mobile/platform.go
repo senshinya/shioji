@@ -131,6 +131,12 @@ func (a *mobileApp) configureUIKit() {
 			current.cancel()
 		}
 	})
+	uikit.On("padTab", func(raw []byte) {
+		var index int
+		if a.wide && json.Unmarshal(raw, &index) == nil {
+			a.selectPadTab(index)
+		}
+	})
 	uikit.On("wideChanged", func(raw []byte) {
 		var wide bool
 		if json.Unmarshal(raw, &wide) != nil {
