@@ -7156,6 +7156,19 @@ final class ShiojiMobileUITests: XCTestCase {
         let loading = app.descendants(matching: .any)["正在读取会话"].firstMatch
         XCTAssertTrue(loading.waitForExistence(timeout: 3))
         XCTAssertFalse(heading.exists, "The live tool group is only a partial history window")
+        let bar = app.navigationBars.firstMatch
+        let title = bar.staticTexts["conversation-title"].firstMatch
+        let initialBar = bar.frame
+        let initialTitle = title.frame
+        // Sample empty canvas next to the title, clear of both glass buttons.
+        func titleBackground() throws -> Data {
+            let screen = XCUIScreen.main.screenshot().image
+            let sample = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { _ in
+                screen.draw(at: CGPoint(x: -initialTitle.maxX - 8, y: 4 - initialTitle.midY))
+            }
+            return try XCTUnwrap(sample.pngData())
+        }
+        let loadingBackground = try titleBackground()
         capture("Waiting for the full conversation", app: app)
         XCTAssertTrue(heading.waitForExistence(timeout: 24))
         let composer = app.textFields["消息"].firstMatch
@@ -7165,6 +7178,9 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(composer.frame.minY - phase.frame.maxY, 0)
         XCTAssertLessThan(composer.frame.minY - phase.frame.maxY, 48)
         XCTAssertFalse(app.buttons["回到最新消息"].exists)
+        XCTAssertEqual(bar.frame, initialBar)
+        XCTAssertEqual(title.frame, initialTitle)
+        XCTAssertEqual(try titleBackground(), loadingBackground, "Loading the tail must not tint the conversation header")
         capture("The first complete conversation at the latest message", app: app)
     }
 

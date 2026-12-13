@@ -123,7 +123,14 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         case "configurePage":
             if let id = args["window"] as? Int, let page = controller(id) {
                 page.hidesBottomBarWhenPushed = true
+                page.navigationItem.backButtonDisplayMode = .minimal
+                configureInlineBar(page)
                 if args["slideTabBarWithRoot"] as? Bool == true, let screen = page as? WindowController {
+                    if #available(iOS 26.0, *), args["title"] != nil {
+                        // The virtual transcript clips below the bar. Mirroring its
+                        // scroll to the tail must not add a backdrop to the header.
+                        screen.titles?.topEdgeEffect.isHidden = true
+                    }
                     screen.preparePushFromRoot = { [weak self] nav in
                         self?.prepareDepartingTabBar(in: nav)
                     }
@@ -131,8 +138,6 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                         self?.returnTabBarWithPage(in: nav, alongside: transition)
                     }
                 }
-                page.navigationItem.backButtonDisplayMode = .minimal
-                configureInlineBar(page)
                 if let title = args["title"] as? String {
                     setConversationTitle(title, subtitle: args["subtitle"] as? String ?? "", inlineScope: args["inlineScope"] as? Bool == true,
                                      reduceMotion: args["reduceMotion"] as? Bool == true, on: page)
@@ -605,6 +610,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         scope.spacing = 4
         scope.alignment = .center
         let view = ConversationTitleStack(arrangedSubviews: subtitle.isEmpty ? [label] : [label, scope])
+        if !noMotion { view.page = page }
         view.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)
         view.isLayoutMarginsRelativeArrangement = true
         if inlineScope {
@@ -1476,6 +1482,34 @@ private final class ConversationScopeStack: UIStackView {
 }
 
 private final class ConversationTitleStack: UIStackView {
+    weak var page: UIViewController?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil, let page, let nav = page.navigationController,
+              nav.traitCollection.userInterfaceIdiom == .phone,
+              let transition = nav.transitionCoordinator, transition.isAnimated,
+              transition.viewController(forKey: .from) === nav.viewControllers.first,
+              transition.viewController(forKey: .to) === page else { return }
+        // UIKit can reattach the title more than once during the same push.
+        self.page = nil
+        // Home has no navigation bar. Bring its replacement in with the
+        // conversation so the two sets of controls never occupy the same spot.
+        let bar = nav.navigationBar
+        let width = transition.containerView.bounds.width
+        let distance = bar.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -width : width
+        // Keep the bar itself in place so UIKit retains its safe-area margins.
+        let resting = bar.layer.sublayerTransform
+        UIView.performWithoutAnimation {
+            bar.layer.sublayerTransform = CATransform3DTranslate(resting, distance, 0, 0)
+        }
+        if !transition.animate(alongsideTransition: { _ in
+            bar.layer.sublayerTransform = resting
+        }, completion: { _ in bar.layer.sublayerTransform = resting }) {
+            bar.layer.sublayerTransform = resting
+        }
+    }
+
     override var intrinsicContentSize: CGSize {
         let measured = super.intrinsicContentSize
         // Request the navigation bar's full remaining title area. UIKit
