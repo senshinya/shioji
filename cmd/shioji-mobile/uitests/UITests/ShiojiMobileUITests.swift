@@ -7307,6 +7307,11 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: loaded, object: result)], timeout: 5), .completed)
         XCTAssertGreaterThanOrEqual(result.frame.width, 200)
         XCTAssertGreaterThan(result.frame.height, 140)
+        // The first bars are left of the placeholder icon and above the caption.
+        let chart = result.frame
+        XCTAssertTrue(hasVisibleInk(in: CGRect(x: chart.minX + 12, y: chart.minY + 14,
+                                               width: chart.width / 4, height: 42)),
+                      "The tool result should paint the thumbnail before it is tapped")
         capture("Native sent and tool images", app: app)
         result.tap()
         closeQuickLook("reconnect-after.png", app: app)

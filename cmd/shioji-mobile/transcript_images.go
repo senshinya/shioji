@@ -28,7 +28,14 @@ type mobileImageKey struct {
 	session, target, scope string
 }
 
+type mobileImageView struct {
+	entry *mobileImageEntry
+	image *ui.Bitmap
+	state string
+}
+
 type mobileImageEntry struct {
+	changed     *ui.Signal[struct{}]
 	image       *ui.Bitmap
 	file        app.LinkedFile
 	err         string
@@ -44,6 +51,7 @@ type mobileImageCache struct {
 	files           *app.AttachmentCache
 	originals       *attachments.Repository
 	entries         map[mobileImageKey]*mobileImageEntry
+	available       *ui.Signal[struct{}]
 	inFlight        int
 	frame, previous time.Time
 }
@@ -74,6 +82,7 @@ func (a *mobileApp) imageCache() *mobileImageCache {
 			files:     a.displayAttachmentCache(a.directory),
 			originals: attachments.New(filepath.Join(a.directory, "attachments")),
 			entries:   make(map[mobileImageKey]*mobileImageEntry),
+			available: ui.NewSignal(struct{}{}),
 		}
 		a.transcriptImages = cache
 	}
@@ -99,8 +108,25 @@ func (a *mobileApp) displayAttachmentCache(directory string) *app.AttachmentCach
 }
 
 func (a *mobileApp) requestImage(cache *mobileImageCache, key mobileImageKey,
-	load func(context.Context) (*ui.Bitmap, app.LinkedFile, error)) (*mobileImageEntry, string) {
+	load func(context.Context) (*ui.Bitmap, app.LinkedFile, error)) ui.Reader[mobileImageView] {
 	c := ui.Current()
+	// A mounted transcript row outlives the initial lookup. Follow its own
+	// request, or the next free slot while both loaders are busy.
+	return ui.NewMemo(func() mobileImageView {
+		entry, state := a.lookupImage(c, cache, key, load)
+		view := mobileImageView{entry: entry, state: state}
+		if entry != nil {
+			view.image = entry.image
+			if entry.image == nil {
+				entry.changed.Get()
+			}
+		}
+		return view
+	})
+}
+
+func (a *mobileApp) lookupImage(c *ui.Context, cache *mobileImageCache, key mobileImageKey,
+	load func(context.Context) (*ui.Bitmap, app.LinkedFile, error)) (*mobileImageEntry, string) {
 	now := c.Now()
 	if cache.frame != now {
 		cache.previous, cache.frame = cache.frame, now
@@ -127,6 +153,7 @@ func (a *mobileApp) requestImage(cache *mobileImageCache, key mobileImageKey,
 		}
 	}
 	if cache.inFlight >= 2 {
+		cache.available.Get()
 		return nil, "正在读取图片"
 	}
 	if entry == nil && len(cache.entries) >= 24 {
@@ -155,7 +182,8 @@ func (a *mobileApp) requestImage(cache *mobileImageCache, key mobileImageKey,
 			// start of a long reply is not repeatedly evicted by later images.
 			if oldestKey.workspace == "" {
 				if revisit {
-					c.After(50*time.Millisecond, func() { a.refresh() })
+					cache.available.Get()
+					c.After(50*time.Millisecond, cache.available.Notify)
 				}
 				return nil, "图片暂不可用"
 			}
@@ -167,7 +195,7 @@ func (a *mobileApp) requestImage(cache *mobileImageCache, key mobileImageKey,
 		parent = a.previewResources.context
 	}
 	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
-	entry = &mobileImageEntry{epoch: a.model.ConnectionEpoch, cancel: cancel, used: now}
+	entry = &mobileImageEntry{changed: ui.NewSignal(struct{}{}), epoch: a.model.ConnectionEpoch, cancel: cancel, used: now}
 	cache.entries[key] = entry
 	cache.inFlight++
 	go func() {
@@ -189,16 +217,19 @@ func (a *mobileApp) requestImage(cache *mobileImageCache, key mobileImageKey,
 				}
 			}
 			if !a.closed && a.transcriptImages == cache && a.directory == cache.directory {
-				a.refresh()
+				if cache.entries[key] == entry {
+					entry.changed.Notify()
+				}
+				cache.available.Notify()
 			}
 		})
 	}()
 	return entry, "正在读取图片"
 }
 
-func (a *mobileApp) loadTranscriptImage(session domain.Session, item domain.Attachment) (*mobileImageEntry, *mobileImageCache, mobileImageKey, string) {
+func (a *mobileApp) loadTranscriptImage(session domain.Session, item domain.Attachment) (ui.Reader[mobileImageView], *mobileImageCache, mobileImageKey) {
 	if a.directory == "" || session.WorkspaceID == "" || item.Size <= 0 {
-		return nil, nil, mobileImageKey{}, "图片暂不可用"
+		return ui.NewSignal(mobileImageView{state: "图片暂不可用"}), nil, mobileImageKey{}
 	}
 	cache := a.imageCache()
 	dial, device := a.transcriptAssetDial(), a.model.Snapshot.DeviceID
@@ -209,7 +240,7 @@ func (a *mobileApp) loadTranscriptImage(session domain.Session, item domain.Atta
 		return dial(ctx)
 	})
 	key := mobileImageKey{workspace: session.WorkspaceID, attachment: item}
-	entry, state := a.requestImage(cache, key, func(ctx context.Context) (*ui.Bitmap, app.LinkedFile, error) {
+	view := a.requestImage(cache, key, func(ctx context.Context) (*ui.Bitmap, app.LinkedFile, error) {
 		var image *ui.Bitmap
 		err := cache.files.Read(ctx, target, cache.originals, item, func(path string) error {
 			var err error
@@ -218,7 +249,7 @@ func (a *mobileApp) loadTranscriptImage(session domain.Session, item domain.Atta
 		})
 		return image, app.LinkedFile{}, err
 	})
-	return entry, cache, key, state
+	return view, cache, key
 }
 
 func imageAttachment(item domain.Attachment) bool {
@@ -226,19 +257,16 @@ func imageAttachment(item domain.Attachment) bool {
 }
 
 func (a *mobileApp) transcriptImageAttachment(parent *mygo.Window, session domain.Session, item domain.Attachment, compact bool) {
-	entry, cache, key, state := a.loadTranscriptImage(session, item)
-	var image *ui.Bitmap
-	if entry != nil {
-		image = entry.image
-	}
+	view, cache, key := a.loadTranscriptImage(session, item)
 	name := item.Name
 	if name == "" {
 		name = "图片"
 	}
-	mobileImageCard(name, state, image, compact, func() {
-		if entry != nil && entry.image == nil && entry.cancel == nil && cache != nil && cache == a.transcriptImages {
+	mobileImageCard(name, view, compact, func() {
+		entry := view.Peek().entry
+		if entry != nil && entry.image == nil && entry.cancel == nil && cache == a.transcriptImages && cache.entries[key] == entry {
 			delete(cache.entries, key)
-			a.refresh()
+			entry.changed.Notify()
 			return
 		}
 		if parent != nil && a.pageCurrent(parent) {
@@ -247,13 +275,15 @@ func (a *mobileApp) transcriptImageAttachment(parent *mygo.Window, session domai
 	})
 }
 
-func mobileImageCard(name, state string, image *ui.Bitmap, compact bool, open func()) float32 {
+func mobileImageCard(name string, view ui.Reader[mobileImageView], compact bool, open func()) float32 {
+	image := func() *ui.Bitmap { return view.Get().image }
+	state := func() string { return view.Get().state }
 	button := mobileButton("预览 "+name, open).Style(s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.MinWidth(0)).Value(state).Disabled(open == nil)
 	if compact {
 		button.Style(s.Gap(8), s.Padding(4, 8, 4, 4), s.Radius(8), s.Background(mobilePalette.canvas)).Children(func() {
 			box := ui.Box().Style(s.Width(48), s.Height(48), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip), s.Radius(6), s.Background(mobilePalette.inset))
 			box.Children(func() {
-				transcriptPicture(box, image)
+				transcriptPictureReactive(image)
 			})
 			oneLine(name, captionTextSize, mobilePalette.ink).Style(s.MinWidth(0), s.Shrink(1))
 		})
@@ -262,45 +292,42 @@ func mobileImageCard(name, state string, image *ui.Bitmap, compact bool, open fu
 	var delta float32
 	button.Style(s.Width(224)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(5)).Children(func() {
-			target := float32(128)
-			if image == nil {
-				target = 80
+			target := func() float32 {
+				if image() == nil {
+					return 80
+				}
+				return 128
 			}
+			// Let the tool panel measure the changing height even if the bitmap
+			// arrives after the disclosure has finished opening.
+			height := ui.AnimateTo(target, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
 			box := ui.Box().Style(
 				s.Width(s.Fill),
-				s.Height(target),
+				s.Height(height.Get),
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.Overflow(s.Clip),
 				s.Radius(8),
 				s.Background(mobilePalette.inset),
-				ui.Animate(&ui.Transition{
-					Animation: ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut},
-					Size:      true,
-				}),
 			)
 			if bounds := box.LayoutBounds(); bounds.W > 0 {
-				delta = target - bounds.H
+				delta = ui.Untrack(target) - bounds.H
 			}
 			box.Children(func() {
-				transcriptPicture(box, image)
-				if image == nil {
-					label(state, captionTextSize, mobilePalette.secondary).Style(
+				transcriptPictureReactive(image)
+				ui.Show(func() bool { return image() == nil }, func() {
+					labelDyn(state, captionTextSize, mobilePalette.secondary).Style(
 						s.Padding(6),
 						s.Position(s.Absolute),
 						s.Bottom(8),
 						mobileFeedbackFade(160*time.Millisecond),
 					).ContentTransition(ui.ContentTransition{Animation: mobileTitleMotion})
-				}
+				})
 			})
 			oneLine(name, captionTextSize, mobilePalette.secondary).Style(s.MinWidth(0), s.MaxWidth(s.Percent(100)))
 		})
 	})
 	return delta
-}
-
-func transcriptPicture(_ ui.Element, image *ui.Bitmap) {
-	transcriptPictureReactive(func() *ui.Bitmap { return image })
 }
 
 func transcriptPictureReactive(image func() *ui.Bitmap) {
