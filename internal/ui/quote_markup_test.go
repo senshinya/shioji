@@ -219,6 +219,59 @@ func TestSelectionQuoteOverlayAlignsWithActualSelectedTextAndTracksScroll(t *tes
 	}
 }
 
+func TestSelectionQuoteDismissedWhenLeavingConversation(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		secondary   bool
+		leave, back func(*View)
+	}{
+		{"home", false, (*View).home, func(v *View) { v.navigateSession("s", "w") }},
+		{"switch", false, func(v *View) { v.navigateSession("other", "w") }, func(v *View) { v.navigateSession("s", "w") }},
+		{"archive", false, (*View).openArchive, (*View).closeArchive},
+		{"close secondary", true, (*View).closeParallel, func(v *View) { v.openParallel("other") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := parallelModel()
+			reply := "Aligned reply"
+			if tc.secondary {
+				m.SecondarySessionID = "other"
+				reply = "Independent response"
+			}
+			v := New(m, nil, "")
+			ui := n.NewTester(v.View, 1440, 800)
+			ui.Advance(time.Second)
+			pane := v
+			if tc.secondary {
+				pane = v.secondary
+			}
+			r, ok := ui.Find(reply)
+			if !ok {
+				t.Fatal("missing reply")
+			}
+			y := r.Y + r.H/2
+			ui.Drag(n.Point{X: r.X + 2, Y: y}, n.Point{X: r.X + 64, Y: y})
+			ui.Advance(200 * time.Millisecond)
+			if _, ok := ui.Find("选区操作"); !ok || pane.quoteSelection == nil {
+				t.Fatal("missing selection toolbar after drag")
+			}
+
+			tc.leave(v)
+			ui.Advance(time.Second)
+			if _, ok := ui.Find("选区操作"); ok || pane.quoteSelection != nil {
+				t.Fatalf("selection survived navigation: toolbar=%v selection=%+v", ok, pane.quoteSelection)
+			}
+			tc.back(v)
+			ui.Advance(time.Second)
+			if _, ok := ui.Find(reply); !ok {
+				t.Fatal("did not return to the selected conversation")
+			}
+			if _, ok := ui.Find("选区操作"); ok || pane.quoteSelection != nil {
+				t.Fatal("selection toolbar reopened on return")
+			}
+		})
+	}
+}
+
 func TestPlaceSelectionQuoteBarFlipsBelowNearTopAndHidesOffscreen(t *testing.T) {
 	vp := n.Rect{X: 260, Y: 56, W: 800, H: 600}
 	barW, barH := float32(132), float32(30)

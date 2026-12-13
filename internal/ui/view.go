@@ -991,7 +991,6 @@ func (v *View) View() {
 			v.conversationImportDialog(th)
 			v.devicePathFeedback(th)
 			v.conversationMessageOverlay(th)
-			v.selectionQuoteOverlay(th)
 		})
 	})
 }
@@ -3530,8 +3529,11 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			})
 
 		state.attach(history)
+		// The window-space toolbar belongs to this transcript, including in split view.
+		v.selectionQuoteOverlay(t)
 		n.OnCleanup(func() {
 			if state.el == history {
+				v.quoteSelection = nil
 				state.el = nil
 			}
 		})

@@ -293,7 +293,6 @@ func (v *View) parallelConversation(t *n.Theme, availableWidth func() float32) {
 							pane.managementDialogs(th)
 							pane.fileLinkDialog(th)
 							pane.attachmentDialog(th)
-							pane.selectionQuoteOverlay(th)
 						})
 						n.Watch(func() [2]uint64 {
 							return [2]uint64{pane.signals().overlayRev.Get(), pane.signals().devicesRev.Get()}
