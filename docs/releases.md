@@ -1,12 +1,14 @@
 # Shioji 发布
 
-当前正式版为 `v0.21.1`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.21.2`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
 完整变更见 [CHANGELOG.md](../CHANGELOG.md)。每次发布前比较上一正式标签与待发布代码的实际差异，核对面向用户的行为、兼容性和升级要求；不能只根据 commit message 生成说明。
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
+
+v0.21.2 完成 MyGo 1.0 保留模式升级后的三端全量回归排查与修复：解决 iPhone 和 iPad 上下文用量条与底部消息重叠、键盘弹出时跟随底部对话未同步顶起、输入框光标缺失、4 处滚动视图禁滚及待发队列残影；统一修复 macOS、iPhone 和 iPad 的会话内查找、旁聊、原位历史编辑、审批／提问面板、子 Agent 输入、iPad 检查器、改动页下拉刷新、macOS 副栏弹窗、文件浏览器跳顶、引用与输入建议、设置「跟随系统」深浅色及实时延迟同步等全部回归。本版无需更新执行服务，沿用协议 2.75 和 schema 19。GitHub Release 分发 Apple Silicon macOS 安装包，移动端通过 TestFlight 分发，构建号为 91。
 
 v0.21.1 修复 v0.21.0 升级 MyGo 1.0 后引入的 iPhone 与 iPad 严重回归：解决会话详情页误现底部三 Tab 标签栏、待发队列与输入框间出现空白断层、打字与聚焦时重建输入框导致丢焦点／字符乱序，以及各页面下拉刷新动画变形和导航栏页面刷新指示器错位至顶部状态栏的问题。本版无需更新执行服务，沿用协议 2.75 和 schema 19。GitHub Release 分发 Apple Silicon macOS 安装包，移动端通过 TestFlight 分发，构建号为 90。
 

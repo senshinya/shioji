@@ -5,6 +5,20 @@
 
 ## [Unreleased]
 
+## [0.21.2] - 2026-12-13
+
+[源码](https://github.com/senshinya/shioji/tree/v0.21.2) · [与上一正式版 v0.21.1 比较](https://github.com/senshinya/shioji/compare/v0.21.1...v0.21.2)
+
+### Fixed
+
+- 修复 iPhone 和 iPad 会话详情页在显示上下文用量条时底部消息与之重叠、以及键盘弹出时跟随底部的对话内容未同步顶起的问题；同时修复安全区归零后的残留间距与顶部安全区局部更新错位。
+- 修复 iPhone 和 iPad 输入框聚焦后不显示闪烁光标的问题（`Element.OnFocus` 改为链式叠加），并修复 IME 选区清理及 iPadOS 18+ 浮动标签栏切换和取消侧滑后的状态同步。
+- 修复 iPhone 和 iPad 待发队列、远程附件上传、发送失败详情和待核对原文 4 处滚动视图被禁滚，以及待发队列初始不展示和清空后残留细边的问题。
+- 修复三端在 MyGo 1.0 保留模式下多处输入失焦与重复重建：涵盖 macOS 与移动端的会话内查找、旁聊抽屉、原位历史编辑按钮与错误状态、移动端审批／提问表单、子 Agent 补充输入、环境变量编辑、iPad 检查器拖拽与改动页下拉刷新，以及 macOS 并排副栏弹窗、工作区文件浏览器点击行号跳顶和手动授权码输入。
+- 修复 macOS 主输入框引用片段与输入建议不随状态更新、设置窗口「跟随系统」深浅色切换失效、检查器上下分栏拖拽中断、侧栏折叠／待处理请求及设备与 Tailnet 实时延迟不刷新的问题。
+
+GitHub Release 分发 Apple Silicon macOS 安装包，可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发，构建号为 91。本版无需更新执行服务，沿用协议 2.75 和 schema 19。
+
 ## [0.21.1] - 2026-12-13
 
 [源码](https://github.com/senshinya/shioji/tree/v0.21.1) · [与上一正式版 v0.21.0 比较](https://github.com/senshinya/shioji/compare/v0.21.0...v0.21.1)
