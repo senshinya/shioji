@@ -168,6 +168,26 @@ v0.3.0 增加归档管理与到期清理、执行服务阻塞恢复及子 Agent 
 
 v0.1.0 及之后版本可通过 App 内更新；v0.0.1 没有自动更新入口，需要手动安装新版。设备负载、保持唤醒、端口转发与网页链接下载需配套更新所属设备的 worker；旧 worker 不提供这些能力。GUI 更新不自动升级远程 worker，也不停止独立执行服务或 Tailnet。端口转发当前仅传递 TCP 字节，不改写 HTTPS 证书、Host、Origin 或页面内绝对 URL；真实远程 SSH 与 Tailnet 对端的端到端验收仍待完成。
 
+## 双远端与 TestFlight 发布流程
+
+用户要求「push 双端」时，同步自建仓库 `origin` 与 GitHub `upstream`。用户要求「发 TF」时，向现有的 **Shioji Internal** 组分发 iPhone 和 iPad 的同一个构建。外部测试和 App Store 审核需要另外明确指定。
+
+### 确定发布提交
+
+1. 获取两个远端的最新引用，核对 `git status`、`git worktree list`、`git branch --no-merged main` 和 `git stash list`。检查本地改动的归属，避免把研究材料、临时构建或签名配置提交到 Git。保留用途不明的 stash。
+2. 将实现提交到 `main`，推送两个远端。比较上一正式标签到当前提交的变化，核对 GitHub 最新正式版和 App Store Connect 最新构建号。同步更新 `VERSION`、`cmd/shioji-mobile/mygo.json` 的版本和 iOS 构建号、`CHANGELOG.md` 和本页，提交后再推送两个远端。
+3. 本地运行 `go test ./...`、设计冻结、许可、发布脚本和凭据检查。用 `git ls-remote` 核对两个远端的 `refs/heads/main` 与本地 SHA 一致。发布前有修复时，重新验证最终提交。
+4. GitHub 发布前运行 `python3 scripts/require-successful-ci.py --repo senshinya/shioji --commit "$(git rev-parse HEAD)"`。通过后创建匹配 `VERSION` 的附注标签，分别推送该标签到两个远端。使用 `gh release create`，指定 `--repo senshinya/shioji --verify-tag`，正文复用变更日志。等待下方的 macOS 工作流完成，下载验证 DMG 的校验和、公证票据，以及自动更新归档的长度、SHA-256 和清单双签名。
+
+### TestFlight 内部分发
+
+- 已验证的路径是项目专用签名库、MyGo 签名 IPA、`xcrun altool` 上传和 App Store Connect API 分组。通常无需用户输入 Mac 登录密码。签名前先准备专用签名库，避免直接触发交互式 `codesign`。无需导出或替换用户证书。
+- 发布机的专用目录是 `~/Library/Application Support/Shioji/Release Signing/iOS/0.11.3/`。`0.11.3` 是签名配置目录名，不随应用版本改变。保存用户原钥匙串搜索列表，仅在构建期间把项目专用库置于首位。配套凭据只在本机读取，禁止写入命令日志、仓库或发布产物。
+- 构建 92 的原路径返回 `-25293`，同一签名库和同一配套凭据在隔离副本上成功。复用时在专用目录下创建仅本人可访问的临时目录，复制 `release-signing.keychain-db`，关闭交互提示，用 Security.framework 的 `SecKeychainOpen` 和 `SecKeychainUnlock` 打开副本。让签名步骤通过 `codesign --keychain` 明确选用副本。无论成功或失败，都要锁回副本，恢复并核对原搜索列表，清理临时目录。
+- 在干净的发布提交上执行 `bash packaging/build-mobile.sh ios/arm64 -o "$PWD/build/mobile/release-$BUILD"`。检查 `ios-arm64/` 下的 IPA，核对 `codesign --verify --strict`、App Store 描述文件、`ai.shioji.mobile`、版本、构建号、arm64 和设备系列 1、2。iOS 与 Android 打包共用许可资源，需串行执行。
+- 上传前查重。使用发布机现有的 App Store Connect API 配置，通过 `API_PRIVATE_KEYS_DIR` 指定密钥目录，运行 `xcrun altool --upload-app -f "$IPA" -t ios --apiKey "$KEY_ID" --apiIssuer "$ISSUER_ID"`。保留上传回执。上传超时先查询构建状态，避免重复提交。
+- 按应用、平台、版本和构建号核对 Apple 返回的构建。待 `processingState=VALID` 且未过期，确认目标组为内部组，再将尚未分配的构建加入 `Shioji Internal`。从组的 `/v1/betaGroups/{id}/builds` 确认成员关系，并核对 `/v1/builds/{id}/buildBetaDetail` 返回 `internalBuildState=IN_BETA_TESTING`。只有这两项都满足，才报告已开放测试。
+
 ## 自动发布
 
 GitHub 仓库：`senshinya/shioji`，本地 remote 为 `upstream`。`origin` 保持原地址。

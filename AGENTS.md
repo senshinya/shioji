@@ -31,6 +31,10 @@ The confirmed requirements are:
 - Ryugi 的 launcher 可能在 `start` 时安装并切换到新版运行时。每次最后一次 `start --no-open` 完成后，运行 `python3 scripts/prepare-lan-preview.py --port <实际端口>`；该脚本按监听进程识别正在提供页面的版本，在主模块前安装 HTTP UUID 兼容补丁，不依赖已知版本的缓存路径。
 - 补丁完成后再以实际局域网 HTTP 地址验证外层页面、嵌入画板、控制台及交互，之后分享链接。验证后不得再调用 `start`；如再次调用，必须重新修补、重新验证。回归检查：`python3 -m unittest scripts/test_lan_preview.py`。
 
+## 发布
+
+- 发版前阅读 [双远端与 TestFlight 发布流程](docs/releases.md#双远端与-testflight-发布流程)。双端推送覆盖 `origin` 和 `upstream`。TF 使用项目专用签名库与 `altool`，优先复用已验证的非交互签名路径，避免请求 Mac 登录密码。核实 Shioji Internal 分组及 Apple 实际可测试状态后再报告完成。
+
 ## Implementation references
 
 - Product and interaction specification: `design/spec.html`; shared menu geometry: `design/menus.css`.
