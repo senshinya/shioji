@@ -37,6 +37,7 @@ type mobileStopSnap struct {
 type mobileTranscriptRuntime struct {
 	prefetch           transcriptPrefetch
 	submission         mobileSubmissionProgress
+	firstSweepStart    time.Time
 	refreshPosition    transcriptRefreshPosition
 	steer              steerFooterHandoff
 	tail               replyTail
@@ -989,8 +990,23 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		prevOwner := timeline.indicatorState.PrevOwner
 		prevFooterLabel := timeline.prevFooterCaption
 		timeline.syncToolStopMotion(stop, detail.Turns, groupOpen, canAnimate)
+		// The operation keeps its transcript runtime when the worker assigns
+		// a session ID. Carry the sweep across that change of tool timeline.
+		if initial.caption != "" {
+			if rt.firstSweepStart.IsZero() {
+				rt.firstSweepStart = c.Now()
+			}
+			timeline.prepSweepStart = rt.firstSweepStart
+		}
 		if workLive && workTurn.ID != "" {
-			timeline.indicatorState.SyncTurn(sid, session.ThreadID, workTurn.ID, workStart, c.Now())
+			phase := workStart
+			if !rt.firstSweepStart.IsZero() && slices.ContainsFunc(items, func(item domain.Item) bool {
+				return item.ID == "input:"+initial.key && item.TurnID == workTurn.ID
+			}) {
+				phase = &rt.firstSweepStart
+			}
+			timeline.indicatorState.SyncTurn(sid, session.ThreadID, workTurn.ID, phase, c.Now())
+			rt.firstSweepStart = time.Time{}
 		} else if !workLive && workTurn.ID == "" {
 			timeline.indicatorState.PrevOwner = conversationui.IndicatorOwner{}
 		}
@@ -1508,11 +1524,15 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 						}
 					}
 				}
-				if sendMotion.progress >= 1 && sendMotion.settledAt.IsZero() {
+			}
+			// The frame callback can reach 1 before this snapshot runs.
+			if sendMotion.progress >= 1 {
+				if sendMotion.settledAt.IsZero() {
 					sendMotion.settledAt = c.Now()
 				}
-			} else if !sendMotion.settled(c.Now()) {
-				if remaining := mobileSendSettleGrace - c.Now().Sub(sendMotion.settledAt); remaining > 0 {
+				if sendMotion.settled(c.Now()) && initial.caption == "" {
+					sendMotion = nil
+				} else if remaining := mobileSendSettleGrace - c.Now().Sub(sendMotion.settledAt); remaining > 0 {
 					if rt.sendAfterCancel != nil {
 						rt.sendAfterCancel()
 					}

@@ -131,10 +131,14 @@ func (s *mobileToolSweep) color(p *ui.Painter, r ui.Rect, ink style.Color) style
 	if width <= 0 {
 		return ink
 	}
+	// Mix concrete colors. Each distinct LightDark mix otherwise uses a
+	// palette slot, then falls back to light colors when the table fills.
+	ink = p.Theme().Resolve(ink)
 	highlight := s.highlight
-	if ink == mobilePalette.active || int(ink.G) > int(max(ink.R, ink.B))+20 {
+	if int(ink.G) > int(max(ink.R, ink.B))+20 {
 		highlight = s.green
 	}
+	highlight = p.Theme().Resolve(highlight)
 	return ink.Mix(mobileSweepColor(ink, highlight, center, width, r.X+r.W/2), s.strength)
 }
 
@@ -150,6 +154,8 @@ func (s *mobileToolSweep) text(p *ui.Painter, glyphs []ui.Glyph, x, baseline flo
 	}
 	// Keep contiguous dim glyphs together and shade the moving band per
 	// glyph. Shaping and font fallback are still shared with layout.
+	ink = p.Theme().Resolve(ink)
+	highlight := p.Theme().Resolve(s.highlight).Alpha(float32(ink.A) / 255)
 	start := 0
 	for i, glyph := range glyphs {
 		mid := x + glyph.X + glyph.Advance/2
@@ -157,7 +163,7 @@ func (s *mobileToolSweep) text(p *ui.Painter, glyphs []ui.Glyph, x, baseline flo
 			continue
 		}
 		p.Glyphs(glyphs[start:i], x, baseline, ink)
-		p.Glyphs(glyphs[i:i+1], x, baseline, ink.Mix(mobileSweepColor(ink, s.highlight, center, width, mid), s.strength))
+		p.Glyphs(glyphs[i:i+1], x, baseline, ink.Mix(mobileSweepColor(ink, highlight, center, width, mid), s.strength))
 		start = i + 1
 	}
 	p.Glyphs(glyphs[start:], x, baseline, ink)

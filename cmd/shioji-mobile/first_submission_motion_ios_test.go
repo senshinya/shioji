@@ -1,0 +1,125 @@
+package main
+
+import (
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"shioji/internal/domain"
+)
+
+func TestFirstMessageRemountKeepsBubbleOnOneFlight(t *testing.T) {
+	for _, at := range []time.Duration{200 * time.Millisecond, 2 * time.Second} {
+		t.Run(at.String(), func(t *testing.T) {
+			var send mobileSendScroll
+			send.begin("first", "epoch", ui.Rect{X: 20, Y: 600, W: 280, H: 44}, false, false)
+			send.workspace = "work"
+			var mount *ui.Signal[int]
+			var bubble ui.Element
+			tester := ui.NewTester(func() {
+				mount = ui.NewSignal(0)
+				ui.Dynamic(func() {
+					stage := mount.Get()
+					send.advance(ui.Element{})
+					bubble = ui.Column().Key(stage).Style(style.Width(120), style.Height(40), style.Background(style.Hex("#aaaaaa")))
+					if send.bubbleActive("input:first") {
+						send.bubble(bubble, "input:first")
+					}
+				})
+			}, 390, 720)
+			tester.Frame()
+			tester.Advance(at)
+			before := bubble.Bounds().Y
+			if at < mobileSendScrollAnimation.Duration && (before <= 0 || before >= send.source.Y) {
+				t.Fatalf("expected a moving bubble, got y=%.1f", before)
+			}
+			mount.Set(1)
+			tester.Frame()
+			if y := bubble.Bounds().Y; y > before+1 {
+				t.Fatalf("receipt replayed the bubble from %.1f to %.1f", before, y)
+			}
+			tester.Advance(300 * time.Millisecond)
+			if y := bubble.Bounds().Y; y > 1 {
+				t.Fatalf("bubble missed the original landing time, y=%.1f", y)
+			}
+		})
+	}
+}
+
+func TestDarkIndicatorSweepNeverDimsBelowRest(t *testing.T) {
+	var minRed uint8 = 255
+	tester := ui.NewTester(func() {
+		row := ui.Row().Style(style.Width(120), style.Height(22))
+		sweep := newMobileToolSweep(row, ui.Current().Now())
+		row.Draw(func(p *ui.Painter, r ui.Rect) {
+			if !p.Theme().Dark {
+				return
+			}
+			for gain := 1; gain <= 10; gain++ {
+				sweep.strength = float32(gain) / 10
+				for x := 0; x < 120; x++ {
+					color := sweep.color(p, ui.Rect{X: float32(x), W: 1}, mobilePalette.secondary)
+					minRed = min(minRed, p.Theme().Resolve(color).R)
+				}
+			}
+		})
+	}, 120, 22)
+	tester.SetDark(true)
+	tester.Advance(2200 * time.Millisecond)
+	if minRed < darkColors.secondary.R || minRed == 255 {
+		t.Fatalf("dark sweep flashed below resting brightness: min red %d, rest %d", minRed, darkColors.secondary.R)
+	}
+}
+
+func TestFirstSubmissionKeepsSweepThroughPromotion(t *testing.T) {
+	const op = "first"
+	d := makeFilledAuditDetail("accepted", 1, true)
+	d.Items = d.Items[:1]
+	d.Items[0].ID = "input:" + op
+	a, _ := newAuditMobileApp("accepted", d)
+	send := &mobileSendScroll{operation: op, workspace: "work", source: ui.Rect{X: 20, Y: 610, W: 250, H: 40}}
+	var step *ui.Signal[int]
+	tester := ui.NewTester(func() {
+		step = ui.NewSignal(0)
+		ui.Dynamic(func() {
+			stage := step.Get()
+			s := d.Session
+			initial := firstSubmissionView{key: op}
+			detail := d
+			if stage < 2 {
+				if stage == 0 {
+					s = domain.Session{}
+				}
+				s.Status = domain.ExecutionStarting
+				initial.motion = send
+				initial.caption = "正在发送"
+				if stage == 1 {
+					initial.caption = "正在准备会话"
+				}
+				detail = domain.SessionDetail{Session: s, HistoryLoaded: true, Items: []domain.Item{{ID: "input:" + op, Kind: "user", Text: "第一条消息"}}}
+			}
+			ui.Column().Key(stage).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				a.renderTranscript(nil, s, detail, true, nil, nil, nil, ui.Element{}, initial)
+			})
+		})
+	}, 390, 720)
+	tester.Frame()
+	phase := a.toolTimeline(domain.Session{}).liveSweepStart
+	if phase.IsZero() {
+		t.Fatal("missing first sweep")
+	}
+	tester.Advance(time.Second)
+	if !send.settled(tester.Now()) {
+		t.Errorf("first flight did not settle: progress %.2f, settledAt %v", send.progress, send.settledAt)
+	}
+	for stage := 1; stage <= 2; stage++ {
+		step.Set(stage)
+		tester.Frame()
+		if got := a.toolTimeline(d.Session).liveSweepStart; !got.Equal(phase) {
+			t.Errorf("stage %d restarted sweep by %s", stage, got.Sub(phase))
+		}
+		tester.Advance(250 * time.Millisecond)
+	}
+}

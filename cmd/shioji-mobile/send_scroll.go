@@ -46,6 +46,7 @@ type mobileSendScroll struct {
 	awaitingTurn           bool
 	opensProgressSpace     bool
 	source, composerSource ui.Rect
+	lastBubble             ui.Rect
 	composerBounds         ui.Rect
 	began                  time.Time
 	flightStart            time.Time
@@ -549,7 +550,7 @@ func (s *mobileSendScroll) bubbleActive(id string) bool {
 	if motion == nil || motion.operation == "" || !motion.started || motion.source.W <= 0 {
 		return false
 	}
-	return motion.progress < 1 || motion.bubbleDuration > 0
+	return motion.progress < 1 || motion.workspace == "" && motion.bubbleDuration > 0
 }
 
 func (s *mobileSendScroll) actionsOpacity(id string) float32 {
@@ -620,9 +621,22 @@ func (s *mobileSendScroll) bubble(bubble ui.Element, id string) {
 			return palette().inset.Alpha(progSig.Get())
 		}))
 	}
+	from := &motion.source
+	duration := motion.bubbleDuration
+	if motion.workspace != "" {
+		// Preparation and session promotion can remount the first message.
+		// Continue from the last painted position on the original deadline.
+		if motion.lastBubble.W > 0 {
+			from = &motion.lastBubble
+			duration = max(time.Millisecond, time.Duration((1-motion.elapsed)*float32(animation.Duration)))
+		}
+		bubble.DrawOver(func(*ui.Painter, ui.Rect) {
+			motion.lastBubble = bubble.Bounds()
+		})
+	}
 	bubble.Style(ui.Animate(&ui.Transition{
-		From:      &motion.source,
-		Animation: ui.Animation{Duration: motion.bubbleDuration, Ease: animation.Ease},
+		From:      from,
+		Animation: ui.Animation{Duration: duration, Ease: animation.Ease},
 		Position:  true,
 		Lift:      true,
 	}))
