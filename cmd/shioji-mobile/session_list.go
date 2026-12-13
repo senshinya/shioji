@@ -856,13 +856,16 @@ func (a *mobileApp) sessionRow(layout *sessionListLayout, section *sessionListSe
 	ref := app.SessionLocation{DeviceID: item.workspace.DeviceID, WorkspaceID: item.workspace.ID, SessionID: session.ID}
 	rowKey := ref.DeviceID + ":" + ref.WorkspaceID + ":" + ref.SessionID
 	pinned := item.pin.SessionID != ""
-	focus := a.focusDevice()
 	live := a.poolDevice(ref.DeviceID)
-	selected := ref.DeviceID == focus.model.Snapshot.DeviceID && focus.model.SessionID == session.ID && (a.wide || a.chat != nil)
+	// Compact rows only show press feedback, even while a pushed conversation is open.
+	selected := false
 	if a.wide {
+		focus := a.focusDevice()
 		if review := focus.currentSplitReview(); review.right {
 			selected = ref.DeviceID == review.owner.model.Snapshot.DeviceID &&
 				ref.WorkspaceID == review.state.session.WorkspaceID && ref.SessionID == review.state.session.ID
+		} else {
+			selected = ref.DeviceID == focus.model.Snapshot.DeviceID && ref.SessionID == focus.model.SessionID
 		}
 	}
 	bg := p.canvas.Alpha(0)

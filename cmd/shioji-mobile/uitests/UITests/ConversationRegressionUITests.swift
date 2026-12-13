@@ -77,6 +77,8 @@ final class ConversationRegressionUITests: XCTestCase {
         backBtn.tap()
         XCTAssertTrue(sessionsTab.waitForExistence(timeout: 5), "Tab bar should return on session list")
         Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertTrue(sessionRow.waitForExistence(timeout: 5))
+        XCTAssertFalse(sessionRow.isSelected, "Returning to the compact list must clear the conversation highlight")
         capture("07-returned-to-session-list")
     }
 
@@ -106,6 +108,7 @@ final class ConversationRegressionUITests: XCTestCase {
         let composer = app.textFields["消息"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 10), app.debugDescription)
         Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertTrue(sessionRow.isSelected, "The split sidebar must still identify the visible conversation")
         capture("ipad-03-split-conversation-detail")
 
         let queueList = app.scrollViews["待发消息列表"].firstMatch
