@@ -1080,6 +1080,7 @@ func (v *View) reasoningMarkdownTheme(t *n.Theme, fontSize, lineHeight float32) 
 		Strong:        s.Palette.TextMuted,
 		StrongWeight:  600,
 		Code:          s.Palette.TextMuted,
+		Link:          s.Palette.TextMuted,
 		LinkWeight:    500,
 		LinkUnderline: true,
 		BlockSpacing:  blockSpacing,

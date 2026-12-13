@@ -449,7 +449,7 @@ func (a *mobileApp) importPreviewItem(item domain.Item, idx int) {
 		case "assistant":
 			if item.Text != "" {
 				markdown.View(item.Text, &markdown.Options{WrapCode: true,
-					Theme: &markdown.Theme{FontSize: bodyTextSize * ui.Untrack(c.Preferences).TextScale, CodeFont: a.codeFont()}}).Selectable()
+					Theme: mobileMarkdownTheme(markdown.Theme{FontSize: bodyTextSize * ui.Untrack(c.Preferences).TextScale, CodeFont: a.codeFont()})}).Selectable()
 			}
 		default:
 			if item.Name != "" {
@@ -480,7 +480,7 @@ func (a *mobileApp) importPreviewItem(item domain.Item, idx int) {
 				switch part.Kind {
 				case "markdown":
 					markdown.View(part.Text, &markdown.Options{WrapCode: true,
-						Theme: &markdown.Theme{CodeFont: a.codeFont()}}).Selectable()
+						Theme: mobileMarkdownTheme(markdown.Theme{CodeFont: a.codeFont()})}).Selectable()
 				case "code":
 					a.codeResult(part.Text)
 				default:

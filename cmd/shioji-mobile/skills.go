@@ -683,7 +683,7 @@ func (s *mobileManagedSkills) showDetail(a *mobileApp, w *mygo.Window, agent dom
 						mobileCopyButton("复制 Skill 说明", s.document.Text)
 					})
 					markdown.View(s.document.Text, &markdown.Options{WrapCode: true, ShareSelection: true,
-						Theme: &markdown.Theme{FontSize: bodyTextSize * ui.Untrack(c.Preferences).TextScale, CodeFont: a.codeFont()},
+						Theme: mobileMarkdownTheme(markdown.Theme{FontSize: bodyTextSize * ui.Untrack(c.Preferences).TextScale, CodeFont: a.codeFont()}),
 					}).Key(s.detail).Selectable().Style(style.Width(style.Fill), style.Margin(0, 0, 24, 0))
 				})
 			}

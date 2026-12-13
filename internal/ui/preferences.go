@@ -1,6 +1,7 @@
 package ui
 
 import (
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/app"
@@ -18,6 +19,7 @@ func replyTheme(p app.ClientPreferences) *markdown.Theme {
 		CodeSize:      12 / size,
 		LineHeight:    24.0 / 14,
 		BlockSpacing:  8 / size,
+		Link:          s.Palette.Text,
 		LinkWeight:    500,
 		LinkUnderline: true,
 	}

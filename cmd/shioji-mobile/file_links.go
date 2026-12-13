@@ -356,7 +356,7 @@ func (a *mobileApp) linkedFileView(r *reviewState, close func()) {
 				ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
 					mobileContent(contentMaxWidth).Style(s.Padding(8, pageInset, 24, pageInset)).Children(func() {
 						p.options.WrapCode = true
-						p.options.Theme = &markdown.Theme{FontSize: bodyTextSize * prefs.TextScale, CodeFont: a.codeFont()}
+						p.options.Theme = mobileMarkdownTheme(markdown.Theme{FontSize: bodyTextSize * prefs.TextScale, CodeFont: a.codeFont()})
 						if p.file.Resource.Path != "" {
 							a.bindMobileFileLinks(r.parent, r.session, p.file.Resource.Path, &p.options)
 							a.bindMobileMarkdownImages(r.parent, r.session, p.file.Resource.Path, &p.options)

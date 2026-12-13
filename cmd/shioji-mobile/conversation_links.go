@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -20,6 +21,18 @@ import (
 )
 
 var mobileMessageURL = regexp.MustCompile(`(?i)(?:https?://|file:///)[^\s<>"']+`)
+
+// The default accent is blue and dims when the window becomes inactive.
+// Use the paragraph's ink, including the muted text of reasoning blocks.
+func mobileMarkdownTheme(th markdown.Theme) *markdown.Theme {
+	th.Link = th.Text
+	if !th.Link.IsSet() {
+		th.Link = s.Palette.Text
+	}
+	th.LinkWeight = 500
+	th.LinkUnderline = true
+	return &th
+}
 
 func (a *mobileApp) messageTextLinks(parent *mygo.Window, source domain.Session, text string) {
 	offset := 0
@@ -38,7 +51,7 @@ func (a *mobileApp) messageTextLinks(parent *mygo.Window, source domain.Session,
 			ui.Text(text[offset:start]).Key(start)
 		}
 		destCopy := dest
-		link := ui.Link(destCopy, "").Key(start + 1).Label(destCopy).Style(s.Underline(true))
+		link := ui.Link(destCopy, "").Key(start+1).Label(destCopy).Style(s.TextColor(mobilePalette.ink), s.Underline(true))
 		link.ContextMenu(func(menu *ui.Menu) { a.conversationLinkMenu(menu, parent, source, "", destCopy) })
 		link.OnClick(func() {
 			a.activateConversationLink(parent, source, "", destCopy)

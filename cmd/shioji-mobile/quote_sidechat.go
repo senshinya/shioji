@@ -323,12 +323,12 @@ func (a *mobileApp) mobileSideChatPanel(sid string) {
 									dark := c.Theme().Dark
 									mdOpts := &markdown.Options{
 										WrapCode: true,
-										Theme: &markdown.Theme{
+										Theme: mobileMarkdownTheme(markdown.Theme{
 											FontSize:     13.5 * c.Preferences().TextScale,
 											CodeFont:     a.codeFont(),
 											BlockSpacing: 0.35,
 											ItemSpacing:  0.15,
-										},
+										}),
 									}
 									if len(st.messages) == 0 && !st.busy {
 										oneLine("输入临时问题，随时提问", captionTextSize, mobilePalette.secondary)

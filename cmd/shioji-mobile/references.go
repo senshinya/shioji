@@ -538,7 +538,7 @@ func (a *mobileApp) attachmentDetailsPage(parent *mygo.Window, session domain.Se
 						if c != nil {
 							scale = ui.Untrack(func() float32 { return c.Preferences().TextScale })
 						}
-						options.Theme = &markdown.Theme{FontSize: bodyTextSize * scale, CodeFont: a.codeFont()}
+						options.Theme = mobileMarkdownTheme(markdown.Theme{FontSize: bodyTextSize * scale, CodeFont: a.codeFont()})
 						a.bindMobileDiagrams(root, item.ID, options)
 						markdown.View(text, options).Selectable()
 					})

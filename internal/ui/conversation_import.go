@@ -981,7 +981,7 @@ func (v *View) conversationPreviewView(t *n.Theme, u *conversationImportUI) {
 			return
 		}
 		preview := u.preview
-		u.markdown.Theme = &markdown.Theme{Font: t.Font, FontSize: 13, LineHeight: 22.0 / 13, BlockSpacing: 8.0 / 13, LinkWeight: 500, LinkUnderline: true}
+		u.markdown.Theme = &markdown.Theme{Font: t.Font, FontSize: 13, LineHeight: 22.0 / 13, BlockSpacing: 8.0 / 13, Link: style.Palette.Text, LinkWeight: 500, LinkUnderline: true}
 		u.markdown.WrapCode = true
 		n.ScrollView().Key("preview-scroll").TrackScroll(u.previewScrollState()).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Label("会话历史预览").Children(func() {
 			n.Column().Style(style.Width(style.Fill), style.Gap(20), style.Padding(4, 0, 4, 0)).Children(func() {

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"fmt"
 	"slices"
 	"strings"
@@ -67,6 +68,16 @@ func TestMarkdownLinksAreRecognizableBeforeHover(t *testing.T) {
 				if !slices.Equal(ui.OpenedURLs(), []string{"https://example.com/preview"}) {
 					t.Error("styled link no longer opens its actual destination", ui.OpenedURLs())
 				}
+				// Opening the browser deactivates the whole window. Its accent
+				// dims, but the links in this and other paragraphs must not.
+				ui.MoveTo(n.Point{X: 4, Y: 4})
+				ui.Frame()
+				active := bytes.Clone(ui.Image().Pix)
+				ui.SetWindowActive(false)
+				if !bytes.Equal(active, ui.Image().Pix) {
+					t.Error("opening a link changed the inactive transcript")
+				}
+				ui.SetWindowActive(true)
 				doneSig.Set(true)
 				ui.Frame()
 				if completed, _ := ui.Find("查看原生对比与录屏"); completed != link {

@@ -40,12 +40,12 @@ func (a *mobileApp) drawTranscriptMarkdown(parent *mygo.Window, source domain.Se
 			c.WriteClipboard(csvText)
 			c.AddToast(ui.Toast{ID: "csv-export", Title: "已复制 CSV 表格数据", Timeout: 1600 * time.Millisecond})
 		},
-		Theme: &markdown.Theme{
+		Theme: mobileMarkdownTheme(markdown.Theme{
 			FontSize:     size * ui.Untrack(c.Preferences).TextScale,
 			CodeFont:     a.codeFont(),
 			BlockSpacing: transcriptItemGap / float32(bodyTextSize),
 			ItemSpacing:  .15,
-		},
+		}),
 	}
 	var delta *float32
 	if len(heightOwner) > 0 {
@@ -431,21 +431,19 @@ func (a *mobileApp) reasoningMarkdownTheme(color s.Color, font ui.Font, lineHeig
 		blockSpacing = float32(6) / size
 		headingScale = [6]float32{1.08, 1.05, 1, 1, 1, 1}
 	}
-	th := &markdown.Theme{
-		Font:          font.Family,
-		FontSize:      size,
-		CodeFont:      a.codeFont(),
-		CodeSize:      codeSize,
-		LineHeight:    lh,
-		Text:          color,
-		Muted:         color,
-		Strong:        color,
-		StrongWeight:  600,
-		Code:          color,
-		LinkWeight:    500,
-		LinkUnderline: true,
-		BlockSpacing:  blockSpacing,
-		ItemSpacing:   0.15,
+	th := markdown.Theme{
+		Font:         font.Family,
+		FontSize:     size,
+		CodeFont:     a.codeFont(),
+		CodeSize:     codeSize,
+		LineHeight:   lh,
+		Text:         color,
+		Muted:        color,
+		Strong:       color,
+		StrongWeight: 600,
+		Code:         color,
+		BlockSpacing: blockSpacing,
+		ItemSpacing:  0.15,
 	}
 	for i := range th.Headings {
 		th.Headings[i] = markdown.HeadingStyle{
@@ -457,7 +455,7 @@ func (a *mobileApp) reasoningMarkdownTheme(color s.Color, font ui.Font, lineHeig
 		}
 	}
 	th.Headings[0].Weight = 650
-	return th
+	return mobileMarkdownTheme(th)
 }
 
 func (a *mobileApp) reasoningMarkdown(parent *mygo.Window, session domain.Session, presented *string, text string, live, fresh bool, color s.Color, font ui.Font, lineHeight float32, mark *markdown.RangeDecoration) ui.Element {

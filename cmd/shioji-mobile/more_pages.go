@@ -166,7 +166,7 @@ func (a *mobileApp) openPlan(parent *mygo.Window, sid string) {
 					mobileMessage("本轮暂无计划")
 				} else {
 					if d.Plan.Narrative != "" {
-						markdown.View(d.Plan.Narrative, nil).Key("plan-narrative").Selectable()
+						markdown.View(d.Plan.Narrative, &markdown.Options{Theme: mobileMarkdownTheme(markdown.Theme{})}).Key("plan-narrative").Selectable()
 					}
 					if d.Plan.Explanation != "" {
 						mobileMessage(d.Plan.Explanation)
