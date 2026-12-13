@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-13
+
+[源码](https://github.com/senshinya/shioji/tree/v0.21.1) · [与上一正式版 v0.21.0 比较](https://github.com/senshinya/shioji/compare/v0.21.0...v0.21.1)
+
+### Fixed
+
+- 修复 iPhone 会话详情页底部偶尔出现三 Tab 标签栏的问题，保留导航推入时的系统标签栏隐藏设置。
+- 修复 iPhone 和 iPad 会话详情页中待发队列与输入框之间出现大块空白断层的问题，收起状态的辅助面板不再占用布局间距。
+- 修复 iPhone 和 iPad 消息输入框在打字和切换焦点时重建导致丢失焦点、字符顺序错乱的问题，并恢复键盘安全区高度的响应式跟随。
+- 修复 iPhone 和 iPad 各页面下拉刷新动画的辐条变形问题，以及带导航栏页面（如「设备」页）刷新指示器错位到顶部状态栏／灵动岛区域的问题。
+
+GitHub Release 分发 Apple Silicon macOS 安装包，可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发，构建号为 90。本版无需更新执行服务，沿用协议 2.75 和 schema 19。
+
 ## [0.21.0] - 2026-12-12
 
 [源码](https://github.com/senshinya/shioji/tree/v0.21.0) · [与上一正式版 v0.20.5 比较](https://github.com/senshinya/shioji/compare/v0.20.5...v0.21.0)
