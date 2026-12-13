@@ -683,7 +683,7 @@ func (b *mobileDraftEditor) referencePanel(a *mobileApp, parent *mygo.Window) {
 		}),
 	)
 
-	conversationui.AnimatedContentHeight(panel, isPresent, ui.Untrack(isPresent), mobileReplyFade, func() {
+	h := conversationui.AnimatedContentHeight(panel, isPresent, ui.Untrack(isPresent), mobileReplyFade, func() {
 		ui.Dynamic(func() {
 			sig.mentionRev.Get()
 			if b.query.Marker == 0 || b.query == b.dismissed {
@@ -794,6 +794,7 @@ func (b *mobileDraftEditor) referencePanel(a *mobileApp, parent *mygo.Window) {
 				})
 		})
 	})
+	mobileDockPanelGap(panel, h)
 }
 
 func (b *mobileDraftEditor) referenceHighlight(row ui.Element, index int, sig *mobileSignals) {

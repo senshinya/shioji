@@ -6,7 +6,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
-	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
@@ -54,7 +53,7 @@ func (a *mobileApp) pathAttachmentPanel(parent *mygo.Window, editor *mobileDraft
 		return false
 	}
 	shell := ui.Column().Key("path-upload-presence:"+editor.target.key).Style(s.Width(s.Fill), s.Overflow(s.Clip), s.NoShrink(true))
-	conversationui.AnimatedContentHeight(shell, isPresent, ui.Untrack(isPresent), mobileReplyFade, func() {
+	mobileDockPanelPresence(shell, isPresent, mobileReplyFade, func() {
 		ui.Dynamic(func() {
 			snap := readSnap()
 			if len(snap.files) > 0 {

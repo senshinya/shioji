@@ -165,7 +165,7 @@ func (a *mobileApp) mobileSideChatPanel(sid string) {
 		return false
 	}
 	shell := ui.Column().Key("mobile-side-chat-presence:"+sid).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
-	mobilePanelPresenceReactive(shell, visibleFn, mobileReplyFade, func() {
+	mobileDockPanelPresence(shell, visibleFn, mobileReplyFade, func() {
 		c := ui.Current()
 		surfaceBg := style.LightDark(lightColors.canvas, darkColors.panel)
 		bubbleBg := style.LightDark(lightColors.panel, darkColors.inset)
@@ -514,7 +514,7 @@ func (a *mobileApp) mobileQuoteTray(parent *mygo.Window, editor *mobileDraftEdit
 		return quotes
 	}
 	shell := ui.Column().Key("mobile-quote-tray-presence:"+target.key).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
-	mobilePanelPresenceReactive(shell, func() bool { return len(currentQuotes()) > 0 }, mobileReplyFade, func() {
+	mobileDockPanelPresence(shell, func() bool { return len(currentQuotes()) > 0 }, mobileReplyFade, func() {
 		root := a.splitRoot()
 		if root.quoteTrayExpanded == nil {
 			root.quoteTrayExpanded = map[string]bool{}

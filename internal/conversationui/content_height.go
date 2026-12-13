@@ -43,6 +43,7 @@ type ContentHeight struct {
 	frame         n.Element
 	anim          *n.Animated
 	isNaturalFlow *n.Memo[bool]
+	keepMounted   *n.Memo[bool]
 	natural       *n.Signal[float32]
 	childOffset   *n.Signal[float32]
 	hasReported   *n.Signal[bool]
@@ -91,6 +92,25 @@ func (h *ContentHeight) Pending() bool {
 	}
 	shown := max(0, h.anim.Get()+h.childOffset.Get())
 	return !h.anim.Settled() || math.Abs(float64(nat-shown)) > .5
+}
+
+// ShownFraction reports reactively the ratio of h's current animated height to
+// its measured natural height in [0, 1], returning 1 in natural flow.
+func (h *ContentHeight) ShownFraction() float32 {
+	if h == nil || h.anim == nil {
+		return 0
+	}
+	if h.isNaturalFlow.Get() {
+		return 1
+	}
+	nat := h.natural.Get()
+	if nat <= 0 {
+		if h.keepMounted != nil && h.keepMounted.Get() {
+			return 0
+		}
+		return 0
+	}
+	return max(0, min(1, (h.anim.Get()+h.childOffset.Get())/nat))
 }
 
 // CollapseState reports h's current visible height, natural height, and active
@@ -233,9 +253,11 @@ func AnimatedContentHeightWith(
 	keepMounted := n.NewMemo(func() bool {
 		return visible() || anim.Get() > 0 || childOffset.Get() > 0
 	})
+	h.keepMounted = keepMounted
 
 	var content n.Element
 	frame.
+		Hidden(func() bool { return !keepMounted.Get() }).
 		IgnoreInput(func() bool { return !visible() }).
 		AccessHidden(func() bool { return !visible() }).
 		Style(s.Height(func() s.Length {

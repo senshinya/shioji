@@ -23,8 +23,18 @@ type mobileImportCompletion struct {
 	confirmed  bool
 }
 
-func (a *mobileApp) importedHistoryFooter(parent *mygo.Window, s domain.Session, detail domain.SessionDetail) bool {
+func (a *mobileApp) hasImportedHistoryFooter(s domain.Session, detail domain.SessionDetail) bool {
 	if s.Origin == nil || s.Archived || a.workspace(s.WorkspaceID).Archived {
+		return false
+	}
+	if !s.ReadOnlyHistory() && (s.ThreadID != "" || detail.History == nil || !detail.History.Invalidated) {
+		return false
+	}
+	return true
+}
+
+func (a *mobileApp) importedHistoryFooter(parent *mygo.Window, s domain.Session, detail domain.SessionDetail) bool {
+	if !a.hasImportedHistoryFooter(s, detail) {
 		return false
 	}
 	m := a.model

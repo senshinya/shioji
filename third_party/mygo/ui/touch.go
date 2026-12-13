@@ -1257,6 +1257,10 @@ func (f *fingers) startBounce(id nodeID, vx, vy float32) {
 	if e.reduceMotion {
 		o.over, o.v = [2]float32{0, f.refreshHold(id)}, [2]float32{}
 		f.showOver(id, o)
+		if f.refreshHold(id) != 0 {
+			e.fingersMove = true
+			e.wake()
+		}
 		return
 	}
 	for _, b := range f.bouncing {
@@ -1753,31 +1757,41 @@ func (f *fingers) paint(p *Painter, id nodeID, box Rect) {
 		return
 	}
 	alpha := min(pulled/refreshPull, 1)
-	cx, cy := box.X+box.W/2, box.Y+pulled/2
+	top := box.Y
+	if xe := f.e.ext[id]; xe != nil {
+		top += xe.underTop
+	}
+	cx, cy := box.X+box.W/2, top+pulled/2
 	if overscrollKind == overscrollStretch {
 		// Android's comes down over the content, on a disc.
-		cy = box.Y + min(pulled, refreshPull*1.5) - 20
+		cy = top + min(pulled, refreshPull*1.5) - 20
 		p.Shadow(Rect{cx - 18, cy - 18, 36, 36}, 18, 0, 1, 4, 0, style.RGBA(0, 0, 0, 0.25*alpha))
 		p.Fill(Rect{cx - 18, cy - 18, 36, 36}, p.e.theme.Surface, 18)
 	}
 	// Spokes, as UIActivityIndicatorView's: the brightest turns while it
 	// spins, and they come one by one as the finger pulls.
-	const spokes = 8
+	const spokes = 12
+	shown := spokes
+	if !spinning {
+		shown = int(alpha * spokes)
+	}
 	lead := 0
 	if spinning {
-		lead = int(f.now().UnixMilli()/100) % spokes
+		lead = int(f.now().UnixMilli()/83) % spokes
 	}
 	c := p.e.theme.TextMuted
-	for i := range spokes {
-		a := alpha
+	for i := range shown {
+		fade := float32(0.25)
 		if spinning {
-			a = 1 - float32((lead-i+spokes)%spokes)/spokes*0.85
-		} else if float32(i)/spokes > pulled/refreshPull {
-			continue
+			fade = 0.2 + 0.8*float32((i-lead+spokes*2)%spokes)/spokes
+		} else if alpha >= 1 {
+			fade = 0.6
 		}
 		sin, cos := math.Sincos(float64(i)*2*math.Pi/spokes - math.Pi/2)
 		s, co := float32(sin), float32(cos)
-		p.Line(cx+co*5, cy+s*5, cx+co*10, cy+s*10, 2.5, c.Alpha(a))
+		var path Path
+		path.MoveTo(cx+co*5, cy+s*5).LineTo(cx+co*10, cy+s*10)
+		p.StrokePath(&path, 2, c.Alpha(fade))
 	}
 }
 

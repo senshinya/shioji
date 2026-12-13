@@ -45,7 +45,25 @@ func mobilePanelPresenceReactive(frame ui.Element, visible func() bool, duration
 		visible = func() bool { return false }
 	}
 	frame.Style(s.Overflow(s.Clip))
-	h := conversationui.AnimatedContentHeight(frame, visible, visible(), duration, build)
+	return conversationui.AnimatedContentHeight(frame, visible, ui.Untrack(visible), duration, build)
+}
+
+func mobileDockPanelGap(frame ui.Element, h *conversationui.ContentHeight) {
+	if h == nil {
+		return
+	}
+	frame.Style(s.Dynamic(func() s.Attr {
+		frac := h.ShownFraction()
+		if frac >= 1 {
+			return s.Of()
+		}
+		return s.Margin(0, 0, -composerPanelGap*(1-frac), 0)
+	}))
+}
+
+func mobileDockPanelPresence(frame ui.Element, visible func() bool, duration time.Duration, build func()) *conversationui.ContentHeight {
+	h := mobilePanelPresenceReactive(frame, visible, duration, build)
+	mobileDockPanelGap(frame, h)
 	return h
 }
 

@@ -14,7 +14,6 @@ import (
 
 	"shioji/internal/app"
 	"shioji/internal/attachments"
-	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
@@ -119,7 +118,7 @@ func (a *mobileApp) draftReferences(parent *mygo.Window, editor *mobileDraftEdit
 		return false
 	}
 	frame := ui.Column().Key("draft-attachment-presence").Style(s.Width(s.Fill), s.Overflow(s.Clip), s.NoShrink(true))
-	conversationui.AnimatedContentHeight(frame, isPresent, ui.Untrack(isPresent), mobileReplyFade, func() {
+	mobileDockPanelPresence(frame, isPresent, mobileReplyFade, func() {
 		ui.Dynamic(func() {
 			entries := readEntries()
 			if len(entries) > 0 {

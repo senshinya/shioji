@@ -578,14 +578,12 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 					})
 				})
 			})
-			ui.Dynamic(func() {
+			ui.DynamicOn(func() mobileDraftTarget {
 				sig.detailRev.Get()
 				sig.devicesRev.Get()
-				sig.composerRev.Get()
-				sig.mentionRev.Get()
-				sig.requestsRev.Get()
-				sig.appearanceSig.Get()
-				curEditor := a.bindDraftEditor(a.draftTarget())
+				return a.draftTarget()
+			}, func(target mobileDraftTarget) {
+				curEditor := a.bindDraftEditor(target)
 				a.drawComposer(parent, a.session(), curEditor, true, false)
 			})
 		})

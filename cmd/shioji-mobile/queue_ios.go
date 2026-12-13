@@ -36,9 +36,24 @@ func (a *mobileApp) queueRequest(sid string) *mobileRequest {
 }
 
 func (a *mobileApp) queue(parent *mygo.Window, session domain.Session, editor *mobileDraftEditor, req *mobileRequest, compact bool) {
+	a.queueReactive(parent, session, editor, req, func() bool { return compact })
+}
+
+func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, editor *mobileDraftEditor, req *mobileRequest, compactFn func() bool) {
 	sig := a.signals()
 	sid := session.ID
 	motion := &editor.queueMotion
+	if compactFn == nil {
+		compactFn = func() bool { return false }
+	}
+	currentSession := func() domain.Session {
+		if sid != "" && a.model != nil {
+			if s := a.sessionByID(sid); s.ID != "" {
+				return s
+			}
+		}
+		return session
+	}
 
 	editInk := ui.AnimateTo(func() float32 {
 		sig.queueRev.Get()
@@ -51,11 +66,13 @@ func (a *mobileApp) queue(parent *mygo.Window, session domain.Session, editor *m
 	heightAnim := ui.NewAnimated(0, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
 
 	type queueRenderSnap struct {
+		session      domain.Session
 		workerQueue  domain.QueueState
 		q            domain.QueueState
 		shown        domain.QueueState
 		present      bool
 		visible      bool
+		compact      bool
 		lifting      bool
 		arriving     bool
 		reduceMotion bool
@@ -64,7 +81,7 @@ func (a *mobileApp) queue(parent *mygo.Window, session domain.Session, editor *m
 		full         float32
 	}
 	snapSig := ui.NewSignalFunc(queueRenderSnap{}, nil)
-	viewportFor := func(rowHeight float32, count int) float32 {
+	viewportFor := func(rowHeight float32, count int, compact bool) float32 {
 		height := mobileclient.QueueViewport(count) / mobileclient.QueueRowHeight * rowHeight
 		if compact {
 			return min(height, 1.25*rowHeight)
@@ -73,9 +90,24 @@ func (a *mobileApp) queue(parent *mygo.Window, session domain.Session, editor *m
 	}
 
 	motionRev := motion.rev()
-	ui.WatchFunc(func() [3]uint64 {
-		return [3]uint64{sig.queueRev.Get(), sig.composerRev.Get(), motionRev.Get()}
-	}, func(_, _ [3]uint64) {
+	type queueWatchKey struct {
+		queueRev    uint64
+		composerRev uint64
+		motionRev   uint64
+		detailRev   uint64
+		devicesRev  uint64
+		compact     bool
+	}
+	ui.WatchFunc(func() queueWatchKey {
+		return queueWatchKey{
+			queueRev:    sig.queueRev.Get(),
+			composerRev: sig.composerRev.Get(),
+			motionRev:   motionRev.Get(),
+			detailRev:   sig.detailRev.Get(),
+			devicesRev:  sig.devicesRev.Get(),
+			compact:     compactFn(),
+		}
+	}, func(wk, _ queueWatchKey) {
 		c := ui.TryCurrent()
 		scale := float32(1)
 		reduceMotion := false
@@ -83,6 +115,8 @@ func (a *mobileApp) queue(parent *mygo.Window, session domain.Session, editor *m
 			scale = ui.Untrack(func() float32 { return c.Preferences().TextScale })
 			reduceMotion = ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 		}
+		curSession := currentSession()
+		compact := wk.compact
 
 		workerQueue := a.model.Details[sid].Queue
 		if slices.ContainsFunc(workerQueue.Items, domain.IsOrchestrationWakeupQueueItem) {
@@ -95,7 +129,7 @@ func (a *mobileApp) queue(parent *mygo.Window, session domain.Session, editor *m
 			motion.display = q
 		} else if motion.display.SessionID != sid {
 			heightAnim.Jump(0)
-			snapSig.Set(queueRenderSnap{workerQueue: workerQueue})
+			snapSig.Set(queueRenderSnap{session: curSession, workerQueue: workerQueue})
 			return
 		}
 
@@ -105,16 +139,16 @@ func (a *mobileApp) queue(parent *mygo.Window, session domain.Session, editor *m
 			headerHeight = mobileTapSize()
 		}
 		shown := motion.display
-		full := viewportFor(rowHeight, len(shown.Items)) + headerHeight
+		full := viewportFor(rowHeight, len(shown.Items), compact) + headerHeight
 		target := float32(0)
 		if present {
-			target = viewportFor(rowHeight, len(q.Items)) + headerHeight
+			target = viewportFor(rowHeight, len(q.Items), compact) + headerHeight
 		}
 		arriving = arriving && present
 		var remaining float32
 		var lifting, departing bool
 		if !present {
-			remaining, lifting, departing = motion.departure(&editor.sendScroll, session.Status.Active())
+			remaining, lifting, departing = motion.departure(&editor.sendScroll, curSession.Status.Active())
 		}
 		if departing {
 			heightAnim.Jump(full * remaining)
@@ -139,7 +173,7 @@ func (a *mobileApp) queue(parent *mygo.Window, session domain.Session, editor *m
 			if len(q.Items) == arrivingCount {
 				headerScale = maxP
 			}
-			desired := min(viewportFor(rowHeight, len(q.Items)), rowsHeight) + headerHeight*headerScale
+			desired := min(viewportFor(rowHeight, len(q.Items), compact), rowsHeight) + headerHeight*headerScale
 			heightAnim.Jump(desired)
 			ui.OnFrame(func(_ ui.Frame) bool {
 				motion.bump()
@@ -153,16 +187,18 @@ func (a *mobileApp) queue(parent *mygo.Window, session domain.Session, editor *m
 
 		if !present && heightAnim.Peek() <= 0 {
 			motion.display = domain.QueueState{}
-			snapSig.Set(queueRenderSnap{workerQueue: workerQueue})
+			snapSig.Set(queueRenderSnap{session: curSession, workerQueue: workerQueue})
 			return
 		}
 
 		snapSig.Set(queueRenderSnap{
+			session:      curSession,
 			workerQueue:  workerQueue,
 			q:            q,
 			shown:        shown,
 			present:      present,
 			visible:      true,
+			compact:      compact,
 			lifting:      lifting,
 			arriving:     arriving,
 			reduceMotion: reduceMotion,
@@ -193,6 +229,7 @@ func (a *mobileApp) queue(parent *mygo.Window, session domain.Session, editor *m
 		if !snap.visible {
 			return
 		}
+		curSession := snap.session
 		q := snap.q
 		shown := snap.shown
 		present := snap.present
@@ -202,7 +239,7 @@ func (a *mobileApp) queue(parent *mygo.Window, session domain.Session, editor *m
 		rowHeight := snap.rowHeight
 		headerHeight := snap.headerHeight
 		full := snap.full
-		viewport := func(count int) float32 { return viewportFor(rowHeight, count) }
+		viewport := func(count int) float32 { return viewportFor(rowHeight, count, snap.compact) }
 
 		panel := ui.Column().Key("queue:"+sid).Style(
 			s.Width(s.Fill),
@@ -229,7 +266,7 @@ func (a *mobileApp) queue(parent *mygo.Window, session domain.Session, editor *m
 				s.Right(0),
 				s.Top(0),
 			).Children(func() {
-				available, reserved, _, activeTurn := a.queueAvailability(session, req, q)
+				available, reserved, _, activeTurn := a.queueAvailability(curSession, req, q)
 				ui.Row().Key("queue-header").Style(s.Height(headerHeight), s.NoShrink(true), s.Padding(0, 12, 0, 12), s.Align(s.Center), s.Gap(8)).Children(func() {
 					heading := fmt.Sprintf("待发队列 · %d 条", len(shown.Items))
 					if shown.Paused {
@@ -238,7 +275,7 @@ func (a *mobileApp) queue(parent *mygo.Window, session domain.Session, editor *m
 					oneLine(heading, captionTextSize, mobilePalette.secondary).Style(s.FontWeight(550), s.Grow(1), s.MinWidth(0))
 					if shown.Paused {
 						action("恢复", func() {
-							a.mutateQueue(parent, session, req, "queue.continue", protocol.QueueInput{SessionID: sid, Revision: q.Revision})
+							a.mutateQueue(parent, curSession, req, "queue.continue", protocol.QueueInput{SessionID: sid, Revision: q.Revision})
 						}).KeepFocus().Disabled(!available || reserved)
 					}
 				})
@@ -278,7 +315,7 @@ func (a *mobileApp) queue(parent *mygo.Window, session domain.Session, editor *m
 									Description("长按预览完整消息和操作")
 								if present && !local {
 									key := fmt.Sprintf("queue:%q:%q:%q:%q:%d", a.model.Snapshot.DeviceID, sid, entry.ID, a.model.ConnectionEpoch, q.Revision)
-									menu := a.queueContextTarget(parent, session, editor, req, q, index, input)
+									menu := a.queueContextTarget(parent, curSession, editor, req, q, index, input)
 									queueContextMenuFrame().add(item, key, menu, panel, list, slot)
 								}
 								item.Children(func() {
@@ -317,14 +354,14 @@ func (a *mobileApp) queue(parent *mygo.Window, session domain.Session, editor *m
 										target := mobileQueueDrag{key: a.model.WorkKey(sid, "queue-order"), revision: workerQueue.Revision, id: entry.ID}
 										mobileOrderGrip("拖动待发消息排序", target)
 										mobileOrderDrop(item, target, func(from mobileQueueDrag) {
-											a.moveQueuedMessage(parent, session, req, from, target)
+											a.moveQueuedMessage(parent, curSession, req, from, target)
 										})
 									}
 									editBtn := iconButton("编辑待发消息", pencilSymbol, 14, func() {
-										a.beginQueueEdit(parent, session, editor, req, entry.ID)
+										a.beginQueueEdit(parent, curSession, editor, req, entry.ID)
 									}).KeepFocus()
 									delBtn := iconButton("删除待发消息", trashSymbol, 14, func() {
-										a.mutateQueue(parent, session, req, "queue.remove", protocol.QueueInput{SessionID: sid, Revision: q.Revision, ID: entry.ID})
+										a.mutateQueue(parent, curSession, req, "queue.remove", protocol.QueueInput{SessionID: sid, Revision: q.Revision, ID: entry.ID})
 									}).KeepFocus()
 									queueContextMenuFrame().exclude(editBtn)
 									queueContextMenuFrame().exclude(delBtn)

@@ -416,34 +416,13 @@ func (a *mobileApp) sessionActivityCounts(sid string) (activeWorks, pendingReque
 func (a *mobileApp) conversationBody(parent *mygo.Window, session domain.Session, detail domain.SessionDetail,
 	find *mobileConversationFind, draft *mobileDraftEditor, right bool, initial firstSubmissionView) {
 	a.prefetchMobileSessionArtideckMeta(session, detail.Items)
-	ui.Column().Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 		dock := ui.ScrollView().Key("conversation-dock").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.MaxHeight(style.Percent(
 			92)), style.ZIndex(1)).PassThrough(true)
 		latest := a.renderTranscript(parent, session, detail, !right, find, nil, draft, dock, initial)
 		dock.Children(func() {
 			sig := a.signals()
-			var dockSendTick, dockQueueTick *ui.Signal[uint64]
-			if draft != nil {
-				dockSendTick = draft.sendScroll.ensureTick()
-				dockQueueTick = draft.queueMotion.rev()
-			}
-			ui.Dynamic(func() {
-				sig.composerRev.Get()
-				sig.queueRev.Get()
-				sig.requestsRev.Get()
-				sig.mentionRev.Get()
-				sig.devicesRev.Get()
-				sig.detailRev.Get()
-				sig.artideckRev.Get()
-				sig.overlayRev.Get()
-				sig.appearanceSig.Get()
-				a.transcriptRev(session.ID).Get()
-				if dockSendTick != nil {
-					dockSendTick.Get()
-				}
-				if dockQueueTick != nil {
-					dockQueueTick.Get()
-				}
+			liveSession := func() (domain.Session, domain.SessionDetail) {
 				curSession := session
 				curDetail := detail
 				if curSession.ID != "" && a.model != nil {
@@ -454,37 +433,109 @@ func (a *mobileApp) conversationBody(parent *mygo.Window, session domain.Session
 						curDetail = d
 					}
 				}
+				return curSession, curDetail
+			}
+			ui.Dynamic(func() {
+				sig.detailRev.Get()
+				sig.devicesRev.Get()
+				sig.composerRev.Get()
+				a.transcriptRev(session.ID).Get()
+				curSession, _ := liveSession()
 				a.historyStatus(parent, curSession)
+			})
+			type conversationDockMode uint8
+			const (
+				conversationDockNone conversationDockMode = iota
+				conversationDockFirstSubmission
+				conversationDockArchived
+				conversationDockImportFooter
+				conversationDockComposer
+			)
+			type conversationDockKey struct {
+				mode      conversationDockMode
+				sessionID string
+				draftKey  string
+				queueEdit string
+			}
+			dockKeyFn := func() conversationDockKey {
+				sig.detailRev.Get()
+				sig.devicesRev.Get()
+				sig.sessionsRev.Get()
+				sig.queueRev.Get()
+				a.transcriptRev(session.ID).Get()
+				curSession, curDetail := liveSession()
 				if initial.caption != "" && draft == nil {
 					if curSession.ID == "" && a.firstSubmissionVisible(parent) {
-						// The submitted input is already in the transcript. Keep the
-						// read-only dock separate from the pending home draft.
-						if a.firstSubmissionEditor == nil {
-							a.firstSubmissionEditor = &mobileDraftEditor{
-								Doc: richtext.NewDocument(richtext.NewText("")),
-							}
-						}
-						editor := a.firstSubmissionEditor
-						editor.model = a.model
-						editor.target = mobileDraftTarget{workspace: a.model.WorkspaceID}
-						a.drawComposer(parent, curSession, editor, false, right)
+						return conversationDockKey{mode: conversationDockFirstSubmission}
 					}
-					return
+					return conversationDockKey{mode: conversationDockNone}
 				}
 				if workspace := a.workspace(curSession.WorkspaceID); workspace.Archived || curSession.Archived {
-					a.archivedConversationFooter(parent, curSession, workspace)
-					return
+					return conversationDockKey{mode: conversationDockArchived, sessionID: curSession.ID}
 				}
-				readingImport := a.importedHistoryFooter(parent, curSession, curDetail)
-				if readingImport || find != nil || draft == nil {
-					return
+				if a.hasImportedHistoryFooter(curSession, curDetail) {
+					return conversationDockKey{mode: conversationDockImportFooter, sessionID: curSession.ID}
 				}
-				if !right {
-					a.conversationEditor = draft
-				} else if a.isParallelPane() {
-					a.parallelEditor = draft
+				if find != nil || draft == nil {
+					return conversationDockKey{mode: conversationDockNone}
 				}
-				a.drawComposer(parent, curSession, draft, false, right)
+				queueEdit := ""
+				if curSession.ID != "" && a.model != nil {
+					queueEdit = a.model.ActiveQueueEdit(curSession.ID).Token
+				}
+				return conversationDockKey{
+					mode:      conversationDockComposer,
+					sessionID: curSession.ID,
+					draftKey:  draft.target.key,
+					queueEdit: queueEdit,
+				}
+			}
+			ui.DynamicOn(dockKeyFn, func(k conversationDockKey) {
+				curSession, _ := liveSession()
+				switch k.mode {
+				case conversationDockFirstSubmission:
+					// The submitted input is already in the transcript. Keep the
+					// read-only dock separate from the pending home draft.
+					if a.firstSubmissionEditor == nil {
+						a.firstSubmissionEditor = &mobileDraftEditor{
+							Doc: richtext.NewDocument(richtext.NewText("")),
+						}
+					}
+					editor := a.firstSubmissionEditor
+					editor.model = a.model
+					editor.target = mobileDraftTarget{workspace: a.model.WorkspaceID}
+					a.drawComposer(parent, curSession, editor, false, right)
+				case conversationDockArchived:
+					ui.Dynamic(func() {
+						sig.detailRev.Get()
+						sig.devicesRev.Get()
+						sig.sessionsRev.Get()
+						s, _ := liveSession()
+						a.archivedConversationFooter(parent, s, a.workspace(s.WorkspaceID))
+					})
+				case conversationDockImportFooter:
+					ui.Dynamic(func() {
+						sig.detailRev.Get()
+						sig.devicesRev.Get()
+						sig.sessionsRev.Get()
+						a.transcriptRev(session.ID).Get()
+						s, d := liveSession()
+						a.importedHistoryFooter(parent, s, d)
+					})
+				case conversationDockComposer:
+					activeDraft := draft
+					if activeDraft != nil && curSession.ID != "" && a.model != nil && k.queueEdit != activeDraft.target.queueEdit {
+						target := activeDraft.target
+						target.queueEdit = k.queueEdit
+						activeDraft = a.bindDraftEditor(target)
+					}
+					if !right {
+						a.conversationEditor = activeDraft
+					} else if a.isParallelPane() {
+						a.parallelEditor = activeDraft
+					}
+					a.drawComposer(parent, curSession, activeDraft, false, right)
+				}
 			})
 		})
 		if latest != nil {
@@ -2085,7 +2136,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			})
 		case mobileTranscriptReady:
 			initSnap := snapMemo.Peek()
-			frame := ui.Column().Key("session-entry:"+viewKey+":transcript").Style(style.Grow(1), style.Basis(0), style.MinHeight(0))
+			frame := ui.Column().Key("session-entry:"+viewKey+":transcript").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0))
 			if rt.emergingFade {
 				emergingAnim := ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true}
 				rt.emergingAnim = ui.NewAnimated(0, emergingAnim)
@@ -2801,7 +2852,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 					}
 				}
 				state.SetEndOverlay(dock)
-				list := listEl.Key(viewKey).Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Padding(initSnap.startGap, 0, initSnap.endGap))
+				list := listEl.Key(viewKey).Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0), style.Padding(initSnap.startGap, 0, initSnap.endGap))
 				list.DrawOver(func(_ *ui.Painter, r ui.Rect) {
 					snap := snapMemo.Peek()
 					if snap != nil && snap.timeline != nil {
@@ -2854,302 +2905,225 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 
 func (a *mobileApp) drawComposer(parent *mygo.Window, session domain.Session, editor *mobileDraftEditor, home, right bool) {
 	c := ui.Current()
-	m := a.model
+	sig := a.signals()
 	p := mobilePalette
 	targetRef := editor.target
 	key, sid := targetRef.key, targetRef.session
 	rt := a.transcriptRuntimeFor(key)
 	waitingForSession := !home && sid == ""
-	draftText := editor.VisibleText(m, key)
-	sending, _, uncertain := mobileclient.SubmissionPresentation(m, targetRef.workspace, sid)
-	firstInput, firstPending := m.Pending[a.promotedDraftOperation]
-	firstPending = firstPending && sid != "" && sid == a.promotedDraftSession
-	firstUncertain := firstPending && m.UncertainSubmissions[firstInput.OperationID]
-	if firstUncertain {
-		uncertain = append(uncertain, firstInput)
+	send := &editor.sendScroll
+	sendTick := send.ensureTick()
+	queueMotionRev := editor.queueMotion.rev()
+	var parentHandle uintptr
+	if parent != nil {
+		parentHandle = parent.NativeHandle()
 	}
-	ready := editor.readiness()
-	runtimeBlocked := ready.State != domain.RuntimeReady
-	var config domain.RunConfig
-	if home || waitingForSession {
-		config = m.Config()
-	} else {
-		config = m.SessionConfig(session)
+
+	currentSession := func() domain.Session {
+		if sid != "" && a.model != nil {
+			if s := a.sessionByID(sid); s.ID != "" {
+				return s
+			}
+		}
+		return session
 	}
-	modelUnavailable := ready.ModelUnavailable(config.Model)
-	active := session.Status.Active()
-	stop := a.sessionStop(session)
-	stopping := stop.pending()
-	connected := m.Connected && (!right || m.ConnectionEpoch != "")
-	readyPhase := m.ConnectionPhase == app.ConnectionIdle || m.ConnectionPhase == app.ConnectionSwitching
-	saveFailed := a.draftSaveFailed()
-	queueEdit := m.ActiveQueueEdit(sid)
-	queue := a.queueRequest(sid)
-	compact := a.compaction(session)
-	work := compact.action(session)
-	manualCompaction := work != nil && work.State.Active()
-	attachmentsReady := a.preview || a.draftAttachmentsReady(targetRef)
-	canCompose := func() bool {
-		return !waitingForSession && connected && readyPhase && !session.ContextChanged && !a.draftSaveFailed() && attachmentsReady && !firstPending && !m.HasPendingInputForSession(sid) && !m.PermissionChangePending(sid) && queueEdit.ID == "" && !editor.pending() && !editor.attachmentMenuOpen && m.HasDraftContent(key)
+
+	type composerLiveState struct {
+		m                *app.Model
+		session          domain.Session
+		draftText        string
+		sending          bool
+		uncertain        []domain.Submission
+		firstPending     bool
+		firstUncertain   bool
+		ready            domain.Readiness
+		runtimeBlocked   bool
+		config           domain.RunConfig
+		modelUnavailable bool
+		active           bool
+		stop             *mobileSessionStop
+		stopping         bool
+		connected        bool
+		readyPhase       bool
+		saveFailed       bool
+		queueEdit        app.QueueEdit
+		queue            *mobileRequest
+		compact          *mobileCompaction
+		manualCompaction bool
+		attachmentsReady bool
 	}
-	canSubmit := func() bool {
-		return canCompose() && ((!runtimeBlocked && !modelUnavailable) || mobileCompactCommand(m.Drafts[key]))
-	}
-	canStop := active && !stopping && connected && (a.preview || ready.Capabilities.Interrupt)
-	stopTurn := func() {
-		if canStop && editor.current(a, parent) {
-			a.stopSession(sid)
+
+	readState := func() composerLiveState {
+		m := a.model
+		curSession := currentSession()
+		draftText := editor.VisibleText(m, key)
+		sending, _, uncertain := mobileclient.SubmissionPresentation(m, targetRef.workspace, sid)
+		firstInput, firstPending := m.Pending[a.promotedDraftOperation]
+		firstPending = firstPending && sid != "" && sid == a.promotedDraftSession
+		firstUncertain := firstPending && m.UncertainSubmissions[firstInput.OperationID]
+		if firstUncertain {
+			uncertain = append(uncertain, firstInput)
+		}
+		ready := editor.readiness()
+		runtimeBlocked := ready.State != domain.RuntimeReady
+		var config domain.RunConfig
+		if home || waitingForSession {
+			config = m.Config()
+		} else {
+			config = m.SessionConfig(curSession)
+		}
+		modelUnavailable := ready.ModelUnavailable(config.Model)
+		active := curSession.Status.Active()
+		stop := a.sessionStop(curSession)
+		stopping := stop.pending()
+		connected := m.Connected && (!right || m.ConnectionEpoch != "")
+		readyPhase := m.ConnectionPhase == app.ConnectionIdle || m.ConnectionPhase == app.ConnectionSwitching
+		saveFailed := a.draftSaveFailed()
+		queueEdit := m.ActiveQueueEdit(sid)
+		queue := a.queueRequest(sid)
+		compact := a.compaction(curSession)
+		work := compact.action(curSession)
+		manualCompaction := work != nil && work.State.Active()
+		attachmentsReady := a.preview || a.draftAttachmentsReady(targetRef)
+		return composerLiveState{
+			m:                m,
+			session:          curSession,
+			draftText:        draftText,
+			sending:          sending,
+			uncertain:        uncertain,
+			firstPending:     firstPending,
+			firstUncertain:   firstUncertain,
+			ready:            ready,
+			runtimeBlocked:   runtimeBlocked,
+			config:           config,
+			modelUnavailable: modelUnavailable,
+			active:           active,
+			stop:             stop,
+			stopping:         stopping,
+			connected:        connected,
+			readyPhase:       readyPhase,
+			saveFailed:       saveFailed,
+			queueEdit:        queueEdit,
+			queue:            queue,
+			compact:          compact,
+			manualCompaction: manualCompaction,
+			attachmentsReady: attachmentsReady,
 		}
 	}
-	canSteer := func() bool {
-		_, goalDraft := domain.GoalCommand(m.Drafts[key])
-		if !active || stopping || manualCompaction || goalDraft || mobileCompactCommand(m.Drafts[key]) || !canCompose() ||
-			!ready.Capabilities.Steer || m.ActiveTurnForSession(sid) == "" ||
-			(session.Config.Model != "" && session.Config.Model != config.Model) {
+
+	canComposeFor := func(st composerLiveState) bool {
+		return !waitingForSession && st.connected && st.readyPhase && !st.session.ContextChanged && !a.draftSaveFailed() && st.attachmentsReady && !st.firstPending && !st.m.HasPendingInputForSession(sid) && !st.m.PermissionChangePending(sid) && st.queueEdit.ID == "" && !editor.pending() && !editor.attachmentMenuOpen && st.m.HasDraftContent(key)
+	}
+	canSubmitFor := func(st composerLiveState) bool {
+		return canComposeFor(st) && ((!st.runtimeBlocked && !st.modelUnavailable) || mobileCompactCommand(st.m.Drafts[key]))
+	}
+	canStopFor := func(st composerLiveState) bool {
+		return st.active && !st.stopping && st.connected && (a.preview || st.ready.Capabilities.Interrupt)
+	}
+	canSteerFor := func(st composerLiveState) bool {
+		_, goalDraft := domain.GoalCommand(st.m.Drafts[key])
+		if !st.active || st.stopping || st.manualCompaction || goalDraft || mobileCompactCommand(st.m.Drafts[key]) || !canComposeFor(st) ||
+			!st.ready.Capabilities.Steer || st.m.ActiveTurnForSession(sid) == "" ||
+			(st.session.Config.Model != "" && st.session.Config.Model != st.config.Model) {
 			return false
 		}
 		// A catalog refresh can retire a model while the old process still
 		// accepts input for the turn it is executing.
-		if live, ok := ready.Sessions[sid]; ok && live.ID == targetRef.harness {
+		if live, ok := st.ready.Sessions[sid]; ok && live.ID == targetRef.harness {
 			return live.State == domain.RuntimeReady && live.Capabilities.Steer
 		}
-		return ready.State == domain.RuntimeReady && !modelUnavailable
+		return st.ready.State == domain.RuntimeReady && !st.modelUnavailable
+	}
+	canSaveQueueFor := func(st composerLiveState) bool {
+		return st.connected && !a.draftSaveFailed() && st.attachmentsReady && !st.queue.busy && !editor.pending() &&
+			st.m.HasDraftContent(key) && editableQueueItem(st.m.Details[sid].Queue, st.queueEdit.ID)
+	}
+	stopTurn := func() {
+		st := readState()
+		if canStopFor(st) && editor.current(a, parent) {
+			a.stopSession(sid)
+		}
 	}
 	submit := func(steer bool) {
 		if !editor.current(a, parent) {
 			return
 		}
-		if steer && canSteer() || !steer && canSubmit() {
+		st := readState()
+		if steer && canSteerFor(st) || !steer && canSubmitFor(st) {
 			a.submit(steer, editor)
 		}
 	}
-	canSaveQueue := func() bool {
-		return connected && !a.draftSaveFailed() && attachmentsReady && !queue.busy && !editor.pending() &&
-			m.HasDraftContent(key) && editableQueueItem(m.Details[sid].Queue, queueEdit.ID)
-	}
 	saveQueue := func() {
-		if editor.current(a, parent) && canSaveQueue() {
-			a.saveQueueEdit(parent, session, editor, queue)
+		st := readState()
+		if editor.current(a, parent) && canSaveQueueFor(st) {
+			a.saveQueueEdit(parent, st.session, editor, st.queue)
 		}
 	}
-	width, inset, topInset, bottomInset := float32(conversationComposerWidth), float32(conversationComposerInset), float32(4), float32(0)
-	covered := c.SafeArea().Peek().Bottom
-	zoom := ui.Untrack(c.Zoom)
-	visibleCover := covered * zoom
-	keyboard := mobileclient.ComposerKeyboardVisible(visibleCover)
-	root := a.splitRoot()
-	var parentHandle uintptr
-	if parent != nil {
-		parentHandle = parent.NativeHandle()
+
+	// Keep the draft document synced on external updates (send clear, rollback,
+	// path upload completion) without remounting richtext.EditorBase.
+	ui.WatchFunc(func() [3]uint64 {
+		return [3]uint64{sig.composerRev.Get(), sig.detailRev.Get(), sig.queueRev.Get()}
+	}, func(_, _ [3]uint64) {
+		if a.model == nil {
+			return
+		}
+		editor.chipColors = ui.Untrack(palette)
+		editor.chipColors.canvas = editor.chipColors.inset
+		chip := editor.chipMaker()
+		editor.Sync(a.model, key, chip)
+		if editor.AdoptPathUploads(a.model, key, targetRef.device, targetRef.workspace, chip) {
+			a.save()
+		}
+	}, nil)
+
+	type composerKBState struct {
+		keyboard      bool
+		dismissed     bool
+		bottomInset   float32
+		needsSpace    bool
+		expanded      bool
+		kbProgressVal float32
+		hasKBProgress bool
+		queueResize   bool
 	}
-	dismissed := !home && !keyboard && editor.keyboardVisible && parentHandle != 0 && root.composerKeyboardDismissed == parentHandle
-	if keyboard && editor.focused {
-		editor.keyboardVisible = true
-	}
-	if dismissed {
-		root.composerKeyboardDismissed = 0
-		editor.keyboardVisible = false
-	} else if !keyboard && parentHandle != 0 && root.composerKeyboardDismissed == parentHandle {
-		root.composerKeyboardDismissed = 0
-	}
-	motion := root.keyboardMotion
-	moving := !home && motion.Moving
-	wasTracking := editor.trackingKeyboard
-	editor.trackingKeyboard = moving && (editor.focused || editor.keyboardVisible || dismissed || wasTracking)
-	if home {
-		width, inset, topInset, bottomInset = draftComposerWidth, 12, 2, composerBottomGap
-	} else {
-		// The keyboard extends past the bottom system bar. Keep this gap in
-		// the dock so the last message follows the same geometry.
-		bottomInset = composerBottomGap / zoom * min(1, max(0, (visibleCover-40)/60))
-	}
-	// Let scrollable panels give up height before the fixed input surface.
-	mobileContent(width).Style(style.MinHeight(0), style.Gap(composerPanelGap), style.Padding(topInset, inset, bottomInset)).PassThrough(true).Children(func() {
-		if !home && !waitingForSession {
-			a.requestPanels(parent, sid, "", false)
-			a.recoveryControls(parent, session, editor)
-			if session.ContextChanged {
-				a.branchContextNotice(parent, session, editor, right, connected)
-			}
-			a.goalControl(parent, session)
-			referencePanelOpen := editor.query.Marker != 0 && editor.query != editor.dismissed
-			// While the inline editor owns the keyboard, give its actions room above
-			// the ordinary composer. The queue resumes drawing as soon as focus leaves.
-			if !keyboard || editor.focused || m.HistoryEdits[sid].ItemID == "" {
-				a.queue(parent, session, editor, queue, !isTablet() && keyboard && referencePanelOpen)
-			}
-			compNoticeFrame := ui.Column().Key("compaction-notice-presence:"+sid).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
-			if compact.message != "" {
-				rt.compNoticeSnap = mobileCompNoticeSnap{message: compact.message, unknown: compact.phase == mobileCompactionUnknown}
-			}
-			mobilePanelPresence(compNoticeFrame, compact.message != "", mobileReplyFade, func() {
-				snap := rt.compNoticeSnap
-				if snap.message == "" {
-					return
-				}
-				ui.Row().Key("compaction-notice").Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-					label(snap.message, 12, p.warning).Style(style.Grow(1), style.MinWidth(0))
-					if snap.unknown {
-						action("核对压缩结果", func() { a.queryCompaction(session, compact) }).KeepFocus().Disabled(!m.Connected).Style(style.Padding(0, 2, 0, 2))
-					}
-				})
-			})
+	kbMemo := ui.NewMemo(func() composerKBState {
+		sig.composerRev.Get()
+		sig.queueRev.Get()
+		sig.detailRev.Get()
+		sig.devicesRev.Get()
+		sig.appearanceSig.Get()
+		sendTick.Get()
+		queueMotionRev.Get()
+		covered := c.SafeArea().Get().Bottom
+		zoom := c.Zoom()
+		visibleCover := covered * zoom
+		keyboard := mobileclient.ComposerKeyboardVisible(visibleCover)
+		root := a.splitRoot()
+		dismissed := !home && !keyboard && editor.keyboardVisible && parentHandle != 0 && root.composerKeyboardDismissed == parentHandle
+		if keyboard && editor.focused {
+			editor.keyboardVisible = true
 		}
-		for _, submission := range uncertain {
-			a.operationReceipt(parent, submission)
+		if dismissed {
+			root.composerKeyboardDismissed = 0
+			editor.keyboardVisible = false
+		} else if !keyboard && parentHandle != 0 && root.composerKeyboardDismissed == parentHandle {
+			root.composerKeyboardDismissed = 0
 		}
-		stopErrVisible := stop != nil && stop.err != ""
-		stopProgVisible := !stopErrVisible && stopping && stop.turn == ""
-		stopFrame := ui.Column().Key("stop-feedback-presence:"+sid).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
-		if stopErrVisible {
-			msg := stop.problem
-			if msg == "" {
-				msg = stop.err
-			}
-			rt.stopSnap = mobileStopSnap{errMsg: msg, problem: stop.problem}
-		} else if stopProgVisible {
-			rt.stopSnap = mobileStopSnap{prog: true}
+		motion := root.keyboardMotion
+		moving := !home && motion.Moving
+		wasTracking := editor.trackingKeyboard
+		editor.trackingKeyboard = moving && (editor.focused || editor.keyboardVisible || dismissed || wasTracking)
+		bottomInset := float32(0)
+		if home {
+			bottomInset = composerBottomGap
+		} else {
+			// The keyboard extends past the bottom system bar. Keep this gap in
+			// the dock so the last message follows the same geometry.
+			bottomInset = composerBottomGap / zoom * min(1, max(0, (visibleCover-40)/60))
 		}
-		mobilePanelPresence(stopFrame, stopErrVisible || stopProgVisible, mobileReplyFade, func() {
-			snap := rt.stopSnap
-			if snap.errMsg != "" {
-				mobileInlinePanel().Key("stop-err-panel").Style(style.Padding(2, panelInset)).Children(func() {
-					ui.Row().Style(style.MinHeight(mobileTapSize()), style.Align(style.Center), style.Gap(6)).Children(func() {
-						label(snap.errMsg, captionTextSize, p.warning).Role(ui.RoleStatus).Style(style.Grow(1))
-						if snap.problem == "停止结果待确认" {
-							if !m.Connected {
-								action("重新连接", a.retryConnection).KeepFocus()
-							}
-						} else {
-							action("重试停止", func() { a.stopSession(sid) }).Disabled(!m.Connected).KeepFocus()
-						}
-					})
-				})
-			} else if snap.prog {
-				mobileProgressRow("正在停止…", nil, true, nil)
-			}
-		})
-		if len(uncertain) == 0 {
-			a.composerOperationError(parent, editor, !right || a.isParallelPane())
-		}
-		prepFrame := ui.Column().Key("preparing-attachment-presence:"+key).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
-		mobilePanelPresence(prepFrame, editor.preparingAttachment, mobileReplyFade, func() {
-			mobileProgressRow("正在处理附件…", nil, true, nil)
-		})
-		attachErrFrame := ui.Column().Key("attachment-error-presence:"+key).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
-		if editor.attachmentError != "" {
-			rt.attachErrSnap = editor.attachmentError
-		}
-		mobilePanelPresence(attachErrFrame, editor.attachmentError != "", mobileReplyFade, func() {
-			msg := rt.attachErrSnap
-			if msg == "" {
-				return
-			}
-			mobileInlinePanel().Key("attach-err-panel").Style(style.Padding(2, panelInset), style.NoShrink(true)).Children(func() {
-				ui.Row().Style(style.MinHeight(mobileTapSize()), style.Align(style.Center), style.Gap(6)).Children(func() {
-					label(msg, captionTextSize, p.warning).Key("attach-err-msg").Style(style.Grow(1), style.MinWidth(0)).Role(ui.RoleStatus)
-					iconButton("关闭附件提示", closeSymbol, 13, func() {
-						editor.attachmentError = ""
-						a.refresh()
-					}).Key("attach-err-close").KeepFocus()
-				})
-			})
-		})
-		queueEditFrame := ui.Column().Key("queue-edit-banner-presence:"+sid).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
-		mobilePanelPresence(queueEditFrame, queueEdit.ID != "", mobileReplyFade, func() {
-			mobileInlinePanel().Key("queue-edit-banner").Style(style.Padding(6, panelInset), style.NoShrink(true)).Children(func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-					ui.Icon(pencilSymbol).Style(style.Width(13), style.Height(13), style.TextColor(p.secondary)).PassThrough(true)
-					oneLine("正在编辑待发消息", captionTextSize, p.secondary).Style(style.Grow(1), style.MinWidth(0))
-				})
-			})
-		})
-		if saveFailed {
-			a.draftSaveRecovery(parent, editor)
-		}
-		if connected && readyPhase && runtimeBlocked && !a.agentReadinessPending() {
-			a.composerRuntimeStatus(parent, editor, ready.State, active)
-		}
-		if !home {
-			limit, item := conversationui.ComposerWarning(m.Details[sid], m.UsageLimitForSession(sid, c.Now()), m.Readiness.HarnessKind(m.Details[sid].Session.HarnessID))
-			canRetry := func() bool {
-				return connected && readyPhase && !firstPending && !a.draftSaveFailed() && m.CanRetryMessage(sid)
-			}
-			var retry func(ui.Rect)
-			if (limit.ID != "" || item != "") && canRetry() {
-				retry = func(button ui.Rect) {
-					current, currentItem := conversationui.ComposerWarning(m.Details[sid], m.UsageLimitForSession(sid, c.Now()), m.Readiness.HarnessKind(m.Details[sid].Session.HarnessID))
-					if !editor.current(a, parent) || !canRetry() || current.ID != limit.ID || currentItem != item {
-						return
-					}
-					in, err := m.BeginRetryMessage(sid)
-					if err != nil {
-						m.Error = err.Error()
-						return
-					}
-					size := float32(m.Preferences.ReplySize) * ui.Untrack(c.Preferences).TextScale
-					width := ui.ShapeText(in.Text, style.Of(style.Font(ui.Untrack(c.Theme).Font), style.FontSize(size)), 0).Width
-					source := conversationui.MessageFlightOrigin(button, width+2*mobileUserBubbleInsetX, size*transcriptLeading+2*mobileUserBubbleInsetY)
-					a.presentAndDeliverSubmission(editor, in, "session.submit", "", source)
-				}
-			}
-			conversationui.ComposerNotice(conversationui.ComposerNoticeOptions{
-				Warning:     func() (domain.Turn, string) { return limit, item },
-				Surface:     p.panel,
-				Ink:         p.ink,
-				Muted:       p.secondary,
-				TextScale:   func() float32 { return ui.Untrack(c.Preferences).TextScale },
-				TideWidth:   52,
-				BottomGap:   0,
-				RetryHeight: mobileTapSize,
-				CanRetry:    func() bool { return retry != nil },
-				OnRetry:     retry,
-			}).Key("usage-limit:" + key)
-			if !waitingForSession {
-				a.mobileContextUsageStrip(session)
-				var suggestion string
-				if !active && draftText == "" && m.PromptSuggestions != nil &&
-					m.HistoryEdits[sid].ItemID == "" && a.activeHistoryVisual(sid) == nil {
-					suggestion = strings.TrimSpace(m.PromptSuggestions[sid])
-				}
-				suggestFrame := ui.Column().Key("prompt-suggestion-presence:"+sid).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
-				if suggestion != "" {
-					rt.suggestionSnap = suggestion
-				}
-				mobilePanelPresence(suggestFrame, suggestion != "", mobileReplyFade, func() {
-					text := rt.suggestionSnap
-					if text == "" {
-						return
-					}
-					mobileButton("填入建议："+text, func() {
-						if !editor.current(a, parent) {
-							return
-						}
-						prevLen := editor.Doc.Text().Len()
-						editor.Doc.Edit(func(edit *richtext.Edit) {
-							edit.ReplaceString(0, prevLen, text, richtext.Attributes{})
-							caret := utf8.RuneCountInString(text)
-							edit.Select(caret, caret)
-						})
-						if editor.Publish(m, key) {
-							a.save()
-							a.refresh()
-						}
-					}).Key("prompt-suggestion-btn").Style(style.Width(style.Fill), style.MinHeight(36), style.Padding(6, 10), style.Radius(panelRadius), style.Background(p.panel), style.BorderWidth(1), style.BorderColor(p.line), style.Align(style.Center), style.Justify(style.Start), style.Gap(6)).KeepFocus().Children(func() {
-						oneLine("建议", mobileToolTextSize, p.secondary).Key("prompt-suggestion-tag").Style(style.FontWeight(500), style.NoShrink(true))
-						oneLine(text, captionTextSize, p.ink).Key("prompt-suggestion-text").Style(style.Grow(1), style.MinWidth(0))
-					})
-				})
-			}
-		}
-		if !home {
-			a.mobileSideChatPanel(sid)
-		}
-		a.mobileQuoteTray(parent, editor)
-		a.pathAttachmentPanel(parent, editor)
-		a.draftReferences(parent, editor)
-		editor.referencePanel(a, parent)
-		needsSpace := editor.Doc.Text().Len() != 0 || len(editor.VisibleAttachments(m, key)) != 0 || queueEdit.ID != "" || modelUnavailable
+		st := readState()
+		needsSpace := editor.Doc.Text().Len() != 0 || len(editor.VisibleAttachments(st.m, key)) != 0 || st.queueEdit.ID != "" || st.modelUnavailable
 		expanded := needsSpace || editor.focused
 		usingKeyboardMotion := editor.trackingKeyboard && motion.Morphing && motion.Peak > motion.Bottom
 		if !usingKeyboardMotion || needsSpace {
@@ -3166,40 +3140,369 @@ func (a *mobileApp) drawComposer(parent *mygo.Window, session domain.Session, ed
 				kbProgressVal = 1
 			}
 		}
-		send := &editor.sendScroll
-		releasing := send.operation != "" && !send.queued && send.started && send.progress < 1
-		if editor.queueMotion.editID != queueEdit.ID {
-			editor.queueMotion.editID = queueEdit.ID
+		if editor.queueMotion.editID != st.queueEdit.ID {
+			editor.queueMotion.editID = st.queueEdit.ID
 			editor.queueMotion.composerHeightUntil = c.Now().Add(mobileQueueArrivalDuration)
 		}
-		queueResize := c.Now().Before(editor.queueMotion.composerHeightUntil) || queueEdit.ID != ""
+		queueResize := c.Now().Before(editor.queueMotion.composerHeightUntil) || st.queueEdit.ID != ""
+		return composerKBState{
+			keyboard:      keyboard,
+			dismissed:     dismissed,
+			bottomInset:   bottomInset,
+			needsSpace:    needsSpace,
+			expanded:      expanded,
+			kbProgressVal: kbProgressVal,
+			hasKBProgress: hasKBProgress,
+			queueResize:   queueResize,
+		}
+	})
+
+	width, inset, topInset := float32(conversationComposerWidth), float32(conversationComposerInset), float32(4)
+	if home {
+		width, inset, topInset = draftComposerWidth, 12, 2
+	}
+	// Let scrollable panels give up height before the fixed input surface.
+	mobileContent(width).Style(
+		style.MinHeight(0),
+		style.Gap(composerPanelGap),
+		style.Dynamic(func() style.Attr {
+			return style.Padding(topInset, inset, kbMemo.Get().bottomInset)
+		}),
+	).PassThrough(true).Children(func() {
+		if !home && !waitingForSession {
+			ui.Dynamic(func() {
+				sig.requestsRev.Get()
+				sig.detailRev.Get()
+				sig.devicesRev.Get()
+				sig.composerRev.Get()
+				sig.overlayRev.Get()
+				a.transcriptRev(sid).Get()
+				st := readState()
+				a.requestPanels(parent, sid, "", false)
+				a.recoveryControls(parent, st.session, editor)
+				if st.session.ContextChanged {
+					a.branchContextNotice(parent, st.session, editor, right, st.connected)
+				}
+				a.goalControl(parent, st.session)
+			})
+			// While the inline editor owns the keyboard, give its actions room above
+			// the ordinary composer. The queue resumes drawing as soon as focus leaves.
+			showQueue := func() bool {
+				sig.composerRev.Get()
+				sig.detailRev.Get()
+				kb := kbMemo.Get()
+				return !kb.keyboard || editor.focused || a.model.HistoryEdits[sid].ItemID == ""
+			}
+			ui.Show(showQueue, func() {
+				a.queueReactive(parent, currentSession(), editor, a.queueRequest(sid), func() bool {
+					sig.mentionRev.Get()
+					kb := kbMemo.Get()
+					referencePanelOpen := editor.query.Marker != 0 && editor.query != editor.dismissed
+					return !isTablet() && kb.keyboard && referencePanelOpen
+				})
+			})
+			compNoticeFrame := ui.Column().Key("compaction-notice-presence:"+sid).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
+			compVisible := func() bool {
+				sig.detailRev.Get()
+				sig.devicesRev.Get()
+				sig.composerRev.Get()
+				a.transcriptRev(sid).Get()
+				compact := a.compaction(currentSession())
+				if compact.message != "" {
+					rt.compNoticeSnap = mobileCompNoticeSnap{message: compact.message, unknown: compact.phase == mobileCompactionUnknown}
+					return true
+				}
+				return false
+			}
+			mobileDockPanelPresence(compNoticeFrame, compVisible, mobileReplyFade, func() {
+				ui.Dynamic(func() {
+					sig.detailRev.Get()
+					sig.devicesRev.Get()
+					a.transcriptRev(sid).Get()
+					curSession := currentSession()
+					compact := a.compaction(curSession)
+					if compact.message != "" {
+						rt.compNoticeSnap = mobileCompNoticeSnap{message: compact.message, unknown: compact.phase == mobileCompactionUnknown}
+					}
+					snap := rt.compNoticeSnap
+					if snap.message == "" {
+						return
+					}
+					ui.Row().Key("compaction-notice").Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+						label(snap.message, 12, p.warning).Style(style.Grow(1), style.MinWidth(0))
+						if snap.unknown {
+							action("核对压缩结果", func() { a.queryCompaction(curSession, compact) }).KeepFocus().Disabled(!a.model.Connected).Style(style.Padding(0, 2, 0, 2))
+						}
+					})
+				})
+			})
+		}
+		ui.Dynamic(func() {
+			sig.composerRev.Get()
+			sig.detailRev.Get()
+			sig.devicesRev.Get()
+			sig.requestsRev.Get()
+			st := readState()
+			for _, submission := range st.uncertain {
+				a.operationReceipt(parent, submission)
+			}
+			if len(st.uncertain) == 0 {
+				a.composerOperationError(parent, editor, !right || a.isParallelPane())
+			}
+		})
+		stopFrame := ui.Column().Key("stop-feedback-presence:"+sid).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
+		stopVisible := func() bool {
+			sig.detailRev.Get()
+			sig.devicesRev.Get()
+			sig.composerRev.Get()
+			a.transcriptRev(sid).Get()
+			curSession := currentSession()
+			stop := a.sessionStop(curSession)
+			stopping := stop.pending()
+			stopErrVisible := stop != nil && stop.err != ""
+			stopProgVisible := !stopErrVisible && stopping && stop.turn == ""
+			if stopErrVisible {
+				msg := stop.problem
+				if msg == "" {
+					msg = stop.err
+				}
+				rt.stopSnap = mobileStopSnap{errMsg: msg, problem: stop.problem}
+			} else if stopProgVisible {
+				rt.stopSnap = mobileStopSnap{prog: true}
+			}
+			return stopErrVisible || stopProgVisible
+		}
+		mobileDockPanelPresence(stopFrame, stopVisible, mobileReplyFade, func() {
+			ui.Dynamic(func() {
+				sig.detailRev.Get()
+				sig.devicesRev.Get()
+				sig.composerRev.Get()
+				a.transcriptRev(sid).Get()
+				_ = stopVisible()
+				snap := rt.stopSnap
+				if snap.errMsg != "" {
+					mobileInlinePanel().Key("stop-err-panel").Style(style.Padding(2, panelInset)).Children(func() {
+						ui.Row().Style(style.MinHeight(mobileTapSize()), style.Align(style.Center), style.Gap(6)).Children(func() {
+							label(snap.errMsg, captionTextSize, p.warning).Role(ui.RoleStatus).Style(style.Grow(1))
+							if snap.problem == "停止结果待确认" {
+								if !a.model.Connected {
+									action("重新连接", a.retryConnection).KeepFocus()
+								}
+							} else {
+								action("重试停止", func() { a.stopSession(sid) }).Disabled(!a.model.Connected).KeepFocus()
+							}
+						})
+					})
+				} else if snap.prog {
+					mobileProgressRow("正在停止…", nil, true, nil)
+				}
+			})
+		})
+		prepFrame := ui.Column().Key("preparing-attachment-presence:"+key).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
+		mobileDockPanelPresence(prepFrame, func() bool {
+			sig.composerRev.Get()
+			return editor.preparingAttachment
+		}, mobileReplyFade, func() {
+			mobileProgressRow("正在处理附件…", nil, true, nil)
+		})
+		attachErrFrame := ui.Column().Key("attachment-error-presence:"+key).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
+		attachErrVisible := func() bool {
+			sig.composerRev.Get()
+			if editor.attachmentError != "" {
+				rt.attachErrSnap = editor.attachmentError
+				return true
+			}
+			return false
+		}
+		mobileDockPanelPresence(attachErrFrame, attachErrVisible, mobileReplyFade, func() {
+			ui.Dynamic(func() {
+				sig.composerRev.Get()
+				if editor.attachmentError != "" {
+					rt.attachErrSnap = editor.attachmentError
+				}
+				msg := rt.attachErrSnap
+				if msg == "" {
+					return
+				}
+				mobileInlinePanel().Key("attach-err-panel").Style(style.Padding(2, panelInset), style.NoShrink(true)).Children(func() {
+					ui.Row().Style(style.MinHeight(mobileTapSize()), style.Align(style.Center), style.Gap(6)).Children(func() {
+						label(msg, captionTextSize, p.warning).Key("attach-err-msg").Style(style.Grow(1), style.MinWidth(0)).Role(ui.RoleStatus)
+						iconButton("关闭附件提示", closeSymbol, 13, func() {
+							editor.attachmentError = ""
+							a.refresh()
+						}).Key("attach-err-close").KeepFocus()
+					})
+				})
+			})
+		})
+		queueEditFrame := ui.Column().Key("queue-edit-banner-presence:"+sid).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
+		mobileDockPanelPresence(queueEditFrame, func() bool {
+			sig.queueRev.Get()
+			sig.composerRev.Get()
+			return a.model.ActiveQueueEdit(sid).ID != ""
+		}, mobileReplyFade, func() {
+			mobileInlinePanel().Key("queue-edit-banner").Style(style.Padding(6, panelInset), style.NoShrink(true)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+					ui.Icon(pencilSymbol).Style(style.Width(13), style.Height(13), style.TextColor(p.secondary)).PassThrough(true)
+					oneLine("正在编辑待发消息", captionTextSize, p.secondary).Style(style.Grow(1), style.MinWidth(0))
+				})
+			})
+		})
+		ui.Dynamic(func() {
+			sig.composerRev.Get()
+			sig.detailRev.Get()
+			sig.devicesRev.Get()
+			st := readState()
+			if st.saveFailed {
+				a.draftSaveRecovery(parent, editor)
+			}
+			if st.connected && st.readyPhase && st.runtimeBlocked && !a.agentReadinessPending() {
+				a.composerRuntimeStatus(parent, editor, st.ready.State, st.active)
+			}
+		})
+		if !home {
+			canRetryNotice := func() bool {
+				st := readState()
+				return st.connected && st.readyPhase && !st.firstPending && !a.draftSaveFailed() && st.m.CanRetryMessage(sid)
+			}
+			conversationui.ComposerNotice(conversationui.ComposerNoticeOptions{
+				Warning: func() (domain.Turn, string) {
+					sig.detailRev.Get()
+					sig.devicesRev.Get()
+					sig.composerRev.Get()
+					a.transcriptRev(sid).Get()
+					m := a.model
+					return conversationui.ComposerWarning(m.Details[sid], m.UsageLimitForSession(sid, c.Now()), m.Readiness.HarnessKind(m.Details[sid].Session.HarnessID))
+				},
+				Surface:     p.panel,
+				Ink:         p.ink,
+				Muted:       p.secondary,
+				TextScale:   func() float32 { return c.Preferences().TextScale },
+				TideWidth:   52,
+				BottomGap:   0,
+				RetryHeight: mobileTapSize,
+				CanRetry: func() bool {
+					sig.detailRev.Get()
+					sig.devicesRev.Get()
+					sig.composerRev.Get()
+					a.transcriptRev(sid).Get()
+					m := a.model
+					limit, item := conversationui.ComposerWarning(m.Details[sid], m.UsageLimitForSession(sid, c.Now()), m.Readiness.HarnessKind(m.Details[sid].Session.HarnessID))
+					return (limit.ID != "" || item != "") && canRetryNotice()
+				},
+				OnRetry: func(button ui.Rect) {
+					m := a.model
+					limit, item := conversationui.ComposerWarning(m.Details[sid], m.UsageLimitForSession(sid, c.Now()), m.Readiness.HarnessKind(m.Details[sid].Session.HarnessID))
+					if !editor.current(a, parent) || !canRetryNotice() || (limit.ID == "" && item == "") {
+						return
+					}
+					in, err := m.BeginRetryMessage(sid)
+					if err != nil {
+						m.Error = err.Error()
+						return
+					}
+					size := float32(m.Preferences.ReplySize) * ui.Untrack(c.Preferences).TextScale
+					w := ui.ShapeText(in.Text, style.Of(style.Font(ui.Untrack(c.Theme).Font), style.FontSize(size)), 0).Width
+					source := conversationui.MessageFlightOrigin(button, w+2*mobileUserBubbleInsetX, size*transcriptLeading+2*mobileUserBubbleInsetY)
+					a.presentAndDeliverSubmission(editor, in, "session.submit", "", source)
+				},
+			}).Key("usage-limit:" + key)
+			if !waitingForSession {
+				a.mobileContextUsageStripReactive(currentSession)
+				suggestVisible := func() bool {
+					sig.detailRev.Get()
+					sig.composerRev.Get()
+					a.transcriptRev(sid).Get()
+					m := a.model
+					curSession := currentSession()
+					var suggestion string
+					if !curSession.Status.Active() && editor.VisibleText(m, key) == "" && m.PromptSuggestions != nil &&
+						m.HistoryEdits[sid].ItemID == "" && a.activeHistoryVisual(sid) == nil {
+						suggestion = strings.TrimSpace(m.PromptSuggestions[sid])
+					}
+					if suggestion != "" {
+						rt.suggestionSnap = suggestion
+						return true
+					}
+					return false
+				}
+				suggestFrame := ui.Column().Key("prompt-suggestion-presence:"+sid).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
+				mobileDockPanelPresence(suggestFrame, suggestVisible, mobileReplyFade, func() {
+					ui.Dynamic(func() {
+						sig.detailRev.Get()
+						sig.composerRev.Get()
+						_ = suggestVisible()
+						text := rt.suggestionSnap
+						if text == "" {
+							return
+						}
+						mobileButton("填入建议："+text, func() {
+							if !editor.current(a, parent) {
+								return
+							}
+							prevLen := editor.Doc.Text().Len()
+							editor.Doc.Edit(func(edit *richtext.Edit) {
+								edit.ReplaceString(0, prevLen, text, richtext.Attributes{})
+								caret := utf8.RuneCountInString(text)
+								edit.Select(caret, caret)
+							})
+							if editor.Publish(a.model, key) {
+								a.save()
+								a.refresh()
+							}
+						}).Key("prompt-suggestion-btn").Style(style.Width(style.Fill), style.MinHeight(36), style.Padding(6, 10), style.Radius(panelRadius), style.Background(p.panel), style.BorderWidth(1), style.BorderColor(p.line), style.Align(style.Center), style.Justify(style.Start), style.Gap(6)).KeepFocus().Children(func() {
+							oneLine("建议", mobileToolTextSize, p.secondary).Key("prompt-suggestion-tag").Style(style.FontWeight(500), style.NoShrink(true))
+							oneLine(text, captionTextSize, p.ink).Key("prompt-suggestion-text").Style(style.Grow(1), style.MinWidth(0))
+						})
+					})
+				})
+			}
+		}
+		if !home {
+			a.mobileSideChatPanel(sid)
+		}
+		a.mobileQuoteTray(parent, editor)
+		a.pathAttachmentPanel(parent, editor)
+		a.draftReferences(parent, editor)
+		editor.referencePanel(a, parent)
+
 		surface, geometryMemo := mobileComposerSurface(
 			key, home,
-			func() bool { return expanded },
+			func() bool { return kbMemo.Get().expanded },
 			send,
-			func() (float32, bool) { return kbProgressVal, hasKBProgress },
-			func() bool { return queueResize },
+			func() (float32, bool) {
+				kb := kbMemo.Get()
+				return kb.kbProgressVal, kb.hasKBProgress
+			},
+			func() bool { return kbMemo.Get().queueResize },
 		)
-		geometry := ui.Untrack(geometryMemo.Get)
-		growth := mobileComposerExtraHeight(surface, editor, draftText, geometry.EditorHeight,
-			geometry.ControlsProgress, queueResize)
-		geometry.Height += growth
-		geometry.EditorHeight += growth
-		geometry.ControlsY += growth
-		surface.Style(style.Height(geometry.Height))
-		sendTick := send.ensureTick()
+		layoutMemo := ui.NewMemo(func() mobileclient.ComposerMetrics {
+			sig.composerRev.Get()
+			sig.appearanceSig.Get()
+			sendTick.Get()
+			g := geometryMemo.Get()
+			kb := kbMemo.Get()
+			growth := mobileComposerExtraHeight(surface, editor, editor.VisibleText(a.model, key), g.EditorHeight,
+				g.ControlsProgress, kb.queueResize)
+			g.Height += growth
+			g.EditorHeight += growth
+			g.ControlsY += growth
+			return g
+		})
+		surface.Style(style.Height(func() style.Length { return style.Px(layoutMemo.Get().Height) }))
 		if !home {
 			ui.Watch(func() float32 {
 				sendTick.Get()
-				g := geometryMemo.Get()
+				g := layoutMemo.Get()
+				kb := kbMemo.Get()
 				if send.operation != "" && !send.queued && send.started && send.progress < 1 {
 					// Aim the sent or steered message past the parts of the dock closing with it.
 					settledProgress := float32(0)
-					if expanded {
+					if kb.expanded {
 						settledProgress = 1
 					}
 					settled := mobileclient.ComposerGeometry(settledProgress, false, composerLineHeight(), mobileTapSize())
-					return max(0, g.Height+growth-settled.Height)
+					return max(0, g.Height-settled.Height)
 				}
 				return 0
 			}, func(px, _ float32) {
@@ -3208,7 +3511,6 @@ func (a *mobileApp) drawComposer(parent *mygo.Window, session domain.Session, ed
 				}
 			})
 		}
-		_ = releasing
 		surface.DrawOver(func(_ *ui.Painter, r ui.Rect) { editor.sendScroll.composerBounds = r })
 		if editor.sendScroll.workspace != "" && editor.sendScroll.started && editor.sendScroll.composerSource.W > 0 && !ui.Untrack(c.Preferences).ReduceMotion {
 			surface.Style(ui.Animate(&ui.Transition{
@@ -3218,114 +3520,167 @@ func (a *mobileApp) drawComposer(parent *mygo.Window, session domain.Session, ed
 				Size:      true,
 			}))
 		}
-		if dismissed && editor.focused {
-			surface.FocusRing(false)
-			surface.Focus(ui.FocusOptions{PreventScroll: true})
-		}
+		ui.Watch(func() bool {
+			return kbMemo.Get().dismissed && editor.focused
+		}, func(shouldBlur, _ bool) {
+			if shouldBlur {
+				surface.FocusRing(false)
+				surface.Focus(ui.FocusOptions{PreventScroll: true})
+			}
+		})
 		surface.Children(func() {
 			placeholder := "发消息…"
 			if home {
 				harness := "Agent"
-				for _, entry := range m.Readiness.Harnesses {
-					if entry.ID == m.HarnessID() && entry.Name != "" {
+				for _, entry := range a.model.Readiness.Harnesses {
+					if entry.ID == a.model.HarnessID() && entry.Name != "" {
 						harness = entry.Name
 						break
 					}
 				}
 				placeholder = "与 " + harness + " 一起工作…"
 			}
-			if send.hidingPlaceholder() {
-				placeholder = ""
-			}
-			ui.Column().Style(style.Margin(geometry.TextTop, geometry.TextRight, 0, geometry.TextInset), style.Padding(mobileclient.ComposerEditorPadding, 4), style.Height(geometry.EditorHeight)).Children(func() {
+			var editorEl ui.Element
+			ui.Column().Style(
+				style.Padding(mobileclient.ComposerEditorPadding, 4),
+				style.Dynamic(func() style.Attr {
+					g := layoutMemo.Get()
+					return style.Of(
+						style.Margin(g.TextTop, g.TextRight, 0, g.TextInset),
+						style.Height(g.EditorHeight),
+					)
+				}),
+				style.Opacity(func() float32 {
+					sendTick.Get()
+					sig.composerRev.Get()
+					if send.hidingPlaceholder() && editor.Doc.Text().Len() == 0 && !editor.Doc.Composing() {
+						return 0
+					}
+					return 1
+				}),
+			).Children(func() {
 				title := "消息"
 				if right {
 					title = "右侧会话草稿"
 				}
-				editor.field(a, parent, title, placeholder, waitingForSession, 0, func(steer bool) {
-					if queueEdit.ID != "" && !steer {
+				editorEl = editor.field(a, parent, title, placeholder, waitingForSession, 0, func(steer bool) {
+					if a.model.ActiveQueueEdit(sid).ID != "" && !steer {
 						saveQueue()
 					} else {
 						submit(steer)
 					}
 				})
 			})
-			ui.Row().Style(style.Position(style.Absolute), style.Left(mobileclient.ComposerControlInset), style.Right(mobileclient.ComposerControlInset), style.Top(geometry.ControlsY), style.Height(mobileTapSize()), style.Align(style.Center), style.Gap(mobileclient.ComposerControlGap)).PassThrough(true).Children(func() {
-				attachmentSize := float32(17)
-				if home {
-					attachmentSize = 12
+			ui.Watch(sig.composerRev.Get, func(_, _ uint64) {
+				if editor.focusRequested && !waitingForSession && editorEl != (ui.Element{}) {
+					editorEl.Focus(ui.FocusOptions{PreventScroll: true})
+					editor.focusRequested = false
 				}
-				attachmentTitle := "添加附件"
-				if right {
-					attachmentTitle = "添加右侧附件"
-				}
-				a.composerAttachmentMenu(parent, editor, attachmentTitle, attachmentSize).Disabled(waitingForSession).DimDisabled(false)
-				controlsInert := waitingForSession || geometry.ControlsOpacity < 1
-				row := ui.Row().Key("run-controls").Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(mobileclient.ComposerControlGap), style.Opacity(geometry.ControlsOpacity)).
-					PassThrough(true).IgnoreInput(controlsInert).AccessHidden(controlsInert)
-				row.Children(func() {
-					a.runControls(parent, editor, ready, config, modelUnavailable, home, right)
-				})
-				switch {
-				case queueEdit.ID != "":
-					action("取消", func() { m.CancelQueueEdit(sid); a.save() }).KeepFocus().Disabled(queue.busy)
-					sendButton("保存待发消息", checkSymbol, home, !canSaveQueue(), saveQueue).Key("composer-action").KeepFocus()
-				case !active && mobileCompactCommand(m.Drafts[key]):
-					title := "执行压缩命令"
-					if right {
-						title = "执行右侧压缩命令"
+			})
+			ui.Row().Style(
+				style.Position(style.Absolute),
+				style.Left(mobileclient.ComposerControlInset),
+				style.Right(mobileclient.ComposerControlInset),
+				style.Top(func() style.Length { return style.Px(layoutMemo.Get().ControlsY) }),
+				style.Height(mobileTapSize()),
+				style.Align(style.Center),
+				style.Gap(mobileclient.ComposerControlGap),
+			).PassThrough(true).Children(func() {
+				ui.Dynamic(func() {
+					sig.composerRev.Get()
+					sig.queueRev.Get()
+					sig.requestsRev.Get()
+					sig.mentionRev.Get()
+					sig.devicesRev.Get()
+					sig.detailRev.Get()
+					sig.overlayRev.Get()
+					sig.appearanceSig.Get()
+					a.transcriptRev(sid).Get()
+					sendTick.Get()
+					st := readState()
+					m := st.m
+					curSession := st.session
+					attachmentSize := float32(17)
+					if home {
+						attachmentSize = 12
 					}
-					sendButton(title, sendSymbol, home, !canSubmit(), func() { submit(false) }).Key("composer-action")
-				case (sending || !home && !active && !stopping && editor.sendScroll.awaitingTurn || firstPending && !firstUncertain) && connected:
-					title := "正在发送"
+					attachmentTitle := "添加附件"
 					if right {
-						title = "正在发送右侧消息"
+						attachmentTitle = "添加右侧附件"
 					}
-					sendButton(title, nil, home, true, nil).Key("composer-action")
-				case active && !stopping && (saveFailed || session.ContextChanged || runtimeBlocked && !canSteer() ||
-					!m.HasDraftContent(key) || session.Status == domain.ExecutionStarting && m.HasPendingInputForSession(sid)):
-					title := "停止"
-					if right {
-						title = "停止右侧回复"
-					}
-					sendButton(title, stopSymbol, home, !canStop, stopTurn).Key("composer-action")
-				case active && !stopping && (canStop || ready.Capabilities.Steer):
-					title := "发送选项"
-					if right {
-						title = "右侧发送选项"
-					}
-					isCompact := mobileCompactCommand(m.Drafts[key])
-					canQueueDraft := canSubmit() && !isCompact
-					sendButton(title, sendSymbol, home, !canQueueDraft && !canSteer() && !canStop, nil).Key("composer-action").Menu(func(menu *ui.Menu) {
-						if ready.Capabilities.Steer {
-							menu.Item("立即介入").Disabled(!canSteer()).OnClick(func() {
-								submit(true)
-							})
-						}
-						queueItem := menu.Item("加入队列").Disabled(!canQueueDraft).OnClick(func() {
-							submit(false)
-						})
-						if isCompact {
-							queueItem.Subtitle("等待当前轮完成后再执行 /compact")
-						}
-						menu.Item("停止当前").Disabled(!canStop).OnClick(func() {
-							stopTurn()
-						})
+					a.composerAttachmentMenu(parent, editor, attachmentTitle, attachmentSize).Disabled(waitingForSession).DimDisabled(false)
+					controlsOpacity := func() float32 { return geometryMemo.Get().ControlsOpacity }
+					controlsInert := func() bool { return waitingForSession || geometryMemo.Get().ControlsOpacity < 1 }
+					row := ui.Row().Key("run-controls").Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(mobileclient.ComposerControlGap), style.Opacity(controlsOpacity)).
+						PassThrough(true).IgnoreInput(controlsInert).AccessHidden(controlsInert)
+					row.Children(func() {
+						a.runControls(parent, editor, st.ready, st.config, st.modelUnavailable, home, right)
 					})
-				default:
-					title := "发送"
-					if right {
-						title = "发送右侧消息"
-					}
-					if active && (!stopping || m.HasDraftContent(key)) || session.Goal.Active() || len(m.Details[sid].Queue.Items) > 0 {
-						title = "加入待发队列"
+					canSubmit := canSubmitFor(st)
+					canStop := canStopFor(st)
+					canSteer := canSteerFor(st)
+					canSaveQueue := canSaveQueueFor(st)
+					switch {
+					case st.queueEdit.ID != "":
+						action("取消", func() { m.CancelQueueEdit(sid); a.save() }).KeepFocus().Disabled(st.queue.busy)
+						sendButton("保存待发消息", checkSymbol, home, !canSaveQueue, saveQueue).Key("composer-action").KeepFocus()
+					case !st.active && mobileCompactCommand(m.Drafts[key]):
+						title := "执行压缩命令"
 						if right {
-							title = "加入右侧待发队列"
+							title = "执行右侧压缩命令"
 						}
+						sendButton(title, sendSymbol, home, !canSubmit, func() { submit(false) }).Key("composer-action")
+					case (st.sending || !home && !st.active && !st.stopping && editor.sendScroll.awaitingTurn || st.firstPending && !st.firstUncertain) && st.connected:
+						title := "正在发送"
+						if right {
+							title = "正在发送右侧消息"
+						}
+						sendButton(title, nil, home, true, nil).Key("composer-action")
+					case st.active && !st.stopping && (st.saveFailed || curSession.ContextChanged || st.runtimeBlocked && !canSteer ||
+						!m.HasDraftContent(key) || curSession.Status == domain.ExecutionStarting && m.HasPendingInputForSession(sid)):
+						title := "停止"
+						if right {
+							title = "停止右侧回复"
+						}
+						sendButton(title, stopSymbol, home, !canStop, stopTurn).Key("composer-action")
+					case st.active && !st.stopping && (canStop || st.ready.Capabilities.Steer):
+						title := "发送选项"
+						if right {
+							title = "右侧发送选项"
+						}
+						isCompact := mobileCompactCommand(m.Drafts[key])
+						canQueueDraft := canSubmit && !isCompact
+						sendButton(title, sendSymbol, home, !canQueueDraft && !canSteer && !canStop, nil).Key("composer-action").Menu(func(menu *ui.Menu) {
+							if st.ready.Capabilities.Steer {
+								menu.Item("立即介入").Disabled(!canSteer).OnClick(func() {
+									submit(true)
+								})
+							}
+							queueItem := menu.Item("加入队列").Disabled(!canQueueDraft).OnClick(func() {
+								submit(false)
+							})
+							if isCompact {
+								queueItem.Subtitle("等待当前轮完成后再执行 /compact")
+							}
+							menu.Item("停止当前").Disabled(!canStop).OnClick(func() {
+								stopTurn()
+							})
+						})
+					default:
+						title := "发送"
+						if right {
+							title = "发送右侧消息"
+						}
+						if st.active && (!st.stopping || m.HasDraftContent(key)) || curSession.Goal.Active() || len(m.Details[sid].Queue.Items) > 0 {
+							title = "加入待发队列"
+							if right {
+								title = "加入右侧待发队列"
+							}
+						}
+						awaitingCompaction := st.compact.phase == mobileCompactionSending && !st.active
+						sendButton(title, sendSymbol, home, !canSubmit || awaitingCompaction, func() { submit(false) }).Key("composer-action")
 					}
-					awaitingCompaction := compact.phase == mobileCompactionSending && !active
-					sendButton(title, sendSymbol, home, !canSubmit() || awaitingCompaction, func() { submit(false) }).Key("composer-action")
-				}
+				})
 			})
 		})
 	})

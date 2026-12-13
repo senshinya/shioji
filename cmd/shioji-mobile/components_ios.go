@@ -258,13 +258,13 @@ func mobilePullToRefresh(scroll ui.Element, loading func() bool, onRefresh func(
 		if now.Before(until) {
 			cancel = c.After(until.Sub(now), func() {
 				cancel = nil
-				if loading == nil || !loading() {
+				if loading == nil || !ui.Untrack(loading) {
 					refreshing.Set(false)
 				}
 			})
 			return
 		}
-		if loading == nil || !loading() {
+		if loading == nil || !ui.Untrack(loading) {
 			refreshing.Set(false)
 		}
 	}

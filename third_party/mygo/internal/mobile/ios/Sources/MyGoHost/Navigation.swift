@@ -309,7 +309,9 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
         }()
         let c = controller(w)
         c.title = title
-        c.hidesBottomBarWhenPushed = hideTabs
+        if hideTabs {
+            c.hidesBottomBarWhenPushed = true
+        }
         // Pushed windows take the bar's small title, as Settings' pages.
         c.navigationItem.largeTitleDisplayMode = .never
         // Above the window it is pushed over, as it was pushed from it: above
