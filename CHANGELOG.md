@@ -5,6 +5,23 @@
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-13
+
+[源码](https://github.com/senshinya/shioji/tree/v0.22.1) · [与上一正式版 v0.22.0 比较](https://github.com/senshinya/shioji/compare/v0.22.0...v0.22.1)
+
+### Changed
+
+- iPhone、iPad 和 Android 统一使用浮动导航栏，切换标签时选中标记平滑移动。单栏会话列表只在按下时高亮，分栏侧栏保留当前会话的选中状态。
+- 工具调用次数和运行时长变化时，只有发生变化的数字滚动。对话链接沿用正文颜色并保留下划线。
+
+### Fixed
+
+- 修复通过 Shioji 打开 Artideck 1.151.1 验收页时，脚本和样式被拒绝加载、页面只显示空白背景的问题。
+- 修复 macOS 收到工具内容时已显示的回复重新播放、离开会话后引用和复制工具栏仍停留在屏幕上的问题。
+- 修复移动端首次发送动画重复播放、运行状态动画中断，以及图片缩略图加载完成后未及时显示的问题。
+
+GitHub Release 提供已签名并公证的 Apple Silicon macOS 安装包。已安装用户可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone 和 iPad 通过 TestFlight 内部测试分发，构建号为 93。Android 本次仅提供源码。本版无需更新执行服务，沿用协议 2.75 和 schema 19。
+
 ## [0.22.0] - 2026-12-13
 
 [源码](https://github.com/senshinya/shioji/tree/v0.22.0) · [与上一正式版 v0.21.2 比较](https://github.com/senshinya/shioji/compare/v0.21.2...v0.22.0)
@@ -1468,7 +1485,8 @@ GitHub Release 提供适用于 Apple Silicon 的 macOS 安装包。已安装支�
 - 新增独立执行 worker 和 Tailnet 网络服务；退出 App 不停止设备端执行或网络连接，运行中状态不明时保留人工核对入口。
 - 提供 Developer ID 签名、经 Apple 公证并附带公证票据的 DMG，以及 SHA-256 校验文件。
 
-[Unreleased]: https://github.com/senshinya/shioji/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/senshinya/shioji/compare/v0.22.1...HEAD
+[0.22.1]: https://github.com/senshinya/shioji/compare/v0.22.0...v0.22.1
 [0.3.2]: https://github.com/senshinya/shioji/compare/v0.3.0...v0.3.2
 [0.3.0]: https://github.com/senshinya/shioji/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/senshinya/shioji/compare/v0.1.2...v0.2.0
