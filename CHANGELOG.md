@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-13
+
+[源码](https://github.com/senshinya/shioji/tree/v0.22.0) · [与上一正式版 v0.21.2 比较](https://github.com/senshinya/shioji/compare/v0.21.2...v0.22.0)
+
+### Added
+
+- 新增 Android 手机和平板控制端源码，支持从手机单栏切换到平板分栏、收起会话侧栏、使用系统选择器添加附件和查看 Mermaid 图表。当前可在 Android 11 及以上的 ARM64 设备上自行构建体验。
+
+### Changed
+
+- iPhone、iPad 和 Android 的主导航只显示当前标签的文字，其他标签保留图标，为会话、设备和设置留出更多空间。
+- 改善长会话中的滚动、发送和追加消息动画，以及 macOS 侧栏和运行状态指示器的过渡。
+
+### Fixed
+
+- 修复移动端新建会话时草稿界面卡住和工作区选择器异常的问题。
+- 修复流式回复结束时内容跳动、macOS 选区引用位置偏移和浮层点击穿透的问题。
+- 修复 macOS 对话中的媒体链接，支持在浏览器打开本地 HTML 文件和复制链接地址。
+
+GitHub Release 提供已签名并公证的 Apple Silicon macOS 安装包。已安装用户可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone 和 iPad 通过 TestFlight 内部测试分发，构建号为 92。Android 本次仅提供源码，不分发调试签名包。本版无需更新执行服务，沿用协议 2.75 和 schema 19。
+
 ## [0.21.2] - 2026-12-13
 
 [源码](https://github.com/senshinya/shioji/tree/v0.21.2) · [与上一正式版 v0.21.1 比较](https://github.com/senshinya/shioji/compare/v0.21.1...v0.21.2)
