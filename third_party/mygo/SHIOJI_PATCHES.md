@@ -6,6 +6,11 @@ Markdown's optional `RevealContinuation` carries the visible prefix, timing and
 pending per-character fades between mounts of one native conversation row.
 The caller scopes it to the lifetime of the source message.
 
+On iOS, pages using `NewEphemeralSession` share a nonpersistent WebKit
+data store only within that live session. Artideck cards use separate
+sessions for their loopback cookies. Named stores, proxy customization
+and direct cookie management remain unsupported on mobile.
+
 Client settings additionally use `ui.Context.ReduceMotion` to request less
 motion for the current frame, including native scrolling and Markdown. It
 preserves the desktop preference and cannot disable system Reduce Motion.

@@ -116,6 +116,9 @@ func (b *Backend) makeWindow(opts *platform.WindowOptions, h platform.WindowHand
 		NoBackgroundThrottling: opts.NoBackgroundThrottling, ScrollToContainer: opts.ScrollToContainer,
 		ViewType: viewType, ViewArgs: viewArgs,
 	}
+	if opts.DataStore != nil {
+		c.EphemeralStore = int(opts.DataStore.(ephemeralStore))
+	}
 	if parent != nil {
 		c.Parent = parent.id
 		parent.children = append(parent.children, w)

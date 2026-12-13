@@ -217,6 +217,7 @@ class CreateWindowCall(
     @JvmField var parent: Long = 0L,
     @JvmField var viewType: String = "",
     @JvmField var viewArgs: String = "",
+    @JvmField var ephemeralStore: Long = 0L,
 ) {
     constructor(r: WireReader) : this() {
         id = r.int()
@@ -238,6 +239,7 @@ class CreateWindowCall(
         parent = r.int()
         viewType = r.string()
         viewArgs = r.string()
+        ephemeralStore = r.int()
     }
 }
 

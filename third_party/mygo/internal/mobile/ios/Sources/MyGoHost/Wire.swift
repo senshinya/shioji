@@ -198,6 +198,7 @@ public struct CreateWindowCall {
     public var parent: Int = 0
     public var viewType: String = ""
     public var viewArgs: String = ""
+    public var ephemeralStore: Int = 0
     public init() {}
     init(_ r: inout WireReader) {
         id = r.int()
@@ -219,6 +220,7 @@ public struct CreateWindowCall {
         parent = r.int()
         viewType = r.string()
         viewArgs = r.string()
+        ephemeralStore = r.int()
     }
 }
 

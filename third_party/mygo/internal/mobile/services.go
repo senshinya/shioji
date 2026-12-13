@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo/internal/mobile/wire"
@@ -15,6 +16,20 @@ import (
 type appController struct {
 	unsupported.App
 	b *Backend
+}
+
+// The iOS host keeps the nonpersistent store alive through its web views.
+// A new attachment after the last page closes gets a fresh ID.
+type ephemeralStore int
+
+func (ephemeralStore) Close() {}
+
+func (a appController) NewDataStore(opts platform.DataStoreOptions) (platform.DataStore, error) {
+	if runtime.GOOS != "ios" || !opts.Ephemeral || opts.Proxy != nil {
+		return a.App.NewDataStore(opts)
+	}
+	a.b.nextID++
+	return ephemeralStore(a.b.nextID), nil
 }
 
 func (a appController) IsActive() bool { return a.b.front() != nil }

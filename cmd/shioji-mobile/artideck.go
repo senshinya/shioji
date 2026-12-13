@@ -1505,7 +1505,7 @@ func (a *mobileApp) openArtideckPreviewBoard(board string) bool {
 	st.listWorkspace = ws.ID
 	st.previewURL = strings.TrimSpace(os.Getenv("SHIOJI_ARTIDECK_PREVIEW_URL"))
 	if st.previewURL == "" {
-		st.previewURL = "data:text/html;charset=utf-8," + strings.ReplaceAll(mobileArtideckDemoHTML, " ", "%20")
+		st.previewURL = "data:text/html;charset=utf-8;base64," + base64.StdEncoding.EncodeToString([]byte(mobileArtideckDemoHTML))
 	}
 
 	st.items = []protocol.ArtideckArtifact{
@@ -1598,4 +1598,4 @@ func (a *mobileApp) openArtideckPreviewBoard(board string) bool {
 	return true
 }
 
-const mobileArtideckDemoHTML = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:20px;font-family:-apple-system,sans-serif;background:#fff;color:#1c1c1c}@media(prefers-color-scheme:dark){body{background:#111113;color:#e9e9e9}.card{background:#1c1c1f;border-color:#2e2e32}}.card{border:1px solid #e3e3e3;border-radius:12px;padding:16px;margin-bottom:12px;background:#f7f7f8}.tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:#eef7f1;color:#166534;margin-bottom:8px}h2{margin:0 0 8px;font-size:17px}p{margin:0;font-size:14px;line-height:1.5;opacity:.8}</style></head><body><div class="tag">127.0.0.1 安全隧道 · 免上云</div><div class="card"><h2>方案 A · 画廊封面卡（已选定）</h2><p>顶部全宽 16:7 封面图 + 极简 2 行底栏，评论与提交直接经目标 Mac Worker 唤醒会话。</p></div><div class="card"><h2>方案 B · 极简横条名片</h2><p>单行低占位预览，适合超长对话流。</p></div></body></html>`
+const mobileArtideckDemoHTML = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:20px;font-family:-apple-system,sans-serif;background:#fff;color:#1c1c1c}.card{border:1px solid #e3e3e3;border-radius:12px;padding:16px;margin-bottom:12px;background:#f7f7f8}.tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:#eef7f1;color:#166534;margin-bottom:8px}h2{margin:0 0 8px;font-size:17px}p{margin:0;font-size:14px;line-height:1.5;opacity:.8}@media(prefers-color-scheme:dark){body{background:#111113;color:#e9e9e9}.card{background:#1c1c1f;border-color:#2e2e32}}</style></head><body><div class="tag">127.0.0.1 安全隧道 · 免上云</div><div class="card"><h2>方案 A · 画廊封面卡（已选定）</h2><p>顶部全宽 16:7 封面图 + 极简 2 行底栏，评论与提交直接经目标 Mac Worker 唤醒会话。</p></div><div class="card"><h2>方案 B · 极简横条名片</h2><p>单行低占位预览，适合超长对话流。</p></div></body></html>`

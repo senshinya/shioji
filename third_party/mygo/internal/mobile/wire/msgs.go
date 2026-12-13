@@ -357,6 +357,7 @@ type CreateWindow struct {
 	Parent                 int
 	ViewType               string
 	ViewArgs               string
+	EphemeralStore         int
 }
 
 func (m *CreateWindow) Encode(w *Writer) {
@@ -380,6 +381,7 @@ func (m *CreateWindow) Encode(w *Writer) {
 	w.Int(m.Parent)
 	w.String(m.ViewType)
 	w.String(m.ViewArgs)
+	w.Int(m.EphemeralStore)
 }
 
 // Wait reports whether the caller waits for the host to run it.

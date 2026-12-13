@@ -6,6 +6,7 @@ import WebKit
 
 final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
     let webView: WKWebView
+    private let ephemeralStore: Int
     private let messages = MessageHandler()
     private var observers: [NSKeyValueObservation] = []
     /// The load the app started, which the app is not asked about
@@ -17,6 +18,14 @@ final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
 
     init(id: Int, _ c: CreateWindowCall) {
         let config = WKWebViewConfiguration()
+        ephemeralStore = c.ephemeralStore
+        if c.ephemeralStore != 0 {
+            // Share only with live pages of the same session. The last page
+            // releases the store without a separate host-side registry.
+            let peer = Host.shared.windows.values.lazy.compactMap { $0 as? WebWindow }
+                .first { $0.ephemeralStore == c.ephemeralStore }
+            config.websiteDataStore = peer?.webView.configuration.websiteDataStore ?? .nonPersistent()
+        }
         config.allowsInlineMediaPlayback = true
         if c.autoplay { config.mediaTypesRequiringUserActionForPlayback = [] }
         if !c.userAgentSuffix.isEmpty { config.applicationNameForUserAgent = c.userAgentSuffix }
