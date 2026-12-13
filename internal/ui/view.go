@@ -173,7 +173,7 @@ type View struct {
 	sideChats                                                                                                       map[string]*sideChatDrawerState
 	pendingSideChatFork                                                                                             *sideChatForkPrefill
 	migrationModal                                                                                                  *sessionMigrationModalState
-	currentTranscriptRow                                                                                            int
+	currentTranscriptRow                                                                                            n.ListRow
 	activityMarkdown                                                                                                markdown.Options
 	secretAnswers                                                                                                   map[string]string
 	secretBindings                                                                                                  map[string]*editBinding
@@ -1751,7 +1751,13 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 			return [3]uint64{sig.composerRev.Get(), sig.queueRev.Get(), uint64(len(sid))}
 		}, func(_, _ [3]uint64) {
 			k := curDraftKey()
+			departed := binding.departed
 			binding = v.composerDocument(k)
+			if binding.departed != "" && binding.departed != departed {
+				// The transcript can anchor before the editor clears. Apply
+				// the empty height in this batch, even with motion disabled.
+				composerHeightRev.Set(composerHeightRev.Peek() + 1)
+			}
 		})
 
 		editID := m.ActiveQueueEdit(m.SessionID).ID
@@ -3052,7 +3058,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			rowHash := make(map[string]uint64, historyEndRow+1)
 			for i := range items {
 				rk := rowKeyFor(i)
-				items[i] = transcriptListItem{key: rk, idx: i}
+				items[i] = transcriptListItem{key: rk}
 				rowByKey[rk] = i
 				rowHash[rk] = v.hashTranscriptRow(sid, i, rows, detail, turns, hasNewer, historyEndRow)
 			}
@@ -3096,7 +3102,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			return snapMemo.Get().items
 		}
 
-		history := n.List(listItemsFn, func(it transcriptListItem) string { return it.key }, func(it transcriptListItem, _ n.ListRow) {
+		history := n.List(listItemsFn, func(it transcriptListItem) string { return it.key }, func(it transcriptListItem, listRow n.ListRow) {
 			rk := it.key
 			n.OnCleanup(func() {
 				delete(rowBounds, rk)
@@ -3165,28 +3171,14 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 					prev := rows[row-2]
 					if prev.toolStatus && v.outgoingSteerTool(prev.toolParent) != nil && prev.toolParent != v.runningGroup {
 						if h := v.outgoingSteerTool(prev.toolParent); h != nil {
-							pSig := n.NewSignal(h.fraction(c.Now()))
-							if pSig.Peek() < 1 {
-								n.OnFrame(func(f n.Frame) bool {
-									p := h.fraction(f.Now)
-									pSig.Set(p)
-									return p < 1
-								})
-							}
-							n.Column().Style(style.Height(func() style.Length { return style.Px((32 - 8) * pSig.Get()) }))
+							p := h.bindFraction()
+							n.Column().Style(style.Height(func() style.Length { return style.Px((32 - 8) * p()) }))
 							return
 						}
 					} else if prev.toolTitle {
 						if h := v.steerFooterTransition(); h != nil && h.tool != nil && h.tool.inline && h.tool.group == prev.group {
-							pSig := n.NewSignal(h.fraction(c.Now()))
-							if pSig.Peek() < 1 {
-								n.OnFrame(func(f n.Frame) bool {
-									p := h.fraction(f.Now)
-									pSig.Set(p)
-									return p < 1
-								})
-							}
-							n.Column().Style(style.Height(func() style.Length { return style.Px((32 - 4) - 4*pSig.Get()) }))
+							p := h.bindFraction()
+							n.Column().Style(style.Height(func() style.Length { return style.Px((32 - 4) - 4*p()) }))
 							return
 						}
 					}
@@ -3195,7 +3187,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				return
 			}
 
-			v.currentTranscriptRow = row
+			v.currentTranscriptRow = listRow
 			i := entry.end
 			item := entry.item
 			bottom := float32(8)
@@ -3392,8 +3384,19 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				}
 				if motion := v.motionForInput(entry.footerAfter); entry.footerAfter != "" && motion != nil && motion.afterToolFooter && motion.phase == sentAnimating &&
 					entry.replyBefore == nil && turns[entry.footer].Status.Active() && !v.reduceMotion {
-					elapsed := c.Now().Sub(motion.started) - motion.animation().Duration
-					contentAttrs = append(contentAttrs, style.Opacity(n.EaseOut(min(1, max(0, float32(elapsed)/float32(60*time.Millisecond))))))
+					landed := motion.started.Add(motion.animation().Duration)
+					fade := func(now time.Time) float32 {
+						return n.EaseOut(min(1, max(0, float32(now.Sub(landed))/float32(sentFooterFadeDuration))))
+					}
+					alpha := n.NewSignal(fade(c.Now()))
+					if alpha.Peek() < 1 {
+						n.OnFrame(func(f n.Frame) bool {
+							a := fade(f.Now)
+							alpha.Set(a)
+							return a < 1
+						})
+						contentAttrs = append(contentAttrs, n.LiveOpacity(alpha.Get))
+					}
 				}
 
 				content := n.Column().Style(contentAttrs...).Selectable()
@@ -3768,13 +3771,13 @@ func (v *View) itemWithTitle(t *n.Theme, item domain.Item, titleInfo *conversati
 			hasBody := commandHasBodyText(item, display)
 			openSig := v.disclosureOpenSig(key, hasBody && !v.Model.Collapsed[key])
 			heading := v.activityHeadingReactive(t, item, openSig, hasBody, titleInfo)
-			rowIdx := v.currentTranscriptRow
+			listRow := v.currentTranscriptRow
 			heading.OnClick(func() {
 				if !hasBody {
 					return
 				}
 				if list := v.lists[v.Model.SessionID]; len(item.Parts)+len(item.Files) > 0 && list != nil && list.el != nil {
-					list.KeepRowWithinContent(rowIdx, heading.Bounds().Y-list.el.Bounds().Y)
+					list.KeepRowWithinContent(listRow.Index(), heading.Bounds().Y-list.el.Bounds().Y)
 				}
 				v.Model.Collapsed[key] = !v.Model.Collapsed[key]
 				v.setDisclosureOpen(key, hasBody && !v.Model.Collapsed[key])
@@ -4276,11 +4279,10 @@ func (v *View) replyBeforeInputFooter(t *n.Theme, turn domain.Turn, boundary *re
 	frame := n.Column().Key("reply-footer").Label("回复信息").Style(style.Width(style.Fill), style.MinHeight(24), style.Overflow(style.Clip))
 	handoff := v.steerFooterTransition()
 	if handoff != nil && handoff.input == boundary.inputID && handoff.tool != nil && handoff.tool.inline {
-		p := handoff.fraction(c.Now())
-		height := 24 * p
-		frame.Style(style.MinHeight(0), style.Height(height)).Children(func() {
+		p := handoff.bindFraction()
+		frame.Style(style.MinHeight(0), style.Height(func() style.Length { return style.Px(24 * p()) })).Children(func() {
 			n.Column().Key("natural-content").Style(style.Width(style.Fill), style.NoShrink(true), style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0)).Children(func() {
-				replyFooterRow("reply-before-input").Style(style.Opacity(p)).IgnoreInput(true).Children(func() {
+				replyFooterRow("reply-before-input").Style(n.LiveOpacity(p)).IgnoreInput(true).Children(func() {
 					v.replyFooterSummary(t, turn, boundary, "")
 				})
 			})
@@ -4291,29 +4293,22 @@ func (v *View) replyBeforeInputFooter(t *n.Theme, turn domain.Turn, boundary *re
 		row := replyFooterRow("reply-before-input")
 		if h := v.steerFooterTransition(); h != nil && h.input == boundary.inputID {
 			if tool := h.tool; tool != nil {
-				p := h.fraction(c.Now())
-				row.Style(style.Opacity(p)).IgnoreInput(true)
+				p := h.bindFraction()
+				row.Style(n.LiveOpacity(p)).IgnoreInput(true)
 				if !tool.inline {
-					n.Column().Key("outgoing-tool-progress").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Opacity(1-p)).IgnoreInput(true).Children(func() {
+					n.Column().Key("outgoing-tool-progress").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), n.LiveOpacity(func() float32 { return 1 - p() })).IgnoreInput(true).Children(func() {
 						v.toolProgressLine(t, tool.label, tool.elapsed, tool.shimmerAt, 1)
 					})
 				}
 			} else if !v.reduceMotion {
-				pSig := n.NewSignal(h.fraction(c.Now()))
-				if pSig.Peek() < 1 {
-					n.OnFrame(func(f n.Frame) bool {
-						p := h.fraction(f.Now)
-						pSig.Set(p)
-						return p < 1
-					})
-				}
-				row.Style(n.LiveOpacity(pSig.Get)).IgnoreInput(true)
+				p := h.bindFraction()
+				row.Style(n.LiveOpacity(p)).IgnoreInput(true)
 				n.Column().Key("outgoing-running-footer").Style(
 					style.Position(style.Absolute),
 					style.Top(0),
 					style.Left(0),
 					style.Right(0),
-					n.LiveOpacity(func() float32 { return 1 - pSig.Get() }),
+					n.LiveOpacity(func() float32 { return 1 - p() }),
 				).IgnoreInput(true).Children(func() {
 					replyFooterRow("outgoing-running").Children(func() {
 						font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}

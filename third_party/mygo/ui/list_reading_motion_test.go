@@ -237,3 +237,41 @@ func TestDownwardScrollDuringAnimatedEndGlideKeepsFollowing(t *testing.T) {
 		t.Fatalf("animated end glide did not settle after downward scroll: atEnd=%t following=%t", list.AtEnd(), list.FollowingEnd())
 	}
 }
+
+func TestEndGlideIgnoresChangesInUnmeasuredPrefix(t *testing.T) {
+	items := NewSignalFunc(intRange(1000), nil)
+	footer := NewSignal(float32(0))
+	var list *ListElement[int, int]
+	tt := NewTester(func() {
+		list = List(items, func(i int) int { return i }, func(i int, _ ListRow) {
+			switch i {
+			case 1000:
+				Column().Style(style.Height(100))
+				Column().Style(style.Height(func() style.Length { return style.Px(footer.Get()) }))
+			case 1001:
+				Column().Style(style.Height(0))
+			default:
+				Text(fmt.Sprint("row-", i)).Style(style.Height(40))
+			}
+		}).Style(style.Width(style.Fill), style.Height(style.Fill)).FollowEnd()
+	}, 400, 400)
+	prev, ok := tt.Find("row-999")
+	if !ok {
+		t.Fatal("missing initial marker")
+	}
+	items.Set(intRange(1002))
+	list.ScrollToEnd(Animation{Duration: 320 * time.Millisecond, Ease: Linear})
+	tt.Frame()
+	for i := range 24 {
+		footer.Set(float32(min(i+1, 8) * 4))
+		tt.Frame()
+		cur, ok := tt.Find("row-999")
+		if !ok || cur.Y > prev.Y+0.5 || cur.Y < prev.Y-14 {
+			t.Fatalf("frame %d: changing footer displaced the visible row: %v -> %v", i, prev, cur)
+		}
+		prev = cur
+	}
+	if !list.AtEnd() || math.Abs(float64(prev.Y-228)) > .5 {
+		t.Fatalf("incorrect end position: %v", prev)
+	}
+}

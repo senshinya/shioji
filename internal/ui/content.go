@@ -250,12 +250,12 @@ func (v *View) activityItemWithTitle(t *n.Theme, item domain.Item, titleInfo *co
 	openSig := v.disclosureOpenSig(key, hasBody && !collapsed)
 	button := v.activityHeadingReactive(t, item, openSig, hasBody, titleInfo)
 	if hasBody {
-		rowIdx := v.currentTranscriptRow
+		listRow := v.currentTranscriptRow
 		anchor := len(transcriptAnchor) == 0 || transcriptAnchor[0]
 		sid := v.Model.SessionID
 		button.OnClick(func() {
 			if list := v.lists[sid]; list != nil && list.el != nil && anchor {
-				list.KeepRowWithinContent(rowIdx, button.Bounds().Y-list.el.Bounds().Y)
+				list.KeepRowWithinContent(listRow.Index(), button.Bounds().Y-list.el.Bounds().Y)
 			}
 			v.Model.Collapsed[key] = !v.activityCollapsed(key)
 			v.setDisclosureOpen(key, !v.activityCollapsed(key))
@@ -810,12 +810,12 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 		})
 	})
 	if !liveStatus && hasBody {
-		rowIdx := v.currentTranscriptRow
+		listRow := v.currentTranscriptRow
 		anchor := len(transcriptAnchor) == 0 || transcriptAnchor[0]
 		sid := v.Model.SessionID
 		button.OnClick(func() {
 			if list := v.lists[sid]; list != nil && list.el != nil && anchor {
-				list.KeepRowWithinContent(rowIdx, button.Bounds().Y-list.el.Bounds().Y)
+				list.KeepRowWithinContent(listRow.Index(), button.Bounds().Y-list.el.Bounds().Y)
 			}
 			if streaming {
 				entry.collapsedByUser = !entry.collapsedByUser

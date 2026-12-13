@@ -558,9 +558,10 @@ func (v *View) delegationReportDisclosure(t *n.Theme, item domain.Item, wakesPar
 				})
 			})
 		})
+		listRow := v.currentTranscriptRow
 		heading.OnClick(func() {
 			if list := v.lists[v.Model.SessionID]; list != nil && list.el != nil && !list.FollowingEnd() && (len(transcriptAnchor) == 0 || transcriptAnchor[0]) {
-				list.KeepRowWithinContent(v.currentTranscriptRow, heading.Bounds().Y-list.el.Bounds().Y)
+				list.KeepRowWithinContent(listRow.Index(), heading.Bounds().Y-list.el.Bounds().Y)
 			}
 			next := !collapsedSig.Peek()
 			collapsedSig.Set(next)

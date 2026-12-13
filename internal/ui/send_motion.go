@@ -21,6 +21,7 @@ var steerSpaceEase = n.CubicBezier(.42, 0, .58, 1)
 
 const sentScrollDuration = 480 * time.Millisecond
 const sentFadeDuration = 300 * time.Millisecond
+const sentFooterFadeDuration = 60 * time.Millisecond
 
 // A send owns one ephemeral transition. Its input identity comes from the
 // accepted operation, so history, remote-client sends and navigation cannot
@@ -103,7 +104,7 @@ func (v *View) syncSendMotion() {
 		v.sent = nil
 		return
 	}
-	if s.phase == sentAnimating && v.frameTime.Sub(s.started) >= s.animation().Duration+60*time.Millisecond {
+	if s.phase == sentAnimating && v.frameTime.Sub(s.started) >= s.animation().Duration+sentFooterFadeDuration {
 		v.sent = nil
 	}
 }
@@ -114,8 +115,8 @@ func (v *View) anchorSentMessage(state *transcriptList, rows []transcriptRow) {
 		if sm == nil || sm.session != v.Model.SessionID || sm.phase == sentAnimating {
 			return
 		}
-		for i, row := range rows {
-			if row.key != sm.input {
+		for i := len(rows) - 1; i >= 0; i-- {
+			if rows[i].key != sm.input {
 				continue
 			}
 			sm.started, sm.phase = c.Now(), sentAnimating
@@ -140,9 +141,15 @@ func (v *View) anchorSentMessage(state *transcriptList, rows []transcriptRow) {
 					state.AnchorRow(i+1, 100, scrollAnim)
 				}
 			}
-			sid := v.Model.SessionID
-			c.After(scrollAnim.Duration+60*time.Millisecond, func() {
-				v.bump(v.transcriptRev(sid))
+			// A first receipt may assign a session during the flight. Wake the
+			// current transcript once, even if reduced motion skipped the scroll.
+			c.After(sm.animation().Duration+sentFooterFadeDuration, func() {
+				if v.sent == sm {
+					v.sent = nil
+				} else if v.Model.SessionID != sm.session {
+					return
+				}
+				v.bump(v.transcriptRev(v.Model.SessionID))
 			})
 			break
 		}
@@ -176,7 +183,7 @@ func (v *View) sentMessagePose(content n.Element, item domain.Item) {
 
 // Keep the sent words visible as they leave the editor. Only their
 // bubble surface emerges; the message itself does not fade in at the top.
-func (v *View) sentMessageBubble(t *n.Theme, bubble n.Element, item domain.Item) {
+func (v *View) sentMessageBubble(bubble n.Element, item domain.Item) {
 	c := n.Current()
 	sm := v.motionForInput(item.ID)
 	if sm == nil || sm.source.W <= 0 || n.Untrack(c.Preferences).ReduceMotion {
@@ -192,7 +199,7 @@ func (v *View) sentMessageBubble(t *n.Theme, bubble n.Element, item domain.Item)
 			})
 		}
 		bubble.Style(s.Background(func() s.Color {
-			return userBubble(t).Alpha(progSig.Get())
+			return colorUserBubble.Alpha(progSig.Get())
 		}))
 	}
 	animation := sm.animation()
@@ -375,7 +382,7 @@ func (v *View) syncHomeSend() {
 		// first input reaches the transcript. Keep that input until it hydrates.
 		return v.devices || v.workspaceEditor != nil || h.session != m.SessionID || h.in.WorkspaceID != m.WorkspaceID ||
 			(m.Resolved[h.in.OperationID] && h.state != domain.OperationConfirmed) ||
-			h.hydrated && (previous.motion == nil || previous.motion.phase == sentAnimating && v.frameTime.Sub(previous.motion.started) >= previous.motion.animation().Duration+60*time.Millisecond)
+			h.hydrated && (previous.motion == nil || previous.motion.phase == sentAnimating && v.frameTime.Sub(previous.motion.started) >= previous.motion.animation().Duration+sentFooterFadeDuration)
 	})
 	h := v.homeSend
 	if h == nil {
@@ -423,18 +430,21 @@ func (v *View) homeSendDetail(detail domain.SessionDetail) domain.SessionDetail 
 }
 
 func (h *homeSendPresentation) projectInput(items []domain.Item) []domain.Item {
+	if h.hydrated {
+		return items
+	}
 	id := "input:" + h.in.OperationID
-	for _, item := range items {
-		if item.ID == id {
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].ID == id {
 			h.hydrated = true
 			return items
 		}
 	}
-	if h.hydrated {
-		return items
-	}
-	item := domain.Item{ID: id, Kind: "user", TurnID: h.turn, Text: h.in.Text, Attachments: h.in.Attachments, Skills: h.in.Skills, ReferencePositions: h.in.ReferencePositions, Status: "dispatching", SentAt: &h.sentAt, Final: true}
-	return append(slices.Clone(items), item)
+	// Reserve the preview slot in the same copy that isolates worker history.
+	projected := make([]domain.Item, len(items)+1)
+	copy(projected, items)
+	projected[len(items)] = domain.Item{ID: id, Kind: "user", TurnID: h.turn, Text: h.in.Text, Attachments: h.in.Attachments, Skills: h.in.Skills, ReferencePositions: h.in.ReferencePositions, Status: "dispatching", SentAt: &h.sentAt, Final: true}
+	return projected
 }
 func (v *View) homeSendRows(rows []transcriptRow) []transcriptRow {
 	h := v.homeSend
@@ -442,14 +452,15 @@ func (v *View) homeSendRows(rows []transcriptRow) []transcriptRow {
 		return rows
 	}
 	key := "home-send-status:" + h.in.OperationID
+	input := "input:" + h.in.OperationID
 	turnID := ""
-	for _, row := range rows {
-		if row.key == "input:"+h.in.OperationID {
-			turnID = row.item.TurnID
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rows[i].key == input {
+			turnID = rows[i].item.TurnID
 			break
 		}
 	}
-	if turnID == "" && len(rows) >= 2 && rows[len(rows)-2].key == "input:"+h.in.OperationID {
+	if turnID == "" && len(rows) >= 2 && rows[len(rows)-2].key == input {
 		sid := v.Model.SessionID
 		if sid == "" {
 			sid = h.session
@@ -483,7 +494,7 @@ func (v *View) homeSendRows(rows []transcriptRow) []transcriptRow {
 	if !v.Model.Connected {
 		label = "等待重新连接"
 	}
-	if len(rows) > 0 && rows[len(rows)-1].key == "input:"+h.in.OperationID {
+	if len(rows) > 0 && rows[len(rows)-1].key == input {
 		rows = append(rows, transcriptRow{key: key, preparing: label, end: -1, opacity: 1})
 	}
 	return rows

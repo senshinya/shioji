@@ -42,6 +42,19 @@ func (h *steerFooterHandoff) fraction(now time.Time) float32 {
 	return n.EaseOut(h.glideFraction(now))
 }
 
+// Sample the same handoff clock even if a virtual row mounts mid-flight.
+func (h *steerFooterHandoff) bindFraction() func() float32 {
+	p := n.NewSignal(h.fraction(n.Current().Now()))
+	if p.Peek() < 1 {
+		n.OnFrame(func(f n.Frame) bool {
+			u := h.fraction(f.Now)
+			p.Set(u)
+			return u < 1
+		})
+	}
+	return p.Get
+}
+
 func (h *steerFooterHandoff) startAt(now time.Time) {
 	if h != nil && h.started.IsZero() {
 		h.started = now

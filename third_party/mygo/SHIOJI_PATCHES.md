@@ -325,6 +325,9 @@ following 1.0-specific adjustments are carried:
   - Pre-measure newly appended tail rows before starting `listAnchorEndPending`
     and viewport rows around `pinStartRow` before `scrollToEndFromRow` so
     estimated heights do not dip or produce negative offsets.
+  - Preserve the requested send anchor when measuring a short prefix.
+  - Track end-glide growth relative to the visible anchor so animated footer
+    heights cannot move the viewport by changing off-screen row estimates.
   - Retain `premeasured` `ListReveal` rows whose `MaxHeight == 0` via `putRow`
     (zero visible clip) rather than dropping and remounting them on the next
     frame.

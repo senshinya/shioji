@@ -365,16 +365,15 @@ func (v *View) hasActiveTranscriptMotion() bool {
 	if v == nil {
 		return false
 	}
-	if len(v.toolMotions) > 0 || len(v.previousSends) > 0 || len(v.queueArrivals) > 0 || v.homeSend != nil {
+	// Sends and steer handoffs animate on their mounted rows and list.
+	// Waiting for a receipt must not keep reprojecting the entire history.
+	if len(v.toolMotions) > 0 || len(v.queueArrivals) > 0 {
 		return true
 	}
-	if a := v.toolArrivals; a != nil && (len(a.motions) > 0 || len(a.morphs) > 0 || len(a.footerHandoffs) > 0 || a.steerFooter != nil || a.toolStop != nil) {
+	if a := v.toolArrivals; a != nil && (len(a.motions) > 0 || len(a.morphs) > 0 || len(a.footerHandoffs) > 0 || a.toolStop != nil) {
 		return true
 	}
 	if v.runningProgress != nil && v.runningProgress.handoff != nil {
-		return true
-	}
-	if v.sent != nil && v.sent.phase == sentAnimating {
 		return true
 	}
 	if v.historyExit != nil && v.historyExit.phase < historyDispatched {
@@ -391,7 +390,12 @@ func (v *View) hasActiveTranscriptMotion() bool {
 // streaming prose deltas handled by streamItemSignals).
 func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, detail domain.SessionDetail, turns map[string]domain.Turn, hasNewer bool, historyEndRow int) uint64 {
 	h := fnv.New64a()
-	writeInt(h, row)
+	// A retiring tool status can shift the lifted bubble by one row.
+	// Its identity and contents stay the same. Actions read ListRow.Index
+	// when invoked so they still anchor the correct message.
+	if row <= 0 || row > len(rows) || rows[row-1].item.Kind != "user" {
+		writeInt(h, row)
+	}
 	if row == 0 {
 		writeBool(h, v.hasHistoryPageControl())
 		if v.historyPage != nil {
@@ -467,9 +471,8 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 	if entry.replyBefore != nil {
 		writeStr(h, entry.replyBefore.inputID)
 		writeStr(h, entry.replyBefore.after)
-		if sf := v.steerFooterTransition(); sf != nil && sf.input == entry.replyBefore.inputID && sf.tool != nil {
-			writeFloat32(h, sf.fraction(v.frameTime))
-		}
+		sf := v.steerFooterTransition()
+		writeBool(h, sf != nil && sf.input == entry.replyBefore.inputID)
 	}
 	writeStr(h, item.ID)
 	writeStr(h, item.Kind)

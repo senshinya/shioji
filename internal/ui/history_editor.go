@@ -218,7 +218,7 @@ func (v *View) historyUserMessage(t *n.Theme, item domain.Item) {
 				}
 			}
 		})
-		rowIndex := v.currentTranscriptRow
+		listRow := v.currentTranscriptRow
 		// Preserve the message anchor unless an expanded editor would fall
 		// behind the independent dock, including after a window resize.
 		if editing {
@@ -233,7 +233,7 @@ func (v *View) historyUserMessage(t *n.Theme, item domain.Item) {
 				limit := max(float32(80), cur.Y-v.dockHeight-32-cur.X)
 				if frame.LayoutBounds().Y > limit {
 					if state := v.lists[m.SessionID]; state != nil {
-						state.ScrollToRow(rowIndex, limit, motionAnimation(280*time.Millisecond))
+						state.ScrollToRow(listRow.Index(), limit, motionAnimation(280*time.Millisecond))
 					}
 				}
 			})
@@ -241,14 +241,14 @@ func (v *View) historyUserMessage(t *n.Theme, item domain.Item) {
 		begin := func(cur domain.Item) {
 			v.beginHistoryEdit(cur)
 			if state := v.lists[m.SessionID]; state != nil {
-				state.KeepRow(rowIndex, frame.LayoutBounds().Y)
+				state.KeepRow(listRow.Index(), frame.LayoutBounds().Y)
 			}
 		}
 		cancel := func() {
 			v.collectBindings()
 			m.CancelHistoryEdit()
 			if state := v.lists[m.SessionID]; state != nil {
-				state.KeepRow(rowIndex, frame.LayoutBounds().Y)
+				state.KeepRow(listRow.Index(), frame.LayoutBounds().Y)
 			}
 			v.Sync()
 		}
@@ -306,7 +306,7 @@ func (v *View) historyUserMessage(t *n.Theme, item domain.Item) {
 				})
 			}
 			if !asyncFlying {
-				v.sentMessageBubble(t, bubble, item)
+				v.sentMessageBubble(bubble, item)
 			}
 			v.historyMessageActions(t, item, preview, begin)
 		})

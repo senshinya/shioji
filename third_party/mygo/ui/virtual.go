@@ -230,6 +230,7 @@ type virtual[T any, K comparable] struct {
 	pinGlide          track
 	pinWithinContent  bool
 	pinStartRow       int
+	pinEndBase        int
 	pinEndTop         float64
 	pinRevealFirst    int
 	pinRevealEnd      int
@@ -1307,6 +1308,9 @@ func (v *virtual[T, K]) sync() {
 		// load. Sorted far away, the view stays where it was.
 		if i, ok := v.find(v.anchorKey, v.anchor, false); ok {
 			moved = i - v.anchor
+			if v.anchorMode == listAnchorEnd {
+				v.pinEndBase = max(0, v.pinEndBase+moved)
+			}
 			v.anchor = i
 		}
 	}
@@ -1640,8 +1644,9 @@ func (v *virtual[T, K]) layout(full bool) {
 				v.pinTarget = v.pinY - delta
 			}
 			target := min(v.pinTarget, padTop+v.top(a))
-			if v.revealAnchor() {
-				// Preserve the clicked row's exact vertical anchor coordinate.
+			if v.revealAnchor() || v.sentAnchor() {
+				// Clicked and newly sent rows have an explicit reading position.
+				// Measuring a short prefix must not pull them up on the next pass.
 				target = v.pinTarget
 			}
 			if v.anchorPending() {
@@ -1673,7 +1678,10 @@ func (v *virtual[T, K]) layout(full bool) {
 				// original glide deadline so fast output cannot restart the
 				// curve forever or trap the list behind its own bottom.
 				v.pinGlide.advance(e.now)
-				delta := padTop + v.top(a) - v.pinEndTop
+				// Measure growth relative to the same visible row on both
+				// passes. Resizing a footer also changes the average height
+				// of every unmeasured row above the viewport.
+				delta := padTop + v.top(a) - v.top(v.pinEndBase) - v.pinEndTop
 				if math.Abs(delta) > 0.5 || math.Abs(target-v.pinGlide.target[0]) > 0.5 {
 					if !v.pinGlide.moving && !v.pinGlide.pending {
 						v.pinGlide.jump([]float64{target}, e.now)
@@ -1699,7 +1707,8 @@ func (v *virtual[T, K]) layout(full bool) {
 				}
 			}
 			if v.endAnchor() {
-				v.pinEndTop = padTop + v.top(a)
+				v.pinEndBase = v.anchor
+				v.pinEndTop = padTop + v.top(a) - v.top(v.pinEndBase)
 			}
 			if e.reduceMotion || e.instant {
 				v.pinGlide.jump([]float64{target}, e.now)
