@@ -5,6 +5,24 @@
 
 ## [Unreleased]
 
+## [0.22.2] - 2026-12-13
+
+[源码](https://github.com/senshinya/shioji/tree/v0.22.2) · [与上一正式版 v0.22.1 比较](https://github.com/senshinya/shioji/compare/v0.22.1...v0.22.2)
+
+### Changed
+
+- macOS、iPhone、iPad 和 Android 上，会话在分组之间移动、待发消息入队和队列展开收起时，列表会从当前显示的位置平滑过渡。
+- 移动端浮动导航栏只为选中的标签预留文字空间，其他标签仅显示图标。
+
+### Fixed
+
+- 修复移动端在会话进行中弹出或收起键盘时掉帧，以及在已完成会话中弹出键盘时输入框来回跳动的问题。
+- 修复流式回复在插入消息、切换工具状态或重连后重复播放动画、运行指示器短暂中断的问题。减少 macOS 显示长回复时侧栏移动的卡顿。
+- 修复 iPhone 打开会话或加载历史时标题栏跳动，以及移动端首次显示工具调用次数时标题被截断的问题。
+- 修复 iPhone 和 iPad 上 Artideck 卡片预览无法正常打开的问题。每张卡片现在使用独立的临时 WebKit 会话。
+
+GitHub Release 提供已签名并公证的 Apple Silicon macOS 安装包。已安装用户可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone 和 iPad 通过 TestFlight 内部测试分发，构建号为 94。Android 本次仅提供源码。本版无需更新执行服务，沿用协议 2.75 和 schema 19。
+
 ## [0.22.1] - 2026-12-13
 
 [源码](https://github.com/senshinya/shioji/tree/v0.22.1) · [与上一正式版 v0.22.0 比较](https://github.com/senshinya/shioji/compare/v0.22.0...v0.22.1)
