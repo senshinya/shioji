@@ -54,6 +54,10 @@ type navVisibility struct {
 
 func (s *navVisibility) value(now time.Time) float32 {
 	p := min(1, float32(now.Sub(s.Started))/float32(180*time.Millisecond))
+	// Keep the departing title readable while its row starts closing.
+	if s.To < s.From {
+		return s.From + (s.To-s.From)*n.EaseInOut(p)
+	}
 	return s.From + (s.To-s.From)*n.EaseOut(p)
 }
 
@@ -77,6 +81,11 @@ func (v *View) navigationPresence(key string, visible bool) float32 {
 	state := v.navVisibility[key]
 	if state == nil {
 		state = &navVisibility{From: target, To: target, Started: c.Now()}
+		// A first catalog is already in place. Subsequent insertions can
+		// arrive before their submission receipt or from another client.
+		if visible && v.navigationGeometry.hasSessions && strings.HasPrefix(key, "session:") {
+			state.From = 0
+		}
 		v.navVisibility[key] = state
 	}
 	if c.Preferences().ReduceMotion {
@@ -84,10 +93,8 @@ func (v *View) navigationPresence(key string, visible bool) float32 {
 		return target
 	}
 	value := state.retarget(c.Now(), target)
-	if value != target {
-		c.After(16*time.Millisecond, func() {
-			v.bump(v.signals().sidebarRev)
-		})
+	if value != target && v.navigationGeometry.startMotion != nil {
+		v.navigationGeometry.startMotion()
 	}
 	return value
 }

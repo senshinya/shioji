@@ -72,8 +72,9 @@ type toolArrivalState struct {
 }
 
 type toolGroupLiveState struct {
-	live     reasoningLiveState
-	exitAnim persistentAnim
+	handedOff bool
+	live      reasoningLiveState
+	exitAnim  persistentAnim
 }
 
 type standaloneReasoningSnapshot struct {
@@ -723,8 +724,8 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 				liveCompactionID == item.ID && item.TurnID == activeTurn && nextContent[i+1] == len(items) && latestTool < i
 			if (liveEmptyReasoning || liveStandaloneCompaction) && prevLiveSlot != nil && !baseline && !collapseHistory && !arrivals.seen[item.ID] {
 				recordIndicatorHandoff(item.ID, prevLiveSlot)
-			} else if liveEmptyReasoning && prevSettledCompaction != nil && !baseline && !collapseHistory && !arrivals.seen[item.ID] {
-				// Live compaction just settled above this newly starting empty reasoning;
+			} else if (liveEmptyReasoning || liveStandaloneCompaction) && prevSettledCompaction != nil && !baseline && !collapseHistory && !arrivals.seen[item.ID] {
+				// Live compaction just settled above another live status;
 				// glide the entire indicator smoothly down from the compaction row.
 				recordIndicatorHandoff(item.ID, prevSettledCompaction)
 			} else if item.Kind != "user" && item.Kind != "assistant" && item.Kind != "request" && item.Kind != "request_result" {
@@ -1308,6 +1309,7 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 	lastLive := &liveState.live
 	liveFolded := live && !opened && !disclosing && !suppressInline
 	if liveFolded && phase != "" {
+		liveState.handedOff = false
 		lastLive.caption = phase
 		lastLive.started = elapsed
 		lastLive.phase = titleShimmerAt
@@ -1335,7 +1337,14 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 		inline = exitWeight
 		phase, elapsed, shimmerAt = lastLive.caption, lastLive.started, lastLive.phase
 		titleShimmerAt = lastLive.phase
-		handoffToProse = progress != nil && progress.handoff != nil && progress.handoff.Group == row.group
+		// A second owner can arrive before the old title finishes settling.
+		// Remounting the title must not bring the departed dot back.
+		if progress != nil && progress.handoff != nil && progress.handoff.Group == row.group {
+			liveState.handedOff = true
+			lastLive.caption = progress.handoff.Label
+			phase = lastLive.caption
+		}
+		handoffToProse = liveState.handedOff
 		if handoffToProse {
 			// The footer glides the single green dot smoothly down from this
 			// heading's icon slot; fade the settled cube icon in behind it.
@@ -1574,7 +1583,7 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 					discloseTailSpacer = tailW * (1 - row.toolReveal)
 				} else if inlineExtent > 0 {
 					if fh != nil {
-						v.toolProgressCaptionHandoff(t, phase, elapsed, fh, fhLabelU, foldGlideFn)
+						v.toolProgressCaptionHandoff(t, phase, elapsed, fh, fhLabelU, progress, foldGlideFn)
 					} else {
 						v.toolProgressCaptionReactive(t, phase, progress, elapsed, inlineExtent, true)
 					}
@@ -1677,7 +1686,7 @@ func (v *View) toolGroupProgress(t *n.Theme, row transcriptRow) {
 				return s.Transform{}
 			})
 			wrap.Children(func() {
-				v.toolProgressLineWithShimmer(t, progress.toolCaption(), v.toolElapsed(row.item.TurnID), progress.started, 1, false)
+				v.toolProgressLineWithShimmer(t, progress.toolCaption(), v.toolElapsed(row.item.TurnID), progress.started, 1, false, nil)
 			})
 		})
 		return
@@ -1745,7 +1754,7 @@ func (v *View) toolGroupProgress(t *n.Theme, row transcriptRow) {
 		)
 		return
 	}
-	v.toolProgressLine(t, progress.toolCaption(), v.toolElapsed(row.item.TurnID), progress.started, row.opacity)
+	v.toolProgressLineWithShimmer(t, progress.toolCaption(), v.toolElapsed(row.item.TurnID), progress.started, row.opacity, true, progress)
 }
 
 func (v *View) toolElapsed(turnID string) *time.Time {
@@ -1758,10 +1767,10 @@ func (v *View) toolElapsed(turnID string) *time.Time {
 }
 
 func (v *View) toolProgressLine(t *n.Theme, phase string, elapsed *time.Time, shimmerAt time.Time, opacity float32) {
-	v.toolProgressLineWithShimmer(t, phase, elapsed, shimmerAt, opacity, true)
+	v.toolProgressLineWithShimmer(t, phase, elapsed, shimmerAt, opacity, true, nil)
 }
 
-func (v *View) toolProgressLineWithShimmer(t *n.Theme, phase string, elapsed *time.Time, shimmerAt time.Time, opacity float32, withShimmer bool) {
+func (v *View) toolProgressLineWithShimmer(t *n.Theme, phase string, elapsed *time.Time, shimmerAt time.Time, opacity float32, withShimmer bool, progress *runningProgress) {
 	line := n.Row().Style(s.Height(20), s.AlignSelf(s.Start), s.Align(s.Baseline)).Label("工具组运行状态")
 	if withShimmer {
 		v.smoothedIndicatorShimmer(line, shimmerAt, s.Palette.Text, opacity, false)
@@ -1771,7 +1780,7 @@ func (v *View) toolProgressLineWithShimmer(t *n.Theme, phase string, elapsed *ti
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 	line.Children(func() {
 		transcriptStatusDot(phase, font, s.Palette.Success, true, shimmerAt)
-		v.toolProgressCaption(t, phase, elapsed, 1, false)
+		v.toolProgressCaptionReactive(t, phase, progress, elapsed, 1, false)
 	})
 }
 
@@ -1795,28 +1804,30 @@ func (p *runningProgress) toolCaption() string {
 
 // toolProgressCaptionHandoff glides the unchanged phase + elapsed clock smoothly
 // to the right as "N 次工具调用" slides out on its left, keeping the clock opaque.
-func (v *View) toolProgressCaptionHandoff(t *n.Theme, phase string, started *time.Time, fh *indicatorHandoff, u func() float32, glideFn ...func(n.Rect) s.Transform) {
-	line := n.Row().Style(
-		s.Align(s.Baseline),
-		s.Height(20),
-		s.MarginStart(func() float32 {
-			_, leadGap, _, _ := conversationui.IndicatorPrefixRevealCurves(0, toolSummaryGap, u())
-			return leadGap
-		}),
-	)
-	if len(glideFn) > 0 && glideFn[0] != nil {
-		line.TransformFunc(glideFn[0])
+func (v *View) toolProgressCaptionHandoff(t *n.Theme, phase string, started *time.Time, fh *indicatorHandoff, u func() float32, progress *runningProgress, glideFn func(n.Rect) s.Transform) {
+	line := n.Row().Style(s.Align(s.Baseline), s.Height(20), s.MarginStart(func() float32 {
+		_, gap, _, _ := conversationui.IndicatorPrefixRevealCurves(0, toolSummaryGap, u())
+		return gap - toolSummaryGap
+	}))
+	if glideFn != nil {
+		line.TransformFunc(glideFn)
 	}
 	line.Children(func() {
-		fromLabel := fh.FromLabel()
-		if fh != nil && fromLabel != "" && fromLabel != phase {
-			v.renderIndicatorHandoffLabel(t, fromLabel, u, phase, func() {
-				n.Text(phase).Key("phase-text").Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+		// The prefix reveal lasts slightly longer than the caption debounce.
+		// Keep an unchanged label reactive while the prefix is still moving.
+		from := fh.FromLabel()
+		n.DynamicOn(func() bool { return from != "" && from != phase && u() < 1 }, func(crossfade bool) {
+			if !crossfade {
+				v.toolProgressCaptionReactive(t, phase, progress, started, 1, false)
+				return
+			}
+			n.Row().Style(s.Align(s.Baseline), s.MarginStart(toolSummaryGap)).Children(func() {
+				v.renderIndicatorHandoffLabel(t, from, u, phase, func() {
+					n.Text(phase).Key("phase-text").Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+				})
+				runningElapsed(started, s.Palette.TextMuted, true)
 			})
-		} else {
-			n.Text(phase).Key("phase-text").Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
-		}
-		runningElapsed(started, s.Palette.TextMuted, true)
+		})
 	})
 }
 

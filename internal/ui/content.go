@@ -564,6 +564,11 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 		fh, _ = v.activeIndicatorHandoff(item.ID)
 		caption, phase := "正在思考", c.Now()
 		if p := v.runningProgress; p != nil && p.turn == item.TurnID {
+			if fh != nil && fh.Glide != nil {
+				// The outgoing compression caption already covers the delay.
+				// Crossfade directly into thinking during the glide.
+				p.captionFilter.Current = "正在思考"
+			}
 			caption = p.activityCaption("正在思考")
 			phase = p.started
 		}
@@ -668,28 +673,10 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 	}
 	color := s.Palette.TextMuted
 	glidingDown := fh != nil && fh.Glide != nil && fh.Glide.OriginY > 0 && n.Untrack(fhGlideU) < 1 && liveStatus && !reduceMotion
-	var glideFn func(n.Rect) s.Transform
-	if glidingDown {
-		originY, originScrollY := fh.Glide.OriginY, fh.Glide.OriginScrollY
-		glideFn = func(r n.Rect) s.Transform {
-			gu := n.Untrack(fhGlideU)
-			if gu >= 1 {
-				return s.Transform{}
-			}
-			if fn := v.indicatorGlideTransformFunc(originY, originScrollY, 0, gu, false); fn != nil {
-				return fn(r)
-			}
-			return s.Transform{}
-		}
-	}
 	button.Children(func() {
 		line := n.Row().Key("heading-line").Style(s.Height(20), s.Align(s.Baseline))
 		if glidingDown {
-			n.Watch(fhGlideU, func(_, _ float32) {
-				if line.Valid() {
-					line.Repaint()
-				}
-			})
+			v.bindIndicatorGlide(line, fh.Glide, fhGlideU)
 		}
 		if streaming || turnStillActive {
 			line.Style(n.LiveOpacity(settledHeadingAnim.Get))
@@ -697,13 +684,10 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 		v.smoothedIndicatorShimmer(line, liveState.phase, t.Text, liveProgress, glidingDown)
 		line.Children(func() {
 			font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-			indicatorIconCrossfadeReactive(activityIcon("reasoning"), summaryLabel, font, color, t.Success, settledIconFn, liveAnim.Get, liveStatus, liveState.phase, glideFn)
+			indicatorIconCrossfadeReactive(activityIcon("reasoning"), summaryLabel, font, color, t.Success, settledIconFn, liveAnim.Get, liveStatus, liveState.phase)
 			titleAnim := morphAnim
 			if liveStatus {
 				metaRow := n.Row().Key("reasoning-live-meta").Style(s.Height(20), s.Align(s.Baseline))
-				if glidingDown && glideFn != nil {
-					metaRow.TransformFunc(glideFn)
-				}
 				metaRow.Children(func() {
 					fromLabel := fh.FromLabel()
 					initU := n.Untrack(fhLabelU)
@@ -742,7 +726,8 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 								s.NoShrink(true),
 								s.MinWidth(r.NaturalWidth + 1),
 								s.TextColor(color),
-							).ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
+								r.Transition,
+							)
 						})
 						slot.Key("heading-label-box")
 					}

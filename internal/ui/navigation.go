@@ -68,7 +68,14 @@ type navigationRow struct {
 	presence  float32
 }
 
-type navRow = navigationRow
+// List remounts a row when its item changes. Keep the live session,
+// its activity group and its reveal progress out of that comparison.
+type navRow struct {
+	key                                        navigationKey
+	title, subtitle, dateLabel, harness, epoch string
+	pending                                    int
+	pinned, leaving, readOnly, generating      bool
+}
 
 func (r navigationRow) key() navigationKey {
 	group := ""
@@ -111,26 +118,9 @@ type navigationGeometry struct {
 	groupingFadeAt   time.Time
 	groupingFadeKeys map[navigationKey]bool
 	motionTick       *n.Signal[uint64]
+	hasSessions      bool
+	headingPresence  map[navigationKey]float32
 	startMotion      func()
-}
-
-func (v *View) hasNavigationPresenceMotion(now time.Time) bool {
-	if c := n.Current(); c != nil && n.Untrack(c.Preferences).ReduceMotion {
-		return false
-	}
-	for _, st := range v.navVisibility {
-		if st != nil && st.From != st.To {
-			if now.Sub(st.Started) < 180*time.Millisecond {
-				return true
-			}
-			st.From = st.To
-			return true
-		}
-	}
-	if sm := v.sessionEntry; sm != nil && !sm.rowAt.IsZero() && now.Sub(sm.rowAt) < sessionEntryDuration {
-		return true
-	}
-	return false
 }
 
 func (v *View) hasNavigationMotion(now time.Time) bool {
@@ -155,7 +145,7 @@ func (v *View) hasNavigationMotion(now time.Time) bool {
 		g.groupingFadeAt = time.Time{}
 		g.groupingFadeKeys = nil
 	}
-	return v.hasNavigationPresenceMotion(now)
+	return false
 }
 
 func navigationRowHeight(r navigationRow) float32 {
@@ -350,6 +340,10 @@ func (v *View) prepareNavigationMotion(rows []navigationRow) {
 			}
 		}
 		g.offsets = next
+		// Retained rows must start at the previous position on this frame.
+		if g.motionTick != nil {
+			v.bump(g.motionTick)
+		}
 		if switched {
 			fadeKeys := map[navigationKey]bool{}
 			for _, key := range keys {
@@ -515,11 +509,12 @@ func (v *View) navigationRows() []navigationRow {
 		sessions[ref] = s
 		operation := v.pendingArchiveChange(s.WorkspaceID, s.ID)
 		shown[ref] = !w.Archived && !s.Archived && !s.Lineage.IsDelegated() && (operation == nil || !operation.archived)
-		presence[ref] = v.navigationPresence("session:"+s.ID, shown[ref])
+		presence[ref] = min(v.navigationPresence("session:"+s.ID, shown[ref]), v.sessionEntryProgress(s.ID, false))
 		if grouping == app.NavigationGroupWorkspace && v.collapsedWorkspaces[w.ID] && shown[ref] {
 			pending[w.ID] += v.pendingCount(s.ID)
 		}
 	}
+	v.navigationGeometry.hasSessions = len(sessions) > 0
 	for ref := range v.navigationGeometry.archiveExits {
 		if shown[ref] || presence[ref] == 0 {
 			delete(v.navigationGeometry.archiveExits, ref)
@@ -538,7 +533,7 @@ func (v *View) navigationRows() []navigationRow {
 			continue
 		}
 		w := byWorkspace[s.WorkspaceID]
-		if presence[ref] <= 0 {
+		if presence[ref] <= 0 && !shown[ref] {
 			continue
 		}
 		global[ref] = true
@@ -573,7 +568,7 @@ func (v *View) navigationRows() []navigationRow {
 		}
 		for _, s := range m.NavigationSessions(w) {
 			ref := app.SessionLocation{DeviceID: w.DeviceID, WorkspaceID: w.ID, SessionID: s.ID}
-			if global[ref] || presence[ref] <= 0 {
+			if global[ref] || presence[ref] <= 0 && !shown[ref] {
 				continue
 			}
 			updatedAt := m.SessionUpdatedAt(s)
@@ -894,57 +889,39 @@ func (v *View) sidebar(t *n.Theme, widthFn func() float32, dragWidthSig *n.Signa
 					})
 				})
 
-			navMotionTick := n.NewSignal(uint64(0))
-			v.navigationGeometry.motionTick = navMotionTick
+			navMotionTick := n.NewSignal(uint64(0)).OwnedWrite()
+			g := &v.navigationGeometry
+			g.motionTick = navMotionTick
+			g.headingPresence = make(map[navigationKey]float32)
+			var visible []navigationRow
+			var revealing bool
 			navMotionLoop := n.OnFrame(func(f n.Frame) bool {
 				v.frameTime = f.Now
-				navMotionTick.Set(navMotionTick.Peek() + 1)
-				if v.hasNavigationPresenceMotion(f.Now) {
-					v.bump(sig.sidebarRev)
+				if revealing {
+					revealing = v.updateNavigationReveals(visible, f.Now)
+					if !revealing {
+						// Retire hidden rows once, without sorting the catalog
+						// or invalidating every sidebar binding on each tick.
+						v.bump(sig.sidebarRev)
+					}
 				}
-				return v.hasNavigationMotion(f.Now)
+				v.bump(navMotionTick)
+				return revealing || v.hasNavigationMotion(f.Now)
 			})
 			navMotionLoop.Stop()
-			v.navigationGeometry.startMotion = func() {
-				navMotionLoop.Start()
-			}
+			g.startMotion = navMotionLoop.Start
 
-			rowsFn := func() []navRow {
+			rowsFn := func() []navigationRow {
 				sig.sidebarRev.Get()
 				sig.requestsRev.Get()
 				rows := v.navigationRows()
 				v.lastVisibleSessions = v.lastVisibleSessions[:0]
-				hasPresence := false
-				for i := range rows {
-					if rows[i].presence < 1 {
-						hasPresence = true
-					}
-					if rows[i].kind == navigationSession {
-						if rows[i].presence > 0 && !rows[i].session.Archived {
-							v.lastVisibleSessions = append(v.lastVisibleSessions, rows[i].ref)
-						}
-						rows[i].presence = min(rows[i].presence, v.sessionEntryProgress(rows[i].session.ID, false))
-						if rows[i].presence < 1 {
-							hasPresence = true
-						}
+				for _, r := range rows {
+					if r.kind == navigationSession && r.presence > 0 && !r.session.Archived {
+						v.lastVisibleSessions = append(v.lastVisibleSessions, r.ref)
 					}
 				}
 				v.prepareNavigationMotion(rows)
-				if hasPresence && v.navigationGeometry.startMotion != nil {
-					v.navigationGeometry.startMotion()
-				}
-				var reveals []n.ListReveal
-				for i, r := range rows {
-					if r.presence < 1 {
-						reveals = append(reveals, n.ListReveal{
-							First:      i,
-							End:        i + 1,
-							Progress:   r.presence,
-							LayoutOnly: v.navigationOffset(r.key()) != 0,
-						})
-					}
-				}
-				v.navReveals.Set(reveals)
 				return rows
 			}
 
@@ -962,7 +939,31 @@ func (v *View) sidebar(t *n.Theme, widthFn func() float32, dragWidthSig *n.Signa
 				}
 			})
 
-			list := n.List(rowsFn, func(r navRow) string { return r.key().String() }, func(r navRow, _ n.ListRow) {
+			items := func() []navRow {
+				visible = rowsFn()
+				revealing = v.updateNavigationReveals(visible, c.Now())
+				if revealing {
+					g.startMotion()
+				}
+				items := make([]navRow, len(visible))
+				for i, r := range visible {
+					item := navRow{key: r.key(), title: r.title, subtitle: r.subtitle, dateLabel: r.dateLabel, pending: r.pending, pinned: r.pinned}
+					if r.kind == navigationSession {
+						s := r.session
+						// A recovered snapshot must not inherit the old
+						// connection's in-flight icon transition.
+						item.epoch = v.Model.ConnectionEpoch
+						item.title, item.harness = s.Title, s.HarnessID
+						item.readOnly, item.generating = s.ReadOnlyHistory(), v.sessionTitleGenerating(s)
+						op := v.pendingArchiveChange(s.WorkspaceID, s.ID)
+						item.leaving = s.Archived || op != nil && op.archived
+					}
+					items[i] = item
+				}
+				return items
+			}
+			list := n.List(items, func(r navRow) string { return r.key.String() }, func(_ navRow, row n.ListRow) {
+				r := visible[n.Untrack(row.Index)]
 				box := n.Column().Key("navigation-row-bounds").Style(style.Width(style.Fill))
 				rowKey := r.key()
 				box.DrawOver(func(_ *n.Painter, rect n.Rect) {
@@ -1102,6 +1103,48 @@ func (v *View) sidebar(t *n.Theme, widthFn func() float32, dragWidthSig *n.Signa
 	})
 }
 
+// Update height, section opacity and the positions used by a mid-flight
+// reorder together. Only the virtual list's reveal ranges change per frame.
+func (v *View) updateNavigationReveals(rows []navigationRow, now time.Time) bool {
+	g := &v.navigationGeometry
+	clear(g.headingPresence)
+	var progress float32
+	moving := false
+	for i := len(rows) - 1; i >= 0; i-- {
+		r := &rows[i]
+		switch r.kind {
+		case navigationSession:
+			if st := v.navVisibility["session:"+r.session.ID]; st != nil {
+				r.presence = min(st.value(now), v.sessionEntryProgress(r.session.ID, false))
+				moving = moving || r.presence != st.To
+			}
+			progress = max(progress, r.presence)
+		case navigationPinnedHeading:
+			if st := v.navVisibility["global-pinned-heading"]; st != nil {
+				r.presence = st.value(now)
+				moving = moving || r.presence != st.To
+			}
+		case navigationLiveHeading:
+			if !v.collapsedGroups[r.groupKey] {
+				r.presence = progress
+				g.headingPresence[r.key()] = progress
+			}
+			progress = 0
+		}
+	}
+	var reveals []n.ListReveal
+	var y float32
+	for i, r := range rows {
+		g.tops[r.key()] = y
+		y += navigationRowHeight(r)
+		if r.presence < 1 {
+			reveals = append(reveals, n.ListReveal{First: i, End: i + 1, Progress: r.presence, LayoutOnly: v.navigationOffset(r.key()) != 0})
+		}
+	}
+	v.navReveals.Set(reveals)
+	return moving
+}
+
 func (v *View) navigationRow(t *n.Theme, r navigationRow) {
 	c := n.Current()
 	m := v.Model
@@ -1115,6 +1158,9 @@ func (v *View) navigationRow(t *n.Theme, r navigationRow) {
 	headerOpacityFn := func() float32 {
 		if tick := v.navigationGeometry.motionTick; tick != nil {
 			tick.Get()
+		}
+		if p, ok := v.navigationGeometry.headingPresence[rowKey]; ok {
+			return p
 		}
 		return v.navigationHeaderOpacity(rowKey, r.presence)
 	}
@@ -1134,7 +1180,7 @@ func (v *View) navigationRow(t *n.Theme, r navigationRow) {
 		})
 	case navigationLiveHeading:
 		collapsible := r.groupKey == navigationGroupToday || r.groupKey == navigationGroupYesterday || r.groupKey == navigationGroupEarlier
-		n.Row().Style(style.Height(26), style.Padding(6, sidebarMetadataInset, 0, sidebarHeadingInset), style.Align(style.Center), style.Opacity(r.presence), style.Y(shiftYFn)).Children(func() {
+		n.Row().Style(style.Height(26), style.Padding(6, sidebarMetadataInset, 0, sidebarHeadingInset), style.Align(style.Center), style.Opacity(headerOpacityFn), style.Y(shiftYFn)).Children(func() {
 			if collapsible {
 				groupKey := r.groupKey
 				isCollapsed := func() bool {
@@ -1527,7 +1573,17 @@ func (v *View) navigationSessionRow(t *n.Theme, r navigationRow) {
 	if !leaving {
 		v.navigationDragSource(row, r)
 	}
-	row.ContextMenu(func(menu *n.Menu) { v.sessionMenu(menu, s, r.ref) })
+	// A retained row may outlive the revision it was mounted with.
+	currentSession := func() domain.Session {
+		for _, live := range m.Snapshot.Sessions {
+			if live.ID == s.ID && live.WorkspaceID == s.WorkspaceID {
+				return live
+			}
+		}
+		return s
+	}
+	openMenu := func(menu *n.Menu) { v.sessionMenu(menu, currentSession(), r.ref) }
+	row.ContextMenu(openMenu)
 
 	const markerSize = 16
 	hoverFade := n.Animate(&n.Transition{Animation: motionAnimation(120 * time.Millisecond), Opacity: true})
@@ -1621,7 +1677,7 @@ func (v *View) navigationSessionRow(t *n.Theme, r navigationRow) {
 						iconButton(moreActionsIcon, "会话菜单："+s.Title).
 							Style(style.Position(style.Absolute), style.Top(top), style.Width(28), style.Height(28), moreHoverAttr).
 							Disabled(leaving).
-							Menu(func(menu *n.Menu) { v.sessionMenu(menu, s, r.ref) })
+							Menu(openMenu)
 					})
 					return
 				}
@@ -1648,7 +1704,7 @@ func (v *View) navigationSessionRow(t *n.Theme, r navigationRow) {
 				iconButton(moreActionsIcon, "会话菜单："+s.Title).
 					Style(style.Position(style.Absolute), style.Right(0), style.Top(top), style.Width(28), style.Height(28), moreHoverAttr).
 					Disabled(leaving).
-					Menu(func(menu *n.Menu) { v.sessionMenu(menu, s, r.ref) })
+					Menu(openMenu)
 			})
 		})
 	}
@@ -1677,6 +1733,7 @@ func (v *View) navigationSessionRow(t *n.Theme, r navigationRow) {
 
 	startRename := func() {
 		if v.canManage(m.WorkspaceConnection(s.WorkspaceID)) {
+			s := currentSession()
 			v.rename = &sessionRename{Session: s, Title: s.Title, Connection: m.WorkspaceConnection(s.WorkspaceID), Open: true}
 			v.bump(v.signals().overlayRev)
 			v.Sync()

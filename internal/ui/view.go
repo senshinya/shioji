@@ -4113,7 +4113,10 @@ func (v *View) replyFooter(t *n.Theme, turn domain.Turn, preparing string) {
 	if interrupted {
 		duration = 0
 	}
-	sameSlotTakeover := false
+	// The footer can remount between the turn snapshot and the next
+	// caption update. Retain the takeover until its label has settled.
+	fh, _ := v.activeIndicatorHandoff("turn-footer:" + turn.ID)
+	sameSlotTakeover := fh != nil && !delegated && !waiting
 	if !delegated && !waiting && st.delegatedOwner != "" {
 		prevOwner := st.delegatedOwner
 		st.delegatedOwner = ""
@@ -4128,33 +4131,27 @@ func (v *View) replyFooter(t *n.Theme, turn domain.Turn, preparing string) {
 					sameSlotTakeover = true
 				}
 			} else if id, ok := strings.CutPrefix(prevOwner, "reasoning:"); ok {
-				vanished := true
-				hasBody := false
+				// An empty reasoning item can disappear in the same update
+				// that inserts the first visible reply below it.
+				moved := false
 				for _, item := range v.Model.Details[v.Model.SessionID].Items {
-					if item.ID == id {
-						if !domain.HistorySpacer(item) {
-							vanished = false
-							hasBody = true
+					if item.ID == id || item.ID == activity.item && item.Kind == "assistant" {
+						moved = !domain.HistorySpacer(item)
+						if moved {
+							break
 						}
-						break
 					}
 				}
-				if vanished {
-					sameSlotTakeover = true
-				} else if hasBody {
-					if !v.reduceMotion {
-						st.glideStart = c.Now()
-						st.glideOriginY = v.historyRowBounds[id].Y
-						st.glideOriginScrollY = v.historyScrollY
+				if moved && !v.reduceMotion {
+					st.glideStart = c.Now()
+					st.glideOriginY = v.historyRowBounds[id].Y
+					st.glideOriginScrollY = v.historyScrollY
+					st.glideFromLabel = fh.FromLabel()
+					if st.glideFromLabel == "" {
 						st.glideFromLabel = "正在思考"
-						if v.toolArrivals != nil && v.toolArrivals.standalone != nil {
-							if snap, ok := v.toolArrivals.standalone[id]; ok && snap.label != "" && snap.wasLive {
-								st.glideFromLabel = snap.label
-							}
-						}
-					} else {
-						sameSlotTakeover = true
 					}
+				} else {
+					sameSlotTakeover = true
 				}
 			}
 		}

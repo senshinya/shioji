@@ -527,7 +527,7 @@ func (v *View) contextCompactionItem(t *n.Theme, item domain.Item, transcriptAnc
 			liveState.caption = label
 			liveState.started = started
 		}
-		fhLabelU, _ := v.handoffProgressSignals(fh)
+		fhLabelU, fhGlideU := v.handoffProgressSignals(fh)
 		target := float32(0)
 		if live {
 			target = 1
@@ -608,9 +608,13 @@ func (v *View) contextCompactionItem(t *n.Theme, item domain.Item, transcriptAnc
 			if !live && turnStillActive {
 				line.Style(n.LiveOpacity(settledRowAnim.Get))
 			}
+			gliding := fh != nil && fh.Glide != nil
+			if gliding {
+				v.bindIndicatorGlide(line, fh.Glide, fhGlideU)
+			}
 			liveProgress := liveAnim.Peek()
 			if liveProgress > 0 {
-				v.smoothedIndicatorShimmer(line, liveState.phase, t.Text, liveProgress, false)
+				v.smoothedIndicatorShimmer(line, liveState.phase, t.Text, liveProgress, gliding)
 			}
 			line.Children(func() {
 				font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}

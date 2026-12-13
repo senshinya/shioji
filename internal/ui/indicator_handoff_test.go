@@ -1563,3 +1563,131 @@ func TestRecordMacIndicatorHandoffVideoFrames(t *testing.T) {
 		})
 	}
 }
+
+// Exercise the retained transcript, including the first paint after Sync. Finding
+// the clock's layout box alone cannot tell whether it was actually painted.
+func TestIndicatorRetainedPhaseChanges(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		for _, phase := range []string{"reasoning", "reasoning-to-prose", "compaction-to-reasoning", "reply", "folded", "expanded"} {
+			t.Run(fmt.Sprintf("%s/dark=%v", phase, dark), func(t *testing.T) {
+				m, _ := indicatorHandoffModel(phase != "expanded")
+				d := m.Details["s"]
+				it := domain.Item{ID: "live", TurnID: "t", Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Status: "running", Order: 2, ActivityOrder: 2}
+				switch phase {
+				case "compaction-to-reasoning":
+					it.Presentation, it.Name = "compaction", "正在压缩上下文"
+				case "reply":
+					it.Kind, it.Presentation, it.Name, it.Text = "assistant", "", "", "开始核对。"
+				case "folded", "expanded":
+					it.Kind, it.Presentation, it.Name = "tool", "command", "go test ./..."
+				}
+				d.Items = append(d.Items, it)
+				m.Details["s"] = d
+				v := New(m, nil, "")
+				ui := n.NewTester(v.View, 1180, 740)
+				ui.SetDark(dark)
+				ui.SetScale(2)
+				v.Sync()
+				ui.Advance(2 * time.Second)
+				sample := func(frame int) (float32, float32) {
+					img := ui.Image()
+					dots := detectRenderedGreenDots(img, 280, 480, 60, 400, 2)
+					if len(dots) != 1 {
+						t.Fatalf("frame %d: expected one painted dot, got %+v", frame, dots)
+					}
+					clock, ok := ui.Find("运行时长")
+					if !ok {
+						t.Fatalf("frame %d: missing clock", frame)
+					}
+					x := clock.X
+					if clock.W < 60 {
+						x += 6
+					}
+					area := image.Rect(int(2*x), int(2*clock.Y), int(2*(x+18)), int(2*(clock.Y+clock.H)))
+					if ink := homeStatusInk(img, area); ink < 1000 {
+						t.Fatalf("frame %d: elapsed clock disappeared (ink %d, bounds %+v)", frame, ink, clock)
+					}
+					return dots[0].yCenter, x
+				}
+				startY, startX := sample(-1)
+				d.Items[1].Final, d.Items[1].Status = true, "completed"
+				switch phase {
+				case "reasoning-to-prose":
+					d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "t", Kind: "assistant", Text: "核对完成。", Order: 3, ActivityOrder: 3})
+				case "compaction-to-reasoning":
+					d.Items[1].Name = "上下文已压缩"
+					d.Items = append(d.Items, domain.Item{ID: "thinking", TurnID: "t", Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Status: "running", Order: 3, ActivityOrder: 3})
+				}
+				m.Details["s"] = d
+				v.Sync()
+				ui.Render()
+				prevY, prevX := startY, startX
+				for f := 0; f < 32; f++ {
+					if f > 0 {
+						ui.Frame()
+					}
+					y, x := sample(f)
+					if f == 0 && (math.Abs(float64(y-startY)) > 1 || math.Abs(float64(x-startX)) > 1) {
+						t.Fatalf("handoff jumped from (%.1f,%.1f) to (%.1f,%.1f)", startX, startY, x, y)
+					}
+					if math.Abs(float64(y-prevY)) > 10 || math.Abs(float64(x-prevX)) > 15 {
+						t.Fatalf("frame %d: jumped from (%.1f,%.1f) to (%.1f,%.1f)", f, prevX, prevY, x, y)
+					}
+					prevY, prevX = y, x
+				}
+				if phase == "compaction-to-reasoning" || phase == "reasoning-to-prose" {
+					if prevY-startY < 24 {
+						t.Fatalf("did not reach next row: %.1f -> %.1f", startY, prevY)
+					}
+				} else if prevX > startX-8 {
+					t.Fatalf("did not reclaim caption width: %.1f -> %.1f", startX, prevX)
+				}
+				if phase == "compaction-to-reasoning" && !ui.HasText("正在思考") {
+					t.Fatal("thinking caption did not settle")
+				}
+			})
+		}
+	}
+}
+
+func TestIndicatorGlidesOnFirstVisibleStreamDelta(t *testing.T) {
+	for _, tools := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tools=%v", tools), func(t *testing.T) {
+			m, _ := indicatorHandoffModel(true)
+			d := m.Details["s"]
+			if tools {
+				d.Items = append(d.Items, domain.Item{ID: "tool", TurnID: "t", Kind: "tool", Presentation: "command", Name: "go test", Status: "completed", Final: true, Order: 2, ActivityOrder: 2})
+			}
+			d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "t", Kind: "assistant", Order: 3, ActivityOrder: 3})
+			m.Details["s"] = d
+			v := New(m, nil, "")
+			ui := n.NewTester(v.View, 1180, 740)
+			v.Sync()
+			ui.Advance(time.Second)
+			dotY := func() float32 {
+				t.Helper()
+				dots := detectRenderedGreenDots(ui.Image(), 280, 480, 60, 400, 1)
+				if len(dots) != 1 {
+					t.Fatalf("expected a single live indicator, got %+v", dots)
+				}
+				return dots[0].yCenter
+			}
+			before := dotY()
+			d.Items[len(d.Items)-1].Text = "核对完成。"
+			m.Details["s"] = d
+			v.Sync()
+			ui.Render()
+			if y := dotY(); math.Abs(float64(y-before)) > 1 {
+				t.Fatalf("first visible delta teleported the footer from %.1f to %.1f", before, y)
+			}
+			for range 4 {
+				ui.Frame()
+			}
+			middle := dotY()
+			ui.Advance(500 * time.Millisecond)
+			if last := dotY(); middle <= before+1 || middle >= last-1 || last-before < 24 || v.runningGroup != "" {
+				t.Fatalf("stream did not take over progress: %.1f -> %.1f -> %.1f (owner %q)", before, middle, last, v.runningGroup)
+			}
+		})
+	}
+}

@@ -151,6 +151,7 @@ type runningProgress struct {
 	elapsed              *time.Time
 	session, epoch, turn string
 	label                string
+	tailItem             string
 	lastSyncedLabel      string
 	started              time.Time
 	handoff              *progressHandoff
@@ -339,6 +340,21 @@ func (v *View) syncRunningGroup(rows []transcriptRow, detail domain.SessionDetai
 	if group == "" && activity.reasoning != "" && row.toolParent == "" && row.group == "" && row.item.ID == activity.reasoning && row.item.TurnID == turn.ID {
 		reasoning = row.item.ID
 	}
+	// The first visible prose replaces an invisible stream placeholder.
+	// Keep the old footer as the origin only for that insertion, never for
+	// later text deltas or a newly mounted history.
+	if p == oldProgress && p.handoff == nil && prevOwner.Kind == conversationui.IndicatorOwnerTurnFooter &&
+		p.tailItem != "" && p.tailItem != row.item.ID && row.item.Kind == "assistant" &&
+		row.item.TurnID == turn.ID && !v.reduceMotion && v.steerFooterTransition() == nil {
+		if origin := v.historyRowBounds[prevOwner.Key]; origin.Y > 0 {
+			p.handoff = &progressHandoff{
+				Turn: turn.ID, FadeAt: c.Now(), OriginY: origin.Y, OriginScrollY: v.historyScrollY,
+				Label: p.shownToolCaption(), FromKind: prevOwner.Kind,
+			}
+			p.handoffCollapse = nil
+		}
+	}
+	p.tailItem = row.item.ID
 	if group != previousGroup || row.item.Kind == "assistant" && row.item.ID == activity.item {
 		// Visible prose and changes of progress owner use their own handoff.
 		p.captionFilter.ClearHold()
@@ -639,10 +655,10 @@ func (v *View) liveReplyFooter(t *n.Theme, readRow func() (domain.Turn, string))
 
 	frame := n.Column().Key("reply-footer").Label("回复信息").Style(s.Width(s.Fill), s.MinHeight(0), s.Overflow(s.Clip))
 	v.transcriptContentHeight(frame, func() bool { return true }, true, 180*time.Millisecond, func() {
-		row := replyFooterRow("running").Style(fadeStyle(180 * time.Millisecond))
+		row := replyFooterRow("running")
 		row.Children(func() {
 			initSnap := n.Untrack(readSnap)
-			statusRow := n.Row().Key("running-status").Style(s.Gap(6), s.Align(s.Baseline), fadeStyle(120*time.Millisecond))
+			statusRow := n.Row().Key("running-status").Style(s.Gap(6), s.Align(s.Baseline))
 			v.smoothedIndicatorShimmer(statusRow, initSnap.phase, t.Text, 1, false)
 			statusRow.Children(func() {
 				n.DynamicOn(func() bool { return readSnap().running }, func(isRunning bool) {
@@ -732,16 +748,13 @@ func (v *View) liveReplyFooter(t *n.Theme, readRow func() (domain.Turn, string))
 						}
 						started := time.Unix(0, ns)
 						clock, _ := runningElapsed(&started, t.TextMuted, false)
-						if clock.Valid() {
+						// Only a newly introduced clock waits for the preparation
+						// caption to make room. An existing clock rides every resize.
+						if clock.Valid() && initSnap.started == nil && !n.Untrack(c.Preferences).ReduceMotion {
 							fadeAnim := n.NewAnimated(float32(0), motionAnimation(120*time.Millisecond))
-							if n.Untrack(c.Preferences).ReduceMotion || (initSnap.started != nil && n.Untrack(settledFn)) {
-								fadeAnim.Jump(1)
-							}
-							n.Watch(settledFn, func(settled, _ bool) {
-								if settled {
+							n.Effect(func() {
+								if settledFn() {
 									fadeAnim.Animate(1, motionAnimation(120*time.Millisecond))
-								} else {
-									fadeAnim.Jump(0)
 								}
 							})
 							clock.Style(n.LiveOpacity(fadeAnim.Get))

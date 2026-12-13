@@ -427,6 +427,28 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 		writeBool(h, row < len(rows) && rows[row].toolGap)
 		return h.Sum64()
 	}
+	// A tool result changes the tool body, not the shape of its live
+	// status line. Keep the caption's animation and clock mounted across
+	// phase changes. Disclosure and morph frames still own their layout.
+	if p := v.runningProgress; p != nil && v.runningGroup != "" &&
+		(entry.toolTitle && entry.group == v.runningGroup || entry.toolStatus && entry.toolParent == v.runningGroup) &&
+		entry.opacity == 1 && v.toolMotions[v.runningGroup] == nil && v.steerFooterTransition() == nil &&
+		v.toolStopTransition() == nil && v.historyExit == nil {
+		if morph, _ := v.activeToolGroupMorph(v.runningGroup); morph == nil {
+			writeStr(h, "live-tool")
+			writeStr(h, entry.key)
+			writeStr(h, p.turn)
+			writeStr(h, p.epoch)
+			writeInt(h, entry.count)
+			writeStr(h, entry.toolResult)
+			writeFloat32(h, entry.toolReveal)
+			writeInt(h, int(v.Model.ToolDisclosure(v.runningGroup)))
+			if p.elapsed != nil {
+				writeInt64(h, p.elapsed.UnixNano())
+			}
+			return h.Sum64()
+		}
+	}
 	writeStr(h, entry.key)
 	writeInt(h, entry.end)
 	writeFloat32(h, entry.opacity)
@@ -637,6 +659,9 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 	}
 	if item.Kind == "activity" || item.Kind == "reasoning" {
 		writeBool(h, item.ID == v.runningReasoning)
+		// Hand the temporary crossfade back to the reactive caption once.
+		fh, _ := v.activeIndicatorHandoff(item.ID)
+		writeBool(h, fh != nil && fh.Glide != nil)
 		writeStr(h, v.activityTurn)
 		writeBool(h, v.currentPresentationConnected())
 	}
@@ -1220,7 +1245,8 @@ func (v *View) syncTranscriptsLocked(s *viewSignals) {
 						sig.text.Set(it.Text)
 						sig.updatedAt.Set(now)
 						if p := v.transcriptCache; p != nil && p.stamp.sessionID == sid && !it.Final &&
-							i == len(detail.Items)-1 && len(p.items) == len(detail.Items) && p.items[i].id == it.ID {
+							i == len(detail.Items)-1 && len(p.items) == len(detail.Items) && p.items[i].id == it.ID &&
+							!p.items[i].historySpacer && !domain.HistorySpacer(*it) {
 							p.items[i].text = it.Text
 							if n := len(p.orderedItems); n > 0 && p.orderedItems[n-1].ID == it.ID {
 								p.orderedItems[n-1] = *it
@@ -1364,7 +1390,7 @@ func (v *View) hashTranscriptStructure(sid string, d *domain.SessionDetail) uint
 					writeStr(h, p.Text)
 				}
 			} else {
-				writeBool(h, it.Text != "")
+				writeBool(h, domain.HistorySpacer(*it))
 				if strings.Contains(it.Text, "://") {
 					blocks, links, inPlace := v.splitArtideckReplyBlocks(sid, it.Text, it.Final)
 					writeBool(h, inPlace)
@@ -1538,6 +1564,7 @@ func (v *View) hashSidebar() uint64 {
 	}
 	writeInt(h, len(v.archiveChanges))
 	if m := v.Model; m != nil {
+		writeStr(h, m.ConnectionEpoch)
 		writeBool(h, m.SidebarCollapsed)
 		writeFloat32(h, m.SidebarWidth)
 		writeInt(h, len(m.Snapshot.Workspaces))

@@ -296,19 +296,24 @@ func (v *View) syncSessionEntry() {
 	if m.SessionID == s.session {
 		s.entered = true
 	}
+	// A receipt can arrive long after the last frame on an idle Home.
+	now := v.frameTime
+	if c := v.uiContext(); c != nil {
+		now = c.Now()
+	}
 	for _, session := range m.Snapshot.Sessions {
 		if session.ID != s.session {
 			continue
 		}
 		if s.rowAt.IsZero() {
-			s.rowAt = v.frameTime
+			s.rowAt = now
 		}
 		if s.entered && s.headingAt.IsZero() {
-			s.headingAt = v.frameTime
+			s.headingAt = now
 		}
 		break
 	}
-	if !s.rowAt.IsZero() && !s.headingAt.IsZero() && v.frameTime.Sub(s.rowAt) >= sessionEntryDuration && v.frameTime.Sub(s.headingAt) >= sessionEntryDuration {
+	if !s.rowAt.IsZero() && !s.headingAt.IsZero() && now.Sub(s.rowAt) >= sessionEntryDuration && now.Sub(s.headingAt) >= sessionEntryDuration {
 		v.sessionEntry = nil
 	}
 }

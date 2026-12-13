@@ -281,6 +281,18 @@ type closingToolOffset struct {
 	measured          bool
 }
 
+// A retained child may reuse its painted pixels even when its parent is
+// repainted. Move and invalidate the row that owns the transform itself.
+func (v *View) bindIndicatorGlide(line n.Element, glide *conversationui.IndicatorGlide, progress func() float32) {
+	line.TransformFunc(func(r n.Rect) s.Transform {
+		if fn := v.indicatorGlideTransformFunc(glide.OriginY, glide.OriginScrollY, 0, n.Untrack(progress), false); fn != nil {
+			return fn(r)
+		}
+		return s.Transform{}
+	})
+	n.Watch(progress, func(_, _ float32) { line.Repaint() })
+}
+
 // indicatorGlideTransformFunc returns a post-layout TransformFunc that glides
 // an indicator element from (originX, originY @ originScrollY) to its exact
 // Frame 0 laid-out position with zero 1-frame lag and zero hardcoded clamps.
