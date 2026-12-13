@@ -284,6 +284,25 @@ func (s *sessionLoading) finish() {
 	s.skeleton, s.progress, s.body = 0, 0, 0
 }
 
+// Opening a completed reply can coincide with a worker history read. Keep
+// the expensive first layout of a long reply out of the sidebar reorder.
+// The read, acknowledgement, selection and composer proceed immediately.
+func (v *View) waitingForSidebar(id string) bool {
+	g := &v.splitRoot().navigationGeometry
+	if id == "" || v.Controller == nil || g.opening == nil || g.opening.Peek() != id {
+		return false
+	}
+	items := v.Model.Details[id].Items
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].Kind == "assistant" {
+			// Keep short replies on the normal immediate path. Only the
+			// pane mounting a large reply needs to observe the handoff.
+			return len(items[i].Text) >= 1024 && g.opening.Get() == id
+		}
+	}
+	return false
+}
+
 func (v *View) loadingHistoryOpacity() float32 {
 	_ = v.signals().sessionLoadRev.Get()
 	if s := v.sessionLoad; s != nil {
@@ -389,7 +408,7 @@ func (v *View) sessionLoadingOverlay(t *n.Theme) {
 	n.Show(func() bool {
 		_ = rev.Get()
 		s := v.sessionLoad
-		return s != nil && (s.body > 0 || s.progress > 0)
+		return s != nil && (s.body > 0 || s.progress > 0 || v.waitingForSidebar(s.session))
 	}, func() {
 		s := v.sessionLoad
 		if s == nil {
@@ -489,6 +508,9 @@ func (v *View) sessionLoadingOverlay(t *n.Theme) {
 						style.Opacity(func() float32 {
 							_ = rev.Get()
 							if cur := v.sessionLoad; cur != nil {
+								if v.waitingForSidebar(cur.session) {
+									return cur.frame
+								}
 								return cur.body
 							}
 							return 0

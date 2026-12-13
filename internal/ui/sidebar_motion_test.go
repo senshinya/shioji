@@ -2,6 +2,8 @@ package ui
 
 import (
 	"bytes"
+	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,8 +108,8 @@ func TestSidebarHomeEntryStartsWhenReceiptArrives(t *testing.T) {
 	}
 }
 
-// Opening a completion can move the selected row past a running section
-// and several newer sessions. No single refresh should skip a whole row.
+// Disk/network timing must not change the duration or the curve of the
+// reorder. A large arriving transcript must not mount during its frames.
 func TestSidebarCompletionMovesContinuouslyIntoToday(t *testing.T) {
 	m := navigationFixture()
 	m.WorkerMinor = 39
@@ -143,19 +145,80 @@ func TestSidebarCompletionMovesContinuouslyIntoToday(t *testing.T) {
 		t.Fatal("click must select the session at its previous position")
 	}
 	rev := v.signals().sidebarRev.Peek()
-	last := before
-	for frame := range 20 {
-		ui.Frame()
-		current := y("Other session")
-		if current < last || current-last >= 32 || frame < 10 && current == last {
-			t.Fatalf("frame %d: selected session jumped or stalled at %.1f → %.1f", frame, last, current)
+	start := ui.Now()
+	const body = "完整历史已载入"
+	for frame := 1; frame <= 12; frame++ {
+		if frame == 3 {
+			m.Details["other"] = domain.SessionDetail{
+				Session: m.Snapshot.Sessions[1], HistoryLoaded: true,
+				Items: []domain.Item{{ID: "reply", Kind: "assistant", Final: true, Text: strings.Repeat("一段较长的 Markdown 正文。\n\n", 40) + body}},
+			}
+			v.Sync()
 		}
-		last = current
-	}
-	if _, ok := ui.Find("分区：待我处理"); ok || last <= y("分区：今天") || last-before < 200 || len(v.navigationGeometry.offsets) != 0 {
-		t.Fatalf("session did not settle in Today: %.1f → %.1f", before, last)
+		ui.Frame()
+		progress := min(1, float32(ui.Now().Sub(start))/float32(180*time.Millisecond))
+		// Cross the running group and five newer rows in Today.
+		want := before + (26+6*32)*n.EaseOut(progress)
+		if got := y("Other session"); math.Abs(float64(got-want)) > .1 {
+			t.Fatalf("frame %d: row reached %.1f, want %.1f", frame, got, want)
+		}
+		if frame >= 3 && progress < 1 {
+			if _, ok := ui.Find("会话正文加载骨架"); !ok || ui.HasText(body) {
+				t.Fatalf("frame %d mounted long history during the reorder", frame)
+			}
+		}
 	}
 	if v.signals().sidebarRev.Peek() != rev {
 		t.Fatal("motion refreshed the session catalog")
+	}
+	ui.Advance(150 * time.Millisecond)
+	if _, ok := ui.Find("分区：待我处理"); ok || y("Other session") <= y("分区：今天") || len(v.navigationGeometry.offsets) != 0 {
+		t.Fatal("session did not settle in Today")
+	}
+	if !ui.HasText(body) || v.loadingBlocksComposer() || !v.lists["other"].AtEnd() {
+		t.Fatal("history did not open at the latest reply with the composer ready")
+	}
+}
+
+func TestSidebarCompletionHistoryDoesNotWaitForOtherReorders(t *testing.T) {
+	for _, mode := range []string{"short", "reduced", "retargeted"} {
+		t.Run(mode, func(t *testing.T) {
+			m := navigationFixture()
+			m.WorkerMinor = 39
+			now := time.Now()
+			s := m.Snapshot.Sessions[1]
+			s.Completion = &domain.ReplyCompletion{ID: "done", TurnID: "t", Order: 1, CompletedAt: now, Unread: true}
+			m.Snapshot.Sessions[1] = s
+			m.ApplySnapshot(m.Snapshot)
+			const body = "结尾的回复"
+			text := body
+			if mode != "short" {
+				text = strings.Repeat("一段较长的 Markdown 正文。\n\n", 40) + body
+			}
+			m.Details[s.ID] = domain.SessionDetail{Session: s, HistoryLoaded: true,
+				Items: []domain.Item{{ID: "reply", Kind: "assistant", Final: true, Text: text}}}
+			v := New(m, app.NewController(""), "")
+			ui := n.NewTester(v.View, 1280, 800)
+			t.Cleanup(ui.Close)
+			ui.SetPreferences(n.Preferences{ReduceMotion: mode == "reduced"})
+			v.Sync()
+			ui.Advance(time.Second)
+			if err := ui.Click(s.Title); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "retargeted" {
+				ui.Advance(80 * time.Millisecond)
+				if ui.HasText(body) || v.loadingBlocksComposer() {
+					t.Fatal("only heavy transcript layout should wait for the sidebar")
+				}
+				m.Snapshot.Sessions[2].Status = domain.ExecutionCompleted
+				v.Sync()
+				ui.Render()
+				ui.Advance(100 * time.Millisecond)
+			}
+			if !ui.HasText(body) {
+				t.Fatal("opening the session unnecessarily delayed the reply")
+			}
+		})
 	}
 }

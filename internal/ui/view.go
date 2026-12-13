@@ -2915,6 +2915,9 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			sid := curSID()
 			v.transcriptRev(sid).Get()
 			sig.findRev.Get()
+			if v.waitingForSidebar(sid) {
+				return transcriptSnapshot{}
+			}
 			return n.Untrack(func() transcriptSnapshot {
 			v.frameTime = c.Now()
 			v.syncPagedHistory()

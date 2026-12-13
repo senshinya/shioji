@@ -82,10 +82,9 @@ func (r navigationRow) key() navigationKey {
 }
 
 const (
-	navigationMoveDuration          = 180 * time.Millisecond
-	navigationAttentionMoveDuration = 260 * time.Millisecond
-	navigationGroupingMoveDuration  = 240 * time.Millisecond
-	navigationHeaderFadeDuration    = 160 * time.Millisecond
+	navigationMoveDuration         = 180 * time.Millisecond
+	navigationGroupingMoveDuration = 240 * time.Millisecond
+	navigationHeaderFadeDuration   = 160 * time.Millisecond
 )
 
 type navigationSave struct {
@@ -103,7 +102,7 @@ type navigationGeometry struct {
 	tops             map[navigationKey]float32
 	offsets          map[navigationKey]float32
 	moveStarted      time.Time
-	move             n.Animation
+	moveDuration     time.Duration
 	remaining        float32
 	mounted          map[navigationKey]n.Element
 	archiveExits     map[app.SessionLocation]navigationSessionExit
@@ -112,6 +111,8 @@ type navigationGeometry struct {
 	groupingFadeAt   time.Time
 	groupingFadeKeys map[navigationKey]bool
 	motionTick       *n.Signal[uint64]
+	opening          *n.Signal[string]
+	openingUntil     time.Time
 	hasSessions      bool
 	headingPresence  map[navigationKey]float32
 	startMotion      func()
@@ -128,8 +129,8 @@ func (v *View) advanceNavigationMotion(now time.Time) bool {
 	}
 	if len(g.offsets) > 0 {
 		elapsed := now.Sub(g.moveStarted)
-		if elapsed < g.move.Duration {
-			g.remaining = 1 - g.move.Ease(float32(max(0, elapsed))/float32(g.move.Duration))
+		if elapsed < g.moveDuration {
+			g.remaining = 1 - n.EaseOut(float32(max(0, elapsed))/float32(g.moveDuration))
 			return true
 		}
 		g.offsets = nil
@@ -282,18 +283,9 @@ func (v *View) navigationHeaderOpacity(key navigationKey, presence float32) floa
 	return presence * n.EaseOut(p)
 }
 
-func navigationSessionGroup(rows []navigationRow, id string) string {
-	for i := range rows {
-		if rows[i].kind == navigationSession && rows[i].session.ID == id {
-			return rows[i].groupKey
-		}
-	}
-	return ""
-}
-
 // Fixed row heights give content coordinates independently of list virtualization
 // and scrolling. Height reveals own their motion; only order changes retarget shifts.
-func (v *View) prepareNavigationMotion(rows, previous []navigationRow) {
+func (v *View) prepareNavigationMotion(rows []navigationRow) {
 	c := n.Current()
 	g := &v.navigationGeometry
 	grouping := v.navigationPreview().Navigation.EffectiveGrouping()
@@ -315,15 +307,9 @@ func (v *View) prepareNavigationMotion(rows, previous []navigationRow) {
 		now = c.Now()
 	}
 	if g.tops != nil && (switched || !slices.Equal(g.keys, keys)) && !reduceMotion {
-		move := n.Animation{Duration: navigationMoveDuration, Ease: n.EaseOut}
-		selected := v.focusedSessionID()
+		g.moveDuration = navigationMoveDuration
 		if switched {
-			move.Duration = navigationGroupingMoveDuration
-		} else if navigationSessionGroup(previous, selected) == "live:attention" && strings.HasPrefix(navigationSessionGroup(rows, selected), "time:") {
-			// Opening history can move the selected row across several sections.
-			// Ease in as well as out so the first refresh doesn't skip a whole row.
-			move.Duration = navigationAttentionMoveDuration
-			move.Ease = func(p float32) float32 { return p * p * (3 - 2*p) }
+			g.moveDuration = navigationGroupingMoveDuration
 		}
 		next := map[navigationKey]float32{}
 		for _, key := range keys {
@@ -335,7 +321,7 @@ func (v *View) prepareNavigationMotion(rows, previous []navigationRow) {
 			}
 		}
 		g.offsets = next
-		g.moveStarted, g.move, g.remaining = now, move, 1
+		g.moveStarted, g.remaining = now, 1
 		// Retained rows must start at the previous position on this frame.
 		if g.motionTick != nil {
 			v.bump(g.motionTick)
@@ -879,12 +865,23 @@ func (v *View) sidebar(t *n.Theme, widthFn func() float32, dragWidthSig *n.Signa
 			navMotionTick := n.NewSignal(uint64(0)).OwnedWrite()
 			g := &v.navigationGeometry
 			g.motionTick = navMotionTick
+			opening := n.NewSignal("").OwnedWrite()
+			g.opening = opening
+			n.OnCleanup(func() { opening.Set("") })
 			g.headingPresence = make(map[navigationKey]float32)
 			var visible []navigationRow
 			var revealing bool
 			navMotionLoop := n.OnFrame(func(f n.Frame) bool {
 				v.frameTime = f.Now
 				moving := v.advanceNavigationMotion(f.Now)
+				if id := opening.Peek(); id != "" && (!moving || !f.Now.Before(g.openingUntil)) {
+					// Present the final sidebar frame before mounting the reply.
+					c.Post(func() {
+						if opening.Peek() == id {
+							opening.Set("")
+						}
+					})
+				}
 				if revealing {
 					revealing = v.updateNavigationReveals(visible, f.Now)
 					if !revealing {
@@ -909,7 +906,7 @@ func (v *View) sidebar(t *n.Theme, widthFn func() float32, dragWidthSig *n.Signa
 						v.lastVisibleSessions = append(v.lastVisibleSessions, r.ref)
 					}
 				}
-				v.prepareNavigationMotion(rows, visible)
+				v.prepareNavigationMotion(rows)
 				return rows
 			}
 
@@ -1743,6 +1740,13 @@ func (v *View) navigationSessionRow(t *n.Theme, r navigationRow) {
 				v.Sync()
 				return
 			}
+		}
+		g := &v.navigationGeometry
+		if g.opening != nil && rowSig.unread.Peek() && !r.pinned && !v.reduceMotion && s.ID != v.focusedSessionID() {
+			// Another session changing groups must not keep extending the wait.
+			g.openingUntil = c.Now().Add(navigationMoveDuration)
+			g.opening.Set(s.ID)
+			g.startMotion()
 		}
 		v.navigateSession(s.ID, s.WorkspaceID)
 	})
