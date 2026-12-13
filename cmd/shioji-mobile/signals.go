@@ -971,7 +971,39 @@ func (a *mobileApp) hashMobileSessions() uint64 {
 		mWriteStr(h, w.Location.WorkspaceID)
 		mWriteInt(h, len(w.Sessions))
 	}
-	// Structural workspace & session membership only — NOT streaming status!
+	// Both pooled and browse-only snapshots can change grouping or visible
+	// content without changing membership. Ignore transcript deltas.
+	writeCatalog := func(snapshot domain.Snapshot, live *app.Model) {
+		mWriteInt(h, len(snapshot.Workspaces))
+		for _, w := range snapshot.Workspaces {
+			mWriteStr(h, w.ID)
+			mWriteStr(h, w.Name)
+			mWriteBool(h, w.Archived)
+			mWriteInt64(h, w.Revision)
+		}
+		mWriteInt(h, len(snapshot.Sessions))
+		for _, sess := range snapshot.Sessions {
+			mWriteStr(h, sess.ID)
+			mWriteStr(h, sess.WorkspaceID)
+			mWriteBool(h, sess.Archived)
+			mWriteStr(h, string(sess.Status))
+			mWriteStr(h, sess.Title)
+			mWriteStr(h, sess.GitBranch)
+			mWriteStr(h, sess.HarnessID)
+			mWriteInt64(h, app.SessionUpdatedAt(sess, snapshot.SessionInputTimes).UnixNano())
+			if sess.Status == domain.ExecutionCompleted {
+				if live != nil {
+					mWriteBool(h, live.SessionHasUnreadCompletion(sess))
+				} else if c := sess.Completion; c != nil {
+					mWriteBool(h, !c.Pending && c.ID != "" && c.HistoryRef == sess.ThreadID && c.Unread)
+				}
+			}
+		}
+		for _, r := range snapshot.PendingRequests {
+			mWriteStr(h, r.SessionID)
+			mWriteStr(h, string(r.State))
+		}
+	}
 	for _, dev := range a.activeDevicesForSync() {
 		if dev == nil || dev.model == nil {
 			continue
@@ -980,32 +1012,13 @@ func (a *mobileApp) hashMobileSessions() uint64 {
 		mWriteStr(h, m.Snapshot.DeviceID)
 		mWriteStr(h, m.SessionID)
 		mWriteStr(h, m.WorkspaceID)
-		mWriteInt(h, len(m.Snapshot.Workspaces))
-		for _, w := range m.Snapshot.Workspaces {
-			mWriteStr(h, w.ID)
-			mWriteStr(h, w.Name)
-			mWriteBool(h, w.Archived)
-			mWriteInt64(h, w.Revision)
-		}
-		mWriteInt(h, len(m.Snapshot.Sessions))
-		for _, sess := range m.Snapshot.Sessions {
-			mWriteStr(h, sess.ID)
-			mWriteStr(h, sess.WorkspaceID)
-			mWriteBool(h, sess.Archived)
-			mWriteStr(h, string(sess.Status))
-		}
+		writeCatalog(m.Snapshot, m)
 	}
 	for _, devID := range sortedMobileKeys(a.sessionCatalogs) {
 		cat := a.sessionCatalogs[devID]
 		mWriteStr(h, devID)
-		mWriteInt(h, len(cat.Snapshot.Workspaces))
-		mWriteInt(h, len(cat.Snapshot.Sessions))
-		for _, sess := range cat.Snapshot.Sessions {
-			mWriteStr(h, sess.ID)
-			mWriteStr(h, sess.WorkspaceID)
-			mWriteBool(h, sess.Archived)
-			mWriteStr(h, string(sess.Status))
-		}
+		mWriteBool(h, cat.RequestedAt.IsZero())
+		writeCatalog(cat.Snapshot, nil)
 	}
 	return h.Sum64()
 }

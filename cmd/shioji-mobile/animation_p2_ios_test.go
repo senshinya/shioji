@@ -166,9 +166,7 @@ func TestMobileSessionListPrunesFoldingWhenGroupRemoved(t *testing.T) {
 					groups = append(groups, mobileSessionGroup{key: "ws:2", title: "Beta", rows: []mobileSessionRow{{session: domain.Session{ID: "s2", Title: "Two"}}}})
 				}
 				menu := sessionListLayout{zoom: 1}
-				for _, g := range groups {
-					a.sessionGroup(&menu, g)
-				}
+				a.sessionGroups(&menu, func() []mobileSessionGroup { return groups })
 			})
 		})
 	}, 320, 320)

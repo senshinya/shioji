@@ -711,7 +711,7 @@ func TestSessionListMenuFollowsScrollAndFold(t *testing.T) {
 		group := groups[0]
 		group.key, group.title = "test", "工作区"
 		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 16)).Children(func() {
-			root.sessionGroup(&layout, group)
+			root.sessionGroups(&layout, func() []mobileSessionGroup { return []mobileSessionGroup{group} })
 		}).DrawOver(func(_ *ui.Painter, r ui.Rect) { menu = layout.visibleMenu(r) })
 	}, 390, 500)
 	t.Cleanup(tt.Close)

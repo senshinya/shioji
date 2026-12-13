@@ -106,9 +106,7 @@ func TestMobileSessionGroupFoldDoesNotTriggerSiblingPositionLag(t *testing.T) {
 	tester := ui.NewTester(func() {
 		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			ui.Column().Key("groups").Style(s.Width(s.Fill), s.Padding(0, 16, 0, 16)).Children(func() {
-				for _, group := range groups {
-					a.sessionGroup(&menu, group)
-				}
+				a.sessionGroups(&menu, func() []mobileSessionGroup { return groups })
 			})
 		})
 	}, 390, 700)

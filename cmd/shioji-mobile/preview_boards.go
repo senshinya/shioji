@@ -264,7 +264,7 @@ func (a *mobileApp) openPreviewBoard(board string) {
 		a.openSession(review.ID)
 	case "inbox":
 		a.seedArtboardConversation(false)
-	case "connected-device-catalogs", "session-list-opening", "session-list-cached", "session-list-fresh", "session-list-refresh":
+	case "connected-device-catalogs", "session-list-opening", "session-list-cached", "session-list-fresh", "session-list-refresh", "session-list-motion":
 		a.previewSessionOpening = board == "session-list-opening"
 		now := time.Now()
 		first := mobileclient.Endpoint{DeviceID: a.model.Snapshot.DeviceID, Address: "192.0.2.10:22"}
@@ -292,6 +292,9 @@ func (a *mobileApp) openPreviewBoard(board string) {
 				catalog.RequestedAt = time.Time{}
 				a.sessionCatalogs[other.DeviceID] = catalog
 			}
+		}
+		if board == "session-list-motion" {
+			a.seedSessionListMotion(other.DeviceID)
 		}
 		if board == "session-list-refresh" {
 			a.seedSessionCatalogRefresh(other.DeviceID)

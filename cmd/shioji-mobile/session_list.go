@@ -35,12 +35,6 @@ type sessionDeviceChoice struct {
 	icon     app.DeviceIcon
 }
 
-type sessionListScope struct {
-	workspace mobileclient.WorkspaceLocation
-	grouping  sessionGrouping
-	archive   bool
-}
-
 const sessionListMoveDuration = 240 * time.Millisecond
 
 const sessionListBusyDelay = 250 * time.Millisecond
@@ -50,23 +44,24 @@ type sessionListBusyDelayState struct {
 	since time.Time
 }
 
-var sessionListItemStyle = style.Of(
-	style.Enter(style.Opacity(0), style.Collapse(true)),
-	style.Exit(style.Opacity(0), style.Collapse(true)),
+// The same curve reveals the row and moves its neighbours into place.
+// Position owns the displacement, so a second height tween can't delay them.
+var sessionListItemStyle = style.Dynamic(func() style.Attr {
+	if ui.Current().Preferences().ReduceMotion {
+		return style.Of()
+	}
+	return sessionListMoveStyle
+})
+
+var sessionListMoveStyle = style.Of(
+	style.Enter(style.Opacity(0), style.ClipInset(style.Inset{Bottom: 100, Percent: true})),
+	style.Exit(style.Opacity(0), style.ClipInset(style.Inset{Bottom: 100, Percent: true})),
 	ui.Animate(&ui.Transition{
 		Animation: ui.Animation{Duration: sessionListMoveDuration, Ease: ui.EaseOut},
 		Position:  true,
+		ClipInset: true,
 		Opacity:   true,
-	}),
-)
-
-var sessionListFoldStyle = style.Of(
-	style.Enter(style.Opacity(0), style.Collapse(true)),
-	style.Exit(style.Opacity(0), style.Collapse(true)),
-	ui.Animate(&ui.Transition{
-		Animation: ui.Animation{Duration: sessionListMoveDuration, Ease: ui.EaseOut},
 		Colors:    true,
-		Opacity:   true,
 	}),
 )
 
@@ -186,13 +181,25 @@ func (a *mobileApp) sessionList() {
 		sig.parallelSessionID.Get()
 		sig.focusedDeviceID.Get()
 	}
-	var lastCount int
+	type listSnapshot struct {
+		groups []mobileSessionGroup
+		count  int
+	}
+	snapshot := ui.NewMemo(func() *listSnapshot {
+		subscribeList()
+		catalogs := a.browseCatalogs()
+		global := a.filter == (mobileclient.WorkspaceLocation{})
+		groups, n := a.sessionListRows(catalogs, a.orderedWorkspaces(catalogs), global, c.Now().In(time.Local), false)
+		return &listSnapshot{groups, n}
+	})
 	layout := &sessionListLayout{}
 	var undo ui.Element
 	var scrollViewport ui.Rect
 	ui.Dynamic(func() {
 		subscribeList()
 		a.maintainSessionCatalogs()
+		now := c.Now().In(time.Local)
+		ui.OnCleanup(c.After(mobileclient.StartOfDay(now).AddDate(0, 0, 1).Sub(now), func() { root.bump(sig.sessionsRev) }))
 		catalogs := a.browseCatalogs()
 		devices := a.sessionDeviceChoices(catalogs)
 		workspaces := a.orderedWorkspaces(catalogs)
@@ -217,42 +224,15 @@ func (a *mobileApp) sessionList() {
 			a.refresh()
 		})
 		scroll.Children(func() {
-			ui.Dynamic(func() {
-				subscribeList()
-				catalogs := a.browseCatalogs()
-				workspaces := a.orderedWorkspaces(catalogs)
-				global := a.filter == (mobileclient.WorkspaceLocation{})
-				scope := sessionListScope{a.filter, a.groupingForScope(global), false}
-				now := c.Now().In(time.Local)
-				if scope.grouping == groupByTime {
-					cancel := c.After(mobileclient.StartOfDay(now).AddDate(0, 0, 1).Sub(now), func() {
-						root.bump(sig.sessionsRev)
-					})
-					ui.OnCleanup(cancel)
-				}
-				groups, count := a.sessionListRows(catalogs, workspaces, global, now, false)
-				lastCount = count
-				next := &sessionListLayout{filter: a.filter, zoom: c.Zoom()}
-				if layout.filter == a.filter && len(layout.sections) > 0 && !c.Preferences().ReduceMotion {
-					next.movingUntil = now.Add(sessionListMoveDuration)
-					next.from = layout.positions()
-				}
-				ui.Column().Key(scope).Style(style.NoShrink(true)).Children(func() {
-					for _, group := range groups {
-						if len(group.rows) != 0 {
-							a.sessionGroup(next, group)
-						}
-					}
-				})
-				next.from = nil
-				layout = next
+			ui.Column().Style(style.NoShrink(true)).Children(func() {
+				a.sessionGroups(layout, func() []mobileSessionGroup { return snapshot.Get().groups })
 			})
 		}).DrawOver(func(_ *ui.Painter, viewport ui.Rect) {
 			scrollViewport = viewport
 		})
 		ui.Dynamic(func() {
 			subscribeList()
-			if lastCount != 0 {
+			if snapshot.Get().count != 0 {
 				return
 			}
 			noDevice := !a.hasSavedDevices() && !a.preview
@@ -279,7 +259,7 @@ func (a *mobileApp) sessionList() {
 		ui.Dynamic(func() {
 			sig.toastRev.Get()
 			sig.sessionsRev.Get()
-			status := a.sessionListStatus(lastCount)
+			status := a.sessionListStatus(snapshot.Get().count)
 			if status == "" {
 				return
 			}
@@ -501,7 +481,7 @@ func (a *mobileApp) sessionSearchResults() {
 	}
 	layout := sessionListLayout{zoom: c.Zoom()}
 	ui.ScrollView().Key("search-recent").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, 16, 28)).Children(func() {
-		a.sessionGroup(&layout, groups[0])
+		a.sessionGroups(&layout, func() []mobileSessionGroup { return groups })
 	}).DrawOver(func(_ *ui.Painter, viewport ui.Rect) {
 		if a.searching && a.home != nil && strings.TrimSpace(search.query) == "" {
 			a.sessionListMenu.publish(a, a.home, layout.visibleMenu(viewport), viewport)
@@ -707,24 +687,102 @@ func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, works
 	return groups, count
 }
 
-func (a *mobileApp) sessionGroup(layout *sessionListLayout, group mobileSessionGroup) {
-	if layout.targets == nil {
+// Keep headers and sessions in one keyed sequence. A session moving between
+// groups retains its button, title transition and current on-screen position.
+type sessionListOrder struct {
+	section   string
+	updatedAt time.Time
+}
+
+type sessionListItem struct {
+	order                                  sessionListOrder
+	key, group, title, value, metadata     string
+	workspace                              mobileclient.WorkspaceLocation
+	ref                                    app.SessionLocation
+	pending                                int
+	selected, muted, pinned, inGroup, wide bool
+	marker                                 sessionListMarker
+	trailing                               sessionListTrailing
+}
+
+type sessionListMarker struct {
+	token                                   string
+	glyph                                   *ui.SVG
+	color                                   style.Color
+	pending                                 int
+	active, live, unread, failed, completed bool
+	cutout                                  style.Color
+}
+
+type sessionListTrailing struct {
+	text  string
+	color style.Color
+	since time.Time
+}
+
+func (a *mobileApp) sessionGroups(layout *sessionListLayout, groups func() []mobileSessionGroup) {
+	c := ui.Current()
+	layout.nodes = make(map[string]*sessionMenuRow)
+	ui.ForStore(func() []sessionListItem {
+		var items []sessionListItem
+		layout.zoom = c.Zoom()
 		layout.targets = make(map[string]contextMenuTarget)
-	}
-	section := &sessionListSection{}
-	layout.sections = append(layout.sections, section)
-	if group.key == "" {
-		for _, row := range group.rows {
-			a.sessionRow(layout, section, row)
+		layout.rows = layout.rows[:0]
+		layout.headers = layout.headers[:0]
+		for _, group := range groups() {
+			if len(group.rows) == 0 {
+				continue
+			}
+			if group.key != "" {
+				header := sessionListItem{key: "header:" + group.key, group: group.key, title: group.title, value: group.device, workspace: group.workspace, wide: a.wide}
+				for _, row := range group.rows {
+					header.pending += row.requests
+				}
+				items = append(items, header)
+				layout.headers = append(layout.headers, header.key)
+				if group.workspace.WorkspaceID != "" {
+					layout.targets[header.key] = contextMenuTarget{commands: a.workspaceListCommands(group.workspace)}
+				}
+				if !a.sessionGroupExpandedSig(group.key).Get() {
+					continue
+				}
+			}
+			for _, row := range group.rows {
+				item, target := a.sessionListItem(row)
+				item.order = sessionListOrder{group.key, row.updatedAt}
+				layout.targets[item.key] = target
+				layout.rows = append(layout.rows, item.key)
+				items = append(items, item)
+			}
 		}
-		return
-	}
+		layout.movingUntil = c.Now().Add(sessionListMoveDuration)
+		return items
+	}, func(item sessionListItem) string { return item.key }, func(store *ui.Store[sessionListItem]) {
+		item := store.Peek()
+		var entry *sessionMenuRow
+		if item.group != "" {
+			entry = a.sessionHeader(store)
+		} else {
+			entry = a.sessionRow(store, func() {
+				if target, ok := layout.targets[item.key]; ok {
+					target.open()
+				}
+			})
+		}
+		entry.node = strconv.FormatUint(entry.button.ID(), 10)
+		layout.nodes[item.key] = entry
+		ui.OnCleanup(func() {
+			if layout.nodes[item.key] == entry {
+				delete(layout.nodes, item.key)
+			}
+		})
+	})
+}
+
+func (a *mobileApp) sessionHeader(store *ui.Store[sessionListItem]) *sessionMenuRow {
 	p := mobilePalette
-	bg := p.canvas
-	if a.wide {
-		bg = p.panel
-	}
-	expanded := a.sessionGroupExpandedSig(group.key)
+	group := store.Peek()
+	expanded := a.sessionGroupExpandedSig(group.group)
 	mounted := false
 	ui.Watch(expanded.Get, func(_, _ bool) {
 		if mounted {
@@ -732,90 +790,52 @@ func (a *mobileApp) sessionGroup(layout *sessionListLayout, group mobileSessionG
 		}
 		mounted = true
 	})
-	chevronAngle := ui.AnimateTo(func() float32 {
+	angle := ui.AnimateTo(func() float32 {
 		if expanded.Get() {
 			return 0
 		}
 		return -90
 	}, ui.Animation{Duration: sessionListMoveDuration, Ease: ui.EaseOut})
-
-	ui.Column().Key(group.key).Style(style.Margin(2, 0, 2), sessionListFoldStyle).Children(func() {
-		totalPending := 0
-		for _, row := range group.rows {
-			totalPending += row.requests
+	bg := func() style.Color {
+		if store.Get().wide {
+			return p.panel
 		}
-		collapsedPending := func() int {
-			if expanded.Get() {
-				return 0
+		return p.canvas
+	}
+	value := func() string {
+		g := store.Get()
+		if !expanded.Get() && g.pending > 0 {
+			return pendingSessionDescription(g.value, g.pending)
+		}
+		return g.value
+	}
+	var entry sessionMenuRow
+	ui.Box().Key(group.key).Style(style.Width(style.Fill), style.Position(style.Sticky), style.Top(0), style.Margin(2, 0), style.Background(bg), sessionListItemStyle).Children(func() {
+		header := ui.CollapsibleBase(expanded).Trigger.Style(
+			style.Width(style.Fill), style.MinHeight(mobileTapSize()), style.Padding(2, 0), style.Gap(8), style.Align(style.Center), style.Background(bg),
+		).Role(ui.RoleButton).Label(group.title).Value(value).Children(func() {
+			oneLine(group.title, 13, p.secondary).Style(style.FontWeight(640), style.Grow(1), style.MinWidth(0)).PassThrough(true)
+			if group.value != "" {
+				_, glyph := mobileDeviceIcon(a.savedDevice(group.workspace.DeviceID).Icon)
+				alignedSymbol(glyph, group.value, mobileStatusFont(11.5), 11, p.secondary)
+				oneLine(group.value, 11.5, p.secondary).Style(style.MaxWidth(130)).PassThrough(true)
 			}
-			return totalPending
-		}
-		value := group.device
-		if !expanded.Peek() && totalPending > 0 {
-			value = pendingSessionDescription(value, totalPending)
-		}
-		disclosure := ui.CollapsibleBase(expanded)
-		ui.Box().Key("group-header").Style(style.Width(style.Fill), style.Position(style.Sticky), style.Top(0), style.Background(bg)).Children(func() {
-			headerPad := style.Padding(2, 0)
-			if group.workspace.WorkspaceID != "" && a.wide {
-				headerPad = style.Padding(2, mobileTapSize()+4, 2, 0)
-			}
-			header := disclosure.Trigger.Style(
-				style.Width(style.Fill), style.MinHeight(mobileTapSize()), headerPad,
-				style.Gap(8), style.Align(style.Center), style.Background(bg),
-			).Role(ui.RoleButton).Label(group.title).Value(value).Children(func() {
-				oneLine(group.title, 13, p.secondary).Style(style.FontWeight(640), style.Grow(1), style.MinWidth(0)).PassThrough(true)
-				if group.device != "" {
-					_, glyph := mobileDeviceIcon(a.savedDevice(group.workspace.DeviceID).Icon)
-					alignedSymbol(glyph, group.device, mobileStatusFont(11.5), 11, p.secondary)
-					oneLine(group.device, 11.5, p.secondary).Style(style.MaxWidth(130)).PassThrough(true)
-				}
-				ui.Show(func() bool { return collapsedPending() != 0 }, func() {
-					oneLine(fmt.Sprint(totalPending), 12, p.warning).PassThrough(true)
-				})
-				ui.Icon(downSymbol).Key("group-chevron").Style(
-					style.Width(12), style.Height(12), style.NoShrink(true),
-					style.TextColor(p.secondary), style.Rotate(chevronAngle.Get),
-				).PassThrough(true)
+			ui.Show(func() bool { return !expanded.Get() && store.Get().pending > 0 }, func() {
+				oneLineDyn(func() string { return fmt.Sprint(store.Get().pending) }, 12, p.warning).PassThrough(true)
 			})
-			section.header.button = header
-			if group.workspace.WorkspaceID != "" {
-				if a.wide {
-					grip := mobileOrderGrip("拖动工作区排序", group.workspace).
-						Style(style.Position(style.Absolute), style.Right(0), style.Top(0))
-					section.header.grip = grip
-					mobileOrderDrop(header, group.workspace, func(from mobileclient.WorkspaceLocation) {
-						a.moveWorkspace(from, group.workspace)
-					})
-				}
-				header.Description("长按显示工作区操作")
-				section.header.key = group.key
-				section.header.node = strconv.FormatUint(header.ID(), 10)
-				layout.targets[group.key] = contextMenuTarget{commands: a.workspaceListCommands(group.workspace)}
-			}
+			ui.Icon(downSymbol).Key("group-chevron").Style(style.Width(12), style.Height(12), style.NoShrink(true), style.TextColor(p.secondary), style.Rotate(angle.Get)).PassThrough(true)
 		})
-		disclosure.Panel(func(panel ui.Element) {
-			panel.Style(sessionListFoldStyle)
-			section.rows = make([]sessionMenuRow, 0, len(group.rows))
-			ui.OnCleanup(func() {
-				for _, row := range section.rows {
-					delete(layout.targets, row.key)
-				}
-				section.rows = nil
-			})
-			for _, row := range group.rows {
-				entry := a.sessionRow(layout, section, row)
-				st := sessionListItemStyle
-				if from, ok := layout.from[entry.key]; ok {
-					st = style.Of(style.Exit(style.Opacity(0), style.Collapse(true)), ui.Animate(&ui.Transition{
-						Animation: ui.Animation{Duration: sessionListMoveDuration, Ease: ui.EaseOut},
-						From:      &from, RelativeFrom: true, Position: true, Opacity: true,
-					}))
-				}
-				entry.outer.Style(st)
+		entry.button = header
+		if group.workspace.WorkspaceID != "" {
+			if group.wide {
+				header.Style(style.Padding(2, mobileTapSize()+4, 2, 0))
+				entry.grip = mobileOrderGrip("拖动工作区排序", group.workspace).Style(style.Position(style.Absolute), style.Right(0), style.Top(0))
+				mobileOrderDrop(header, group.workspace, func(from mobileclient.WorkspaceLocation) { a.moveWorkspace(from, group.workspace) })
 			}
-		})
+			header.Description("长按显示工作区操作")
+		}
 	})
+	return &entry
 }
 
 func (a *mobileApp) workspaceListCommands(scope mobileclient.WorkspaceLocation) []contextMenuCommand {
@@ -849,8 +869,7 @@ func (a *mobileApp) workspaceListCommands(scope mobileclient.WorkspaceLocation) 
 	}
 }
 
-func (a *mobileApp) sessionRow(layout *sessionListLayout, section *sessionListSection, item mobileSessionRow) sessionMenuRow {
-	c := ui.Current()
+func (a *mobileApp) sessionListItem(item mobileSessionRow) (sessionListItem, contextMenuTarget) {
 	p := mobilePalette
 	session, requests := item.session, item.requests
 	ref := app.SessionLocation{DeviceID: item.workspace.DeviceID, WorkspaceID: item.workspace.ID, SessionID: session.ID}
@@ -868,12 +887,8 @@ func (a *mobileApp) sessionRow(layout *sessionListLayout, section *sessionListSe
 			selected = ref.DeviceID == focus.model.Snapshot.DeviceID && ref.SessionID == focus.model.SessionID
 		}
 	}
-	bg := p.canvas.Alpha(0)
-	if selected {
-		bg = p.selected
-	}
 	status, name, glyph := p.secondary, "空闲", (*ui.SVG)(nil)
-	pulse := false
+	unread := session.Status == domain.ExecutionCompleted && a.sessionIconUnread(a.sessionCatalog(ref.DeviceID), session)
 	liveActive := false
 	switch {
 	case session.ReadOnlyHistory():
@@ -885,11 +900,10 @@ func (a *mobileApp) sessionRow(layout *sessionListLayout, section *sessionListSe
 		if !item.cached && (live == nil || live.presentationConnected()) {
 			status = p.active
 			liveActive = true
-			pulse = !ui.Untrack(c.Preferences).ReduceMotion
 		}
 	case session.Status == domain.ExecutionCompleted:
 		name, glyph = "已完成", checkSymbol
-		if a.sessionIconUnread(a.sessionCatalog(ref.DeviceID), session) {
+		if unread {
 			status = p.active
 		}
 	case session.Status == domain.ExecutionInterrupted || session.Status == domain.ExecutionAbandoned:
@@ -899,129 +913,170 @@ func (a *mobileApp) sessionRow(layout *sessionListLayout, section *sessionListSe
 	case session.Status == domain.ExecutionUnknown:
 		name, glyph = "执行状态待确认", infoSymbol
 	}
-	value := strings.Trim(item.metadata()+" · "+item.dateLabel+" · "+name, " ·")
+	metadata := item.metadata()
+	value := strings.Trim(metadata+" · "+item.dateLabel+" · "+name, " ·")
 	if item.cached {
 		value += " · 上次读取"
 	}
 	target := sessionListTarget{location: ref, pinned: pinned, archived: session.Archived || item.workspace.Archived}
 	open := func() { a.openSessionListTarget(target) }
-	entry := sessionMenuRow{key: rowKey}
-	draw := func() ui.Element {
-		pad := style.Padding(6, 10)
-		if a.wide && (pinned || item.inGroup) {
-			pad = style.Padding(6, mobileTapSize()+4, 6, 10)
+	descIcon := ""
+	if live != nil {
+		descIcon = live.model.SessionReadiness(session).Descriptor().Icon
+	}
+	cutout := p.canvas
+	if a.wide {
+		cutout = p.panel
+	}
+	if selected {
+		cutout = p.selected
+	}
+	marker := sessionListMarker{
+		token: mobileSessionHarnessToken(session.HarnessID, descIcon), glyph: glyph, color: status,
+		cutout: cutout, pending: requests, active: session.Status.Active(), live: liveActive, failed: session.Status == domain.ExecutionFailed, completed: session.Status == domain.ExecutionCompleted,
+		unread: unread,
+	}
+	trailing := sessionListTrailing{text: item.dateLabel, color: p.secondary}
+	switch {
+	case marker.pending > 0:
+		trailing.text, trailing.color = "待确认", p.warning
+	case marker.active:
+		if since, ok := a.mobileSessionElapsedStart(session, item.updatedAt); ok {
+			trailing.since = since
+			trailing.text = ""
 		}
-		surfaceBg := p.canvas
-		if a.wide {
-			surfaceBg = p.panel
+	case marker.failed:
+		trailing.text, trailing.color = "失败", p.diffRemoved
+	}
+	return sessionListItem{key: rowKey, ref: ref, title: session.Title, value: value, metadata: metadata,
+			wide: a.wide, selected: selected, pinned: pinned, inGroup: item.inGroup,
+			muted: a.splitRoot().preferences.SessionMuted(session.ID), marker: marker, trailing: trailing},
+		contextMenuTarget{location: ref, session: session, open: open, commands: a.sessionRowCommands(target, item)}
+}
+
+func (a *mobileApp) sessionRow(store *ui.Store[sessionListItem], open func()) *sessionMenuRow {
+	p := mobilePalette
+	item := store.Peek()
+	ref := item.ref
+	title := func() string { return store.Get().title }
+	selected := func() bool { return store.Get().selected }
+	// Keep the changing session legible as it crosses other rows and headers.
+	c := ui.Current()
+	lifted := ui.NewSignal(false)
+	ui.Watch(func() sessionListOrder { return store.Get().order }, func(_, prev sessionListOrder) {
+		if prev.section == "" || ui.Untrack(c.Preferences).ReduceMotion {
+			lifted.Set(false)
+			return
 		}
-		dotCutout := surfaceBg
-		if selected {
-			dotCutout = p.selected
-		}
-		button := ui.ButtonBase().Key(rowKey).Style(
-			style.AlignSelf(style.Stretch), style.MinHeight(max(46, mobileHeaderSize())),
-			pad, style.Margin(1, -10), style.Align(style.Center), style.Justify(style.Center),
-			style.Radius(10), style.Background(bg),
-			style.Pressed(style.Background(p.selected)),
-			ui.Animate(&ui.Transition{Animation: mobileNonMotion(140 * time.Millisecond), Colors: true}),
-		).Role(ui.RoleButton).Label(session.Title).Value(value).AccessSelected(selected).
-			Description("长按预览会话").OnClick(func() {
-			mygo.Haptics.Selection()
-			open()
+		lifted.Set(true)
+		ui.OnCleanup(c.After(sessionListMoveDuration, func() { lifted.Set(false) }))
+	})
+	entry := sessionMenuRow{lifted: lifted}
+	button := ui.ButtonBase().Key(item.key).Style(
+		style.AlignSelf(style.Stretch), style.MinHeight(max(46, mobileHeaderSize())),
+		style.Dynamic(func() style.Attr {
+			row := store.Get()
+			if row.wide && (row.pinned || row.inGroup) {
+				return style.Padding(6, mobileTapSize()+4, 6, 10)
+			}
+			return style.Padding(6, 10)
+		}), style.Margin(1, -10), style.Align(style.Center), style.Justify(style.Center),
+		style.Radius(10), style.ZIndex(func() int {
+			if lifted.Get() {
+				return 1
+			}
+			return 0
+		}), style.Background(func() style.Color {
+			if selected() {
+				return p.selected
+			}
+			if store.Get().wide {
+				return p.panel
+			}
+			return p.canvas
+		}),
+		style.Pressed(style.Background(p.selected)), sessionListItemStyle,
+	).Role(ui.RoleButton).Label(title).Value(func() string { return store.Get().value }).AccessSelected(selected).
+		Description("长按预览会话").OnClick(func() { mygo.Haptics.Selection(); open() })
+	entry.button = button
+	button.Children(func() {
+		ui.Column().Style(style.Width(style.Percent(100)), style.Gap(3)).Children(func() {
+			ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
+				sessionRowMarker(store)
+				oneLineDyn(title, 15, p.ink).Style(style.Grow(1)).ContentTransition(ui.ContentTransition{Animation: mobileTitleMotion})
+				sessionRowTrailing(store)
+			})
+			ui.Show(func() bool { return store.Get().metadata != "" }, func() {
+				oneLineDyn(func() string { return store.Get().metadata }, 11.5, p.secondary).Style(style.Font("monospace"), style.Margin(0, 0, 0, mobileSessionMarkerSlot+10))
+			})
 		})
-		button.Children(func() {
-			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(3)).Children(func() {
-				ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
-					font := mobileStatusFont(15)
-					catalog := a.sessionCatalog(ref.DeviceID)
-					unread := session.Status == domain.ExecutionCompleted && a.sessionIconUnread(catalog, session)
-					active := session.Status.Active()
-					failed := session.Status == domain.ExecutionFailed
-					descIcon := ""
-					if live := a.poolDevice(ref.DeviceID); live != nil {
-						descIcon = live.model.SessionReadiness(session).Descriptor().Icon
-					}
-					token := mobileSessionHarnessToken(session.HarnessID, descIcon)
-					if token != "" {
-						renderMobileSessionHarnessMarker(p, session.Title, font, token, item.requests, active, liveActive, unread, failed, session.Status == domain.ExecutionCompleted, dotCutout)
-					} else if glyph != nil {
-						ui.Box().Style(style.Width(mobileSessionMarkerSlot), style.Height(mobileSessionMarkerSlot), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).PassThrough(true).Children(func() {
-							alignedSymbol(glyph, session.Title, font, 12, status)
-						})
-					} else {
-						ui.Box().Style(style.Width(mobileSessionMarkerSlot), style.Height(mobileSessionMarkerSlot), style.NoShrink(true)).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
-							p.Fill(ui.Rect{X: r.X + (r.W-4)/2, Y: r.Y + (r.H-4)/2 + inkCenterOffset(session.Title, font), W: 4, H: 4}, mobileBreathingInk(p, status, pulse), 2)
-						})
-					}
-					oneLine(session.Title, 15, p.ink).Style(style.Grow(1)).
-						ContentTransition(ui.ContentTransition{Animation: mobileTitleMotion})
-					muted := a.splitRoot().preferences.SessionMuted(session.ID)
-					trailingText := item.dateLabel
-					trailingColor := p.secondary
-					var liveSince time.Time
-					hasLiveElapsed := false
-					if item.requests > 0 {
-						trailingText = "待确认"
-						trailingColor = p.warning
-					} else if active {
-						if since, ok := a.mobileSessionElapsedStart(session, item.updatedAt); ok {
-							liveSince = since
-							hasLiveElapsed = true
-							trailingText = ""
-						}
-					} else if failed {
-						trailingText = "失败"
-						trailingColor = p.diffRemoved
-					}
-					if muted || trailingText != "" || hasLiveElapsed {
-						ui.Row().Key("session-meta-right").Style(style.Gap(5), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-							if muted {
-								ui.Icon(bellOffSymbol).Style(style.Width(12), style.Height(12), style.TextColor(p.secondary.Alpha(.75))).PassThrough(true)
-							}
-							if hasLiveElapsed {
-								clockFont := mobileStatusFont(captionTextSize)
-								mobileLiveClock(clockFont, trailingColor, true, func(now time.Time) (string, time.Duration) {
-									d := max(time.Duration(0), now.Sub(liveSince))
-									return mobileFormatSidebarElapsed(d), mobileNextSecondTick(d)
-								}).PassThrough(true)
-							} else if trailingText != "" {
-								oneLine(trailingText, captionTextSize, trailingColor).Style(style.FontFeatures("tnum"), style.NoShrink(true))
-							}
-						})
-					}
-				})
-				meta := item.metadata()
-				if meta != "" {
-					oneLine(meta, 11.5, p.secondary).Style(style.Font("monospace"), style.Margin(0, 0, 0, mobileSessionMarkerSlot+10))
+		ui.DynamicOn(func() int {
+			r := store.Get()
+			if r.wide && r.pinned {
+				return 1
+			}
+			if r.wide && r.inGroup {
+				return 2
+			}
+			return 0
+		}, func(kind int) {
+			entry.grip = ui.Element{}
+			if kind == 1 {
+				entry.grip = mobileOrderGrip("拖动置顶会话排序", ref).Style(style.Position(style.Absolute), style.Top(2), style.Right(0))
+				mobileOrderDrop(button, ref, func(from app.SessionLocation) { a.movePin(from, ref) })
+			} else if kind == 2 {
+				entry.grip = mobileOrderGrip("拖动工作区会话排序", mobileWorkspaceSessionDrag{ref}).Style(style.Position(style.Absolute), style.Top(2), style.Right(0))
+				mobileOrderDrop(button, mobileWorkspaceSessionDrag{ref}, func(from mobileWorkspaceSessionDrag) { a.moveWorkspaceSession(from.ref, ref) })
+			}
+		})
+	})
+	return &entry
+}
+
+func sessionRowMarker(store *ui.Store[sessionListItem]) {
+	p := mobilePalette
+	font := mobileStatusFont(15)
+	ui.Box().Style(style.Width(mobileSessionMarkerSlot), style.Height(mobileSessionMarkerSlot), style.NoShrink(true)).PassThrough(true).Children(func() {
+		ui.DynamicOn(func() sessionListMarker { return store.Get().marker }, func(m sessionListMarker) {
+			row := store.Peek()
+			ui.Box().Style(style.Width(mobileSessionMarkerSlot), style.Height(mobileSessionMarkerSlot), style.Align(style.Center), style.Justify(style.Center), sessionListStatusStyle).PassThrough(true).Children(func() {
+				if m.token != "" {
+					renderMobileSessionHarnessMarker(p, row.title, font, m.token, m.pending, m.active, m.live, m.unread, m.failed, m.completed, m.cutout)
+				} else if m.glyph != nil {
+					alignedSymbol(m.glyph, row.title, font, 12, m.color)
+				} else {
+					pulse := m.live && !ui.Untrack(ui.Current().Preferences).ReduceMotion
+					ui.Box().Style(style.Width(4), style.Height(4), style.Y(inkCenterOffset(row.title, font))).PassThrough(true).Draw(func(painter *ui.Painter, r ui.Rect) {
+						painter.Fill(r, mobileBreathingInk(painter, m.color, pulse), 2)
+					})
 				}
 			})
 		})
-		if a.wide && pinned {
-			grip := mobileOrderGrip("拖动置顶会话排序", item.pin).Style(style.Position(style.Absolute), style.Top(2), style.Right(0))
-			entry.grip = grip
-			mobileOrderDrop(button, item.pin, func(from app.SessionLocation) { a.movePin(from, item.pin) })
-		} else if a.wide && item.inGroup {
-			grip := mobileOrderGrip("拖动工作区会话排序", mobileWorkspaceSessionDrag{ref}).Style(style.Position(style.Absolute), style.Top(2), style.Right(0))
-			entry.grip = grip
-			mobileOrderDrop(button, mobileWorkspaceSessionDrag{ref}, func(from mobileWorkspaceSessionDrag) {
-				a.moveWorkspaceSession(from.ref, ref)
+	})
+}
+
+func sessionRowTrailing(store *ui.Store[sessionListItem]) {
+	p := mobilePalette
+	ui.Show(func() bool {
+		r := store.Get()
+		return r.muted || r.trailing.text != "" || !r.trailing.since.IsZero()
+	}, func() {
+		ui.Row().Key("session-meta-right").Style(style.Gap(5), style.Align(style.Center), style.NoShrink(true), sessionListStatusStyle).Children(func() {
+			ui.Show(func() bool { return store.Get().muted }, func() {
+				ui.Icon(bellOffSymbol).Style(style.Width(12), style.Height(12), style.TextColor(p.secondary.Alpha(.75))).PassThrough(true)
 			})
-		}
-		entry.button = button
-		return button
-	}
-	if a.wide && (pinned || item.inGroup) {
-		entry.outer = ui.Box().Key(rowKey + ":controls").Style(style.Width(style.Fill)).Children(func() { draw() })
-	} else {
-		entry.outer = draw()
-	}
-	entry.node = strconv.FormatUint(entry.button.ID(), 10)
-	layout.targets[rowKey] = contextMenuTarget{
-		location: ref, session: session, open: open, commands: a.sessionRowCommands(target, item),
-	}
-	section.rows = append(section.rows, entry)
-	return entry
+			ui.DynamicOn(func() sessionListTrailing { return store.Get().trailing }, func(t sessionListTrailing) {
+				if !t.since.IsZero() {
+					mobileLiveClock(mobileStatusFont(captionTextSize), t.color, true, func(now time.Time) (string, time.Duration) {
+						d := max(time.Duration(0), now.Sub(t.since))
+						return mobileFormatSidebarElapsed(d), mobileNextSecondTick(d)
+					}).Style(sessionListStatusStyle).PassThrough(true)
+				} else if t.text != "" {
+					oneLine(t.text, captionTextSize, t.color).Style(style.FontFeatures("tnum"), style.NoShrink(true), sessionListStatusStyle)
+				}
+			})
+		})
+	})
 }
 
 func (a *mobileApp) mobileSessionElapsedStart(s domain.Session, fallback time.Time) (time.Time, bool) {
