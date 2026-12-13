@@ -326,3 +326,63 @@ func TestMobileActiveTurnLiveRowClearsContextStripWithBottomSafeArea(t *testing.
 			runningBox.Y+runningBox.H, ctxBox.Y, runningBox.Y+runningBox.H-ctxBox.Y)
 	}
 }
+
+// UIKit can start reporting keyboard frames several refreshes after focus.
+// Handing over to the keyboard must never rewind the visible composer.
+func TestMobileComposerKeyboardTakesOverWithoutReversing(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		sid := "handoff"
+		a, draft := newAuditMobileApp(sid, makeFilledAuditDetail(sid, 12, active))
+		var outside ui.Element
+		tester := ui.NewTester(func() {
+			outside = ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				a.conversationBody(nil, a.session(), a.model.Details[sid], nil, draft, false, firstSubmissionView{})
+			})
+		}, 390, 844)
+		tester.SetInsets(100, 0, 34, 0)
+		tester.Advance(350 * time.Millisecond)
+		compact := draft.sendScroll.composerBounds
+		rev := a.signals().composerRev.Peek()
+		if err := tester.Focus("消息"); err != nil {
+			t.Fatal(err)
+		}
+		tester.Advance(50 * time.Millisecond)
+		if a.signals().composerRev.Peek() != rev {
+			t.Error("focus invalidated unrelated draft and action controls")
+		}
+		last := draft.sendScroll.composerBounds
+		a.keyboardMotion = mobileKeyboardMotion{Bottom: 34, Peak: 336, Moving: true, Morphing: true}
+		a.bump(a.signals().keyboardRev)
+		for _, cover := range []float32{34, 40, 60, 112, 191, 256, 306, 327, 336} {
+			tester.SetInsets(100, 0, cover, 0)
+			next := draft.sendScroll.composerBounds
+			if next.H < last.H-0.5 || next.Y > last.Y+0.5 {
+				t.Errorf("active=%v cover=%g: composer reversed from %+v to %+v", active, cover, last, next)
+			}
+			last = next
+		}
+		if last.H < compact.H+50 || !tester.Focused("消息") {
+			t.Errorf("active=%v: missing focused expansion: %+v -> %+v", active, compact, last)
+		}
+
+		a.keyboardMotion.Moving = false
+		a.bump(a.signals().keyboardRev)
+		tester.Advance(150 * time.Millisecond)
+		outside.Focus(ui.FocusOptions{PreventScroll: true})
+		tester.Advance(50 * time.Millisecond)
+		last = draft.sendScroll.composerBounds
+		a.keyboardMotion.Moving = true
+		a.bump(a.signals().keyboardRev)
+		for _, cover := range []float32{336, 330, 275, 186, 97, 56, 37, 34} {
+			tester.SetInsets(100, 0, cover, 0)
+			next := draft.sendScroll.composerBounds
+			if next.H > last.H+0.5 || next.Y < last.Y-0.5 {
+				t.Errorf("active=%v cover=%g: dismissal reversed from %+v to %+v", active, cover, last, next)
+			}
+			last = next
+		}
+		if last != compact || tester.Focused("消息") {
+			t.Errorf("active=%v: dismissal did not restore compact composer: %+v -> %+v", active, compact, last)
+		}
+	}
+}

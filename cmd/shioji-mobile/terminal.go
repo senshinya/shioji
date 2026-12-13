@@ -803,6 +803,7 @@ func (s *mobileTerminalSession) draw() {
 
 	ui.Effect(func() {
 		s.uiRev.Get()
+		sig.keyboardRev.Get()
 		kbOpen := keyboardOpenFn()
 		if rootApp := s.app.splitRoot(); s.window != nil && !kbOpen && rootApp.composerKeyboardDismissed == s.window.NativeHandle() {
 			rootApp.composerKeyboardDismissed = 0

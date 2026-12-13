@@ -133,7 +133,12 @@ func mobileComposerExtraHeight(_ ui.Element, draft *mobileDraftEditor, text stri
 	width := draft.inputBounds.W
 	send := &draft.sendScroll
 	metric := &send.draftMetric
-	if metric.text != text || metric.width != width || metric.size != font.Size {
+	// An empty editor changes width on every keyboard frame. It never
+	// needs multiline space, but a departing message may still release it.
+	if text == "" {
+		metric.height = 0
+		metric.text = ""
+	} else if metric.text != text || metric.width != width || metric.size != font.Size {
 		if c == nil {
 			return send.extraHeight * progress
 		}

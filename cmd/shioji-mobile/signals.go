@@ -80,6 +80,7 @@ type mobileSignals struct {
 	detailRev     *ui.Signal[uint64]
 	headerRev     *ui.Signal[uint64]
 	composerRev   *ui.Signal[uint64]
+	keyboardRev   *ui.Signal[uint64]
 	queueRev      *ui.Signal[uint64]
 	mentionRev    *ui.Signal[uint64]
 	requestsRev   *ui.Signal[uint64]
@@ -152,6 +153,7 @@ func newMobileSignals() *mobileSignals {
 		detailRev:    ui.NewSignal(uint64(0)),
 		headerRev:    ui.NewSignal(uint64(0)),
 		composerRev:  ui.NewSignal(uint64(0)),
+		keyboardRev:  ui.NewSignal(uint64(0)),
 		queueRev:     ui.NewSignal(uint64(0)),
 		mentionRev:   ui.NewSignal(uint64(0)),
 		requestsRev:  ui.NewSignal(uint64(0)),
@@ -1285,8 +1287,6 @@ func hashMobileComposerDevice(h hash.Hash64, dev *mobileApp) {
 		}
 	}
 	if ed := dev.conversationEditor; ed != nil {
-		mWriteBool(h, ed.focused)
-		mWriteBool(h, ed.keyboardVisible)
 		mWriteBool(h, ed.attachmentMenuOpen)
 		mWriteBool(h, ed.preparingAttachment)
 		mWriteStr(h, ed.attachmentError)
@@ -1296,9 +1296,6 @@ func hashMobileComposerDevice(h hash.Hash64, dev *mobileApp) {
 func (a *mobileApp) hashMobileComposer(focus *mobileApp) uint64 {
 	h := fnv.New64a()
 	mWriteBool(h, a.prominentCompose)
-	mWriteFloat32(h, a.keyboardMotion.Bottom)
-	mWriteBool(h, a.keyboardMotion.Moving)
-	mWriteBool(h, a.keyboardMotion.Morphing)
 	mWriteInt(h, len(a.quoteTrayExpanded))
 	hashMobileComposerDevice(h, focus)
 	if a.draftOwner != nil && a.draftOwner != focus {

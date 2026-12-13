@@ -57,3 +57,33 @@ func TestAndroidLandscapeComposerClearsSplitKeyboard(t *testing.T) {
 	tester.Advance(time.Second)
 	checkBottom(7)
 }
+
+// Android delivers IME insets without an iOS keyboard timing notification.
+// Crossing the visibility threshold must not end the focus animation.
+func TestAndroidComposerContinuesExpandingPastKeyboardThreshold(t *testing.T) {
+	a := &mobileApp{mobileShared: newMobileShared(), model: app.NewModel(), history: map[string]*mobileTranscriptList{}}
+	a.preview = true
+	a.seedPreview()
+	a.model.SessionID = "review"
+	draft := &mobileDraftEditor{model: a.model, target: a.draftTarget()}
+	draft.Sync(a.model, draft.target.key, nil)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.conversationBody(nil, a.session(), a.model.Details["review"], nil, draft, false, firstSubmissionView{})
+		})
+	}, 390, 844)
+	tester.SetInsets(40, 0, 24, 0)
+	tester.Advance(time.Second)
+	compact := draft.sendScroll.composerBounds.H
+	if err := tester.Focus("消息"); err != nil {
+		t.Fatal(err)
+	}
+	tester.SetInsets(40, 0, 95, 0)
+	first := draft.sendScroll.composerBounds.H
+	tester.SetInsets(40, 0, 300, 0)
+	tester.Advance(time.Second)
+	expanded := draft.sendScroll.composerBounds.H
+	if first < compact || first >= expanded || expanded < compact+50 {
+		t.Fatalf("composer jumped across IME threshold: %g -> %g -> %g", compact, first, expanded)
+	}
+}

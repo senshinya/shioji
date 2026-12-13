@@ -90,12 +90,12 @@ func (a *mobileApp) configureUIKit() {
 		var window uintptr
 		if json.Unmarshal(raw, &window) == nil {
 			a.composerKeyboardDismissed = window
-			a.refresh()
+			a.bump(a.signals().keyboardRev)
 		}
 	})
 	uikit.On("keyboardMotion", func(raw []byte) {
 		if json.Unmarshal(raw, &a.keyboardMotion) == nil {
-			a.refresh()
+			a.bump(a.signals().keyboardRev)
 		}
 	})
 	uikit.On("searchQuery", func(raw []byte) {

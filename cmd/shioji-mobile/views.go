@@ -3105,20 +3105,35 @@ func (a *mobileApp) drawComposer(parent *mygo.Window, session domain.Session, ed
 		keyboard      bool
 		dismissed     bool
 		bottomInset   float32
-		needsSpace    bool
 		expanded      bool
 		kbProgressVal float32
 		hasKBProgress bool
 		queueResize   bool
 	}
-	kbMemo := ui.NewMemo(func() composerKBState {
+	// Keyboard insets change every frame. Only recheck session configuration
+	// and attachments when the underlying composer state changes.
+	type composerSpace struct {
+		needsSpace bool
+		editID     string
+	}
+	spaceMemo := ui.NewMemo(func() composerSpace {
 		sig.composerRev.Get()
 		sig.queueRev.Get()
 		sig.detailRev.Get()
 		sig.devicesRev.Get()
 		sig.appearanceSig.Get()
 		sendTick.Get()
+		st := readState()
+		return composerSpace{
+			needsSpace: editor.Doc.Text().Len() != 0 || len(editor.VisibleAttachments(st.m, key)) != 0 || st.queueEdit.ID != "" || st.modelUnavailable,
+			editID:     st.queueEdit.ID,
+		}
+	})
+	kbMemo := ui.NewMemo(func() composerKBState {
+		sig.keyboardRev.Get()
 		queueMotionRev.Get()
+		space := spaceMemo.Get()
+		needsSpace := space.needsSpace
 		covered := c.SafeArea().Get().Bottom
 		zoom := c.Zoom()
 		visibleCover := covered * zoom
@@ -3150,8 +3165,6 @@ func (a *mobileApp) drawComposer(parent *mygo.Window, session domain.Session, ed
 			// the dock so the last message follows the same geometry.
 			bottomInset = composerBottomGap / zoom * min(1, max(0, (visibleCover-40)/60))
 		}
-		st := readState()
-		needsSpace := editor.Doc.Text().Len() != 0 || len(editor.VisibleAttachments(st.m, key)) != 0 || st.queueEdit.ID != "" || st.modelUnavailable
 		expanded := needsSpace || editor.focused
 		usingKeyboardMotion := editor.trackingKeyboard && motion.Morphing && motion.Peak > motion.Bottom
 		if !usingKeyboardMotion || needsSpace {
@@ -3159,25 +3172,29 @@ func (a *mobileApp) drawComposer(parent *mygo.Window, session domain.Session, ed
 		}
 		var kbProgressVal float32
 		hasKBProgress := false
-		if !home && !needsSpace && (editor.trackingKeyboard || wasTracking || dismissed || keyboard && editor.focused) {
+		// Insets alone (notably on Android) position the dock. Only an
+		// explicit transition or dismissal takes over the focus animation.
+		if !home && !needsSpace && (editor.trackingKeyboard || wasTracking || dismissed) {
 			hasKBProgress = true
 			switch {
 			case usingKeyboardMotion:
+				if !wasTracking {
+					editor.keyboardTransition.Begin(visibleCover, motion.Bottom, motion.Peak, send.composerProgress)
+				}
 				kbProgressVal = editor.keyboardTransition.Progress(visibleCover, motion.Bottom, motion.Peak)
 			case expanded:
 				kbProgressVal = 1
 			}
 		}
-		if editor.queueMotion.editID != st.queueEdit.ID {
-			editor.queueMotion.editID = st.queueEdit.ID
+		if editor.queueMotion.editID != space.editID {
+			editor.queueMotion.editID = space.editID
 			editor.queueMotion.composerHeightUntil = c.Now().Add(mobileQueueArrivalDuration)
 		}
-		queueResize := c.Now().Before(editor.queueMotion.composerHeightUntil) || st.queueEdit.ID != ""
+		queueResize := c.Now().Before(editor.queueMotion.composerHeightUntil) || space.editID != ""
 		return composerKBState{
 			keyboard:      keyboard,
 			dismissed:     dismissed,
 			bottomInset:   bottomInset,
-			needsSpace:    needsSpace,
 			expanded:      expanded,
 			kbProgressVal: kbProgressVal,
 			hasKBProgress: hasKBProgress,

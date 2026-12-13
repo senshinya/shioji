@@ -346,8 +346,14 @@ func (b *mobileDraftEditor) field(a *mobileApp, parent *mygo.Window, title, plac
 			return
 		}
 		b.focused = focused
+		previous := b.query
 		b.trackQuery(a, parent, disabled)
-		a.bump(a.signals().composerRev, a.signals().mentionRev)
+		sig := a.signals()
+		if previous != b.query {
+			a.bump(sig.keyboardRev, sig.mentionRev)
+		} else {
+			a.bump(sig.keyboardRev)
+		}
 	})
 	if b.focusRequested && !disabled {
 		e.Focus(ui.FocusOptions{PreventScroll: true})

@@ -14,6 +14,14 @@ type ComposerKeyboardTransition struct {
 	coverage, progress             float32
 }
 
+// Begin hands the height already drawn by the focus animation to UIKit.
+// Its first frame can still be at either endpoint for several refreshes.
+func (t *ComposerKeyboardTransition) Begin(coverage, bottom, peak, progress float32) {
+	t.bottom, t.peak = bottom, peak
+	t.anchorCoverage = min(peak, max(bottom, coverage))
+	t.anchorProgress = progress
+}
+
 func (t *ComposerKeyboardTransition) Progress(coverage, bottom, peak float32) float32 {
 	if t.peak != peak || t.bottom != bottom {
 		t.anchorCoverage = bottom
@@ -27,11 +35,12 @@ func (t *ComposerKeyboardTransition) Progress(coverage, bottom, peak float32) fl
 		t.bottom, t.peak = bottom, peak
 	}
 
+	coverage = min(peak, max(bottom, coverage))
 	switch {
-	case !ComposerKeyboardVisible(peak) || coverage <= bottom:
+	case !ComposerKeyboardVisible(peak):
 		t.progress = 0
-	case coverage >= peak:
-		t.progress = 1
+	case coverage == t.anchorCoverage:
+		t.progress = t.anchorProgress
 	case coverage < t.anchorCoverage:
 		t.progress = t.anchorProgress * (coverage - bottom) / (t.anchorCoverage - bottom)
 	default:

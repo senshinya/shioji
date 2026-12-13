@@ -1209,6 +1209,8 @@ private final class KeyboardTiming: NSObject {
             self.timingProbe.center.y = to
         }
         let link = CADisplayLink(target: self, selector: #selector(sample))
+        // Sample at the same cadence as MyGo's SurfaceWindow on ProMotion.
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
