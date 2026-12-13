@@ -1076,7 +1076,7 @@ func (a *mobileApp) operationReceipt(parent *mygo.Window, submission domain.Subm
 		})
 		if submission.Text != "" {
 			mobileDisclosureBody(showOriginal, func() {
-				ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(112), style.Overflow(style.Clip)).Label("待核对消息原文").Children(func() {
+				ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(112)).Label("待核对消息原文").Children(func() {
 					label(submission.Text, 13, p.secondary).Style(style.Width(style.Fill)).Selectable()
 				})
 			})
@@ -1287,30 +1287,44 @@ func (a *mobileApp) historyEditor(parent *mygo.Window, s domain.Session, item do
 		style.Gap(4), style.Background(p.inset), style.Radius(18), mobileHistoryBubbleMotion,
 	).Children(func() {
 		a.mobileQuoteTray(parent, editor)
-		ui.Column().Style(style.MinHeight(mobileTapSize())).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.MinHeight(mobileTapSize())).Children(func() {
 			editor.field(a, parent, "编辑已发送消息", "", edit.OperationID != "", 6, func(bool) {
-				if !busy && !editor.pending() && m.Connected && m.HasDraftContent(key) {
+				curReq := a.historyRequests[m.WorkKey(s.ID, "")]
+				curBusy := curReq != nil && curReq.busy
+				if !curBusy && !editor.pending() && m.Connected && m.HasDraftContent(key) {
 					a.submitHistoryEdit(parent, s, editor, historySubmit)
 				}
 			}).Style(style.MinHeight(composerLineHeight() * 2))
 		})
 		a.draftReferences(parent, editor)
 		editor.referencePanel(a, parent)
-		if req != nil && req.err != "" && edit.OperationID == "" {
-			label(req.err, captionTextSize, p.warning).Key("history-edit-err").Style(style.Padding(2, 0, 0))
-		}
-		if edit.OperationID == "" {
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.End), style.Gap(4)).Children(func() {
-				action("取消", func() {
-					delete(a.historyRequests, m.WorkKey(s.ID, ""))
-					m.CancelSessionHistoryEdit(s.ID)
-					a.save()
-				}).KeepFocus().Disabled(busy)
-				iconButton("确认修改并重开", returnSymbol, 16, func() { a.submitHistoryEdit(parent, s, editor, historySubmit) }).
-					KeepFocus().Disabled(busy || editor.pending() || !m.Connected || !m.HasDraftContent(key))
-			})
-		}
+		ui.Dynamic(func() {
+			sig := a.signals()
+			sig.composerRev.Get()
+			sig.detailRev.Get()
+			sig.devicesRev.Get()
+			a.transcriptRev(s.ID).Get()
+			curEdit := m.HistoryEdits[s.ID]
+			curReq := a.historyRequests[m.WorkKey(s.ID, "")]
+			curBusy := curReq != nil && curReq.busy
+			if curReq != nil && curReq.err != "" && curEdit.OperationID == "" {
+				label(curReq.err, captionTextSize, p.warning).Key("history-edit-err").Style(style.Padding(2, 0, 0))
+			}
+			if curEdit.OperationID == "" {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.End), style.Gap(4)).Children(func() {
+					action("取消", func() {
+						delete(a.historyRequests, m.WorkKey(s.ID, ""))
+						m.CancelSessionHistoryEdit(s.ID)
+						a.save()
+					}).KeepFocus().Disabled(curBusy)
+					iconButton("确认修改并重开", returnSymbol, 16, func() { a.submitHistoryEdit(parent, s, editor, historySubmit) }).
+						KeepFocus().Disabled(curBusy || editor.pending() || !m.Connected || !m.HasDraftContent(key))
+				})
+			}
+		})
 	})
+	_ = req
+	_ = busy
 	return true
 }
 

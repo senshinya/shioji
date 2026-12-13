@@ -474,361 +474,439 @@ func (a *mobileApp) openWork(parent *mygo.Window, sid string, work domain.WorkAc
 	}
 	draw := func() {
 		sig := a.signals()
-		ui.Dynamic(func() {
+		inputState.ensureSignals()
+		stopWork := func() {
+			a.pageJob(w, &req, "session.work.stop", protocol.WorkQuery{SessionID: sid, ID: work.ID}, nil)
+		}
+		currentWork := func() domain.WorkActivity {
+			d := a.model.WorkDetails[key]
+			if d.Work.ID != "" {
+				return d.Work
+			}
+			return work
+		}
+		renderWorkHeader := func(c *ui.Context, d domain.WorkDetail, current domain.WorkActivity, items []domain.Item, conversation, liveWork bool, workCaption string, sweepStart time.Time) {
+			p := mobilePalette
+			session := a.sessionByID(sid)
+			var siblings []domain.WorkActivity
+			for _, candidate := range a.model.Details[sid].Works {
+				if candidate.Kind == current.Kind {
+					siblings = append(siblings, candidate)
+				}
+			}
+			if len(siblings) > 1 {
+				pos := slices.IndexFunc(siblings, func(item domain.WorkActivity) bool { return item.ID == current.ID })
+				if pos >= 0 {
+					ui.Row().Key("work-nav").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(0, 0, 4)).Children(func() {
+						oneLine(fmt.Sprintf("第 %d / %d 项", pos+1, len(siblings)), captionTextSize, p.secondary).Style(s.Grow(1))
+						action("上一项", func() {
+							a.openWork(parent, sid, siblings[pos-1])
+						}).Style(s.Padding(0, 4, 0, 4)).Disabled(pos == 0)
+						action("下一项", func() {
+							a.openWork(parent, sid, siblings[pos+1])
+						}).Style(s.Padding(0, 4, 0, 4)).Disabled(pos+1 >= len(siblings))
+					})
+				}
+			}
+			if current.Kind == "background" {
+				if current.State != "" {
+					live := a.model.Connected && (current.State == "running" || current.State == "starting")
+					mobileProgressRow(workStateName(current.State), current.StartedAt, live, func(sweep *mobileToolSweep) {
+						switch {
+						case live && current.StartedAt != nil && !current.StartedAt.IsZero():
+							mobileClock(*current.StartedAt, nil, mobileStatusFont(captionTextSize), sweep)
+						case live && current.DurationMS != nil:
+							origin, _ := mobileWorkLiveOrigin(c.Root(), current, true)
+							mobileClock(origin, nil, mobileStatusFont(captionTextSize), sweep)
+						case current.DurationMS != nil:
+							sweep.caption(mobileElapsed(*current.DurationMS), ui.ContentTransition{})
+						case current.StartedAt != nil && !current.StartedAt.IsZero() && current.CompletedAt != nil && !current.CompletedAt.IsZero():
+							mobileClock(*current.StartedAt, current.CompletedAt, mobileStatusFont(captionTextSize), sweep)
+						}
+					})
+				}
+			} else {
+				var meta []string
+				if current.Model != "" {
+					meta = append(meta, current.Model)
+				}
+				if current.Effort != "" {
+					meta = append(meta, current.Effort)
+				}
+				if current.ToolUses != nil && *current.ToolUses > 0 {
+					meta = append(meta, fmt.Sprintf("%d 次工具", *current.ToolUses))
+				}
+				if current.TotalTokens != nil && *current.TotalTokens > 0 {
+					meta = append(meta, mobileFormatCompactTokens(*current.TotalTokens)+" tokens")
+				}
+				hasLiveDuration := liveWork && (current.StartedAt != nil && !current.StartedAt.IsZero() || current.DurationMS != nil)
+				if !hasLiveDuration && current.DurationMS != nil {
+					meta = append(meta, strings.ReplaceAll(mobileElapsed(*current.DurationMS), " ", ""))
+				}
+				if len(meta) > 0 || hasLiveDuration || current.SourceItemID != "" {
+					metaRow := ui.Row().Key("work-meta").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(0, 0, 4))
+					metaRow.Children(func() {
+						if len(meta) > 0 || hasLiveDuration {
+							ui.Row().Key("work-meta-values").Style(s.Align(s.Baseline), s.Grow(1), s.MinWidth(0), s.Wrap(true)).Children(func() {
+								if len(meta) > 0 {
+									prefix := strings.Join(meta, " · ")
+									if hasLiveDuration {
+										prefix += " · "
+									}
+									oneLine(prefix, captionTextSize, p.secondary).Style(s.FontFeatures("tnum"))
+								}
+								if hasLiveDuration {
+									origin, _ := mobileWorkLiveOrigin(metaRow, current, true)
+									mobileLiveClock(mobileStatusFont(captionTextSize), p.secondary, false, func(now time.Time) (string, time.Duration) {
+										d := max(time.Duration(0), now.Sub(origin))
+										return strings.ReplaceAll(mobileElapsed(d.Milliseconds()), " ", ""), mobileNextSecondTick(d)
+									})
+								}
+							})
+						} else {
+							ui.Spacer()
+						}
+						if current.SourceItemID != "" {
+							available := a.model.Connected && a.controller != nil ||
+								mobileclient.WorkSourceAnchor(a.model.Details[source.ID], current) != ""
+							action("定位来源", func() {
+								a.openWorkSource(w, source, current)
+							}).Style(s.Padding(0, 2, 0, 2)).Disabled(!available)
+						}
+					})
+				}
+				prompt := current.Brief
+				if prompt == "" && len(items) == 0 {
+					prompt = current.Title
+				}
+				if prompt != "" && (len(items) == 0 || items[0].Kind != "user" || items[0].Text != prompt) {
+					briefItem := domain.Item{ID: "brief:" + current.ID, Kind: "user", Text: prompt, Status: "sent", Final: true, SentAt: current.StartedAt}
+					runs := mobileclient.SentMessageRuns(briefItem)
+					ui.Column().Key("brief-prompt").Style(s.Width(s.Fill), s.Padding(transcriptItemGap/2, 0, transcriptTurnGap-transcriptItemGap/2)).Children(func() {
+						a.transcriptUserBubble(w, session, briefItem, runs, nil, nil, false)
+						userMessageFooter(prompt, current.StartedAt, false, nil, false, false, 1)
+					})
+				}
+				if !conversation && current.State != "" {
+					if liveWork {
+						mobileReplyProgress(workCaption, current.StartedAt, nil, true, sweepStart)
+					} else {
+						mobileProgressRow(workStateName(current.State), current.StartedAt, false, func(sweep *mobileToolSweep) {
+							if current.DurationMS != nil {
+								sweep.caption(mobileElapsed(*current.DurationMS), ui.ContentTransition{})
+							}
+						})
+					}
+				}
+			}
+			if d.Truncated || current.Kind == "background" && slices.ContainsFunc(d.Items, func(entry domain.WorkItem) bool {
+				return entry.Item.Truncated
+			}) {
+				mobileMessage("仅显示最近的输出")
+			}
+		}
+
+		ui.DynamicOn(func() string {
 			a.transcriptRev(sid).Get()
-			sig.requestsRev.Get()
 			sig.devicesRev.Get()
 			sig.detailRev.Get()
-			req.signal().Get()
-			read.signal().Get()
-			inputState.ensureSignals()
-			inputState.revSig.Get()
-			c := ui.Current()
-			p := mobilePalette
-			if current := a.sessionByID(sid); !a.preview && (current.ID == "" || current.ThreadID != source.ThreadID) {
-				mobilePageBody(func() { mobileMessage("会话历史已改变，请返回重新打开此页面") })
-				return
+			if cur := a.sessionByID(sid); !a.preview && (cur.ID == "" || cur.ThreadID != source.ThreadID) {
+				return "invalidated"
 			}
 			if !a.preview && !attempted && a.model.Connected {
 				load(0)
 			}
-			d := a.model.WorkDetails[key]
-			current := d.Work
-			if current.ID == "" {
-				current = work
+			if currentWork().Kind == "background" {
+				return "background"
 			}
-			session := a.sessionByID(sid)
-			items := mobileclient.WorkConversationItems(d, a.model.Details[sid].Requests)
-			conversation := current.Kind == "agent" && len(items) != 0
-			pendingChildReq := false
-			for _, r := range a.model.Snapshot.PendingRequests {
-				if r.SessionID == sid && r.WorkID == current.ID && pendingRequest(r) {
-					pendingChildReq = true
-					break
-				}
-			}
-			liveWork := a.model.Connected && current.Active() && !pendingChildReq
-			workCaption := current.Phase
-			if workCaption == "" {
-				workCaption = workStateName(current.State)
-			}
-			sweepStart := c.Now()
-			if current.StartedAt != nil && !current.StartedAt.IsZero() {
-				sweepStart = *current.StartedAt
-			}
-			header := func() {
-				var siblings []domain.WorkActivity
-				for _, candidate := range a.model.Details[sid].Works {
-					if candidate.Kind == current.Kind {
-						siblings = append(siblings, candidate)
-					}
-				}
-				if len(siblings) > 1 {
-					pos := slices.IndexFunc(siblings, func(item domain.WorkActivity) bool { return item.ID == current.ID })
-					if pos >= 0 {
-						ui.Row().Key("work-nav").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(0, 0, 4)).Children(func() {
-							oneLine(fmt.Sprintf("第 %d / %d 项", pos+1, len(siblings)), captionTextSize, p.secondary).Style(s.Grow(1))
-							action("上一项", func() {
-								a.openWork(parent, sid, siblings[pos-1])
-							}).Style(s.Padding(0, 4, 0, 4)).Disabled(pos == 0)
-							action("下一项", func() {
-								a.openWork(parent, sid, siblings[pos+1])
-							}).Style(s.Padding(0, 4, 0, 4)).Disabled(pos+1 >= len(siblings))
-						})
-					}
-				}
-				if current.Kind == "background" {
-					if current.State != "" {
-						live := a.model.Connected && (current.State == "running" || current.State == "starting")
-						mobileProgressRow(workStateName(current.State), current.StartedAt, live, func(sweep *mobileToolSweep) {
-							switch {
-							case live && current.StartedAt != nil && !current.StartedAt.IsZero():
-								mobileClock(*current.StartedAt, nil, mobileStatusFont(captionTextSize), sweep)
-							case live && current.DurationMS != nil:
-								origin, _ := mobileWorkLiveOrigin(c.Root(), current, true)
-								mobileClock(origin, nil, mobileStatusFont(captionTextSize), sweep)
-							case current.DurationMS != nil:
-								sweep.caption(mobileElapsed(*current.DurationMS), ui.ContentTransition{})
-							case current.StartedAt != nil && !current.StartedAt.IsZero() && current.CompletedAt != nil && !current.CompletedAt.IsZero():
-								mobileClock(*current.StartedAt, current.CompletedAt, mobileStatusFont(captionTextSize), sweep)
-							}
-						})
-					}
-				} else {
-					var meta []string
-					if current.Model != "" {
-						meta = append(meta, current.Model)
-					}
-					if current.Effort != "" {
-						meta = append(meta, current.Effort)
-					}
-					if current.ToolUses != nil && *current.ToolUses > 0 {
-						meta = append(meta, fmt.Sprintf("%d 次工具", *current.ToolUses))
-					}
-					if current.TotalTokens != nil && *current.TotalTokens > 0 {
-						meta = append(meta, mobileFormatCompactTokens(*current.TotalTokens)+" tokens")
-					}
-					hasLiveDuration := liveWork && (current.StartedAt != nil && !current.StartedAt.IsZero() || current.DurationMS != nil)
-					if !hasLiveDuration && current.DurationMS != nil {
-						meta = append(meta, strings.ReplaceAll(mobileElapsed(*current.DurationMS), " ", ""))
-					}
-					if len(meta) > 0 || hasLiveDuration || current.SourceItemID != "" {
-						metaRow := ui.Row().Key("work-meta").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(0, 0, 4))
-						metaRow.Children(func() {
-							if len(meta) > 0 || hasLiveDuration {
-								ui.Row().Key("work-meta-values").Style(s.Align(s.Baseline), s.Grow(1), s.MinWidth(0), s.Wrap(true)).Children(func() {
-									if len(meta) > 0 {
-										prefix := strings.Join(meta, " · ")
-										if hasLiveDuration {
-											prefix += " · "
-										}
-										oneLine(prefix, captionTextSize, p.secondary).Style(s.FontFeatures("tnum"))
-									}
-									if hasLiveDuration {
-										origin, _ := mobileWorkLiveOrigin(metaRow, current, true)
-										mobileLiveClock(mobileStatusFont(captionTextSize), p.secondary, false, func(now time.Time) (string, time.Duration) {
-											d := max(time.Duration(0), now.Sub(origin))
-											return strings.ReplaceAll(mobileElapsed(d.Milliseconds()), " ", ""), mobileNextSecondTick(d)
-										})
-									}
-								})
-							} else {
-								ui.Spacer()
-							}
-							if current.SourceItemID != "" {
-								available := a.model.Connected && a.controller != nil ||
-									mobileclient.WorkSourceAnchor(a.model.Details[source.ID], current) != ""
-								action("定位来源", func() {
-									a.openWorkSource(w, source, current)
-								}).Style(s.Padding(0, 2, 0, 2)).Disabled(!available)
-							}
-						})
-					}
-					prompt := current.Brief
-					if prompt == "" && len(items) == 0 {
-						prompt = current.Title
-					}
-					if prompt != "" && (len(items) == 0 || items[0].Kind != "user" || items[0].Text != prompt) {
-						briefItem := domain.Item{ID: "brief:" + current.ID, Kind: "user", Text: prompt, Status: "sent", Final: true, SentAt: current.StartedAt}
-						runs := mobileclient.SentMessageRuns(briefItem)
-						ui.Column().Key("brief-prompt").Style(s.Width(s.Fill), s.Padding(transcriptItemGap/2, 0, transcriptTurnGap-transcriptItemGap/2)).Children(func() {
-							a.transcriptUserBubble(w, session, briefItem, runs, nil, nil, false)
-							userMessageFooter(prompt, current.StartedAt, false, nil, false, false, 1)
-						})
-					}
-					if !conversation && current.State != "" {
-						if liveWork {
-							mobileReplyProgress(workCaption, current.StartedAt, nil, true, sweepStart)
-						} else {
-							mobileProgressRow(workStateName(current.State), current.StartedAt, false, func(sweep *mobileToolSweep) {
-								if current.DurationMS != nil {
-									sweep.caption(mobileElapsed(*current.DurationMS), ui.ContentTransition{})
-								}
-							})
-						}
-					}
-				}
-				if d.Truncated || current.Kind == "background" && slices.ContainsFunc(d.Items, func(entry domain.WorkItem) bool {
-					return entry.Item.Truncated
-				}) {
-					mobileMessage("仅显示最近的输出")
-				}
-			}
-			var order int64
-			for _, item := range items {
-				order = max(order, item.Order)
-			}
-			reduceMotion := sig.appearanceSig.Get().ReduceMotion
-			animate := conversation && a.model.Connected && inputState.ready && list.FollowingEnd() && !reduceMotion
-			tail.observe(c.Now(), replyHistoryScope{session: work.ID, thread: source.ThreadID, connection: a.model.ConnectionEpoch},
-				order, items, mobileReplyMotion{stream: animate, arrivals: animate, recovering: !a.model.Connected}, nil, nil)
-			var replies map[string]string
-			var lastReplyID string
-			if conversation {
-				replies, lastReplyID = childReplyFooters(items)
-			}
-			entry := func(item domain.Item) {
-				if item.SystemNotice != nil && item.Presentation != "compaction" {
-					a.mobileSystemNoticeItem(item)
-					return
-				}
-				if item.AutoApprovalReview != nil {
-					a.mobileAutoApprovalReviewCard(item)
-					return
-				}
-				if item.PlanProposal != nil {
-					a.mobileProposedPlanCard(w, session, item, false)
-					return
-				}
-				if item.McpApp != nil && item.Kind != "tool" {
-					a.mobileMcpAppSurfaceCard(item)
-					return
-				}
-				switch item.Kind {
-				case "tool", "activity", "reasoning":
-					a.toolItem(w, session, item, nil, nil, false, list)
-				case "request":
-					a.requestSource(w, sid, item, a.model.Snapshot.PendingRequests, true, tail.receiptProgress(item.ID), func() {
-						if reduceMotion {
-							list.ScrollToEnd()
-						} else {
-							list.ScrollToEnd(ui.Smooth)
-						}
-					})
-				case "request_result":
-					a.requestResult(w, session, item, tail.receiptProgress(item.ID))
-				case "user", "command":
-					runs := mobileclient.SentMessageRuns(item)
-					message := sentMessageText(runs)
-					if item.Kind == "command" && item.Presentation == "compact" {
-						message = "压缩上下文"
-						compactCommandChip(message)
-					} else {
-						if item.Kind == "command" && item.Name != "" {
-							message = item.Name
-						}
-						content := ui.Column().Key("child-input-arrival").Style(s.Width(s.Fill))
-						if item.ID == inputState.presented && !reduceMotion {
-							content.Style(mobileLiftFadeStyle(160*time.Millisecond, 8))
-						}
-						content.Children(func() { a.transcriptUserBubble(w, session, item, runs, nil, nil, false) })
-					}
-					userMessageFooter(message, item.SentAt, item.Kind == "user" && item.Status == "failed", nil, false, false, 1)
-				case "assistant":
-					if len(item.Questions) != 0 {
-						if preamble := mobileAssistantQuestionPreamble(item); preamble != "" {
-							a.transcriptMarkdown(w, session, preamble, float32(a.model.Preferences.ReplySize), nil)
-						}
-						a.asyncQuestionMessage(w, session, item, nil, false, list)
-					} else if item.Text != "" {
-						var embedDelta float32
-						a.drawTranscriptMarkdown(w, session, float32(a.model.Preferences.ReplySize), nil, func(options *markdown.Options) {
-							tail.draw(item, options, list, &embedDelta)
-						}, &embedDelta)
-					}
-					a.contentParts(w, session, item.Parts)
-					for _, att := range item.Attachments {
-						att := att
-						if imageAttachment(att) {
-							a.transcriptImageAttachment(w, session, att, false)
-						} else {
-							action(att.Name, func() {
-								a.openAttachment(w, session, att)
-							})
-						}
-					}
-					if item.Truncated {
-						label("内容过长，已截断显示", captionTextSize, p.secondary).Style(s.Padding(4, 0, 0))
-					}
-					if text := replies[item.ID]; text != "" && !tail.holdReceipt(item.TurnID, item.ID) && (item.ID != lastReplyID || !current.Active()) {
-						a.childReplyFooter(current, text, item.ID == lastReplyID)
-					}
-				default:
-					if item.Text != "" {
-						a.transcriptMarkdown(w, session, item.Text, float32(a.model.Preferences.ReplySize), nil)
-					}
-					a.contentParts(w, session, item.Parts)
-				}
-			}
-			stopWork := func() {
-				a.pageJob(w, &req, "session.work.stop", protocol.WorkQuery{SessionID: sid, ID: work.ID}, nil)
-			}
-			if current.Kind == "background" {
-				output := mobileclient.BackgroundWorkOutput(items, current.Latest)
-				text := output
-				if current.Brief != "" {
-					text = "$ " + current.Brief
-					if output != "" {
-						text += "\n" + output
-					}
-				}
-				scrollY, scrollMaxY := ui.Untrack(terminal.scroll.Y), ui.Untrack(terminal.scroll.MaxY)
-				if !ui.Untrack(terminal.scroll.Scrolling) && scrollY != terminalLastScroll {
-					terminalFollowing = scrollY >= scrollMaxY-1
-				}
-				follow := text != terminalText && terminalFollowing
-				terminalText = text
-				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.canvas)).Children(func() {
-					mobilePageContent(pageInset).Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
-						header()
-						view := codeViewportSurface("终端输出", text, 0, nil, nil, &terminal, darkColors.inset, darkColors.ink, a.codeFont(), captionTextSize)
-						view.DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
-							curX, curY, curMaxY := ui.Untrack(terminal.scroll.X), ui.Untrack(terminal.scroll.Y), ui.Untrack(terminal.scroll.MaxY)
-							terminalLastScroll = curY
-							if follow && bounds.H > 0 && curMaxY > curY {
-								if !terminalPlaced {
-									terminalPlaced = true
-									terminal.scroll.ScrollTo(curX, curMaxY)
-								} else {
-									terminal.scroll.ScrollTo(curX, curMaxY, mobileOutputFollowMotion())
-								}
-							} else if bounds.H > 0 {
-								terminalPlaced = true
-							}
-						})
-						var latest func()
-						if scrollY < scrollMaxY-1 {
-							latest = func() {
-								terminalFollowing = true
-								terminal.scroll.ScrollTo(ui.Untrack(terminal.scroll.X), ui.Untrack(terminal.scroll.MaxY), workScrollMotion())
-							}
-						}
-						a.workDetailActions(w, source, current, latest, output)
-						read.status()
-						if read.err != "" {
-							action("重新读取", func() { load(0) }).Disabled(!a.model.Connected)
-						}
-						if current.Active() && current.CanStop {
-							action("停止任务", stopWork).Disabled(req.busy || !a.model.Connected)
-						}
-						req.status()
-					})
-				})
+			return "agent"
+		}, func(mode string) {
+			p := mobilePalette
+			if mode == "invalidated" {
+				mobilePageBody(func() { mobileMessage("会话历史已改变，请返回重新打开此页面") })
 				return
 			}
-			ui.Box().Key("work-stage").Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.canvas)).Children(func() {
-				dock := ui.ScrollView().Key("work-dock").Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0), s.MaxHeight(s.Percent(92)), s.ZIndex(1)).PassThrough(true)
-				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-					if conversation {
-						a.workHistoryList(w, session, list, dock, d.History, items, &timeline, current,
-							liveWork, workCaption, current.StartedAt, sweepStart,
-							&read, a.model.Connected, load, header, entry,
-							func(id string) bool { return tail.reasoningFresh[id] })
-					} else {
-						ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
-							mobilePageContent(88).Children(func() {
-								header()
-								if !read.busy && current.Latest != "" {
-									a.transcriptMarkdown(w, session, current.Latest, float32(a.model.Preferences.ReplySize), nil)
+			if mode == "background" {
+				ui.Dynamic(func() {
+					a.transcriptRev(sid).Get()
+					sig.devicesRev.Get()
+					sig.detailRev.Get()
+					req.signal().Get()
+					read.signal().Get()
+					c := ui.Current()
+					d := a.model.WorkDetails[key]
+					current := currentWork()
+					items := mobileclient.WorkConversationItems(d, a.model.Details[sid].Requests)
+					sweepStart := c.Now()
+					if current.StartedAt != nil && !current.StartedAt.IsZero() {
+						sweepStart = *current.StartedAt
+					}
+					header := func() {
+						renderWorkHeader(c, d, current, items, false, false, "", sweepStart)
+					}
+					output := mobileclient.BackgroundWorkOutput(items, current.Latest)
+					text := output
+					if current.Brief != "" {
+						text = "$ " + current.Brief
+						if output != "" {
+							text += "\n" + output
+						}
+					}
+					scrollY, scrollMaxY := ui.Untrack(terminal.scroll.Y), ui.Untrack(terminal.scroll.MaxY)
+					if !ui.Untrack(terminal.scroll.Scrolling) && scrollY != terminalLastScroll {
+						terminalFollowing = scrollY >= scrollMaxY-1
+					}
+					follow := text != terminalText && terminalFollowing
+					terminalText = text
+					ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.canvas)).Children(func() {
+						mobilePageContent(pageInset).Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
+							header()
+							view := codeViewportSurface("终端输出", text, 0, nil, nil, &terminal, darkColors.inset, darkColors.ink, a.codeFont(), captionTextSize)
+							view.DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
+								curX, curY, curMaxY := ui.Untrack(terminal.scroll.X), ui.Untrack(terminal.scroll.Y), ui.Untrack(terminal.scroll.MaxY)
+								terminalLastScroll = curY
+								if follow && bounds.H > 0 && curMaxY > curY {
+									if !terminalPlaced {
+										terminalPlaced = true
+										terminal.scroll.ScrollTo(curX, curMaxY)
+									} else {
+										terminal.scroll.ScrollTo(curX, curMaxY, mobileOutputFollowMotion())
+									}
+								} else if bounds.H > 0 {
+									terminalPlaced = true
 								}
 							})
-						})
-					}
-				})
-				dock.Children(func() {
-					mobileContent(conversationComposerWidth).Style(s.Padding(4, conversationComposerInset, composerBottomGap), s.Gap(panelContentGap)).
-						Children(func() {
+							var latest func()
+							if scrollY < scrollMaxY-1 {
+								latest = func() {
+									terminalFollowing = true
+									terminal.scroll.ScrollTo(ui.Untrack(terminal.scroll.X), ui.Untrack(terminal.scroll.MaxY), workScrollMotion())
+								}
+							}
+							a.workDetailActions(w, source, current, latest, output)
 							read.status()
 							if read.err != "" {
 								action("重新读取", func() { load(0) }).Disabled(!a.model.Connected)
 							}
-							a.requestPanels(w, sid, current.ID, false)
-							handledStop := inputState.view(a, w, source, current, req.busy, stopWork)
-							if !handledStop && current.Active() && current.CanStop {
+							if current.Active() && current.CanStop {
 								action("停止任务", stopWork).Disabled(req.busy || !a.model.Connected)
 							}
 							req.status()
 						})
+					})
+				})
+				return
+			}
+
+			ui.Box().Key("work-stage").Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.canvas)).Children(func() {
+				dock := ui.ScrollView().Key("work-dock").Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0), s.MaxHeight(s.Percent(92)), s.ZIndex(1)).PassThrough(true)
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					ui.Dynamic(func() {
+						a.transcriptRev(sid).Get()
+						sig.requestsRev.Get()
+						sig.devicesRev.Get()
+						sig.detailRev.Get()
+						req.signal().Get()
+						read.signal().Get()
+						inputState.revSig.Get()
+						c := ui.Current()
+						d := a.model.WorkDetails[key]
+						current := currentWork()
+						session := a.sessionByID(sid)
+						items := mobileclient.WorkConversationItems(d, a.model.Details[sid].Requests)
+						conversation := current.Kind == "agent" && len(items) != 0
+						pendingChildReq := false
+						for _, r := range a.model.Snapshot.PendingRequests {
+							if r.SessionID == sid && r.WorkID == current.ID && pendingRequest(r) {
+								pendingChildReq = true
+								break
+							}
+						}
+						liveWork := a.model.Connected && current.Active() && !pendingChildReq
+						workCaption := current.Phase
+						if workCaption == "" {
+							workCaption = workStateName(current.State)
+						}
+						sweepStart := c.Now()
+						if current.StartedAt != nil && !current.StartedAt.IsZero() {
+							sweepStart = *current.StartedAt
+						}
+						header := func() {
+							renderWorkHeader(c, d, current, items, conversation, liveWork, workCaption, sweepStart)
+						}
+						var order int64
+						for _, item := range items {
+							order = max(order, item.Order)
+						}
+						reduceMotion := sig.appearanceSig.Get().ReduceMotion
+						animate := conversation && a.model.Connected && inputState.ready && list.FollowingEnd() && !reduceMotion
+						tail.observe(c.Now(), replyHistoryScope{session: work.ID, thread: source.ThreadID, connection: a.model.ConnectionEpoch},
+							order, items, mobileReplyMotion{stream: animate, arrivals: animate, recovering: !a.model.Connected}, nil, nil)
+						var replies map[string]string
+						var lastReplyID string
+						if conversation {
+							replies, lastReplyID = childReplyFooters(items)
+						}
+						entry := func(item domain.Item) {
+							if item.SystemNotice != nil && item.Presentation != "compaction" {
+								a.mobileSystemNoticeItem(item)
+								return
+							}
+							if item.AutoApprovalReview != nil {
+								a.mobileAutoApprovalReviewCard(item)
+								return
+							}
+							if item.PlanProposal != nil {
+								a.mobileProposedPlanCard(w, session, item, false)
+								return
+							}
+							if item.McpApp != nil && item.Kind != "tool" {
+								a.mobileMcpAppSurfaceCard(item)
+								return
+							}
+							switch item.Kind {
+							case "tool", "activity", "reasoning":
+								a.toolItem(w, session, item, nil, nil, false, list)
+							case "request":
+								a.requestSource(w, sid, item, a.model.Snapshot.PendingRequests, true, tail.receiptProgress(item.ID), func() {
+									if reduceMotion {
+										list.ScrollToEnd()
+									} else {
+										list.ScrollToEnd(ui.Smooth)
+									}
+								})
+							case "request_result":
+								a.requestResult(w, session, item, tail.receiptProgress(item.ID))
+							case "user", "command":
+								runs := mobileclient.SentMessageRuns(item)
+								message := sentMessageText(runs)
+								if item.Kind == "command" && item.Presentation == "compact" {
+									message = "压缩上下文"
+									compactCommandChip(message)
+								} else {
+									if item.Kind == "command" && item.Name != "" {
+										message = item.Name
+									}
+									content := ui.Column().Key("child-input-arrival").Style(s.Width(s.Fill))
+									if item.ID == inputState.presented && !reduceMotion {
+										content.Style(mobileLiftFadeStyle(160*time.Millisecond, 8))
+									}
+									content.Children(func() { a.transcriptUserBubble(w, session, item, runs, nil, nil, false) })
+								}
+								userMessageFooter(message, item.SentAt, item.Kind == "user" && item.Status == "failed", nil, false, false, 1)
+							case "assistant":
+								if len(item.Questions) != 0 {
+									if preamble := mobileAssistantQuestionPreamble(item); preamble != "" {
+										a.transcriptMarkdown(w, session, preamble, float32(a.model.Preferences.ReplySize), nil)
+									}
+									a.asyncQuestionMessage(w, session, item, nil, false, list)
+								} else if item.Text != "" {
+									var embedDelta float32
+									a.drawTranscriptMarkdown(w, session, float32(a.model.Preferences.ReplySize), nil, func(options *markdown.Options) {
+										tail.draw(item, options, list, &embedDelta)
+									}, &embedDelta)
+								}
+								a.contentParts(w, session, item.Parts)
+								for _, att := range item.Attachments {
+									att := att
+									if imageAttachment(att) {
+										a.transcriptImageAttachment(w, session, att, false)
+									} else {
+										action(att.Name, func() {
+											a.openAttachment(w, session, att)
+										})
+									}
+								}
+								if item.Truncated {
+									label("内容过长，已截断显示", captionTextSize, p.secondary).Style(s.Padding(4, 0, 0))
+								}
+								if text := replies[item.ID]; text != "" && !tail.holdReceipt(item.TurnID, item.ID) && (item.ID != lastReplyID || !current.Active()) {
+									a.childReplyFooter(current, text, item.ID == lastReplyID)
+								}
+							default:
+								if item.Text != "" {
+									a.transcriptMarkdown(w, session, item.Text, float32(a.model.Preferences.ReplySize), nil)
+								}
+								a.contentParts(w, session, item.Parts)
+							}
+						}
+						if conversation {
+							a.workHistoryList(w, session, list, dock, d.History, items, &timeline, current,
+								liveWork, workCaption, current.StartedAt, sweepStart,
+								&read, a.model.Connected, load, header, entry,
+								func(id string) bool { return tail.reasoningFresh[id] })
+						} else {
+							ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
+								mobilePageContent(88).Children(func() {
+									header()
+									if !read.busy && current.Latest != "" {
+										a.transcriptMarkdown(w, session, current.Latest, float32(a.model.Preferences.ReplySize), nil)
+									}
+								})
+							})
+						}
+					})
+				})
+				dock.Children(func() {
+					mobileContent(conversationComposerWidth).Style(s.Padding(4, conversationComposerInset, composerBottomGap), s.Gap(panelContentGap)).
+						Children(func() {
+							ui.Dynamic(func() {
+								read.signal().Get()
+								sig.devicesRev.Get()
+								read.status()
+								if read.err != "" {
+									action("重新读取", func() { load(0) }).Disabled(!a.model.Connected)
+								}
+							})
+							a.requestPanels(w, sid, work.ID, false)
+							inputState.view(a, w, source, currentWork, func() bool {
+								req.signal().Get()
+								return req.busy
+							}, stopWork)
+							ui.Dynamic(func() {
+								a.transcriptRev(sid).Get()
+								sig.devicesRev.Get()
+								req.signal().Get()
+								inputState.revSig.Get()
+								current := currentWork()
+								if !inputState.handlesStop(current) && current.Active() && current.CanStop {
+									action("停止任务", stopWork).Disabled(req.busy || !a.model.Connected)
+								}
+								req.status()
+							})
+						})
 				})
 				ui.Show(func() bool {
+					a.transcriptRev(sid).Get()
+					d := a.model.WorkDetails[key]
+					current := currentWork()
+					items := mobileclient.WorkConversationItems(d, a.model.Details[sid].Requests)
+					conversation := current.Kind == "agent" && len(items) != 0
 					return conversation && !list.AtEnd() && !list.FollowingEnd()
 				}, func() {
-					latestCaption := "最新输出"
-					if liveWork {
-						latestCaption = workCaption
-					}
-					mobileWorkLatestButton(dock, list, latestCaption, current.StartedAt, liveWork, func() {
-						list.ScrollToEnd(workScrollMotion())
+					ui.Dynamic(func() {
+						a.transcriptRev(sid).Get()
+						sig.requestsRev.Get()
+						sig.devicesRev.Get()
+						current := currentWork()
+						pendingChildReq := false
+						for _, r := range a.model.Snapshot.PendingRequests {
+							if r.SessionID == sid && r.WorkID == current.ID && pendingRequest(r) {
+								pendingChildReq = true
+								break
+							}
+						}
+						liveWork := a.model.Connected && current.Active() && !pendingChildReq
+						latestCaption := "最新输出"
+						if liveWork {
+							latestCaption = current.Phase
+							if latestCaption == "" {
+								latestCaption = workStateName(current.State)
+							}
+						}
+						mobileWorkLatestButton(dock, list, latestCaption, current.StartedAt, liveWork, func() {
+							list.ScrollToEnd(workScrollMotion())
+						})
 					})
 				})
 			})

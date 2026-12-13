@@ -325,16 +325,23 @@ func (e *engine) arrange(id nodeID, w, h float32) {
 		w, h = e.motion.sized(e, id, w, h)
 		n = &e.nodes[id]
 	}
-	if !layoutDirty(n) && n.laid && !n.deferred && n.w == w && n.h == h {
+	hasInsetExt := false
+	if x := e.ext[id]; x != nil && (x.under != 0 || x.underTop != 0) {
+		hasInsetExt = true
+	}
+	if !layoutDirty(n) && n.laid && !n.deferred && n.w == w && n.h == h && !hasInsetExt {
 		return
 	}
-	if n.dirty&dirtyLayout == 0 && n.dirty&(dirtyLayout<<16) != 0 && n.laid && !n.deferred && n.w == w && n.h == h {
+	if n.dirty&dirtyLayout == 0 && n.dirty&(dirtyLayout<<16) != 0 && n.laid && !n.deferred && n.w == w && n.h == h && !hasInsetExt {
 		if e.tryArrangeSingleDirty(id, w, h) {
 			return
 		}
 	}
-	resized := n.w != w || n.h != h
+	resized := n.w != w || n.h != h || hasInsetExt
 	n.w, n.h, n.laid, n.deferred = w, h, true, false
+	if x := e.ext[id]; x != nil {
+		x.under, x.underTop = 0, 0
+	}
 	if resized {
 		e.moved++
 		// What it paints, and what is inside it that it clips, changes.

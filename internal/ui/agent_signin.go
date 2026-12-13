@@ -1122,7 +1122,22 @@ func (v *View) agentInitialAccount(t *n.Theme, key string, e *deviceAgentEditor,
 						})
 					}
 				})
-				v.agentManualAuthorization(curU, disabled)
+			})
+			type manualAuthKey struct {
+				u      *agentSignInUI
+				active bool
+				id     string
+			}
+			n.DynamicOn(func() manualAuthKey {
+				_, _, _, curU := readAuth()
+				if curU == nil || curU.status.Phase != domain.SignInWaiting || !curU.status.Challenge.ManualCode {
+					return manualAuthKey{}
+				}
+				return manualAuthKey{u: curU, active: true, id: curU.status.ID}
+			}, func(mk manualAuthKey) {
+				if mk.active && mk.u != nil {
+					v.agentManualAuthorization(mk.u, disabled)
+				}
 			})
 			challengeBody := n.Column().Key("initial-auth-code").Style(s.Width(s.Fill), s.Overflow(s.Clip))
 			animatedContentHeight(challengeBody, func() bool {

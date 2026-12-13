@@ -289,13 +289,14 @@ func (v *View) parallelConversation(t *n.Theme, availableWidth func() float32) {
 						pane := v.secondary
 						pane.bindMarkdownLinks(&pane.md)
 						pane.conversation(t, func() bool { return !isWide() })
-						n.Dynamic(func() {
-							pane.signals().overlayRev.Get()
-							pane.signals().devicesRev.Get()
-							th := c.Theme()
+						n.DynamicOn(c.Theme, func(th *n.Theme) {
 							pane.managementDialogs(th)
 							pane.fileLinkDialog(th)
 							pane.attachmentDialog(th)
+						})
+						n.Watch(func() [2]uint64 {
+							return [2]uint64{pane.signals().overlayRev.Get(), pane.signals().devicesRev.Get()}
+						}, func(_, _ [2]uint64) {
 							if pane.devices {
 								v.deviceSelected = pane.deviceSelected
 								v.deviceList = pane.deviceList

@@ -552,29 +552,40 @@ func (v *View) workspaceFilesView(t *n.Theme, state *changesState, width float32
 					})
 				})
 
-				n.Dynamic(func() {
+				type viewerContentKey struct {
+					loading bool
+					err     string
+					content *protocol.WorkspaceFileContent
+				}
+				n.DynamicOn(func() viewerContentKey {
 					fb.signal().Get()
-					if fb.ViewerLoading {
+					return viewerContentKey{
+						loading: fb.ViewerLoading,
+						err:     fb.ViewerError,
+						content: fb.ViewerContent,
+					}
+				}, func(vk viewerContentKey) {
+					if vk.loading {
 						n.Text("正在加载只读预览…").Style(style.Padding(12, 12), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 						return
 					}
-					if fb.ViewerError != "" {
-						n.Text(fb.ViewerError).Style(style.Padding(12, 12), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+					if vk.err != "" {
+						n.Text(vk.err).Style(style.Padding(12, 12), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 						return
 					}
-					if fb.ViewerContent == nil {
+					if vk.content == nil {
 						return
 					}
-					if fb.ViewerContent.Binary {
-						n.Textf("二进制文件（%s，%d 字节），不支持文本预览。", fb.ViewerContent.MIME, fb.ViewerContent.Size).Style(style.Padding(12, 12), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+					if vk.content.Binary {
+						n.Textf("二进制文件（%s，%d 字节），不支持文本预览。", vk.content.MIME, vk.content.Size).Style(style.Padding(12, 12), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 						return
 					}
-					if fb.ViewerContent.Truncated {
+					if vk.content.Truncated {
 						n.Text("文件超过 512 KiB，当前仅显示前部只读内容。").Style(style.Padding(6, 12), style.FontSize(11), style.TextColor(style.Palette.TextMuted))
 					}
-					if fb.cachedSource != fb.ViewerContent.Content || len(fb.cachedLines) == 0 {
-						fb.cachedSource = fb.ViewerContent.Content
-						fb.cachedLines = strings.Split(fb.ViewerContent.Content, "\n")
+					if fb.cachedSource != vk.content.Content || len(fb.cachedLines) == 0 {
+						fb.cachedSource = vk.content.Content
+						fb.cachedLines = strings.Split(vk.content.Content, "\n")
 					}
 					lines := make([]workspaceFileViewerLine, len(fb.cachedLines))
 					for i, line := range fb.cachedLines {

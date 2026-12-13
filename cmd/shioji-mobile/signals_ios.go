@@ -736,8 +736,13 @@ func (a *mobileApp) syncTranscriptsLocked(_ *mobileSignals) {
 			syncSID(sid, m.Details[sid])
 		}
 		for sid := range dev.transcriptRevs {
-			if sid != "" {
-				syncSID(sid, m.Details[sid])
+			if sid == "" || seenSIDs[sid] {
+				continue
+			}
+			if _, hadHash := dev.lastTranscriptHash[sid]; hadHash {
+				rev := dev.transcriptRevs[sid]
+				rev.Set(rev.Peek() + 1)
+				delete(dev.lastTranscriptHash, sid)
 			}
 		}
 		// 3. Evict streaming signal entries whose items were evicted or removed from

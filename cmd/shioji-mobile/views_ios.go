@@ -322,17 +322,11 @@ func (a *mobileApp) conversation(parent *mygo.Window, split bool) {
 			}
 			ui.Box().Key("conversation-stage").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
 				a.conversationBody(parent, s, detail, find, draft, false, initial)
+				a.conversationTopOverlay(parent, s, detail, find, false, true, true)
 				ui.Dynamic(func() {
 					sig.detailRev.Get()
 					sig.devicesRev.Get()
-					sig.findRev.Get()
 					sig.overlayRev.Get()
-					sig.appearanceSig.Get()
-					a.transcriptRev(s.ID).Get()
-					cur := a.session()
-					curDetail := a.model.Details[cur.ID]
-					curFind := a.resolveConversationFind(parent, cur, curDetail, false, func(ui.Modifiers, ui.Key) bool { return false })
-					a.conversationTopOverlay(parent, cur, curDetail, curFind, false, true, true)
 					if release := a.previewReleaseReceipt; a.preview && release != nil {
 						action("确认测试回执", release).Key("preview-release-receipt").
 							Style(style.Position(style.Absolute), style.Top(2), style.Right(16), style.ZIndex(3), style.Background(p.panel)).KeepFocus()
@@ -3170,15 +3164,14 @@ func (a *mobileApp) drawComposer(parent *mygo.Window, session domain.Session, ed
 		}),
 	).PassThrough(true).Children(func() {
 		if !home && !waitingForSession {
+			a.requestPanels(parent, sid, "", false)
 			ui.Dynamic(func() {
-				sig.requestsRev.Get()
 				sig.detailRev.Get()
 				sig.devicesRev.Get()
 				sig.composerRev.Get()
 				sig.overlayRev.Get()
 				a.transcriptRev(sid).Get()
 				st := readState()
-				a.requestPanels(parent, sid, "", false)
 				a.recoveryControls(parent, st.session, editor)
 				if st.session.ContextChanged {
 					a.branchContextNotice(parent, st.session, editor, right, st.connected)

@@ -1506,8 +1506,36 @@ func (v *View) hashSidebar() uint64 {
 	writeBool(h, v.rename != nil)
 	writeBool(h, v.navigationDrag != nil)
 	writeStr(h, v.navigationSaveError)
-	writeInt(h, len(v.collapsedWorkspaces))
-	writeInt(h, len(v.collapsedGroups))
+	if len(v.collapsedWorkspaces) > 0 {
+		keys := make([]string, 0, len(v.collapsedWorkspaces))
+		for k, collapsed := range v.collapsedWorkspaces {
+			if collapsed {
+				keys = append(keys, k)
+			}
+		}
+		slices.Sort(keys)
+		writeInt(h, len(keys))
+		for _, k := range keys {
+			writeStr(h, k)
+		}
+	} else {
+		writeInt(h, 0)
+	}
+	if len(v.collapsedGroups) > 0 {
+		keys := make([]string, 0, len(v.collapsedGroups))
+		for k, collapsed := range v.collapsedGroups {
+			if collapsed {
+				keys = append(keys, k)
+			}
+		}
+		slices.Sort(keys)
+		writeInt(h, len(keys))
+		for _, k := range keys {
+			writeStr(h, k)
+		}
+	} else {
+		writeInt(h, 0)
+	}
 	writeInt(h, len(v.archiveChanges))
 	if m := v.Model; m != nil {
 		writeBool(h, m.SidebarCollapsed)
@@ -1528,11 +1556,18 @@ func (v *View) hashSidebar() uint64 {
 			writeBool(h, s.Archived)
 			writeBool(h, v.sessionStops[s.ID] != nil)
 			writeBool(h, s.Status.Active())
+			writeBool(h, s.Status.NeedsRecovery())
 			writeBool(h, v.sessionOutputAnimating(s.ID))
 			writeBool(h, m.SessionHasUnreadCompletion(s))
 			if ts, ok := m.Snapshot.SessionInputTimes[s.ID]; ok {
 				writeInt64(h, ts.UnixNano())
 			}
+		}
+		writeInt(h, len(m.Snapshot.PendingRequests))
+		for _, req := range m.Snapshot.PendingRequests {
+			writeStr(h, req.ID)
+			writeStr(h, req.SessionID)
+			writeStr(h, string(req.State))
 		}
 		writeStr(h, string(m.Navigation.Grouping))
 		writeInt(h, len(m.Navigation.Pinned))
@@ -1813,7 +1848,12 @@ func (v *View) hashInspector() uint64 {
 			writeBool(h, d.Plan != nil)
 			if d.Plan != nil {
 				writeStr(h, d.Plan.TurnID)
+				writeStr(h, d.Plan.Explanation)
 				writeInt(h, len(d.Plan.Steps))
+				for _, step := range d.Plan.Steps {
+					writeStr(h, step.Status)
+					writeStr(h, step.Text)
+				}
 				writeStr(h, d.Plan.Narrative)
 			}
 		}
@@ -2030,7 +2070,6 @@ func (v *View) hashDevices() uint64 {
 				writeStr(h, entry.status.Challenge.URL)
 				writeStr(h, entry.status.Message)
 				writeBool(h, entry.pending)
-				writeStr(h, entry.manualCode)
 			}
 		}
 	}
@@ -2087,12 +2126,21 @@ func (v *View) hashDevices() uint64 {
 						writeStr(h, md.Name)
 					}
 				}
+				writeBool(h, st.Timing != nil)
+				if st.Timing != nil {
+					writeFloat32(h, float32(st.Timing.Milliseconds))
+					writeInt64(h, st.Timing.ObservedAt.UnixNano())
+				}
 				writeInt(h, len(st.Paths))
 				for _, p := range st.Paths {
 					writeStr(h, p.ID)
 					writeStr(h, string(p.Phase))
 					writeStr(h, p.Error)
 					writeBool(h, p.Timing != nil)
+					if p.Timing != nil {
+						writeFloat32(h, float32(p.Timing.Milliseconds))
+						writeInt64(h, p.Timing.ObservedAt.UnixNano())
+					}
 				}
 				writeBool(h, st.WorkerService != nil)
 				if ws := st.WorkerService; ws != nil {
@@ -2174,6 +2222,13 @@ func (v *View) hashTailnet() uint64 {
 			writeStr(h, p.Address)
 			writeBool(h, p.Online)
 			writeBool(h, p.Measurement != nil)
+			if p.Measurement != nil {
+				writeStr(h, p.Measurement.Path)
+				writeStr(h, p.Measurement.Region)
+				writeStr(h, p.Measurement.RegionName)
+				writeFloat32(h, float32(p.Measurement.Milliseconds))
+				writeInt64(h, p.Measurement.ObservedAt.UnixNano())
+			}
 		}
 	}
 	return h.Sum64()

@@ -17,6 +17,8 @@ type EditorOptions struct {
 	Label string
 	// Placeholder shows while the text is empty.
 	Placeholder string
+	// PlaceholderFunc, when non-nil, overrides Placeholder dynamically.
+	PlaceholderFunc func() string
 	// Font is the family of the text, FontSize its size and LineHeight
 	// the height of its lines in ems: what they leave zero takes the
 	// window theme's font and size.
@@ -932,6 +934,9 @@ func (ed *editor) selectRange(anchor, caret int, affinity text.Affinity, reveal 
 	}
 	d.unlock()
 	ed.anchor, ed.caret, ed.affinity = anchor, caret, affinity
+	if ed.compose == "" {
+		ed.imeEdit, ed.imeStep = false, false
+	}
 	ed.reveal = ed.reveal || reveal
 	ed.restartBlink()
 	ed.refresh()

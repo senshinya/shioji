@@ -302,7 +302,7 @@ const lmTightReject = lmGrid | lmStacked | lmScrollX | lmScrollY | lmBaseline | 
 // setTight sets cn.tight when c is eligible to act as a relayout boundary
 // given that both its width and height in its parent were independent of c's content.
 func (e *engine) setTight(c nodeID, cn *node, cm *layMeta, wIndep, hIndep bool) {
-	if !wIndep || !hIndep || e.insets.Bottom > 0 || cn.kind != kindBox || cn.deferred ||
+	if !wIndep || !hIndep || e.insets.Bottom > 0 || e.insets.Top > 0 || cn.kind != kindBox || cn.deferred ||
 		cn.flags&(flagVirtual|flagHidden|flagExiting|flagMoving|flagEntering|flagCollapsing) != 0 ||
 		cm.flags&lmTightReject != 0 || cm.extra&lmeAlignSelfBaseline != 0 {
 		cn.tight = false
@@ -329,7 +329,7 @@ func (e *engine) placeArrangeLeaf(cid nodeID, px, py, w, h, pw, ph float32, isTi
 	if cm.flags&(lmGrid|lmScrollX|lmScrollY) != 0 {
 		return false, false, false
 	}
-	tight := isTight && e.insets.Bottom == 0 && cm.flags&lmTightReject == 0 && cm.extra&lmeAlignSelfBaseline == 0 &&
+	tight := isTight && e.insets.Bottom == 0 && e.insets.Top == 0 && cm.flags&lmTightReject == 0 && cm.extra&lmeAlignSelfBaseline == 0 &&
 		kn.flags&(flagHidden|flagExiting|flagCollapsing) == 0
 	posChanged := !kn.laid || kn.x != px || kn.y != py
 	sizeChanged := !kn.laid || kn.w != w || kn.h != h
@@ -754,7 +754,7 @@ func (e *engine) fastWrapRow(id nodeID, m *layMeta, cw, ch, l, t, nw, nh float32
 	parentPaintDirty := false
 	clipped := e.layClipped
 	noAccessPaint := !e.access && !e.painting
-	noBottomInset := e.insets.Bottom == 0
+	noBottomInset := e.insets.Bottom == 0 && e.insets.Top == 0
 	prevWI, prevHI := e.layWIndep, e.layHIndep
 
 	var lineW, lineH, crossPos float32
@@ -1433,7 +1433,7 @@ func (e *engine) fastRow(id nodeID, m *layMeta, align, justify style.Alignment, 
 	parentPaintDirty := false
 	clipped := e.layClipped
 	noAccessPaint := !e.access && !e.painting
-	noBottomInset := e.insets.Bottom == 0
+	noBottomInset := e.insets.Bottom == 0 && e.insets.Top == 0
 	for i := range n {
 		k := e.fkBuf[start+i]
 		if !needCrossMeasure && k.cross > usedCross {
@@ -1775,7 +1775,7 @@ func (e *engine) fastCol(id nodeID, m *layMeta, align, justify style.Alignment, 
 	parentPaintDirty := false
 	clipped := e.layClipped
 	noAccessPaint := !e.access && !e.painting
-	noBottomInset := e.insets.Bottom == 0
+	noBottomInset := e.insets.Bottom == 0 && e.insets.Top == 0
 	// Inline flowIndex construction for large columns (>= flowIndexMin).
 	var fi *flowIndex
 	var spans []flowSpan
@@ -1998,7 +1998,7 @@ func (e *engine) arrangeOutOfFlowList(id nodeID, s *cstyle, w, h float32, rtl bo
 	ext := e.ext
 	noMotion := e.motion == nil
 	noAccessPaint := !e.access && !e.painting
-	noBottomInset := e.insets.Bottom == 0
+	noBottomInset := e.insets.Bottom == 0 && e.insets.Top == 0
 	for i := oofStart; i < oofEnd; i++ {
 		c := e.oofBuf[i]
 		cn := &nodes[c]

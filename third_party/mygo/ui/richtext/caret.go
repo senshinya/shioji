@@ -154,7 +154,7 @@ func (ed *editor) access(n *platform.AccessNode) {
 		n.States |= platform.AccessReadOnly
 	}
 	if ed.text.Len() == 0 {
-		n.Placeholder = ed.opts.Placeholder
+		n.Placeholder = ed.placeholder()
 	}
 	n.TextRuns = ed.accessRuns(n.TextRuns[:0])
 }

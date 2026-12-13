@@ -533,13 +533,15 @@ func (v *View) queueDisclosure(t *n.Theme) {
 		})
 
 		wasArriving := initSnap.arriving
-		n.Watch(func() uint64 {
-			_ = sig.queueRev.Get()
-			_ = sig.composerRev.Get()
-			_ = v.transcriptRev(sid).Get()
-			_ = c.Size().Get()
-			return sig.queueRev.Peek() + sig.composerRev.Peek() + v.transcriptRev(sid).Peek()
-		}, func(_, _ uint64) {
+		type queueWatchKey struct {
+			rev  uint64
+			size n.Size
+		}
+		n.Watch(func() queueWatchKey {
+			r := sig.queueRev.Get() + sig.composerRev.Get() + v.transcriptRev(sid).Get()
+			sz := c.Size().Get()
+			return queueWatchKey{rev: r, size: sz}
+		}, func(_, _ queueWatchKey) {
 			now := c.Now()
 			sn := snap.Peek()
 			targetOp := float32(1)

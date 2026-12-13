@@ -435,7 +435,7 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         caret = CGRect(x: c.x, y: c.y, width: max(c.width, 2), height: max(c.height, 1))
         let traitsChanged = setTraits(c)
         let selChanged = c.selStart != selStart || c.selEnd != selEnd
-        let textChanged = c.base != base || c.length != length || Array(c.text.utf16) != text || c.markStart != markStart
+        let textChanged = c.base != base || c.length != length || Array(c.text.utf16) != text || c.markStart != markStart || c.markEnd != markEnd
         if textChanged { inputDelegate?.textWillChange(self) }
         if selChanged { inputDelegate?.selectionWillChange(self) }
         apply(text: c.text, base: c.base, length: c.length, selStart: c.selStart, selEnd: c.selEnd, markStart: c.markStart, markEnd: c.markEnd)

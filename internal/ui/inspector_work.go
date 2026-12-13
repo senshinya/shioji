@@ -267,6 +267,14 @@ func (v *View) workInspector(t *n.Theme, drawer bool, width, limit float32, stat
 			_, _, _, _, split, _, _, _ := computeWork()
 			return !split
 		})
+		showClosing := n.NewMemo(func() bool {
+			return extent.Get() > .01
+		})
+		isSplit := func() bool {
+			v.signals().inspectorRev.Get()
+			_, _, _, _, split, _, _, _ := computeWork()
+			return split
+		}
 		bottom.Children(func() {
 			n.Dynamic(func() {
 				v.signals().inspectorRev.Get()
@@ -277,7 +285,7 @@ func (v *View) workInspector(t *n.Theme, drawer bool, width, limit float32, stat
 				}
 				if !split {
 					cg := closingGroup.Get()
-					if extent.Get() > .01 && len(cg.views) > 0 {
+					if showClosing.Get() && len(cg.views) > 0 {
 						if len(visible) == 0 || cg.selected != visible[0].selected {
 							v.workInspectorPane(c.Theme(), state, plan, curWorks, "bottom", cg, groups, 36, curWidth, nil)
 						}
@@ -290,7 +298,8 @@ func (v *View) workInspector(t *n.Theme, drawer bool, width, limit float32, stat
 				}
 				v.workInspectorPane(c.Theme(), state, plan, curWorks, "bottom", visible[1], groups, 36, curWidth, applyGroups)
 				n.Column().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Height(1), s.Background(s.Palette.Border)).PassThrough(true)
-
+			})
+			n.Show(isSplit, func() {
 				grip := n.Column().Key("task-panel-resize").Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Height(6), s.Cursor(s.CursorResizeNS)).Focusable().Role(n.RoleSplitter).Label("调整侧栏分区高度")
 				var dragging bool
 				var startY, startH float32

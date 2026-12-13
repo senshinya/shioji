@@ -2011,7 +2011,6 @@ func (v *View) artideckCardSlot(t *n.Theme, sessionID, slotKey string, lk app.Ar
 		n.Dynamic(func() {
 			root.signals().artideckRev.Get()
 			v.signals().appearanceSig.Get()
-			frameTick.Get()
 
 			curTheme := c.Theme()
 			reduce := c.Preferences().ReduceMotion
@@ -2041,11 +2040,6 @@ func (v *View) artideckCardSlot(t *n.Theme, sessionID, slotKey string, lk app.Ar
 				}
 			}
 
-			var spoilerFrame conversationui.ArtideckSpoilerFrame
-			if showsHero {
-				spoilerFrame = spoiler.Sample(c.Now(), slotKey, thumb != nil, loadingPreview, curTheme.Dark, reduce, true)
-			}
-
 			footerSub := subtitle
 			if showsHero {
 				footerSub = artideckKindLabel(lk.Kind)
@@ -2057,19 +2051,36 @@ func (v *View) artideckCardSlot(t *n.Theme, sessionID, slotKey string, lk app.Ar
 					footerSub += " · " + lk.Page
 				}
 			}
-			footerFrame := footerState.Sample(c.Now(), meta != nil || lk.Cloud, loadingMeta, conversationui.ArtideckFooterContent{
+			footerInput := conversationui.ArtideckFooterContent{
 				Title:      title,
 				Subtitle:   footerSub,
 				CheckLabel: checkLabel,
 				Badge:      badge,
-			}, reduce, true)
-
-			need := spoilerFrame.NeedsBuildFrame || footerFrame.NeedsBuildFrame
-			needsFrame.Store(need)
-			if need {
-				ensureLoop()
 			}
-			fc := footerFrame.Content
+
+			type sampledFrames struct {
+				spoiler conversationui.ArtideckSpoilerFrame
+				footer  conversationui.ArtideckFooterFadeFrame
+			}
+			sampleFrames := func() *sampledFrames {
+				var sf conversationui.ArtideckSpoilerFrame
+				if showsHero {
+					sf = spoiler.Sample(c.Now(), slotKey, thumb != nil, loadingPreview, curTheme.Dark, reduce, true)
+				}
+				ff := footerState.Sample(c.Now(), meta != nil || lk.Cloud, loadingMeta, footerInput, reduce, true)
+				need := sf.NeedsBuildFrame || ff.NeedsBuildFrame
+				needsFrame.Store(need)
+				if need {
+					ensureLoop()
+				}
+				return &sampledFrames{spoiler: sf, footer: ff}
+			}
+			frameMemo := n.NewMemo(func() *sampledFrames {
+				frameTick.Get()
+				return sampleFrames()
+			})
+			// Sample once on structural mount so animLoop starts immediately if needed.
+			_ = n.Untrack(frameMemo.Get)
 
 			defaultWide := artideckPrefersWideStage(lk.Kind)
 			artifactRef := lk.Kind + "/" + lk.ArtifactID
@@ -2104,62 +2115,73 @@ func (v *View) artideckCardSlot(t *n.Theme, sessionID, slotKey string, lk app.Ar
 								s.Background(colorArtideckMediaSurface), s.BorderColor(s.Palette.Border),
 								s.Overflow(s.Clip), s.BorderWidth(0, 0, 1, 0),
 							).Children(func() {
-								if spoilerFrame.IconOpacity > 0.005 {
-									n.Column().Key("hero-placeholder").Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-										n.Icon(artideckTypeIcon(lk.Kind)).Style(s.Width(22), s.Height(22), s.TextColor(s.Palette.TextMuted), s.Opacity(0.42*spoilerFrame.IconOpacity)).Role(n.RoleNone)
-									})
-								}
-								if thumb != nil && spoilerFrame.ShowBaseImage {
-									thumbSrc := thumb
-									n.Image(func() n.ImageSource { return thumbSrc }).Fit(n.Cover).Key("thumb-img").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
-								}
-								if spoilerFrame.ShowCover {
-									cover := n.Box().Key("hero-spoiler-cover").Style(
-										s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
-										s.Opacity(spoilerFrame.CoverOpacity),
-									).PassThrough(true).Role(n.RoleNone)
-									if spoilerFrame.HasHoleMask {
-										cover.Mask(n.Mask{Image: spoilerFrame.HoleMask})
+								n.Dynamic(func() {
+									spoilerFrame := frameMemo.Get().spoiler
+									if spoilerFrame.IconOpacity > 0.005 {
+										n.Column().Key("hero-placeholder").Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+											n.Icon(artideckTypeIcon(lk.Kind)).Style(s.Width(22), s.Height(22), s.TextColor(s.Palette.TextMuted), s.Opacity(0.42*spoilerFrame.IconOpacity)).Role(n.RoleNone)
+										})
 									}
-									cover.Children(func() {
-										if spoilerFrame.BlurredOpacity < 0.995 {
-											n.Box().Key("hero-spoiler-bg").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).PassThrough(true).Role(n.RoleNone).
+									if thumb != nil && spoilerFrame.ShowBaseImage {
+										thumbSrc := thumb
+										n.Image(func() n.ImageSource { return thumbSrc }).Fit(n.Cover).Key("thumb-img").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
+									}
+									if spoilerFrame.ShowCover {
+										cover := n.Box().Key("hero-spoiler-cover").Style(
+											s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+											s.Opacity(spoilerFrame.CoverOpacity),
+										).PassThrough(true).Role(n.RoleNone)
+										if spoilerFrame.HasHoleMask {
+											cover.Mask(n.Mask{Image: spoilerFrame.HoleMask})
+										}
+										cover.Children(func() {
+											if spoilerFrame.BlurredOpacity < 0.995 {
+												n.Box().Key("hero-spoiler-bg").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).PassThrough(true).Role(n.RoleNone).
+													Draw(func(p *n.Painter, r n.Rect) {
+														spoilerFrame.PaintBackdrop(p, r)
+													})
+											}
+											if thumb != nil && spoilerFrame.BlurredOpacity > 0.005 {
+												thumbSrc := thumb
+												n.Image(func() n.ImageSource { return thumbSrc }).Fit(n.Cover).Key("hero-spoiler-blur").Style(
+													s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+													s.Opacity(spoilerFrame.BlurredOpacity),
+													s.Scale(spoilerFrame.BlurredScale),
+												).Blur(spoilerFrame.BlurredBlur)
+											}
+											n.Box().Key("hero-spoiler-dust").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).PassThrough(true).Role(n.RoleNone).
 												Draw(func(p *n.Painter, r n.Rect) {
-													spoilerFrame.PaintBackdrop(p, r)
+													spoilerFrame.PaintDust(p, r)
 												})
-										}
-										if thumb != nil && spoilerFrame.BlurredOpacity > 0.005 {
-											thumbSrc := thumb
-											n.Image(func() n.ImageSource { return thumbSrc }).Fit(n.Cover).Key("hero-spoiler-blur").Style(
-												s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
-												s.Opacity(spoilerFrame.BlurredOpacity),
-												s.Scale(spoilerFrame.BlurredScale),
-											).Blur(spoilerFrame.BlurredBlur)
-										}
-										n.Box().Key("hero-spoiler-dust").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).PassThrough(true).Role(n.RoleNone).
-											Draw(func(p *n.Painter, r n.Rect) {
-												spoilerFrame.PaintDust(p, r)
-											})
-									})
-								}
+										})
+									}
+								})
 							})
 							n.Column().Key("hero-foot").Style(s.Width(s.Fill), s.Padding(11, 14), s.Gap(4)).Children(func() {
 								n.Row().Style(s.Width(s.Fill), s.Align(s.Baseline), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-									n.Text(fc.Title).Key("card-title").Style(s.FontSize(13), s.FontWeight(500), s.FixedLineHeight(19), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1), s.Opacity(footerFrame.Opacity))
-									inlineSymbol(disclosureRight, fc.Title, n.Font{Family: curTheme.Font, Size: 13, Weight: 400}, 13, s.Palette.TextMuted)
+									n.Text(func() string { return frameMemo.Get().footer.Content.Title }).Key("card-title").Style(
+										s.FontSize(13), s.FontWeight(500), s.FixedLineHeight(19), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1),
+										s.Opacity(func() float32 { return frameMemo.Get().footer.Opacity }),
+									)
+									inlineSymbol(disclosureRight, title, n.Font{Family: curTheme.Font, Size: 13, Weight: 400}, 13, s.Palette.TextMuted)
 								})
-								n.Row().Key("hero-meta").Style(s.Width(s.Fill), s.Align(s.Baseline), s.Gap(8), s.Opacity(footerFrame.Opacity)).Children(func() {
-									n.Text(fc.Subtitle).Key("card-meta").Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Shrink(1))
-									if fc.CheckLabel != "" {
-										col := s.Palette.Success
-										if fc.CheckLabel != "CLEAN" {
-											col = s.Palette.Warning
+								n.Row().Key("hero-meta").Style(s.Width(s.Fill), s.Align(s.Baseline), s.Gap(8), s.Opacity(func() float32 { return frameMemo.Get().footer.Opacity })).Children(func() {
+									n.Text(func() string { return frameMemo.Get().footer.Content.Subtitle }).Key("card-meta").Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Shrink(1))
+									n.DynamicOn(func() [2]string {
+										fc := frameMemo.Get().footer.Content
+										return [2]string{fc.CheckLabel, fc.Badge}
+									}, func(tags [2]string) {
+										if tags[0] != "" {
+											col := s.Palette.Success
+											if tags[0] != "CLEAN" {
+												col = s.Palette.Warning
+											}
+											n.Text(tags[0]).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(col), s.SingleLine(true), s.NoShrink(true))
 										}
-										n.Text(fc.CheckLabel).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(col), s.SingleLine(true), s.NoShrink(true))
-									}
-									if fc.Badge != "" {
-										n.Text(fc.Badge).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.Warning), s.SingleLine(true), s.NoShrink(true))
-									}
+										if tags[1] != "" {
+											n.Text(tags[1]).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.Warning), s.SingleLine(true), s.NoShrink(true))
+										}
+									})
 								})
 							})
 						})
@@ -2174,24 +2196,32 @@ func (v *View) artideckCardSlot(t *n.Theme, sessionID, slotKey string, lk app.Ar
 				docTrigger.Children(func() {
 					n.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 						n.Row().Style(s.Width(s.Fill), s.Align(s.Baseline), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-							n.Text(fc.Title).Key("card-title").Style(s.FontSize(13), s.FontWeight(500), s.FixedLineHeight(19), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1), s.Opacity(footerFrame.Opacity))
+							n.Text(func() string { return frameMemo.Get().footer.Content.Title }).Key("card-title").Style(
+								s.FontSize(13), s.FontWeight(500), s.FixedLineHeight(19), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1),
+								s.Opacity(func() float32 { return frameMemo.Get().footer.Opacity }),
+							)
 							n.Row().Style(s.Align(s.Baseline), s.Gap(4), s.NoShrink(true)).Children(func() {
 								n.Text(artideckKindLabel(lk.Kind)).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
 								inlineSymbol(disclosureRight, artideckKindLabel(lk.Kind), n.Font{Family: curTheme.Font, Size: 12, Weight: 400}, 12, s.Palette.TextMuted)
 							})
 						})
-						n.Row().Key("doc-meta").Style(s.Width(s.Fill), s.Align(s.Baseline), s.Gap(8), s.Opacity(footerFrame.Opacity)).Children(func() {
-							n.Text(fc.Subtitle).Key("card-sub").Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Shrink(1))
-							if fc.CheckLabel != "" {
-								col := s.Palette.Success
-								if fc.CheckLabel != "CLEAN" {
-									col = s.Palette.Warning
+						n.Row().Key("doc-meta").Style(s.Width(s.Fill), s.Align(s.Baseline), s.Gap(8), s.Opacity(func() float32 { return frameMemo.Get().footer.Opacity })).Children(func() {
+							n.Text(func() string { return frameMemo.Get().footer.Content.Subtitle }).Key("card-sub").Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Shrink(1))
+							n.DynamicOn(func() [2]string {
+								fc := frameMemo.Get().footer.Content
+								return [2]string{fc.CheckLabel, fc.Badge}
+							}, func(tags [2]string) {
+								if tags[0] != "" {
+									col := s.Palette.Success
+									if tags[0] != "CLEAN" {
+										col = s.Palette.Warning
+									}
+									n.Text(tags[0]).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(col), s.NoShrink(true))
 								}
-								n.Text(fc.CheckLabel).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(col), s.NoShrink(true))
-							}
-							if fc.Badge != "" {
-								n.Text(fc.Badge).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.Warning), s.NoShrink(true))
-							}
+								if tags[1] != "" {
+									n.Text(tags[1]).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.Warning), s.NoShrink(true))
+								}
+							})
 						})
 					})
 				})

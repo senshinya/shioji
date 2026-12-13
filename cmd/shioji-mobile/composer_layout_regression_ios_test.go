@@ -170,3 +170,159 @@ func TestMobileComposerSafeAreaInsetUpdatesReactively(t *testing.T) {
 		t.Fatalf("expected composer to lift with keyboard bottom inset: before=%+v after=%+v", before, after)
 	}
 }
+
+// Regression: with bottom safe area (home indicator = 34pt) and context/quota
+// strip visible above the composer, the last transcript row must stay cleanly
+// above the context strip without overlapping it, even after dirtyWindow updates.
+func TestMobileTranscriptBottomClearsContextStripWithBottomSafeArea(t *testing.T) {
+	sid := "sess-context-clearance"
+	detail := makeFilledAuditDetail(sid, 12, false)
+	used := int64(354_000)
+	limit := int64(1_000_000)
+	detail.Session.ContextUsage = &domain.ContextUsage{
+		UsedTokens:  &used,
+		LimitTokens: &limit,
+	}
+	a, draft := newAuditMobileApp(sid, detail)
+
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.conversationBody(nil, a.session(), a.model.Details[sid], nil, draft, false, firstSubmissionView{})
+		})
+	}, 390, 844)
+	tester.SetInsets(100, 0, 34, 0)
+	tester.Advance(350 * time.Millisecond)
+
+	// Trigger a dirtyWindow refresh after extendUnderBottom() has already run
+	// on the previous frame (as happens when context/quota updates or replies stream).
+	a.bump(a.signals().composerRev, a.signals().detailRev, a.transcriptRev(sid))
+	tester.Advance(100 * time.Millisecond)
+
+	ctxBox, ok := tester.Find("上下文 35% · 354K / 1.0M")
+	if !ok {
+		t.Fatalf("missing context usage strip in dock (texts=%v)", tester.Texts())
+	}
+	lastReply, ok := tester.Find("历史回复 12：同一帧内仅允许一个几何主控推进列表位置，避免 Reveal 与 ScrollToEnd 叠加产生抖动。")
+	if !ok {
+		t.Fatalf("missing last reply in transcript")
+	}
+	lastBottom := lastReply.Y + lastReply.H
+	t.Logf("with insets.Bottom=34: lastReply=%+v ctxBox=%+v composer=%+v", lastReply, ctxBox, draft.sendScroll.composerBounds)
+	if lastBottom > ctxBox.Y-2 {
+		t.Fatalf("last transcript row overlaps context strip: lastBottom=%.1f ctxTop=%.1f (overlap=%.1fpt)",
+			lastBottom, ctxBox.Y, lastBottom-ctxBox.Y)
+	}
+}
+
+// Regression: when the software keyboard pops up (safe-area bottom inset grows
+// from 34pt to 336pt) while the transcript is following the end, the followed
+// transcript content must rise together with the dock above the keyboard.
+func TestMobileTranscriptFollowEndRisesWithKeyboardPopup(t *testing.T) {
+	sid := "sess-kb-follow"
+	detail := makeFilledAuditDetail(sid, 12, false)
+	used := int64(354_000)
+	limit := int64(1_000_000)
+	detail.Session.ContextUsage = &domain.ContextUsage{
+		UsedTokens:  &used,
+		LimitTokens: &limit,
+	}
+	a, draft := newAuditMobileApp(sid, detail)
+
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.conversationBody(nil, a.session(), a.model.Details[sid], nil, draft, false, firstSubmissionView{})
+		})
+	}, 390, 844)
+	tester.SetInsets(100, 0, 34, 0)
+	tester.Advance(350 * time.Millisecond)
+
+	const lastReplyText = "历史回复 12：同一帧内仅允许一个几何主控推进列表位置，避免 Reveal 与 ScrollToEnd 叠加产生抖动。"
+	beforeFooter, ok := tester.Find(lastReplyText)
+	if !ok {
+		t.Fatalf("missing last reply before keyboard")
+	}
+
+	// Focus composer and raise keyboard (bottom inset 34 -> 336).
+	if err := tester.Focus("消息"); err != nil {
+		t.Fatalf("focus composer failed: %v", err)
+	}
+	tester.SetInsets(100, 0, 336, 0)
+	tester.Advance(350 * time.Millisecond)
+
+	// Trigger a dirtyWindow pass while keyboard is open (e.g. typing or streaming).
+	tester.Type("a")
+	tester.Advance(100 * time.Millisecond)
+
+	ctxBox, ok := tester.Find("上下文 35% · 354K / 1.0M")
+	if !ok {
+		t.Fatalf("missing context strip with keyboard open (texts=%v)", tester.Texts())
+	}
+	afterFooter, ok := tester.Find(lastReplyText)
+	if !ok {
+		t.Fatalf("missing last reply with keyboard open")
+	}
+	t.Logf("keyboard open: before=%+v after=%+v ctxBox=%+v composer=%+v", beforeFooter, afterFooter, ctxBox, draft.sendScroll.composerBounds)
+	if afterFooter.Y >= beforeFooter.Y-250 {
+		t.Fatalf("followed transcript did not rise with keyboard: beforeY=%.1f afterY=%.1f", beforeFooter.Y, afterFooter.Y)
+	}
+	// Dismiss keyboard (336 -> 34) and verify transcript settles cleanly back
+	// above the context strip without overlapping it.
+	tester.SetInsets(100, 0, 34, 0)
+	tester.Advance(350 * time.Millisecond)
+	restoredCtx, ok := tester.Find("上下文 35% · 354K / 1.0M")
+	if !ok {
+		t.Fatalf("missing context strip after keyboard dismiss")
+	}
+	restoredReply, ok := tester.Find(lastReplyText)
+	if !ok {
+		t.Fatalf("missing last reply after keyboard dismiss")
+	}
+	if restoredReply.Y+restoredReply.H > restoredCtx.Y-2 {
+		t.Fatalf("after keyboard dismiss, transcript overlaps context strip: bottom=%.1f ctxTop=%.1f",
+			restoredReply.Y+restoredReply.H, restoredCtx.Y)
+	}
+}
+
+// Regression: during an active running turn with context strip visible and
+// bottom safe area active, the live status/tool row must not overlap the
+// context usage strip.
+func TestMobileActiveTurnLiveRowClearsContextStripWithBottomSafeArea(t *testing.T) {
+	sid := "sess-active-context"
+	detail := makeFilledAuditDetail(sid, 12, true)
+	used := int64(393_000)
+	limit := int64(1_000_000)
+	detail.Session.ContextUsage = &domain.ContextUsage{
+		UsedTokens:  &used,
+		LimitTokens: &limit,
+	}
+	a, draft := newAuditMobileApp(sid, detail)
+
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.conversationBody(nil, a.session(), a.model.Details[sid], nil, draft, false, firstSubmissionView{})
+		})
+	}, 390, 844)
+	tester.SetInsets(100, 0, 34, 0)
+	tester.Advance(350 * time.Millisecond)
+
+	// Simulate streaming update (dirtyWindow without root re-arrange).
+	d := a.model.Details[sid]
+	d.Items[len(d.Items)-1].Text += " 新增流式正文内容。"
+	a.model.Details[sid] = d
+	a.bump(a.signals().detailRev, a.transcriptRev(sid))
+	tester.Advance(200 * time.Millisecond)
+
+	ctxBox, ok := tester.Find("上下文 39% · 393K / 1.0M")
+	if !ok {
+		t.Fatalf("missing context usage strip (texts=%v)", tester.Texts())
+	}
+	runningBox, ok := tester.Find("正在回复")
+	if !ok {
+		t.Fatalf("missing live running footer row (texts=%v)", tester.Texts())
+	}
+	t.Logf("active turn: runningBox=%+v ctxBox=%+v composer=%+v", runningBox, ctxBox, draft.sendScroll.composerBounds)
+	if runningBox.Y+runningBox.H > ctxBox.Y-2 {
+		t.Fatalf("active turn live row overlaps context strip: runningBottom=%.1f ctxTop=%.1f (overlap=%.1fpt)",
+			runningBox.Y+runningBox.H, ctxBox.Y, runningBox.Y+runningBox.H-ctxBox.Y)
+	}
+}

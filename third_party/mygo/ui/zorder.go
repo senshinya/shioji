@@ -195,6 +195,10 @@ func (e *engine) stickyShift(id nodeID) (dx, dy float32) {
 	yt, _, yb, _ := e.style(vy).borders()
 	v0x, v1x := bx.X+xl, bx.X+bx.W-xr
 	v0y, v1y := by.Y+yt, by.Y+by.H-yb
+	if xe := e.ext[vy]; xe != nil {
+		v0y += xe.underTop
+		v1y -= xe.under
+	}
 	top, tok := st.Top.Resolve(max(v1y-v0y, 0))
 	right, rok := st.Right.Resolve(max(v1x-v0x, 0))
 	bottom, bok := st.Bottom.Resolve(max(v1y-v0y, 0))

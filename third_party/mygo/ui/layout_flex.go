@@ -698,7 +698,7 @@ func (e *engine) restoreDirtyChain(id, c nodeID) {
 // column child whose measured height is unchanged), avoiding a full flex
 // pass over all of id's siblings.
 func (e *engine) tryArrangeSingleDirty(id nodeID, w, h float32) bool {
-	if e.insets.Bottom > 0 {
+	if e.insets.Bottom > 0 || e.insets.Top > 0 {
 		return false
 	}
 	return e.tryFastArrange(id, w, h, false, 0)
@@ -1722,7 +1722,7 @@ func (e *engine) isIcon(id nodeID) bool {
 // isTightBoundary reports whether id is a laid-out fixed-size box whose own
 // outer size cannot change when a descendant's layout changes.
 func (e *engine) isTightBoundary(id nodeID) bool {
-	if e.insets.Bottom > 0 {
+	if e.insets.Bottom > 0 || e.insets.Top > 0 {
 		return false
 	}
 	n := e.n(id)

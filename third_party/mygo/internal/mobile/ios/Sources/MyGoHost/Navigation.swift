@@ -68,7 +68,7 @@ class ScreenController: UIViewController, UIScrollViewDelegate {
         guard let t = titles else { return nil }
         if titleScrollY <= 0.5 {
             let cur = t.adjustedContentInset.top
-            if cur > 0 { expandedTopInset = cur }
+            expandedTopInset = cur > 0 ? cur : 0
         }
         return expandedTopInset > 0 ? expandedTopInset : t.adjustedContentInset.top
     }
@@ -268,6 +268,9 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
             if let tbc = nav.tabBarController {
                 tbc.selectedViewController = nav
                 add(tbc)
+                if let top = nav.topViewController {
+                    syncPushedTabBar(nav, showing: top, animated: false)
+                }
             } else {
                 add(nav)
             }
@@ -342,6 +345,12 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
 
     func navigationController(_ nav: UINavigationController, willShow vc: UIViewController, animated: Bool) {
         syncPushedTabBar(nav, showing: vc, animated: animated)
+        if let transition = nav.transitionCoordinator {
+            transition.notifyWhenInteractionChanges { [weak self, weak nav] ctx in
+                guard let self, let nav, ctx.isCancelled, let from = ctx.viewController(forKey: .from) else { return }
+                self.syncPushedTabBar(nav, showing: from, animated: true)
+            }
+        }
         if animated, vc === nav.viewControllers.first, let transition = nav.transitionCoordinator,
            transition.viewController(forKey: .to) === vc,
            let outgoing = transition.viewController(forKey: .from) as? WindowController {
@@ -550,6 +559,9 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
     }
 
     func tabBarController(_ tbc: UITabBarController, didSelect vc: UIViewController) {
+        if let nav = vc as? UINavigationController, let top = nav.topViewController {
+            syncPushedTabBar(nav, showing: top, animated: false)
+        }
         guard let id = tabIDs[ObjectIdentifier(tbc)], let i = tbc.viewControllers?.firstIndex(of: vc) else { return }
         Go.send(Event.tabSelected(id: id, index: i))
     }

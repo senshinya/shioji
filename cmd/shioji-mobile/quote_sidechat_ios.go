@@ -286,78 +286,89 @@ func (a *mobileApp) mobileSideChatPanel(sid string) {
 			}, func() {
 				ui.Column().Key("sc-body-inner").Style(style.Width(style.Fill)).Children(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Height(1), style.Background(mobilePalette.line), style.NoShrink(true))
-					ui.Dynamic(func() {
+					ui.DynamicOn(func() *mobileSideChatState {
 						_ = a.signals().overlayRev.Get()
-						st := retained
+						return retained
+					}, func(st *mobileSideChatState) {
 						if st == nil {
 							return
 						}
-						dark := c.Theme().Dark
-						mdOpts := &markdown.Options{
-							WrapCode: true,
-							Theme: &markdown.Theme{
-								FontSize:     13.5 * c.Preferences().TextScale,
-								CodeFont:     a.codeFont(),
-								BlockSpacing: 0.35,
-								ItemSpacing:  0.15,
-							},
-						}
 						scroll := st.scrollState()
-						scrollSig := len(st.messages) * 2
-						if st.busy {
-							scrollSig++
-						}
-						if scrollSig > st.lastScrollSig {
-							st.lastScrollSig = scrollSig
-							if ui.Untrack(c.Preferences).ReduceMotion {
-								scroll.ScrollTo(0, 1e9, ui.Animation{})
-							} else {
-								scroll.ScrollTo(0, 1e9, ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut})
+						ui.Watch(func() int {
+							_ = a.signals().overlayRev.Get()
+							scrollSig := len(st.messages) * 2
+							if st.busy {
+								scrollSig++
 							}
-						} else if scrollSig < st.lastScrollSig {
-							st.lastScrollSig = scrollSig
-						}
+							return scrollSig
+						}, func(scrollSig, _ int) {
+							if scrollSig > st.lastScrollSig {
+								st.lastScrollSig = scrollSig
+								if ui.Untrack(c.Preferences).ReduceMotion {
+									scroll.ScrollTo(0, 1e9, ui.Animation{})
+								} else {
+									scroll.ScrollTo(0, 1e9, ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut})
+								}
+							} else if scrollSig < st.lastScrollSig {
+								st.lastScrollSig = scrollSig
+							}
+						})
 						ui.ScrollView().Key("sc-scroll").TrackScroll(scroll).Style(style.Width(style.Fill), style.MaxHeight(256), style.Padding(8, 12, 8, 12)).Children(func() {
 							ui.Column().Key("sc-msgs").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-								if len(st.messages) == 0 && !st.busy {
-									oneLine("输入临时问题，随时提问", captionTextSize, mobilePalette.secondary)
-								}
-								for i, msg := range st.messages {
-									rowKey := fmt.Sprintf("sc-msg-%d", i)
-									if msg.Role == "user" {
-										ui.Row().Key(rowKey).Style(style.Width(style.Fill), style.Justify(style.End), mobileLiftFadeStyle(mobileReplyFade, 6)).Children(func() {
-											b := ui.Column().Key(rowKey+":b").Style(style.MaxWidth(style.Percent(86)), style.Padding(6, 10), style.Radius(14), style.Background(bubbleBg))
-											if !dark {
-												b.Style(style.BorderWidth(0.5), style.BorderColor(mobilePalette.line))
-											}
-											b.Children(func() {
-												label(msg.Text, 13, mobilePalette.ink)
+								ui.Dynamic(func() {
+									_ = a.signals().overlayRev.Get()
+									_ = a.signals().appearanceSig.Get()
+									dark := c.Theme().Dark
+									mdOpts := &markdown.Options{
+										WrapCode: true,
+										Theme: &markdown.Theme{
+											FontSize:     13.5 * c.Preferences().TextScale,
+											CodeFont:     a.codeFont(),
+											BlockSpacing: 0.35,
+											ItemSpacing:  0.15,
+										},
+									}
+									if len(st.messages) == 0 && !st.busy {
+										oneLine("输入临时问题，随时提问", captionTextSize, mobilePalette.secondary)
+									}
+									for i, msg := range st.messages {
+										rowKey := fmt.Sprintf("sc-msg-%d", i)
+										if msg.Role == "user" {
+											ui.Row().Key(rowKey).Style(style.Width(style.Fill), style.Justify(style.End), mobileLiftFadeStyle(mobileReplyFade, 6)).Children(func() {
+												b := ui.Column().Key(rowKey+":b").Style(style.MaxWidth(style.Percent(86)), style.Padding(6, 10), style.Radius(14), style.Background(bubbleBg))
+												if !dark {
+													b.Style(style.BorderWidth(0.5), style.BorderColor(mobilePalette.line))
+												}
+												b.Children(func() {
+													label(msg.Text, 13, mobilePalette.ink)
+												})
 											})
-										})
-									} else {
-										ui.Column().Key(rowKey).Style(style.Width(style.Fill), style.Padding(1, 0), mobileLiftFadeStyle(mobileReplyFade, 5)).Children(func() {
-											segOpts := cloneMobileMarkdownOptions(mdOpts)
-											markdown.View(msg.Text, &segOpts).Key(rowKey + ":md").Style(style.Width(style.Fill)).Selectable()
+										} else {
+											ui.Column().Key(rowKey).Style(style.Width(style.Fill), style.Padding(1, 0), mobileLiftFadeStyle(mobileReplyFade, 5)).Children(func() {
+												segOpts := cloneMobileMarkdownOptions(mdOpts)
+												markdown.View(msg.Text, &segOpts).Key(rowKey + ":md").Style(style.Width(style.Fill)).Selectable()
+											})
+										}
+									}
+									if st.busy {
+										ui.Row().Key("sc-busy").Style(style.Gap(6), style.Align(style.Center), mobileLiftFadeStyle(160*time.Millisecond, 4)).Children(func() {
+											ui.Spinner().Style(style.Width(12), style.Height(12), style.TextColor(mobilePalette.secondary)).PassThrough(true)
+											oneLine("思考中…", captionTextSize, mobilePalette.secondary)
 										})
 									}
-								}
-								if st.busy {
-									ui.Row().Key("sc-busy").Style(style.Gap(6), style.Align(style.Center), mobileLiftFadeStyle(160*time.Millisecond, 4)).Children(func() {
-										ui.Spinner().Style(style.Width(12), style.Height(12), style.TextColor(mobilePalette.secondary)).PassThrough(true)
-										oneLine("思考中…", captionTextSize, mobilePalette.secondary)
-									})
-								}
-								if st.err != "" {
-									label(st.err, captionTextSize, mobilePalette.warning).Style(mobileLiftFadeStyle(160*time.Millisecond, 4))
-								}
+									if st.err != "" {
+										label(st.err, captionTextSize, mobilePalette.warning).Style(mobileLiftFadeStyle(160*time.Millisecond, 4))
+									}
+								})
 							})
 						})
 					})
 					ui.Row().Style(style.Width(style.Fill), style.Height(1), style.Background(mobilePalette.line), style.NoShrink(true))
 					// Slim 38pt integrated input footer (transparent input, no nested gray fill)
-					ui.Dynamic(func() {
+					ui.DynamicOn(func() *mobileSideChatState {
 						_ = a.signals().overlayRev.Get()
-						st := retained
+						return retained
+					}, func(st *mobileSideChatState) {
 						if st == nil {
 							return
 						}

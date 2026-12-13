@@ -298,7 +298,7 @@ func (a *mobileApp) requestPanels(parent *mygo.Window, sid, workID string, scrol
 	}
 
 	frame := ui.Column().Key(scope).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
-	conversationui.AnimatedContentHeight(frame, isPresent, ui.Untrack(isPresent), 240*time.Millisecond, func() {
+	h := conversationui.AnimatedContentHeight(frame, isPresent, ui.Untrack(isPresent), 240*time.Millisecond, func() {
 		ui.Dynamic(func() {
 			requests, index, revealIndex := collect()
 			if len(requests) == 0 {
@@ -310,6 +310,9 @@ func (a *mobileApp) requestPanels(parent *mygo.Window, sid, workID string, scrol
 			}
 		})
 	})
+	if workID == "" {
+		mobileDockPanelGap(frame, h)
+	}
 }
 
 type mobileRequestPager struct {

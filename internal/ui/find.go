@@ -636,20 +636,27 @@ func (v *View) decoratePlainFindText(el n.Element, item domain.Item, displayed s
 	})
 }
 
-func (v *View) conversationFindBar(t *n.Theme, width float32) {
+func (v *View) conversationFindBar(t *n.Theme, widthFn func() float32) {
 	c := n.Current()
 	s := v.findState()
 	if s.mode != findLocal {
 		return
 	}
-	if r := s.remote; r != nil && r.done && r.query != "" && len(r.query) <= 256 && v.Model.Details[v.Model.SessionID].Session.Revision > r.revision {
-		if remaining := 500*time.Millisecond - c.Now().Sub(r.started); remaining > 0 && s.refreshCancel == nil {
-			s.refreshCancel = c.After(remaining, func() {
-				s.refreshCancel = nil
-				v.bump(v.signals().findRev)
-			})
+	sig := v.signals()
+	scheduleRemoteRefresh := func() {
+		if r := s.remote; r != nil && r.done && r.query != "" && len(r.query) <= 256 && v.Model.Details[v.Model.SessionID].Session.Revision > r.revision {
+			if remaining := 500*time.Millisecond - c.Now().Sub(r.started); remaining > 0 && s.refreshCancel == nil {
+				s.refreshCancel = c.After(remaining, func() {
+					s.refreshCancel = nil
+					v.bump(v.signals().findRev)
+				})
+			}
 		}
 	}
+	scheduleRemoteRefresh()
+	n.Watch(sig.findRev.Get, func(_, _ uint64) {
+		scheduleRemoteRefresh()
+	})
 	findMotion := style.Of(
 		style.Enter(style.Opacity(0), style.Y(-6)),
 		style.Exit(style.Opacity(0), style.Y(-6)),
@@ -662,18 +669,25 @@ func (v *View) conversationFindBar(t *n.Theme, width float32) {
 			Pose:         true,
 		}),
 	)
-	if c.Preferences().ReduceMotion {
+	if n.Untrack(c.Preferences).ReduceMotion {
 		findMotion = fadeStyle(60 * time.Millisecond)
 	}
-	targetRight := float32(24)
-	if v.floatingInspectorRailVisible(width) {
-		targetRight = floatingRailClearance
+	targetRightFn := func() float32 {
+		sig.inspectorRev.Get()
+		if v.floatingInspectorRailVisible(widthFn()) {
+			return floatingRailClearance
+		}
+		return 24
 	}
 	bar := n.Row().Key("conversation-find").Style(
 		style.Position(style.Absolute),
 		style.Top(56),
-		style.Right(targetRight),
-		style.Width(min(352, max(200, width-targetRight-16))),
+		style.Right(func() style.Length { return style.Px(targetRightFn()) }),
+		style.Width(func() style.Length {
+			w := widthFn()
+			tr := targetRightFn()
+			return style.Px(min(352, max(200, w-tr-16)))
+		}),
 		style.Height(36),
 		style.Padding(4, 6),
 		style.Gap(6),
@@ -696,6 +710,13 @@ func (v *View) conversationFindBar(t *n.Theme, width float32) {
 			field.SetTextSelection(0, utf8.RuneCountInString(s.query))
 			s.focus = false
 		}
+		n.Watch(sig.findRev.Get, func(_, _ uint64) {
+			if s.focus && field.Valid() {
+				field.Focus()
+				field.SetTextSelection(0, utf8.RuneCountInString(s.query))
+				s.focus = false
+			}
+		})
 		field.OnChange(func() {
 			s.query = querySig.Peek()
 			s.cancelPending()
@@ -717,29 +738,40 @@ func (v *View) conversationFindBar(t *n.Theme, width float32) {
 			}
 			return false
 		})
-		count := ""
-		if s.query != "" {
-			count = fmt.Sprintf("%d/%d", s.current+1, s.total)
+		countText := func() string {
+			sig.findRev.Get()
+			count := ""
+			if s.query != "" {
+				count = fmt.Sprintf("%d/%d", s.current+1, s.total)
+			}
+			if r := s.remote; r != nil && (r.loading || !r.done) {
+				count += "…"
+			}
+			return count
 		}
-		if r := s.remote; r != nil && (r.loading || !r.done) {
-			count += "…"
-		}
-		n.Text(count).Style(style.FontSize(11), style.FontFeatures("tnum"), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).Label("匹配位置：" + count).
-			ContentTransition(n.ContentTransition{Numeric: true, Animation: motionAnimation(140 * time.Millisecond)})
-		if r := s.remote; r != nil && r.error != "" {
-			control().KeepFocus().Label("重试查找").Tooltip(r.error).Children(func() { n.Text("重试").Style(style.FontSize(11)) }).OnClick(func() {
-				r.error = ""
-				v.readHistoryMatches(r)
-				v.bump(v.signals().findRev)
-			})
-		}
+		n.Text(countText).Style(style.FontSize(11), style.FontFeatures("tnum"), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).Label(func() string {
+			return "匹配位置：" + countText()
+		}).ContentTransition(n.ContentTransition{Numeric: true, Animation: motionAnimation(140 * time.Millisecond)})
+		n.Dynamic(func() {
+			sig.findRev.Get()
+			if r := s.remote; r != nil && r.error != "" {
+				control().KeepFocus().Label("重试查找").Tooltip(r.error).Children(func() { n.Text("重试").Style(style.FontSize(11)) }).OnClick(func() {
+					r.error = ""
+					v.readHistoryMatches(r)
+					v.bump(v.signals().findRev)
+				})
+			}
+		})
 		for _, direction := range []int{-1, 1} {
 			dir := direction
 			label, angle := "上一个匹配", float32(180)
 			if dir == 1 {
 				label, angle = "下一个匹配", 0
 			}
-			button := controlFeedback(n.ButtonBase().Style(style.Width(24), style.Height(24), style.Radius(5)).Label(label).Tooltip(label).Disabled(s.total == 0), 5)
+			button := controlFeedback(n.ButtonBase().Style(style.Width(24), style.Height(24), style.Radius(5)).Label(label).Tooltip(label).Disabled(func() bool {
+				sig.findRev.Get()
+				return s.total == 0
+			}), 5)
 			button.Children(func() {
 				n.Icon(chevron).Style(style.Width(14), style.Height(14), textHoverStyle(style.Palette.TextMuted), style.Rotate(angle))
 			})

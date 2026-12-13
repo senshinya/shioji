@@ -193,6 +193,76 @@ func TestAnimatedListEndAimsPastReleasingOverlay(t *testing.T) {
 	}
 }
 
+func TestListEndOverlayAndFollowEndRespectBottomSafeArea(t *testing.T) {
+	items := NewSignalFunc(intRange(40), nil)
+	dockH := NewSignal(float32(80))
+	var list *ListElement[int, int]
+	tt := NewTester(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			dock := ScrollView().Style(
+				style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0),
+				style.Dynamic(func() style.Attr { return style.Height(style.Px(dockH.Get())) }),
+			)
+			list = List(items, func(i int) int { return i }, func(i int, _ ListRow) {
+				Text(fmt.Sprintf("row-%d", i)).Style(style.Height(24))
+			}).Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).
+				FollowEnd().
+				EndOverlay(dock)
+		})
+	}, 390, 844)
+
+	// Home indicator bottom inset = 34pt.
+	tt.SetInsets(100, 0, 34, 0)
+	tt.Frame()
+	base, ok := tt.Find("row-39")
+	if !ok {
+		t.Fatal("missing last row")
+	}
+	wantBottom := float32(844 - 34 - 80)
+	if math.Abs(float64(base.Y+base.H-wantBottom)) > 1 {
+		t.Fatalf("after arrange with bottom inset=34: row bottom=%.1f want=%.1f", base.Y+base.H, wantBottom)
+	}
+
+	// Trigger a dirtyWindow pass without root re-arrange (e.g. dock grows by 20pt).
+	dockH.Set(100)
+	tt.Frame()
+	afterDock, ok := tt.Find("row-39")
+	if !ok {
+		t.Fatal("missing last row after dock resize")
+	}
+	wantAfterDock := float32(844 - 34 - 100)
+	if math.Abs(float64(afterDock.Y+afterDock.H-wantAfterDock)) > 1 {
+		t.Fatalf("after dirtyWindow with bottom inset=34: row bottom=%.1f want=%.1f", afterDock.Y+afterDock.H, wantAfterDock)
+	}
+
+	// Raise keyboard (bottom inset 34 -> 336) and trigger another dirtyWindow pass.
+	tt.SetInsets(100, 0, 336, 0)
+	tt.Frame()
+	dockH.Set(120)
+	tt.Frame()
+	afterKB, ok := tt.Find("row-39")
+	if !ok {
+		t.Fatal("missing last row with keyboard open")
+	}
+	wantKB := float32(844 - 336 - 120)
+	if math.Abs(float64(afterKB.Y+afterKB.H-wantKB)) > 1 {
+		t.Fatalf("with keyboard open (inset=336, dock=120): row bottom=%.1f want=%.1f", afterKB.Y+afterKB.H, wantKB)
+	}
+
+	// Dismiss keyboard (336 -> 34): last row returns cleanly above dock.
+	tt.SetInsets(100, 0, 34, 0)
+	dockH.Set(80)
+	tt.Frame()
+	restored, ok := tt.Find("row-39")
+	if !ok {
+		t.Fatal("missing last row after keyboard dismiss")
+	}
+	if math.Abs(float64(restored.Y+restored.H-wantBottom)) > 1 || !list.AtEnd() || !list.FollowingEnd() {
+		t.Fatalf("after keyboard dismiss: row bottom=%.1f want=%.1f atEnd=%v following=%v",
+			restored.Y+restored.H, wantBottom, list.AtEnd(), list.FollowingEnd())
+	}
+}
+
 func minTime(a, b time.Time) time.Time {
 	if a.Before(b) {
 		return a

@@ -39,6 +39,7 @@ type mobileConversationFind struct {
 	query      string
 	querySig   *ui.Signal[string]
 	focus      bool
+	ctx        *ui.Context
 	run        *transcriptFindRun
 }
 
@@ -261,9 +262,20 @@ func (a *mobileApp) renderConversationFindBar(parent *mygo.Window, source domain
 		fieldLabel, closeLabel, buttonPrefix = inParallelFind, "关闭右栏查找", "右栏"
 	}
 	p := palette()
-	r := f.run
-	showCount := r.current >= 0
 	qSig := f.querySignal()
+	liveSessionDetail := func() (domain.Session, domain.SessionDetail) {
+		cur := source
+		if cur.ID != "" {
+			if latest := a.sessionByID(cur.ID); latest.ID != "" {
+				cur = latest
+			}
+		}
+		curDetail := detail
+		if cur.ID != "" && a.model != nil {
+			curDetail = a.model.Details[cur.ID]
+		}
+		return cur, curDetail
+	}
 	controls := mobileContent(contentMaxWidth).Style(
 		style.Padding(4, pageInset, 2, pageInset),
 		style.Gap(4),
@@ -284,17 +296,21 @@ func (a *mobileApp) renderConversationFindBar(parent *mygo.Window, source domain
 				OnTextKey(func(key ui.TextKey) bool {
 					switch key.Key {
 					case ui.KeyEnter:
+						cur, curDetail := liveSessionDetail()
+						r := f.run
 						typed := strings.TrimSpace(key.Text())
-						if typed != r.term || !r.ready.IsZero() {
+						if r == nil || typed != r.term || !r.ready.IsZero() {
 							f.query = key.Text()
 							qSig.Set(f.query)
-							r.ready = time.Time{}
-							f.refresh(a, source.Revision, detail)
+							if r != nil {
+								r.ready = time.Time{}
+							}
+							f.refresh(a, cur.Revision, curDetail)
 							if f.run != nil && !f.run.ready.IsZero() {
 								f.run.ready = time.Time{}
-								f.refresh(a, source.Revision, detail)
+								f.refresh(a, cur.Revision, curDetail)
 							}
-							a.bump(a.signals().findRev, a.transcriptRev(source.ID))
+							a.bump(a.signals().findRev, a.transcriptRev(cur.ID))
 							return true
 						}
 						step := 1
@@ -302,7 +318,7 @@ func (a *mobileApp) renderConversationFindBar(parent *mygo.Window, source domain
 							step = -1
 						}
 						f.step(a, step)
-						a.bump(a.signals().findRev, a.transcriptRev(source.ID))
+						a.bump(a.signals().findRev, a.transcriptRev(cur.ID))
 						return true
 					case ui.KeyEscape:
 						closePanel()
@@ -324,86 +340,120 @@ func (a *mobileApp) renderConversationFindBar(parent *mygo.Window, source domain
 				field.AutoFocus()
 				f.focus = false
 			}
-			if f.query != "" {
-				iconButton("清除查找内容", closeSymbol, 13, func() {
-					f.query = ""
-					qSig.Set("")
-					f.focus = true
-					a.bump(a.signals().findRev, a.transcriptRev(source.ID))
-				}).Style(style.Width(34), style.Height(34), style.MinWidth(34), style.MinHeight(34)).KeepFocus()
-			}
-			if showCount {
-				total := fmt.Sprint(r.total)
-				if r.more || r.busy {
-					total += "+"
-				}
-				count := fmt.Sprintf("%d / %s", r.current+1, total)
-				oneLine(count, captionTextSize, mobilePalette.secondary).Style(style.NoShrink(true))
-			}
-			for _, delta := range []int{-1, 1} {
-				title, icon := "上一处匹配", upSymbol
-				if delta > 0 {
-					title, icon = "下一处匹配", downSymbol
-				}
-				index := r.current + delta
-				disabled := !showCount || r.more && (index < 0 || index >= r.total)
-				d := delta
-				iconButton(buttonPrefix+title, icon, 15, func() {
-					f.step(a, d)
-					a.bump(a.signals().findRev, a.transcriptRev(source.ID))
-				}).Style(style.Width(mobileHeaderSize()), style.Height(mobileHeaderSize()), style.MinWidth(mobileHeaderSize()), style.MinHeight(mobileHeaderSize())).KeepFocus().Disabled(disabled)
-			}
-			mobileHeaderButton(closeLabel, closeSymbol, closePanel)
-		})
-		caption := r.message
-		switch {
-		case r.readError != "":
-			caption = r.readError
-		case !r.ready.IsZero() || (r.more || r.busy) && !showCount:
-			caption = "正在查找…"
-		case r.stopRead != nil:
-			caption = "正在读取匹配消息…"
-		case caption == "" && r.term != "" && !showCount:
-			caption = "没有匹配"
-		}
-		if r.term != "" && !r.remote && !a.preview && detail.History != nil && (detail.History.Older || detail.History.Newer) {
-			if caption != "" {
-				caption += " · "
-			}
-			caption += "仅查找已加载的消息"
-		}
-		if caption != "" {
-			ui.Row().Key("find-status").Style(
-				style.MinHeight(20),
-				style.Padding(0, 10, 0, 10),
-				style.Gap(6),
-				style.Align(style.Center),
-				mobileLiftFadeStyle(140*time.Millisecond, -4),
-			).Children(func() {
-				label(caption, captionTextSize, mobilePalette.secondary).Style(style.Grow(1), style.MinWidth(0))
-				if r.message != "" && r.remote || r.readError != "" && r.item != "" {
-					action("重试查找", func() {
-						if r.readError != "" {
-							f.selectMatch(a, r.current)
-						} else if r.remote && len(r.matches) > 0 {
-							r.message = ""
-							r.more = true
-							f.readMatches(a, r)
-						} else {
-							f.stop()
-							f.run = nil
-						}
+			ui.Dynamic(func() {
+				sig := a.signals()
+				sig.findRev.Get()
+				a.transcriptRev(source.ID).Get()
+				q := qSig.Get()
+				r := f.run
+				showCount := r != nil && r.current >= 0
+				if q != "" {
+					iconButton("清除查找内容", closeSymbol, 13, func() {
+						f.query = ""
+						qSig.Set("")
+						f.focus = true
+						field.Focus()
 						a.bump(a.signals().findRev, a.transcriptRev(source.ID))
-					}).KeepFocus()
+					}).Style(style.Width(34), style.Height(34), style.MinWidth(34), style.MinHeight(34)).KeepFocus()
+				}
+				if showCount {
+					total := fmt.Sprint(r.total)
+					if r.more || r.busy {
+						total += "+"
+					}
+					count := fmt.Sprintf("%d / %s", r.current+1, total)
+					oneLine(count, captionTextSize, mobilePalette.secondary).Style(style.NoShrink(true))
+				}
+				for _, delta := range []int{-1, 1} {
+					title, icon := "上一处匹配", upSymbol
+					if delta > 0 {
+						title, icon = "下一处匹配", downSymbol
+					}
+					index := 0
+					if r != nil {
+						index = r.current + delta
+					}
+					disabled := !showCount || r.more && (index < 0 || index >= r.total)
+					d := delta
+					iconButton(buttonPrefix+title, icon, 15, func() {
+						f.step(a, d)
+						a.bump(a.signals().findRev, a.transcriptRev(source.ID))
+					}).Style(style.Width(mobileHeaderSize()), style.Height(mobileHeaderSize()), style.MinWidth(mobileHeaderSize()), style.MinHeight(mobileHeaderSize())).KeepFocus().Disabled(disabled)
 				}
 			})
-		}
+			mobileHeaderButton(closeLabel, closeSymbol, closePanel)
+		})
+		ui.Dynamic(func() {
+			sig := a.signals()
+			sig.findRev.Get()
+			sig.detailRev.Get()
+			a.transcriptRev(source.ID).Get()
+			_, curDetail := liveSessionDetail()
+			r := f.run
+			if r == nil {
+				return
+			}
+			showCount := r.current >= 0
+			caption := r.message
+			switch {
+			case r.readError != "":
+				caption = r.readError
+			case !r.ready.IsZero() || (r.more || r.busy) && !showCount:
+				caption = "正在查找…"
+			case r.stopRead != nil:
+				caption = "正在读取匹配消息…"
+			case caption == "" && r.term != "" && !showCount:
+				caption = "没有匹配"
+			}
+			if r.term != "" && !r.remote && !a.preview && curDetail.History != nil && (curDetail.History.Older || curDetail.History.Newer) {
+				if caption != "" {
+					caption += " · "
+				}
+				caption += "仅查找已加载的消息"
+			}
+			if caption != "" {
+				ui.Row().Key("find-status").Style(
+					style.MinHeight(20),
+					style.Padding(0, 10, 0, 10),
+					style.Gap(6),
+					style.Align(style.Center),
+					mobileLiftFadeStyle(140*time.Millisecond, -4),
+				).Children(func() {
+					label(caption, captionTextSize, mobilePalette.secondary).Style(style.Grow(1), style.MinWidth(0))
+					if r.message != "" && r.remote || r.readError != "" && r.item != "" {
+						action("重试查找", func() {
+							if r.readError != "" {
+								f.selectMatch(a, r.current)
+							} else if r.remote && len(r.matches) > 0 {
+								r.message = ""
+								r.more = true
+								f.readMatches(a, r)
+							} else {
+								f.stop()
+								f.run = nil
+							}
+							a.bump(a.signals().findRev, a.transcriptRev(source.ID))
+						}).KeepFocus()
+					}
+				})
+			}
+		})
 	})
 	_ = c
 }
 
 func (f *mobileConversationFind) refresh(a *mobileApp, revision int64, detail domain.SessionDetail) {
-	c := ui.Current()
+	c := ui.TryCurrent()
+	if c == nil {
+		c = f.ctx
+	}
+	if c != nil {
+		f.ctx = c
+	}
+	now := time.Now()
+	if c != nil {
+		now = c.Now()
+	}
 	term := strings.TrimSpace(f.query)
 	remote := a.model.Connected && a.model.WorkerMinor >= 37 && a.controller != nil
 	r := f.run
@@ -424,14 +474,16 @@ func (f *mobileConversationFind) refresh(a *mobileApp, revision int64, detail do
 		case len(term) > 256 || !utf8.ValidString(term):
 			r.message = "查找内容最多 256 字节"
 		default:
-			r.ready = c.Now().Add(160 * time.Millisecond)
+			r.ready = now.Add(160 * time.Millisecond)
 		}
 	}
 	if !r.ready.IsZero() {
-		if wait := r.ready.Sub(c.Now()); wait > 0 {
-			c.After(wait, func() {
-				a.bump(a.signals().findRev, a.transcriptRev(f.source.ID))
-			})
+		if wait := r.ready.Sub(now); wait > 0 {
+			if c != nil {
+				c.After(wait, func() {
+					a.bump(a.signals().findRev, a.transcriptRev(f.source.ID))
+				})
+			}
 			return
 		}
 		r.ready = time.Time{}

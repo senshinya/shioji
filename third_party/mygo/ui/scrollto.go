@@ -85,6 +85,8 @@ func (el Element) ScrollIntoView(o ScrollIntoViewOptions) {
 			// lined up and gliding as o says, and the containers around
 			// it show it.
 			box := e.absRect(p)
+			box.Y += x.underTop
+			box.H = max(box.H-x.underTop-x.under, 0)
 			if s, ok := x.virt.(sideRevealer); ok {
 				s.revealX(r.X-box.X, r.W)
 			}
@@ -111,6 +113,8 @@ func (el Element) ScrollIntoView(o ScrollIntoViewOptions) {
 			return
 		}
 		box := e.absRect(p)
+		box.Y += x.underTop
+		box.H = max(box.H-x.underTop-x.under, 0)
 		ax := o.Align
 		if e.rtlAt(p) {
 			// Sideways, the start is at the right.

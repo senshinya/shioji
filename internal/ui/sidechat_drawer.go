@@ -268,243 +268,286 @@ func (v *View) sideChatDocked(t *n.Theme) {
 	if sid == "" {
 		return
 	}
-	st := v.sideChats[sid]
-	open := st != nil && st.Open
-	if !open {
-		return
-	}
-	st.ensureState()
+	sig := v.signals()
 	frame := n.Column().Key("sidechat-docked:"+sid).Style(s.Width(s.Fill), s.MaxWidth(760), s.Overflow(s.Clip)).Label("临时旁聊")
-	animatedContentHeight(frame, func() bool { return open }, 180*time.Millisecond, func() {
-		cfg := v.Model.Config()
-		ctxParts := []string{}
-		if st.SnapshotRevision > 0 {
-			ctxParts = append(ctxParts, fmt.Sprintf("只读快照 rev %d", st.SnapshotRevision))
-		} else {
-			ctxParts = append(ctxParts, "只读快照")
-		}
-		if modelLabel := strings.TrimSpace(cfg.Model); modelLabel != "" {
-			ctxParts = append(ctxParts, modelLabel)
-		}
-		ctxText := strings.Join(ctxParts, " · ")
-
-		answered := 0
-		for _, e := range st.Entries {
-			if !e.Pending && e.Error == "" && e.Answer != "" {
-				answered++
+	animatedContentHeight(frame, func() bool {
+		sig.sideChatRev.Get()
+		st := v.sideChats[sid]
+		return st != nil && st.Open
+	}, 180*time.Millisecond, func() {
+		n.DynamicOn(func() *sideChatDrawerState {
+			sig.sideChatRev.Get()
+			return v.sideChats[sid]
+		}, func(st *sideChatDrawerState) {
+			if st == nil {
+				return
 			}
-		}
-		headerMeta := ctxText
-		if st.Collapsed {
-			if answered > 0 {
-				headerMeta = fmt.Sprintf("· %d 轮已答", answered)
-			} else if st.Busy {
-				headerMeta = "· 回答中…"
-			} else {
-				headerMeta = "· 点击展开"
-			}
-		}
-
-		panel := n.Column().Key("sidechat-panel:"+sid).
-			Style(s.Width(s.Fill), s.Radius(12), s.Background(colorRaised), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Shadow(s.BoxShadow{X: 0, Y: 4, Blur: 18, Spread: 0, Color: s.RGBA(0, 0, 0, .09)}), s.Overflow(s.Clip))
-		panel.Children(func() {
-			// 1. Stationary header with animated collapse chevron
-			headerBg := s.Palette.Surface
-			if st.Collapsed {
-				headerBg = colorRaised
-			}
-			n.Row().Key("sc-head").Style(s.Width(s.Fill), s.Height(36), s.Padding(0, 8, 0, 12), s.Gap(8), s.Background(headerBg), s.Align(s.Center)).Children(func() {
-				titleBtn := control(6).Style(s.Grow(1), s.MinWidth(0), s.Height(28), s.Padding(0, 4), s.Gap(7), s.Radius(6), s.Align(s.Center)).Label("切换临时旁聊展开状态")
-				titleBtn.Children(func() {
-					n.Icon(inlineTagSessionIcon).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-					n.Text("临时旁聊").Style(s.FontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
-					n.Text(headerMeta).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0))
-				})
-				titleBtn.OnClick(func() {
-					st.Collapsed = !st.Collapsed
-					if !st.Collapsed {
-						st.FocusInput = true
-					}
-					v.bump(v.signals().sideChatRev)
-				})
-				foldLabel := "收起旁聊"
-				targetAngle := float32(0)
-				if st.Collapsed {
-					foldLabel = "展开旁聊"
-					targetAngle = 180
-				}
-				foldBtn := control(6).Style(s.Width(24), s.Height(24), s.Align(s.Center), s.Justify(s.Center)).Label(foldLabel).Tooltip(foldLabel)
-				foldBtn.Children(func() {
-					n.Icon(latestIcon).Style(
-						s.Width(13),
-						s.Height(13),
-						s.TextColor(s.Palette.TextMuted),
-						s.Rotate(targetAngle),
-						n.Animate(&n.Transition{Animation: motionAnimation(160 * time.Millisecond), Pose: true}),
-					)
-				})
-				foldBtn.OnClick(func() {
-					st.Collapsed = !st.Collapsed
-					if !st.Collapsed {
-						st.FocusInput = true
-					}
-					v.bump(v.signals().sideChatRev)
-				})
-				iconButton(closeIcon, "关闭并丢弃").Style(s.Width(24), s.Height(24)).Tooltip("关闭并丢弃").OnClick(func() {
-					st.Open = false
-					st.Collapsed = false
-					v.bump(v.signals().sideChatRev)
-				})
-			})
-
-			// 2. Real-height animated expandable body + composer
-			expandable := n.Column().Key("sc-expandable").Style(s.Width(s.Fill), s.Overflow(s.Clip))
-			animatedContentHeight(expandable, func() bool { return !st.Collapsed }, 180*time.Millisecond, func() {
-				n.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(s.Palette.Border))
-
-				// Scrollable ephemeral Q&A body
-				scrollSig := len(st.Entries) * 4
-				if len(st.Entries) > 0 {
-					last := st.Entries[len(st.Entries)-1]
-					if last.Pending {
-						if st.pendingSince.IsZero() {
-							st.pendingSince = c.Now()
-						}
-						scrollSig += 1
-					} else {
-						st.pendingSince = time.Time{}
-						if last.Answer != "" {
-							scrollSig += 2
-						}
-						if last.Error != "" {
-							scrollSig += 3
-						}
-					}
+			st.ensureState()
+			headerMetaFn := func() string {
+				sig.sideChatRev.Get()
+				sig.composerRev.Get()
+				cfg := v.Model.Config()
+				ctxParts := []string{}
+				if st.SnapshotRevision > 0 {
+					ctxParts = append(ctxParts, fmt.Sprintf("只读快照 rev %d", st.SnapshotRevision))
 				} else {
-					st.pendingSince = time.Time{}
+					ctxParts = append(ctxParts, "只读快照")
 				}
-				if scrollSig != st.lastScrollSig {
-					st.lastScrollSig = scrollSig
-					st.Scroll.ScrollTo(0, math.MaxFloat32, motionAnimation(200*time.Millisecond))
+				if modelLabel := strings.TrimSpace(cfg.Model); modelLabel != "" {
+					ctxParts = append(ctxParts, modelLabel)
 				}
-				n.ScrollView().Key("sc-scroll").TrackScroll(st.Scroll).Style(s.Width(s.Fill), s.MaxHeight(188), s.Background(s.Palette.Background)).Children(func() {
-					n.Column().Key("sc-body").Style(s.Width(s.Fill), s.Padding(10, 12), s.Gap(9)).Children(func() {
-						if len(st.Entries) == 0 {
-							n.Text("基于当前会话只读快照快速追问。").Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
+				ctxText := strings.Join(ctxParts, " · ")
+
+				answered := 0
+				for _, e := range st.Entries {
+					if !e.Pending && e.Error == "" && e.Answer != "" {
+						answered++
+					}
+				}
+				if st.Collapsed {
+					if answered > 0 {
+						return fmt.Sprintf("· %d 轮已答", answered)
+					} else if st.Busy {
+						return "· 回答中…"
+					}
+					return "· 点击展开"
+				}
+				return ctxText
+			}
+
+			panel := n.Column().Key("sidechat-panel:"+sid).
+				Style(s.Width(s.Fill), s.Radius(12), s.Background(colorRaised), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Shadow(s.BoxShadow{X: 0, Y: 4, Blur: 18, Spread: 0, Color: s.RGBA(0, 0, 0, .09)}), s.Overflow(s.Clip))
+			panel.Children(func() {
+				// 1. Stationary header with animated collapse chevron
+				n.Row().Key("sc-head").Style(
+					s.Width(s.Fill), s.Height(36), s.Padding(0, 8, 0, 12), s.Gap(8),
+					s.Dynamic(func() s.Attr {
+						sig.sideChatRev.Get()
+						if st.Collapsed {
+							return s.Background(colorRaised)
 						}
-						for _, entry := range st.Entries {
-							e := entry
-							n.Column().Key("sc-e:"+e.ID).Style(s.Width(s.Fill), s.Gap(7), liftFadeStyle(160*time.Millisecond, 110*time.Millisecond, 6, 0)).Children(func() {
-								n.Row().Key("sc-q-row").Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-									n.Column().Key("sc-q").Style(s.MaxWidth(560), s.Padding(6, 10), s.Radius(9), s.Background(colorUserBubble)).Children(func() {
-										n.Text(e.Question).Style(s.FontSize(12), s.FixedLineHeight(17), s.TextColor(s.Palette.Text)).Selectable()
-									})
-								})
-								if e.Pending {
-									phase := st.pendingSince
-									if phase.IsZero() {
-										phase = c.Now()
-									}
-									font := n.Font{Family: t.Font, Size: 12, Weight: 400}
-									pendingRow := n.Row().Key("sc-pending:"+e.ID).Style(s.Height(20), s.Align(s.Baseline), s.Gap(4), fadeStyle(140*time.Millisecond))
-									shimmerToolStatus(pendingRow, phase, t.Text, 1)
-									pendingRow.Children(func() {
-										statusDot("正在基于只读快照回答…", font, t.Success, true, phase).Style(s.Width(12))
-										n.Text("正在基于只读快照回答…").Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
-									})
-								} else if e.Error != "" {
-									n.Column().Key("sc-err").Style(s.Width(s.Fill), s.Padding(7, 9), s.Radius(7), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Danger), fadeStyle(160*time.Millisecond)).Children(func() {
-										n.Text(e.Error).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
-									})
-								} else {
-									n.Column().Key("sc-a").Style(s.Width(s.Fill), s.Gap(7), fadeStyle(160*time.Millisecond)).Children(func() {
-										v.reasoningMarkdown("sidechat:"+e.ID, domain.Item{}, e.Answer, 12, 18, false, false)
-										n.Row().Key("sc-actions").Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
-											bring := control(6).Style(s.Height(24), s.Padding(0, 8, 0, 8), s.Radius(6), s.Background(colorRaised), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Gap(5), s.Align(s.Center)).Label("带结论到主输入框")
-											bring.Children(func() {
-												n.Icon(historyReturnIcon).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
-												n.Text("带结论到主输入框").Style(s.FontSize(11), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
-											})
-											bring.OnClick(func() {
-												v.bringSideChatToComposer(e)
-												v.Sync()
-											})
-											forkBtn := control(6).Style(s.Height(24), s.Padding(0, 8, 0, 8), s.Radius(6), s.Gap(5), s.Align(s.Center)).Label("转为独立会话")
-											forkBtn.Children(func() {
-												n.Icon(forkIcon).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
-												n.Text("转为独立会话").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-											})
-											forkBtn.OnClick(func() {
-												v.forkFromSideChat(e)
-												v.Sync()
+						return s.Background(s.Palette.Surface)
+					}),
+					s.Align(s.Center),
+				).Children(func() {
+					titleBtn := control(6).Style(s.Grow(1), s.MinWidth(0), s.Height(28), s.Padding(0, 4), s.Gap(7), s.Radius(6), s.Align(s.Center)).Label("切换临时旁聊展开状态")
+					titleBtn.Children(func() {
+						n.Icon(inlineTagSessionIcon).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+						n.Text("临时旁聊").Style(s.FontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
+						n.Text(headerMetaFn).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0))
+					})
+					titleBtn.OnClick(func() {
+						st.Collapsed = !st.Collapsed
+						if !st.Collapsed {
+							st.FocusInput = true
+						}
+						v.bump(v.signals().sideChatRev)
+					})
+					foldLabelFn := func() string {
+						sig.sideChatRev.Get()
+						if st.Collapsed {
+							return "展开旁聊"
+						}
+						return "收起旁聊"
+					}
+					foldBtn := control(6).Style(s.Width(24), s.Height(24), s.Align(s.Center), s.Justify(s.Center)).Label(foldLabelFn).Tooltip(foldLabelFn)
+					foldBtn.Children(func() {
+						n.Icon(latestIcon).Style(
+							s.Width(13),
+							s.Height(13),
+							s.TextColor(s.Palette.TextMuted),
+							s.Rotate(func() float32 {
+								sig.sideChatRev.Get()
+								if st.Collapsed {
+									return 180
+								}
+								return 0
+							}),
+							n.Animate(&n.Transition{Animation: motionAnimation(160 * time.Millisecond), Pose: true}),
+						)
+					})
+					foldBtn.OnClick(func() {
+						st.Collapsed = !st.Collapsed
+						if !st.Collapsed {
+							st.FocusInput = true
+						}
+						v.bump(v.signals().sideChatRev)
+					})
+					iconButton(closeIcon, "关闭并丢弃").Style(s.Width(24), s.Height(24)).Tooltip("关闭并丢弃").OnClick(func() {
+						st.Open = false
+						st.Collapsed = false
+						v.bump(v.signals().sideChatRev)
+					})
+				})
+
+				// 2. Real-height animated expandable body + composer
+				expandable := n.Column().Key("sc-expandable").Style(s.Width(s.Fill), s.Overflow(s.Clip))
+				animatedContentHeight(expandable, func() bool {
+					sig.sideChatRev.Get()
+					return !st.Collapsed
+				}, 180*time.Millisecond, func() {
+					n.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(s.Palette.Border))
+
+					computeScrollSig := func() int {
+						sig.sideChatRev.Get()
+						scrollSig := len(st.Entries) * 4
+						if len(st.Entries) > 0 {
+							last := st.Entries[len(st.Entries)-1]
+							if last.Pending {
+								if st.pendingSince.IsZero() {
+									st.pendingSince = c.Now()
+								}
+								scrollSig += 1
+							} else {
+								st.pendingSince = time.Time{}
+								if last.Answer != "" {
+									scrollSig += 2
+								}
+								if last.Error != "" {
+									scrollSig += 3
+								}
+							}
+						} else {
+							st.pendingSince = time.Time{}
+						}
+						return scrollSig
+					}
+					n.Watch(computeScrollSig, func(scrollSig, _ int) {
+						if scrollSig != st.lastScrollSig {
+							st.lastScrollSig = scrollSig
+							st.Scroll.ScrollTo(0, math.MaxFloat32, motionAnimation(200*time.Millisecond))
+						}
+					})
+					n.ScrollView().Key("sc-scroll").TrackScroll(st.Scroll).Style(s.Width(s.Fill), s.MaxHeight(188), s.Background(s.Palette.Background)).Children(func() {
+						n.Column().Key("sc-body").Style(s.Width(s.Fill), s.Padding(10, 12), s.Gap(9)).Children(func() {
+							n.Dynamic(func() {
+								sig.sideChatRev.Get()
+								curTheme := c.Theme()
+								if len(st.Entries) == 0 {
+									n.Text("基于当前会话只读快照快速追问。").Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
+								}
+								for _, entry := range st.Entries {
+									e := entry
+									n.Column().Key("sc-e:"+e.ID).Style(s.Width(s.Fill), s.Gap(7), liftFadeStyle(160*time.Millisecond, 110*time.Millisecond, 6, 0)).Children(func() {
+										n.Row().Key("sc-q-row").Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+											n.Column().Key("sc-q").Style(s.MaxWidth(560), s.Padding(6, 10), s.Radius(9), s.Background(colorUserBubble)).Children(func() {
+												n.Text(e.Question).Style(s.FontSize(12), s.FixedLineHeight(17), s.TextColor(s.Palette.Text)).Selectable()
 											})
 										})
+										if e.Pending {
+											phase := st.pendingSince
+											if phase.IsZero() {
+												phase = c.Now()
+											}
+											font := n.Font{Family: curTheme.Font, Size: 12, Weight: 400}
+											pendingRow := n.Row().Key("sc-pending:"+e.ID).Style(s.Height(20), s.Align(s.Baseline), s.Gap(4), fadeStyle(140*time.Millisecond))
+											shimmerToolStatus(pendingRow, phase, curTheme.Text, 1)
+											pendingRow.Children(func() {
+												statusDot("正在基于只读快照回答…", font, curTheme.Success, true, phase).Style(s.Width(12))
+												n.Text("正在基于只读快照回答…").Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
+											})
+										} else if e.Error != "" {
+											n.Column().Key("sc-err").Style(s.Width(s.Fill), s.Padding(7, 9), s.Radius(7), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Danger), fadeStyle(160*time.Millisecond)).Children(func() {
+												n.Text(e.Error).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+											})
+										} else {
+											n.Column().Key("sc-a").Style(s.Width(s.Fill), s.Gap(7), fadeStyle(160*time.Millisecond)).Children(func() {
+												v.reasoningMarkdown("sidechat:"+e.ID, domain.Item{}, e.Answer, 12, 18, false, false)
+												n.Row().Key("sc-actions").Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
+													bring := control(6).Style(s.Height(24), s.Padding(0, 8, 0, 8), s.Radius(6), s.Background(colorRaised), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Gap(5), s.Align(s.Center)).Label("带结论到主输入框")
+													bring.Children(func() {
+														n.Icon(historyReturnIcon).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
+														n.Text("带结论到主输入框").Style(s.FontSize(11), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
+													})
+													bring.OnClick(func() {
+														v.bringSideChatToComposer(e)
+														v.Sync()
+													})
+													forkBtn := control(6).Style(s.Height(24), s.Padding(0, 8, 0, 8), s.Radius(6), s.Gap(5), s.Align(s.Center)).Label("转为独立会话")
+													forkBtn.Children(func() {
+														n.Icon(forkIcon).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
+														n.Text("转为独立会话").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+													})
+													forkBtn.OnClick(func() {
+														v.forkFromSideChat(e)
+														v.Sync()
+													})
+												})
+											})
+										}
 									})
 								}
 							})
-						}
+						})
 					})
-				})
 
-				n.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(s.Palette.Border))
+					n.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(s.Palette.Border))
 
-				// Compact horizontal input row
-				n.Row().Key("sc-composer").Style(s.Width(s.Fill), s.Padding(7, 10), s.Gap(6), s.Background(colorRaised), s.Align(s.Center)).Children(func() {
-					ed := n.TextInput(st.draftSig).Placeholder("继续旁聊追问（Enter 发送，Esc 收起）…")
-					ed.Key("sc-input:"+sid).
-						Style(s.Grow(1), s.MinWidth(0), s.Height(28), s.Padding(0, 9), s.Radius(7), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.FontSize(12)).
-						Label("临时旁聊输入框")
-					fieldFeedback(ed.Element)
-					ed.OnChange(func() {
-						st.Draft = st.draftSig.Peek()
-					})
-					if st.FocusInput {
-						ed.AutoFocus()
-						ed.Focus()
-						st.FocusInput = false
-					}
-					ed.OnTextKey(func(k n.TextKey) bool {
-						if ed.Composing() {
-							return false
+					// Compact horizontal input row
+					n.Row().Key("sc-composer").Style(s.Width(s.Fill), s.Padding(7, 10), s.Gap(6), s.Background(colorRaised), s.Align(s.Center)).Children(func() {
+						ed := n.TextInput(st.draftSig).Placeholder("继续旁聊追问（Enter 发送，Esc 收起）…")
+						ed.Key("sc-input:"+sid).
+							Style(s.Grow(1), s.MinWidth(0), s.Height(28), s.Padding(0, 9), s.Radius(7), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.FontSize(12)).
+							Label("临时旁聊输入框")
+						fieldFeedback(ed.Element)
+						ed.OnChange(func() {
+							st.Draft = st.draftSig.Peek()
+						})
+						if st.FocusInput {
+							ed.AutoFocus()
+							ed.Focus()
+							st.FocusInput = false
 						}
-						if k.Key == n.KeyEscape && k.Mods == 0 {
-							st.Collapsed = true
-							v.bump(v.signals().sideChatRev)
-							return true
-						}
-						if k.Key == n.KeyEnter && k.Mods == 0 {
-							if strings.TrimSpace(st.Draft) != "" && !st.Busy {
-								v.askSideChat(sid, st.Draft)
+						n.Watch(sig.sideChatRev.Get, func(_, _ uint64) {
+							if st.FocusInput && ed.Valid() {
+								ed.Focus()
+								st.FocusInput = false
 							}
-							return true
-						}
-						return false
-					})
-
-					canSendFn := func() bool {
-						return !st.Busy && strings.TrimSpace(st.draftSig.Get()) != ""
-					}
-					sendBtn := controlFeedback(n.ButtonBase().Key("sc-send"), 13, true).
-						Style(
-							s.Width(26),
-							s.Height(26),
-							s.Radius(13),
-							s.Background(func() s.Color {
-								if canSendFn() {
-									return s.Palette.Accent
+						})
+						ed.OnTextKey(func(k n.TextKey) bool {
+							if ed.Composing() {
+								return false
+							}
+							if k.Key == n.KeyEscape && k.Mods == 0 {
+								st.Collapsed = true
+								v.bump(v.signals().sideChatRev)
+								return true
+							}
+							if k.Key == n.KeyEnter && k.Mods == 0 {
+								if strings.TrimSpace(st.Draft) != "" && !st.Busy {
+									v.askSideChat(sid, st.Draft)
 								}
-								return colorSubtle
-							}),
-							s.TextColor(s.Palette.AccentText),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							n.Animate(&n.Transition{Animation: nonMotionAnimation(140 * time.Millisecond), Colors: true}),
-						).Disabled(func() bool { return !canSendFn() }).Label("发送旁聊")
-					sendBtn.Children(func() {
-						n.Icon(arrow).Style(s.Width(13), s.Height(13))
-					})
-					sendBtn.OnClick(func() {
-						v.askSideChat(sid, st.Draft)
+								return true
+							}
+							return false
+						})
+
+						canSendFn := func() bool {
+							sig.sideChatRev.Get()
+							return !st.Busy && strings.TrimSpace(st.draftSig.Get()) != ""
+						}
+						sendBtn := controlFeedback(n.ButtonBase().Key("sc-send"), 13, true).
+							Style(
+								s.Width(26),
+								s.Height(26),
+								s.Radius(13),
+								s.Background(func() s.Color {
+									if canSendFn() {
+										return s.Palette.Accent
+									}
+									return colorSubtle
+								}),
+								s.TextColor(s.Palette.AccentText),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								n.Animate(&n.Transition{Animation: nonMotionAnimation(140 * time.Millisecond), Colors: true}),
+							).Disabled(func() bool { return !canSendFn() }).Label("发送旁聊")
+						sendBtn.Children(func() {
+							n.Icon(arrow).Style(s.Width(13), s.Height(13))
+						})
+						sendBtn.OnClick(func() {
+							v.askSideChat(sid, st.Draft)
+						})
 					})
 				})
 			})

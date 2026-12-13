@@ -818,7 +818,7 @@ func (e *engine) mark(id nodeID, bits uint32) {
 	// If id itself is a relayout boundary whose own style/visibility did not
 	// change (restyle and hide clear n.tight), its outer box in its parent
 	// cannot change: queue id directly and stop layout dirty propagation here.
-	if lay != 0 && n.parent != 0 && n.tight && !n.deferred && n.laid && e.insets.Bottom == 0 &&
+	if lay != 0 && n.parent != 0 && n.tight && !n.deferred && n.laid && e.insets.Bottom == 0 && e.insets.Top == 0 &&
 		n.flags&(flagVirtual|flagHidden|flagExiting|flagMoving|flagEntering|flagCollapsing) == 0 {
 		if x := e.ext[id]; x == nil || (x.widget == nil && x.snap == nil) {
 			if wasLay == 0 {
@@ -864,7 +864,7 @@ func (e *engine) mark(id nodeID, bits uint32) {
 			child = p
 			continue
 		}
-		if lay != 0 && (pn.tight && !pn.deferred && pn.laid && pn.dirty&dirtyLayout == 0 && e.insets.Bottom == 0 &&
+		if lay != 0 && (pn.tight && !pn.deferred && pn.laid && pn.dirty&dirtyLayout == 0 && e.insets.Bottom == 0 && e.insets.Top == 0 &&
 			pn.flags&(flagVirtual|flagHidden|flagExiting|flagMoving|flagEntering|flagCollapsing) == 0 || e.isTightBoundary(p)) {
 			if pn.dirty&(dirtyLayout<<16) == 0 {
 				pn.dirtyKid = child

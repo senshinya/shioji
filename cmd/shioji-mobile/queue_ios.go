@@ -63,8 +63,6 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 		return 1
 	}, mobileNonMotion(mobileReplyFade))
 
-	heightAnim := ui.NewAnimated(0, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
-
 	type queueRenderSnap struct {
 		session      domain.Session
 		workerQueue  domain.QueueState
@@ -80,7 +78,6 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 		headerHeight float32
 		full         float32
 	}
-	snapSig := ui.NewSignalFunc(queueRenderSnap{}, nil)
 	viewportFor := func(rowHeight float32, count int, compact bool) float32 {
 		height := mobileclient.QueueViewport(count) / mobileclient.QueueRowHeight * rowHeight
 		if compact {
@@ -88,6 +85,49 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 		}
 		return height
 	}
+	computeInitial := func() (queueRenderSnap, float32) {
+		c := ui.TryCurrent()
+		scale := float32(1)
+		reduceMotion := false
+		if c != nil {
+			scale = ui.Untrack(func() float32 { return c.Preferences().TextScale })
+			reduceMotion = ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
+		}
+		curSession := currentSession()
+		compact := ui.Untrack(compactFn)
+		workerQueue := a.model.Details[sid].Queue
+		if slices.ContainsFunc(workerQueue.Items, domain.IsOrchestrationWakeupQueueItem) {
+			workerQueue.Items = slices.DeleteFunc(slices.Clone(workerQueue.Items), domain.IsOrchestrationWakeupQueueItem)
+		}
+		q := motion.projectQueue(sid, workerQueue)
+		present := q.SessionID == sid && len(q.Items) > 0
+		if !present {
+			return queueRenderSnap{session: curSession, workerQueue: workerQueue}, 0
+		}
+		motion.display = q
+		rowHeight := max(mobileclient.QueueRowHeight, mobileTapSize())
+		headerHeight := max(float32(24), captionTextSize*scale+10)
+		if q.Paused {
+			headerHeight = mobileTapSize()
+		}
+		full := viewportFor(rowHeight, len(q.Items), compact) + headerHeight
+		return queueRenderSnap{
+			session:      curSession,
+			workerQueue:  workerQueue,
+			q:            q,
+			shown:        q,
+			present:      true,
+			visible:      true,
+			compact:      compact,
+			reduceMotion: reduceMotion,
+			rowHeight:    rowHeight,
+			headerHeight: headerHeight,
+			full:         full,
+		}, full
+	}
+	initSnap, initHeight := computeInitial()
+	heightAnim := ui.NewAnimated(initHeight, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
+	snapSig := ui.NewSignalFunc(initSnap, nil)
 
 	motionRev := motion.rev()
 	type queueWatchKey struct {
@@ -208,17 +248,34 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 		})
 	}, nil)
 
-	ui.Watch(func() float32 {
+	type queueOverlaySample struct {
+		px      float32
+		dismiss bool
+	}
+	ui.Watch(func() queueOverlaySample {
 		snap := snapSig.Get()
-		if !snap.visible || !snap.lifting {
-			return 0
-		}
 		h := heightAnim.Get()
+		if !snap.visible {
+			return queueOverlaySample{}
+		}
+		if !snap.present && h <= 0.01 {
+			return queueOverlaySample{dismiss: true}
+		}
+		if !snap.lifting {
+			return queueOverlaySample{}
+		}
 		exposed := min(1, h/max(1, snap.full))
-		return h + composerPanelGap*exposed
-	}, func(px, _ float32) {
+		return queueOverlaySample{px: h + composerPanelGap*exposed}
+	}, func(sample, _ queueOverlaySample) {
+		if sample.dismiss {
+			snap := snapSig.Peek()
+			if snap.visible && !snap.present {
+				motion.display = domain.QueueState{}
+				snapSig.Set(queueRenderSnap{session: snap.session, workerQueue: snap.workerQueue})
+			}
+		}
 		if list := a.history[sid]; list != nil {
-			list.SetQueueOverlayRelease(px)
+			list.SetQueueOverlayRelease(sample.px)
 		}
 	})
 
@@ -256,7 +313,7 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 				exposed := min(1, h/max(1, full))
 				return s.Margin(0, 0, -composerPanelGap*(1-exposed), 0)
 			}),
-		).IgnoreInput(!present).AccessHidden(!present)
+		).Hidden(func() bool { return !present && heightAnim.Get() <= 0.01 }).IgnoreInput(!present).AccessHidden(!present)
 
 		panel.Children(func() {
 			ui.Column().Key("queue-stack").Style(
@@ -280,7 +337,7 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 					}
 				})
 				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(mobilePalette.line)).PassThrough(true)
-				list := ui.ScrollView().Key("queue-items").Style(s.Width(s.Percent(100)), s.Height(viewport(len(shown.Items))), s.NoShrink(true), s.Overflow(s.Clip)).Label("待发消息列表")
+				list := ui.ScrollView().Key("queue-items").Style(s.Width(s.Percent(100)), s.Height(viewport(len(shown.Items))), s.NoShrink(true)).Label("待发消息列表")
 				list.Children(func() {
 					for index, entry := range shown.Items {
 						index := index

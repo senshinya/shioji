@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"math"
 	"os"
 	"path/filepath"
@@ -1684,10 +1685,8 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 	}
 	stackKey = v.homeSendKey(stackKey)
 	binding := v.composerDocument(key)
-	draft := m.Drafts[key]
 	cfg := m.Config()
 	stopped := v.sessionStopInFlight(m.SessionID)
-	active := m.Active()
 
 	bgColor := style.LightDark(style.Hex("#ffffff"), style.Hex("#202020"))
 	inputHeight := float32(42)
@@ -1833,7 +1832,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 		})
 
 		attachmentHeightFn := func() float32 { return 0 }
-		quoteHeight := float32(0)
+		quoteHeightFn := func() float32 { return 0 }
 
 		heightFrame := n.Column().Key("composer-height:"+stackKey).Label("消息编辑器").Style(
 			style.Width(style.Fill),
@@ -1850,7 +1849,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 				if !shouldResize() || ch <= 0 {
 					return style.Auto
 				}
-				return style.Px(ch + max(inputHeight, inputHeightAnim.Get()) + attachmentHeightFn() + quoteHeight)
+				return style.Px(ch + max(inputHeight, inputHeightAnim.Get()) + attachmentHeightFn() + quoteHeightFn())
 			}),
 		)
 
@@ -1886,7 +1885,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 				}
 				v.contextCommandNotice(t)
 				if !waiting {
-					quoteHeight = v.draftQuoteTray(t, key)
+					quoteHeightFn = v.draftQuoteTrayReactive(t, key)
 					attachmentHeightFn = v.draftAttachmentStripReactive(t, key, 4)
 				}
 				n.Column().Key("composer-input-space").Style(
@@ -1907,21 +1906,34 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 					if editID != "" {
 						inputKey += ":edit:" + editID
 					}
-					suggestion := ""
-					if !home && !active && editID == "" && !waiting && strings.TrimSpace(draft) == "" && len(m.Attachments[key]) == 0 && len(m.DraftSkills[key]) == 0 {
-						suggestion = strings.TrimSpace(m.PromptSuggestions[m.SessionID])
-					}
-					placeholder := "描述任务…"
-					if suggestion != "" {
-						placeholder = suggestion
+					currentSuggestion := func() string {
+						if home || editID != "" || waiting {
+							return ""
+						}
+						if m.Active() {
+							return ""
+						}
+						if binding != nil && strings.TrimSpace(binding.doc.Text().String()) != "" {
+							return ""
+						}
+						if len(m.Attachments[key]) != 0 || len(m.DraftSkills[key]) != 0 {
+							return ""
+						}
+						return strings.TrimSpace(m.PromptSuggestions[m.SessionID])
 					}
 					th := t
 					if th == nil {
 						th = n.Untrack(c.Theme)
 					}
 					options := richtext.EditorOptions{
-						Label:           v.composerLabel(),
-						Placeholder:     placeholder,
+						Label:       v.composerLabel(),
+						Placeholder: "描述任务…",
+						PlaceholderFunc: func() string {
+							if s := currentSuggestion(); s != "" {
+								return s
+							}
+							return "描述任务…"
+						},
 						Font:            th.Font,
 						FontSize:        inputSize,
 						NoMarkdown:      true,
@@ -1933,16 +1945,17 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 					}
 					options.ReadOnly = waiting || !home && n.Untrack(v.loadingBlocksComposer)
 					acceptSuggestion := func() bool {
-						if suggestion == "" || binding.doc.Composing() || strings.TrimSpace(binding.doc.Text().String()) != "" {
+						sug := currentSuggestion()
+						if sug == "" || binding.doc.Composing() || strings.TrimSpace(binding.doc.Text().String()) != "" {
 							return false
 						}
 						prevLen := binding.doc.Text().Len()
 						binding.doc.Edit(func(e *richtext.Edit) {
-							e.ReplaceString(0, prevLen, suggestion, richtext.Attributes{})
+							e.ReplaceString(0, prevLen, sug, richtext.Attributes{})
 						})
 						end := binding.doc.Text().Len()
 						binding.doc.SetSelection(end, end)
-						m.Drafts[key] = suggestion
+						m.Drafts[key] = sug
 						delete(m.PromptSuggestions, m.SessionID)
 						v.publishComposer(key, binding)
 						v.Sync()
@@ -2098,7 +2111,20 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 								v.inputBounds.W = max(0, v.inputBounds.W-2*textInset)
 							})
 
-							if suggestion != "" && !activeWaiting {
+							n.Watch(func() string {
+								sig.composerRev.Get()
+								v.transcriptRev(m.SessionID).Get()
+								return currentSuggestion()
+							}, func(_, _ string) {
+								if ed.Valid() {
+									ed.Repaint()
+								}
+							})
+							n.Show(func() bool {
+								sig.composerRev.Get()
+								v.transcriptRev(m.SessionID).Get()
+								return currentSuggestion() != "" && !activeWaiting
+							}, func() {
 								hint := controlFeedback(
 									n.ButtonBase().Key("accept-prompt-suggestion").Style(
 										style.Position(style.Absolute),
@@ -2125,7 +2151,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 									acceptSuggestion()
 									input.Focus()
 								})
-							}
+							})
 						})
 					})
 
@@ -2145,7 +2171,6 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 						s.focused = true
 					}
 					v.publishComposer(key, binding)
-					draft = m.Drafts[key]
 					v.diffCommentInputHover(th, input)
 					v.syncMention(input, n.Untrack(binding.doc.Text).String())
 					n.Watch(func() [4]uint64 {
@@ -2346,8 +2371,9 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 				if v.composerHeightKey == stackKey {
 					shownIn := max(inputHeight, inputHeightAnim.Peek())
 					attH := n.Untrack(attachmentHeightFn)
-					chrome := r.H + 2 - shownIn - attH - quoteHeight
-					v.composerNaturalHeight = chrome + v.composerInputHeight + attH + quoteHeight
+					qH := n.Untrack(quoteHeightFn)
+					chrome := r.H + 2 - shownIn - attH - qH
+					v.composerNaturalHeight = chrome + v.composerInputHeight + attH + qH
 					if math.Abs(float64(v.composerChromeHeight-chrome)) > .5 {
 						v.composerChromeHeight = chrome
 						changed = true
@@ -3519,12 +3545,46 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			}
 		})
 
-		// Conversation outline rail
-		n.Dynamic(func() {
+		// Conversation outline rail (only rebuilds when outline entries or load block actually change)
+		n.DynamicOn(func() uint64 {
 			snap := snapMemo.Get()
-			if !v.loadingBlocksComposer() {
-				v.conversationOutline(c.Theme(), state, snap.rows, snap.projection)
+			if v.loadingBlocksComposer() {
+				return 0
 			}
+			index, hasIndex := v.Model.HistoryOutlines[v.Model.SessionID]
+			var entries []outlineEntry
+			if snap.projection != nil {
+				entries = snap.projection.outlineEntriesFor(index, hasIndex)
+			} else {
+				entries = outlineEntries(snap.rows)
+				if hasIndex {
+					entries = mergeHistoryOutline(entries, snap.rows, index)
+				}
+			}
+			if len(entries) < 4 {
+				return 0
+			}
+			h := fnv.New64a()
+			writeStr(h, v.Model.SessionID)
+			writeInt(h, len(entries))
+			for _, e := range entries {
+				writeStr(h, e.ID)
+				writeInt(h, e.Row)
+				writeInt64(h, e.Order)
+				writeStr(h, e.Prompt)
+				writeStr(h, e.Reply)
+			}
+			sum := h.Sum64()
+			if sum == 0 {
+				return 1
+			}
+			return sum
+		}, func(key uint64) {
+			if key == 0 {
+				return
+			}
+			snap := n.Untrack(snapMemo.Get)
+			v.conversationOutline(n.Untrack(c.Theme), state, snap.rows, snap.projection)
 		})
 	})
 
@@ -3544,19 +3604,32 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 		v.toolbar(t, switchPane)
 	})
 
-	// 3. Conversation Find Bar (isolated via findRev)
-	n.Dynamic(func() {
+	// 3. Conversation Find Bar (mounted once per find session, isolated from keystrokes)
+	type desktopFindKey struct {
+		find *conversationFind
+		sid  string
+	}
+	n.DynamicOn(func() desktopFindKey {
 		sig.findRev.Get()
-		sig.activeSessionID.Get()
-		paneWidth := float32(0)
-		if st := v.lists[m.SessionID]; st != nil && st.el != nil {
-			paneWidth = st.el.Bounds().W
+		sid := sig.activeSessionID.Get()
+		s := v.findState()
+		if s.mode != findLocal || sid == "" {
+			return desktopFindKey{}
 		}
-		if paneWidth <= 0 {
+		return desktopFindKey{find: s, sid: sid}
+	}, func(k desktopFindKey) {
+		if k.find == nil || k.sid == "" {
+			return
+		}
+		v.conversationFindBar(n.Untrack(c.Theme), func() float32 {
+			if st := v.lists[k.sid]; st != nil && st.el != nil {
+				if bw := st.el.Bounds().W; bw > 0 {
+					return bw
+				}
+			}
 			w := c.Size().Get().Width
-			paneWidth = max(0, w-navigationSidebarWidth(w))
-		}
-		v.conversationFindBar(c.Theme(), paneWidth)
+			return max(0, w-navigationSidebarWidth(w))
+		})
 	})
 
 	// 4. Conversation Dock (mounted ONCE, completely isolated from transcript streaming!)
@@ -3586,10 +3659,8 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 	dock.Children(func() {
 		v.notice(n.Untrack(c.Theme))
 		v.pending(n.Untrack(c.Theme), m.Details[m.SessionID])
-		n.Dynamic(func() {
-			sig.sideChatRev.Get()
-			sig.activeSessionID.Get()
-			v.sideChatDocked(c.Theme())
+		n.DynamicOn(sig.activeSessionID.Get, func(_ string) {
+			v.sideChatDocked(n.Untrack(c.Theme))
 		})
 		n.DynamicOn(func() struct {
 			key     string

@@ -58,15 +58,90 @@ func (a *mobileApp) conversationTopOverlay(
 	overlay := ui.Column().Key("conversation-top-overlay").
 		Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.ZIndex(2), style.Padding(4, 0, 0, 0), style.Gap(4)).PassThrough(true)
 	overlay.Children(func() {
-		if showConnection {
-			a.connectionNotice(parent)
-		}
-		if s.ID != "" {
-			a.historyRefreshNotice(s, detail, interactiveHistory)
-			if find != nil {
-				a.renderConversationFindBar(parent, s, detail, right, find)
+		sig := a.signals()
+		resolveCurrent := func() (domain.Session, domain.SessionDetail) {
+			cur := s
+			if cur.ID != "" {
+				if latest := a.sessionByID(cur.ID); latest.ID != "" {
+					cur = latest
+				}
+			} else if !right {
+				cur = a.session()
 			}
+			curDetail := detail
+			if cur.ID != "" && a.model != nil {
+				curDetail = a.model.Details[cur.ID]
+			}
+			return cur, curDetail
 		}
+		ui.Dynamic(func() {
+			sig.detailRev.Get()
+			sig.devicesRev.Get()
+			sig.overlayRev.Get()
+			sig.appearanceSig.Get()
+			if s.ID != "" {
+				a.transcriptRev(s.ID).Get()
+			}
+			cur, curDetail := resolveCurrent()
+			if showConnection {
+				a.connectionNotice(parent)
+			}
+			if cur.ID != "" {
+				a.historyRefreshNotice(cur, curDetail, interactiveHistory)
+			}
+		})
+		c := ui.Current()
+		type findBarKey struct {
+			find      *mobileConversationFind
+			sessionID string
+		}
+		ui.DynamicOn(func() findBarKey {
+			sig.findRev.Get()
+			sig.detailRev.Get()
+			sig.devicesRev.Get()
+			if s.ID != "" {
+				a.transcriptRev(s.ID).Get()
+			}
+			cur, _ := resolveCurrent()
+			if cur.ID == "" {
+				return findBarKey{}
+			}
+			curFind := *a.findSlot(right)
+			if curFind == nil || !curFind.matchesScope(a, parent, cur) {
+				return findBarKey{}
+			}
+			curFind.ctx = c
+			return findBarKey{find: curFind, sessionID: cur.ID}
+		}, func(k findBarKey) {
+			if k.find == nil || k.sessionID == "" {
+				return
+			}
+			cur, curDetail := resolveCurrent()
+			if cur.ID != k.sessionID {
+				cur = a.sessionByID(k.sessionID)
+				if cur.ID != "" && a.model != nil {
+					curDetail = a.model.Details[cur.ID]
+				}
+			}
+			k.find.ctx = c
+			k.find.refresh(a, cur.Revision, curDetail)
+			ui.Watch(func() [3]uint64 {
+				return [3]uint64{sig.findRev.Get(), sig.detailRev.Get(), a.transcriptRev(k.sessionID).Get()}
+			}, func(_, _ [3]uint64) {
+				if *a.findSlot(right) != k.find {
+					return
+				}
+				latest, latestDetail := resolveCurrent()
+				if latest.ID != k.sessionID {
+					latest = a.sessionByID(k.sessionID)
+					if latest.ID != "" && a.model != nil {
+						latestDetail = a.model.Details[latest.ID]
+					}
+				}
+				k.find.refresh(a, latest.Revision, latestDetail)
+			})
+			a.renderConversationFindBar(parent, cur, curDetail, right, k.find)
+		})
 	})
 }
 

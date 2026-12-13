@@ -643,51 +643,58 @@ func (v *View) historyEditor(t *n.Theme, item domain.Item, cancel func()) {
 			})
 		}
 
-		n.Row().Style(s.AlignSelf(s.Stretch), s.Margin(0, -4, 0, 0), s.Gap(messageFooterGap), s.Align(s.Center)).Children(func() {
-			n.Spacer().Style(s.Grow(1))
-			cancelText := "取消"
-			if edit.OperationID != "" {
-				cancelText = "关闭编辑"
-			}
-			ghost(cancelText).Style(s.Height(28), s.FontSize(12)).Label("取消历史编辑").Disabled(exiting || v.historyBusy[sid]).OnClick(func() {
-				cancel()
-			})
-			label := "保存并重新开始"
-			disabled := !v.historyReady(m.Details[sid].Session) || !m.HasDraftContent(key) || v.preparingAttachments(key)
-			if edit.OperationID != "" {
-				label = "核对重开结果"
-				if v.historyForked[sid] {
-					label = "完成重开"
+		n.Dynamic(func() {
+			sig := v.signals()
+			sig.composerRev.Get()
+			sig.devicesRev.Get()
+			v.transcriptRev(sid).Get()
+			curEdit := m.HistoryEdits[sid]
+			n.Row().Style(s.AlignSelf(s.Stretch), s.Margin(0, -4, 0, 0), s.Gap(messageFooterGap), s.Align(s.Center)).Children(func() {
+				n.Spacer().Style(s.Grow(1))
+				cancelText := "取消"
+				if curEdit.OperationID != "" {
+					cancelText = "关闭编辑"
 				}
-				disabled = !m.Connected
-			}
-			disabled = disabled || exiting || v.historyBusy[sid]
-			_, referenceErr := m.HistoryReferences()
-			if edit.OperationID == "" && referenceErr != nil {
-				disabled = true
-			}
-			fill := s.Palette.Accent
-			if disabled {
-				fill = colorSubtle
-			}
-			tip := label
-			if referenceErr != nil && edit.OperationID == "" {
-				tip = referenceErr.Error()
-			}
-			confirmBtn := controlFeedback(n.ButtonBase(), 14, true).Style(
-				s.Width(28),
-				s.Height(28),
-				s.Radius(14),
-				s.Background(fill),
-				s.TextColor(s.Palette.AccentText),
-				n.Animate(&n.Transition{Animation: nonMotionAnimation(140 * time.Millisecond), Colors: true}),
-			).Label(label).Tooltip(tip).Disabled(disabled)
-			confirmBtn.Children(func() {
-				n.Icon(historyReturnIcon).Style(s.Width(28.0*14/24), s.Height(28.0*14/24))
-			})
-			confirmBtn.OnClick(func() {
-				v.collectBindings()
-				v.restartHistory()
+				ghost(cancelText).Style(s.Height(28), s.FontSize(12)).Label("取消历史编辑").Disabled(exiting || v.historyBusy[sid]).OnClick(func() {
+					cancel()
+				})
+				label := "保存并重新开始"
+				disabled := !v.historyReady(m.Details[sid].Session) || !m.HasDraftContent(key) || v.preparingAttachments(key)
+				if curEdit.OperationID != "" {
+					label = "核对重开结果"
+					if v.historyForked[sid] {
+						label = "完成重开"
+					}
+					disabled = !m.Connected
+				}
+				disabled = disabled || exiting || v.historyBusy[sid]
+				_, referenceErr := m.HistoryReferences()
+				if curEdit.OperationID == "" && referenceErr != nil {
+					disabled = true
+				}
+				fill := s.Palette.Accent
+				if disabled {
+					fill = colorSubtle
+				}
+				tip := label
+				if referenceErr != nil && curEdit.OperationID == "" {
+					tip = referenceErr.Error()
+				}
+				confirmBtn := controlFeedback(n.ButtonBase(), 14, true).Style(
+					s.Width(28),
+					s.Height(28),
+					s.Radius(14),
+					s.Background(fill),
+					s.TextColor(s.Palette.AccentText),
+					n.Animate(&n.Transition{Animation: nonMotionAnimation(140 * time.Millisecond), Colors: true}),
+				).Label(label).Tooltip(tip).Disabled(disabled)
+				confirmBtn.Children(func() {
+					n.Icon(historyReturnIcon).Style(s.Width(28.0*14/24), s.Height(28.0*14/24))
+				})
+				confirmBtn.OnClick(func() {
+					v.collectBindings()
+					v.restartHistory()
+				})
 			})
 		})
 	})

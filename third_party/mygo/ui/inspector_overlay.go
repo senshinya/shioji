@@ -289,7 +289,9 @@ func hatch(p *Painter, r Rect) {
 	p.Fill(r, inspGap, 0)
 	p.Clip(r, 0, func() {
 		for d := float32(0); d < r.W+r.H; d += 6 {
-			p.Line(r.X+d, r.Y, r.X+d-r.H, r.Y+r.H, 1, inspGapLine)
+			var path Path
+			path.MoveTo(r.X+d, r.Y).LineTo(r.X+d-r.H, r.Y+r.H)
+			p.StrokePath(&path, 1, inspGapLine)
 		}
 	})
 }

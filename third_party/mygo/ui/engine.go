@@ -1892,10 +1892,18 @@ func (el Element) OnShortcut(mods Modifiers, key Key, fn func()) Element {
 }
 
 // OnFocus runs fn with true as the element takes the focus and false as
-// it loses it.
+// it loses it. Multiple handlers run in registration order.
 func (el Element) OnFocus(fn func(bool)) Element {
 	if id := el.node(); id != 0 {
-		el.c.e.x(id).onFocus = fn
+		x := el.c.e.x(id)
+		if prev := x.onFocus; prev != nil && fn != nil {
+			x.onFocus = func(on bool) {
+				prev(on)
+				fn(on)
+			}
+		} else {
+			x.onFocus = fn
+		}
 	}
 	return el
 }

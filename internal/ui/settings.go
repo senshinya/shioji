@@ -34,6 +34,7 @@ const archiveRetentionTitle = "归档保留期"
 
 type settingsPreviewKey struct {
 	appearance string
+	dark       bool
 	uiFont     string
 	codeFont   string
 	replySize  int
@@ -240,19 +241,31 @@ func (s *Settings) applySettingsTheme() *n.Theme {
 	}
 	p := &s.owner.Model.Preferences
 	*p = p.Normalized()
-	t := *applyAppearance(*p)
-	if t.Dark {
-		t.Background = style.Hex("#151515")
-		t.Surface = style.Hex("#1e1e1e")
-		t.Border = style.Hex("#353535")
-		t.Selection = style.Hex("#2b2b2b")
-	} else {
-		t.Background = style.Hex("#fafafa")
-		t.Surface = style.Hex("#ffffff")
-		t.Border = style.Hex("#dedede")
-		t.Selection = style.Hex("#dedede")
+	patchSettingsTheme := func(base n.Theme) n.Theme {
+		if base.Dark {
+			base.Background = style.Hex("#151515")
+			base.Surface = style.Hex("#1e1e1e")
+			base.Border = style.Hex("#353535")
+			base.Selection = style.Hex("#2b2b2b")
+		} else {
+			base.Background = style.Hex("#fafafa")
+			base.Surface = style.Hex("#ffffff")
+			base.Border = style.Hex("#dedede")
+			base.Selection = style.Hex("#dedede")
+		}
+		return base
 	}
-	c.SetTheme(&t)
+	base := *c.Theme()
+	applyAppearance(*p)
+	if p.Appearance == "system" || p.Appearance == "" {
+		light := patchSettingsTheme(buildShiojiTheme(base, *p, false))
+		dark := patchSettingsTheme(buildShiojiTheme(base, *p, true))
+		c.SetThemes(&light, &dark)
+	} else {
+		t := patchSettingsTheme(buildShiojiTheme(base, *p, p.Appearance == "dark"))
+		c.SetTheme(&t)
+	}
+	t := *c.Theme()
 	s.syncFeedbackErrors()
 	return &t
 }
@@ -732,6 +745,7 @@ func (s *Settings) appearance(t *n.Theme) {
 				norm := p.Normalized()
 				return settingsPreviewKey{
 					appearance: norm.Appearance,
+					dark:       c.Theme().Dark,
 					uiFont:     norm.InterfaceFont,
 					codeFont:   norm.CodeFont,
 					replySize:  norm.ReplySize,

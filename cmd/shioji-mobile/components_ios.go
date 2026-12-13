@@ -296,7 +296,7 @@ func mobilePageBody(content func()) ui.Element {
 func mobilePageWithFooter(content, footer func()) ui.Element {
 	var scroll ui.Element
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas)).Children(func() {
-		scroll = ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
+		scroll = ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
 			mobilePageContent(pageInset).Children(content)
 		})
 		mobilePageFooter(footer)
@@ -656,7 +656,7 @@ func mobileSettingsPanel(selected func() (tab string, index int), content func(t
 	initial := ui.Untrack(readSel)
 	shown := ui.NewSignal(initial)
 
-	frame := ui.Column().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Overflow(s.Clip))
+	frame := ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Overflow(s.Clip))
 
 	var activePage ui.Element
 	enterDir := float32(100)

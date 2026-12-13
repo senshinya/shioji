@@ -140,7 +140,11 @@ func (e *engine) extendUnderTop() {
 			x.underTop = t
 			for k := e.firstKid(c); k != 0; k = e.nextKid(k, c) {
 				e.n(k).y += t
+				if e.n(k).kind == kindGroup {
+					e.invalidateFlow(k)
+				}
 			}
+			e.invalidateFlow(c)
 			e.mark(c, dirtyPaint)
 			for p := n.parent; p != 0; p = e.n(p).parent {
 				e.n(p).flags |= flagOverflows

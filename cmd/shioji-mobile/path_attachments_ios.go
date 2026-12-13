@@ -78,7 +78,7 @@ func (a *mobileApp) pathAttachmentPanel(parent *mygo.Window, editor *mobileDraft
 				if waitingConsent {
 					label("Agent 将收到文件在该设备上的路径。", captionTextSize, mobilePalette.secondary)
 				}
-				ui.ScrollView().Key("files").Style(s.Width(s.Fill), s.MaxHeight(112), s.Overflow(s.Clip)).Label("待上传文件").Children(func() {
+				ui.ScrollView().Key("files").Style(s.Width(s.Fill), s.MaxHeight(112)).Label("待上传文件").Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 						for _, entry := range files {
 							a.pathAttachmentRow(parent, editor, entry, canUpload)

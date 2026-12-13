@@ -82,9 +82,15 @@ type mobileActivityCaption struct {
 }
 
 func (m *mobileActivityCaption) update(owner, label string, onWake ...func()) string {
-	c := ui.Current()
-	shown, wait := m.filter.Update(c.Now(), owner, label, ui.Untrack(c.Preferences).ReduceMotion)
-	if wait > 0 && len(onWake) > 0 && onWake[0] != nil {
+	c := ui.TryCurrent()
+	now := time.Now()
+	reduceMotion := false
+	if c != nil {
+		now = c.Now()
+		reduceMotion = ui.Untrack(c.Preferences).ReduceMotion
+	}
+	shown, wait := m.filter.Update(now, owner, label, reduceMotion)
+	if wait > 0 && c != nil && len(onWake) > 0 && onWake[0] != nil {
 		if m.tickCancel != nil {
 			m.tickCancel()
 		}
@@ -105,11 +111,19 @@ type mobileDraftHeight struct {
 
 func mobileComposerExtraHeight(_ ui.Element, draft *mobileDraftEditor, text string,
 	baseHeight, progress float32, queued bool) float32 {
-	c := ui.Current()
 	if draft == nil || draft.inputBounds.W <= 0 {
 		return 0
 	}
-	font := ui.Font{Family: ui.Untrack(c.Theme).Font, Size: bodyTextSize * ui.Untrack(c.Preferences).TextScale}
+	c := ui.TryCurrent()
+	fontFamily := ""
+	textScale := float32(1)
+	reduceMotion := false
+	if c != nil {
+		fontFamily = ui.Untrack(c.Theme).Font
+		textScale = ui.Untrack(c.Preferences).TextScale
+		reduceMotion = ui.Untrack(c.Preferences).ReduceMotion
+	}
+	font := ui.Font{Family: fontFamily, Size: bodyTextSize * textScale}
 	// Never shape an unbounded pasted document just to measure the dock.
 	if len(text) > 2048 {
 		text = text[:2048]
@@ -118,13 +132,16 @@ func mobileComposerExtraHeight(_ ui.Element, draft *mobileDraftEditor, text stri
 	send := &draft.sendScroll
 	metric := &send.draftMetric
 	if metric.text != text || metric.width != width || metric.size != font.Size {
+		if c == nil {
+			return send.extraHeight * progress
+		}
 		metric.text, metric.width, metric.size = text, width, font.Size
 		lines := min(6, len(ui.ShapeText(text, fontStyleAttr(font), width).Lines))
 		metric.height = float32(lines)*composerLineHeight() + 2*mobileclient.ComposerEditorPadding
 	}
 	extra := max(0, min(96, metric.height-baseHeight))
 	shown := extra
-	if !ui.Untrack(c.Preferences).ReduceMotion && send.operation != "" && !send.queued && extra == 0 && send.extraFrom > 0 {
+	if !reduceMotion && send.operation != "" && !send.queued && extra == 0 && send.extraFrom > 0 {
 		// Release multiline composer height on the same timeline as the lifted message.
 		target := send.extraFrom
 		if send.started {

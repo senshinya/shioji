@@ -1439,7 +1439,12 @@ func (v *virtual[T, K]) layout(full bool) {
 	n := e.n(v.id)
 	st := e.style(v.id)
 	l, t, r, b := st.edges()
-	w, h := max(n.w-l-r, 0), max(n.h-t-b, 0)
+	var under float32
+	if xe := e.ext[v.id]; xe != nil {
+		under = xe.under
+	}
+	safeH := max(n.h-under, 0)
+	w, h := max(n.w-l-r, 0), max(safeH-t-b, 0)
 	if w != v.w && v.sized != nil {
 		v.sized(w)
 	}
@@ -1508,10 +1513,11 @@ func (v *virtual[T, K]) layout(full bool) {
 		v.off = max(v.off, 0)
 	}
 	H := float64(h)
+	paintH := float64(max(n.h-t-b, 0))
 	gap := float64(v.gap)
 	padTop := float64(t)
 	padBottom := float64(b) + float64(v.endOverlayH)
-	boxH := float64(n.h)
+	boxH := float64(safeH)
 	effH := max(0, H-float64(v.endOverlayH))
 	// Pre-measure reveal ranges up to their active height cap once per row key.
 	var premeasured []*vrow[T, K]
@@ -1848,12 +1854,12 @@ func (v *virtual[T, K]) layout(full bool) {
 					i = next
 				}
 			}
-			if y >= H {
-				if below >= v.overscan && y+tail >= H {
+			if y >= paintH {
+				if below >= v.overscan && y+tail >= paintH {
 					break
 				}
 				below++
-			} else {
+			} else if y < H {
 				v.last = i + 1
 			}
 			if hOut, out := v.outOfCover(i, y, 1); out {
@@ -2119,7 +2125,7 @@ func (v *virtual[T, K]) layout(full bool) {
 		// Only where its box may change: one taller than it was and is
 		// both times, shrunk to the room it has, stays as it is.
 		want := float32(v.content) + t + b
-		if _, fixed := st.Height.Resolve(inf); !fixed && want != n.hh && (want <= n.h || n.hh <= n.h) {
+		if _, fixed := st.Height.Resolve(inf); !fixed && want != n.hh && (want <= safeH || n.hh <= safeH) {
 			e.mark(v.id, dirtyLayout)
 		}
 	}

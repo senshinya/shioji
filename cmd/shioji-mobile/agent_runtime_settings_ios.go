@@ -194,31 +194,34 @@ func (a *mobileApp) openRuntimeVariable(parent *mygo.Window, harnessID string, d
 		ui.Watch(nameSig.Get, func(next, _ string) { edit.name = next })
 		mobilePageBody(func() {
 			formField("变量名", "", nameSig).Disabled(func() bool { req.signal().Get(); return req.busy })
+			formRow("变量值", func() {
+				field := formInput("变量值", "", valueSig)
+				field.Placeholder(func() string {
+					if !editingValueSig.Get() && target != nil {
+						if edit.needsValue {
+							return "请重新填写值"
+						}
+						return "保留已保存的值"
+					}
+					return "可留空"
+				}).Password(func() bool {
+					return !showValueSig.Get()
+				}).OnChange(func() {
+					value = valueSig.Peek()
+					revealed = ""
+					if !editingValue {
+						editingValue = true
+						editingValueSig.Set(true)
+					}
+				}).Disabled(func() bool {
+					_ = req.signal().Get()
+					return req.busy
+				})
+			})
 			ui.Dynamic(func() {
 				_ = req.signal().Get()
 				curShow := showValueSig.Get()
 				curEditing := editingValueSig.Get()
-				formRow("变量值", func() {
-					placeholder := "可留空"
-					if !curEditing && target != nil {
-						placeholder = "保留已保存的值"
-						if edit.needsValue {
-							placeholder = "请重新填写值"
-						}
-					}
-					field := formInput("变量值", placeholder, valueSig)
-					if !curShow {
-						field.Password(true)
-					}
-					field.OnChange(func() {
-						value = valueSig.Peek()
-						revealed = ""
-						if !editingValue {
-							editingValue = true
-							editingValueSig.Set(true)
-						}
-					}).Disabled(req.busy)
-				})
 				ui.Row().Style(s.Wrap(true), s.Gap(4)).Children(func() {
 					title := "显示变量值"
 					if curShow {

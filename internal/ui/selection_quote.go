@@ -301,112 +301,128 @@ var quoteCardBg = s.LightDark(s.Palette.Surface, colorCodeSurface)
 // text input. A single quote uses the full 2-line cite-chip card; 2+ quotes
 // automatically switch to a compact single-line scrollable list with a header
 // and clear-all action so the composer never crowds out the transcript.
-func (v *View) draftQuoteTray(_ *n.Theme, key string) float32 {
-	drafts := v.composerAttachments(key, v.composerDocuments[key])
-	var quotes []app.DraftAttachment
-	for _, d := range drafts {
-		if isSelectionQuoteAttachment(d.Attachment) {
-			quotes = append(quotes, d)
+func (v *View) draftQuoteTrayReactive(_ *n.Theme, key string) func() float32 {
+	sig := v.signals()
+	readQuotes := func() []app.DraftAttachment {
+		drafts := v.composerAttachments(key, v.composerDocuments[key])
+		var quotes []app.DraftAttachment
+		for _, d := range drafts {
+			if isSelectionQuoteAttachment(d.Attachment) {
+				quotes = append(quotes, d)
+			}
 		}
-	}
-	visible := len(quotes) > 0
-	if !visible {
-		return 0
+		return quotes
 	}
 	frame := n.Column().Key("draft-quote-tray:"+key).Style(s.Width(s.Fill), s.Overflow(s.Clip))
-	animatedContentHeight(frame, func() bool { return visible }, 180*time.Millisecond, func() {
-		if len(quotes) == 1 {
-			q := quotes[0]
-			itemID := strings.TrimPrefix(q.Attachment.SourcePath, "item:")
-			excerpt := v.quoteExcerptText(q.Attachment, q.WorkspaceID)
-			n.Column().Key("draft-quote-single").Style(s.Width(s.Fill), s.Padding(2, 9, 4, 9)).Label("引用片段").Children(func() {
-				card := n.Row().Key("cite-chip:"+q.Attachment.ID).Style(s.Width(s.Fill), s.Radius(8), s.Background(quoteCardBg), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Overflow(s.Clip), s.Align(s.Stretch))
-				card.Children(func() {
-					n.Box().Style(s.Width(2), s.NoShrink(true), s.Background(s.Palette.TextMuted))
-					main := control(0).Style(s.Grow(1), s.MinWidth(0), s.Padding(7, 9)).Label("定位引用原文").Tooltip("点击定位到原文")
-					main.Children(func() {
-						n.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-							n.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-								n.Icon(inlineTagQuoteIcon).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-								n.Text("引用回复片段").Style(s.FontSize(11), s.FixedLineHeight(15), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-								n.Spacer().Style(s.Grow(1))
-								n.Text("点击定位原文").Style(s.FontSize(11), s.FixedLineHeight(15), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+	animatedContentHeight(frame, func() bool {
+		sig.composerRev.Get()
+		return len(readQuotes()) > 0
+	}, 180*time.Millisecond, func() {
+		n.Dynamic(func() {
+			sig.composerRev.Get()
+			quotes := readQuotes()
+			if len(quotes) == 0 {
+				return
+			}
+			if len(quotes) == 1 {
+				q := quotes[0]
+				itemID := strings.TrimPrefix(q.Attachment.SourcePath, "item:")
+				excerpt := v.quoteExcerptText(q.Attachment, q.WorkspaceID)
+				n.Column().Key("draft-quote-single").Style(s.Width(s.Fill), s.Padding(2, 9, 4, 9)).Label("引用片段").Children(func() {
+					card := n.Row().Key("cite-chip:"+q.Attachment.ID).Style(s.Width(s.Fill), s.Radius(8), s.Background(quoteCardBg), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Overflow(s.Clip), s.Align(s.Stretch))
+					card.Children(func() {
+						n.Box().Style(s.Width(2), s.NoShrink(true), s.Background(s.Palette.TextMuted))
+						main := control(0).Style(s.Grow(1), s.MinWidth(0), s.Padding(7, 9)).Label("定位引用原文").Tooltip("点击定位到原文")
+						main.Children(func() {
+							n.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+								n.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+									n.Icon(inlineTagQuoteIcon).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+									n.Text("引用回复片段").Style(s.FontSize(11), s.FixedLineHeight(15), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+									n.Spacer().Style(s.Grow(1))
+									n.Text("点击定位原文").Style(s.FontSize(11), s.FixedLineHeight(15), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+								})
+								n.Text("“"+excerpt+"”").Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(17), s.TextColor(s.Palette.Text), s.MaxLines(2))
 							})
-							n.Text("“"+excerpt+"”").Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(17), s.TextColor(s.Palette.Text), s.MaxLines(2))
+						})
+						main.OnClick(func() {
+							v.locateQuotedItem(itemID, q)
+						})
+						n.Column().Style(s.Padding(5, 6, 5, 0), s.Justify(s.Start)).Children(func() {
+							iconButton(closeIcon, "移除引用").Style(s.Width(22), s.Height(22)).OnClick(func() {
+								v.Model.Attachments[key] = slices.DeleteFunc(slices.Clone(v.Model.Attachments[key]), func(a app.DraftAttachment) bool {
+									return a.Attachment.ID == q.Attachment.ID
+								})
+								v.Sync()
+							})
 						})
 					})
-					main.OnClick(func() {
-						v.locateQuotedItem(itemID, q)
-					})
-					n.Column().Style(s.Padding(5, 6, 5, 0), s.Justify(s.Start)).Children(func() {
-						iconButton(closeIcon, "移除引用").Style(s.Width(22), s.Height(22)).OnClick(func() {
+				})
+			} else {
+				n.Column().Key("draft-quote-multi").Style(s.Width(s.Fill), s.Padding(2, 9, 4, 9), s.Gap(5)).Label("引用片段列表").Children(func() {
+					n.Row().Key("cite-tray-head").Style(s.Width(s.Fill), s.Padding(0, 2), s.Gap(6), s.Align(s.Center)).Children(func() {
+						n.Icon(inlineTagQuoteIcon).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+						n.Textf("已引用 %d 段回复", len(quotes)).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						n.Spacer().Style(s.Grow(1))
+						clearBtn := control(4).Style(s.Height(20), s.Padding(0, 5, 0, 5), s.Radius(4), s.Align(s.Center)).Label("清空全部引用")
+						clearBtn.Children(func() {
+							n.Text("清空").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						})
+						clearBtn.OnClick(func() {
 							v.Model.Attachments[key] = slices.DeleteFunc(slices.Clone(v.Model.Attachments[key]), func(a app.DraftAttachment) bool {
-								return a.Attachment.ID == q.Attachment.ID
+								return isSelectionQuoteAttachment(a.Attachment)
 							})
 							v.Sync()
 						})
 					})
-				})
-			})
-		} else {
-			n.Column().Key("draft-quote-multi").Style(s.Width(s.Fill), s.Padding(2, 9, 4, 9), s.Gap(5)).Label("引用片段列表").Children(func() {
-				n.Row().Key("cite-tray-head").Style(s.Width(s.Fill), s.Padding(0, 2), s.Gap(6), s.Align(s.Center)).Children(func() {
-					n.Icon(inlineTagQuoteIcon).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-					n.Textf("已引用 %d 段回复", len(quotes)).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-					n.Spacer().Style(s.Grow(1))
-					clearBtn := control(4).Style(s.Height(20), s.Padding(0, 5, 0, 5), s.Radius(4), s.Align(s.Center)).Label("清空全部引用")
-					clearBtn.Children(func() {
-						n.Text("清空").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-					})
-					clearBtn.OnClick(func() {
-						v.Model.Attachments[key] = slices.DeleteFunc(slices.Clone(v.Model.Attachments[key]), func(a app.DraftAttachment) bool {
-							return isSelectionQuoteAttachment(a.Attachment)
-						})
-						v.Sync()
-					})
-				})
-				n.ScrollView().Key("cite-tray-scroll").Style(s.Width(s.Fill), s.MaxHeight(104)).Children(func() {
-					n.Column().Key("cite-tray-list").Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-						for _, q := range quotes {
-							q := q
-							itemID := strings.TrimPrefix(q.Attachment.SourcePath, "item:")
-							excerpt := v.quoteExcerptText(q.Attachment, q.WorkspaceID)
-							row := n.Row().Key("cite-row:"+q.Attachment.ID).Style(
-								s.Width(s.Fill),
-								s.Height(28),
-								s.Radius(6),
-								s.Background(quoteCardBg),
-								s.BorderWidth(1),
-								s.BorderColor(s.Palette.Border),
-								s.Overflow(s.Clip),
-								s.Align(s.Stretch),
-								disclosureStyle(160*time.Millisecond),
-							)
-							row.Children(func() {
-								n.Box().Style(s.Width(2), s.NoShrink(true), s.Background(s.Palette.TextMuted))
-								main := control(0).Style(s.Grow(1), s.MinWidth(0), s.Padding(0, 8), s.Align(s.Center), s.Justify(s.Start)).Label("定位引用原文").Tooltip("点击定位到原文：" + excerpt)
-								main.Children(func() {
-									n.Text("“"+excerpt+"”").Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(16), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("…"))
-								})
-								main.OnClick(func() {
-									v.locateQuotedItem(itemID, q)
-								})
-								n.Row().Style(s.Padding(0, 4, 0, 0), s.Align(s.Center)).Children(func() {
-									iconButton(closeIcon, "移除引用").Style(s.Width(20), s.Height(20)).OnClick(func() {
-										v.Model.Attachments[key] = slices.DeleteFunc(slices.Clone(v.Model.Attachments[key]), func(a app.DraftAttachment) bool {
-											return a.Attachment.ID == q.Attachment.ID
+					n.ScrollView().Key("cite-tray-scroll").Style(s.Width(s.Fill), s.MaxHeight(104)).Children(func() {
+						n.Column().Key("cite-tray-list").Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							for _, q := range quotes {
+								q := q
+								itemID := strings.TrimPrefix(q.Attachment.SourcePath, "item:")
+								excerpt := v.quoteExcerptText(q.Attachment, q.WorkspaceID)
+								row := n.Row().Key("cite-row:"+q.Attachment.ID).Style(
+									s.Width(s.Fill),
+									s.Height(28),
+									s.Radius(6),
+									s.Background(quoteCardBg),
+									s.BorderWidth(1),
+									s.BorderColor(s.Palette.Border),
+									s.Overflow(s.Clip),
+									s.Align(s.Stretch),
+									disclosureStyle(160*time.Millisecond),
+								)
+								row.Children(func() {
+									n.Box().Style(s.Width(2), s.NoShrink(true), s.Background(s.Palette.TextMuted))
+									main := control(0).Style(s.Grow(1), s.MinWidth(0), s.Padding(0, 8), s.Align(s.Center), s.Justify(s.Start)).Label("定位引用原文").Tooltip("点击定位到原文：" + excerpt)
+									main.Children(func() {
+										n.Text("“"+excerpt+"”").Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(16), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("…"))
+									})
+									main.OnClick(func() {
+										v.locateQuotedItem(itemID, q)
+									})
+									n.Row().Style(s.Padding(0, 4, 0, 0), s.Align(s.Center)).Children(func() {
+										iconButton(closeIcon, "移除引用").Style(s.Width(20), s.Height(20)).OnClick(func() {
+											v.Model.Attachments[key] = slices.DeleteFunc(slices.Clone(v.Model.Attachments[key]), func(a app.DraftAttachment) bool {
+												return a.Attachment.ID == q.Attachment.ID
+											})
+											v.Sync()
 										})
-										v.Sync()
 									})
 								})
-							})
-						}
+							}
+						})
 					})
 				})
-			})
-		}
+			}
+		})
 	})
-	return max(0, frame.LayoutBounds().H)
+	return func() float32 {
+		sig.composerRev.Get()
+		if !frame.Valid() {
+			return 0
+		}
+		return max(0, frame.LayoutBounds().H)
+	}
 }
 
 // sentQuoteCards renders selection-quoted excerpts nested cleanly at the top

@@ -730,7 +730,7 @@ func (a *mobileApp) submissionFailurePanel(parent *mygo.Window, editor *mobileDr
 		})
 		if hasDetails {
 			mobileDisclosureBody(expanded.Get, func() {
-				ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(112), style.Overflow(style.Clip)).Label("发送失败详情").Children(func() {
+				ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(112)).Label("发送失败详情").Children(func() {
 					label(failure.Details, captionTextSize, mobilePalette.secondary).Style(style.Width(style.Fill)).Selectable()
 				})
 			})
