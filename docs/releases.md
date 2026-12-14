@@ -1,12 +1,14 @@
 # Shioji 发布
 
-当前正式版为 `v0.24.0`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.24.1`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
 完整变更见 [CHANGELOG.md](../CHANGELOG.md)。每次发布前比较上一正式标签与待发布代码的实际差异，核对面向用户的行为、兼容性和升级要求；不能只根据 commit message 生成说明。
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
+
+v0.24.1 恢复平板横屏会话图标，切换标签时只滑动左栏，修复 Android 平板管理页标题栏变黑和 macOS 发送队列消息时输入框跳动的问题。GitHub Release 提供 Apple Silicon macOS 安装包、Android arm64-v8a APK 和两种 Linux 执行服务。iPhone 和 iPad 使用 TestFlight 内部构建 100。本版无需更新执行服务，沿用协议 2.75 和 schema 19。
 
 v0.24.0 新增 Linux x86_64 和 ARM64 执行服务、目标设备上的 Codex 和 Claude Code 安装、移动端从新会话添加设备与创建工作区，以及 macOS 视频卡片。修复 Artideck 链接、侧栏动画、历史图片滚动和运行状态问题。GitHub Release 提供 Apple Silicon macOS 安装包、Android arm64-v8a APK 和两种 Linux 执行服务。iPhone 和 iPad 使用 TestFlight 内部构建 99。运行环境安装及 Artideck 链接修复需要更新目标设备的执行服务。本版沿用协议 2.75 和 schema 19。
 

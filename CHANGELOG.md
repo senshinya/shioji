@@ -5,6 +5,20 @@
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-14
+
+[源码](https://github.com/senshinya/shioji/tree/v0.24.1) · [与上一正式版 v0.24.0 比较](https://github.com/senshinya/shioji/compare/v0.24.0...v0.24.1)
+
+### Fixed
+
+- iPad 和 Android 平板横屏切换会话、设备、设置时，只有左栏左右滑动，右侧内容直接切换。会话列表恢复 Agent 图标，状态点显示在图标右下角。
+- 修复 Android 平板打开 Tailnet、定时任务或端口转发时标题栏变黑、返回按钮不可见，以及切换详情页时内容遮住左栏的问题。
+- 修复 macOS 发送待发队列中的消息时输入框上下跳动的问题。
+
+### 安装与更新
+
+Mac 用户可在「设置 → 关于」检查更新，或下载已签名并公证的 Apple Silicon DMG。Android 11 及以上用户可下载 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 100。本版无需更新执行服务，沿用协议 2.75 和 schema 19。
+
 ## [0.24.0] - 2026-12-14
 
 [源码](https://github.com/senshinya/shioji/tree/v0.24.0) · [与上一正式版 v0.23.1 比较](https://github.com/senshinya/shioji/compare/v0.23.1...v0.24.0)
