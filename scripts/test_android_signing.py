@@ -66,6 +66,17 @@ class AndroidSigningTests(unittest.TestCase):
         self.assertFalse(self.writes)
         generate.assert_not_called()
 
+    def test_build_tools_37_requires_exactly_one_matching_certificate(self):
+        signer = f"V3.0 Signer: certificate SHA-256 digest: {self.fingerprint}\n"
+        package = "package: name='ai.shioji.mobile' versionCode='10203' versionName='1.2.3'"
+        with patch.dict(os.environ, {android.CERT: self.fingerprint}):
+            with patch("android_signing.subprocess.check_output", side_effect=[signer, package]):
+                self.assertEqual(android.verify_release(Path("test.apk"), "1.2.3"), package)
+            for certs in (signer * 2, signer.replace(self.fingerprint, "a" * 64)):
+                with patch("android_signing.subprocess.check_output", return_value=certs):
+                    with self.assertRaises(SystemExit):
+                        android.verify_release(Path("test.apk"), "1.2.3")
+
     def test_mismatched_version_and_debug_packages_fail(self):
         signer = f"Signer #1 certificate SHA-256 digest: {self.fingerprint}\n"
         package = "package: name='ai.shioji.mobile' versionCode='10203' versionName='1.2.3'"

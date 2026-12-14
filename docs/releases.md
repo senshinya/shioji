@@ -203,7 +203,7 @@ v0.1.0 及之后版本可通过 App 内更新；v0.0.1 没有自动更新入口�
 GitHub 仓库：`senshinya/shioji`，本地 remote 为 `upstream`。`origin` 保持原地址。
 
 - CI 在 Apple Silicon macOS 上测试 Swift 权限桥、MyGo 原生更新器和发布脚本，校验设计冻结与第三方许可，扫描源码及完整 Git 历史中的凭据，并构建开发包。
-- `.github/workflows/release.yml` 在 GitHub Release **published** 时触发。只推 tag 不触发生产发布。手动触发会构建所选 commit 的版本，上传到该次 Actions 的临时构建附件；不创建或修改 GitHub Release。
+- `.github/workflows/release.yml` 在 GitHub Release **published** 时触发。只推 tag 不触发生产发布。手动触发会构建所选 commit 的版本，上传到该次 Actions 的临时构建附件；不创建或修改 GitHub Release。需要补建时，在最新工作流中将 `rebuild_tag` 设为已发布的原标签。工作流会核对该提交的主分支 CI，使用标签源码和原发布说明生成临时附件。下载并验证附件后，使用 `scripts/publish-app-update.py` 按原顺序上传。保留已有标签和已发布的二进制文件。
 - CI 按提交保存 Go 编译／测试缓存，并复用相同源码和 Xcode 版本的 Swift 权限桥缓存。正式 Release 要求发布提交在 `main` 上的最新 CI 成功，并重新进行源码校验、构建、签名、公证和打包。全量 Go 测试在发布前本机运行。
 - Tag 必须与 `VERSION` 对应。生产构建强制要求 Developer ID Application 签名、hardened runtime、Apple 接受公证以及 stapled tickets；没有降级到 ad-hoc / 未公证包的路径。
 - 先公证并 staple App，再生成全量自动更新归档，然后生成、公证并 staple DMG。正式版本将 DMG、签名的 Android APK、两份 SHA-256 校验文件与 `Shioji-<版本>-darwin-arm64-<SHA256>.tar.gz` 上传到原 Release，全部成功后最后上传 `update-darwin-arm64.json`。归档按内容摘要命名，同一 Release 重跑也保留旧清单对应的归档。不创建额外 Release。预发行仅上传 DMG、签名 APK 和各自的校验文件，不向正式客户端发布更新清单。

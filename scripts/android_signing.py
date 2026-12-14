@@ -60,7 +60,8 @@ def verify_release(apk, version, tools=Path()):
     if not re.fullmatch("[0-9a-f]{64}", fingerprint):
         raise SystemExit(f"Missing or invalid {CERT}.")
     certs = subprocess.check_output([tools / "apksigner", "verify", "--print-certs", apk], text=True)
-    signers = re.findall(r"^Signer #\d+ certificate SHA-256 digest: (\S+)$", certs, re.M)
+    # Build Tools 37 labels v3 signers by scheme instead of signer number.
+    signers = re.findall(r"^(?:Signer #\d+|V3\.0 Signer:) certificate SHA-256 digest: (\S+)$", certs, re.M)
     if signers != [fingerprint] or "CN=Android Debug" in certs:
         raise SystemExit("Unexpected Android signer. Refusing to publish.")
     info = subprocess.check_output([tools / "aapt", "dump", "badging", apk], text=True)
