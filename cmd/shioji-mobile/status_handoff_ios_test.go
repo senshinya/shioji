@@ -669,3 +669,108 @@ func TestMobileThinkingCaptionGlidesAfterDebounce(t *testing.T) {
 		t.Errorf("only %d intermediate frames in thinking handoff: %v", between, positions)
 	}
 }
+
+func TestMobileSendReceiptCrossfadesBeforeShowingElapsedTime(t *testing.T) {
+	for _, mode := range []string{"together", "receipt-first", "reduced"} {
+		t.Run(mode, func(t *testing.T) {
+			const sid, op = "receipt", "send"
+			d := makeFilledAuditDetail(sid, 1, false)
+			a, draft := newAuditMobileApp(sid, d)
+			generation := a.model.ConversationGeneration()
+			draft.sendScroll.begin(op, generation, ui.Rect{X: 20, Y: 540, W: 300, H: 40}, false, false)
+			item := domain.Item{ID: "input:" + op, Kind: "user", Text: "检查状态交接", Status: "dispatching", Final: true}
+			draft.sendScroll.setProvisional(&item, generation)
+			a.model.Pending[op] = domain.Submission{OperationID: op, SessionID: sid, Text: item.Text}
+			tt := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
+					a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, draft, ui.Element{}, firstSubmissionView{})
+				})
+			}, 390, 640)
+			reduced := mode == "reduced"
+			tt.SetReduceMotion(reduced)
+			tt.Advance(240 * time.Millisecond)
+			old, ok := tt.Find("正在发送")
+			if !ok {
+				t.Fatalf("missing sending caption: %v", tt.Texts())
+			}
+			before := tt.Image()
+			// Sample the first three characters separately from the incoming clock.
+			change := func() int {
+				img := tt.Image()
+				n := 0
+				for y := int(old.Y); y < int(old.Y+old.H); y++ {
+					for x := int(old.X); x < int(old.X+old.W*0.75); x++ {
+						if before.RGBAAt(x, y).R < 190 && img.RGBAAt(x, y).R > 225 {
+							n++
+						}
+					}
+				}
+				return n
+			}
+			delete(a.model.Pending, op)
+			a.model.Resolved[op] = true
+			if mode == "receipt-first" {
+				a.Sync()
+				tt.Render()
+				if lost := change(); lost > 8 {
+					t.Fatalf("receipt immediately removed %d pixels of the sending caption", lost)
+				}
+				tt.Advance(50 * time.Millisecond)
+			}
+			// The journal must preserve the current frame, even mid-crossfade.
+			beforeJournal := change()
+			now := tt.Now()
+			d.Session.Status = domain.ExecutionRunning
+			d.Sequence++
+			d.Turns = append(d.Turns, domain.Turn{ID: "running", Status: domain.ExecutionRunning, StartedAt: &now})
+			item.TurnID, item.Status, item.Order, item.SentAt = "running", "sent", 3, &now
+			d.Items = append(d.Items, item)
+			d.History = &domain.HistoryWindow{First: 1, Last: 3}
+			a.model.Details[sid], a.model.Snapshot.Sessions[0] = d, d.Session
+			a.Sync()
+			tt.Render()
+
+			clockInk := func(at time.Time) int {
+				r, ok := tt.Find("本轮计时，开始于 " + at.Local().Format("15:04:05"))
+				if !ok {
+					return 0
+				}
+				img := tt.Image()
+				n := 0
+				for y := int(r.Y); y < int(r.Y+r.H); y++ {
+					for x := int(r.X); x < int(r.X+r.W); x++ {
+						if img.RGBAAt(x, y).R < 210 {
+							n++
+						}
+					}
+				}
+				return n
+			}
+			if !reduced {
+				if lost, ink := change(), clockInk(now); lost != beforeJournal || ink != 0 {
+					t.Errorf("journal changed the current frame: lost=%d -> %d clock=%d", beforeJournal, lost, ink)
+				}
+				tt.Advance(60 * time.Millisecond)
+				if change() == 0 || clockInk(now) != 0 {
+					t.Fatalf("expected a changing caption before clock entry: changed=%d clock=%d", change(), clockInk(now))
+				}
+				tt.Advance(540 * time.Millisecond)
+			}
+			if !tt.HasText("进行中") || change() <= 8 || clockInk(now) < 5 {
+				t.Fatalf("running status didn't settle: changed=%d clock=%d texts=%v", change(), clockInk(now), tt.Texts())
+			}
+			// A later accepted input resets the interval, not the clock's opacity.
+			tt.Advance(2 * time.Second)
+			accepted := tt.Now()
+			d.Sequence++
+			d.Items = append(d.Items, domain.Item{ID: "input:steer", Kind: "user", TurnID: "running", Status: "sent", Text: "补充", Order: 4, SentAt: &accepted, Final: true})
+			d.History = &domain.HistoryWindow{First: 1, Last: 4}
+			a.model.Details[sid] = d
+			a.Sync()
+			tt.Render()
+			if clockInk(accepted) < 5 {
+				t.Fatal("the visible clock flashed when the elapsed interval changed")
+			}
+		})
+	}
+}

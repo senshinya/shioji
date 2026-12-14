@@ -337,7 +337,7 @@ func (t *mobileToolTimeline) toolIndicatorOrigin(prevGroup string, fromFold bool
 
 func (t *mobileToolTimeline) syncProgressHandoff(prevGroup, prevTurn, workTurn string, prevOwner conversationui.IndicatorOwner, groups map[int]mobileclient.ToolGroup, toolsShowProgress bool, liveReasoning string, lastIsAssistant, canAnimate bool) {
 	c := ui.Current()
-	if !canAnimate || c.Preferences().ReduceMotion || workTurn == "" || toolsShowProgress || liveReasoning != "" {
+	if !canAnimate || c.Preferences().ReduceMotion || workTurn == "" || ((toolsShowProgress || liveReasoning != "") && (t.handoff == nil || t.handoff.Group == "")) {
 		t.handoff = nil
 		return
 	}
@@ -458,6 +458,7 @@ type mobileToolTimeline struct {
 	prepSweepStart     time.Time
 	liveSweepStart     time.Time
 	indicatorState     conversationui.IndicatorTurnState
+	phaseFade          *conversationui.IndicatorLabelCrossfade
 	titleCache         *conversationui.ToolTitleCache
 	rowBounds          map[any]ui.Rect
 	scrollY            float32
@@ -491,7 +492,7 @@ type mobileToolTimeline struct {
 
 type mobileToolLiveExitState struct {
 	count     conversationui.IndicatorCount
-	phaseFade *conversationui.IndicatorLabelCrossfade
+	handedOff bool
 	mobileReasoningLiveState
 	exitAnim *ui.Animated
 }
@@ -796,6 +797,10 @@ func (t *mobileToolTimeline) observeTranscript(projection *mobileTranscriptProje
 				if canAnimate && !reduce {
 					morphEase := ui.EaseInOut
 					morphDur := mobileReasoningMorph
+					// The folded title and its original row share one timeline.
+					if h := t.handoffs[group.Key]; origin.wasLive && !group.Open && h != nil && h.Label != nil {
+						morphDur = h.Label.Duration
+					}
 					morphStart := now
 					closingY0 := float32(0)
 					closingV0 := float32(0)
@@ -936,12 +941,13 @@ func (t *mobileToolTimeline) ToggleAnimated(key string, toOpen bool, maxHeight f
 }
 
 type mobileToolDisclosure struct {
-	from, to  float32
-	start     time.Time
-	duration  time.Duration
-	maxHeight float32
-	fromEnd   bool
-	ease      func(float32) float32
+	indicatorOffset *float32
+	from, to        float32
+	start           time.Time
+	duration        time.Duration
+	maxHeight       float32
+	fromEnd         bool
+	ease            func(float32) float32
 }
 
 func (m *mobileToolDisclosure) position(now time.Time) (float32, bool) {
@@ -1294,6 +1300,12 @@ func (t *mobileToolTimeline) buildDisplayRows(projection *mobileTranscriptProjec
 				// keeping its layout slot collapsing smoothly.
 				outgoingFade = 0
 				outgoingSlot = slot
+				// With a prose footer the list reveal already collapses the
+				// expanded status. A second collapse pulls it past its target.
+				if t.indicatorState.PrevOwner.Kind == conversationui.IndicatorOwnerTurnFooter &&
+					t.handoff.FromKind == conversationui.IndicatorOwnerExpandedTool && !group.Open && progress > 0 {
+					outgoingSlot = 1
+				}
 				outgoingPhase, outgoingStarted = t.handoff.Label, t.handoff.Started
 				if outgoingPhase == "" {
 					outgoingPhase, outgoingStarted = phase, started
@@ -1529,7 +1541,7 @@ func (t *mobileToolTimeline) buildDisplayRows(projection *mobileTranscriptProjec
 func (t *mobileToolTimeline) observeLiveArrivals(transcript []mobileclient.TranscriptRow, items []domain.Item,
 	groups map[int]mobileclient.ToolGroup, canAnimate, immediate bool, arrivingGroup func(string) bool) {
 	c := ui.Current()
-	if !canAnimate || immediate || (!t.hasLiveOpenGroup && len(t.morphs) == 0) {
+	if immediate || (!t.hasLiveOpenGroup && len(t.morphs) == 0) {
 		return
 	}
 	now := c.Now()
@@ -1561,7 +1573,7 @@ func (t *mobileToolTimeline) observeLiveArrivals(transcript []mobileclient.Trans
 				arr[id] = time.Time{}
 			}
 		}
-		arr.observe(now, items[row.First:row.End], true)
+		arr.observe(now, items[row.First:row.End], canAnimate)
 		t.arrivals[group.Key] = arr
 	}
 }
@@ -1655,12 +1667,12 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 	}
 	var fh *mobileIndicatorHandoff
 	var fhU float32 = 1
-	if live && !group.Open && morph == nil && !disclosing && timeline != nil {
+	if live && !group.Open && (morph == nil || originLive) && !disclosing && timeline != nil {
 		fh, fhU = timeline.activeIndicatorHandoff(group.Key)
 	}
-	originLiveFoldedMorph := originLive && !group.Open && morphP > 0 && morph.origin.label != ""
+	originLiveFoldedMorph := fh == nil && originLive && !group.Open && morphP > 0 && morph.origin.label != ""
 	inlineFactor := 1 - morphP
-	if closingMorph || statusHandoff {
+	if closingMorph || statusHandoff || fh != nil {
 		inlineFactor = 1
 	}
 	dotWeight := inlineOpacityWeight * inlineFactor
@@ -1735,23 +1747,16 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 	lastLive := timeline.liveExitStateFor(group.Key, liveTarget)
 	lastLive.count.Observe(title, c.Now())
 	reduce := ui.Untrack(c.Preferences).ReduceMotion
-	// The debounced phase can change just as the prefix finishes sliding in.
-	// Start its crossfade when the text actually changes, so the clock
-	// doesn't jump by the difference in caption widths on the last frame.
-	if !liveFolded || reduce || morph != nil {
-		lastLive.phaseFade = nil
-	} else if fh != nil && lastLive.caption != "" && lastLive.caption != displayPhase {
-		lastLive.phaseFade = &conversationui.IndicatorLabelCrossfade{
-			FromLabel: lastLive.caption, Started: c.Now(), Duration: mobileReplyFade,
-		}
-	}
 	phaseFrom, phaseU := fh.FromLabel(), fhU
-	if fade := lastLive.phaseFade; fade != nil {
+	if fade := timeline.phaseFade; liveFolded && fade != nil {
 		phaseFrom, phaseU = fade.FromLabel, fade.Fraction(c.Now(), reduce)
-		if phaseU >= 1 {
-			lastLive.phaseFade = nil
-		}
 	}
+	if live {
+		lastLive.handedOff = false
+	} else if handoffToProse {
+		lastLive.handedOff = true
+	}
+	handoffToProse = lastLive.handedOff
 	if liveFolded && displayPhase != "" {
 		lastLive.caption = displayPhase
 		lastLive.started = started
@@ -2013,17 +2018,17 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 					}
 					discloseTailSpacer = tailW * (1 - progress)
 				} else if inlineSlotExtent > 0 {
-					if fh != nil || lastLive.phaseFade != nil {
+					if fh != nil || liveFolded && timeline.phaseFade != nil {
 						phaseRow := ui.Row().Key("inline-phase").Style(style.Gap(mobileToolSummaryGap), style.Align(style.Baseline))
 						if prefixLeadGapFn != nil {
-							if gapDelta := prefixLeadGapFn() - mobileToolSummaryGap; gapDelta < 0 {
-								// Cancel row's static 6pt gap at u=0 so "进行中" never jumps
-								// right by 6pt on Frame 0 before "N 次工具调用" slides out.
-								phaseRow.Style(style.MarginStart(gapDelta))
+							// Reclaim the old prefix at the same rate the new one
+							// grows. An unchanged phase stays stationary.
+							gap := prefixLeadGapFn() - mobileToolSummaryGap
+							if glidingIntoFold {
+								phaseRow.TransformFunc(foldGlideFn)
+								gap += fh.Glide.OriginX * (1 - ui.EaseInOut(fhU))
 							}
-						}
-						if glidingIntoFold && foldGlideFn != nil {
-							phaseRow.TransformFunc(foldGlideFn)
+							phaseRow.Style(style.MarginStart(gap))
 						}
 						phaseRow.Children(func() {
 							if phaseFrom != "" && phaseFrom != displayPhase && phaseU < 1 {
@@ -2133,19 +2138,24 @@ func (a *mobileApp) toolGroupItem(parent *mygo.Window, session domain.Session, t
 			leadMorphP = morphP
 		}
 	}
-	entrance := float32(1)
-	if timeline.arrivals != nil {
-		if arr := timeline.arrivals[group.Key]; arr != nil {
-			entrance = arr.progress(c.Now(), tool.ID)
-			if entrance < 1 {
-				// The measured row already moves the followed viewport.
-				list.ClearFollowAnimation()
-				timeline.requestFrame()
+	entrance := func() float32 { return 1 }
+	// Keep the measured call mounted while it opens. Recreating the
+	// absolute child every frame leaves its measured height at zero.
+	if arr := timeline.arrivals[group.Key]; arr.progress(c.Now(), tool.ID) < 1 {
+		list.ClearFollowAnimation()
+		reveal := ui.NewSignal(arr.progress(c.Now(), tool.ID))
+		entrance = reveal.Get
+		ui.OnFrame(func(f ui.Frame) bool {
+			p := arr.progress(f.Now, tool.ID)
+			if c.Preferences().ReduceMotion {
+				p = 1
 			}
-		}
+			reveal.Set(p)
+			return p < 1
+		})
 	}
 	closingBody := closingMorph && morph.keepStatus && domain.ReasoningSummary(tool) && leadMorphP >= 0.99
-	mobileToolCallLayout(entrance, func(call ui.Element) {
+	mobileToolCallLayoutReactive(entrance, func(call ui.Element) {
 		call.Key(tool.ID)
 		if !lastInGroup && !closingBody {
 			call.Style(style.Padding(0, 0, mobileToolRowGap, 0))
@@ -2306,6 +2316,13 @@ func (a *mobileApp) toolGroupStatus(d mobileTranscriptDisplayRow, timeline *mobi
 		sweep := mobileSmoothedToolSweep(status, timeline, d.sweepStart, statusOpacity, false)
 		status.Children(func() {
 			mobileToolStatusDotAt(trailing.phase, font, sweep, d.sweepStart)
+			if fade := timeline.phaseFade; fade != nil && d.group.Live && !d.hasOutgoing {
+				mobileIndicatorCrossfadeLabel(fade.FromLabel, trailing.phase, mobileToolTextSize, fade.Fraction(c.Now(), false), sweep)
+				if trailing.started != nil && !trailing.started.IsZero() {
+					mobileClock(*trailing.started, nil, font, sweep)
+				}
+				return
+			}
 			mobileToolPhase(trailing.phase, trailing.started, mobileToolTextSize, sweep)
 		})
 	}
@@ -2451,9 +2468,8 @@ func (a *mobileApp) transcriptLatestReactive(dock ui.Element, sid string, detail
 				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: mobilePanelDuration, Ease: ui.EaseOut}, Colors: true}),
 			).PassThrough(true)
 			chip.Children(func() {
-				ui.Dynamic(func() {
-					caption := captionFn()
-					live := liveFn()
+				ui.DynamicOn(liveFn, func(live bool) {
+					caption := ui.Untrack(captionFn)
 					row := ui.Row().Key(live).Style(
 						style.MinWidth(0),
 						style.Shrink(1),
@@ -2484,7 +2500,7 @@ func (a *mobileApp) transcriptLatestReactive(dock ui.Element, sid string, detail
 						} else {
 							arrow()
 						}
-						sweep.caption(caption, ui.ContentTransition{Animation: ui.Animation{Duration: 160 * time.Millisecond}})
+						sweep.captionSizedReactive(captionFn, captionTextSize, ui.ContentTransition{Animation: ui.Animation{Duration: 160 * time.Millisecond}})
 						if live {
 							arrow()
 						}

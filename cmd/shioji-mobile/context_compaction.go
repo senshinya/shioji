@@ -428,7 +428,7 @@ func mobileCompactionTitle(item domain.Item, live, recovering, stopping bool) st
 }
 
 func (a *mobileApp) compactionRow(session domain.Session, item domain.Item,
-	live bool, turn domain.Turn, clockStart *time.Time, interactive bool, s *mobileCompaction, timeline *mobileToolTimeline, _ *mobileTranscriptList, sweepPhase time.Time, stopping bool) {
+	live bool, turn domain.Turn, clockStart *time.Time, interactive bool, s *mobileCompaction, timeline *mobileToolTimeline, list *mobileTranscriptList, sweepPhase time.Time, stopping bool) {
 	c := ui.Current()
 	title := mobileCompactionTitle(item, live, a.connectionPresentation().recovering(), stopping)
 	glyph := toolCompactSymbol
@@ -546,36 +546,47 @@ func (a *mobileApp) compactionRow(session domain.Session, item domain.Item,
 			line.Style(ui.LiveOpacity(liveState.settledRowAnim.Get))
 		}
 		var sweep *mobileToolSweep
+		gliding := fh != nil && fh.Glide != nil && !reduce
+		if gliding {
+			g := fh.Glide
+			line.TransformFunc(mobileIndicatorGlideTransformFunc(list, timeline, g.OriginY, g.OriginScrollY, 0, g.Fraction(c.Now(), reduce), false, reduce))
+		}
 		if liveProgress > 0 {
-			sweep = mobileSmoothedToolSweep(line, timeline, liveState.phase, liveProgress, false)
+			sweep = mobileSmoothedToolSweep(line, timeline, liveState.phase, liveProgress, gliding)
 		}
 		line.Children(func() {
 			mobileIndicatorIconCrossfade(glyph, title, font, settledIconAlpha, liveProgress, sweep, liveState.phase, nil)
-			fromLabel := fh.FromLabel()
-			if live && fh != nil && fromLabel != "" && fromLabel != title && fhU < 1 {
-				mobileIndicatorCrossfadeLabel(fromLabel, title, mobileToolTextSize, fhU, sweep)
-			} else {
-				if fh != nil && fromLabel == title {
-					fh.ClearLabel()
-					if fh.Glide == nil && timeline != nil {
-						timeline.clearIndicatorHandoff(rowKey)
+			meta := ui.Row().Style(style.Align(style.Baseline), style.Gap(mobileToolSummaryGap))
+			if gliding && fh.Glide.OriginX > 0 {
+				meta.Style(style.X(fh.Glide.OriginX * (1 - ui.EaseOut(fh.GlideFraction(c.Now(), reduce)))))
+			}
+			meta.Children(func() {
+				fromLabel := fh.FromLabel()
+				if live && fh != nil && fromLabel != "" && fromLabel != title && fhU < 1 {
+					mobileIndicatorCrossfadeLabel(fromLabel, title, mobileToolTextSize, fhU, sweep)
+				} else {
+					if fh != nil && fromLabel == title {
+						fh.ClearLabel()
+						if fh.Glide == nil && timeline != nil {
+							timeline.clearIndicatorHandoff(rowKey)
+						}
 					}
+					transition := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
+					sweep.captionSized(title, mobileToolTextSize, ui.ContentTransition{Animation: transition})
 				}
-				transition := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
-				sweep.captionSized(title, mobileToolTextSize, ui.ContentTransition{Animation: transition})
-			}
-			effectiveStart := clockStart
-			if !live {
-				effectiveStart = liveState.started
-			}
-			if effectiveStart != nil && !effectiveStart.IsZero() {
-				startCopy := *effectiveStart
-				ui.Show(func() bool { return liveState.clockAnim.Get() > 0 }, func() {
-					ui.Row().Key("elapsed").Style(style.Align(style.Baseline), style.Opacity(liveState.clockAnim.Get)).Children(func() {
-						mobileClock(startCopy, nil, font, sweep)
+				effectiveStart := clockStart
+				if !live {
+					effectiveStart = liveState.started
+				}
+				if effectiveStart != nil && !effectiveStart.IsZero() {
+					startCopy := *effectiveStart
+					ui.Show(func() bool { return liveState.clockAnim.Get() > 0 }, func() {
+						ui.Row().Key("elapsed").Style(style.Align(style.Baseline), style.Opacity(liveState.clockAnim.Get)).Children(func() {
+							mobileClock(startCopy, nil, font, sweep)
+						})
 					})
-				})
-			}
+				}
+			})
 		})
 		if !live && interactive && (item.Status == string(domain.ExecutionFailed) || item.Status == string(domain.ExecutionInterrupted)) {
 			action("重试", func() { a.beginCompaction(session, nil) }).Label("重试压缩").

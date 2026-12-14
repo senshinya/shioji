@@ -15,12 +15,13 @@ var conversationFollowAnimation = conversationui.TranscriptFollowAnimation
 var snappyEase = n.CubicBezier(.2, 0, 0, 1)
 
 type toolDisclosureMotion struct {
-	from, to  float32
-	start     time.Time
-	duration  time.Duration
-	maxHeight float32
-	fromEnd   bool
-	ease      func(float32) float32
+	indicatorOffset closingToolOffset
+	from, to        float32
+	start           time.Time
+	duration        time.Duration
+	maxHeight       float32
+	fromEnd         bool
+	ease            func(float32) float32
 }
 
 func toolDisclosureEase(t float32) float32 {

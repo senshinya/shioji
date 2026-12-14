@@ -284,13 +284,30 @@ type closingToolOffset struct {
 // A retained child may reuse its painted pixels even when its parent is
 // repainted. Move and invalidate the row that owns the transform itself.
 func (v *View) bindIndicatorGlide(line n.Element, glide *conversationui.IndicatorGlide, progress func() float32) {
-	line.TransformFunc(func(r n.Rect) s.Transform {
-		if fn := v.indicatorGlideTransformFunc(glide.OriginY, glide.OriginScrollY, 0, n.Untrack(progress), false); fn != nil {
+	line.TransformFunc(v.rowGlideTransform(glide, progress))
+	n.Watch(progress, func(_, _ float32) { line.Repaint() })
+}
+
+// Carry the initial offset across row remounts while a preceding group
+// collapses. Its height is already part of the destination's layout.
+func (v *View) rowGlideTransform(glide *conversationui.IndicatorGlide, progress func() float32) func(n.Rect) s.Transform {
+	c := n.Current()
+	closing := v.toolMotions[glide.FromKey]
+	return func(r n.Rect) s.Transform {
+		u := n.Untrack(progress)
+		if closing != nil && closing.from == 1 && closing.to == 0 && closing.start.Equal(glide.Started) {
+			offset := &closing.indicatorOffset
+			offset.remaining, _ = closing.sample(c.Now())
+			if fn := v.indicatorGlideTransformFunc(glide.OriginY, glide.OriginScrollY, 0, u, false, offset); fn != nil {
+				return fn(r)
+			}
+			return s.Transform{}
+		}
+		if fn := v.indicatorGlideTransformFunc(glide.OriginY, glide.OriginScrollY, 0, u, false); fn != nil {
 			return fn(r)
 		}
 		return s.Transform{}
-	})
-	n.Watch(progress, func(_, _ float32) { line.Repaint() })
+	}
 }
 
 // indicatorGlideTransformFunc returns a post-layout TransformFunc that glides

@@ -619,31 +619,37 @@ func (v *View) contextCompactionItem(t *n.Theme, item domain.Item, transcriptAnc
 			line.Children(func() {
 				font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 				indicatorIconCrossfadeReactive(settledIcon, label, font, t.TextMuted, t.Success, settledIconFn, liveAnim.Get, live, liveState.phase)
-				displayLabel := label
-				if !live && item.SystemNotice != nil {
-					if delta := formatTokenDelta(item.SystemNotice.BeforeTokens, item.SystemNotice.AfterTokens); delta != "" {
-						displayLabel += " · " + delta
+				meta := n.Row().Style(style.Align(style.Baseline))
+				if gliding && fh.Glide.OriginX > 0 {
+					meta.Style(style.MarginStart(func() float32 { return fh.Glide.OriginX * (1 - n.EaseOut(fhGlideU())) }))
+				}
+				meta.Children(func() {
+					displayLabel := label
+					if !live && item.SystemNotice != nil {
+						if delta := formatTokenDelta(item.SystemNotice.BeforeTokens, item.SystemNotice.AfterTokens); delta != "" {
+							displayLabel += " · " + delta
+						}
 					}
-				}
-				if !live && turnStillActive {
-					n.Column().Key("heading-label-box").Style(style.MinHeight(20), style.MinWidth(0), style.Shrink(1)).Children(func() {
-						n.Text(displayLabel).Key("heading-label").Style(style.FontSize(font.Size), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-					})
-				} else {
-					v.animatedStatusLabelSlot(t, "heading-label-box", "heading-label", displayLabel, style.Palette.TextMuted, 180*time.Millisecond, item.ID, fh, fhLabelU)
-				}
-				clockStart := started
-				if !live {
-					clockStart = liveState.started
-				}
-				if clockStart != nil && !clockStart.IsZero() {
-					n.Show(func() bool { return clockAnim.Get() > 0 }, func() {
-						clockSlot := n.Row().Key("elapsed-slot").Style(style.Height(20), style.Align(style.Baseline), style.Opacity(clockAnim.Get))
-						clockSlot.Children(func() {
-							runningElapsed(clockStart, t.TextMuted, true)
+					if !live && turnStillActive {
+						n.Column().Key("heading-label-box").Style(style.MinHeight(20), style.MinWidth(0), style.Shrink(1)).Children(func() {
+							n.Text(displayLabel).Key("heading-label").Style(style.FontSize(font.Size), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 						})
-					})
-				}
+					} else {
+						v.animatedStatusLabelSlot(t, "heading-label-box", "heading-label", displayLabel, style.Palette.TextMuted, 180*time.Millisecond, item.ID, fh, fhLabelU)
+					}
+					clockStart := started
+					if !live {
+						clockStart = liveState.started
+					}
+					if clockStart != nil && !clockStart.IsZero() {
+						n.Show(func() bool { return clockAnim.Get() > 0 }, func() {
+							clockSlot := n.Row().Key("elapsed-slot").Style(style.Height(20), style.Align(style.Baseline), style.Opacity(clockAnim.Get))
+							clockSlot.Children(func() {
+								runningElapsed(clockStart, t.TextMuted, true)
+							})
+						})
+					}
+				})
 			})
 		})
 	}

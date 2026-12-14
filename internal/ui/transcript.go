@@ -574,63 +574,41 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 			}
 		}
 	}
+	// The worker can deliver prose and the next activity in one snapshot.
+	// Capture the painted owner before syncRunningGroup assigns its successor.
 	var prevLiveSlot *indicatorHandoff
-	var prevSettledCompaction *indicatorHandoff
-	if v.Model.Connected && activeTurn != "" && arrivals.seen != nil && liveActivity.sending == "" && !liveActivity.waiting {
-		if v.runningProgress != nil && v.runningProgress.turn == activeTurn &&
-			v.runningGroup == "" && v.runningReasoning == "" && arrivals.seen["turn-footer:"+activeTurn] {
-			prevLiveSlot = conversationui.NewInPlaceHandoff(
-				v.runningProgress.shownToolCaption(),
-				v.runningElapsedStart(liveTurn),
-				v.runningProgress.started,
-				v.frameTime,
-				indicatorHandoffDuration,
-			)
-		} else if v.runningReasoning != "" && v.activityTurn == activeTurn && liveReasoningID != v.runningReasoning && arrivals.standalone != nil {
-			if prevSnap, ok := arrivals.standalone[v.runningReasoning]; ok && prevSnap.wasLive {
-				vanished := true
-				for _, it := range items {
-					if it.ID == v.runningReasoning && !domain.HistorySpacer(it) {
-						vanished = false
-						break
-					}
-				}
-				if vanished {
-					prevLiveSlot = conversationui.NewInPlaceHandoff(
-						prevSnap.label,
-						prevSnap.started,
-						prevSnap.phase,
-						v.frameTime,
-						indicatorHandoffDuration,
-					)
+	prevOwner := v.indicatorState.PrevOwner
+	if v.Model.Connected && activeTurn != "" && arrivals.seen != nil && liveActivity.sending == "" && !liveActivity.waiting &&
+		v.indicatorState.TurnID == activeTurn && !v.reduceMotion && !baseline && !collapseHistory {
+		key := prevOwner.Key
+		label := ""
+		var originX float32
+		switch prevOwner.Kind {
+		case conversationui.IndicatorOwnerTurnFooter:
+			if p := v.runningProgress; p != nil && p.turn == activeTurn && arrivals.seen[key] {
+				label = p.shownToolCaption()
+			}
+		case conversationui.IndicatorOwnerExpandedTool, conversationui.IndicatorOwnerFoldedTool:
+			if p := v.runningProgress; p != nil && p.turn == activeTurn && key == v.runningGroup {
+				label = p.shownToolCaption()
+				if prevOwner.Kind == conversationui.IndicatorOwnerExpandedTool {
+					key += ":status"
+				} else if st := arrivals.liveStates[key]; st != nil {
+					originX = st.captionOffset
 				}
 			}
+		case conversationui.IndicatorOwnerCompaction:
+			label = "正在压缩上下文"
+		case conversationui.IndicatorOwnerEmptyReasoning:
+			if prev, ok := arrivals.standalone[key]; ok && prev.wasLive {
+				label = prev.label
+			}
 		}
-		if prevLiveSlot == nil && arrivals.standalone != nil {
-			// Iterate items in deterministic transcript order (newest first)
-			// instead of unordered map iteration over arrivals.standalone.
-			for k := len(items) - 1; k >= 0; k-- {
-				it := items[k]
-				if !domain.ContextCompaction(it) || !it.Final || it.ID == liveCompactionID || it.ID == liveReasoningID {
-					continue
-				}
-				prevSnap, ok := arrivals.standalone[it.ID]
-				if !ok || !prevSnap.wasLive || prevSnap.turnID != activeTurn {
-					continue
-				}
-				compKey := it.ID
-				if mapped := v.contextRowKeys[v.Model.WorkKey(v.Model.SessionID, compKey)]; mapped != "" {
-					compKey = mapped
-				}
-				originY := v.historyRowBounds[compKey].Y
-				if originY <= 0 {
-					originY = v.historyRowBounds[it.ID].Y
-				}
-				prevSettledCompaction = conversationui.RowHandoff(
-					conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerCompaction, Key: compKey},
-					originY, v.historyScrollY, prevSnap.label, prevSnap.started, prevSnap.phase, v.frameTime,
-				)
-				break
+		if label != "" {
+			prevLiveSlot = conversationui.RowHandoff(prevOwner, v.historyRowBounds[key].Y, v.historyScrollY,
+				label, v.runningElapsedStart(liveTurn), v.indicatorState.VisualPhase, v.frameTime)
+			if prevLiveSlot.Glide != nil {
+				prevLiveSlot.Glide.OriginX = originX
 			}
 		}
 	}
@@ -643,6 +621,9 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 		}
 		if arrivals.footerHandoffs == nil {
 			arrivals.footerHandoffs = map[string]*indicatorHandoff{}
+		}
+		if st := arrivals.liveStates[prevOwner.Key]; st != nil && prevOwner.Key != targetKey {
+			st.handedOff = true
 		}
 		arrivals.footerHandoffs[targetKey] = snap.Clone()
 		v.toolsAnimating = true
@@ -716,10 +697,6 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 				liveCompactionID == item.ID && item.TurnID == activeTurn && nextContent[i+1] == len(items) && latestTool < i
 			if (liveEmptyReasoning || liveStandaloneCompaction) && prevLiveSlot != nil && !baseline && !collapseHistory && !arrivals.seen[item.ID] {
 				recordIndicatorHandoff(item.ID, prevLiveSlot)
-			} else if (liveEmptyReasoning || liveStandaloneCompaction) && prevSettledCompaction != nil && !baseline && !collapseHistory && !arrivals.seen[item.ID] {
-				// Live compaction just settled above another live status;
-				// glide the entire indicator smoothly down from the compaction row.
-				recordIndicatorHandoff(item.ID, prevSettledCompaction)
 			} else if item.Kind != "user" && item.Kind != "assistant" && item.Kind != "request" && item.Kind != "request_result" {
 				progress = arrival(item.ID)
 			}
@@ -888,6 +865,13 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 				}
 			}
 			if foundOrigin {
+				if origin.wasLive && liveTail && prevLiveSlot != nil {
+					if !disclosure.Closed() {
+						recordIndicatorHandoff(key+":status", prevLiveSlot)
+					} else {
+						recordIndicatorHandoff(key, prevLiveSlot)
+					}
+				}
 				if origin.bodyCH != nil {
 					origin.bodyReported, origin.bodyNatural, origin.collapseStarted, origin.collapseDuration = origin.bodyCH.CollapseState()
 					if origin.bodyNatural > 0 {
@@ -922,7 +906,7 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 					startFrac = 0
 				}
 				keepStatus := liveTail && v.Model.Connected && !origin.wasLive
-				if !v.reduceMotion {
+				if !v.reduceMotion && !(origin.wasLive && !willOpen && arrivals.footerHandoffs[key] != nil) {
 					morphEase := n.EaseInOut
 					morphDur := reasoningMorphDuration
 					morphStart := v.frameTime
@@ -1015,11 +999,13 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 				}
 			}
 		}
-		if liveTail && disclosure.Closed() && item.TurnID == activeTurn && !baseline && !collapseHistory && !arrivals.seen[key] {
-			if prevLiveSlot != nil {
+		if liveTail && item.TurnID == activeTurn && prevLiveSlot != nil && prevOwner.Key != key && !arrivals.seen[key] {
+			if disclosure.Closed() {
 				recordIndicatorHandoff(key, prevLiveSlot)
-			} else if prevSettledCompaction != nil {
-				recordIndicatorHandoff(key, prevSettledCompaction)
+			} else {
+				// Keep the heading and detail reveals. Only the status is
+				// already visible and must not share their entrance opacity.
+				recordIndicatorHandoff(key+":status", prevLiveSlot)
 			}
 		}
 		opacity, show := float32(1), !disclosure.Closed()
@@ -1089,12 +1075,16 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 		h := v.outgoingSteerTool(key)
 		if (show || statusMorph) && v.Model.Connected && (liveTail || h != nil || outgoing && v.toolMotions[key] != nil) {
 			statusOpacity := min(opacity, heading.opacity)
+			seen[key+":status"] = true
+			if arrivals.footerHandoffs[key+":status"] != nil || (morph != nil && morph.origin.wasLive && !disclosure.Closed()) {
+				statusOpacity = 1
+			}
 			if freshGroup && liveTail && !disclosure.Closed() {
 				// Keep the visible footer's full height while the heading
 				// and tool rows reveal above its new position.
 				fromReplyFooter := progress != nil && progress.turn == item.TurnID && v.runningGroup == "" && v.runningReasoning == ""
 				sh := v.steerFooterTransition()
-				if fromReplyFooter || sh != nil && sh.direct && sh.turn == item.TurnID {
+				if fromReplyFooter || arrivals.footerHandoffs[key+":status"] != nil || sh != nil && sh.direct && sh.turn == item.TurnID {
 					if arrivals.keepStatus == nil {
 						arrivals.keepStatus = map[string]bool{}
 					}
@@ -1226,15 +1216,22 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 		}
 	}
 	var fh *indicatorHandoff
-	if live && !opened && morph == nil && !disclosing {
+	if live && !opened && (morph == nil || originLive) && !disclosing {
 		fh, _ = v.activeIndicatorHandoff(row.group)
 	}
 	fhLabelU, fhGlideU := v.handoffProgressSignals(fh)
 	statusHandoff := morph != nil && !originLive && !opened && morph.keepStatus && morphProgress > 0
-	originLiveFoldedMorph := originLive && !opened && morphProgress > 0 && morph.origin.label != ""
+	originLiveFoldedMorph := fh == nil && originLive && !opened && morphProgress > 0 && morph.origin.label != ""
 	inlineFactor := 1 - morphProgress
+	if fh != nil {
+		inlineFactor = 1
+	}
 	dotWeight := inline * inlineFactor
-	if originLive {
+	if opened && originLive && live {
+		inline = 0
+		dotWeight = 0
+		originLive = false
+	} else if originLive {
 		dotWeight += morphProgress
 	}
 	thinkingWeight := float32(0)
@@ -1386,24 +1383,16 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 		glidingIntoFold := fh != nil && fh.Glide != nil && fh.Glide.OriginY > 0 && n.Untrack(fhGlideU) < 1 && !reduceMotion
 		var foldGlideFn func(n.Rect) s.Transform
 		if glidingIntoFold {
-			originY, originScrollY := fh.Glide.OriginY, fh.Glide.OriginScrollY
-			foldGlideFn = func(r n.Rect) s.Transform {
-				gu := n.Untrack(fhGlideU)
-				if gu >= 1 {
-					return s.Transform{}
-				}
-				if fn := v.indicatorGlideTransformFunc(originY, originScrollY, 0, gu, false); fn != nil {
-					return fn(r)
-				}
-				return s.Transform{}
-			}
+			foldGlideFn = v.rowGlideTransform(fh.Glide, fhGlideU)
 			n.Watch(fhGlideU, func(_, _ float32) {
 				if line.Valid() {
 					line.Repaint()
 				}
 			})
 		}
-		v.smoothedIndicatorShimmer(line, titleShimmerAt, s.Palette.Text, shimmerWeight, disclosing || statusHandoff || glidingIntoFold)
+		n.Watch(func() bool { return disclosing || statusHandoff || glidingIntoFold && fhGlideU() < 1 }, func(moving, _ bool) {
+			v.smoothedIndicatorShimmer(line, titleShimmerAt, s.Palette.Text, shimmerWeight, moving)
+		})
 		line.Children(func() {
 			conversationui.IndicatorIconCrossfadeSlot(
 				transcriptGlyphSlot,
@@ -1423,7 +1412,11 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 					transcriptSymbol(originIcon, label, font, iconColor).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Opacity(a))
 				},
 				func(a func() float32) n.Element {
-					return transcriptStatusDot(label, font, s.Palette.Success, live || originLive, titleShimmerAt).Style(s.Opacity(a))
+					dot := transcriptStatusDot(label, font, s.Palette.Success, live || originLive, titleShimmerAt).Style(s.Opacity(a))
+					if glidingIntoFold {
+						n.Watch(fhGlideU, func(_, _ float32) { dot.Repaint() })
+					}
+					return dot
 				},
 				foldGlideFn,
 			)
@@ -1556,7 +1549,9 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 					handoffToProse,
 					func(_ func() float32) {
 						n.Text(phase).Key("out-phase").Style(s.MarginStart(toolSummaryGap), s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
-						runningElapsed(elapsed, s.Palette.TextMuted, true)
+						if !handoffToProse {
+							runningElapsed(elapsed, s.Palette.TextMuted, true)
+						}
 					},
 					func(_ func() float32) {
 						n.Text(outcome).Key("outcome").Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.MarginStart(toolSummaryGap), s.SingleLine(true), s.NoShrink(true))
@@ -1591,7 +1586,7 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 				})
 			}
 			clockOpacity := float32(0)
-			if originLive && inlineExtent == 0 && morphProgress > 0 && morph.origin.started != nil && !morph.origin.started.IsZero() {
+			if fh == nil && originLive && inlineExtent == 0 && morphProgress > 0 && morph.origin.started != nil && !morph.origin.started.IsZero() {
 				clockOpacity = max(0, (morphProgress-.45)/.55)
 			}
 			chevronOpacityFn := func() float32 { return 1 }
@@ -1686,7 +1681,26 @@ func (v *View) toolGroupProgress(t *n.Theme, row transcriptRow) {
 		})
 		return
 	}
+	if fh, _ := v.activeIndicatorHandoff(row.key); fh != nil && fh.Glide != nil {
+		labelU, glideU := v.handoffProgressSignals(fh)
+		line := n.Row().Style(s.Height(20), s.AlignSelf(s.Start), s.Align(s.Baseline)).Label("工具组运行状态")
+		v.bindIndicatorGlide(line, fh.Glide, glideU)
+		n.Watch(func() bool { return glideU() < 1 }, func(moving, _ bool) {
+			v.smoothedIndicatorShimmer(line, progress.started, s.Palette.Text, 1, moving)
+		})
+		line.Children(func() {
+			phase := progress.toolCaption()
+			font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
+			transcriptStatusDot(phase, font, s.Palette.Success, true, progress.started)
+			v.toolProgressCaptionHandoff(t, phase, v.toolElapsed(row.item.TurnID), fh, labelU, progress, nil)
+		})
+		return
+	}
 	if morph, p := v.activeToolGroupMorph(row.toolParent); morph != nil && p > 0 {
+		if morph.origin.wasLive && !v.Model.ToolDisclosure(row.toolParent).Closed() {
+			v.toolProgressLineWithShimmer(t, progress.toolCaption(), v.toolElapsed(row.item.TurnID), progress.started, 1, false, progress)
+			return
+		}
 		if row.opacity <= 0 && morph.origin.wasLive {
 			return
 		}
@@ -1801,11 +1815,18 @@ func (p *runningProgress) toolCaption() string {
 // to the right as "N 次工具调用" slides out on its left, keeping the clock opaque.
 func (v *View) toolProgressCaptionHandoff(t *n.Theme, phase string, started *time.Time, fh *indicatorHandoff, u func() float32, progress *runningProgress, glideFn func(n.Rect) s.Transform) {
 	line := n.Row().Style(s.Align(s.Baseline), s.Height(20), s.MarginStart(func() float32 {
-		_, gap, _, _ := conversationui.IndicatorPrefixRevealCurves(0, toolSummaryGap, u())
+		gap := float32(toolSummaryGap)
+		if glideFn != nil || fh.Glide == nil {
+			_, gap, _, _ = conversationui.IndicatorPrefixRevealCurves(0, toolSummaryGap, u())
+		}
+		if fh.Glide != nil && fh.Glide.OriginX > 0 {
+			gap += fh.Glide.OriginX * (1 - n.EaseInOut(u()))
+		}
 		return gap - toolSummaryGap
 	}))
 	if glideFn != nil {
 		line.TransformFunc(glideFn)
+		n.Watch(u, func(_, _ float32) { line.Repaint() })
 	}
 	line.Children(func() {
 		// The prefix reveal lasts slightly longer than the caption debounce.

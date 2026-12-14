@@ -725,7 +725,7 @@ func (a *mobileApp) reasoningItem(parent *mygo.Window, session domain.Session, i
 			if liveStatus {
 				metaRow := ui.Row().Key("reasoning-live-meta").Style(s.MinWidth(0), s.Shrink(1), s.Gap(mobileToolSummaryGap), s.Align(s.Baseline))
 				if glidingDown && glideFn != nil {
-					metaRow.TransformFunc(glideFn)
+					metaRow.TransformFunc(mobileIndicatorGlideTransformFunc(list, timeline, fh.Glide.OriginY, fh.Glide.OriginScrollY, fh.Glide.OriginX, glideU, true, reduce))
 				}
 				metaRow.Children(func() {
 					fromLabel := fh.FromLabel()

@@ -1568,17 +1568,17 @@ func TestRecordMacIndicatorHandoffVideoFrames(t *testing.T) {
 // the clock's layout box alone cannot tell whether it was actually painted.
 func TestIndicatorRetainedPhaseChanges(t *testing.T) {
 	for _, dark := range []bool{false, true} {
-		for _, phase := range []string{"reasoning", "reasoning-to-prose", "compaction-to-reasoning", "reply", "folded", "expanded"} {
+		for _, phase := range []string{"reasoning", "reasoning-to-prose", "compaction-to-reasoning", "reply", "folded", "expanded", "folded-to-reasoning", "folded-to-compaction", "folded-to-next", "expanded-to-next", "compaction-to-expanded"} {
 			t.Run(fmt.Sprintf("%s/dark=%v", phase, dark), func(t *testing.T) {
-				m, _ := indicatorHandoffModel(phase != "expanded")
+				m, _ := indicatorHandoffModel(phase != "expanded" && phase != "expanded-to-next" && phase != "compaction-to-expanded")
 				d := m.Details["s"]
 				it := domain.Item{ID: "live", TurnID: "t", Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Status: "running", Order: 2, ActivityOrder: 2}
 				switch phase {
-				case "compaction-to-reasoning":
+				case "compaction-to-reasoning", "compaction-to-expanded":
 					it.Presentation, it.Name = "compaction", "正在压缩上下文"
 				case "reply":
 					it.Kind, it.Presentation, it.Name, it.Text = "assistant", "", "", "开始核对。"
-				case "folded", "expanded":
+				case "folded", "expanded", "folded-to-reasoning", "folded-to-compaction", "folded-to-next", "expanded-to-next":
 					it.Kind, it.Presentation, it.Name = "tool", "command", "go test ./..."
 				}
 				d.Items = append(d.Items, it)
@@ -1612,6 +1612,18 @@ func TestIndicatorRetainedPhaseChanges(t *testing.T) {
 				startY, startX := sample(-1)
 				d.Items[1].Final, d.Items[1].Status = true, "completed"
 				switch phase {
+				case "folded-to-reasoning", "folded-to-compaction", "folded-to-next", "expanded-to-next":
+					next := domain.Item{ID: "next", TurnID: "t", Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Order: 4, ActivityOrder: 4, Status: "running"}
+					switch phase {
+					case "folded-to-compaction":
+						next.Presentation, next.Name = "compaction", "正在压缩上下文"
+					case "folded-to-next", "expanded-to-next":
+						next.Kind, next.Presentation, next.Name = "tool", "command", "go build"
+					}
+					d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "t", Kind: "assistant", Text: "核对完成。", Order: 3, ActivityOrder: 3, Final: true}, next)
+				case "compaction-to-expanded":
+					d.Items[1].Name = "上下文已压缩"
+					d.Items = append(d.Items, domain.Item{ID: "next", TurnID: "t", Kind: "tool", Presentation: "command", Name: "go test", Order: 3, ActivityOrder: 3, Status: "running"})
 				case "reasoning-to-prose":
 					d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "t", Kind: "assistant", Text: "核对完成。", Order: 3, ActivityOrder: 3})
 				case "compaction-to-reasoning":
@@ -1622,6 +1634,13 @@ func TestIndicatorRetainedPhaseChanges(t *testing.T) {
 				v.Sync()
 				ui.Render()
 				prevY, prevX := startY, startX
+				maxY, maxX := 10., 15.
+				if strings.HasPrefix(phase, "folded-to-") {
+					maxY, maxX = 17, 19
+				}
+				if phase == "compaction-to-expanded" {
+					maxY = 13
+				}
 				for f := 0; f < 32; f++ {
 					if f > 0 {
 						ui.Frame()
@@ -1630,12 +1649,15 @@ func TestIndicatorRetainedPhaseChanges(t *testing.T) {
 					if f == 0 && (math.Abs(float64(y-startY)) > 1 || math.Abs(float64(x-startX)) > 1) {
 						t.Fatalf("handoff jumped from (%.1f,%.1f) to (%.1f,%.1f)", startX, startY, x, y)
 					}
-					if math.Abs(float64(y-prevY)) > 10 || math.Abs(float64(x-prevX)) > 15 {
+					if phase == "expanded-to-next" && y < prevY-1 {
+						t.Fatalf("frame %d: indicator reversed during collapse: %.1f -> %.1f", f, prevY, y)
+					}
+					if math.Abs(float64(y-prevY)) > maxY || math.Abs(float64(x-prevX)) > maxX {
 						t.Fatalf("frame %d: jumped from (%.1f,%.1f) to (%.1f,%.1f)", f, prevX, prevY, x, y)
 					}
 					prevY, prevX = y, x
 				}
-				if phase == "compaction-to-reasoning" || phase == "reasoning-to-prose" {
+				if strings.Contains(phase, "-to-") {
 					if prevY-startY < 24 {
 						t.Fatalf("did not reach next row: %.1f -> %.1f", startY, prevY)
 					}

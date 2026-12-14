@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
@@ -693,9 +694,9 @@ func TestMobileLongToolGroupFastPathCachesDisplayRowsDuringDisclosure(t *testing
 }
 
 func TestMobileIndicatorFirstFrameAndTravel(t *testing.T) {
-	for _, source := range []string{"expanded", "folded", "reasoning", "footer", "reasoningToReply", "firstDelta", "toolFirstDelta", "followTool", "followExpanded", "followReason", "followSecond", "followProse", "compactionSteer", "compactionToThinking", "compactionToFold", "compactionToFooter", "reasoningToSummary"} {
+	for _, source := range []string{"expanded", "folded", "reasoning", "footer", "reasoningToReply", "firstDelta", "toolFirstDelta", "followTool", "followExpanded", "followReason", "followSecond", "followProse", "compactionSteer", "compactionToThinking", "compactionToFold", "compactionToFooter", "reasoningToSummary", "compactionToNext", "compactionToExpanded", "foldToReason", "foldToCompaction", "foldToNext", "expandedToNext"} {
 		t.Run(source, func(t *testing.T) {
-			a, sid, _ := newMobileIndicatorTestApp(source != "expanded" && source != "followExpanded")
+			a, sid, _ := newMobileIndicatorTestApp(source != "expanded" && source != "expandedToNext" && source != "followExpanded" && source != "compactionToExpanded")
 			d := a.model.Details[sid]
 			next := func(it domain.Item) {
 				it.TurnID = "t1"
@@ -704,11 +705,11 @@ func TestMobileIndicatorFirstFrameAndTravel(t *testing.T) {
 				d.Items = append(d.Items, it)
 			}
 			switch source {
-			case "expanded", "folded", "toolFirstDelta", "followTool", "followProse", "followReason", "followExpanded", "followSecond":
+			case "foldToReason", "foldToCompaction", "foldToNext", "expandedToNext", "expanded", "folded", "toolFirstDelta", "followTool", "followProse", "followReason", "followExpanded", "followSecond":
 				next(domain.Item{ID: "tool", Kind: "tool", Presentation: "command", Name: "go test", Status: "running"})
 			case "reasoning", "reasoningToReply", "reasoningToSummary":
 				next(domain.Item{ID: "reason", Kind: "activity", Presentation: "reasoning", Status: "running"})
-			case "compactionSteer", "compactionToThinking", "compactionToFold", "compactionToFooter":
+			case "compactionSteer", "compactionToThinking", "compactionToFold", "compactionToFooter", "compactionToExpanded", "compactionToNext":
 				next(domain.Item{ID: "compact", Kind: "activity", Presentation: "compaction", Name: "正在压缩上下文", Status: "running"})
 			}
 			if source == "firstDelta" || source == "toolFirstDelta" {
@@ -741,14 +742,28 @@ func TestMobileIndicatorFirstFrameAndTravel(t *testing.T) {
 			sample()
 			d.Items = append([]domain.Item(nil), d.Items...)
 			switch source {
-			case "compactionToThinking", "compactionToFold", "compactionToFooter":
+			case "compactionToThinking", "compactionToFold", "compactionToFooter", "compactionToExpanded", "compactionToNext":
 				d.Items[1].Final = true
 				d.Items[1].Name = "上下文已压缩"
 				d.Items[1].Status = "completed"
 				if source == "compactionToThinking" {
 					next(domain.Item{ID: "reason", Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Status: "running"})
-				} else if source == "compactionToFold" {
+				} else if source == "compactionToNext" {
+					next(domain.Item{ID: "next", Kind: "activity", Presentation: "compaction", Name: "正在压缩上下文", Status: "running"})
+				} else if source == "compactionToFold" || source == "compactionToExpanded" {
 					next(domain.Item{ID: "tool", Kind: "tool", Presentation: "command", Name: "go test", Status: "running"})
+				}
+			case "foldToReason", "foldToCompaction", "foldToNext", "expandedToNext":
+				// No intermediate footer is mounted when both items arrive together.
+				d.Items[1].Final, d.Items[1].Status = true, "completed"
+				next(domain.Item{ID: "a", Kind: "assistant", Text: "核对完成。", Final: true})
+				switch source {
+				case "foldToReason":
+					next(domain.Item{ID: "next", Kind: "activity", Presentation: "reasoning", Status: "running"})
+				case "foldToCompaction":
+					next(domain.Item{ID: "next", Kind: "activity", Presentation: "compaction", Name: "正在压缩上下文", Status: "running"})
+				case "foldToNext", "expandedToNext":
+					next(domain.Item{ID: "next", Kind: "tool", Presentation: "command", Name: "go build", Status: "running"})
 				}
 			case "reasoningToSummary":
 				d.Items[1].Final = true
@@ -809,5 +824,130 @@ func TestMobileIndicatorFirstFrameAndTravel(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMobileToolPhaseAfterHandoff(t *testing.T) {
+	phases := []string{"进行中", "正在思考", "正在执行命令", "正在执行工具", "正在压缩上下文"}
+	for _, folded := range []bool{true, false} {
+		for _, from := range phases {
+			for _, phase := range phases {
+				if from == phase {
+					continue
+				}
+				t.Run(fmt.Sprintf("folded=%v/%s→%s", folded, from, phase), func(t *testing.T) {
+					checkMobileToolPhase(t, folded, from, phase)
+				})
+			}
+		}
+	}
+}
+
+func checkMobileToolPhase(t *testing.T, folded bool, from, phase string) {
+	a, sid, start := newMobileIndicatorTestApp(folded)
+	d := a.model.Details[sid]
+	d.Items = append(d.Items, domain.Item{ID: "first", TurnID: "t1", Order: 2, ActivityOrder: 2, Kind: "tool", Presentation: "files", Name: "读取文件", Final: true, Status: "completed"})
+	d.History.Last = 2
+	a.model.Details[sid] = d
+	a.Sync()
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
+			a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+		})
+	}, 394, 480)
+	defer tt.Close()
+	tt.SetScale(2)
+	tt.Frame()
+	tt.Advance(time.Second)
+	// Hydration folds a completed call regardless of the preference.
+	// Open the actual group before observing its next live phase.
+	timeline := a.toolTimeline(a.session())
+	wantOwner := conversationui.IndicatorOwnerFoldedTool
+	if !folded {
+		wantOwner = conversationui.IndicatorOwnerExpandedTool
+		timeline.Toggle(timeline.indicatorState.PrevOwner.Key)
+		a.Sync()
+		tt.Render()
+		tt.Advance(time.Second)
+	}
+	clockX := func() float32 {
+		if got := timeline.indicatorState.PrevOwner.Kind; got != wantOwner {
+			t.Fatalf("indicator owner %v, want %v", got, wantOwner)
+		}
+		r, ok := tt.Find("本轮计时，开始于 " + start.Local().Format("15:04:05"))
+		if !ok {
+			t.Fatalf("lost clock: %v", tt.Texts())
+		}
+		return r.X
+	}
+	advance := func(phase string) {
+		d.Items = append([]domain.Item(nil), d.Items...)
+		last := &d.Items[len(d.Items)-1]
+		last.Status, last.Final = "completed", true
+		if last.Presentation == "compaction" {
+			last.Name = "上下文已压缩"
+		}
+		if phase != "进行中" {
+			order := int64(len(d.Items) + 1)
+			next := domain.Item{ID: fmt.Sprint(order), TurnID: "t1", Order: order, ActivityOrder: order, Kind: "tool", Status: "running"}
+			switch phase {
+			case "正在思考":
+				next.Kind, next.Presentation = "activity", "reasoning"
+			case "正在执行命令":
+				next.Presentation, next.Name = "command", "go test"
+			case "正在执行工具":
+				next.Presentation, next.Name = "files", "读取文件"
+			case "正在压缩上下文":
+				next.Kind, next.Presentation, next.Name = "activity", "compaction", phase
+			}
+			d.Items = append(d.Items, next)
+		}
+		d.History = &domain.HistoryWindow{First: 1, Last: int64(len(d.Items))}
+		d.Sequence++
+		a.model.Details[sid] = d
+		a.Sync()
+		tt.Render()
+	}
+	if from != "进行中" {
+		advance(from)
+		for range 30 {
+			tt.Frame()
+		}
+		tt.Advance(time.Second)
+	}
+	before := clockX()
+	if !tt.HasText(from) || timeline.indicatorState.PrevLabel != from {
+		t.Fatalf("expected settled tool phase %q: %v", from, tt.Texts())
+	}
+	advance(phase)
+	fading := false
+	var xs []float32
+	for range 30 {
+		xs = append(xs, clockX())
+		if fade := timeline.phaseFade; fade != nil && fade.FromLabel == from && tt.HasText(from) && tt.HasText(phase) {
+			fading = true
+		}
+		if dots := detectMobileGreenDots2D(tt.Image(), 0, 120, 0, 400, 2); len(dots) != 1 {
+			t.Fatalf("expected one green dot, got %v", dots)
+		}
+		tt.Frame()
+	}
+	end := clockX()
+	if !fading || !tt.HasText(phase) || timeline.indicatorState.PrevLabel != phase || math.Abs(float64(xs[0]-before)) > 1 {
+		t.Fatalf("phase replacement fading=%v %v -> %v: %v, %v", fading, before, end, xs, tt.Texts())
+	}
+	mid := 0
+	for i, x := range xs {
+		if i > 0 && math.Abs(float64(x-xs[i-1])) > math.Abs(float64(end-before))*.5+0.5 {
+			t.Fatalf("tool caption jumped: %v", xs)
+		}
+		if x > min(before, end)+1 && x < max(before, end)-1 {
+			mid++
+		}
+	}
+	// All fixture captions use full-width Chinese glyphs. Equal
+	// widths should still fade, without moving the clock.
+	if len(from) != len(phase) && mid < 3 {
+		t.Fatalf("tool caption snapped: %v", xs)
 	}
 }

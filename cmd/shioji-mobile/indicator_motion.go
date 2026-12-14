@@ -40,8 +40,12 @@ func (t *mobileToolTimeline) advanceIndicatorHandoffs(now time.Time, reduce bool
 		}
 		t.requestFrame()
 	}
-	if live := t.lastLives[t.runningGroup]; live != nil && live.phaseFade != nil && live.phaseFade.Fraction(now, reduce) < 1 {
-		t.requestFrame()
+	if t.phaseFade != nil {
+		if t.phaseFade.Fraction(now, reduce) < 1 {
+			t.requestFrame()
+		} else {
+			t.phaseFade = nil
+		}
 	}
 }
 
@@ -150,6 +154,14 @@ func mobileIndicatorGlideTransformFunc(list *mobileTranscriptList, timeline *mob
 	if timeline != nil {
 		vp = timeline.viewport
 	}
+	var closing *mobileToolDisclosure
+	var remaining float32
+	if timeline != nil && timeline.handoff != nil && timeline.handoff.FromKind == conversationui.IndicatorOwnerExpandedTool {
+		if m := timeline.motions[timeline.handoff.Group]; m != nil && m.from == 1 && m.to == 0 && m.start.Equal(timeline.handoff.FadeAt) {
+			closing = m
+			remaining, _ = m.sample(ui.Current().Now())
+		}
+	}
 	return func(r ui.Rect) s.Transform {
 		scrollY := originScrollY
 		if list != nil {
@@ -160,6 +172,18 @@ func mobileIndicatorGlideTransformFunc(list *mobileTranscriptList, timeline *mob
 		xOff := float32(0)
 		if includeX {
 			xOff = originX
+		}
+		// The destination already moves with the outgoing group. Remove
+		// the first measured offset at the same rate as that group closes.
+		if closing != nil {
+			if closing.indicatorOffset == nil {
+				_, offset, ok := conversationui.IndicatorGlideOffset(originY, originScrollY, scrollY, 0, r.Y, vp.Y, vp.Y+vp.H, 0)
+				if !ok {
+					return s.Transform{}
+				}
+				closing.indicatorOffset = &offset
+			}
+			return s.Transform{Y: *closing.indicatorOffset * remaining}
 		}
 		dx, dy, valid := conversationui.IndicatorGlideOffset(originY, originScrollY, scrollY, xOff, r.Y, vp.Y, vp.Y+vp.H, u)
 		if !valid {

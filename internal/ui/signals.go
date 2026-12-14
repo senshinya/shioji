@@ -437,9 +437,13 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 	// phase changes. Disclosure and morph frames still own their layout.
 	if p := v.runningProgress; p != nil && v.runningGroup != "" &&
 		(entry.toolTitle && entry.group == v.runningGroup || entry.toolStatus && entry.toolParent == v.runningGroup) &&
-		entry.opacity == 1 && v.toolMotions[v.runningGroup] == nil && v.steerFooterTransition() == nil &&
+		entry.opacity == 1 && v.steerFooterTransition() == nil &&
 		v.toolStopTransition() == nil && v.historyExit == nil {
-		if morph, _ := v.activeToolGroupMorph(v.runningGroup); morph == nil {
+		morph, _ := v.activeToolGroupMorph(v.runningGroup)
+		// While an empty activity becomes an open group, the status
+		// owns the glide. Only the heading and detail rows morph.
+		if morph == nil && v.toolMotions[v.runningGroup] == nil ||
+			entry.toolStatus && morph != nil && morph.origin.wasLive && !v.Model.ToolDisclosure(v.runningGroup).Closed() {
 			writeStr(h, "live-tool")
 			writeStr(h, entry.key)
 			writeStr(h, p.turn)

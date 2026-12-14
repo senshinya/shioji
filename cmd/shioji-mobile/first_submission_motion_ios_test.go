@@ -120,7 +120,23 @@ func TestFirstSubmissionKeepsSweepThroughPromotion(t *testing.T) {
 		if got := a.toolTimeline(d.Session).liveSweepStart; !got.Equal(phase) {
 			t.Errorf("stage %d restarted sweep by %s", stage, got.Sub(phase))
 		}
-		tester.Advance(250 * time.Millisecond)
+		if stage == 2 {
+			clock := "本轮计时，开始于 " + d.Turns[0].StartedAt.Local().Format("15:04:05")
+			if !tester.HasText("正在准备会话") {
+				t.Fatalf("missing outgoing preparation caption: %v", tester.Texts())
+			}
+			tester.Frame()
+			before, ok := tester.Find(clock)
+			tester.Advance(250 * time.Millisecond)
+			mid, _ := tester.Find(clock)
+			tester.Advance(250 * time.Millisecond)
+			after, _ := tester.Find(clock)
+			if !ok || !(before.X > mid.X && mid.X > after.X) || !tester.HasText("进行中") {
+				t.Fatalf("preparation snapped into running: %v -> %v -> %v, %v", before, mid, after, tester.Texts())
+			}
+		} else {
+			tester.Advance(250 * time.Millisecond)
+		}
 	}
 }
 

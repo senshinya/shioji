@@ -226,11 +226,11 @@ func (s *mobileToolSweep) captionCrossDissolve(origin, target string, size, outA
 	}
 }
 
-func (s *mobileToolSweep) captionSized(title string, size float32, transition ui.ContentTransition) bool {
+func (s *mobileToolSweep) captionSized(title string, size float32, transition ui.ContentTransition) func() bool {
 	return s.captionSizedReactive(func() string { return title }, size, transition)
 }
 
-func (s *mobileToolSweep) captionSizedReactive(titleFn func() string, size float32, transition ui.ContentTransition) bool {
+func (s *mobileToolSweep) captionSizedReactive(titleFn func() string, size float32, transition ui.ContentTransition) func() bool {
 	c := ui.Current()
 	ink := palette().secondary
 	font := mobileStatusFont(size)
@@ -280,5 +280,5 @@ func (s *mobileToolSweep) captionSizedReactive(titleFn func() string, size float
 			inline.Style(slot.Transition)
 		}
 	})
-	return settled()
+	return settled
 }

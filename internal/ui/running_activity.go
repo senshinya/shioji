@@ -356,6 +356,10 @@ func (v *View) syncRunningGroup(rows []transcriptRow, detail domain.SessionDetai
 	if group != "" {
 		p.handoff = nil
 		p.label = activity.label
+		if prevOwner.Kind == conversationui.IndicatorOwnerCompaction {
+			// The handoff itself fades the outgoing compaction caption.
+			p.captionFilter.Current = activity.label
+		}
 		p.elapsed = activity.started
 		// Keep the thinking caption between calls until another activity
 		// takes over the unbroken tool group.

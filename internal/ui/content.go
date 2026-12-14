@@ -680,6 +680,9 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 			titleAnim := morphAnim
 			if liveStatus {
 				metaRow := n.Row().Key("reasoning-live-meta").Style(s.Height(20), s.Align(s.Baseline))
+				if glidingDown && fh.Glide.OriginX > 0 {
+					metaRow.Style(s.MarginStart(func() float32 { return fh.Glide.OriginX * (1 - n.EaseOut(fhGlideU())) }))
+				}
 				metaRow.Children(func() {
 					fromLabel := fh.FromLabel()
 					initU := n.Untrack(fhLabelU)
