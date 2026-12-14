@@ -1165,6 +1165,50 @@ func TestArtideckStageDefaultMinWidthMaximizeAndRestore(t *testing.T) {
 	}
 }
 
+func TestInspectorReopensAfterArtideckWithoutOvershoot(t *testing.T) {
+	m := layoutModel()
+	const winW, wantWidth = 1440, 326
+	m.InspectorWidth = wantWidth
+	m.WorkerMinor = protocol.ArtideckCardMinor
+	m.DeviceStates["local"] = &app.DeviceState{Connected: true, WorkerMinor: protocol.ArtideckCardMinor}
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, winW, 860)
+	v.Sync()
+	ui.Advance(time.Second)
+	v.openArtideckTarget("s", "document/spec", "document", "Spec", "/document/SPEC", "", false)
+	ui.Advance(time.Second)
+	if panel, ok := ui.Find("更改侧栏"); !ok || panel.W <= m.InspectorWidth {
+		t.Fatalf("expected wide Artideck stage, got %+v", panel)
+	}
+	if err := ui.Click("关闭更改侧栏"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
+	if err := ui.Click("更改"); err != nil {
+		t.Fatal(err)
+	}
+
+	var previous float32
+	var sawIntermediate bool
+	for frame := range 18 {
+		ui.Frame()
+		panel, ok := ui.Find("更改侧栏")
+		if !ok {
+			continue
+		}
+		// The column clips the panel at the window edge while opening.
+		visible := winW - panel.X
+		if visible > wantWidth+1 || visible < previous-1 {
+			t.Fatalf("frame %d: visible width went from %.1f to %.1f on the way to %d", frame, previous, visible, wantWidth)
+		}
+		sawIntermediate = sawIntermediate || (visible > 0 && visible < wantWidth)
+		previous = visible
+	}
+	if !sawIntermediate || previous != wantWidth {
+		t.Fatalf("expected animated opening to %d DIP, got %.1f", wantWidth, previous)
+	}
+}
+
 func TestArtideckStageAcceptanceCapture(t *testing.T) {
 	outDir := os.Getenv("SHIOJI_ARTIDECK_ACCEPTANCE_DIR")
 	if outDir == "" {

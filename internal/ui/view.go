@@ -1080,6 +1080,13 @@ func (v *View) sessionShell(t *n.Theme, sidebarWidthFn func() float32) {
 		}
 		return 0
 	}, motionAnimation(inspectorMorphDuration))
+	n.Watch(inspectorOpenFn, func(open, _ bool) {
+		// Reveal at the new tab's width. Interpolating from the previous
+		// tab's width at the same time can push the column past its target.
+		if open && openProgressAnim.Get() == 0 {
+			panelWidthAnim.Jump(targetPanelWFn())
+		}
+	})
 	n.Watch(canInspectFn, func(can, _ bool) {
 		if !can {
 			openProgressAnim.Jump(0)
