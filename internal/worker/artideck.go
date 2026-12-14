@@ -45,8 +45,9 @@ const (
 )
 
 var (
-	artideckSlugPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-	artideckIDPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
+	artideckSlugPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	artideckCLISlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	artideckIDPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 )
 
 type artideckServerInfo struct {
@@ -712,6 +713,22 @@ func (s *Server) artideckEnsureHub(in protocol.ArtideckHubInput) (protocol.Artid
 		artifactTyp, artifactSlug, ok = parseArtideckArtifactRef(artifactRef)
 		if !ok {
 			return protocol.ArtideckHubResult{}, errors.New("产物标识格式无效")
+		}
+		// Older clients passed a Hub URL's opaque ID as --artifact. Only
+		// resolve it through the owning project's .artifact-id files.
+		if !artideckCLISlugPattern.MatchString(artifactSlug) {
+			if projectDir == "" || !artideckIDPattern.MatchString(artifactSlug) {
+				return protocol.ArtideckHubResult{}, errors.New("产物标识格式无效")
+			}
+			root, err := os.OpenRoot(filepath.Join(projectDir, ".artideck", "artifacts"))
+			if err != nil {
+				return protocol.ArtideckHubResult{}, errors.New("无法读取当前项目的 Artideck 产物目录")
+			}
+			artifactSlug, _, ok = s.resolveArtideckArtifactCached(projectDir, root, artifactTyp, artifactSlug, "")
+			_ = root.Close()
+			if !ok || !artideckCLISlugPattern.MatchString(artifactSlug) {
+				return protocol.ArtideckHubResult{}, errors.New("当前项目中未找到该 Artideck 链接对应的产物")
+			}
 		}
 		artifactRef = artifactTyp + "/" + artifactSlug
 	}

@@ -1316,7 +1316,8 @@ func (v *View) tryOpenArtideckLink(dest string) bool {
 		v.openArtideckCloudTarget(sessionID, match, "")
 		return true
 	}
-	v.openArtideckTarget(sessionID, match.Kind+"/"+match.ArtifactID, match.Kind, match.Kind+"/"+match.ArtifactID, match.Path, match.Page, artideckPrefersWideStage(match.Kind))
+	// A Hub URL only identifies the viewer path, not the project's CLI slug.
+	v.openArtideckTarget(sessionID, "", match.Kind, match.Kind+"/"+match.ArtifactID, match.Path, match.Page, artideckPrefersWideStage(match.Kind))
 	return true
 }
 
@@ -2042,8 +2043,8 @@ func (v *View) artideckCardSlot(t *n.Theme, sessionID, slotKey string, lk app.Ar
 			_ = n.Untrack(frameMemo.Get)
 
 			defaultWide := artideckPrefersWideStage(lk.Kind)
-			artifactRef := lk.Kind + "/" + lk.ArtifactID
-			if meta != nil && meta.Artifact != "" {
+			var artifactRef string
+			if meta != nil {
 				artifactRef = meta.Artifact
 			}
 			openCard := func() {

@@ -87,6 +87,10 @@ case "$1" in
     echo '{"schema":"ryugi.cli/v1","command":"doctor","data":{"checks":[{"component":"agy","status":"ok"},{"component":"agy hook","status":"ok"},{"component":"codex","status":"attention"},{"component":"codex hook","status":"ok"},{"component":"claude-code hook","status":"ok"}]}}'
     ;;
   start)
+    case " $* " in
+      *" --artifact artboard/demo-board "*) ;;
+      *) echo "unexpected --artifact" >&2; exit 1 ;;
+    esac
     echo "Server: RUNNING · reused"
     echo "Open: http://127.0.0.1:%d/artboard/ABC123?key=secret-key-xyz"
     ;;
@@ -169,6 +173,14 @@ esac
 	}
 	if hub.Port != hubPort || hub.Key != "secret-key-xyz" || hub.Path != "/artboard/ABC123" || hub.ArtifactID != "ABC123" {
 		t.Fatalf("unexpected hub result: %+v", hub)
+	}
+	// Older desktop clients sent the opaque viewer ID as the project slug.
+	legacy, err := srv.artideckEnsureHub(protocol.ArtideckHubInput{WorkspaceID: ws.ID, Artifact: "artboard/ABC123"})
+	if err != nil || legacy.Path != hub.Path {
+		t.Fatalf("resolving legacy link failed: path=%q err=%v", legacy.Path, err)
+	}
+	if _, err := srv.artideckEnsureHub(protocol.ArtideckHubInput{WorkspaceID: ws.ID, Artifact: "artboard/UNKNOWN_ID"}); err == nil || strings.Contains(err.Error(), "unexpected --artifact") {
+		t.Fatalf("unknown ID should be rejected before invoking the CLI: %v", err)
 	}
 
 	// 4. PreviewOpen rejects non-loopback URLs and invalid IDs, and accepts localhost.

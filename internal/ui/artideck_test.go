@@ -217,6 +217,22 @@ func TestWelcomeStep3ArtideckSkipAndInstallFlow(t *testing.T) {
 	}
 }
 
+func TestArtideckDirectLinkKeepsIDInPathOnly(t *testing.T) {
+	m := layoutModel()
+	m.DeviceStates["local"] = &app.DeviceState{Connected: true, WorkerMinor: protocol.ArtideckMinor}
+	c := app.NewController("")
+	v := New(m, c, "")
+	for _, path := range []string{"/artboard/M4lTUDhjcxSZV02vhxRfE", "/verify/abc123", "/document/Ab_c-D"} {
+		if !v.tryOpenArtideckLink("http://127.0.0.1:27319" + path + "?key=secret&page=verify") {
+			t.Fatalf("did not handle %s", path)
+		}
+		in := welcomeJob(t, c, "$artideck.open").Input.(app.ArtideckOpenInput)
+		if in.Artifact != "" || in.Path != path || in.Page != "verify" || in.SessionID != m.SessionID {
+			t.Fatalf("link ID must stay in the viewer path: %+v", in)
+		}
+	}
+}
+
 func TestArtideckInlineCardAndInspectorStageMode(t *testing.T) {
 	m := layoutModel()
 	m.WorkerMinor = protocol.ArtideckMinor
@@ -302,6 +318,9 @@ func TestArtideckInlineCardAndInspectorStageMode(t *testing.T) {
 		t.Fatalf("expected inspector open in default Stage Mode (not full-cover maximized), got open=%v stageOpen=%v wide=%v", m.Inspectors[m.SessionID], v.artideckStageOpen(m.SessionID), v.inspectorWide)
 	}
 	openJob := welcomeJob(t, c, "$artideck.open")
+	if in := openJob.Input.(app.ArtideckOpenInput); in.Artifact != "artboard/shioji-artideck-integration" || in.Path != "/artboard/3VZr10mi5ZVmvEYYT4ABC" {
+		t.Fatalf("loaded card must keep its project slug and viewer path: %+v", in)
+	}
 	resBody, _ := json.Marshal(app.ArtideckOpenResult{
 		ConnectionID: "local",
 		ProxyURL:     "http://127.0.0.1:54312/artboard/3VZr10mi5ZVmvEYYT4ABC",
@@ -849,7 +868,7 @@ func TestArtideckCardContextMenuOpensInSystemBrowser(t *testing.T) {
 	}
 	openJob := welcomeJob(t, c, "$artideck.open")
 	in, ok := openJob.Input.(app.ArtideckOpenInput)
-	if !ok || in.Path != "/artboard/BOARD1" || in.Page != "p2" {
+	if !ok || in.Artifact != "" || in.Path != "/artboard/BOARD1" || in.Page != "p2" {
 		t.Fatalf("unexpected $artideck.open input: %+v", openJob.Input)
 	}
 	proxyURL := "http://127.0.0.1:52123/_shioji_auth?t=tok&next=%2Fartboard%2FBOARD1%3Fpage%3Dp2"
