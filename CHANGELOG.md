@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+## [0.22.3] - 2026-12-14
+
+[源码](https://github.com/senshinya/shioji/tree/v0.22.3) · [与上一正式版 v0.22.2 比较](https://github.com/senshinya/shioji/compare/v0.22.2...v0.22.3)
+
+### Fixed
+
+- 修复 iPhone、iPad 和 Android 收到发送回执时消息气泡可能再次飞入的问题。「正在发送」或「正在准备会话」切换到「进行中」时，文字和计时平滑衔接。
+- 修复移动端工具组在「进行中」「正在思考」「正在执行命令」「正在执行工具」和「正在压缩上下文」之间切换时文字突变、计时跳动的问题。展开和折叠状态都支持双向过渡。
+- 修复 macOS 和移动端同时收到正文与下一项活动时，运行指示器可能短暂消失、重复显示或越过目标位置再折返的问题。
+- 修复移动端向上翻阅长会话时偶尔无法继续加载历史消息，以及旧消息加载后滚动位置回跳的问题。
+
+GitHub Release 提供已签名并公证的 Apple Silicon macOS 安装包。已安装用户可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone 和 iPad 通过 TestFlight 内部测试分发，构建号为 95。Android 本次仅提供源码。本版无需更新执行服务，沿用协议 2.75 和 schema 19。
+
 ## [0.22.2] - 2026-12-13
 
 [源码](https://github.com/senshinya/shioji/tree/v0.22.2) · [与上一正式版 v0.22.1 比较](https://github.com/senshinya/shioji/compare/v0.22.1...v0.22.2)
