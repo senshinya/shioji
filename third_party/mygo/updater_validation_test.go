@@ -418,19 +418,49 @@ func TestNativeUpdateHelperAtomicSwapAndRetainedCleanup(t *testing.T) {
 	updateHelperExeOverride = testExe
 	defer func() { updateHelperExeOverride = prevOverride }()
 
-	Updater.SetValidator(func(context.Context, string, string) error { return nil })
-	defer Updater.SetValidator(nil)
+	// An earlier download is still waiting for this same GUI to exit.
+	earlierWork := filepath.Join(root, "earlier")
+	earlierDir := filepath.Join(earlierWork, "app")
+	if err := os.MkdirAll(filepath.Join(earlierDir, "Shioji.app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageBundle(earlierWork, earlierDir, target, "1.9.0"); err != nil {
+		t.Fatal(err)
+	}
+	earlier := pendingUpdate.Load()
+	defer func() {
+		if p := pendingUpdate.Swap(nil); p != nil {
+			_ = p.helper.Process.Kill()
+		}
+	}()
+
 	get := func(context.Context, string) (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(archive.Bytes())), nil
 	}
-	if err := installUpdate(context.Background(), get, m, base64.StdEncoding.EncodeToString(pub), "1.0.0", target, nil); err != nil {
+	install := func() error {
+		return installUpdate(context.Background(), get, m, base64.StdEncoding.EncodeToString(pub), "1.0.0", target, nil)
+	}
+	rejected := errors.New("invalid candidate")
+	Updater.SetValidator(func(context.Context, string, string) error { return rejected })
+	defer Updater.SetValidator(nil)
+	if err := install(); !errors.Is(err, rejected) || pendingUpdate.Load() != earlier {
+		t.Fatal("failed validation displaced the earlier update", err)
+	}
+	if _, err := os.Stat(earlier.bundle); err != nil {
+		t.Fatal(err)
+	}
+
+	Updater.SetValidator(func(context.Context, string, string) error { return nil })
+	if err := install(); err != nil {
 		t.Fatal(err)
 	}
 	staged := pendingUpdate.Load()
-	if staged == nil {
-		t.Fatal("valid update was not staged")
+	if staged == nil || staged == earlier || earlier.helper.ProcessState == nil {
+		t.Fatal("new update did not replace the earlier helper")
 	}
-	defer func() { staged.helper.Process.Kill(); pendingUpdate.Store(nil) }()
+	if _, err := os.Stat(earlier.work); !os.IsNotExist(err) {
+		t.Fatal("superseded staging directory was not removed", err)
+	}
 
 	// Confirm staging happened in Cache, not alongside target.
 	if filepath.Dir(staged.work) == root {

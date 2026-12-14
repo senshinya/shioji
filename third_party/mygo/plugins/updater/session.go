@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 
@@ -49,6 +50,7 @@ type session struct {
 	// offering is set while the window offers an update and waits for the
 	// user's answer.
 	offering bool
+	answered bool // the current prompt already has a response
 }
 
 func newSession(u *updater, t *text, user bool) *session {
@@ -88,10 +90,11 @@ func (s *session) Done() <-chan struct{} { return s.ctx.Done() }
 func (s *session) set(v view) {
 	s.mu.Lock()
 	v.Prompt = s.view.Prompt
-	if !slices.Equal(v.Buttons, s.view.Buttons) {
+	if s.answered || !slices.Equal(v.Buttons, s.view.Buttons) {
 		v.Prompt++
 	}
 	s.view = v
+	s.answered = false
 	close(s.changed)
 	s.changed = make(chan struct{})
 	win := s.win
@@ -217,6 +220,18 @@ func (s *session) promote() {
 func (s *session) recheck() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if runtime.GOOS == "darwin" && s.canRespond(actionRelaunch) {
+		// Consume the prompt just like a button so a late click cannot
+		// relaunch the old version or answer the next offer.
+		select {
+		case s.responses <- response{action: actionRecheck}:
+			s.answered = true
+			s.user = true
+			return true
+		default:
+			return false
+		}
+	}
 	if !s.offering {
 		return false
 	}
@@ -256,15 +271,20 @@ func (s *session) wait() response {
 	}
 }
 
+// canRespond reports whether the current prompt accepts a. s.mu is held.
+func (s *session) canRespond(a action) bool {
+	return !s.answered && slices.ContainsFunc(s.view.Buttons, func(b button) bool {
+		return b.Action == a && !b.Disabled
+	})
+}
+
 // Respond takes the user's response to the prompt of a view. Only one
 // response to a prompt counts, and only with one of its buttons.
 func (s *session) Respond(prompt int, a action, automaticDownloads bool) {
 	s.mu.Lock()
-	ok := prompt == s.view.Prompt && slices.ContainsFunc(s.view.Buttons, func(b button) bool {
-		return b.Action == a && !b.Disabled
-	})
+	ok := prompt == s.view.Prompt && s.canRespond(a)
 	if ok {
-		s.view.Prompt++
+		s.answered = true
 	}
 	s.mu.Unlock()
 	switch {
@@ -308,6 +328,7 @@ const (
 	actionInstall  = frontend.Install
 	actionRelaunch = frontend.Relaunch
 	actionClose    = frontend.Close
+	actionRecheck  = action("recheck")
 )
 
 type response struct {
@@ -379,8 +400,8 @@ func (t *text) installingView() view {
 	return view{Title: t.Installing, Bar: true, Progress: -1, Buttons: t.cancel(true)}
 }
 
-func (t *text) readyView(r *release) view {
-	return view{
+func (t *text) readyView(r *release) *view {
+	return &view{
 		Title:   t.Ready,
 		Message: fmt.Sprintf(t.ReadyMessage, mygo.App.Name(), r.version),
 		Buttons: []button{

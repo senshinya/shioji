@@ -82,9 +82,10 @@ func OpenAppUpdate(model *app.Model, session updater.Session) {
 				case <-session.Done():
 					return
 				case <-changed:
-					snap, changed = session.Current()
+					next, ch := session.Current()
+					changed = ch
 					win.Update(func() {
-						w.applySnapshot(snap)
+						w.applySnapshot(next)
 					})
 				}
 			}

@@ -273,8 +273,10 @@ intermediate uninstall window, unregisters the displaced bundle with
 `lsregister -u`, refreshes the updated bundle with `lsregister -f` before
 relaunching via `/usr/bin/open` (without `-n`, preserving the Dock tile), and
 cleans up the staging directory. This avoids corrupting macOS Local Network
-privacy (`nehelper` UUID cache) across app upgrades. Covered by
-`updater_validation_test.go`.
+privacy (`nehelper` UUID cache) across app upgrades. Manual checks refresh
+the feed even with a pending relaunch. Only a newer, verified download
+replaces the staged bundle and its helper. Covered by
+`updater_validation_test.go` and `plugins/updater/staged_darwin_test.go`.
 
 `ui/svg.go`: `drawSVG` proportionally clamps oversized SVG rasterization to
 4096 px per side and maps `OpImage.Src` into the clamped texture instead of

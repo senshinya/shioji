@@ -38,6 +38,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -213,7 +214,8 @@ func LastCheck() time.Time {
 
 // AvailableVersion reports the newer version found by the last check, or "".
 // It is empty before checking, after a failed check, and for a skipped version.
-// A downloaded update keeps its version until the app relaunches.
+// On macOS a staged update remains available if a check fails or finds
+// nothing newer.
 func AvailableVersion() string {
 	u := used()
 	u.mu.Lock()
@@ -525,7 +527,7 @@ func (u *updater) checked(err error, version string, user bool) {
 	if err != nil {
 		u.failed = now()
 		u.mu.Unlock()
-		u.update(func(*state) { u.available = "" })
+		u.update(func(*state) { u.available = version })
 		return
 	}
 	u.failed = time.Time{}
@@ -592,12 +594,31 @@ func (u *updater) run(s *session) {
 		s.wait()
 		return
 	}
+	for s.ctx.Err() == nil {
+		ready := u.checkAndInstall(s)
+		if ready == nil || s.ctx.Err() != nil {
+			return
+		}
+		s.set(*ready)
+		s.show()
+		switch s.wait().action {
+		case actionRecheck:
+			continue
+		case actionRelaunch:
+			relaunch()
+		}
+		return
+	}
+}
+
+// checkAndInstall returns the relaunch prompt, if any.
+func (u *updater) checkAndInstall(s *session) *view {
+	t := s.t
 	u.mu.Lock()
 	installed := u.installed
 	u.mu.Unlock()
-	if installed != nil {
-		u.offerRelaunch(s, installed)
-		return
+	if installed != nil && runtime.GOOS != "darwin" {
+		return t.readyView(installed)
 	}
 
 	s.set(t.checkingView())
@@ -606,7 +627,17 @@ func (u *updater) run(s *session) {
 	}
 	r, err := check(s.ctx)
 	if s.ctx.Err() != nil {
-		return // canceled
+		return nil // canceled
+	}
+	// On macOS Install stages the bundle until exit. A later Install can
+	// replace it, but only a strictly newer release should be offered.
+	if installed != nil && (err != nil || r == nil || update.Compare(r.version, installed.version) <= 0) {
+		u.checked(err, installed.version, s.User())
+		ready := t.readyView(installed)
+		if err != nil {
+			ready.Detail = t.CheckError
+		}
+		return ready
 	}
 	version := ""
 	if err == nil && r != nil {
@@ -619,13 +650,13 @@ func (u *updater) run(s *session) {
 			s.set(t.errorView(t.CheckError, u.detail(err)))
 			s.wait()
 		}
-		return
+		return nil
 	case r == nil:
 		if s.User() {
 			s.set(t.upToDateView())
 			s.wait()
 		}
-		return
+		return nil
 	}
 
 	u.mu.Lock()
@@ -634,22 +665,21 @@ func (u *updater) run(s *session) {
 	u.mu.Unlock()
 	if !s.User() {
 		if skipped {
-			return
+			return nil
 		}
 		if automatic {
-			u.install(s, r)
-			return
+			return u.install(s, r)
 		}
 	}
-	u.offerRelease(s, r, automatic)
+	return u.offerRelease(s, r, automatic)
 }
 
-func (u *updater) offerRelease(s *session, r *release, automatic bool) {
+func (u *updater) offerRelease(s *session, r *release, automatic bool) *view {
 	var resp response
 	for {
 		r, resp = u.offer(s, r, automatic)
 		if resp.action == actionClose {
-			return
+			return nil
 		}
 		automatic = resp.automaticDownloads
 		if err := u.update(func(st *state) {
@@ -661,7 +691,7 @@ func (u *updater) offerRelease(s *session, r *release, automatic bool) {
 		}); err != nil {
 			s.set(s.t.errorView(s.t.SaveError, u.detail(err)))
 			if s.wait().action == actionClose {
-				return
+				return nil
 			}
 			continue
 		}
@@ -670,11 +700,11 @@ func (u *updater) offerRelease(s *session, r *release, automatic bool) {
 			s.set(s.t.checkingView())
 			r = u.recheck(s, r)
 			if s.ctx.Err() != nil {
-				return // canceled
+				return nil // canceled
 			}
-			u.install(s, r)
+			return u.install(s, r)
 		}
-		return
+		return nil
 	}
 }
 
@@ -720,10 +750,9 @@ func (u *updater) recheck(s *session, r *release) *release {
 	return r
 }
 
-// install downloads and installs r, showing its progress when the window
-// shows, then offers to relaunch: when the window shows, or for an update
-// installed in the background, when OfferRelaunch asks.
-func (u *updater) install(s *session, r *release) {
+// install downloads and installs r. It returns a relaunch prompt if
+// the window is visible or background installs should offer to relaunch.
+func (u *updater) install(s *session, r *release) *view {
 	t := s.t
 	s.set(t.downloadingView(0, 0))
 	err := r.install(s.ctx, func(downloaded, total int64) {
@@ -733,16 +762,13 @@ func (u *updater) install(s *session, r *release) {
 			s.set(t.installingView())
 		}
 	})
-	if s.ctx.Err() != nil {
-		return // canceled
-	}
 	if err != nil {
-		if s.User() || s.isShown() {
+		if s.ctx.Err() == nil && (s.User() || s.isShown()) {
 			s.set(t.errorView(t.InstallError, u.detail(err)))
 			s.show()
 			s.wait()
 		}
-		return
+		return nil
 	}
 	u.mu.Lock()
 	u.installed = r
@@ -750,14 +776,7 @@ func (u *updater) install(s *session, r *release) {
 	u.mu.Unlock()
 	call(installs)
 	if s.User() || s.isShown() || u.opts.OfferRelaunch {
-		u.offerRelaunch(s, r)
+		return t.readyView(r)
 	}
-}
-
-func (u *updater) offerRelaunch(s *session, r *release) {
-	s.set(s.t.readyView(r))
-	s.show()
-	if s.wait().action == actionRelaunch {
-		relaunch()
-	}
+	return nil
 }
