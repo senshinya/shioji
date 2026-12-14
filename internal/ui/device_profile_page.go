@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -32,7 +33,7 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 	nameSig := v.stringSignal(pageKey+":name", &p.draft.Name)
 
 	title := "新增 Profile"
-	if p.info.ID != "" {
+	if p.info.ID != "" && p.draft.Mode != domain.AgentProfileSystem {
 		title = p.info.Name
 	}
 	isBusy := func() bool {
@@ -137,6 +138,12 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 				cannotSubmit := disabled || p.working || active && (!waiting || op.status.Challenge.URL == "")
 				triggerSubmit := func() {
 					if cannotSubmit {
+						return
+					}
+					if p.draft.Mode == domain.AgentProfileSystem && p.info.ID == "" && p.systemProbeError != "" {
+						p.systemProbeID = ""
+						v.probeDeviceSystemProfile(key, curState, p, p.draft.HarnessID)
+						bumpProfile()
 						return
 					}
 					if waiting {
@@ -247,9 +254,6 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 								}, configurationSegmented, disabled || busy)
 							})
 						} else {
-							if !systemMode {
-								n.Box().Key("access-gap").Style(s.Height(configurationSubpageHeaderGap), s.NoShrink(true))
-							}
 							deviceProfileRow("接入方式", func() {
 								if locked || len(agent.ProfileModes) <= 1 {
 									deviceProfileValue(profileModeLabel(p.draft.Mode))
@@ -296,8 +300,13 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 					keyOnly = agent.Installation != nil && agent.Installation.APIKeyOnly && !systemMode
 					if systemMode && !locked && curState.Connected {
 						v.probeDeviceSystemProfile(key, curState, p, p.draft.HarnessID)
+						cannotSubmit = cannotSubmit || p.systemProbing
 					}
-					if !models {
+					managed := custom || p.autoInstallRuntime(e)
+					runtimeRow := managed || systemMode
+					missing := p.needsRuntime(e)
+					needsInstall := managed && missing
+					if !models || repair {
 						n.Column().Key("profile-access:" + p.draft.HarnessID).Style(s.Width(s.Fill)).Children(func() {
 							modeIndex := slices.Index(agent.ProfileModes, p.draft.Mode)
 							if modeIndex < 0 {
@@ -315,9 +324,7 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 								}
 							}
 							configurationTabPanel(func() (string, int) { return modeID, modeIndex }, configurationPanelFit, func(string) {
-								if systemMode {
-									v.profileSystemDetectionStatus(curTheme, p, agent, curState.Connected)
-								} else if api {
+								if !repair && api {
 									if custom {
 										v.customProfileFields(curTheme, curState, e, p, disabled || busy, triggerSubmit)
 									} else if keyOnly {
@@ -325,16 +332,30 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 									} else {
 										v.agentAPIFields("profile-auth:"+key, deviceProfileRow, &p.auth, disabled || busy, triggerSubmit)
 									}
-								} else {
+								} else if !repair && !systemMode {
+									authAgent := agent
 									if p.info.ID != "" {
-										agent = p.info
+										authAgent = p.info
 									}
-									v.profileAuthorizationMethod(curTheme, key, p, agent, disabled || busy)
-									if !busy && p.info.ID == "" && len(profileSignInMethods(agent)) != 0 {
+									v.profileAuthorizationMethod(curTheme, key, p, authAgent, disabled || busy)
+									if !runtimeRow && !busy && p.info.ID == "" && len(profileSignInMethods(agent)) != 0 {
 										configurationFormControlBlock(configurationProfileForm, func() {
 											n.Text("将在浏览器中打开授权页。").Style(s.Padding(4, configurationFieldInset, 0, configurationFieldInset), s.FontSize(configurationValueSize), s.FixedLineHeight(configurationTextLine), s.TextColor(s.Palette.TextMuted))
 										})
 									}
+								}
+								if runtimeRow {
+									runtimeAgent := agent
+									if custom {
+										runtimeAgent.Name = customRuntimeName(p.draft.HarnessID)
+										for _, provider := range e.catalog {
+											if provider.ID == p.draft.HarnessID {
+												runtimeAgent.Icon = provider.Icon
+												break
+											}
+										}
+									}
+									profileRuntimeRow(curTheme, p, runtimeAgent, device, op, missing, curState.Connected)
 								}
 								v.profileSignInStatus(curTheme, p, op, disabled, curState.Connected)
 							}, false)
@@ -349,17 +370,34 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 							label = "正在安装…"
 						}
 					}
-					if domain.IsCustomAgent(p.draft.HarnessID) && !busy && !models && p.needsRuntime(e) {
-						label = "安装并连接"
-					}
-					if !api && !systemMode && !busy && !models && p.autoInstallRuntime(e) && p.needsRuntime(e) {
+					installAction := needsInstall && !busy && !models && !repair && !(systemMode && p.systemProbing)
+					if installAction {
 						label = "安装并登录"
+						if api {
+							label = "安装并连接"
+						}
+						if op != nil && op.status.Phase == domain.SignInFailed {
+							label = "重试安装"
+						}
+						if systemMode && p.systemProbe != nil && p.systemProbe.Installation != nil && p.systemProbe.Installation.CanRepair && p.info.ID == "" {
+							label = "安装运行环境"
+						}
+					}
+					if active && !waiting && p.installRequested && (op.status.Setup == nil || op.status.Setup.Phase == "downloading") {
+						label = "正在安装…"
+					}
+					if systemMode && p.systemProbing {
+						label = "正在检测…"
+					}
+					if systemMode && !locked && p.systemProbeError != "" {
+						label = "重新检测"
+						installAction = false
 					}
 					if keyOnly && label == "创建并连接" {
 						label = "连接"
 					}
 					n.Row().Key("actions").Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Padding(16, 0, 0, 0)).Children(func() {
-						if p.info.ID != "" && p.info.Profile != nil && curState.WorkerMinor >= protocol.ProfileDeleteMinor {
+						if p.info.ID != "" && p.info.Profile != nil && p.request.ID == "" && curState.WorkerMinor >= protocol.ProfileDeleteMinor {
 							if p.confirmDelete {
 								configurationAction("确认删除").Style(s.MarginStart(-configurationHoverInset), s.TextColor(s.Palette.Danger)).Label("确认删除 Profile").Disabled(disabled || busy).OnClick(func() {
 									v.deleteDeviceProfile(key, curState, e, p.info, p)
@@ -417,7 +455,13 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 						}
 						primary := controlFeedback(n.ButtonBase().Key("primary"), configurationFieldRadius, true).
 							Style(s.Height(configurationControlHeight), s.Padding(0, 12, 0, 12), s.Radius(configurationFieldRadius), s.Background(fill), s.TextColor(ink), s.FontSize(configurationValueSize)).Label(label).Disabled(cannotSubmit)
-						primary.Children(func() { n.Text(label).Style(s.FontSize(configurationValueSize), s.FontWeight(500)) })
+						primary.Children(func() {
+							if installAction {
+								inlineIconText(profileDownloadIcon, label, n.Font{Family: curTheme.Font, Size: configurationValueSize, Weight: 500}, 14, 6, ink)
+							} else {
+								n.Text(label).Style(s.FontSize(configurationValueSize), s.FontWeight(500))
+							}
+						})
 						primary.OnClick(triggerSubmit)
 					})
 				})
@@ -459,67 +503,122 @@ func (v *View) profileAuthorizationMethod(t *n.Theme, key string, p *deviceProfi
 	})
 }
 
-func (v *View) profileSystemDetectionStatus(t *n.Theme, p *deviceProfileEditor, agent domain.HarnessInfo, connected bool) {
-	configurationFormControlBlock(configurationProfileForm, func() {
-		n.Column().Style(s.Width(s.Fill), s.Padding(10, 12), s.Radius(8), s.Background(s.Palette.Surface), s.Gap(4), s.Margin(8, 0, 0, 0)).Children(func() {
-			if !connected {
-				n.Text("设备未连接，连接后可检测本机系统配置。").Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
-				return
+var profileDownloadIcon = svg("M10 3v10M6 9l4 4 4-4M3 13v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3")
+
+func profileRuntimeRow(t *n.Theme, p *deviceProfileEditor, agent domain.HarnessInfo, device string, op *agentSignInUI, missing, connected bool) {
+	name, icon := agent.Name, agent.Icon
+	system := p.draft.Mode == domain.AgentProfileSystem
+	probe := agent
+	if system && p.systemProbe != nil {
+		probe = *p.systemProbe
+	}
+	label, hint := "已安装", "将在浏览器中打开授权页。"
+	color := s.Palette.Success
+	progress := -1.0
+	if p.draft.Mode == domain.AgentProfileAPI {
+		hint = "将使用此运行环境验证 API 连接。"
+	}
+	if system {
+		hint = "将使用 " + device + " 的系统配置登录。"
+	}
+	if missing {
+		color = s.Palette.TextMuted
+		label = "未安装"
+		hint = "安装到 " + device + " 的 Shioji 目录。\n"
+		switch p.draft.Mode {
+		case domain.AgentProfileSystem:
+			hint += "登录时沿用系统配置。"
+		case domain.AgentProfileAPI:
+			hint += "安装后验证 API 连接。"
+		default:
+			hint += "使用独立的账号配置。"
+		}
+	}
+	switch {
+	case !connected:
+		label, hint, color = "待检测", "设备未连接。", s.Palette.TextMuted
+	case system && p.systemProbing:
+		label, hint, color = "正在检测…", "正在检查系统配置。", s.Palette.TextMuted
+	case system && p.systemProbeError != "":
+		label, hint, color = "检测失败", p.systemProbeError, s.Palette.Danger
+	case op != nil && op.status.Phase == domain.SignInWaiting:
+		label, hint, color = "已安装", "请在浏览器中完成授权。", s.Palette.Success
+		if op.status.Challenge.ManualCode {
+			hint = "在浏览器完成授权后，请粘贴授权码。"
+		}
+		if p.draft.Mode == domain.AgentProfileAPI {
+			hint = "正在验证 API 连接…"
+		}
+	case op != nil && op.status.Phase == domain.SignInStarting:
+		setup := op.status.Setup
+		if setup != nil && setup.Phase == "verifying" {
+			label, color = "已安装", s.Palette.Success
+			hint = "正在检查运行环境…"
+			if p.draft.Mode == domain.AgentProfileAPI {
+				hint = "正在验证 API 连接…"
 			}
-			if p.systemProbing {
-				n.Text("正在检测本机系统配置…").Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
-				return
-			}
-			if p.systemProbeError != "" {
-				n.Text("未能检测本机系统配置："+p.systemProbeError).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
-				return
-			}
-			probe := agent
-			if p.systemProbe != nil {
-				probe = *p.systemProbe
-			}
-			ready := probe.State == domain.RuntimeReady || accountAuthenticated(probe.Account)
-			heading := "已检测到本机系统配置"
-			dotColor := s.Palette.Success
-			if !ready {
-				dotColor = s.Palette.TextMuted
-				if probe.Installation != nil && probe.Installation.Issue == domain.RuntimeMissing {
-					heading = "尚未安装运行环境"
-				} else {
-					heading = "检测到本机 CLI，尚未登录"
+		} else if p.installRequested || setup != nil && setup.Phase == "downloading" {
+			label, hint, color = "正在安装…", "正在准备运行环境…", s.Palette.TextMuted
+			if setup != nil && setup.Phase == "downloading" {
+				hint = "正在下载到 " + device + "…"
+				if setup.Total > 0 {
+					progress = min(1, float64(setup.Downloaded)/float64(setup.Total))
+					label = fmt.Sprintf("%.0f%%", progress*100)
+					if progress == 1 {
+						hint = "正在校验安装文件…"
+					}
 				}
 			}
-			headingFont := n.Font{Family: t.Font, Size: 13, Weight: 500}
+		}
+	case op != nil && p.installRequested && missing && op.status.Phase == domain.SignInFailed:
+		label, hint, color = "安装失败", op.status.Message, s.Palette.Danger
+		if p.auth.apiCredential != "" {
+			hint = strings.ReplaceAll(hint, p.auth.apiCredential, "••••")
+		}
+		if hint == "" {
+			hint = "请检查设备网络后重试。"
+		}
+	case op != nil && p.installRequested && missing && op.status.Phase == domain.SignInCanceled:
+		label, hint = "已取消", "已停止安装，填写的内容已保留。"
+	case system && !missing && (probe.State == domain.RuntimeReady || accountAuthenticated(probe.Account)):
+		label, hint = "已登录", "已检测到本机系统配置"
+	case system && missing && (probe.Installation == nil || !probe.Installation.AutoInstall):
+		hint = "请在所属设备检查运行环境。"
+	case system && missing && probe.Installation != nil && probe.Installation.CanRepair:
+		label, hint = "缺少依赖", "安装到 "+device+" 的 Shioji 目录，保留已登录的账号。"
+	}
+	configurationFormRow("运行环境", configurationProfileForm, func() {
+		n.Column().Label("运行环境状态").Style(s.Width(s.Fill), s.MinHeight(82), s.Padding(10, 12), s.Radius(8), s.Background(s.Palette.Surface), s.Gap(6)).Children(func() {
 			n.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Baseline)).Children(func() {
-				statusDotSize(heading, headingFont, dotColor, 6, false)
-				n.Text(heading).Style(s.FontSize(headingFont.Size), s.FontWeight(s.Weight(headingFont.Weight)), s.FixedLineHeight(18), s.Grow(1), s.MinWidth(0))
-				systemProfileBadge(domain.HarnessInfo{ID: agent.ID})
+				inlineIconText(harnessIcon(domain.HarnessDescriptor{Icon: icon}), name, n.Font{Family: t.Font, Size: 13, Weight: 500}, 16, 7, s.Palette.Text)
+				n.Spacer().Style(s.Grow(1))
+				if progress < 0 {
+					statusDotSize(label, n.Font{Family: t.Font, Size: 12}, color, 6, false)
+				}
+				n.Text(label).Style(s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
 			})
-			var meta []string
-			if probe.Account != nil {
-				if probe.Account.Identity != "" {
-					meta = append(meta, probe.Account.Identity)
-				} else if probe.Account.Label != "" {
-					meta = append(meta, probe.Account.Label)
+			if progress >= 0 {
+				n.ProgressBar(progress).Style(s.Width(s.Fill), s.Height(4))
+			}
+			n.Text(hint).Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
+			if system && !missing && accountAuthenticated(probe.Account) {
+				meta := probe.Account.Identity
+				if meta == "" {
+					meta = probe.Account.Label
 				}
 				if probe.Account.Subscription != "" {
-					meta = append(meta, probe.Account.Subscription)
+					meta = strings.Trim(meta+" · "+probe.Account.Subscription, " ·")
+				}
+				if meta != "" {
+					n.Text(meta).Style(s.FontSize(12), s.FixedLineHeight(18), s.SingleLine(true)).TooltipTruncated()
 				}
 			}
-			if len(meta) > 0 {
-				n.Text(strings.Join(meta, " · ")).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.Text))
-			}
-			hint := "直接使用本机原生目录与账号，无需填写名称；添加后可随时移除，且不会删除本机原生配置。"
-			if !ready {
-				hint = "添加后将打开常规配置页完成登录或运行环境准备，不会改动本机已有其他 Profile。"
-			}
-			n.Text(hint).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
 		})
-	})
+	}, true)
 }
 
 func deviceProfileAction(p *deviceProfileEditor, op *agentSignInUI) string {
-	if p.draft.Mode == domain.AgentProfileSystem {
+	if p.draft.Mode == domain.AgentProfileSystem && p.info.ID == "" {
 		if p.working {
 			return "正在添加…"
 		}
@@ -581,6 +680,7 @@ func (v *View) profileSignInStatus(t *n.Theme, p *deviceProfileEditor, op *agent
 			}
 			hint = "Profile 已接入，可重试读取模型。"
 		}
+	case op != nil && p.installRequested && p.info.Installation != nil && p.info.Installation.Issue == domain.RuntimeMissing && (op.status.Phase == domain.SignInFailed || op.status.Phase == domain.SignInCanceled):
 	case op != nil:
 		message = op.status.Message
 		switch op.status.Phase {
@@ -591,31 +691,12 @@ func (v *View) profileSignInStatus(t *n.Theme, p *deviceProfileEditor, op *agent
 			isDanger = false
 		case domain.SignInWaiting:
 			isDanger = false
-			if p.draft.Mode == domain.AgentProfileAccount && message == "" {
+			if p.draft.Mode == domain.AgentProfileAccount && message == "" && (p.info.Installation == nil || !p.info.Installation.AutoInstall) {
 				message = "等待账号授权"
 				hint = "在浏览器中完成授权后，回到 Shioji。"
 			}
 		case domain.SignInStarting:
 			isDanger = false
-			if message == "" && (domain.IsCustomAgent(p.draft.HarnessID) || op.status.Setup != nil || p.installRequested) {
-				message = "正在准备运行环境"
-				if setup := op.status.Setup; setup != nil {
-					switch setup.Phase {
-					case "downloading":
-						name := customRuntimeName(p.draft.HarnessID)
-						if p.draft.HarnessID == domain.AgentClaude {
-							name = "Claude Code"
-						}
-						message = "正在下载 " + name
-					case "verifying":
-						if p.draft.Mode == domain.AgentProfileAPI {
-							message = "正在验证 API 连接"
-						} else {
-							message = "正在验证运行环境"
-						}
-					}
-				}
-			}
 		}
 	}
 	if p.auth.apiCredential != "" {
@@ -636,12 +717,6 @@ func (v *View) profileSignInStatus(t *n.Theme, p *deviceProfileEditor, op *agent
 					n.Text(hint).Style(s.Width(s.Fill), s.Padding(0, configurationFieldInset, 0, configurationFieldInset), s.FontSize(configurationValueSize), s.FixedLineHeight(configurationTextLine), s.TextColor(s.Palette.TextMuted))
 				}
 			})
-		})
-	}
-	if op != nil && op.status.Phase.Active() && op.status.Setup != nil && op.status.Setup.Phase == "downloading" && op.status.Setup.Total > 0 {
-		setup := op.status.Setup
-		configurationFormControlBlock(configurationProfileForm, func() {
-			n.ProgressBar(float64(setup.Downloaded)/float64(setup.Total)).Style(s.Width(s.Fill), s.Height(4), s.Margin(8, 0))
 		})
 	}
 	if op != nil && op.status.Phase == domain.SignInWaiting {

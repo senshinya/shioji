@@ -805,7 +805,8 @@ func (v *View) agentSignInMethods(key string, info domain.HarnessInfo) []domain.
 	}
 	u := v.agentSignIn(key, info.ID)
 	activeInitial := u != nil && u.initial && u.status.Phase.Active()
-	if minor >= 21 && info.Installation.APISetup && (activeInitial || info.Account == nil && info.Installation.Issue == domain.RuntimeSignInRequired || info.Account != nil && info.Account.State == "required") {
+	installBeforeAPI := info.Profile != nil && !info.Profile.Authorized && info.Profile.Mode == domain.AgentProfileAPI && info.Installation.AutoInstall && info.Installation.Issue == domain.RuntimeMissing
+	if minor >= 21 && info.Installation.APISetup && (installBeforeAPI || activeInitial || info.Account == nil && info.Installation.Issue == domain.RuntimeSignInRequired || info.Account != nil && info.Account.State == "required") {
 		methods = append(methods, domain.SignInAPI)
 	}
 	return methods

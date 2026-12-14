@@ -34,6 +34,9 @@ func (p *deviceProfileEditor) runtimeInfo(e *deviceAgentEditor) *domain.RuntimeI
 	if p.info.Installation != nil {
 		return p.info.Installation
 	}
+	if p.draft.Mode == domain.AgentProfileSystem && p.systemProbe != nil && p.systemProbe.Installation != nil {
+		return p.systemProbe.Installation
+	}
 	for _, info := range e.catalog {
 		if info.ID == p.draft.HarnessID {
 			return info.Installation
@@ -154,13 +157,6 @@ func (v *View) customProfileFields(t *n.Theme, state *app.DeviceState, e *device
 			})
 		})
 	}
-	deviceProfileRow("运行环境", func() {
-		status := " · 已就绪"
-		if p.needsRuntime(e) {
-			status = " · 未安装"
-		}
-		deviceProfileValue(customRuntimeName(p.draft.HarnessID) + status)
-	})
 }
 
 func (v *View) loadProfileModels(state *app.DeviceState, p *deviceProfileEditor) {

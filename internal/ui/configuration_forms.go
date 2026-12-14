@@ -66,7 +66,9 @@ func configurationFormRow(label string, formStyle configurationFormStyle, build 
 		s.Gap(configurationSectionGap),
 		s.Align(s.Center),
 	}
-	if alignTop {
+	if alignTop && formStyle == configurationProfileForm {
+		rowAttrs = append(rowAttrs, s.PaddingTop(configurationFieldInset), s.Align(s.Start))
+	} else if alignTop {
 		rowAttrs = append(rowAttrs, s.Padding(6, 0), s.Align(s.Start))
 	}
 	if formStyle == configurationSettingsForm {
@@ -83,7 +85,7 @@ func configurationFormRow(label string, formStyle configurationFormStyle, build 
 				return inlineCenterOffset(label, n.Font{Family: c.Theme().Font, Size: configurationLabelSize, Weight: 400})
 			}),
 		}
-		if alignTop {
+		if alignTop && formStyle != configurationProfileForm {
 			labelAttrs = append(labelAttrs, s.Padding(4, 0))
 		}
 		if formStyle == configurationSetupForm && label != "" {

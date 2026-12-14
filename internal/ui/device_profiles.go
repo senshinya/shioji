@@ -290,6 +290,7 @@ func (v *View) probeDeviceSystemProfile(key string, state *app.DeviceState, p *d
 			p.systemProbing = false
 			current := m.DeviceStates[key]
 			if current == nil || current.ConnectionEpoch != epoch || m.ConnectionDeviceID(key) != p.device {
+				p.systemProbeID = ""
 				return
 			}
 			if err != nil {
@@ -297,7 +298,7 @@ func (v *View) probeDeviceSystemProfile(key string, state *app.DeviceState, p *d
 				return
 			}
 			var info domain.HarnessInfo
-			if err := json.Unmarshal(data, &info); err != nil {
+			if err := json.Unmarshal(data, &info); err != nil || info.ID != harnessID {
 				p.systemProbeError = "设备返回的检测结果无效"
 				return
 			}
@@ -305,6 +306,7 @@ func (v *View) probeDeviceSystemProfile(key string, state *app.DeviceState, p *d
 		},
 	}) {
 		p.systemProbing = false
+		p.systemProbeError = "设备操作繁忙，请重试"
 	}
 }
 
@@ -358,7 +360,25 @@ func (v *View) addDeviceSystemProfile(key string, state *app.DeviceState, e *dev
 				v.closeDeviceProfile(p)
 				return
 			}
-			// Native CLI still needs sign-in or setup: open its general configuration page.
+			// Continue only for the same editor, device, and explicitly requested action.
+			if v.deviceProfile != p || !v.devices || v.deviceSelected != key || v.deviceTab != "agents" || !current.Connected {
+				return
+			}
+			install := added.Installation
+			canLogin := !accountAuthenticated(added.Account) && len(profileSignInMethods(added)) > 0
+			if canLogin && (install.Issue == domain.RuntimeSignInRequired ||
+				install.Issue == domain.RuntimeMissing && install.AutoInstall && p.installRequested) {
+				p.info = added
+				p.installRequested = install.Issue == domain.RuntimeMissing
+				v.connectDeviceProfile(p)
+				return
+			}
+			if added.CanRepairRuntime() && p.installRequested {
+				p.info = added
+				v.startAgentRuntimeRepair(key, e, added)
+				return
+			}
+			// Other configuration issues still need the general page.
 			v.closeDeviceProfile(p)
 			e.edit(added)
 			e.tab = "常规"
@@ -372,7 +392,8 @@ func (v *View) addDeviceSystemProfile(key string, state *app.DeviceState, e *dev
 
 func (v *View) submitDeviceProfile(key string, state *app.DeviceState, e *deviceAgentEditor, p *deviceProfileEditor) {
 	p.error = ""
-	if p.draft.Mode == domain.AgentProfileSystem {
+	if p.draft.Mode == domain.AgentProfileSystem && p.info.ID == "" {
+		p.installRequested = p.autoInstallRuntime(e) && p.needsRuntime(e)
 		v.addDeviceSystemProfile(key, state, e, p)
 		return
 	}
@@ -406,18 +427,16 @@ func (v *View) submitDeviceProfile(key string, state *app.DeviceState, e *device
 			p.error = "请输入模型 ID 和 API Key"
 			return
 		}
-		p.installRequested = p.needsRuntime(e)
 	}
 	if p.info.ID == "" && strings.TrimSpace(p.draft.HarnessID) == "" {
 		p.error = "请先选择 Agent"
 		return
 	}
+	p.installRequested = (domain.IsCustomAgent(p.draft.HarnessID) || p.autoInstallRuntime(e)) && p.needsRuntime(e)
 	if p.info.ID != "" {
-		p.installRequested = (domain.IsCustomAgent(p.draft.HarnessID) || p.autoInstallRuntime(e)) && p.needsRuntime(e)
 		v.connectDeviceProfile(p)
 		return
 	}
-	p.installRequested = (domain.IsCustomAgent(p.draft.HarnessID) || p.autoInstallRuntime(e)) && p.needsRuntime(e)
 	draft := p.draft
 	draft.Name = strings.TrimSpace(draft.Name)
 	if keyOnly {
@@ -511,7 +530,7 @@ func profileSignInMethods(info domain.HarnessInfo) []domain.SignInMethod {
 
 func (v *View) connectDeviceProfile(p *deviceProfileEditor) {
 	info := p.info
-	if info.Profile == nil || info.Profile.Authorized {
+	if !info.HasExplicitSystemProfile() && (info.Profile == nil || info.Profile.Authorized) {
 		return
 	}
 	in := protocol.SignInInput{HarnessID: info.ID}
@@ -540,21 +559,39 @@ func (v *View) syncDeviceProfileSetup(state *app.DeviceState, e *deviceAgentEdit
 	if op := v.agentSignIn(p.key, p.info.ID); op != nil && op.status.Phase == domain.SignInCompleted && p.seenSignIn != op.status.ID {
 		p.seenSignIn = op.status.ID
 		info := op.status.Profile
-		if info != nil && info.ID == p.info.ID && info.Profile != nil && info.Profile.ID == p.info.ID && info.Profile.Authorized {
-			e.refresh([]domain.HarnessInfo{*info})
+		system := p.info.HasExplicitSystemProfile()
+		if info != nil && info.ID == p.info.ID && (system && info.Profile == nil || !system && info.Profile != nil && info.Profile.ID == p.info.ID && info.Profile.Authorized) {
+			updated := *info
+			updated.SystemProfile = system
+			e.refresh([]domain.HarnessInfo{updated})
 			for i, previous := range state.Readiness.Harnesses {
 				if previous.ID == info.ID {
-					state.Readiness.Harnesses[i] = *info
+					state.Readiness.Harnesses[i] = updated
 					state.Readiness.Harnesses[i].Configured = previous.Configured
 					break
 				}
 			}
 			v.Model.RefreshDevices()
+			if system {
+				if updated.State == domain.RuntimeReady {
+					v.pathNotice = devicePathNotice{text: "Profile「" + updated.Name + "」已就绪", at: migrationNow()}
+					v.returnFromDeviceProfile(e, p)
+				} else {
+					v.closeDeviceProfile(p)
+					e.edit(updated)
+					e.tab, e.pageID = "常规", updated.ID
+				}
+				return
+			}
 		} else {
 			p.error = "设备未确认此 Profile 已接入，请重新检测"
 		}
 	}
 
+	if p.info.Profile == nil {
+		v.syncProfileInstallation(p)
+		return
+	}
 	// The owning device can publish a binding without this client's receipt.
 	// Never regress a confirmed binding while a catalog refresh is in flight.
 	if i := slices.IndexFunc(e.catalog, func(info domain.HarnessInfo) bool { return info.ID == p.info.ID }); i >= 0 {
@@ -570,10 +607,21 @@ func (v *View) syncDeviceProfileSetup(state *app.DeviceState, e *deviceAgentEdit
 		v.pathNotice = devicePathNotice{text: "Profile「" + p.info.Name + "」已就绪", at: migrationNow()}
 		v.returnFromDeviceProfile(e, p)
 	}
-	if op := v.agentSignIn(p.key, p.info.ID); op != nil && op.status.Setup != nil && op.status.Setup.Phase == "verifying" && p.info.Installation != nil && !p.info.Profile.Authorized {
+	v.syncProfileInstallation(p)
+}
+
+// A challenge or API verification confirms installation even if the user
+// cancels authorization. The device catalog may still predate this operation.
+func (v *View) syncProfileInstallation(p *deviceProfileEditor) {
+	op := v.agentSignIn(p.key, p.info.ID)
+	if op == nil || p.info.Installation == nil || p.info.Installation.Issue != domain.RuntimeMissing || p.info.CanRepairRuntime() {
+		return
+	}
+	if op.status.Phase == domain.SignInWaiting || op.status.Setup != nil && op.status.Setup.Phase == "verifying" {
 		installation := *p.info.Installation
 		installation.Issue = domain.RuntimeSignInRequired
 		p.info.Installation = &installation
+		p.installRequested = false
 	}
 }
 

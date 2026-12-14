@@ -102,6 +102,9 @@ func (a Adapter) BeginSignInWithProgress(ctx context.Context, method domain.Sign
 			return nil, none, err
 		}
 	}
+	if progress != nil {
+		progress(domain.RuntimeSetupProgress{Phase: "verifying"})
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, none, err
 	}

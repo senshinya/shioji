@@ -266,7 +266,7 @@ func TestAgentDetailAndProfileAlignmentForClaudeCode(t *testing.T) {
 		t.Fatalf("expected 8 DIP vertical gap above manual code input, got %v (openBtn=%+v codeField=%+v)", gap, openBtn, codeField)
 	}
 
-	// 4. Create Profile page: auth hint aligns with 8 DIP text edge, and waiting manual code stays inside 320px right column.
+	// 4. Create Profile page: runtime status aligns with the authorization field, and waiting manual code stays inside 320px right column.
 	m := deviceUIModel()
 	state := m.DeviceStates["local"]
 	state.WorkerMinor = protocol.SignInManualCodeMinor
@@ -283,12 +283,12 @@ func TestAgentDetailAndProfileAlignmentForClaudeCode(t *testing.T) {
 	v.Sync()
 	uiProfile.Advance(time.Second)
 	methodVal, okMethod := uiProfile.Find("浏览器授权")
-	hintText, okHint := uiProfile.Find("将在浏览器中打开授权页。")
+	hintText, okHint := uiProfile.Find("运行环境状态")
 	if !okMethod || !okHint {
 		t.Fatalf("missing profile fields: method=%v hint=%v texts=%v", okMethod, okHint, uiProfile.Texts())
 	}
 	if math.Abs(float64(hintText.X-methodVal.X)) > 1 {
-		t.Fatalf("profile auth hint X %v differs from auth method value X %v", hintText.X, methodVal.X)
+		t.Fatalf("profile runtime X %v differs from auth method value X %v", hintText.X, methodVal.X)
 	}
 
 	// Simulate waiting manual code on profile page and verify right-column alignment.
@@ -309,7 +309,7 @@ func TestAgentDetailAndProfileAlignmentForClaudeCode(t *testing.T) {
 	uiProfile.Frame()
 	uiProfile.Advance(time.Second)
 	profileCode, okProfCode := uiProfile.Find("授权码")
-	statusMsg, okStatusMsg := uiProfile.Find("等待账号授权")
+	statusMsg, okStatusMsg := uiProfile.Find("运行环境状态")
 	if !okProfCode || !okStatusMsg {
 		t.Fatalf("missing profile waiting elements: code=%v status=%v texts=%v", okProfCode, okStatusMsg, uiProfile.Texts())
 	}
@@ -321,8 +321,7 @@ func TestAgentDetailAndProfileAlignmentForClaudeCode(t *testing.T) {
 	if !okLocked {
 		t.Fatalf("missing locked auth method value: %v", uiProfile.Texts())
 	}
-	// Both deviceProfileValue and profile-status use FillWidth().PaddingX(configurationFieldInset),
-	// so their outer boxes share expectedControlLeft while their painted glyphs start at +8 DIP.
+	// The runtime status and locked authorization field share the same column.
 	if math.Abs(float64(statusMsg.X-lockedMethod.X)) > 1 {
 		t.Fatalf("profile waiting status X %v differs from locked field X %v", statusMsg.X, lockedMethod.X)
 	}

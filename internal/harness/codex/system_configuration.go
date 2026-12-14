@@ -185,6 +185,9 @@ func (a Adapter) ConfigureAPIWithProgress(ctx context.Context, in domain.APIConf
 	if err != nil {
 		return domain.Readiness{}, &harness.SetupError{Issue: domain.RuntimeUnavailableIssue, Message: err.Error()}
 	}
+	if err := a.prepareExecutable(ctx, in.InstallRuntime, progress); err != nil {
+		return domain.Readiness{}, err
+	}
 	if a.responses {
 		if in.Model == "" || in.Credential == "" {
 			return domain.Readiness{}, apiSetupError("请输入模型 ID 和 API Key")

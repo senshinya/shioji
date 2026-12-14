@@ -5,6 +5,7 @@ import (
 	"errors"
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/harness/managedagent"
 	"sync"
 	"time"
 )
@@ -24,6 +25,33 @@ type Adapter struct {
 	apiPreset              *apiPreset
 	responses              bool
 	managedState           string
+}
+
+// Only the default device installation may fall back to a managed binary.
+// An explicit worker executable or a saved path must remain authoritative.
+func NewSystemAdapter(executable, state string) Adapter {
+	a := Adapter{Executable: executable}
+	if executable == "" || executable == "codex" {
+		a.managedState = state
+	}
+	return a
+}
+
+func (a Adapter) canInstall() bool {
+	return a.managedState != "" && a.override == "" && !a.responses
+}
+
+func (a Adapter) installedImage(env []string) (executableImage, error) {
+	image, err := installedExecutable(a.Executable, env)
+	if err != nil && a.canInstall() {
+		var setup *harness.SetupError
+		if errors.As(err, &setup) && setup.Issue == domain.RuntimeMissing {
+			if path := managedagent.Codex.Find(a.managedState); path != "" {
+				return installedExecutable(path, env)
+			}
+		}
+	}
+	return image, err
 }
 
 func (a Adapter) Descriptor() domain.HarnessDescriptor {
@@ -83,7 +111,7 @@ func (a Adapter) startNative(ctx context.Context, opts harness.StartOptions) (*a
 	}
 	a.launchEnv = env
 	titleAdapter := a
-	image, err := installedExecutable(a.Executable, env)
+	image, err := a.installedImage(env)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +172,7 @@ func (a Adapter) CatalogVersion() (string, error) {
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	image, err := installedExecutable(a.Executable, env)
+	image, err := a.installedImage(env)
 	return image.version, err
 }
 func (r *adapterRuntime) CatalogVersion() (string, error) { return r.version, nil }

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/harness/managedagent"
 	"strconv"
 	"sync"
 	"time"
@@ -19,9 +20,50 @@ type accountSignIn struct {
 }
 
 func (a Adapter) BeginSignIn(ctx context.Context, method domain.SignInMethod) (harness.SignIn, domain.SignInChallenge, error) {
+	return a.BeginSignInWithProgress(ctx, method, nil)
+}
+
+func (a *Adapter) prepareExecutable(ctx context.Context, install bool, progress func(domain.RuntimeSetupProgress)) error {
+	if !a.canInstall() {
+		return nil
+	}
+	env, _ := a.environment(ctx)
+	image, err := a.installedImage(env)
+	if err == nil {
+		a.Executable = image.path
+		return nil
+	}
+	var setup *harness.SetupError
+	if !install || !errors.As(err, &setup) || setup.Issue != domain.RuntimeMissing {
+		return err
+	}
+	path, err := managedagent.Codex.Ensure(ctx, a.managedState, func(done, total int64) {
+		if progress != nil {
+			progress(domain.RuntimeSetupProgress{Phase: "downloading", Downloaded: done, Total: total})
+		}
+	})
+	if err != nil {
+		return &harness.SetupError{Issue: domain.RuntimeMissing, Message: err.Error()}
+	}
+	a.Executable = path
+	if progress != nil {
+		progress(domain.RuntimeSetupProgress{Phase: "verifying"})
+	}
+	return nil
+}
+
+func (a Adapter) BeginSignInWithProgress(ctx context.Context, method domain.SignInMethod, progress func(domain.RuntimeSetupProgress)) (harness.SignIn, domain.SignInChallenge, error) {
+	if method != domain.SignInBrowser && method != domain.SignInDeviceCode {
+		return nil, domain.SignInChallenge{}, harness.Unsupported("sign-in-method")
+	}
 	if a.profileMode == domain.AgentProfileAPI || a.profileMode == domain.AgentProfileAccount && a.accountAlreadyBound() {
 		return nil, domain.SignInChallenge{}, harness.Unsupported("profile-account-replacement")
 	}
+	if err := a.prepareExecutable(ctx, true, progress); err != nil {
+		return nil, domain.SignInChallenge{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
 	r, err := a.startAuthentication(ctx, true)
 	if err != nil {
 		return nil, domain.SignInChallenge{}, errors.New("无法启动登录，请检查 Agent 安装与配置")

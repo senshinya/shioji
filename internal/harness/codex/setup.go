@@ -29,8 +29,22 @@ func (a Adapter) Installation() domain.RuntimeInstallation {
 		return out
 	}
 	path := a.Executable
-	if image, err := installedExecutable(path, env); err == nil {
-		path = image.path
+	image, err := a.installedImage(env)
+	if err == nil {
+		path, a.Executable = image.path, image.path
+	} else if a.canInstall() {
+		var setup *harness.SetupError
+		if errors.As(err, &setup) && setup.Issue == domain.RuntimeMissing {
+			// These methods belong to the pinned release. After installation we
+			// probe the executable again, including its actual login variants.
+			out := domain.RuntimeInstallation{Issue: domain.RuntimeMissing, AutoInstall: true, Configurable: true,
+				APISetup: a.profileMode != domain.AgentProfileAccount,
+				Options:  a.runtimeOptions, OptionsSupported: domain.RuntimeOptionSupport{Arguments: a.profileID == "", Directory: a.profileID == "", Environment: a.profileID == "", Instructions: true, TitleModel: true}}
+			if a.profileMode != domain.AgentProfileAPI && (a.profileID == "" || !a.accountAlreadyBound()) {
+				out.SignInMethods = []domain.SignInMethod{domain.SignInBrowser, domain.SignInDeviceCode}
+			}
+			return out
+		}
 	}
 	if a.apiPreset != nil {
 		return domain.RuntimeInstallation{
@@ -46,7 +60,7 @@ func (a Adapter) Installation() domain.RuntimeInstallation {
 		command = append([]string{"/usr/bin/env", "CODEX_HOME=" + a.Home}, command...)
 	}
 	if a.profileMode != "" {
-		installation := domain.RuntimeInstallation{Executable: path, Configurable: true, Documentation: "https://learn.chatgpt.com/docs/codex/cli", Options: a.runtimeOptions, OptionsSupported: domain.RuntimeOptionSupport{Instructions: true, TitleModel: true}}
+		installation := domain.RuntimeInstallation{AutoInstall: a.canInstall(), Executable: path, Configurable: true, Documentation: "https://learn.chatgpt.com/docs/codex/cli", Options: a.runtimeOptions, OptionsSupported: domain.RuntimeOptionSupport{Instructions: true, TitleModel: true}}
 		installation.APISetup = a.profileMode == domain.AgentProfileAPI && a.apiSetupSupported()
 		if a.profileMode == domain.AgentProfileAccount {
 			if a.accountAlreadyBound() {
@@ -57,7 +71,7 @@ func (a Adapter) Installation() domain.RuntimeInstallation {
 		}
 		return installation
 	}
-	return domain.RuntimeInstallation{APISetup: a.apiSetupSupported(), SignInMethods: a.signInMethods(), Options: a.runtimeOptions, OptionsSupported: domain.RuntimeOptionSupport{Arguments: true, Directory: true, Environment: true, Instructions: true, TitleModel: true}, Executable: path, Override: a.override, Configurable: true, Guide: "在该设备的终端安装或登录，然后重新检测", Documentation: "https://learn.chatgpt.com/docs/codex/cli", SignInCommand: command}
+	return domain.RuntimeInstallation{AutoInstall: a.canInstall(), APISetup: a.apiSetupSupported(), SignInMethods: a.signInMethods(), Options: a.runtimeOptions, OptionsSupported: domain.RuntimeOptionSupport{Arguments: true, Directory: true, Environment: true, Instructions: true, TitleModel: true}, Executable: path, Override: a.override, Configurable: true, Guide: "在该设备的终端安装或登录，然后重新检测", Documentation: "https://learn.chatgpt.com/docs/codex/cli", SignInCommand: command}
 }
 func (a Adapter) WithExecutable(path string) (harness.Adapter, error) {
 	if a.profileMode != "" {
