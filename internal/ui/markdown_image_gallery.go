@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"image"
 	"strconv"
 	"strings"
 	"time"
@@ -78,9 +79,7 @@ func (v *View) bindMarkdownImageCard(options *markdown.Options, source domain.Se
 	parent := conversationui.CurrentContentHeight()
 	options.Image = func(dest, label string) {
 		c := n.Current()
-		if label == "" {
-			label = "图片"
-		}
+		path, _ := fileLinkPath(dest)
 		card := n.Column().Style(s.Width(224), s.MaxWidth(s.Percent(100)), s.Gap(6))
 		menu := v.forwardLinkMenu(source)
 		card.ContextMenu(func(m *n.Menu) { menu(m, dest) })
@@ -93,6 +92,17 @@ func (v *View) bindMarkdownImageCard(options *markdown.Options, source domain.Se
 						cache.rev.Update(func(x uint64) uint64 { return x + 1 })
 					})
 					n.OnCleanup(cancel)
+				}
+				if markdownVideoFile(path) {
+					v.markdownVideoCard(entry, path, label, func() {
+						if v.markdownImages == cache {
+							v.startFileLink(source, path)
+						}
+					})
+					return
+				}
+				if label == "" {
+					label = "图片"
 				}
 				a := domain.Attachment{ID: "markdown:" + dest, Name: label, MIME: "image/png"}
 				if entry != nil {
@@ -184,34 +194,44 @@ func (v *View) requestMarkdownImage(cache *markdownImageCache, source domain.Ses
 		defer cancel()
 		var result app.LinkedFile
 		var preview *attachmentPreview
-		var thumbnail n.ImageSource
+		var frame *n.YUVImage
 		if err == nil && target.SSH != nil {
 			routed, e := controller.TailnetSSH(*target.SSH)
 			target.SSH, err = &routed, e
 		}
+		isVideo := markdownVideoFile(path)
 		if err == nil {
+			prefix := "image/"
+			if isVideo {
+				prefix = "video/"
+			}
 			result, err = target.FetchFile(ctx, directory, source.ID, path, func(meta domain.FileResource, _ int64) {
-				if meta.Size > 8<<20 || !strings.HasPrefix(meta.MIME, "image/") {
+				if meta.Size > 8<<20 || !strings.HasPrefix(meta.MIME, prefix) || (isVideo && !markdownVideoFile(meta.Name)) {
 					cancel()
 				}
 			})
 		}
-		if err == nil {
+		if err == nil && isVideo {
+			frame, err = markdownVideoPoster(result.Path)
+		} else if err == nil {
 			preview, err = prepareLinkedPreviewSize(result, source.WorkspaceID, source.ID, epoch, 512)
 			if err == nil && (preview == nil || preview.LoadedImage == nil) {
 				err = errors.New("此文件不能作为图片预览")
 			}
-		}
-		if err == nil {
-			thumbnail = preview.LoadedImage
 		}
 		return func(*app.Model) {
 			if cache.ctx.Err() != nil || v.markdownImages != cache {
 				return
 			}
 			entry.thumbnail.phase = attachmentImageReady
-			if preview != nil {
+			var thumbnail n.ImageSource
+			if frame != nil {
+				bitmap := n.NewBitmap(&image.RGBA{})
+				bitmap.UpdateYUV(frame)
+				thumbnail = bitmap
+			} else if preview != nil {
 				preview.Attachment.ID = entry.id
+				thumbnail = preview.LoadedImage
 			}
 			entry.thumbnail.Image, entry.preview, entry.result = thumbnail, preview, result
 			if err != nil {
