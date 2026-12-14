@@ -895,6 +895,11 @@ func (a *mobileApp) openTailnetPage(parent *mygo.Window, selectPeer func(tailnet
 }
 
 func (a *mobileApp) openPair(parent *mygo.Window, draft mobileclient.Endpoint) {
+	a.pairForm(parent, draft, nil)
+}
+
+func (a *mobileApp) pairForm(parent *mygo.Window, draft mobileclient.Endpoint, picker *draftWorkspacePicker) {
+	busy := ui.NewSignal(false)
 	initialHost, initialPort, _ := net.SplitHostPort(draft.Address)
 	directHost := ""
 	if draft.TailnetPeerID == "" {
@@ -926,12 +931,53 @@ func (a *mobileApp) openPair(parent *mygo.Window, draft mobileclient.Endpoint) {
 			return
 		}
 		messageSig.Set("")
-		a.openHostVerification(w, in)
+		if picker == nil {
+			a.openHostVerification(w, in)
+			return
+		}
+		if busy.Peek() || !picker.current() {
+			return
+		}
+		busy.Set(true)
+		a.readPairHostKey(w, in, func(key mobileclient.HostKeyInfo, err error) {
+			if err != nil {
+				busy.Set(false)
+				messageSig.Set(friendlyMobileError(err.Error()))
+				return
+			}
+			in.HostFingerprint = key.Fingerprint
+			if err := in.Validate(); err != nil {
+				busy.Set(false)
+				messageSig.Set(err.Error())
+				return
+			}
+			if !picker.current() {
+				picker.dismiss()
+				return
+			}
+			go func() {
+				result, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: w, Message: "信任这台设备？", Detail: in.User + "@" + in.Address + "\n" + key.Type + "\n" + key.Fingerprint + "\n\n请与目标设备上的 SSH 主机指纹核对。", Buttons: []string{"取消", "信任并继续"}})
+				mygo.RunOnMain(func() {
+					if !a.pageCurrent(w) || !picker.current() {
+						return
+					}
+					busy.Set(false)
+					if err != nil {
+						messageSig.Set(err.Error())
+						return
+					}
+					if result.Button == 1 {
+						a.sshCredentials(w, in, key.Type, picker)
+					}
+				})
+			}()
+		})
 	}
 	pairInput := func(title, placeholder string, value *ui.Signal[string]) *ui.TextInputElement {
 		return formInput(title, placeholder, value).Capitalize(ui.CapitalizeNone).Autocorrect(false)
 	}
-	w = a.page("添加设备", func() {
+	togglePath := func() { editingWorkerPathSig.Set(!editingWorkerPathSig.Peek()) }
+	body := func() {
 		mobilePageWithFooter(func() {
 			ui.Dynamic(func() {
 				peerID := tailnetPeerSig.Get()
@@ -960,7 +1006,7 @@ func (a *mobileApp) openPair(parent *mygo.Window, draft mobileclient.Endpoint) {
 			ui.Dynamic(func() {
 				if tailnetPeerSig.Get() == "" {
 					formRow("主机", func() {
-						pairInput("主机", "mac.local", hostSig).ReturnKey(ui.ReturnNext)
+						pairInput("主机", "主机名或 IP 地址", hostSig).ReturnKey(ui.ReturnNext)
 					}).Style(s.MinHeight(49))
 				} else {
 					formRow("主机", func() {
@@ -985,13 +1031,44 @@ func (a *mobileApp) openPair(parent *mygo.Window, draft mobileclient.Endpoint) {
 				labelDyn(messageSig.Get, controlTextSize, mobilePalette.secondary).Style(s.Padding(10, 0))
 			})
 		}, func() {
-			primaryAction("检查连接", check)
+			ui.Show(busy.Get, func() { mobileMessage("正在检查连接…") }, func() { primaryAction("检查连接", check) })
+		})
+	}
+	w = a.page("添加设备", func() {
+		if picker == nil {
+			body()
+			return
+		}
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			picker.header("添加设备", func() { mobileHeaderButton("执行服务路径", moreSymbol, togglePath) })
+			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0)).IgnoreInput(busy.Get).Children(body)
 		})
 	})
-	mygo.SetBarItems(w, mygo.BarItem{Title: "执行服务路径", Icon: toolbarImage(moreSymbol), OnClick: func() {
-		editingWorkerPathSig.Set(!editingWorkerPathSig.Get())
-	}})
+	if picker != nil {
+		picker.present(w)
+		return
+	}
+	mygo.SetBarItems(w, mygo.BarItem{Title: "执行服务路径", Icon: toolbarImage(moreSymbol), OnClick: togglePath})
 	a.pushNative(parent, w)
+}
+
+func (a *mobileApp) readPairHostKey(w *mygo.Window, draft mobileclient.Endpoint, done func(mobileclient.HostKeyInfo, error)) {
+	if a.preview {
+		done(mobileclient.HostKeyInfo{Fingerprint: "SHA256:mS6bQ1EiR4uJvWRbUZYqASfMJgzeoLaM98ib5qEqOg8", Type: "ssh-ed25519"}, nil)
+		return
+	}
+	route := a.routeDial()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	w.OnClosed(cancel)
+	go func() {
+		defer cancel()
+		key, err := draft.InspectHostKey(ctx, route)
+		a.post(func() {
+			if a.pageCurrent(w) {
+				done(key, err)
+			}
+		})
+	}()
 }
 
 func (a *mobileApp) openHostVerification(parent *mygo.Window, draft mobileclient.Endpoint) {
@@ -999,34 +1076,21 @@ func (a *mobileApp) openHostVerification(parent *mygo.Window, draft mobileclient
 	problemSig := ui.NewSignal("")
 	busySig := ui.NewSignal(false)
 	var w *mygo.Window
-	route := a.routeDial()
 	scan := func() {
 		if busySig.Get() {
 			return
 		}
-		if a.preview {
-			keySig.Set(mobileclient.HostKeyInfo{Fingerprint: "SHA256:mS6bQ1EiR4uJvWRbUZYqASfMJgzeoLaM98ib5qEqOg8", Type: "ssh-ed25519"})
-			return
-		}
 		busySig.Set(true)
 		problemSig.Set("")
-		go func(in mobileclient.Endpoint) {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			value, err := in.InspectHostKey(ctx, route)
-			a.post(func() {
-				if !a.windows[w] {
-					return
-				}
-				busySig.Set(false)
-				if err != nil {
-					problemSig.Set(err.Error())
-					keySig.Set(mobileclient.HostKeyInfo{})
-				} else {
-					keySig.Set(value)
-				}
-			})
-		}(draft)
+		a.readPairHostKey(w, draft, func(value mobileclient.HostKeyInfo, err error) {
+			busySig.Set(false)
+			if err != nil {
+				problemSig.Set(err.Error())
+				keySig.Set(mobileclient.HostKeyInfo{})
+			} else {
+				keySig.Set(value)
+			}
+		})
 	}
 	proceed := func() {
 		key := keySig.Get()

@@ -328,7 +328,7 @@ func (a *mobileApp) evictionPriority(reason deviceAcquireReason) func(string) in
 	if root.parallelDevice != nil {
 		parallelID = root.parallelDevice.endpoint.DeviceID
 	}
-	if root.draftPage != nil && root.draftOwner != nil {
+	if root.activeDraftWindow() != nil && root.draftOwner != nil {
 		draftID = root.draftOwner.endpoint.DeviceID
 	}
 	return func(id string) int {
@@ -650,8 +650,12 @@ func (a *mobileApp) acquireDevice(id string, reason deviceAcquireReason) (*mobil
 }
 
 func (a *mobileApp) enrollDevice(endpoint mobileclient.Endpoint) (*mobileApp, error) {
+	return a.connectVerifiedDevice(endpoint, acquirePage)
+}
+
+func (a *mobileApp) connectVerifiedDevice(endpoint mobileclient.Endpoint, reason deviceAcquireReason) (*mobileApp, error) {
 	root := a.splitRoot()
-	if err := root.rememberDevice(endpoint, true); err != nil {
+	if err := root.rememberDevice(endpoint, reason == acquirePage || len(root.savedDevices.Devices) == 0); err != nil {
 		return nil, err
 	}
 	saved := root.savedDevice(endpoint.DeviceID)
@@ -669,7 +673,7 @@ func (a *mobileApp) enrollDevice(endpoint mobileclient.Endpoint) (*mobileApp, er
 		root.refresh()
 		return dev, nil
 	}
-	dev, err := root.acquireDevice(endpoint.DeviceID, acquirePage)
+	dev, err := root.acquireDevice(endpoint.DeviceID, reason)
 	if err != nil {
 		return nil, err
 	}

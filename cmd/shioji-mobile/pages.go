@@ -180,7 +180,7 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 		}
 		workspaces := m.Snapshot.Workspaces
 		allArchived := len(workspaces) > 0 && !slices.ContainsFunc(workspaces, func(w domain.Workspace) bool { return !w.Archived })
-		if allArchived || len(workspaces) == 0 && m.Connected && a.connectionPhase() == app.ConnectionIdle {
+		if allArchived || len(workspaces) == 0 && (!a.hasSavedDevices() || m.Connected && a.connectionPhase() == app.ConnectionIdle) {
 			return newConvNoWorkspaces
 		}
 		return newConvCompose
@@ -209,8 +209,19 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 						}
 						label(title, 20, p.ink).Style(style.FontWeight(620), style.TextAlign(style.Center))
 						ui.Row().Style(style.Wrap(true), style.Gap(8), style.Justify(style.Center)).Children(func() {
-							primaryAction("创建工作区", func() { a.openWorkspace(parent, domain.Workspace{}) }).
-								Disabled(!m.Connected || a.connectionPhase() != app.ConnectionIdle || a.controller == nil && !a.preview)
+							picker := a.draftPicker(parent, nil)
+							if len(a.savedDevices.Devices) > 1 {
+								primaryAction("选择工作区", nil).Menu(picker.menu)
+							} else if a.hasSavedDevices() || m.Snapshot.DeviceID != "" {
+								id := m.Snapshot.DeviceID
+								if id == "" && len(a.savedDevices.Devices) == 1 {
+									id = a.savedDevices.Devices[0].Endpoint.DeviceID
+								}
+								primaryAction("创建工作区", func() { picker.create(id) })
+								secondaryAction("添加设备", picker.addDevice)
+							} else {
+								primaryAction("添加设备", picker.addDevice)
+							}
 							if allArchived {
 								secondaryAction("查看已归档", func() {
 									a.archivePage(parent, mobileclient.WorkspaceLocation{}, "已归档", "工作区", false)
@@ -560,100 +571,7 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 							})
 							ui.Icon(pickerSymbol).Style(style.Width(13), style.Height(13), style.TextColor(p.secondary), style.NoShrink(true)).PassThrough(true)
 						}).Menu(func(menu *ui.Menu) {
-							curM := a.model
-							curWS := a.workspace(curM.WorkspaceID)
-							curDeviceID := curM.Snapshot.DeviceID
-							if curDeviceID == "" {
-								curDeviceID = a.endpoint.DeviceID
-							}
-							canSwitch := func() bool {
-								curParent := draftParent()
-								return a.pageCurrent(curParent) && a.model == curM && curM.SessionID == "" &&
-									!editor.pending() && !curM.HasPendingInputForSession("")
-							}
-							publishDraft := func() {
-								if editor.model == curM && editor.target.key == curM.DraftKey() {
-									editor.Publish(curM, editor.target.key)
-								}
-							}
-							allWorkspaces := a.orderedWorkspaces(a.browseCatalogs())
-							multiDevice := len(a.savedDevices.Devices) > 1
-							if len(allWorkspaces) == 0 {
-								for _, item := range curM.Snapshot.Workspaces {
-									item := item
-									if !item.Archived {
-										menuChoice(menu, item.Name, item.ID == curWS.ID, func() {
-											selected := a.workspace(item.ID)
-											if !canSwitch() || selected.ID == "" || selected.Archived ||
-												(curDeviceID != "" && selected.DeviceID != "" && selected.DeviceID != curDeviceID) ||
-												selected.ID == curM.WorkspaceID {
-												return
-											}
-											publishDraft()
-											curM.WorkspaceID = item.ID
-											a.rebindHomeDraftAttachments()
-											a.save()
-											a.gitSendWait = ""
-											if curM.Error == mobileGitCheckingSubmissionError {
-												curM.Error = ""
-											}
-											a.loadGit(item.ID)
-											a.refresh()
-										})
-									}
-								}
-								return
-							}
-							for _, entry := range allWorkspaces {
-								entry := entry
-								choiceTitle := entry.name
-								if multiDevice && entry.device != "" {
-									choiceTitle = entry.name + " · " + entry.device
-								}
-								current := entry.location.DeviceID == curDeviceID && entry.location.WorkspaceID == curWS.ID
-								menuChoice(menu, choiceTitle, current, func() {
-									if !canSwitch() {
-										return
-									}
-									if entry.location.DeviceID == curDeviceID {
-										selected := a.workspace(entry.location.WorkspaceID)
-										if selected.ID == "" || selected.Archived || selected.ID == curM.WorkspaceID {
-											return
-										}
-										publishDraft()
-										curM.WorkspaceID = selected.ID
-										a.rebindHomeDraftAttachments()
-										a.save()
-										a.gitSendWait = ""
-										if curM.Error == mobileGitCheckingSubmissionError {
-											curM.Error = ""
-										}
-										a.loadGit(selected.ID)
-										a.refresh()
-										return
-									}
-									dev, err := a.acquireDevice(entry.location.DeviceID, acquireDraft)
-									if err != nil {
-										curM.Error = err.Error()
-										a.refresh()
-										return
-									}
-									publishDraft()
-									a.save()
-									a.gitSendWait = ""
-									a.draftOwner = dev
-									dev.model.WorkspaceID = entry.location.WorkspaceID
-									dev.model.SessionID = ""
-									dev.rebindHomeDraftAttachments()
-									dev.save()
-									dev.gitSendWait = ""
-									if dev.model.Error == mobileGitCheckingSubmissionError {
-										dev.model.Error = ""
-									}
-									dev.loadGit(entry.location.WorkspaceID)
-									a.refresh()
-								})
-							}
+							a.draftPicker(draftParent(), editor).menu(menu)
 						})
 					})
 

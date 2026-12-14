@@ -1326,12 +1326,20 @@ func (a *mobileApp) openWorkspace(parent *mygo.Window, workspace domain.Workspac
 }
 
 func (a *mobileApp) openWorkspaceTab(parent *mygo.Window, workspace domain.Workspace, initialTab string, initialWorktree *mobileWorktreeState) {
+	a.workspaceForm(parent, workspace, initialTab, initialWorktree, nil)
+}
+
+func (a *mobileApp) workspaceForm(parent *mygo.Window, workspace domain.Workspace, initialTab string, initialWorktree *mobileWorktreeState, picker *draftWorkspacePicker) {
 	workspace.Folders = slices.Clone(workspace.Folders)
 	originalPrimary := ""
 	if len(workspace.Folders) > 0 {
 		originalPrimary = workspace.Folders[0]
 	}
 	newWorkspace := workspace.ID == ""
+	modal := picker != nil && picker.form == nil
+	paired := picker != nil && !modal
+	choosing := ui.NewSignal(paired)
+	newName := ui.NewSignal("")
 	title := "工作区设置"
 	if newWorkspace {
 		title = "新建工作区"
@@ -1358,6 +1366,13 @@ func (a *mobileApp) openWorkspaceTab(parent *mygo.Window, workspace domain.Works
 		if !a.pageCurrent(w) || req.busy {
 			return
 		}
+		if picker != nil {
+			if !picker.current() {
+				picker.dismiss()
+				return
+			}
+			workspace.Name = newName.Peek()
+		}
 		if len(workspace.Folders) == 0 || strings.TrimSpace(workspace.Name) == "" {
 			req.err = "请填写名称并选择主目录"
 			bump()
@@ -1369,7 +1384,25 @@ func (a *mobileApp) openWorkspaceTab(parent *mygo.Window, workspace domain.Works
 		if newWorkspace {
 			method, input = "workspace.create", protocol.WorkspaceInput{Name: draft.Name, Folders: draft.Folders}
 		}
-		a.pageJob(w, &req, method, input, func(_ json.RawMessage) error {
+		if picker != nil && a.preview {
+			if err := picker.created(a, domain.Workspace{ID: domain.NewID(), DeviceID: a.model.Snapshot.DeviceID, Name: draft.Name, Folders: draft.Folders}); err != nil {
+				req.err = err.Error()
+				bump()
+			}
+			return
+		}
+		epoch := a.model.ConnectionEpoch
+		a.pageJob(w, &req, method, input, func(data json.RawMessage) error {
+			if picker != nil {
+				if epoch != a.model.ConnectionEpoch {
+					return fmt.Errorf("设备已重连，请核对工作区列表")
+				}
+				var ws domain.Workspace
+				if err := json.Unmarshal(data, &ws); err != nil {
+					return err
+				}
+				return picker.created(a, ws)
+			}
 			if !newWorkspace && draft.Folders[0] != originalPrimary {
 				key := "workspace:" + draft.ID
 				delete(a.model.GitStatuses, key)
@@ -1384,13 +1417,19 @@ func (a *mobileApp) openWorkspaceTab(parent *mygo.Window, workspace domain.Works
 		})
 		bump()
 	}
+	if paired {
+		title = "工作区"
+	}
 	w = a.page(title, func() {
 		a.capturePost()
 		c := ui.Current()
 		var menus contextMenuFrame
 		publishDirectoryMenu := func(_ *ui.Painter, bounds ui.Rect) { directoryMenu.publish(a, w, menus, bounds) }
 		general := func() {
-			nameSig := a.stringSignal("ws-name:"+workspace.ID, &workspace.Name)
+			nameSig := newName
+			if picker == nil {
+				nameSig = a.stringSignal("ws-name:"+workspace.ID, &workspace.Name)
+			}
 			formField("名称", "工作区名称", nameSig).Disabled(func() bool {
 				_ = revSig.Get()
 				return req.busy
@@ -1462,6 +1501,9 @@ func (a *mobileApp) openWorkspaceTab(parent *mygo.Window, workspace domain.Works
 				mobileRow(addDirectory, "", "", plusSymbol, func() {
 					a.openDirectory(w, "", func(value string) {
 						if editFolders() && !slices.Contains(workspace.Folders, value) {
+							if picker != nil && len(workspace.Folders) == 0 && strings.TrimSpace(newName.Peek()) == "" && value != "/" {
+								newName.Set(filepath.Base(value))
+							}
 							workspace.Folders = append(workspace.Folders, value)
 							bump()
 						}
@@ -1484,6 +1526,56 @@ func (a *mobileApp) openWorkspaceTab(parent *mygo.Window, workspace domain.Works
 				}
 				req.status()
 			})
+		}
+		if picker != nil {
+			cannotCreate := func() bool {
+				revSig.Get()
+				a.signals().devicesRev.Get()
+				return req.busy || !a.model.Connected || a.connectionPhase() != app.ConnectionIdle || len(workspace.Folders) == 0 || strings.TrimSpace(newName.Get()) == ""
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				if modal {
+					picker.header(title, func() {
+						mobileHeaderButton("创建工作区", checkSymbol, save).Disabled(cannotCreate)
+					})
+				}
+				ui.Dynamic(func() {
+					a.signals().devicesRev.Get()
+					if !a.model.Connected || a.connectionPhase() != app.ConnectionIdle {
+						mobilePageBody(func() {
+							mobilePageContext(a.deviceName())
+							mobileMessage(mobileConnectionLabel(a.connectionPhase()))
+							if !isMobileTransientPhase(a.connectionPhase()) {
+								secondaryAction("重新连接", a.retryConnection)
+							}
+						})
+						return
+					}
+					if choosing.Get() {
+						a.signals().sessionsRev.Get()
+					}
+					if choosing.Get() && a.hasActiveWorkspace() {
+						mobilePageBody(func() {
+							mobilePageContext(a.deviceName())
+							for _, ws := range a.model.Snapshot.Workspaces {
+								if !ws.Archived && ws.DeviceID == a.model.Snapshot.DeviceID {
+									mobileRow(ws.Name, "", "", folderSymbol, func() { picker.selectWorkspace(a, ws.ID) }).Key("select-" + ws.ID)
+								}
+							}
+							mobileRow("新建工作区", "", "", plusSymbol, func() { choosing.Set(false) })
+						})
+						return
+					}
+					mobilePageBody(func() {
+						mobilePageContext(a.deviceName())
+						general()
+						if paired {
+							primaryAction("创建工作区", save).Disabled(cannotCreate)
+						}
+					}).DrawOver(publishDirectoryMenu)
+				})
+			})
+			return
 		}
 		if newWorkspace {
 			mobilePageBody(func() {
@@ -1528,7 +1620,13 @@ func (a *mobileApp) openWorkspaceTab(parent *mygo.Window, workspace domain.Works
 		})
 	})
 	directoryMenu.listen(a, w)
-	a.pushWithCommit(parent, w, "保存工作区", save)
+	if modal {
+		picker.present(w)
+	} else if paired {
+		a.pushNative(parent, w)
+	} else {
+		a.pushWithCommit(parent, w, "保存工作区", save)
+	}
 }
 
 func (a *mobileApp) openDirectory(parent *mygo.Window, initial string, accept func(string)) {

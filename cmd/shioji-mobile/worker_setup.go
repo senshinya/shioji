@@ -16,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"shioji/internal/app"
+	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 	"shioji/internal/transport"
 )
@@ -73,6 +74,10 @@ func (a *mobileApp) runWorkerSetup(w *mygo.Window, endpoint mobileclient.Endpoin
 }
 
 func (a *mobileApp) openSSHCredentials(parent *mygo.Window, endpoint mobileclient.Endpoint, keyType string) {
+	a.sshCredentials(parent, endpoint, keyType, nil)
+}
+
+func (a *mobileApp) sshCredentials(parent *mygo.Window, endpoint mobileclient.Endpoint, keyType string, picker *draftWorkspacePicker) {
 	name := deviceHost(endpoint)
 	if a.preview {
 		name = a.deviceName()
@@ -83,19 +88,45 @@ func (a *mobileApp) openSSHCredentials(parent *mygo.Window, endpoint mobileclien
 	req := mobileRequest{}
 	passwordSig := ui.NewSignal("")
 	usePasswordSig := ui.NewSignal(false)
+	verifiedWorker := func(verified mobileclient.Endpoint, info *transport.WorkerInfo) {
+		if picker == nil {
+			a.openVerifiedWorker(w, verified, info)
+			return
+		}
+		if !picker.current() {
+			picker.dismiss()
+			return
+		}
+		dev := a
+		if !a.preview {
+			if info == nil {
+				req.err = "未找到执行服务，请先在目标设备上安装并启动 Shioji，然后重新检查。"
+				req.bump()
+				return
+			}
+			var err error
+			dev, err = a.connectVerifiedDevice(verified, acquireBackground)
+			if err != nil {
+				req.err = err.Error()
+				req.bump()
+				return
+			}
+			a.refreshSessionCatalogs()
+			a.refresh()
+		}
+		dev.workspaceForm(w, domain.Workspace{}, "常规", nil, picker)
+	}
 	submit := func() {
 		if req.busy || usePasswordSig.Peek() && passwordSig.Peek() == "" {
 			return
 		}
 		if a.preview {
-			a.openVerifiedWorker(w, endpoint, nil)
+			verifiedWorker(endpoint, nil)
 			return
 		}
 		secret := passwordSig.Peek()
 		passwordSig.Set("")
-		stop = a.runWorkerSetup(w, endpoint, secret, &req, func(verified mobileclient.Endpoint, info *transport.WorkerInfo) {
-			a.openVerifiedWorker(w, verified, info)
-		})
+		stop = a.runWorkerSetup(w, endpoint, secret, &req, verifiedWorker)
 	}
 	w = a.page("SSH 凭据", func() {
 		mobilePageWithFooter(func() {

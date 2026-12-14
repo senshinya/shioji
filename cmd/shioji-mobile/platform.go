@@ -200,11 +200,11 @@ func (a *mobileApp) configureUIKit() {
 		if json.Unmarshal(raw, &id) != nil {
 			return
 		}
-		if w := a.draftPage; w != nil && w.NativeHandle() == id {
-			w.Close()
-		}
-		if w := a.padSettingsPage; w != nil && w.NativeHandle() == id {
-			w.Close()
+		for w := range a.windows {
+			if w.NativeHandle() == id {
+				w.Close()
+				return
+			}
 		}
 	})
 	uikit.On("terminalTitleTapped", func(raw []byte) {
