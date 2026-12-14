@@ -22,7 +22,7 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	xdraw "golang.org/x/image/draw"
+
 	"shioji/internal/app"
 	"shioji/internal/conversationui"
 	"shioji/internal/domain"
@@ -42,18 +42,6 @@ var (
 	mobileArtideckBoardSymbol      = mobileSymbol(`<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/>`)
 	mobileArtideckWhiteboardSymbol = mobileSymbol(`<rect width="18" height="12" x="3" y="4" rx="2"/><path d="m8 20 4-4 4 4"/>`)
 )
-
-type mobileArtideckCardState struct {
-	meta        *protocol.ArtideckArtifact
-	metaLoaded  bool
-	lightJPEG   string
-	darkJPEG    string
-	lightLoaded bool
-	darkLoaded  bool
-	nextRetryAt time.Time
-	retryCount  int
-	lastUsed    uint64
-}
 
 type mobileArtideckCardRequest struct {
 	cardKey        string
@@ -88,7 +76,7 @@ type mobileArtideckState struct {
 	listSeq         uint64
 	items           []protocol.ArtideckArtifact
 	previews        map[string]ui.ImageSource
-	cards           map[string]*mobileArtideckCardState
+	cards           map[string]*conversationui.ArtideckCard
 	cardUseSeq      uint64
 	metaInFlight    string
 	metaQueue       []mobileArtideckCardRequest
@@ -180,8 +168,7 @@ func (a *mobileApp) artideckState() *mobileArtideckState {
 		a.artideck.previewQueue = nil
 		a.artideck.prefetchSig = ""
 		for _, entry := range a.artideck.cards {
-			entry.retryCount = 0
-			entry.nextRetryAt = time.Time{}
+			entry.Reconnect()
 		}
 		a.artideck.error = ""
 	}
@@ -237,13 +224,13 @@ func (st *mobileArtideckState) isCardInFlight(cardKey string) bool {
 		st.previewInFlight == cardKey || strings.HasPrefix(st.previewInFlight, prefix)
 }
 
-func (st *mobileArtideckState) getOrCreateCard(cardKey string) *mobileArtideckCardState {
+func (st *mobileArtideckState) getOrCreateCard(cardKey string) *conversationui.ArtideckCard {
 	if st.cards == nil {
-		st.cards = map[string]*mobileArtideckCardState{}
+		st.cards = map[string]*conversationui.ArtideckCard{}
 	}
 	st.cardUseSeq++
 	if entry, ok := st.cards[cardKey]; ok {
-		entry.lastUsed = st.cardUseSeq
+		entry.LastUsed = st.cardUseSeq
 		return entry
 	}
 	if len(st.cards) >= maxMobileArtideckCards {
@@ -253,16 +240,16 @@ func (st *mobileArtideckState) getOrCreateCard(cardKey string) *mobileArtideckCa
 			if st.isCardInFlight(k) {
 				continue
 			}
-			if victim == "" || e.lastUsed < oldest {
+			if victim == "" || e.LastUsed < oldest {
 				victim = k
-				oldest = e.lastUsed
+				oldest = e.LastUsed
 			}
 		}
 		if victim != "" {
 			delete(st.cards, victim)
 		}
 	}
-	entry := &mobileArtideckCardState{lastUsed: st.cardUseSeq}
+	entry := &conversationui.ArtideckCard{LastUsed: st.cardUseSeq}
 	st.cards[cardKey] = entry
 	return entry
 }
@@ -316,42 +303,44 @@ func (a *mobileApp) pumpMobileArtideckCardLane(isPreview bool) {
 		return
 	}
 	entry := st.getOrCreateCard(req.cardKey)
-	if entry.retryCount >= maxMobileArtideckRetries || (!entry.nextRetryAt.IsZero() && time.Now().Before(entry.nextRetryAt)) {
+	if entry.RetryCount >= maxMobileArtideckRetries || (!entry.NextRetryAt.IsZero() && time.Now().Before(entry.NextRetryAt)) {
 		a.pumpMobileArtideckCardLane(isPreview)
 		return
 	}
 	if !req.legacyThumb {
-		if !req.includePreview && entry.metaLoaded {
+		if !req.includePreview && entry.MetaLoaded {
 			a.pumpMobileArtideckCardLane(isPreview)
 			return
 		}
 		if req.includePreview {
-			loaded := entry.lightLoaded
+			loaded := entry.LightLoaded
 			if req.theme == "dark" {
-				loaded = entry.darkLoaded
+				loaded = entry.DarkLoaded
 			}
-			if loaded {
+			if !entry.MetaLoaded || loaded {
 				a.pumpMobileArtideckCardLane(isPreview)
 				return
 			}
 		}
 	}
-	if req.artifact == "" && entry.meta != nil && entry.meta.Artifact != "" {
-		req.artifact = entry.meta.Artifact
+	if req.includePreview && req.artifact == "" && entry.Meta != nil && entry.Meta.Artifact != "" {
+		req.artifact = entry.Meta.Artifact
 	}
+	generation := entry.Generation
 	reqKey := req.inflightKey()
 	*inFlight = reqKey
 
 	onRetryableFail := func() {
-		entry.retryCount++
-		backoff := min(10*time.Second, time.Second<<min(entry.retryCount-1, 4))
-		entry.nextRetryAt = time.Now().Add(backoff)
+		entry.RetryCount++
+		backoff := min(10*time.Second, time.Second<<min(entry.RetryCount-1, 4))
+		entry.NextRetryAt = time.Now().Add(backoff)
 	}
 	finish := func() {
 		if *inFlight == reqKey {
 			*inFlight = ""
 		}
 		a.pumpMobileArtideckCardLane(isPreview)
+		a.bump(a.signals().artideckRev)
 		a.refresh()
 	}
 
@@ -367,9 +356,10 @@ func (a *mobileApp) pumpMobileArtideckCardLane(isPreview bool) {
 			},
 			Apply: func(_ *app.Model, body json.RawMessage, err error) {
 				if a.model.ConnectionEpoch != req.epoch || a.artideckConnKey() != req.connKey {
-					if *inFlight == reqKey {
-						*inFlight = ""
-					}
+					return
+				}
+				if entry.Generation != generation {
+					finish()
 					return
 				}
 				if err != nil {
@@ -379,12 +369,14 @@ func (a *mobileApp) pumpMobileArtideckCardLane(isPreview bool) {
 				}
 				var res protocol.ArtideckThumbResult
 				if json.Unmarshal(body, &res) == nil {
-					entry.lightJPEG = res.LightJPEG
-					entry.darkJPEG = res.DarkJPEG
-					entry.lightLoaded = true
-					entry.darkLoaded = true
-					entry.retryCount = 0
-					entry.nextRetryAt = time.Time{}
+					delete(st.previews, "card|"+req.cardKey+"|light")
+					delete(st.previews, "card|"+req.cardKey+"|dark")
+					entry.LightJPEG = res.LightJPEG
+					entry.DarkJPEG = res.DarkJPEG
+					entry.LightLoaded = true
+					entry.DarkLoaded = true
+					entry.RetryCount = 0
+					entry.NextRetryAt = time.Time{}
 				}
 				finish()
 			},
@@ -410,9 +402,10 @@ func (a *mobileApp) pumpMobileArtideckCardLane(isPreview bool) {
 		},
 		Apply: func(_ *app.Model, body json.RawMessage, err error) {
 			if a.model.ConnectionEpoch != req.epoch || a.artideckConnKey() != req.connKey {
-				if *inFlight == reqKey {
-					*inFlight = ""
-				}
+				return
+			}
+			if entry.Generation != generation {
+				finish()
 				return
 			}
 			if err != nil {
@@ -422,25 +415,10 @@ func (a *mobileApp) pumpMobileArtideckCardLane(isPreview bool) {
 			}
 			var res protocol.ArtideckCardResult
 			if json.Unmarshal(body, &res) == nil {
-				entry.metaLoaded = true
-				if res.Meta != nil {
-					metaCopy := *res.Meta
-					entry.meta = &metaCopy
-				} else if !req.includePreview {
-					entry.lightLoaded = true
-					entry.darkLoaded = true
-				}
+				entry.Apply(res, req.includePreview, req.theme == "dark")
 				if req.includePreview {
-					if req.theme == "dark" {
-						entry.darkJPEG = res.PreviewJPEG
-						entry.darkLoaded = true
-					} else {
-						entry.lightJPEG = res.PreviewJPEG
-						entry.lightLoaded = true
-					}
+					delete(st.previews, "card|"+req.cardKey+"|"+req.theme)
 				}
-				entry.retryCount = 0
-				entry.nextRetryAt = time.Time{}
 			}
 			finish()
 		},
@@ -471,6 +449,7 @@ func (a *mobileApp) prefetchMobileSessionArtideckMeta(session domain.Session, it
 	now := time.Now()
 	const maxAssistantScan = 8
 	const maxPrefetchLinks = 8
+	seen := make(map[string]bool)
 	scannedAssistant := 0
 	dispatched := 0
 	for i := len(items) - 1; i >= 0 && scannedAssistant < maxAssistantScan && dispatched < maxPrefetchLinks; i-- {
@@ -484,9 +463,14 @@ func (a *mobileApp) prefetchMobileSessionArtideckMeta(session domain.Session, it
 			if dispatched >= maxPrefetchLinks {
 				break
 			}
-			cardKey := scope + "|" + lk.Kind + ":" + lk.ArtifactID
+			cardKey := scope + "|" + lk.Path
+			if seen[cardKey] {
+				continue
+			}
+			seen[cardKey] = true
 			entry := st.getOrCreateCard(cardKey)
-			if entry.metaLoaded || entry.retryCount >= maxMobileArtideckRetries || (!entry.nextRetryAt.IsZero() && now.Before(entry.nextRetryAt)) {
+			entry.ObserveReply(it.ID)
+			if entry.MetaLoaded || entry.RetryCount >= maxMobileArtideckRetries || (!entry.NextRetryAt.IsZero() && now.Before(entry.NextRetryAt)) {
 				continue
 			}
 			a.enqueueMobileArtideckCardRequest(mobileArtideckCardRequest{
@@ -522,24 +506,23 @@ func (a *mobileApp) resolveMobileArtideckCardData(session domain.Session, lk app
 	}
 	scope := st.connKey + "|" + session.WorkspaceID + "|" + session.ID
 
+	cardKey := scope + "|" + lk.Path
+	entry := st.getOrCreateCard(cardKey)
 	var tier1Snap ui.ImageSource
 	if showsHero {
 		if st.previewMode && lk.Kind == "artboard" {
 			tier1Snap = uiassets.ArtideckShowcaseImage("artboard", dark)
 		} else {
-			snapKey := scope + "|" + lk.Path + "|" + lk.Page + "|" + mode
+			snapKey := cardKey + "|" + lk.Page + "|" + mode + "|" + entry.SnapshotVersion()
 			st.snapMu.Lock()
 			tier1Snap = st.snapshots[snapKey]
 			st.snapMu.Unlock()
 		}
 	}
 
-	cardKey := scope + "|" + lk.Kind + ":" + lk.ArtifactID
-	entry := st.getOrCreateCard(cardKey)
-
 	var meta *protocol.ArtideckArtifact
-	if entry.meta != nil {
-		meta = entry.meta
+	if entry.Meta != nil {
+		meta = entry.Meta
 	} else if st.listWorkspace == session.WorkspaceID && (st.previewMode || st.listSession == session.ID) {
 		for i := range st.items {
 			it := &st.items[i]
@@ -550,18 +533,18 @@ func (a *mobileApp) resolveMobileArtideckCardData(session domain.Session, lk app
 		}
 	}
 
-	themeLoaded := entry.lightLoaded
+	themeLoaded := entry.LightLoaded
 	if dark {
-		themeLoaded = entry.darkLoaded
+		themeLoaded = entry.DarkLoaded
 	}
 	if !st.previewMode && a.controller != nil && a.model.Connected && lk.Path != "" {
 		now := time.Now()
 		if a.model.WorkerMinor >= protocol.ArtideckCardMinor {
 			wantPreview := showsHero && tier1Snap == nil && !themeLoaded
-			wantMeta := !entry.metaLoaded
-			if (wantMeta || wantPreview) && entry.retryCount < maxMobileArtideckRetries && (entry.nextRetryAt.IsZero() || !now.Before(entry.nextRetryAt)) {
+			wantMeta := !entry.MetaLoaded
+			if (wantMeta || wantPreview) && entry.RetryCount < maxMobileArtideckRetries && (entry.NextRetryAt.IsZero() || !now.Before(entry.NextRetryAt)) {
 				artifact := ""
-				if meta != nil {
+				if !wantMeta && meta != nil {
 					artifact = meta.Artifact
 				}
 				if wantMeta {
@@ -594,7 +577,7 @@ func (a *mobileApp) resolveMobileArtideckCardData(session domain.Session, lk app
 			if meta == nil && !st.listLoading && st.listRetries < maxMobileArtideckRetries && (st.listRetryAt.IsZero() || !now.Before(st.listRetryAt)) {
 				a.ensureMobileArtideckList(session)
 			}
-			if showsHero && tier1Snap == nil && !themeLoaded && entry.retryCount < maxMobileArtideckRetries && (entry.nextRetryAt.IsZero() || !now.Before(entry.nextRetryAt)) {
+			if showsHero && tier1Snap == nil && !themeLoaded && entry.RetryCount < maxMobileArtideckRetries && (entry.NextRetryAt.IsZero() || !now.Before(entry.NextRetryAt)) {
 				artifact := ""
 				if meta != nil {
 					artifact = meta.Artifact
@@ -616,16 +599,16 @@ func (a *mobileApp) resolveMobileArtideckCardData(session domain.Session, lk app
 	}
 
 	loadingMeta := meta == nil && !st.previewMode && a.controller != nil && a.model.Connected && lk.Path != "" &&
-		a.model.WorkerMinor >= protocol.ArtideckCardMinor && !entry.metaLoaded && entry.retryCount < maxMobileArtideckRetries
+		a.model.WorkerMinor >= protocol.ArtideckCardMinor && !entry.MetaLoaded && entry.RetryCount < maxMobileArtideckRetries
 	if !showsHero {
 		return mobileArtideckCardResolved{meta: meta, loadingMeta: loadingMeta}
 	}
 	if tier1Snap != nil {
 		return mobileArtideckCardResolved{meta: meta, thumb: tier1Snap, loadingMeta: loadingMeta}
 	}
-	b64 := entry.lightJPEG
+	b64 := entry.LightJPEG
 	if dark {
-		b64 = entry.darkJPEG
+		b64 = entry.DarkJPEG
 	}
 	if b64 != "" {
 		if bmp := st.decodeBase64("card|"+cardKey+"|"+mode, b64); bmp != nil {
@@ -638,7 +621,7 @@ func (a *mobileApp) resolveMobileArtideckCardData(session domain.Session, lk app
 		}
 	}
 	loadingPreview := !st.previewMode && a.controller != nil && a.model.Connected && lk.Path != "" &&
-		a.model.WorkerMinor >= protocol.ArtideckMinor && !themeLoaded && entry.retryCount < maxMobileArtideckRetries
+		a.model.WorkerMinor >= protocol.ArtideckMinor && !themeLoaded && entry.RetryCount < maxMobileArtideckRetries
 	return mobileArtideckCardResolved{meta: meta, loadingMeta: loadingMeta, loadingPreview: loadingPreview}
 }
 
@@ -1370,37 +1353,13 @@ func (a *mobileApp) openMobileArtideckWebPage(parent *mygo.Window, title, direct
 						if dark {
 							mode = "dark"
 						}
-						snapKey := connKey + "|" + session.WorkspaceID + "|" + session.ID + "|" + path + "|" + page + "|" + mode
+						cardKey := connKey + "|" + session.WorkspaceID + "|" + session.ID + "|" + path
+						snapKey := cardKey + "|" + page + "|" + mode + "|" + st.cards[cardKey].SnapshotVersion()
 						go func() {
-							timer := time.NewTimer(1800 * time.Millisecond)
-							defer timer.Stop()
-							select {
-							case <-snapCtx.Done():
-								return
-							case <-timer.C:
-							}
-							if closed.Load() || snapCtx.Err() != nil {
+							dst := conversationui.CaptureArtideckPreview(snapCtx, capturedWV.CapturePage)
+							if dst == nil {
 								return
 							}
-							pngBytes, err := capturedWV.CapturePage()
-							if err != nil || len(pngBytes) == 0 || closed.Load() || snapCtx.Err() != nil {
-								return
-							}
-							src, _, err := image.Decode(bytes.NewReader(pngBytes))
-							if err != nil {
-								return
-							}
-							b := src.Bounds()
-							if b.Dx() <= 0 || b.Dy() <= 0 {
-								return
-							}
-							tw, th := b.Dx(), b.Dy()
-							if tw > 560 {
-								th = max(1, th*560/tw)
-								tw = 560
-							}
-							dst := image.NewNRGBA(image.Rect(0, 0, tw, th))
-							xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
 							bmp := ui.NewBitmap(dst)
 							if closed.Load() || snapCtx.Err() != nil {
 								return

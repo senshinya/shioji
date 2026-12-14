@@ -26,7 +26,7 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
-	xdraw "golang.org/x/image/draw"
+
 	"shioji/internal/app"
 	"shioji/internal/conversationui"
 	"shioji/internal/domain"
@@ -85,18 +85,6 @@ func (stage *artideckStageUI) cancelPendingSnapshot() {
 	}
 }
 
-type artideckCardState struct {
-	meta        *protocol.ArtideckArtifact
-	metaLoaded  bool
-	lightJPEG   string
-	darkJPEG    string
-	lightLoaded bool
-	darkLoaded  bool
-	nextRetryAt time.Time
-	retryCount  int
-	lastUsed    uint64
-}
-
 type artideckCardRequest struct {
 	cardKey        string
 	connKey        string
@@ -127,7 +115,7 @@ type artideckLibraryUI struct {
 	moduleFilter    string
 	search          string
 	previews        map[string]n.ImageSource
-	cards           map[string]*artideckCardState
+	cards           map[string]*conversationui.ArtideckCard
 	cardUseSeq      uint64
 	metaInFlight    map[string]string
 	metaQueue       map[string][]artideckCardRequest
@@ -197,15 +185,12 @@ func decodeBytesToBitmap(raw []byte) n.ImageSource {
 	return n.NewBitmap(nrgba)
 }
 
-func (v *View) artideckSnapshotFile(connKey, workspaceID, sessionID, artPath, page string, dark bool) string {
-	if v.StatePath == "" || artPath == "" {
+func (v *View) artideckSnapshotFile(snapKey string) string {
+	if v.StatePath == "" {
 		return ""
 	}
-	mode := "light"
-	if dark {
-		mode = "dark"
-	}
-	sum := sha256.Sum256([]byte(connKey + "|" + workspaceID + "|" + sessionID + "|" + artPath + "|" + page + "|" + mode))
+	// Old files can contain a blank WebView captured during navigation.
+	sum := sha256.Sum256([]byte("v2|" + snapKey))
 	return filepath.Join(filepath.Dir(v.StatePath), "cache", "artideck-snapshots", hex.EncodeToString(sum[:12])+".jpg")
 }
 
@@ -267,8 +252,7 @@ func (lib *artideckLibraryUI) syncCardConnectionEpoch(connKey, epoch string) {
 	prefix := connKey + "|"
 	for k, entry := range lib.cards {
 		if strings.HasPrefix(k, prefix) {
-			entry.retryCount = 0
-			entry.nextRetryAt = time.Time{}
+			entry.Reconnect()
 		}
 	}
 }
@@ -295,13 +279,13 @@ func (lib *artideckLibraryUI) isCardInFlight(cardKey string) bool {
 	return false
 }
 
-func (lib *artideckLibraryUI) getOrCreateCard(cardKey string) *artideckCardState {
+func (lib *artideckLibraryUI) getOrCreateCard(cardKey string) *conversationui.ArtideckCard {
 	if lib.cards == nil {
-		lib.cards = map[string]*artideckCardState{}
+		lib.cards = map[string]*conversationui.ArtideckCard{}
 	}
 	lib.cardUseSeq++
 	if entry, ok := lib.cards[cardKey]; ok {
-		entry.lastUsed = lib.cardUseSeq
+		entry.LastUsed = lib.cardUseSeq
 		return entry
 	}
 	if len(lib.cards) >= maxArtideckMemoryCards {
@@ -312,16 +296,16 @@ func (lib *artideckLibraryUI) getOrCreateCard(cardKey string) *artideckCardState
 			if lib.isCardInFlight(k) {
 				continue
 			}
-			if victim == "" || e.lastUsed < oldest {
+			if victim == "" || e.LastUsed < oldest {
 				victim = k
-				oldest = e.lastUsed
+				oldest = e.LastUsed
 			}
 		}
 		if victim != "" {
 			delete(lib.cards, victim)
 		}
 	}
-	entry := &artideckCardState{lastUsed: lib.cardUseSeq}
+	entry := &conversationui.ArtideckCard{LastUsed: lib.cardUseSeq}
 	lib.cards[cardKey] = entry
 	return entry
 }
@@ -402,36 +386,37 @@ func (v *View) pumpArtideckCardLane(connKey string, isPreview bool) {
 		return
 	}
 	entry := lib.getOrCreateCard(req.cardKey)
-	if entry.retryCount >= maxArtideckCardRetries || (!entry.nextRetryAt.IsZero() && time.Now().Before(entry.nextRetryAt)) {
+	if entry.RetryCount >= maxArtideckCardRetries || (!entry.NextRetryAt.IsZero() && time.Now().Before(entry.NextRetryAt)) {
 		v.pumpArtideckCardLane(connKey, isPreview)
 		return
 	}
 	if !req.legacyThumb {
-		if !req.includePreview && entry.metaLoaded {
+		if !req.includePreview && entry.MetaLoaded {
 			v.pumpArtideckCardLane(connKey, isPreview)
 			return
 		}
 		if req.includePreview {
-			loaded := entry.lightLoaded
+			loaded := entry.LightLoaded
 			if req.theme == "dark" {
-				loaded = entry.darkLoaded
+				loaded = entry.DarkLoaded
 			}
-			if loaded {
+			if !entry.MetaLoaded || loaded {
 				v.pumpArtideckCardLane(connKey, isPreview)
 				return
 			}
 		}
 	}
-	if req.artifact == "" && entry.meta != nil && entry.meta.Artifact != "" {
-		req.artifact = entry.meta.Artifact
+	if req.includePreview && req.artifact == "" && entry.Meta != nil && entry.Meta.Artifact != "" {
+		req.artifact = entry.Meta.Artifact
 	}
+	generation := entry.Generation
 	reqKey := req.inflightKey()
 	(*inFlight)[connKey] = reqKey
 
 	onRetryableFail := func() {
-		entry.retryCount++
-		backoff := min(10*time.Second, time.Second<<min(entry.retryCount-1, 4))
-		entry.nextRetryAt = time.Now().Add(backoff)
+		entry.RetryCount++
+		backoff := min(10*time.Second, time.Second<<min(entry.RetryCount-1, 4))
+		entry.NextRetryAt = time.Now().Add(backoff)
 	}
 	finish := func() {
 		if (*inFlight)[connKey] == reqKey {
@@ -453,6 +438,9 @@ func (v *View) pumpArtideckCardLane(connKey string, isPreview bool) {
 			},
 			Apply: func(_ *app.Model, body json.RawMessage, err error) {
 				if v.deviceState(connKey).ConnectionEpoch != req.epoch {
+					return
+				}
+				if entry.Generation != generation {
 					finish()
 					return
 				}
@@ -463,12 +451,14 @@ func (v *View) pumpArtideckCardLane(connKey string, isPreview bool) {
 				}
 				var res protocol.ArtideckThumbResult
 				if json.Unmarshal(body, &res) == nil {
-					entry.lightJPEG = res.LightJPEG
-					entry.darkJPEG = res.DarkJPEG
-					entry.lightLoaded = true
-					entry.darkLoaded = true
-					entry.retryCount = 0
-					entry.nextRetryAt = time.Time{}
+					delete(lib.previews, "card-thumb|"+req.cardKey+"|light")
+					delete(lib.previews, "card-thumb|"+req.cardKey+"|dark")
+					entry.LightJPEG = res.LightJPEG
+					entry.DarkJPEG = res.DarkJPEG
+					entry.LightLoaded = true
+					entry.DarkLoaded = true
+					entry.RetryCount = 0
+					entry.NextRetryAt = time.Time{}
 				}
 				finish()
 			},
@@ -494,6 +484,9 @@ func (v *View) pumpArtideckCardLane(connKey string, isPreview bool) {
 		},
 		Apply: func(_ *app.Model, body json.RawMessage, err error) {
 			if v.deviceState(connKey).ConnectionEpoch != req.epoch {
+				return
+			}
+			if entry.Generation != generation {
 				finish()
 				return
 			}
@@ -504,26 +497,10 @@ func (v *View) pumpArtideckCardLane(connKey string, isPreview bool) {
 			}
 			var res protocol.ArtideckCardResult
 			if json.Unmarshal(body, &res) == nil {
-				entry.metaLoaded = true
-				if res.Meta != nil {
-					metaCopy := *res.Meta
-					entry.meta = &metaCopy
-				} else if !req.includePreview {
-					// Worker confirmed this artifact does not exist; do not waste a preview RPC.
-					entry.lightLoaded = true
-					entry.darkLoaded = true
-				}
+				entry.Apply(res, req.includePreview, req.theme == "dark")
 				if req.includePreview {
-					if req.theme == "dark" {
-						entry.darkJPEG = res.PreviewJPEG
-						entry.darkLoaded = true
-					} else {
-						entry.lightJPEG = res.PreviewJPEG
-						entry.lightLoaded = true
-					}
+					delete(lib.previews, "card-thumb|"+req.cardKey+"|"+req.theme)
 				}
-				entry.retryCount = 0
-				entry.nextRetryAt = time.Time{}
 			}
 			finish()
 		},
@@ -565,6 +542,7 @@ func (v *View) prefetchSessionArtideckMeta(sessionID string, items []domain.Item
 	// order inside each message so visible bottom cards hydrate immediately.
 	const maxAssistantScan = 8
 	const maxPrefetchLinks = 8
+	seen := make(map[string]bool)
 	scannedAssistant := 0
 	dispatched := 0
 	for i := len(items) - 1; i >= 0 && scannedAssistant < maxAssistantScan && dispatched < maxPrefetchLinks; i-- {
@@ -578,9 +556,14 @@ func (v *View) prefetchSessionArtideckMeta(sessionID string, items []domain.Item
 			if dispatched >= maxPrefetchLinks {
 				break
 			}
-			cardKey := scope + "|" + lk.Kind + ":" + lk.ArtifactID
+			cardKey := scope + "|" + lk.Path
+			if seen[cardKey] {
+				continue
+			}
+			seen[cardKey] = true
 			entry := lib.getOrCreateCard(cardKey)
-			if entry.metaLoaded || entry.retryCount >= maxArtideckCardRetries || (!entry.nextRetryAt.IsZero() && now.Before(entry.nextRetryAt)) {
+			entry.ObserveReply(it.ID)
+			if entry.MetaLoaded || entry.RetryCount >= maxArtideckCardRetries || (!entry.NextRetryAt.IsZero() && now.Before(entry.NextRetryAt)) {
 				continue
 			}
 			v.enqueueArtideckCardRequest(artideckCardRequest{
@@ -621,8 +604,13 @@ func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatc
 		mode = "dark"
 	}
 	scope := key + "|" + wsID + "|" + sessionID
-	snapKey := scope + "|" + lk.Path + "|" + lk.Page + "|" + mode
 
+	if ds != nil {
+		lib.syncCardConnectionEpoch(key, ds.ConnectionEpoch)
+	}
+	cardKey := scope + "|" + lk.Path
+	entry := lib.getOrCreateCard(cardKey)
+	snapKey := cardKey + "|" + lk.Page + "|" + mode + "|" + entry.SnapshotVersion()
 	var tier1Snap n.ImageSource
 	if showsHero {
 		lib.snapMu.Lock()
@@ -645,7 +633,7 @@ func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatc
 		lib.snapMu.Unlock()
 
 		if !alreadyCheckedDisk {
-			if diskPath := v.artideckSnapshotFile(key, wsID, sessionID, lk.Path, lk.Page, dark); diskPath != "" {
+			if diskPath := v.artideckSnapshotFile(snapKey); diskPath != "" {
 				root := v.splitRoot()
 				go func() {
 					raw, err := os.ReadFile(diskPath)
@@ -673,15 +661,9 @@ func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatc
 		}
 	}
 
-	if ds != nil {
-		lib.syncCardConnectionEpoch(key, ds.ConnectionEpoch)
-	}
-	cardKey := scope + "|" + lk.Kind + ":" + lk.ArtifactID
-	entry := lib.getOrCreateCard(cardKey)
-
 	var meta *protocol.ArtideckArtifact
-	if entry.meta != nil {
-		meta = entry.meta
+	if entry.Meta != nil {
+		meta = entry.Meta
 	} else if lib.connKey == key && lib.workspaceID == wsID && lib.sessionID == sessionID {
 		for i := range lib.result.Items {
 			it := &lib.result.Items[i]
@@ -692,18 +674,18 @@ func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatc
 		}
 	}
 
-	themeLoaded := entry.lightLoaded
+	themeLoaded := entry.LightLoaded
 	if dark {
-		themeLoaded = entry.darkLoaded
+		themeLoaded = entry.DarkLoaded
 	}
 	if v.Controller != nil && ds != nil && ds.Connected && lk.Path != "" {
 		now := time.Now()
 		if ds.WorkerMinor >= protocol.ArtideckCardMinor {
 			wantPreview := showsHero && tier1Snap == nil && !themeLoaded
-			wantMeta := !entry.metaLoaded
-			if (wantMeta || wantPreview) && entry.retryCount < maxArtideckCardRetries && (entry.nextRetryAt.IsZero() || !now.Before(entry.nextRetryAt)) {
+			wantMeta := !entry.MetaLoaded
+			if (wantMeta || wantPreview) && entry.RetryCount < maxArtideckCardRetries && (entry.NextRetryAt.IsZero() || !now.Before(entry.NextRetryAt)) {
 				artifact := ""
-				if meta != nil {
+				if !wantMeta && meta != nil {
 					artifact = meta.Artifact
 				}
 				if wantMeta {
@@ -737,7 +719,7 @@ func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatc
 			if meta == nil && !lib.loading && lib.listRetries < maxArtideckCardRetries && (lib.listRetryAt.IsZero() || !now.Before(lib.listRetryAt)) {
 				v.refreshArtideckLibrary(sessionID)
 			}
-			if showsHero && tier1Snap == nil && !themeLoaded && entry.retryCount < maxArtideckCardRetries && (entry.nextRetryAt.IsZero() || !now.Before(entry.nextRetryAt)) {
+			if showsHero && tier1Snap == nil && !themeLoaded && entry.RetryCount < maxArtideckCardRetries && (entry.NextRetryAt.IsZero() || !now.Before(entry.NextRetryAt)) {
 				artifact := ""
 				if meta != nil {
 					artifact = meta.Artifact
@@ -759,16 +741,16 @@ func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatc
 	}
 
 	loadingMeta := meta == nil && v.Controller != nil && ds != nil && ds.Connected && lk.Path != "" &&
-		ds.WorkerMinor >= protocol.ArtideckCardMinor && !entry.metaLoaded && entry.retryCount < maxArtideckCardRetries
+		ds.WorkerMinor >= protocol.ArtideckCardMinor && !entry.MetaLoaded && entry.RetryCount < maxArtideckCardRetries
 	if !showsHero {
 		return artideckCardResolved{meta: meta, loadingMeta: loadingMeta}
 	}
 	if tier1Snap != nil {
 		return artideckCardResolved{meta: meta, thumb: tier1Snap, loadingMeta: loadingMeta}
 	}
-	b64 := entry.lightJPEG
+	b64 := entry.LightJPEG
 	if dark {
-		b64 = entry.darkJPEG
+		b64 = entry.DarkJPEG
 	}
 	if b64 != "" {
 		if bmp := lib.decodeBase64Preview("card-thumb|"+cardKey+"|"+mode, b64); bmp != nil {
@@ -783,7 +765,7 @@ func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatc
 		}
 	}
 	loadingPreview := v.Controller != nil && ds != nil && ds.Connected && lk.Path != "" &&
-		ds.WorkerMinor >= protocol.ArtideckMinor && !themeLoaded && entry.retryCount < maxArtideckCardRetries
+		ds.WorkerMinor >= protocol.ArtideckMinor && !themeLoaded && entry.RetryCount < maxArtideckCardRetries
 	return artideckCardResolved{meta: meta, loadingMeta: loadingMeta, loadingPreview: loadingPreview}
 }
 
@@ -804,44 +786,20 @@ func (v *View) scheduleArtideckSnapshot(stage *artideckStageUI, dark bool) {
 	page := stage.page
 	root := v.splitRoot()
 	lib := v.artideckLibraryFor()
-	diskPath := v.artideckSnapshotFile(connKey, wsID, sessID, artPath, page, dark)
+
 	mode := "light"
 	if dark {
 		mode = "dark"
 	}
-	snapKey := connKey + "|" + wsID + "|" + sessID + "|" + artPath + "|" + page + "|" + mode
+	cardKey := connKey + "|" + wsID + "|" + sessID + "|" + artPath
+	snapKey := cardKey + "|" + page + "|" + mode + "|" + lib.cards[cardKey].SnapshotVersion()
+	diskPath := v.artideckSnapshotFile(snapKey)
 
 	go func() {
-		timer := time.NewTimer(1800 * time.Millisecond)
-		defer timer.Stop()
-		select {
-		case <-snapCtx.Done():
-			return
-		case <-timer.C:
-		}
-		if snapCtx.Err() != nil || stage.snapSeq.Load() != seq {
+		dst := conversationui.CaptureArtideckPreview(snapCtx, wv.CapturePage)
+		if dst == nil {
 			return
 		}
-		pngBytes, err := wv.CapturePage()
-		if err != nil || len(pngBytes) == 0 || snapCtx.Err() != nil || stage.snapSeq.Load() != seq {
-			return
-		}
-		src, _, err := image.Decode(bytes.NewReader(pngBytes))
-		if err != nil {
-			return
-		}
-		b := src.Bounds()
-		if b.Dx() <= 0 || b.Dy() <= 0 {
-			return
-		}
-		w, h := b.Dx(), b.Dy()
-		const maxW = 560
-		if w > maxW {
-			h = max(1, h*maxW/w)
-			w = maxW
-		}
-		dst := image.NewNRGBA(image.Rect(0, 0, w, h))
-		xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
 		bmp := n.NewBitmap(dst)
 
 		if snapCtx.Err() != nil || stage.snapSeq.Load() != seq {
@@ -1546,6 +1504,7 @@ func (v *View) artideckInspectorBody(t *n.Theme, sessionID string) {
 									stage.pageLoaded = false
 									stage.themeApplied = false
 									stage.webView.Page().Reload()
+									v.scheduleArtideckSnapshot(stage, t.Dark)
 								}
 							})
 							iconButton(artideckOpenExternalIcon, "在浏览器中打开").Key("artideck-open-ext").OnClick(func() {
