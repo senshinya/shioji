@@ -1,12 +1,14 @@
 # Shioji 发布
 
-当前正式版为 `v0.22.3`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.22.4`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
 完整变更见 [CHANGELOG.md](../CHANGELOG.md)。每次发布前比较上一正式标签与待发布代码的实际差异，核对面向用户的行为、兼容性和升级要求；不能只根据 commit message 生成说明。
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
+
+v0.22.4 修复回复正文首次出现时滚动位置突变的问题，并修复移动端发送动画停顿、打开会话时加载页面闪烁，以及最后一条待发消息自动发出后队列未收起的问题。GitHub Release 分发 Apple Silicon macOS 安装包，iPhone 和 iPad 使用 TestFlight 内部构建 96。Android 本版只提供源码。本版无需更新执行服务，沿用协议 2.75 和 schema 19。
 
 v0.22.3 修复移动端发送动画重播、工具组状态切换突变和历史消息加载中断的问题，并改善 macOS 和移动端运行指示器的衔接。GitHub Release 分发 Apple Silicon macOS 安装包，iPhone 和 iPad 使用 TestFlight 内部构建 95。Android 本版只提供源码。本版无需更新执行服务，沿用协议 2.75 和 schema 19。
 

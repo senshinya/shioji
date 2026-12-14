@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+## [0.22.4] - 2026-12-14
+
+[源码](https://github.com/senshinya/shioji/tree/v0.22.4) · [与上一正式版 v0.22.3 比较](https://github.com/senshinya/shioji/compare/v0.22.3...v0.22.4)
+
+### Fixed
+
+- 修复 macOS、iPhone、iPad 和 Android 在回复正文首次出现时滚动位置突然跳动的问题。正文和段落间距会逐步展开，工具组收起时运行指示器也会平滑移到正文下方。
+- 修复移动端发送消息时气泡在途中短暂停顿的问题。收到发送回执后，气泡沿原来的速度继续移动。
+- 修复移动端打开会话时加载页面反复闪烁的问题。读取历史和连接状态变化时，加载提示文字平滑切换。
+- 修复移动端待发队列中最后一条消息自动发出后，空队列仍占用输入框上方空间的问题。
+
+GitHub Release 提供已签名并公证的 Apple Silicon macOS 安装包。已安装用户可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone 和 iPad 通过 TestFlight 内部测试分发，构建号为 96。Android 本次仅提供源码。本版无需更新执行服务，沿用协议 2.75 和 schema 19。
+
 ## [0.22.3] - 2026-12-14
 
 [源码](https://github.com/senshinya/shioji/tree/v0.22.3) · [与上一正式版 v0.22.2 比较](https://github.com/senshinya/shioji/compare/v0.22.2...v0.22.3)
