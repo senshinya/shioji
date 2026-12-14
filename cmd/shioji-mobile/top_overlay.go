@@ -76,6 +76,9 @@ func (a *mobileApp) conversationTopOverlay(
 			}
 			return cur, curDetail
 		}
+		if showConnection {
+			a.connectionNotice(parent)
+		}
 		ui.Dynamic(func() {
 			sig.detailRev.Get()
 			sig.devicesRev.Get()
@@ -85,9 +88,6 @@ func (a *mobileApp) conversationTopOverlay(
 				a.transcriptRev(s.ID).Get()
 			}
 			cur, curDetail := resolveCurrent()
-			if showConnection {
-				a.connectionNotice(parent)
-			}
 			if cur.ID != "" {
 				a.historyRefreshNotice(cur, curDetail, interactiveHistory)
 			}
