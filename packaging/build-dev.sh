@@ -31,6 +31,21 @@ fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Library/LaunchAgents" "$app/Contents/Resources"
 rm -f "$app/Contents/MacOS/shioji-runtime"
 rm -rf "$app/Contents/Resources/Shioji Runtime.app"
+# Linux releases use the update identity. Development artifacts have a
+# separate local trust root and cannot be installed as production updates.
+if [[ "${SHIOJI_RELEASE_UPDATES:-0}" == 1 ]]; then
+  linux_key=$SHIOJI_UPDATE_PUBLIC_KEY
+  bash packaging/build-linux-workers.sh "$app/Contents/Resources/linux" "$worker_build_time"
+else
+  dev_keys=build/linux-dev-signing
+  if [[ ! -f "$dev_keys/update.pub" ]]; then
+    env -u GOROOT go run ./cmd/shioji-update keygen --out "$dev_keys"
+  fi
+  linux_key=$(cat "$dev_keys/update.pub")
+  SHIOJI_UPDATE_PUBLIC_KEY="$linux_key" SHIOJI_UPDATE_PRIVATE_KEY="$(cat "$dev_keys/update.key")" \
+    bash packaging/build-linux-workers.sh "$app/Contents/Resources/linux" "$worker_build_time"
+fi
+app_ldflags="$app_ldflags -X shioji/internal/linuxworker.PublicKey=$linux_key"
 env -u GOROOT CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$app_ldflags" -o "$app/Contents/MacOS/shioji" ./cmd/shioji
 if [[ -n "${SHIOJI_REUSED_WORKER:-}" ]]; then
   cp "$SHIOJI_REUSED_WORKER" "$app/Contents/MacOS/shioji-worker"

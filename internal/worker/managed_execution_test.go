@@ -9,6 +9,7 @@ import (
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 	"shioji/internal/harness/codex"
+	"shioji/internal/hostproc"
 	"shioji/internal/managedexec"
 	"shioji/internal/testutil"
 	"strconv"
@@ -56,14 +57,14 @@ func TestManagedAgentCrashStopsOwnedToolAndRecoversWithoutTouchingOtherSession(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	var tool unix.KinfoProc
+	var tool hostproc.Process
 	until := time.Now().Add(15 * time.Second)
 	for {
 		raw, _ := os.ReadFile(filepath.Join(folder, ".shioji-recovery-tool-pid"))
 		pid, _ := strconv.Atoi(string(raw))
 		if pid > 1 {
-			info, e := unix.SysctlKinfoProc("kern.proc.pid", pid)
-			if e == nil && info.Proc.P_stat != 5 {
+			info, e := hostproc.Get(pid)
+			if e == nil && !info.Zombie {
 				tool = *info
 				break
 			}
@@ -74,9 +75,9 @@ func TestManagedAgentCrashStopsOwnedToolAndRecoversWithoutTouchingOtherSession(t
 		time.Sleep(10 * time.Millisecond)
 	}
 	defer func() {
-		now, e := unix.SysctlKinfoProc("kern.proc.pid", int(tool.Proc.P_pid))
-		if e == nil && now.Proc.P_starttime == tool.Proc.P_starttime {
-			unix.Kill(-int(tool.Eproc.Pgid), unix.SIGKILL)
+		now, e := hostproc.Get(tool.PID)
+		if e == nil && now.Start == tool.Start {
+			unix.Kill(-tool.Group, unix.SIGKILL)
 		}
 	}()
 	otherFolder, _ := filepath.EvalSymlinks(t.TempDir())
@@ -116,7 +117,7 @@ func TestManagedAgentCrashStopsOwnedToolAndRecoversWithoutTouchingOtherSession(t
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if now, e := unix.SysctlKinfoProc("kern.proc.pid", int(tool.Proc.P_pid)); e == nil && now.Proc.P_starttime == tool.Proc.P_starttime && now.Proc.P_stat != 5 {
+	if now, e := hostproc.Get(tool.PID); e == nil && now.Start == tool.Start && !now.Zombie {
 		t.Fatal("owned tool survived successful recovery")
 	}
 	b, _ := s.store.Session(other.SessionID, 0, 1)

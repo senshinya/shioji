@@ -2,7 +2,8 @@ package worker
 
 import (
 	"context"
-	"golang.org/x/sys/unix"
+	"shioji/internal/hostproc"
+
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,7 +44,7 @@ func TestRecoveryDoesNotDeclareAnEscapedMemberStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { cmd.Process.Kill(); cmd.Wait() }()
-	p, err := unix.SysctlKinfoProc("kern.proc.pid", cmd.Process.Pid)
+	p, err := hostproc.Get(cmd.Process.Pid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,16 +58,16 @@ func TestRecoveryDoesNotDeclareAnEscapedMemberStopped(t *testing.T) {
 }
 
 func TestOwnedToolMembersRetainsIdentitiesAfterGroupChanges(t *testing.T) {
-	a := unix.KinfoProc{}
-	a.Proc.P_pid = 101
-	a.Proc.P_starttime.Sec = 100
-	a.Eproc.Pgid = 101
-	b := unix.KinfoProc{}
-	b.Proc.P_pid = 102
-	b.Proc.P_starttime.Sec = 100
-	b.Eproc.Pgid = 102
+	a := hostproc.Process{}
+	a.PID = 101
+	a.Start.Sec = 100
+	a.Group = 101
+	b := hostproc.Process{}
+	b.PID = 102
+	b.Start.Sec = 100
+	b.Group = 102
 	r := recoveryToolProcess{Group: 101, Members: []processRecord{processIdentity(a), processIdentity(b)}}
-	members, ok := ownedToolMembers(r, []unix.KinfoProc{a, b})
+	members, ok := ownedToolMembers(r, []hostproc.Process{a, b})
 	if !ok || len(members) != 2 {
 		t.Fatal("watcher forgot a previously recorded escaped member", members)
 	}

@@ -5,7 +5,7 @@
 ## 已锁定约束与产品边界
 
 - **系统版本与分发**：`minSdk = 30`（Android 11+）、`targetSdk = 36`、`compileSdk = 36`，直接分发 `arm64-v8a` APK（GitHub Release / 侧载），本轮不内置应用内自更新器。
-- **控制端定位**：与 iOS / iPadOS 完全一致，仅控制远端 macOS 执行设备，不内置 Worker，不申请 `VpnService`，不接管系统 VPN 或官方 Tailscale 客户端；单实例运行（`launchMode="singleTask"`），支持系统分屏、自由窗口、折叠屏及应用内并行分屏会话。
+- **控制端定位**：与 iOS / iPadOS 完全一致，控制远端 macOS 和 Linux 执行设备，Linux 首装按目标架构下载并验签，客户端不运行 Worker，不申请 `VpnService`，不接管系统 VPN 或官方 Tailscale 客户端；单实例运行（`launchMode="singleTask"`），支持系统分屏、自由窗口、折叠屏及应用内并行分屏会话。
 - **视觉语言**：严格沿用 Shioji 冻结中性语义色与 `#111113` 深色画布，禁用 Material You 动态取色（`DynamicColors`）；Compact 手机端采用贴近 Shioji iOS 的底部紧凑 Tab 栏 + 右侧独立圆形撰写按钮（方框铅笔）。
 - **后台与通知**：对齐 iOS，不加常驻前台服务，仅复用 MyGo `KeepRunningService`（Android 14+ `shortService`，约 3 分钟）短时保活；回前台自动重连并只查询已提交操作回执。
 - **Mermaid 与文件预览**：Mermaid 采用嵌入式 **QuickJS-NG**（零 WebView、同步文字测量、SVG 直出）；图片、文本、代码、Diff、PDF 全内置原生预览（PDF 基于 Android 原生 `PdfRenderer`），其余格式经 `FileProvider` + `Intent.ACTION_VIEW` 打开并在无匹配应用时降级为 SAF 导出。

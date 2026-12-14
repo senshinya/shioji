@@ -22,7 +22,10 @@ func (a *mobileApp) workerBackgroundControls(parent *mygo.Window, req *mobileReq
 	if service := a.model.WorkerService; service != nil && service.Background != nil {
 		state = *service.Background
 	}
-	const title = "登录后启动服务"
+	title := "登录后启动服务"
+	if a.endpoint.LinuxArch != "" {
+		title = "开机后保持运行"
+	}
 	ready := a.model.Connected && a.model.ConnectionEpoch != "" && a.model.Snapshot.DeviceID == a.endpoint.DeviceID ||
 		a.connectionPhase() == app.ConnectionWorkerUnavailable
 	busy := req.busy || state.State == "enabling" || state.State == "disabling"

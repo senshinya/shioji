@@ -19,6 +19,7 @@ import (
 )
 
 type SSH struct {
+	LinuxArch      string `json:"linuxArch,omitempty"`
 	TailnetPeer    string `json:"tailnetPeer,omitempty"`
 	ProxySocket    string `json:"-"`
 	Target         string `json:"target"`
@@ -61,6 +62,7 @@ func (s SSH) arguments() ([]string, error) {
 	}
 	return args, nil
 }
+
 // ErrWorkerUnavailable indicates that the SSH transport, host verification, and
 // authentication succeeded, while the remote shioji-worker bridge command failed.
 var ErrWorkerUnavailable = errors.New("远端执行服务未响应")
@@ -196,7 +198,7 @@ func (c *processConn) Write(p []byte) (int, error) {
 	}
 	return n, err
 }
-func (c *processConn) CloseWrite() error           { return c.input.Close() }
+func (c *processConn) CloseWrite() error { return c.input.Close() }
 func (c *processConn) Close() error {
 	c.once.Do(func() { c.input.Close(); c.output.Close(); syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL); <-c.done })
 	return nil

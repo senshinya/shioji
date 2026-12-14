@@ -11,7 +11,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-var ErrSSHKeyRejected = errors.New("目标 Mac 尚未接受此设备的 SSH 公钥")
+var ErrSSHKeyRejected = errors.New("目标设备尚未接受此设备的 SSH 公钥")
 
 func isSSHAuthenticationRejection(err error) bool {
 	// x/crypto/ssh returns an untyped error when the server exhausts the
@@ -20,19 +20,19 @@ func isSSHAuthenticationRejection(err error) bool {
 }
 
 // AuthorizeKeyWithPassword adds the device's public key to the SSH account
-// on the reviewed Mac. The password is used only for this SSH connection.
+// on the reviewed device. The password is used only for this SSH connection.
 func (e Endpoint) AuthorizeKeyWithPassword(ctx context.Context, signer ssh.Signer, route RouteDial, password string) error {
 	if err := e.Validate(); err != nil {
 		return err
 	}
 	if password == "" {
-		return errors.New("请输入目标 Mac 的 SSH 帐户密码")
+		return errors.New("请输入目标设备的 SSH 帐户密码")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	client, stop, err := e.authenticateWith(ctx, route, ssh.Password(password))
 	if isSSHAuthenticationRejection(err) {
-		return errors.New("目标 Mac 拒绝了密码登录，请核对帐户密码和 SSH 登录设置")
+		return errors.New("目标设备拒绝了密码登录，请核对帐户密码和 SSH 登录设置")
 	}
 	if err != nil {
 		return err
@@ -66,7 +66,12 @@ dir="$HOME/.ssh"
 /bin/mkdir -p "$dir"
 file="$dir/authorized_keys"
 [ ! -e "$file" ] || [ -f "$file" ]
-exec /usr/bin/lockf -k -t 5 "$file" /bin/sh -c '
+case "$(uname -s)" in
+  Darwin) set -- /usr/bin/lockf -k -t 5 ;;
+  Linux) set -- flock -w 5 ;;
+  *) exit 1 ;;
+esac
+exec "$@" "$file" /bin/sh -c '
   set -eu
   if /usr/bin/grep -Fqx -- "$1" "$2"; then
     exit 0

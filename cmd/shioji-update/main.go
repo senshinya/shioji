@@ -19,6 +19,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"shioji/internal/linuxworker"
+	"shioji/internal/protocol"
+	"shioji/internal/store"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -63,6 +67,25 @@ func run(args []string) error {
 		return err
 	}
 	switch args[0] {
+	case "sign-linux":
+		if f.NArg() != 3 {
+			return errors.New("sign-linux requires executable, architecture and build time")
+		}
+		key, err := signingKey(*pub)
+		if err != nil {
+			return err
+		}
+		built, err := strconv.ParseInt(f.Arg(2), 10, 64)
+		if err != nil {
+			return err
+		}
+		file, err := os.OpenFile(f.Arg(0), os.O_RDWR, 0)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		return linuxworker.Sign(file, linuxworker.Manifest{Arch: f.Arg(1), Version: *version, BuiltAt: built, Major: protocol.Major, Minor: protocol.Minor, Schema: store.SchemaVersion, MigrationFrom: store.WorkerMigrationFrom}, key)
+
 	case "keygen":
 		return keygen(*dir)
 	case "check-key":

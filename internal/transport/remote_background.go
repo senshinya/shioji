@@ -27,6 +27,12 @@ func (s RemoteWorker) RuntimeRegistration(ctx context.Context, action string, ar
 	if err != nil {
 		return domain.BackgroundService{}, err
 	}
+	if s.LinuxArch != "" {
+		if s.Worker == "" || s.Directory == "" {
+			return domain.BackgroundService{}, errors.New("缺少 Linux 执行目录")
+		}
+		return s.runBackgroundHelper(ctx, "exec "+shellQuote(s.Worker)+" --state-dir "+directory+" --service-registration "+shellQuote(action), nil)
+	}
 	prefix := `set -eu
 umask 077
 expected="$HOME/Library/Application Support/Shioji/worker"
@@ -237,6 +243,9 @@ func (s RemoteWorker) BackgroundStopStatus(ctx context.Context, id, device strin
 [ "$( /usr/bin/stat -f %Lp "$root" )" = 700 ]
 /usr/bin/codesign --verify --strict "$worker"
 exec "$worker" --state-dir "$root" --service-control background-status --service-id ` + shellQuote(id) + " --service-device " + shellQuote(device)
+	if s.LinuxArch != "" {
+		command = "exec " + shellQuote(s.Worker) + " --state-dir " + root + " --service-control background-status --service-id " + shellQuote(id) + " --service-device " + shellQuote(device)
+	}
 	var output, diagnostics bytes.Buffer
 	_, err = s.Run(ctx, "/bin/sh -c "+shellQuote(command), nil,
 		&boundedWriter{w: &output, remaining: 8192}, &boundedWriter{w: &diagnostics, remaining: 2048})

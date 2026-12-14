@@ -10,11 +10,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"shioji/internal/hostproc"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 	"shioji/internal/harness/codex"
@@ -114,7 +114,7 @@ for line in sys.stdin:
 	if e = json.Unmarshal(raw, &process); e != nil || process.PID <= 1 {
 		t.Fatal("no owned process", process, e)
 	}
-	info, e := unix.SysctlKinfoProc("kern.proc.pid", process.PID)
+	info, e := hostproc.Get(process.PID)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -125,7 +125,7 @@ for line in sys.stdin:
 	if s.currentRuntime(sid) != nil {
 		t.Fatal("real idle runtime was kept", s.idleRuntimes)
 	}
-	if current, e := unix.SysctlKinfoProc("kern.proc.pid", process.PID); e == nil && identityForIdleTest(*current) == owner && current.Proc.P_stat != 5 {
+	if current, e := hostproc.Get(process.PID); e == nil && identityForIdleTest(*current) == owner && !current.Zombie {
 		t.Fatal("retired runtime process is still alive")
 	}
 	scope, e := s.executions.Existing(sid)
@@ -221,8 +221,8 @@ func (r *failedNativeClose) Close(ctx context.Context) error {
 	}
 	return r.Runtime.Close(ctx)
 }
-func identityForIdleTest(p unix.KinfoProc) [3]int64 {
-	return [3]int64{int64(p.Proc.P_pid), p.Proc.P_starttime.Sec, int64(p.Proc.P_starttime.Usec)}
+func identityForIdleTest(p hostproc.Process) [3]int64 {
+	return [3]int64{int64(p.PID), p.Start.Sec, int64(p.Start.Usec)}
 }
 
 func TestIdleRuntimeRetiresRegisteredResidentDescendants(t *testing.T) {

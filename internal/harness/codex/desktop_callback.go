@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sys/unix"
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/hostproc"
 )
 
 // Codex desktop host callback protocol. Skills and plugins using this transport
@@ -111,10 +111,10 @@ func callbackPeerIsOwner(conn net.Conn) bool {
 	if err != nil {
 		return false
 	}
-	var cred *unix.Xucred
+	var uid uint32
 	var inner error
-	err = raw.Control(func(fd uintptr) { cred, inner = unix.GetsockoptXucred(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERCRED) })
-	return err == nil && inner == nil && cred != nil && cred.Uid == uint32(os.Getuid())
+	err = raw.Control(func(fd uintptr) { uid, inner = hostproc.PeerUID(int(fd)) })
+	return err == nil && inner == nil && uid == uint32(os.Getuid())
 }
 func (b *desktopBridge) serve(conn net.Conn) {
 	for {

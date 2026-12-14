@@ -51,6 +51,10 @@ func newWorkerService(current, available *domain.WorkerBuild) *WorkerService {
 	if available == nil || current.BuildID == available.BuildID {
 		return s
 	}
+	if (current.OS == "linux" || available.OS == "linux") && (current.OS != available.OS || current.Arch != available.Arch || current.Arch == "") {
+		s.Phase, s.Message = WorkerUpdateFailed, "更新包与执行设备的平台不一致"
+		return s
+	}
 	if current.BuiltAt > 0 && available.BuiltAt > 0 && current.BuiltAt > available.BuiltAt {
 		s.Phase = WorkerNewer
 		return s

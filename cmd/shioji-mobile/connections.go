@@ -1057,7 +1057,7 @@ func (a *mobileApp) openHostVerification(parent *mygo.Window, draft mobileclient
 					keyType = strings.ToUpper(strings.TrimPrefix(key.Type, "ssh-"))
 				}
 				mobileRow("密钥类型", "", keyType, permissionSymbol, nil)
-				label("在目标 Mac 上核对 SSH 主机指纹，一致后点击「信任并继续」。", 13, mobilePalette.secondary).Style(s.Padding(10, 0, 18))
+				label("在目标设备上核对 SSH 主机指纹，一致后点击「信任并继续」。", 13, mobilePalette.secondary).Style(s.Padding(10, 0, 18))
 				if key.Fingerprint != "" {
 					label(key.Fingerprint, 13, mobilePalette.ink).Style(s.Font("monospace"), s.Padding(10, 12), s.Radius(10), s.Background(mobilePalette.inset)).Selectable()
 					action("复制核对命令", func() {

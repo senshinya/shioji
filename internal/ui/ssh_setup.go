@@ -222,7 +222,7 @@ func (v *View) sshSetupContent(t *n.Theme) {
 			n.Column().Style(style.Width(style.Fill), style.Padding(12), style.Gap(8), style.Radius(6), style.Background(style.Palette.Surface), style.Margin(8, 0, 0, 0)).Children(func() {
 				n.Row().Style(style.Width(style.Fill), style.Align(style.Baseline)).Children(func() {
 					n.Text("核对主机指纹").Style(style.FontSize(13), style.FixedLineHeight(20), style.Grow(1))
-					configurationAction("复制核对命令").Tooltip("在目标 Mac 上运行并比对指纹").OnClick(func() {
+					configurationAction("复制核对命令").Tooltip("在目标设备上运行并比对指纹").OnClick(func() {
 						c.WriteClipboard(`for file in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$file" -E sha256; done`)
 					})
 				})
@@ -241,7 +241,7 @@ func (v *View) sshSetupContent(t *n.Theme) {
 		v.signals().welcomeRev.Get()
 		return v.sshCheck == sshNeedsKey || v.sshCheck == sshConfiguring
 	}, 180*time.Millisecond, func() {
-		n.Text("首次设置免密登录需在终端输入目标 Mac 的登录密码，完成后将自动继续。").Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.Padding(8, 0, 0, 0))
+		n.Text("首次设置免密登录需在终端输入目标设备的登录密码，完成后将自动继续。").Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.Padding(8, 0, 0, 0))
 	})
 	panel := n.Column().Key("ssh-terminal-panel").Style(style.Width(style.Fill), style.Overflow(style.Clip))
 	retainedTerm := n.NewSignal(v.sshTerminal)

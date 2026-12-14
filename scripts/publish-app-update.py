@@ -21,6 +21,7 @@ def publish(repo, tag, directory):
     dmg = f"Shioji-{version}-macos-arm64.dmg"
     apk = Path(directory) / release_name(version)
     names = [dmg, dmg + ".sha256", apk.name, apk.name + ".sha256"]
+    names += ["shioji-worker-linux-amd64", "shioji-worker-linux-arm64"]
     if not metadata["isPrerelease"]:
         manifest = json.loads((Path(directory) / "update-darwin-arm64.json").read_text())
         url = urlparse(manifest["url"])

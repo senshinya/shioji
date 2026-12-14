@@ -53,6 +53,9 @@ func newMonitor(directory string, read func() reading, acquire func() (func() er
 }
 
 func (m *Monitor) restorePower() {
+	if m.acquire == nil && m.power == nil {
+		return
+	}
 	m.state.KeepAwake.Available = true
 	saved, err := readSavedPower(m.directory)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"shioji/internal/hostproc"
 	"strings"
 	"syscall"
 	"testing"
@@ -68,6 +69,17 @@ func TestRegisteredGroupIsDurableAndStopsAfterLeaderExit(t *testing.T) {
 	}
 	if err = scope.Register(packet); err != nil {
 		t.Fatal(err)
+	}
+	if os.Getenv("SHIOJI_EXPECT_DELEGATION") == "1" {
+		records, err := scope.tickets()
+		if err != nil || len(records) != 1 || records[0].LeafInode == 0 {
+			t.Fatal("delegated Linux launch was not registered", err)
+		}
+		changed := records[0]
+		changed.LeafInode++
+		if killLaunch(changed) == nil {
+			t.Fatal("accepted stale leaf identity")
+		}
 	}
 	// A second controller sees registration before the ACK can release user code.
 	recovered, err := New(manager.Directory, os.Args[0])
@@ -193,10 +205,10 @@ func TestProcessTableScanLeavesOtherScopeAdmissionAvailable(t *testing.T) {
 	scanning, release := make(chan struct{}), make(chan struct{})
 	reaped := make(chan error, 1)
 	go func() {
-		reaped <- m.reap(ctx, func() ([]unix.KinfoProc, error) {
+		reaped <- m.reap(ctx, func() ([]hostproc.Process, error) {
 			close(scanning)
 			<-release
-			return unix.SysctlKinfoProcSlice("kern.proc.all")
+			return hostproc.All()
 		})
 	}()
 	<-scanning
@@ -286,7 +298,7 @@ func TestKnownRegisteredIdentityOutsideGroupCannotProveStopped(t *testing.T) {
 	}
 	defer cmd.Wait()
 	defer cmd.Process.Kill()
-	info, err := unix.SysctlKinfoProc("kern.proc.pid", cmd.Process.Pid)
+	info, err := hostproc.Get(cmd.Process.Pid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,12 +348,12 @@ open(sys.argv[1],"w").write(str(p.pid))`
 	var pid int
 	raw, _ := os.ReadFile(marker)
 	fmt.Sscan(string(raw), &pid)
-	escaped, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	escaped, err := hostproc.Get(pid)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
-		current, e := unix.SysctlKinfoProc("kern.proc.pid", pid)
+		current, e := hostproc.Get(pid)
 		if e == nil && identity(*current) == identity(*escaped) {
 			unix.Kill(pid, unix.SIGKILL)
 		}
@@ -349,11 +361,11 @@ open(sys.argv[1],"w").write(str(p.pid))`
 	if err = s.Stop(ctx); err != nil {
 		t.Fatal(err)
 	}
-	current, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
-	if err != nil || current.Proc.P_stat == 5 {
+	current, err := hostproc.Get(pid)
+	if err != nil || current.Zombie {
 		t.Fatal("fixture did not reproduce an unregistered escaped process", err)
 	}
-	if int(current.Eproc.Pgid) == cmd.Process.Pid {
+	if current.Group == cmd.Process.Pid {
 		t.Fatal("child never detached")
 	}
 	// Stop/VerifyStopped certify only the journaled process-group lifetime. They

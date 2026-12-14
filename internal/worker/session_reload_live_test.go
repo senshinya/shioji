@@ -8,11 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"shioji/internal/hostproc"
 	"strings"
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 	"shioji/internal/harness/codex"
@@ -141,12 +141,12 @@ func TestSessionReloadRealCodexKeepsThreadAndRestartsWatcherOnNextInput(t *testi
 	if oldProcess.PID == newProcess.PID {
 		t.Fatal("app-server process was reused")
 	}
-	if current, e := unix.SysctlKinfoProc("kern.proc.pid", oldProcess.PID); e == nil && current.Proc.P_stat != 5 {
+	if current, e := hostproc.Get(oldProcess.PID); e == nil && !current.Zombie {
 		t.Fatal("old app-server is still running")
 	}
 	awaitReloadLive(t, func() bool {
-		current, e := unix.SysctlKinfoProc("kern.proc.pid", oldWatcher)
-		return e != nil || current.Proc.P_stat == 5
+		current, e := hostproc.Get(oldWatcher)
+		return e != nil || current.Zombie
 	})
 	after, _ := s.store.Session(op.SessionID, 0, 100)
 	if after.Session.ThreadID != before.Session.ThreadID || len(after.Items) != len(before.Items) || len(after.Turns) != len(before.Turns) {

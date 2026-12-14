@@ -404,7 +404,7 @@ func (v *View) deviceDialogs(t *n.Theme) {
 				n.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
 					n.Text("主目录").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 					n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-						ed := configurationTextField(remotePathSig).Placeholder("该 Mac 上的绝对路径")
+						ed := configurationTextField(remotePathSig).Placeholder("该设备上的绝对路径")
 						ed.Style(style.MinWidth(0), style.Grow(1), style.Height(32), style.FontSize(13)).Label("远程主目录").Disabled(busyFn)
 						choose := iconButton(workspaceIcon, "选择主目录").Style(style.MarginEnd(-6)).Disabled(busyFn)
 						choose.OnClick(func() {
@@ -707,7 +707,7 @@ func (v *View) submitRemoteWorkspace() {
 	}
 	for _, folder := range folders {
 		if !path.IsAbs(folder) {
-			v.remoteWorkspaceError = "请填写目标 Mac 上的绝对路径"
+			v.remoteWorkspaceError = "请填写目标设备上的绝对路径"
 			return
 		}
 	}

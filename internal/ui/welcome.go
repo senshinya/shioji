@@ -695,7 +695,7 @@ func (v *View) welcomeSSHFields(t *n.Theme, f *welcomeFlow) {
 			return v.sshTailnetPeer != "" && target != "" && !strings.Contains(target, "@")
 		}, func() {
 			n.Text(func() string {
-				return "若目标 Mac 用户名与本机不同，请填写 用户名@" + strings.TrimSpace(targetSig.Get())
+				return "若目标设备的用户名与本机不同，请填写 用户名@" + strings.TrimSpace(targetSig.Get())
 			}).Style(s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted), s.Padding(4, 0, 0, 0))
 		})
 	})

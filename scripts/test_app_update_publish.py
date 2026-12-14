@@ -16,6 +16,8 @@ CERT = "a" * 64
 
 
 def release_files(base, payload=b"archive"):
+    for arch in ("amd64", "arm64"):
+        (base / f"shioji-worker-linux-{arch}").write_bytes(b"signed worker")
     (base / APK).write_bytes(b"signed apk")
     checksum = hashlib.sha256(b"signed apk").hexdigest()
     (base / (APK + ".sha256")).write_text(f"{checksum}  {APK}\n")
@@ -51,6 +53,8 @@ class AppUpdatePublicationTests(unittest.TestCase):
                 calls = [json.loads(line) for line in trace.read_text().splitlines()]
                 uploads = [call for call in calls if call[:2] == ["release", "upload"]]
                 self.assertEqual(len(uploads), 1 if prerelease else 2)
+                for arch in ("amd64", "arm64"):
+                    self.assertIn(str(base / f"shioji-worker-linux-{arch}"), uploads[0])
                 self.assertIn(str(base / APK), uploads[0])
                 self.assertIn(str(base / (APK + ".sha256")), uploads[0])
                 if prerelease:

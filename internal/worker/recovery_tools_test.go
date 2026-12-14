@@ -3,7 +3,8 @@ package worker
 import (
 	"context"
 	"fmt"
-	"golang.org/x/sys/unix"
+	"shioji/internal/hostproc"
+
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,11 +39,11 @@ func TestRecoveryDisplaysTheLiveMemberAfterItsGroupLeaderExits(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	parent, e := unix.SysctlKinfoProc("kern.proc.pid", cmd.Process.Pid)
+	parent, e := hostproc.Get(cmd.Process.Pid)
 	if e != nil {
 		t.Fatal(e)
 	}
-	childInfo, e := unix.SysctlKinfoProc("kern.proc.pid", child)
+	childInfo, e := hostproc.Get(child)
 	if e != nil {
 		t.Fatal(e)
 	}

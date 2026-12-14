@@ -119,7 +119,8 @@ func (r Release) Ensure(ctx context.Context, state string, updates ...func(int64
 	if len(updates) > 0 {
 		progress = updates[0]
 	}
-	if state == "" || runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+	supported := runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" || runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
+	if state == "" || !supported {
 		return "", errors.New("此设备不支持托管安装")
 	}
 	target := r.directory(state)

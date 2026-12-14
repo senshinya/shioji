@@ -27,6 +27,7 @@ import (
 const DefaultWorkerPath = "/Applications/Shioji.app/Contents/MacOS/shioji-worker"
 
 type Endpoint struct {
+	LinuxArch       string `json:"linuxArch,omitempty"`
 	Address         string `json:"address"`
 	User            string `json:"user"`
 	HostFingerprint string `json:"hostFingerprint"`
@@ -261,14 +262,17 @@ func (e Endpoint) Bootstrap(ctx context.Context, signer ssh.Signer, route RouteD
 		return e, transport.WorkerInfo{}, err
 	}
 	remote := e.WorkerSSH(signer, route)
-	info, err := transport.BootstrapWorker(ctx, e.WorkerPath, e.StateDirectory, remote.Run, nil)
+	info, err := transport.BootstrapWithLinux(ctx, e.WorkerPath, e.StateDirectory, downloadLinuxWorker, remote.Run, nil)
 	if err != nil {
 		return e.legacyBootstrap(info, err)
 	}
 	if e.DeviceID != "" && e.DeviceID != info.DeviceID {
 		return e, info, errors.New("此连接路径指向其他 Shioji 执行设备")
 	}
-	e.WorkerPath, e.StateDirectory = info.Worker, info.Directory
+	e.WorkerPath, e.StateDirectory, e.LinuxArch = info.Worker, info.Directory, ""
+	if info.Build != nil && info.Build.OS == "linux" {
+		e.LinuxArch = info.Build.Arch
+	}
 	if err = e.Validate(); err != nil {
 		return e, info, err
 	}
@@ -306,7 +310,7 @@ func (e Endpoint) legacyBootstrap(info transport.WorkerInfo, err error) (Endpoin
 }
 
 func (e Endpoint) WorkerSSH(signer ssh.Signer, route RouteDial) transport.RemoteWorker {
-	return transport.RemoteWorker{Directory: e.StateDirectory, Worker: e.WorkerPath, Run: func(ctx context.Context, command string, input io.Reader, output, diagnostics io.Writer) (int, error) {
+	return transport.RemoteWorker{LinuxArch: e.LinuxArch, Directory: e.StateDirectory, Worker: e.WorkerPath, Run: func(ctx context.Context, command string, input io.Reader, output, diagnostics io.Writer) (int, error) {
 		if err := e.Validate(); err != nil {
 			return -1, err
 		}

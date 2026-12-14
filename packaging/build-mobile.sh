@@ -92,6 +92,12 @@ for flag in ${GOFLAGS:-}; do
 done
 mobile_goflags+=("-tags=$merged_tags")
 
+if [[ -n "${SHIOJI_UPDATE_PUBLIC_KEY:-}" ]]; then
+  [[ "$SHIOJI_UPDATE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "Invalid update verification key." >&2; exit 1; }
+  linux_version=$(tr -d '\r\n' < VERSION)
+  [[ "$linux_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+  export MYGO_LDFLAGS="${MYGO_LDFLAGS:-} -X shioji/internal/linuxworker.PublicKey=$SHIOJI_UPDATE_PUBLIC_KEY -X shioji/internal/mobileclient.LinuxWorkerVersion=$linux_version"
+fi
 resource_dir=cmd/shioji-mobile/resources
 mkdir -p "$resource_dir"
 rm -f "$resource_dir/worker-macos-arm64.data" "$resource_dir/worker-runtime-macos-arm64.data"

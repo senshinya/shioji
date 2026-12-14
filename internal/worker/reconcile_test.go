@@ -3,7 +3,8 @@ package worker_test
 import (
 	"context"
 	"encoding/json"
-	"golang.org/x/sys/unix"
+	"shioji/internal/hostproc"
+
 	"os"
 	"path/filepath"
 	"shioji/internal/domain"
@@ -181,8 +182,8 @@ func TestAppServerCrashDoesNotUnlockCheckoutWhileDetachedToolStillRuns(t *testin
 	if result.Status != "interrupted" || !result.CanContinue {
 		t.Fatal("managed group did not recover", result)
 	}
-	proc, e := unix.SysctlKinfoProc("kern.proc.pid", toolPID)
-	if e == nil && proc.Proc.P_stat != 5 {
+	proc, e := hostproc.Get(toolPID)
+	if e == nil && !proc.Zombie {
 		t.Fatal("checkout was released before managed tool stopped")
 	}
 	if len(p.Inputs()) != 1 {

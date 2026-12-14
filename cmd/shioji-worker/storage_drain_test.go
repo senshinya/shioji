@@ -19,6 +19,22 @@ import (
 	"shioji/internal/transport"
 )
 
+// Client.Call starts reading only after it has written the complete request.
+// Arm this after the handshake, so the test can drain a pending scan without
+// assuming that scanning the fixture takes at least 100 ms.
+type scanConnection struct {
+	net.Conn
+	waiting chan struct{}
+}
+
+func (c *scanConnection) Read(p []byte) (int, error) {
+	if c.waiting != nil {
+		close(c.waiting)
+		c.waiting = nil
+	}
+	return c.Conn.Read(p)
+}
+
 // This mirrors the production failure: a client starts a large storage scan,
 // then the fixed service asks this exact child to drain. Closing its socket
 // alone must not leave the scan alive past the common shutdown deadline.
@@ -81,10 +97,12 @@ func TestPrivateLifecycleStorageScanReleasesDrainedReceipt(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	var client *protocol.Client
+	var stream *scanConnection
 	for ctx.Err() == nil {
 		conn, e := net.DialTimeout("unix", filepath.Join(dir, "worker.sock"), 50*time.Millisecond)
 		if e == nil {
-			client, e = protocol.Connect(ctx, conn, "")
+			stream = &scanConnection{Conn: conn}
+			client, e = protocol.Connect(ctx, stream, "")
 			if e == nil {
 				break
 			}
@@ -97,15 +115,6 @@ func TestPrivateLifecycleStorageScanReleasesDrainedReceipt(t *testing.T) {
 		t.Fatal("worker never became ready", string(data))
 	}
 	defer client.Close()
-	scan := make(chan error, 1)
-	go func() { scan <- client.Call(ctx, "storage.usage", nil, nil) }()
-	// The original scan takes much longer than this on the deliberately deep
-	// fixture. Confirm it is still pending before issuing the drain.
-	select {
-	case e := <-scan:
-		t.Fatal("scan completed before drain fixture", e)
-	case <-time.After(100 * time.Millisecond):
-	}
 	conn, err := net.Dial("unix", filepath.Join(dir, "worker.sock"))
 	if err != nil {
 		t.Fatal(err)
@@ -115,6 +124,23 @@ func TestPrivateLifecycleStorageScanReleasesDrainedReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer drain.Close()
+	waiting := make(chan struct{})
+	stream.waiting = waiting
+	scan := make(chan error, 1)
+	go func() { scan <- client.Call(ctx, "storage.usage", nil, nil) }()
+	select {
+	case <-waiting:
+	case e := <-scan:
+		t.Fatal("scan ended before a reply was pending", e)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Give the worker a scheduling turn, but never accept a completed scan.
+	select {
+	case e := <-scan:
+		t.Fatal("scan completed before drain fixture", e)
+	case <-time.After(10 * time.Millisecond):
+	}
 	in := supervisor.Control{Instance: "storage-drain", OperationID: "storage-upgrade", Replacement: domain.WorkerReplacement{Policy: "when-idle", Explicit: true}}
 	var result domain.WorkerUpdateResult
 	started := time.Now()

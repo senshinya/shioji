@@ -386,7 +386,7 @@ func (c *Controller) upgradeObserver(device string, known *domain.WorkerBuild) w
 			if remote.Run == nil {
 				return supervisor.Operation{}, &protocol.RemoteError{Code: "notSent", Message: "设备当前没有可用的 SSH 路径"}
 			}
-			if !repair || in.SchemaMigration {
+			if remote.LinuxArch == "" && (!repair || in.SchemaMigration) {
 				if err := remote.PrepareExecutionRuntime(ctx, c.AuthenticatedRuntimeArtifact); err != nil {
 					return supervisor.Operation{}, &protocol.RemoteError{Code: "notSent", Message: err.Error()}
 				}

@@ -39,6 +39,9 @@ if [[ -f "$worker_stage/shioji-worker" ]]; then
   reused_worker="$worker_stage/shioji-worker"
 fi
 SHIOJI_RELEASE_UPDATES=1 SHIOJI_APP_PATH="$app" SHIOJI_REUSED_WORKER="$reused_worker" bash packaging/build-dev.sh
+for arch in amd64 arm64; do
+  cp "$app/Contents/Resources/linux/shioji-worker-linux-$arch" "$out/shioji-worker-linux-$arch"
+done
 signature=$(codesign --display --verbose=4 "$app" 2>&1)
 if ! grep -q '^Authority=Developer ID Application:' <<< "$signature" || ! grep -q 'flags=.*runtime' <<< "$signature"; then
   echo 'Release requires a Developer ID Application signature with hardened runtime.' >&2

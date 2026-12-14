@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"io"
 	"os"
+	"runtime"
 	"runtime/debug"
 	"shioji/internal/domain"
 	"strconv"
@@ -29,7 +30,7 @@ func Digest(path string) (string, error) {
 }
 
 var current = sync.OnceValue(func() domain.WorkerBuild {
-	var info domain.WorkerBuild
+	info := domain.WorkerBuild{OS: runtime.GOOS, Arch: runtime.GOARCH}
 	if path, err := os.Executable(); err == nil {
 		info.BuildID, _ = Digest(path)
 	}

@@ -720,7 +720,7 @@ func (s SSH) manageRuntimeService(ctx context.Context, workerBinary, action stri
 			team = t
 		}
 	}
-	remote := RemoteWorker{Directory: s.StateDirectory, Worker: s.Worker, TeamID: team, Run: func(ctx context.Context, command string, input io.Reader, output, diagnostics io.Writer) (int, error) {
+	remote := RemoteWorker{Directory: s.StateDirectory, Worker: s.Worker, LinuxArch: s.LinuxArch, TeamID: team, Run: func(ctx context.Context, command string, input io.Reader, output, diagnostics io.Writer) (int, error) {
 		cmd, err := s.command(ctx, command)
 		if err != nil {
 			return -1, err
@@ -788,7 +788,11 @@ func EnsureDetachedWorker(ctx context.Context, directory, binary, deviceID strin
 		if remote == nil {
 			info, err = EnsureLocalWorker(ctx, directory, binary, ExistingCodex())
 		} else {
-			cmd, e := remote.command(ctx, "/usr/bin/codesign --verify --strict "+shellQuote(remote.Worker)+" && "+shellQuote(remote.Worker)+" --ensure --state-dir "+shellQuote(remote.StateDirectory))
+			prefix := "/usr/bin/codesign --verify --strict " + shellQuote(remote.Worker) + " && "
+			if remote.LinuxArch != "" {
+				prefix = ""
+			}
+			cmd, e := remote.command(ctx, prefix+shellQuote(remote.Worker)+" --ensure --state-dir "+shellQuote(remote.StateDirectory))
 			if e != nil {
 				return e
 			}

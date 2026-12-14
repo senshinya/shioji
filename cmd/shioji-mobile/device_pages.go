@@ -348,11 +348,54 @@ func (a *mobileApp) openWorker(parent *mygo.Window) {
 				detail = "连接恢复后将自动核对执行服务状态。"
 			}
 			if requiresPreparation {
-				state, detail = "执行服务需要更新", "请在目标 Mac 上更新 Shioji 后重新检查。"
+				state, detail = "执行服务需要更新", "请更新目标设备上的执行服务后重新检查。"
 			}
 			workerSetupView(a.deviceName(), scope, state, detail, &req, func() {
 				if service := a.model.WorkerService; service != nil && service.Build != nil {
 					mobileRow("当前构建", "", app.WorkerBuildLabel(service.Build), nil, nil)
+					if a.model.Connected && !a.preview && service.Build.OS == "linux" && a.endpoint.LinuxArch == service.Build.Arch {
+						_ = req.signal().Get()
+						if service.Phase == app.WorkerAvailable && service.Available != nil {
+							title, method := "空闲时更新", "$worker.update"
+							if service.RequiresSchemaMigration() {
+								title, method = "迁移数据并更新", "$worker.update.migrate"
+							}
+							action(title, func() {
+								a.workerServiceJob(w, &req, method, app.AuthenticatedWorkerConfirmation{SourceBuild: service.Build.BuildID, TargetBuild: service.Available.BuildID})
+							}).Disabled(req.busy)
+						} else if service.Phase == app.WorkerWaiting || service.Phase == app.WorkerUpdating || service.Phase == app.WorkerPreparing {
+							mobileMessage(service.Label())
+						} else {
+							action("检查执行服务更新", func() {
+								ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+								stop = cancel
+								controller, epoch, arch := a.controller, a.model.ConnectionEpoch, service.Build.Arch
+								req.busy, req.err = true, ""
+								req.bump()
+								go func() {
+									defer cancel()
+									candidate, err := mobileclient.LinuxCandidate(ctx, arch)
+									mygo.RunOnMain(func() {
+										req.busy = false
+										if !a.pageCurrent(w) {
+											return
+										}
+										if controller != a.controller || epoch != a.model.ConnectionEpoch {
+											req.err = "连接已变化，请重新检查"
+										} else if err != nil {
+											req.err = err.Error()
+										} else {
+											a.workerServiceJob(w, &req, "$worker.check", candidate)
+										}
+										req.bump()
+									})
+								}()
+							}).Disabled(req.busy)
+							if service.Available != nil || service.Message != "" {
+								mobileMessage(service.Label() + " " + service.Message)
+							}
+						}
+					}
 				}
 				a.workerBackgroundControls(w, &background, req.busy)
 			}, func() {
@@ -1102,7 +1145,7 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 									ui.Show(confirmDeleteSig.Get, func() {
 										confirmMsg := "删除后将移除该 Profile 的隔离配置目录，不会删除历史会话记录。"
 										if current.Profile == nil {
-											confirmMsg = "移除后将不再在 Shioji 中使用此系统配置，不会删除目标 Mac 上的原生配置目录与历史会话。"
+											confirmMsg = "移除后将不再在 Shioji 中使用此系统配置，不会删除目标设备上的原生配置目录与历史会话。"
 										}
 										mobileMessage(confirmMsg)
 										ui.Row().Key("confirm-delete-profile-row").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {

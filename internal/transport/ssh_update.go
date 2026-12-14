@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"shioji/internal/domain"
+	"shioji/internal/linuxworker"
 	"shioji/internal/protocol"
 	"shioji/internal/supervisor"
 )
@@ -49,11 +50,26 @@ func StageRemoteWorker(ctx context.Context, binary string, resolve func() (SSH, 
 }
 
 func stageRemoteWorker(ctx context.Context, binary string, resolve func() (SSH, error), report func(WorkerUploadPhase), retry bool) (domain.WorkerBuild, error) {
-	info, err := InspectWorker(ctx, binary)
+	var info domain.WorkerBuild
+	first, err := resolve()
 	if err != nil {
 		return info, err
 	}
-	file, err := os.Open(binary)
+	var file *os.File
+	if first.LinuxArch != "" {
+		file, err = bundledLinux(binary)(ctx, first.LinuxArch)
+		if err == nil {
+			info, err = linuxworker.Verify(file, first.LinuxArch)
+			if err != nil {
+				file.Close()
+			}
+		}
+	} else {
+		info, err = InspectWorker(ctx, binary)
+		if err == nil {
+			file, err = os.Open(binary)
+		}
+	}
 	if err != nil {
 		return info, err
 	}
@@ -62,12 +78,15 @@ func stageRemoteWorker(ctx context.Context, binary string, resolve func() (SSH, 
 	if err != nil {
 		return info, err
 	}
+	ssh := first
 	for {
 		if err := ctx.Err(); err != nil {
 			return info, err
 		}
-		ssh, err := resolve()
 		if err == nil {
+			if ssh.LinuxArch != first.LinuxArch || ssh.StateDirectory != first.StateDirectory {
+				return info, errors.New("目标执行平台或目录已变更")
+			}
 			err = ssh.uploadWorker(ctx, info.BuildID, file, stat.Size(), report)
 			if err == nil {
 				return info, nil
@@ -88,13 +107,14 @@ func stageRemoteWorker(ctx context.Context, binary string, resolve func() (SSH, 
 			return info, errors.Join(ctx.Err(), err)
 		case <-time.After(time.Second):
 		}
+		ssh, err = resolve()
 	}
 }
 
 type interruptedWorkerUpload struct{ error }
 
 func (s SSH) uploadWorker(ctx context.Context, digest string, file io.ReaderAt, size int64, report func(WorkerUploadPhase)) error {
-	script, err := sshWorkerStageScript(s.StateDirectory, digest)
+	script, err := workerStageScript(s.StateDirectory, digest, s.LinuxArch)
 	if err != nil {
 		return err
 	}
@@ -179,6 +199,9 @@ func workerUploadResult(ctx context.Context, conn *processConn, readErr error) e
 }
 
 func sshWorkerStageScript(directory, digest string) (string, error) {
+	return workerStageScript(directory, digest, "")
+}
+func workerStageScript(directory, digest, linuxArch string) (string, error) {
 	decoded, err := hex.DecodeString(digest)
 	if err != nil || len(decoded) != 32 || hex.EncodeToString(decoded) != digest {
 		return "", errors.New("无效的执行服务摘要")
@@ -188,7 +211,7 @@ func sshWorkerStageScript(directory, digest string) (string, error) {
 	}
 	// Each build has one partial file. lockf keeps its inode until every SSH
 	// attempt has closed, so a replacement cannot append alongside an old cat.
-	const upload = `set -eu
+	upload := `set -eu
 dir=$1
 digest=$2
 size=$3
@@ -197,9 +220,9 @@ binary="$dir/shioji-worker"
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 verify() {
     [ -f "$1" ] && [ ! -L "$1" ] || return 1
-    actual=$(/usr/bin/shasum -a 256 "$1") || return 1
+    actual=$(SHIOJI_HASH "$1") || return 1
     [ "${actual%% *}" = "$digest" ] || return 1
-    /usr/bin/codesign --verify --strict "$1"
+    SHIOJI_SIGNATURE
 }
 if [ -e "$binary" ] || [ -L "$binary" ]; then
     verify "$binary" || fail '已暂存的执行服务未通过摘要或签名校验'
@@ -211,7 +234,7 @@ fi
 offset=0
 if [ -e "$stage" ]; then
     [ -f "$stage" ] || fail '执行服务暂存文件无效'
-    offset=$(/usr/bin/stat -f %z "$stage")
+    offset=$(SHIOJI_SIZE "$stage")
     if [ "$offset" -gt "$size" ]; then
         /bin/rm -f "$stage"
         offset=0
@@ -219,7 +242,7 @@ if [ -e "$stage" ]; then
 fi
 printf '%s\n' "$offset"
 /bin/cat >> "$stage"
-received=$(/usr/bin/stat -f %z "$stage")
+received=$(SHIOJI_SIZE "$stage")
 [ "$received" -ge "$size" ] || exit 76
 if [ "$received" -ne "$size" ] || ! verify "$stage"; then
     /bin/rm -f "$stage"
@@ -232,6 +255,18 @@ fi
 /bin/rm -f "$stage"
 printf '%s\n' "$digest"
 `
+	hash, signature, sizeCmd := "/usr/bin/shasum -a 256", `/usr/bin/codesign --verify --strict "$1"`, "/usr/bin/stat -f %z"
+	uid, mode, lock := "/usr/bin/stat -f %u", "/usr/bin/stat -f %Lp", "/usr/bin/lockf -k -t 0"
+	if linuxArch != "" {
+		if !linuxworker.Supported(linuxArch) {
+			return "", errors.New("未知的 Linux 架构")
+		}
+		// The SSH client verifies the signed ELF before transfer. The owning
+		// supervisor independently verifies it before selection or execution.
+		hash, signature, sizeCmd = "sha256sum", "", "stat -c %s"
+		uid, mode, lock = "stat -c %u", "stat -c %a", "flock -n"
+	}
+	upload = strings.NewReplacer("SHIOJI_HASH", hash, "SHIOJI_SIGNATURE", signature, "SHIOJI_SIZE", sizeCmd).Replace(upload)
 	return `set -eu
 umask 077
 root=` + shellQuote(directory) + `
@@ -239,22 +274,22 @@ digest=` + shellQuote(digest) + `
 size=$1
 case "$size" in ''|*[!0-9]*) exit 1 ;; esac
 [ -d "$root" ] && [ ! -L "$root" ] || exit 1
-[ "$(/usr/bin/stat -f %u "$root")" = "$(/usr/bin/id -u)" ]
-[ "$(/usr/bin/stat -f %Lp "$root")" = 700 ]
+[ "$(` + uid + ` "$root")" = "$(/usr/bin/id -u)" ]
+[ "$(` + mode + ` "$root")" = 700 ]
 updates="$root/updates"
 [ ! -L "$updates" ]
 /bin/mkdir -p "$updates"
-[ "$(/usr/bin/stat -f %Lp "$updates")" = 700 ]
+[ "$(` + mode + ` "$updates")" = 700 ]
 dest="$updates/$digest"
 [ ! -L "$dest" ]
 /bin/mkdir -p "$dest"
-[ "$(/usr/bin/stat -f %Lp "$dest")" = 700 ]
+[ "$(` + mode + ` "$dest")" = 700 ]
 [ ! -L "$dest/.upload.lock" ]
-exec /usr/bin/lockf -k -t 0 "$dest/.upload.lock" /bin/sh -c ` + shellQuote(upload) + ` stage "$dest" "$digest" "$size"
+exec ` + lock + ` "$dest/.upload.lock" /bin/sh -c ` + shellQuote(upload) + ` stage "$dest" "$digest" "$size"
 `, nil
 }
 
-func nativeWorkerStageScript(directory, digest string) (string, error) {
+func nativeWorkerStageScript(directory, digest, arch string) (string, error) {
 	decoded, err := hex.DecodeString(digest)
 	if err != nil || len(decoded) != 32 || hex.EncodeToString(decoded) != digest {
 		return "", errors.New("无效的执行服务摘要")
@@ -263,38 +298,48 @@ func nativeWorkerStageScript(directory, digest string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	uid, mode, hash, sign := "/usr/bin/stat -f %u", "/usr/bin/stat -f %Lp", "/usr/bin/shasum -a 256", "/usr/bin/codesign --verify --strict"
+	if arch != "" {
+		if !linuxworker.Supported(arch) || directory == "" {
+			return "", errors.New("无效的 Linux 更新目标")
+		}
+		// Mobile validates the signed artifact, then pins its exact bytes.
+		// The supervisor verifies the signature again before execution.
+		uid, mode, hash, sign = "stat -c %u", "stat -c %a", "sha256sum", "test -x"
+	}
 	return `set -eu
 umask 077
 root=` + root + `
 [ -d "$root" ] && [ ! -L "$root" ]
-[ "$(/usr/bin/stat -f %u "$root")" = "$(/usr/bin/id -u)" ]
-[ "$(/usr/bin/stat -f %Lp "$root")" = 700 ]
+[ "$(` + uid + ` "$root")" = "$(/usr/bin/id -u)" ]
+[ "$(` + mode + ` "$root")" = 700 ]
 updates="$root/updates"
 [ ! -L "$updates" ]
 /bin/mkdir -p "$updates"
-[ "$(/usr/bin/stat -f %Lp "$updates")" = 700 ]
+[ "$(` + mode + ` "$updates")" = 700 ]
 stage=$(/usr/bin/mktemp "$updates/.worker.XXXXXX")
 trap '/bin/rm -f "$stage"' EXIT
 /bin/cat > "$stage"
-actual=$(/usr/bin/shasum -a 256 "$stage")
+actual=$(` + hash + ` "$stage")
 [ "${actual%% *}" = ` + shellQuote(digest) + ` ]
 /bin/chmod 700 "$stage"
-/usr/bin/codesign --verify --strict "$stage"
+` + sign + ` "$stage"
 dest="$updates/` + digest + `"
 [ ! -L "$dest" ]
 /bin/mkdir -p "$dest"
-[ "$(/usr/bin/stat -f %Lp "$dest")" = 700 ]
+[ "$(` + mode + ` "$dest")" = 700 ]
 [ ! -L "$dest/shioji-worker" ]
 /bin/ln "$stage" "$dest/shioji-worker" 2>/dev/null || true
-actual=$(/usr/bin/shasum -a 256 "$dest/shioji-worker")
+actual=$(` + hash + ` "$dest/shioji-worker")
 [ "${actual%% *}" = ` + shellQuote(digest) + ` ]
-/usr/bin/codesign --verify --strict "$dest/shioji-worker"
+` + sign + ` "$dest/shioji-worker"
 printf '%s\n' ` + shellQuote(digest) + "\n", nil
 }
 
 // RemoteWorker addresses the worker on an enrolled native SSH route. It uses
 // the desktop staging layout. Supervisor receipts need no business socket.
 type RemoteWorker struct {
+	LinuxArch string
 	Directory string
 	Worker    string
 	TeamID    string
@@ -312,7 +357,7 @@ func remoteWorkerRoot(directory string) (string, error) {
 }
 
 func (s RemoteWorker) Stage(ctx context.Context, expected string, artifact WorkerArtifact) error {
-	script, err := nativeWorkerStageScript(s.Directory, expected)
+	script, err := nativeWorkerStageScript(s.Directory, expected, s.LinuxArch)
 	if err != nil {
 		return err
 	}
@@ -339,6 +384,9 @@ func (s RemoteWorker) Stage(ctx context.Context, expected string, artifact Worke
 // PrepareWorkerPower invokes the verified staged helper even while an older
 // business writer is still running. It never changes the device's setting.
 func (s RemoteWorker) PrepareWorkerPower(ctx context.Context, digest string) error {
+	if s.LinuxArch != "" {
+		return nil
+	}
 	if s.Run == nil {
 		return errors.New("设备当前没有可用的 SSH 路径")
 	}
@@ -347,7 +395,7 @@ func (s RemoteWorker) PrepareWorkerPower(ctx context.Context, digest string) err
 }
 
 func (s SSH) PrepareWorkerPower(ctx context.Context, digest string) error {
-	remote := RemoteWorker{Directory: s.StateDirectory, Run: func(ctx context.Context, command string, input io.Reader, output, diagnostics io.Writer) (int, error) {
+	remote := RemoteWorker{LinuxArch: s.LinuxArch, Directory: s.StateDirectory, Run: func(ctx context.Context, command string, input io.Reader, output, diagnostics io.Writer) (int, error) {
 		cmd, err := s.command(ctx, command)
 		if err != nil {
 			return -1, err
@@ -425,6 +473,20 @@ helper="$root/updates/` + digest + `/shioji-worker"
 actual=$(/usr/bin/shasum -a 256 "$helper")
 [ "${actual%% *}" = ` + shellQuote(digest) + ` ]
 exec "$helper" --state-dir "$root" ` + strings.Join(quoted, " ")
+	if s.LinuxArch != "" {
+		if !linuxworker.Supported(s.LinuxArch) || s.Directory == "" || s.Worker != filepath.Join(s.Directory, "shioji-worker") {
+			return nil, errors.New("无效的 Linux 执行服务路径")
+		}
+		// Ordinary status/cancel commands always use the fixed trusted entry.
+		// Schema and repair helpers are pinned to the verified release digest.
+		helper := shellQuote(s.Worker)
+		command = "set -eu\nroot=" + root + "\n"
+		if input != nil {
+			helper = shellQuote(filepath.Join(s.Directory, "updates", digest, "shioji-worker"))
+			command += "actual=$(sha256sum " + helper + ")\n" + `[ "${actual%% *}" = ` + shellQuote(digest) + " ]\n"
+		}
+		command += "exec " + helper + ` --state-dir "$root" ` + strings.Join(quoted, " ")
+	}
 	var output, diagnostic bytes.Buffer
 	_, err = s.Run(ctx, "/bin/sh -c "+shellQuote(command), input,
 		&boundedWriter{w: &output, remaining: limit}, &boundedWriter{w: &diagnostic, remaining: 2048})

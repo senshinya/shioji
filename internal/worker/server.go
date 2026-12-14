@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -49,68 +50,68 @@ type EventsQuery = protocol.EventsQuery
 type EventPage = protocol.EventPage
 type AnswerInput = protocol.AnswerInput
 type Server struct {
-	inputReceiptMu         sync.Mutex
-	inputReceipts          map[string]int
-	orchCoalescer          *orchestrationCoalescer
-	runtimeStarts          map[string]*runtimeStart
-	drainMu                sync.Mutex
-	drainOperation         string
-	archiveWake            chan struct{}
-	worktreeWake           chan struct{}
-	worktreeCollection     *worktreeCollection
-	titleMu                sync.Mutex
-	titleExecutions        *managedexec.Manager
-	titleActive            map[string]bool
-	retirementMu           sync.Mutex
-	retirements            map[string]*runtimeRetirement
-	detachedRuntimes       map[string]*detachedRuntime
-	health                 *devicehealth.Monitor
-	storageMu              sync.Mutex
-	artideckInstallMu      sync.Mutex
-	artideckHubMu          sync.Mutex
-	artideckHubPID         int
-	artideckHubPort        int
-	artideckRegisteredDirs map[string]bool
-	artideckThumbMu        sync.Mutex
-	artideckThumbCache     map[string]artideckCachedThumb
-	artideckIDIndex        map[string]string
-	storageReport          *domain.StorageReport
-	idleRuntimes           map[string]idleRuntimeObservation
-	toolConfigMu           sync.RWMutex
-	toolAuthMu             sync.Mutex
-	toolAuth               map[string]*workerToolAuthorization
-	signInMu               sync.Mutex
-	signIns                map[string]*workerSignIn
-	signInClosed           bool
-	build                  domain.WorkerBuild
-	runtimeHostMu          sync.Mutex
-	runtimeHostCached      transport.RuntimeHostHealth
-	runtimeHostCheckedAt   time.Time
-	runtimeHostAttempted   string
-	runtimeHostWake        chan struct{}
-	checkRuntimeHost       func(context.Context) transport.RuntimeHostHealth
-	stageSelfHealWorker    func(context.Context, string, string) (domain.WorkerBuild, error)
-	dispatchSelfHealUpdate func(context.Context, string, string, string, domain.WorkerReplacement) error
-	maintenance            sync.RWMutex
-	updating               atomic.Bool
-	activeTerminals        atomic.Int32
-	backgroundStopping     atomic.Bool
-	backgroundStop         *backgroundStop
-	pressureSample         func() uint32
-	pressureReclaim        chan struct{}
-	runtimeMu              sync.RWMutex
-	toolMu                 sync.Mutex
-	tools                  map[string]recoveryToolProcess
-	attachments            *attachments.Repository
-	config                 Config
-	owner                  *Owner
-	listener               net.Listener
-	store                  *store.Store
-	runtime                harness.Runtime
-	runtimes               map[string]harness.Runtime
-	runtimeHarnesses       map[string]string
-	runtimeCatalogs        map[string]harness.Runtime
-	runtimeEvents          map[string]*runtimeEventGate
+	inputReceiptMu                 sync.Mutex
+	inputReceipts                  map[string]int
+	orchCoalescer                  *orchestrationCoalescer
+	runtimeStarts                  map[string]*runtimeStart
+	drainMu                        sync.Mutex
+	drainOperation                 string
+	archiveWake                    chan struct{}
+	worktreeWake                   chan struct{}
+	worktreeCollection             *worktreeCollection
+	titleMu                        sync.Mutex
+	titleExecutions                *managedexec.Manager
+	titleActive                    map[string]bool
+	retirementMu                   sync.Mutex
+	retirements                    map[string]*runtimeRetirement
+	detachedRuntimes               map[string]*detachedRuntime
+	health                         *devicehealth.Monitor
+	storageMu                      sync.Mutex
+	artideckInstallMu              sync.Mutex
+	artideckHubMu                  sync.Mutex
+	artideckHubPID                 int
+	artideckHubPort                int
+	artideckRegisteredDirs         map[string]bool
+	artideckThumbMu                sync.Mutex
+	artideckThumbCache             map[string]artideckCachedThumb
+	artideckIDIndex                map[string]string
+	storageReport                  *domain.StorageReport
+	idleRuntimes                   map[string]idleRuntimeObservation
+	toolConfigMu                   sync.RWMutex
+	toolAuthMu                     sync.Mutex
+	toolAuth                       map[string]*workerToolAuthorization
+	signInMu                       sync.Mutex
+	signIns                        map[string]*workerSignIn
+	signInClosed                   bool
+	build                          domain.WorkerBuild
+	runtimeHostMu                  sync.Mutex
+	runtimeHostCached              transport.RuntimeHostHealth
+	runtimeHostCheckedAt           time.Time
+	runtimeHostAttempted           string
+	runtimeHostWake                chan struct{}
+	checkRuntimeHost               func(context.Context) transport.RuntimeHostHealth
+	stageSelfHealWorker            func(context.Context, string, string) (domain.WorkerBuild, error)
+	dispatchSelfHealUpdate         func(context.Context, string, string, string, domain.WorkerReplacement) error
+	maintenance                    sync.RWMutex
+	updating                       atomic.Bool
+	activeTerminals                atomic.Int32
+	backgroundStopping             atomic.Bool
+	backgroundStop                 *backgroundStop
+	pressureSample                 func() uint32
+	pressureReclaim                chan struct{}
+	runtimeMu                      sync.RWMutex
+	toolMu                         sync.Mutex
+	tools                          map[string]recoveryToolProcess
+	attachments                    *attachments.Repository
+	config                         Config
+	owner                          *Owner
+	listener                       net.Listener
+	store                          *store.Store
+	runtime                        harness.Runtime
+	runtimes                       map[string]harness.Runtime
+	runtimeHarnesses               map[string]string
+	runtimeCatalogs                map[string]harness.Runtime
+	runtimeEvents                  map[string]*runtimeEventGate
 	adapters                       map[string]harness.Adapter
 	baseAdapters                   map[string]harness.Adapter
 	adapterOrder                   []string
@@ -119,52 +120,52 @@ type Server struct {
 	systemAgentProfilesFilePresent bool
 	runtimeSettingsFilePresent     bool
 	profileProviders               map[string]harness.AgentProfileProvider
-	catalogs               map[string]harness.Runtime
-	catalogErrors          map[string]error
-	catalogGates           map[string]*sync.RWMutex
-	catalogStates          map[string]catalogState
-	installations          map[string]domain.RuntimeInstallation
-	catalogWake            chan struct{}
-	runtimeSettingErrors   map[string]error
-	runtimeSettings        map[string]string
-	runtimeOptions         map[string]domain.RuntimeOptions
-	selectedHarnesses      []string
-	rootCatalogID          string
-	executions             *managedexec.Manager
-	readiness              domain.Readiness
-	dispatchMu             sync.Mutex
-	coldStarts             chan struct{}
-	steerDispatch          map[steerRuntimeKey]chan struct{}
-	sessionTransitions     map[string]*sessionTransition
-	worktreeTransitions    map[string]chan struct{}
-	worktreeRetries        map[string]worktreeRetry
-	queueWake              chan struct{}
-	scheduleWake           chan struct{}
-	titleWake              chan struct{}
-	recoveryWake           chan struct{}
-	recoveryChecked        map[string]recoveryAttempt
-	restartRecovery        map[string]bool
-	recoveryRefresh        atomic.Uint64
-	bound                  map[string]bool
-	dispatchReservations   map[string]string
-	dispatchEpochs         map[string]uint64
-	mu                     sync.Mutex
-	quotaMu                sync.Mutex
-	quotaEntries           map[string]*quotaEntry
-	quotaVersion           int64
-	quotaWake              chan struct{}
-	gitHeadCacheMu         sync.Mutex
-	gitHeadCache           map[string]gitHeadCacheEntry
-	workspaceGitMu         sync.Mutex
-	workspaceGitCache      map[string]workspaceGitCacheEntry
-	fileSearchCacheMu      sync.Mutex
-	fileSearchCache        map[string]fileSearchCacheEntry
-	conns                  map[net.Conn]bool
-	wg                     sync.WaitGroup
-	once                   sync.Once
-	closeErr               error
-	ctx                    context.Context
-	cancel                 context.CancelFunc
+	catalogs                       map[string]harness.Runtime
+	catalogErrors                  map[string]error
+	catalogGates                   map[string]*sync.RWMutex
+	catalogStates                  map[string]catalogState
+	installations                  map[string]domain.RuntimeInstallation
+	catalogWake                    chan struct{}
+	runtimeSettingErrors           map[string]error
+	runtimeSettings                map[string]string
+	runtimeOptions                 map[string]domain.RuntimeOptions
+	selectedHarnesses              []string
+	rootCatalogID                  string
+	executions                     *managedexec.Manager
+	readiness                      domain.Readiness
+	dispatchMu                     sync.Mutex
+	coldStarts                     chan struct{}
+	steerDispatch                  map[steerRuntimeKey]chan struct{}
+	sessionTransitions             map[string]*sessionTransition
+	worktreeTransitions            map[string]chan struct{}
+	worktreeRetries                map[string]worktreeRetry
+	queueWake                      chan struct{}
+	scheduleWake                   chan struct{}
+	titleWake                      chan struct{}
+	recoveryWake                   chan struct{}
+	recoveryChecked                map[string]recoveryAttempt
+	restartRecovery                map[string]bool
+	recoveryRefresh                atomic.Uint64
+	bound                          map[string]bool
+	dispatchReservations           map[string]string
+	dispatchEpochs                 map[string]uint64
+	mu                             sync.Mutex
+	quotaMu                        sync.Mutex
+	quotaEntries                   map[string]*quotaEntry
+	quotaVersion                   int64
+	quotaWake                      chan struct{}
+	gitHeadCacheMu                 sync.Mutex
+	gitHeadCache                   map[string]gitHeadCacheEntry
+	workspaceGitMu                 sync.Mutex
+	workspaceGitCache              map[string]workspaceGitCacheEntry
+	fileSearchCacheMu              sync.Mutex
+	fileSearchCache                map[string]fileSearchCacheEntry
+	conns                          map[net.Conn]bool
+	wg                             sync.WaitGroup
+	once                           sync.Once
+	closeErr                       error
+	ctx                            context.Context
+	cancel                         context.CancelFunc
 }
 
 func New(ctx context.Context, config Config) (*Server, error) {
@@ -272,8 +273,8 @@ func New(ctx context.Context, config Config) (*Server, error) {
 	s.build.Maintenance = config.ReplaceWorker != nil && config.VerifyReplacement != nil
 	s.build.ContextUsage = true
 	s.build.OutputFiles = true
-	s.build.RecoveryHelper = true
-	s.build.ForceRecovery = true
+	s.build.RecoveryHelper = runtime.GOOS == "darwin"
+	s.build.ForceRecovery = runtime.GOOS == "darwin"
 	s.tools = map[string]recoveryToolProcess{}
 	s.titleWake = make(chan struct{}, 1)
 	s.runtimes = map[string]harness.Runtime{}
@@ -289,7 +290,9 @@ func New(ctx context.Context, config Config) (*Server, error) {
 	}
 	s.build.Managed = config.BackgroundManaged
 	s.build.PowerService = config.PowerServiceExecutable != ""
-	s.build.RuntimeHost = domain.RuntimeHostRegistrationRefresh
+	if runtime.GOOS == "darwin" {
+		s.build.RuntimeHost = domain.RuntimeHostRegistrationRefresh
+	}
 	s.build.RuntimeHosted = config.RuntimeHosted
 	s.executions = manager
 	if err = s.recoverManualGuards(); err != nil {
@@ -2080,6 +2083,9 @@ func DefaultDirectory() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
+	}
+	if runtime.GOOS == "linux" {
+		return filepath.Join(home, ".local", "state", "shioji", "worker"), nil
 	}
 	return filepath.Join(home, "Library", "Application Support", "Shioji", "worker"), nil
 }

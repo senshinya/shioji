@@ -973,8 +973,7 @@ func (v *View) tailnetPathPeer(id string) tailnet.Peer {
 
 func (v *View) setupWorkerSSH(port int, info transport.WorkerInfo) transport.SSH {
 	s := v.setupSSH(port)
-	s.Worker = info.Worker
-	s.StateDirectory = info.Directory
+	s = s.WithWorker(info)
 	return s
 }
 func setupWorkerSSHPointer(s transport.SSH) *transport.SSH { return &s }

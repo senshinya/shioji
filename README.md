@@ -37,7 +37,7 @@
 
 ## 核心能力
 
-Shioji 把执行权留在所属设备。每台执行 Mac 运行独立的 `shioji-worker`，持有 Agent 进程、工作区、会话与持久化状态；客户端只负责连接与呈现。关闭窗口、切换网络或更换设备，都不会中断正在运行的任务。
+Shioji 把执行权留在所属设备。每台执行设备运行独立的 `shioji-worker`，持有 Agent 进程、工作区、会话与持久化状态；客户端只负责连接与呈现。关闭窗口、切换网络或更换设备，都不会中断正在运行的任务。
 
 - **多设备，一套工作流**：支持直连 SSH（校验主机指纹）与内置 Tailscale，无需安装系统 Tailscale 客户端；可查看节点、连接路径与最近 RTT。
 - **并行 Agent 会话**：待发队列（Queue）、运行中引导（Steer）与显式停止（Interrupt）分工明确，并支持会话分叉（Fork）与历史消息重跑（Restart）。
@@ -212,10 +212,18 @@ Shioji 动态探测所属设备上已安装的 Agent 版本与能力，不强绑
 ### 首次使用
 
 1. 打开 Shioji，按引导完成 **设备 → Agent → 工作区** 初始化。
-2. 在目标执行 Mac 上准备至少一个受支持的 Agent，或添加自定义 API Profile；需要登录时可在设备页发起授权。
+2. 在目标执行设备上准备至少一个受支持的 Agent，或添加自定义 API Profile；需要登录时可在设备页发起授权。
 3. 在首页输入任务并发送。日常按 `Cmd+N` 返回首页新建会话。
 
-> 桌面端与执行设备要求 Apple Silicon macOS（`darwin/arm64`）。iPhone 与 iPad 作为控制端，不执行 Agent；iOS / iPadOS 客户端目前通过源码构建。
+> 桌面客户端和本机执行需要 Apple Silicon macOS。iPhone、iPad 和 Android 设备作为控制端。
+
+### 连接 Linux 服务器（开发版）
+
+在 Mac 的「设备 → 添加设备」中选择 SSH，填写普通用户的 `用户名@主机` 或 SSH 别名，核对主机指纹并授权。也可以通过内嵌 Tailnet 连接已有 SSH 服务。首次连接自动识别 x86_64 或 arm64，上传并启动随 Mac 应用提供的签名 worker。随后在设备页配置 Agent，选择服务器上的目录创建工作区。无需手机配对。
+
+- Linux 端需要可执行的本地用户目录、OpenSSH、GNU coreutils 和 `flock`。使用 Git 功能时需要 Git。按需启动无需 root。退出登录后是否能继续运行取决于服务器会话策略。
+- 需要开机运行时，在设备详情开启「开机后保持运行」。该选项依赖 systemd 用户服务及已启用的 lingering。Shioji 不会更改账号的 lingering 或系统 SSH 设置。
+- 移动端首装和更新依赖与客户端版本匹配的签名 Release 文件。当前开发包尚未发布。实现与实测范围见 [Linux 执行设备](docs/linux-execution-devices.md)。
 
 ## 从源码构建
 

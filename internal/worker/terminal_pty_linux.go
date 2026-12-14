@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 func openPTYMaster() (*os.File, string, error) {
@@ -29,11 +31,13 @@ func openPTYMaster() (*os.File, string, error) {
 }
 
 func waitPTYReadable(master *os.File) error {
-	fd := int(master.Fd())
-	var r syscall.FdSet
-	r.Bits[fd/64] |= 1 << (uint(fd) % 64)
+	fd := master.Fd()
+	if fd == ^uintptr(0) {
+		return os.ErrClosed
+	}
+	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 	for {
-		if _, err := syscall.Select(fd+1, &r, nil, nil, nil); err != syscall.EINTR {
+		if _, err := unix.Poll(poll, -1); err != syscall.EINTR {
 			return err
 		}
 	}

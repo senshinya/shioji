@@ -765,7 +765,7 @@ func (c *Controller) Run(ctx context.Context) {
 			if force {
 				info, err = c.currentSSH().StageWorker(stageCtx, c.WorkerBinary)
 			} else {
-				info, err = transport.InspectWorker(stageCtx, c.WorkerBinary)
+				info, err = c.configuredSSH().InspectCandidate(stageCtx, c.WorkerBinary)
 			}
 		} else {
 			info, err = transport.StageWorker(stageCtx, c.Directory, c.WorkerBinary)
@@ -2493,6 +2493,13 @@ func (c *Controller) Run(ctx context.Context) {
 			finishWorkerJob(staged.job, staged.err)
 		case job := <-c.workerControlJobs:
 			var err error
+			if checked, ok := job.Input.(domain.WorkerBuild); ok && job.Method == "$worker.check" {
+				if !nativeWorker || stagingWorker || client == nil || client.Epoch != job.epoch || client.Worker == nil || checked.OS != "linux" || client.Worker.OS != checked.OS || client.Worker.Arch != checked.Arch || checked.BuildID == "" {
+					finishWorkerJob(job, errors.New("执行设备已变化，请重新检查"))
+					continue
+				}
+				candidate = &checked
+			}
 			if job.Method == "$worker.update.cancel" {
 				id, _ := job.Input.(string)
 				if service == nil || id == "" || service.OperationID != id || service.OperationPhase != "waiting" {

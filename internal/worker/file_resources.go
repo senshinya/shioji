@@ -22,7 +22,7 @@ import (
 
 func fileResourceVersion(info os.FileInfo) string {
 	st := info.Sys().(*syscall.Stat_t)
-	digest := sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%d:%d:%v:%v", st.Dev, st.Ino, info.Size(), info.Mode(), info.ModTime().UnixNano(), st.Ctimespec)))
+	digest := sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%d:%d:%v:%v", st.Dev, st.Ino, info.Size(), info.Mode(), info.ModTime().UnixNano(), fileChangeTime(st))))
 	return hex.EncodeToString(digest[:])
 }
 func (s *Server) openFileResource(q protocol.FileResourceQuery) (*os.File, domain.FileResource, error) {

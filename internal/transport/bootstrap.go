@@ -28,7 +28,7 @@ func (s SSH) bootstrap(ctx context.Context, binary string, command func(context.
 	if err := s.Validate(); err != nil {
 		return WorkerInfo{}, err
 	}
-	return BootstrapWorker(ctx, s.Worker, s.StateDirectory, func(ctx context.Context, remote string, input io.Reader, output, diagnostics io.Writer) (int, error) {
+	return BootstrapWithLinux(ctx, s.Worker, s.StateDirectory, bundledLinux(binary), func(ctx context.Context, remote string, input io.Reader, output, diagnostics io.Writer) (int, error) {
 		cmd, err := command(ctx, remote)
 		if err != nil {
 			return -1, err
@@ -60,11 +60,14 @@ type WorkerArtifact func(context.Context) (content io.ReadCloser, sha256 string,
 // BootstrapWorker reuses an existing owner. An installer is opened only when
 // the remote probe proves the service missing and the caller supplied one.
 func BootstrapWorker(ctx context.Context, worker, directory string, command WorkerBootstrapCommand, artifact WorkerArtifact) (WorkerInfo, error) {
+	return BootstrapWithLinux(ctx, worker, directory, nil, command, artifact)
+}
+func BootstrapWithLinux(ctx context.Context, worker, directory string, linux LinuxArtifact, command WorkerBootstrapCommand, artifact WorkerArtifact) (WorkerInfo, error) {
 	script, err := sshWorkerProbeScript(worker, directory)
 	if err != nil {
 		return WorkerInfo{}, err
 	}
-	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+	probe, cancel := context.WithTimeout(ctx, 35*time.Second)
 	var output, diagnostic bytes.Buffer
 	code, err := command(probe, "/bin/sh -c "+shellQuote(script), nil,
 		&boundedWriter{w: &output, remaining: 16 << 10}, &boundedWriter{w: &diagnostic, remaining: 8192})
@@ -75,6 +78,15 @@ func BootstrapWorker(ctx context.Context, worker, directory string, command Work
 	}
 	if probeErr != nil {
 		return WorkerInfo{}, probeErr
+	}
+	if code == 45 && directory == "" {
+		for _, arch := range []string{"amd64", "arm64"} {
+			if output.String() == "shioji-linux-missing-v1 "+arch+"\n" {
+				deploy, stop := context.WithTimeout(ctx, 2*time.Minute)
+				defer stop()
+				return installLinux(deploy, arch, command, linux)
+			}
+		}
 	}
 	if code != 44 || output.String() != "shioji-worker-missing-v1\n" {
 		return WorkerInfo{}, fmt.Errorf("检查已有执行服务失败：%s (%w)", strings.TrimSpace(diagnostic.String()), err)
@@ -166,8 +178,8 @@ func sshWorkerProbeScript(worker, directory string) (string, error) {
 	if directory != "" {
 		state = shellQuote(directory)
 	}
-	return `set -eu
-[ "$(/usr/bin/uname -s)" = Darwin ] && [ "$(/usr/bin/uname -m)" = arm64 ] || { echo '需要 Apple Silicon macOS' >&2; exit 1; }
+	return linuxProbe(directory) + `set -eu
+[ "$(/usr/bin/uname -s)" = Darwin ] && [ "$(/usr/bin/uname -m)" = arm64 ] || { echo '需要 Apple Silicon macOS 或 x86_64、arm64 Linux' >&2; exit 1; }
 directory=` + state + `
 root="$HOME/Library/Application Support/Shioji/Runtime/development"
 if [ -e "$directory" ] || [ -L "$directory" ]; then

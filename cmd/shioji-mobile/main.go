@@ -1065,6 +1065,9 @@ func (a *mobileApp) connect(endpoint mobileclient.Endpoint) {
 	var c *app.Controller
 	if paths := a.authenticatedPaths(a.savedDevice(endpoint.DeviceID), signer); endpoint.DeviceID != "" && len(paths) != 0 {
 		c = app.NewAuthenticatedDeviceController(a.directory, endpoint.DeviceID, endpoint.RouteID(), paths)
+		if endpoint.LinuxArch != "" {
+			c.AuthenticatedWorkerArtifact = mobileclient.LinuxWorkerArtifact(endpoint.LinuxArch)
+		}
 	} else {
 		c = app.NewController(a.directory)
 		c.ExpectedDeviceID = endpoint.DeviceID

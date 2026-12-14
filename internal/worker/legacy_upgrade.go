@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"shioji/internal/devicehealth"
 	"shioji/internal/domain"
+	"shioji/internal/hostproc"
 	"shioji/internal/managedexec"
 	"shioji/internal/protocol"
 	"shioji/internal/store"
@@ -87,7 +88,7 @@ func legacyEndpoint(ctx context.Context, directory, device, build string) (manag
 	}
 	var pid int
 	var inner error
-	if err = raw.Control(func(fd uintptr) { pid, inner = unix.GetsockoptInt(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERPID) }); err != nil {
+	if err = raw.Control(func(fd uintptr) { pid, inner = hostproc.PeerPID(int(fd)) }); err != nil {
 		return managedexec.ProcessInfo{}, nil, err
 	}
 	if inner != nil {

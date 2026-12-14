@@ -711,7 +711,7 @@ func (p *SSHPool) WorkerSSH(e Endpoint, signer ssh.Signer, route RouteDial) tran
 	if p == nil {
 		return e.WorkerSSH(signer, route)
 	}
-	return transport.RemoteWorker{Directory: e.StateDirectory, Worker: e.WorkerPath, Run: func(ctx context.Context, command string, input io.Reader, output, diagnostics io.Writer) (int, error) {
+	return transport.RemoteWorker{LinuxArch: e.LinuxArch, Directory: e.StateDirectory, Worker: e.WorkerPath, Run: func(ctx context.Context, command string, input io.Reader, output, diagnostics io.Writer) (int, error) {
 		if err := e.Validate(); err != nil {
 			return -1, err
 		}

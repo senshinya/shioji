@@ -418,5 +418,8 @@ func (v *View) removeDevicePath(connection app.DeviceConnection, id string) {
 
 // Build a single unconfigured route after authenticated worker discovery.
 func newDeviceConnection(name string, info transport.WorkerInfo, ssh transport.SSH) app.DeviceConnection {
+	if info.Worker != "" && info.Directory != "" {
+		ssh = ssh.WithWorker(info)
+	}
 	return app.DeviceConnection{ID: domain.NewID(), Name: name, Home: info.Home, DeviceID: info.DeviceID, SSH: ssh}
 }

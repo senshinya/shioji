@@ -78,8 +78,7 @@ func (v *View) completeSSHDevice() {
 	}
 	info := v.sshSetup.Info
 	ssh := v.setupSSH(0)
-	ssh.Worker = info.Worker
-	ssh.StateDirectory = info.Directory
+	ssh = ssh.WithWorker(info)
 	// Preserve the already validated port from the first check.
 	ssh.Port, _ = strconv.Atoi(strings.TrimSpace(v.sshPort))
 	request := domain.NewID()

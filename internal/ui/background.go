@@ -31,6 +31,10 @@ type backgroundSnapshot struct {
 func (v *View) backgroundSwitch(t *n.Theme, key string, state *app.DeviceState, setup ...bool) {
 	sig := v.signals()
 	root := v.splitRoot()
+	title := "登录后启动服务"
+	if state != nil && state.WorkerService != nil && state.WorkerService.Build != nil && state.WorkerService.Build.OS == "linux" {
+		title = "开机后保持运行"
+	}
 	row := deviceConfigRow
 	if len(setup) > 0 && setup[0] {
 		row = setupRow
@@ -101,7 +105,7 @@ func (v *View) backgroundSwitch(t *n.Theme, key string, state *app.DeviceState, 
 
 	n.DynamicOn(func() bool { return readSnap().reachable }, func(reachable bool) {
 		if !reachable {
-			row("登录后启动服务", func() {
+			row(title, func() {
 				n.Text(func() string {
 					switch readSnap().phase {
 					case "enabled":
@@ -132,7 +136,7 @@ func (v *View) backgroundSwitch(t *n.Theme, key string, state *app.DeviceState, 
 			}
 		})
 
-		row("登录后启动服务", func() {
+		row(title, func() {
 			n.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
 				confirmedConfigurationSwitch(enabledSig, func() bool { return readSnap().enabled }).
 					Tooltip(func() string {
@@ -142,7 +146,7 @@ func (v *View) backgroundSwitch(t *n.Theme, key string, state *app.DeviceState, 
 						}
 						return ""
 					}).
-					Label("登录后启动服务开关").
+					Label(title + "开关").
 					Disabled(func() bool {
 						snap := readSnap()
 						return v.Controller == nil || snap.pending || snap.busy || snap.unavailable

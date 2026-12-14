@@ -135,7 +135,7 @@ func (c *Controller) prepareService(ctx context.Context, in PrepareService) (Ser
 	if err != nil {
 		return ServicePreparationResult{Preparation: p}, err
 	}
-	ssh.Worker, ssh.StateDirectory = p.Info.Worker, p.Info.Directory
+	ssh = ssh.WithWorker(p.Info)
 	return RunServicePreparation(ctx, in, ssh.Dial, func(ctx context.Context) (domain.WorkerBuild, error) {
 		return ssh.StageWorker(ctx, c.fleet.workerBinary)
 	}, ssh.PrepareWorkerPower)

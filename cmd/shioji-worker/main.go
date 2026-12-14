@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"shioji/internal/artideckcallback"
 	"shioji/internal/devicehealth"
 	"shioji/internal/domain"
@@ -58,6 +59,7 @@ func run() error {
 	flag.StringVar(&dir, "state-dir", dir, "Private worker state directory")
 	serviceMigration := flag.String("service-migrate", "", "Start or run the signed fixed-service installer relay")
 	schemaUpgrade := flag.String("service-schema-upgrade", "", "Start or run an explicitly authorized worker database migration")
+	registration := flag.String("service-registration", "", "Manage user service registration")
 	serviceControl := flag.String("service-control", "", "Query or cancel a stable fixed-supervisor operation")
 	serviceDevice := flag.String("service-device", "", "Expected authenticated service device")
 	serviceID := flag.String("service-id", "", "Stable service update operation identifier")
@@ -82,14 +84,16 @@ func run() error {
 	build.MigrationFrom = store.WorkerMigrationFrom
 	build.SafeUpdate = true
 	build.Lifecycle = 1
-	build.PowerService = true
-	build.RuntimeHost = domain.RuntimeHostRegistrationRefresh
+	if runtime.GOOS == "darwin" {
+		build.PowerService = true
+		build.RuntimeHost = domain.RuntimeHostRegistrationRefresh
+	}
 	build.PrivateControl = supervisor.PrivateControlVersion
 	build.Maintenance = true
 	build.ContextUsage = true
 	build.OutputFiles = true
-	build.RecoveryHelper = true
-	build.ForceRecovery = true
+	build.RecoveryHelper = runtime.GOOS == "darwin"
+	build.ForceRecovery = runtime.GOOS == "darwin"
 	if *describe {
 		return json.NewEncoder(os.Stdout).Encode(protocol.Frame{Type: "worker-build", Major: protocol.Major, Minor: protocol.Minor, Worker: &build})
 	}
@@ -111,6 +115,9 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *registration != "" {
+		return serviceRegistration(ctx, dir, *registration)
+	}
 	if *power != "" {
 		switch *power {
 		case "serve":
@@ -202,7 +209,7 @@ func run() error {
 				}
 				exe, executableErr := os.Executable()
 				e = executableErr
-				if e == nil {
+				if e == nil && runtime.GOOS == "darwin" {
 					_, e = (devicehealth.PowerService{Directory: dir, Executable: exe}).PrepareUpgrade(ctx)
 				}
 				if e == nil {
@@ -374,7 +381,7 @@ func run() error {
 		return json.NewEncoder(os.Stdout).Encode(info)
 	}
 	if *bridge {
-		return worker.Bridge(ctx, dir, os.Stdin, os.Stdout)
+		return worker.Bridge(ctx, dir, os.Stdin, os.Stdout, prepareBridge)
 	}
 	if !*serviceChild && *migration == "" && *recovery == "" {
 		exe, e := os.Executable()
@@ -518,7 +525,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	config.PowerServiceExecutable = executable
+	if runtime.GOOS == "darwin" {
+		config.PowerServiceExecutable = executable
+	}
 	if *serviceChild {
 		config.CheckStartupBuild = nil
 		config.ServiceInstance = os.Getenv("SHIOJI_WORKER_INSTANCE")

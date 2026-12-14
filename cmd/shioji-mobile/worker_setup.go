@@ -52,17 +52,17 @@ func (a *mobileApp) runWorkerSetup(w *mygo.Window, endpoint mobileclient.Endpoin
 			req.busy = false
 			switch {
 			case err == nil && (info.Legacy != nil || info.Migration != nil):
-				req.err = "目标 Mac 上的执行服务版本过旧，请在目标 Mac 上更新 Shioji 后重新检查。"
+				req.err = "执行服务版本过旧，请更新目标设备上的 Shioji 后重新检查。"
 			case err == nil && info.Minor < app.AgentSetupWorkerMinor:
-				req.err = "目标 Mac 上的执行服务需要更新，请在目标 Mac 上更新 Shioji 后重新检查。"
+				req.err = "请更新目标设备上的执行服务后重新检查。"
 			case err == nil:
 				done(verified, &info)
 			case endpoint.DeviceID == "" && errors.Is(err, transport.ErrWorkerMissing):
 				done(endpoint, nil)
 			case errors.Is(err, mobileclient.ErrSSHKeyRejected) && enrolling:
-				req.err = "公钥已写入，但目标 Mac 未接受。请检查目标帐户的 SSH 公钥登录设置。"
+				req.err = "公钥已写入，但目标设备未接受。请检查目标帐户的 SSH 公钥登录设置。"
 			case errors.Is(err, mobileclient.ErrSSHKeyRejected):
-				req.err = "目标 Mac 尚未接受此设备的公钥。请选择「使用密码授权公钥」或在 Mac 上手动授权。"
+				req.err = "目标设备尚未接受此设备的公钥。请选择「使用密码授权公钥」或在目标设备上手动授权。"
 			default:
 				req.err = err.Error()
 			}
@@ -125,13 +125,13 @@ func (a *mobileApp) openSSHCredentials(parent *mygo.Window, endpoint mobileclien
 			})
 			ui.Show(usePasswordSig.Get, func() {
 				formRow("SSH 帐户密码", func() {
-					formInput("SSH 帐户密码", "目标 Mac 的登录密码", passwordSig).Password(true).
+					formInput("SSH 帐户密码", "目标设备的登录密码", passwordSig).Password(true).
 						Capitalize(ui.CapitalizeNone).Autocorrect(false).ReturnKey(ui.ReturnGo).OnSubmit(submit).
 						Disabled(func() bool { req.signal().Get(); return req.busy })
 				})
-				label("密码仅用于在目标 Mac 上授权此公钥，后续使用公钥登录。", 13, mobilePalette.secondary).Style(s.Padding(8, 0))
+				label("密码仅用于在目标设备上授权此公钥，后续使用公钥登录。", 13, mobilePalette.secondary).Style(s.Padding(8, 0))
 			}, func() {
-				label("可复制公钥到目标 Mac 手动授权，或用 SSH 帐户密码授权。", 13, mobilePalette.secondary).Style(s.Padding(8, 0))
+				label("可复制公钥到目标设备手动授权，或用 SSH 帐户密码授权。", 13, mobilePalette.secondary).Style(s.Padding(8, 0))
 			})
 			req.status()
 		}, func() {
@@ -210,7 +210,7 @@ func (a *mobileApp) openVerifiedWorker(parent *mygo.Window, endpoint mobileclien
 	w = a.page("执行服务", func() {
 		ui.Dynamic(func() {
 			curWorker := workerSig.Get()
-			state, detail := "尚未安装", "请在目标 Mac 上安装并启动 Shioji，然后重新检查。"
+			state, detail := "尚未安装", "请在目标设备上安装并启动 Shioji，然后重新检查。"
 			if curWorker != nil {
 				state = "执行服务已就绪"
 				detail = fmt.Sprintf("协议 2.%d · 保留设备身份、工作区与会话。", curWorker.Minor)

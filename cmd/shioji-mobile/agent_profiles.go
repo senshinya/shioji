@@ -275,7 +275,7 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 				keyOnly = !systemMode && provider.Installation != nil && provider.Installation.APIKeyOnly
 				if systemMode {
 					if probeRequest.busy {
-						mobileMessage("正在检测目标 Mac 上的系统配置…")
+						mobileMessage("正在检测目标设备上的系统配置…")
 					} else if probeRequest.err != "" {
 						mobileMessage("未能检测系统配置：" + probeRequest.err)
 					} else {
@@ -285,12 +285,12 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 						}
 						ready := detected.State == domain.RuntimeReady ||
 							detected.Account != nil && (detected.Account.Mode == "api" || detected.Account.State == "authenticated" || detected.Account.State == "configured")
-						summary := "已检测到目标 Mac 系统配置"
+						summary := "已检测到目标设备系统配置"
 						if !ready {
 							if detected.Installation != nil && detected.Installation.Issue == domain.RuntimeMissing {
-								summary = "目标 Mac 尚未安装运行环境"
+								summary = "目标设备尚未安装运行环境"
 							} else {
-								summary = "检测到目标 Mac 原生 CLI，尚未登录"
+								summary = "检测到目标设备原生 CLI，尚未登录"
 							}
 						}
 						if detected.Account != nil {
@@ -308,7 +308,7 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 							}
 						}
 						mobileMessage(summary)
-						mobileMessage("直接使用目标 Mac 上的原生配置与账号，无需填写名称；添加后可随时移除，且不会删除目标 Mac 原生目录。")
+						mobileMessage("直接使用目标设备上的原生配置与账号，无需填写名称；添加后可随时移除，且不会删除目标设备原生目录。")
 					}
 					return
 				}

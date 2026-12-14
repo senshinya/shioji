@@ -80,6 +80,9 @@ func (s SSH) BackgroundStopStatus(ctx context.Context, binary, id, device string
 }
 
 func (s SSH) workerServiceHelper(ctx context.Context, binary string) (string, error) {
+	if s.LinuxArch != "" {
+		return s.Worker, nil
+	}
 	build, err := InspectWorker(ctx, binary)
 	if err != nil {
 		return "", err
@@ -115,7 +118,12 @@ func (s SSH) workerInstallerOperation(ctx context.Context, binary, device string
 	if err != nil {
 		return supervisor.Operation{}, &protocol.RemoteError{Code: "notSent", Message: err.Error()}
 	}
-	if !repair || input.SchemaMigration {
+	if s.LinuxArch != "" {
+		path, err = StagedWorkerPath(s.StateDirectory, input.BuildID)
+		if err != nil {
+			return supervisor.Operation{}, err
+		}
+	} else if !repair || input.SchemaMigration {
 		remote := RemoteWorker{Directory: s.StateDirectory, Run: func(ctx context.Context, command string, input io.Reader, output, diagnostics io.Writer) (int, error) {
 			cmd, err := s.command(ctx, command)
 			if err != nil {
@@ -141,6 +149,9 @@ func (s SSH) workerInstallerOperation(ctx context.Context, binary, device string
 		mode = " --service-control repair"
 	}
 	command := shellQuote(path) + " --state-dir " + shellQuote(s.StateDirectory) + mode + " --service-device " + shellQuote(device)
+	if s.LinuxArch != "" {
+		command = "set -eu; helper=" + shellQuote(path) + `; [ -f "$helper" ] && [ ! -L "$helper" ] || exit 1; actual=$(sha256sum "$helper"); [ "${actual%% *}" = ` + shellQuote(input.BuildID) + " ] || exit 1; exec " + command
+	}
 	cmd, err := s.command(ctx, command)
 	if err != nil {
 		return supervisor.Operation{}, &protocol.RemoteError{Code: "notSent", Message: err.Error()}
