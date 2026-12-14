@@ -100,6 +100,9 @@ type Transition struct {
 	// Unlike Match, it can be captured frames earlier and tracks the element's
 	// current destination dynamically (including inside a scrolling list).
 	From *Rect
+	// FromStart lets a remounted retained From join a flight already in
+	// progress. Use the same clock as Context.Now. Zero starts at layout.
+	FromStart time.Time
 	// RelativeFrom starts a non-lifted From at its offset from the first
 	// layout, like Match. Subsequent scrolling moves both ends together.
 	RelativeFrom bool

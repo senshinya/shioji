@@ -335,6 +335,28 @@ func IndicatorCrossfadeCurves(outW, inW, u float32) (width, outAlpha, inAlpha fl
 	return width, outAlpha, inAlpha
 }
 
+// splitToolPhase keeps the unchanged part of a live caption on one baseline.
+// Compare whole runes since unrelated Chinese characters can share UTF-8 bytes.
+func splitToolPhase(from, to string) (prefix, outgoing, incoming string) {
+	a, b := []rune(from), []rune(to)
+	i := 0
+	for i < len(a) && i < len(b) && a[i] == b[i] {
+		i++
+	}
+	return string(a[:i]), string(a[i:]), string(b[i:])
+}
+
+// toolPhaseCurves fades only the changing suffixes. The clock moves early on
+// growth and late on shrink. Equal-width replacements leave it stationary.
+func toolPhaseCurves(outW, inW, u float32) (width, outAlpha, inAlpha float32) {
+	start := float32(0)
+	if inW < outW {
+		start = .5
+	}
+	width = outW + (inW-outW)*smoothstep(start, start+.5, u)
+	return width, 1 - smoothstep(0, .6, u), smoothstep(.35, 1, u)
+}
+
 // IndicatorCrossfadeWidth returns only the width component of
 // IndicatorCrossfadeCurves (used when callers manage custom alpha schedules).
 func IndicatorCrossfadeWidth(outW, inW, u float32) float32 {

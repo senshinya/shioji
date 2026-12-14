@@ -334,13 +334,14 @@ func (m *mobileQueueMotion) observe(queue domain.QueueState, items []domain.Item
 			continue
 		}
 		delete(m.sources, operation)
+		// The sent item can precede queue removal for both automatic
+		// dispatch and Steer. Never measure it again as a new flight source.
+		if len(queue.Items) == 1 && queue.Items[0].Input.OperationID == operation {
+			m.consumed, m.consumedRevision = operation, queue.Revision
+		}
 		if animate && (send.operation == "" || send.started) {
 			steer := source.turn != "" && source.turn == item.TurnID
 			send.begin(operation, epoch, source.bounds, steer, true)
-			if steer && len(queue.Items) == 1 && queue.Items[0].Input.OperationID == operation {
-				// A sent item can reach the transcript before its queue update.
-				m.consumed, m.consumedRevision = operation, queue.Revision
-			}
 		}
 	}
 }

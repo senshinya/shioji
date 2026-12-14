@@ -356,7 +356,7 @@ func (a *mobileApp) padRouteContent(size ui.Reader[ui.Size], route string) {
 	sig := root.signals()
 	p := mobilePalette
 	type padDetailRouteKey struct {
-		opening    bool
+		opening    string
 		hasSession bool
 		owner      *mobileApp
 	}
@@ -368,8 +368,10 @@ func (a *mobileApp) padRouteContent(size ui.Reader[ui.Size], route string) {
 		if route == padRouteDevices {
 			return padDetailRouteKey{}
 		}
-		if root.sessionOpening != nil && root.sessionOpening.location.SessionID != "" {
-			return padDetailRouteKey{opening: true, owner: left}
+		if left != nil {
+			if sid := left.openingSessionID(); sid != "" {
+				return padDetailRouteKey{opening: sid, owner: left}
+			}
 		}
 		return padDetailRouteKey{
 			hasSession: left != nil && left.model.SessionID != "",
@@ -385,8 +387,8 @@ func (a *mobileApp) padRouteContent(size ui.Reader[ui.Size], route string) {
 			root.padDevicesView()
 			return
 		}
-		if k.opening {
-			root.openingConversation(true)
+		if k.opening != "" {
+			left.openingConversation(k.opening, true)
 			return
 		}
 		if !k.hasSession {

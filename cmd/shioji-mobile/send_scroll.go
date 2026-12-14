@@ -46,7 +46,6 @@ type mobileSendScroll struct {
 	awaitingTurn           bool
 	opensProgressSpace     bool
 	source, composerSource ui.Rect
-	lastBubble             ui.Rect
 	composerBounds         ui.Rect
 	began                  time.Time
 	flightStart            time.Time
@@ -636,20 +635,13 @@ func (s *mobileSendScroll) bubble(bubble ui.Element, id string) {
 			return palette().inset.Alpha(progress())
 		}))
 	}
-	// A receipt can remount any provisional row. Resume from its last
-	// painted position, even if a newer send has taken over the composer.
-	from := &motion.source
-	if motion.lastBubble.W > 0 {
-		from = &motion.lastBubble
-	}
-	bubble.DrawOver(func(*ui.Painter, ui.Rect) {
-		if current := s.motionFor(id); current != nil {
-			current.lastBubble = bubble.Bounds()
-		}
-	})
+	// A receipt can remount the row. Sample the original flight, including
+	// its velocity, instead of easing from rest over the remaining time.
+	from := motion.source
 	bubble.Style(ui.Animate(&ui.Transition{
-		From:      from,
-		Animation: ui.Animation{Duration: motion.bubbleDuration, Ease: animation.Ease},
+		From:      &from,
+		FromStart: motion.flightStart,
+		Animation: animation,
 		Position:  true,
 		Lift:      true,
 	}))

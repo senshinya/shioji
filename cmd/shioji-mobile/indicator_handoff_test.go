@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -851,7 +852,7 @@ func checkMobileToolPhase(t *testing.T, folded bool, from, phase string) {
 	a.model.Details[sid] = d
 	a.Sync()
 	tt := ui.NewTester(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(mobilePalette.canvas)).Children(func() {
 			a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 394, 480)
@@ -870,7 +871,7 @@ func checkMobileToolPhase(t *testing.T, folded bool, from, phase string) {
 		tt.Render()
 		tt.Advance(time.Second)
 	}
-	clockX := func() float32 {
+	clock := func() ui.Rect {
 		if got := timeline.indicatorState.PrevOwner.Kind; got != wantOwner {
 			t.Fatalf("indicator owner %v, want %v", got, wantOwner)
 		}
@@ -878,8 +879,9 @@ func checkMobileToolPhase(t *testing.T, folded bool, from, phase string) {
 		if !ok {
 			t.Fatalf("lost clock: %v", tt.Texts())
 		}
-		return r.X
+		return r
 	}
+	clockX := func() float32 { return clock().X }
 	advance := func(phase string) {
 		d.Items = append([]domain.Item(nil), d.Items...)
 		last := &d.Items[len(d.Items)-1]
@@ -919,13 +921,37 @@ func checkMobileToolPhase(t *testing.T, folded bool, from, phase string) {
 	if !tt.HasText(from) || timeline.indicatorState.PrevLabel != from {
 		t.Fatalf("expected settled tool phase %q: %v", from, tt.Texts())
 	}
+	// The command/tool pair shares four glyphs and has equal width. Follow
+	// the clock vertically as the expanded group adds a row underneath it.
+	ink := func(first, last int) int {
+		r, img := clock(), tt.Image()
+		left := r.X - mobileToolSummaryGap - 6*mobileToolTextSize
+		x := func(i int) int { return int(2 * (left + float32(i)*mobileToolTextSize)) }
+		total := 0
+		for y := int(2 * r.Y); y < int(2*(r.Y+r.H)); y++ {
+			bg := img.RGBAAt(0, y).G
+			for i := x(first); i < x(last); i++ {
+				total += int(math.Abs(float64(img.RGBAAt(i, y).G) - float64(bg)))
+			}
+		}
+		return total
+	}
+	sameWidth := len(from) == len(phase)
+	var prefix, suffix, minPrefix, minSuffix int
+	if sameWidth {
+		prefix, suffix = ink(0, 4), ink(4, 6)
+		minPrefix, minSuffix = prefix, suffix
+	}
 	advance(phase)
 	fading := false
 	var xs []float32
 	for range 30 {
 		xs = append(xs, clockX())
-		if fade := timeline.phaseFade; fade != nil && fade.FromLabel == from && tt.HasText(from) && tt.HasText(phase) {
+		if fade := timeline.phaseFade; fade != nil && fade.FromLabel == from && tt.HasText(phase) {
 			fading = true
+			if sameWidth {
+				minPrefix, minSuffix = min(minPrefix, ink(0, 4)), min(minSuffix, ink(4, 6))
+			}
 		}
 		if dots := detectMobileGreenDots2D(tt.Image(), 0, 120, 0, 400, 2); len(dots) != 1 {
 			t.Fatalf("expected one green dot, got %v", dots)
@@ -936,8 +962,17 @@ func checkMobileToolPhase(t *testing.T, folded bool, from, phase string) {
 	if !fading || !tt.HasText(phase) || timeline.indicatorState.PrevLabel != phase || math.Abs(float64(xs[0]-before)) > 1 {
 		t.Fatalf("phase replacement fading=%v %v -> %v: %v, %v", fading, before, end, xs, tt.Texts())
 	}
+	// The standalone Android test binary has no Java Paint host. Still check
+	// geometry there, and require both ink checks inside the Android app.
+	checkInk := runtime.GOOS != "android" || prefix+suffix > 0
+	if sameWidth && checkInk && (prefix == 0 || minPrefix*2 < prefix || minSuffix*2 >= suffix) {
+		t.Fatalf("prefix ink %d→%d, suffix ink %d→%d", prefix, minPrefix, suffix, minSuffix)
+	}
 	mid := 0
 	for i, x := range xs {
+		if sameWidth && math.Abs(float64(x-before)) > 1 {
+			t.Fatalf("equal-width replacement moved clock: %v", xs)
+		}
 		if i > 0 && math.Abs(float64(x-xs[i-1])) > math.Abs(float64(end-before))*.5+0.5 {
 			t.Fatalf("tool caption jumped: %v", xs)
 		}

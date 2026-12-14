@@ -2032,7 +2032,7 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 						}
 						phaseRow.Children(func() {
 							if phaseFrom != "" && phaseFrom != displayPhase && phaseU < 1 {
-								mobileIndicatorCrossfadeLabel(phaseFrom, displayPhase, mobileToolTextSize, phaseU, sweep)
+								mobileToolPhaseTransition(phaseFrom, displayPhase, font, phaseU, sweep, prefixLeadGapFn != nil)
 							} else {
 								// Keep fh alive for the full handoff duration so "N 次工具调用"
 								// and the chevron finish revealing smoothly while phase + clock glide right.
@@ -2317,7 +2317,7 @@ func (a *mobileApp) toolGroupStatus(d mobileTranscriptDisplayRow, timeline *mobi
 		status.Children(func() {
 			mobileToolStatusDotAt(trailing.phase, font, sweep, d.sweepStart)
 			if fade := timeline.phaseFade; fade != nil && d.group.Live && !d.hasOutgoing {
-				mobileIndicatorCrossfadeLabel(fade.FromLabel, trailing.phase, mobileToolTextSize, fade.Fraction(c.Now(), false), sweep)
+				mobileToolPhaseTransition(fade.FromLabel, trailing.phase, font, fade.Fraction(c.Now(), false), sweep, false)
 				if trailing.started != nil && !trailing.started.IsZero() {
 					mobileClock(*trailing.started, nil, font, sweep)
 				}

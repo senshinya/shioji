@@ -285,8 +285,8 @@ func (a *mobileApp) conversation(parent *mygo.Window, split bool) {
 		sig.activeSessionID.Get()
 		sig.findRev.Get()
 		sig.overlayRev.Get()
-		if a.openingConversation(split) {
-			return convShellKey{opening: true}
+		if id := a.openingSessionID(); id != "" {
+			return convShellKey{opening: true, sid: id}
 		}
 		s := a.session()
 		if !split && a.takeFindShortcut(parent) {
@@ -307,7 +307,11 @@ func (a *mobileApp) conversation(parent *mygo.Window, split bool) {
 	}
 	ui.DynamicOn(shellKey, func(sk convShellKey) {
 		if sk.opening {
+			a.openingConversation(sk.sid, split)
 			return
+		}
+		if sk.sid != "" && a.sessionLoadingTarget == sk.sid {
+			a.sessionLoadingTarget = ""
 		}
 		s := a.session()
 		detail := a.model.Details[s.ID]
@@ -2042,32 +2046,22 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		case mobileTranscriptEntryLoading:
 			loading := ui.Column().Key("session-entry:"+viewKey+":loading").Style(style.Grow(1), mobileFeedbackFade(120*time.Millisecond))
 			loading.Children(func() {
-				ui.Dynamic(func() {
-					snap := snapMemo.Get()
-					if !a.model.Connected {
-						caption, problem, retry := a.disconnectedSessionLoadingState(loading)
-						mobileSessionLoading(caption, problem, false, retry)
-					} else if read := a.model.HistoryReads[sid]; !snap.recovering && read != nil && read.Error != "" {
-						mobileSessionLoading("", "无法读取会话历史", false, func() {
-							if a.controller != nil {
-								a.controller.Select(sid)
-							}
-						})
-					} else {
-						mobileSessionLoading("正在读取会话", "", true, nil)
-					}
+				mobileSessionLoadingPanel(false, func() mobileLoadingStatus {
+					a.transcriptRev(sid).Get()
+					a.signals().detailRev.Get()
+					return a.entryLoadingStatus(sid, loading)
 				})
 			})
 		case mobileTranscriptEmpty:
 			emptyFrame := ui.Column().Key("session-entry:"+viewKey+":empty").Style(style.Grow(1), style.Basis(0), style.MinHeight(0))
 			emptyFrame.Children(func() {
-				ui.Dynamic(func() {
+				if preview != nil {
+					label("暂无会话记录", controlTextSize, p.secondary).Style(style.Padding(4, pageInset, transcriptItemGap)).Role(ui.RoleStatus).
+						DrawOver(func(_ *ui.Painter, r ui.Rect) { preview.fitHeight((r.Y + r.H) * ui.Untrack(c.Zoom)) })
+					return
+				}
+				mobileSessionLoadingPanel(false, func() mobileLoadingStatus {
 					snap := snapMemo.Get()
-					if preview != nil {
-						label("暂无会话记录", controlTextSize, p.secondary).Style(style.Padding(4, pageInset, transcriptItemGap)).Role(ui.RoleStatus).
-							DrawOver(func(_ *ui.Painter, r ui.Rect) { preview.fitHeight((r.Y + r.H) * ui.Untrack(c.Zoom)) })
-						return
-					}
 					read := a.model.HistoryReads[sid]
 					if !snap.recovering && read != nil && read.Error != "" {
 						var retry func()
@@ -2080,10 +2074,11 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 								}
 							}
 						}
-						mobileSessionLoading("", "无法读取会话历史", false, retry)
+						return mobileLoadingStatus{problem: "无法读取会话历史", retry: retry}
 					} else if !snap.detail.HasLoadedHistory() && (!a.preview || read != nil && read.Pending) && a.model.Connected {
-						mobileSessionLoading("正在读取会话", "", true, nil)
+						return mobileLoadingStatus{caption: "正在读取会话", reading: true}
 					}
+					return mobileLoadingStatus{}
 				})
 			})
 		case mobileTranscriptReady:

@@ -1838,9 +1838,7 @@ func (v *View) toolProgressCaptionHandoff(t *n.Theme, phase string, started *tim
 				return
 			}
 			n.Row().Style(s.Align(s.Baseline), s.MarginStart(toolSummaryGap)).Children(func() {
-				v.renderIndicatorHandoffLabel(t, from, u, phase, func() {
-					n.Text(phase).Key("phase-text").Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
-				})
+				v.toolPhaseTransition(n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}, from, phase, u, true)
 				runningElapsed(started, s.Palette.TextMuted, true)
 			})
 		})
@@ -1856,40 +1854,41 @@ func (v *View) toolProgressCaptionReactive(t *n.Theme, phase string, progress *r
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 	line := n.Row().Style(s.Align(s.Baseline), s.Height(20))
 	line.Children(func() {
-		readPhase := func() (string, float32) {
-			lbl := phase
-			if progress != nil {
-				_ = progress.ensureCaptionRev().Get()
-				lbl = progress.toolCaption()
+		readPhase := func() string {
+			if progress == nil {
+				return phase
 			}
-			return lbl, v.singleLineTextWidth(lbl, font) + 6
+			_ = progress.ensureCaptionRev().Get()
+			return progress.toolCaption()
 		}
-		var shownWidthFn func() float32
-		slot, _ := conversationui.IndicatorAnimatedLabelSlot(20, readPhase, progressReclaimDuration, false, func(r conversationui.IndicatorLabelSlotRender) {
-			shownWidthFn = r.ShownWidth
-			n.Text(r.Label).Key("phase").Style(
-				s.FontSize(transcriptCaptionSize),
-				s.FixedLineHeight(20),
-				s.TextColor(s.Palette.TextMuted),
-				s.SingleLine(true),
-				s.NoShrink(true),
-				s.Padding(0, 0, 0, 6),
-				s.MinWidth(r.NaturalWidth+1),
-				r.Transition,
-			)
+		var last string
+		n.Row().Key("phase-slot").Style(s.Align(s.Baseline), s.MarginStart(toolSummaryGap), s.NoShrink(true)).Children(func() {
+			n.DynamicOn(readPhase, func(label string) {
+				from := last
+				last = label
+				settled := func() {
+					n.Text(label).Key("phase").Style(fontStyleAttr(font), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+				}
+				// First mount, including after a row handoff, is already visible.
+				if from == "" || v.reduceMotion {
+					settled()
+					return
+				}
+				u := n.NewAnimated(0, n.Animation{Duration: progressReclaimDuration, Ease: n.Linear})
+				u.Set(1)
+				n.DynamicOn(func() bool { return u.Get() >= 1 }, func(done bool) {
+					if done {
+						settled()
+						return
+					}
+					v.toolPhaseTransition(font, from, label, u.Get, false)
+				})
+			})
 		})
-		slot.Key("phase-slot")
 		_, clockWidth := runningElapsed(started, s.Palette.TextMuted, true)
 		if clipped && extent < 1 {
 			fade := max(0, (extent-.15)/.85)
-			phaseWidth := n.Untrack(func() float32 {
-				_, w := readPhase()
-				return w
-			})
-			shown := phaseWidth
-			if shownWidthFn != nil {
-				shown = shownWidthFn()
-			}
+			shown := v.singleLineTextWidth(last, font) + toolSummaryGap
 			line.Style(s.Width((shown+clockWidth)*extent), s.Overflow(s.Clip), s.Opacity(fade))
 		}
 	})

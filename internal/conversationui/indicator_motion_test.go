@@ -359,3 +359,39 @@ func TestIndicatorDotAndReactiveChoreographyContainers(t *testing.T) {
 	}
 	assertTesterClean(t, tester)
 }
+
+func TestToolPhasePreservesSharedGlyphs(t *testing.T) {
+	for _, pair := range []struct{ a, b, prefix string }{
+		{"进行中", "正在思考", ""},
+		{"正在思考", "正在压缩上下文", "正在"},
+		{"正在执行命令", "正在执行工具", "正在执行"},
+		{"执行", "执行中", "执行"},
+		{"进行中", "进行中", "进行中"},
+	} {
+		for _, from := range []string{pair.a, pair.b} {
+			to := pair.b
+			if from == pair.b {
+				to = pair.a
+			}
+			prefix, out, in := splitToolPhase(from, to)
+			if prefix != pair.prefix || prefix+out != from || prefix+in != to {
+				t.Fatalf("%q → %q split into %q + (%q, %q)", from, to, prefix, out, in)
+			}
+		}
+	}
+	for _, w := range []float32{33, 66, 77} {
+		start, old, next := toolPhaseCurves(66, w, 0)
+		end, oldEnd, nextEnd := toolPhaseCurves(66, w, 1)
+		if start != 66 || end != w || old != 1 || next != 0 || oldEnd != 0 || nextEnd != 1 {
+			t.Fatalf("invalid endpoints for width %v", w)
+		}
+		for step := range 101 {
+			u := float32(step) / 100
+			width, out, in := toolPhaseCurves(66, w, u)
+			if width < min(66, w) || width > max(66, w) || out+in <= 0 ||
+				w < 66 && u <= .5 && width != 66 || w > 66 && u >= .5 && width != w {
+				t.Fatalf("target %v at %.2f: width %v, alpha %v/%v", w, u, width, out, in)
+			}
+		}
+	}
+}

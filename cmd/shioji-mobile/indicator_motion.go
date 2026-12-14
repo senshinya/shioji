@@ -210,6 +210,16 @@ func mobileIndicatorCrossfadeBox(outLabel string, outW, inW, u float32, size flo
 	})
 }
 
+// Keep a single accessible label while the two suffixes share the same origin.
+func mobileToolPhaseTransition(from, to string, font ui.Font, u float32, sweep *mobileToolSweep, revealingGroup bool) {
+	phase := conversationui.NewToolPhaseTransition(from, to, font, mobileSingleLineTextWidth)
+	phase.RevealingGroup = revealingGroup
+	ink := palette().secondary
+	mobileInlineText(to, font, phase.Width(u), func(p *ui.Painter, r ui.Rect, baseline float32) {
+		phase.Draw(p, r.X, baseline, u, ink, sweep.text)
+	})
+}
+
 func mobileIndicatorCrossfadeLabel(outLabel, inLabel string, size, u float32, sweep *mobileToolSweep) {
 	font := mobileStatusFont(size)
 	outW := mobileSingleLineTextWidth(outLabel, font)

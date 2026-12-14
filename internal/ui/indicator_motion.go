@@ -148,6 +148,26 @@ func indicatorCrossfadeWidth(outW, inW, u float32) float32 {
 	return conversationui.IndicatorCrossfadeWidth(outW, inW, u)
 }
 
+// Keep the whole run available to paint while its layout width moves the clock.
+func (v *View) toolPhaseTransition(font n.Font, from, to string, u func() float32, revealingGroup bool) {
+	phase := conversationui.NewToolPhaseTransition(from, to, font, v.singleLineTextWidth)
+	phase.RevealingGroup = revealingGroup
+	attr := fontStyleAttr(font)
+	metrics := n.ShapeText("国", attr, 0).Lines[0]
+	full := max(phase.Width(0), phase.Width(1))
+	n.Column().Style(s.NoShrink(true), s.Height(20), s.Width(func() s.Length {
+		return s.Px(phase.Width(u()))
+	})).Children(func() {
+		n.RichText(func() {
+			text := n.Box().Style(s.Width(full), s.Height(metrics.Ascent+metrics.Descent), s.BaselineShift(-metrics.Descent))
+			text.Draw(func(p *n.Painter, r n.Rect) {
+				phase.Draw(p, r.X, r.Y+metrics.Ascent, u(), s.Palette.TextMuted, (*n.Painter).Glyphs)
+			})
+			n.Watch(u, func(_, _ float32) { text.Repaint() })
+		}).Style(attr, s.FixedLineHeight(20), s.NoWrap(true), s.MinWidth(full+1)).Role(n.RoleText).Label(to)
+	})
+}
+
 // renderIndicatorHandoffLabel crossfades an outgoing status label into the
 // incoming label inside a non-clipping animated width box so any adjacent
 // elapsed clock stays opaque and glides smoothly to its new x position.

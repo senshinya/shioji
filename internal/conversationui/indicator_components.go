@@ -20,6 +20,48 @@ type crossfadeCurves struct {
 	inAlpha  float32
 }
 
+// ToolPhaseTransition shapes the unchanged prefix once. Both suffixes use the
+// same baseline and origin. The host supplies its normal text sweep painter.
+type ToolPhaseTransition struct {
+	// During a handoff the call count is also sliding in. Use its matching
+	// width timing so the clock never reverses as the old suffix disappears.
+	RevealingGroup            bool
+	fixed, outgoing, incoming []n.Glyph
+	offset, outW, inW         float32
+}
+
+func NewToolPhaseTransition(from, to string, font n.Font, measure func(string, n.Font) float32) ToolPhaseTransition {
+	prefix, out, in := splitToolPhase(from, to)
+	return ToolPhaseTransition{
+		fixed: n.Shape(prefix, font), outgoing: n.Shape(out, font), incoming: n.Shape(in, font),
+		offset: measure(prefix, font), outW: measure(from, font), inW: measure(to, font),
+	}
+}
+
+func (t ToolPhaseTransition) curves(u float32) (width, outAlpha, inAlpha float32) {
+	if t.RevealingGroup {
+		return IndicatorCrossfadeCurves(t.outW, t.inW, u)
+	}
+	return toolPhaseCurves(t.outW, t.inW, u)
+}
+
+func (t ToolPhaseTransition) Width(u float32) float32 {
+	w, _, _ := t.curves(u)
+	return w
+}
+
+func (t ToolPhaseTransition) Draw(p *n.Painter, x, baseline, u float32, ink s.Color, draw func(*n.Painter, []n.Glyph, float32, float32, s.Color)) {
+	_, outAlpha, inAlpha := t.curves(u)
+	ink = p.Theme().Resolve(ink)
+	draw(p, t.fixed, x, baseline, ink)
+	if outAlpha > 0 {
+		draw(p, t.outgoing, x+t.offset, baseline, ink.Alpha(outAlpha))
+	}
+	if inAlpha > 0 {
+		draw(p, t.incoming, x+t.offset, baseline, ink.Alpha(inAlpha))
+	}
+}
+
 // IndicatorCrossfadeBox is the shared cross-platform container for in-place
 // status label crossfades. Both macOS (ui.Text + Shader sweep) and iOS
 // (per-glyph mobileInlineText sweep) plug in their own text painters while

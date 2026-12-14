@@ -141,7 +141,20 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 	arrivalNow := ui.NewSignal(time.Time{})
 	arrivalEnd := ui.NewSignal(time.Time{})
 	motionRev := motion.rev()
+	send := &editor.sendScroll
+	send.ensureTick()
+	// The journal can deliver the sent input after the queue is already
+	// empty. Re-evaluate the panel when a queued flight starts or finishes,
+	// but keep its rows mounted while only the height changes.
+	flight := ui.NewMemo(func() string {
+		send.frames.Get()
+		if send.queued && send.started && send.progress < 1 {
+			return send.operation
+		}
+		return ""
+	})
 	type queueWatchKey struct {
+		flight      string
 		queueRev    uint64
 		composerRev uint64
 		motionRev   uint64
@@ -152,6 +165,7 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 	}
 	ui.WatchFunc(func() queueWatchKey {
 		return queueWatchKey{
+			flight:      flight.Get(),
 			queueRev:    sig.queueRev.Get(),
 			composerRev: sig.composerRev.Get(),
 			motionRev:   motionRev.Get(),
@@ -197,10 +211,22 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 		var remaining float32
 		var lifting, departing bool
 		if !present {
-			remaining, lifting, departing = motion.departure(&editor.sendScroll, curSession.Status.Active())
+			remaining, lifting, departing = motion.departure(send, curSession.Status.Active())
 		}
 		if departing {
 			heightAnim.Jump(full * remaining)
+			if lifting {
+				// This watch is owned by this queue snapshot. A refill or a
+				// restored row stops following the old message immediately.
+				id := "input:" + shown.Items[0].Input.OperationID
+				ui.Watch(func() float32 {
+					send.frames.Get()
+					if flight := send.motionFor(id); flight != nil {
+						return 1 - flight.progress
+					}
+					return 0
+				}, func(left, _ float32) { heightAnim.Jump(full * left) })
+			}
 		} else if arriving {
 			updateHeight := func(now time.Time) bool {
 				arrivalNow.Set(now)

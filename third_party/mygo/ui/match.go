@@ -590,9 +590,14 @@ func (e *engine) matchStart(id nodeID, m *motionState, tr *Transition, w, h floa
 	ms.w1, ms.h1 = w, h
 	if ms.retained {
 		now := e.clock()
+		start := tr.FromStart
+		if start.IsZero() || start.After(now) {
+			start = now
+		}
 		k := &track{}
-		k.jump([]float64{0}, now)
-		k.to([]float64{1}, tr.Animation, now)
+		k.jump([]float64{0}, start)
+		k.to([]float64{1}, tr.Animation, start)
+		k.advance(now)
 		ms.k = k
 		if ms.lift {
 			e.n(id).lifted = true

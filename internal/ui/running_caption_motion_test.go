@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"image"
 	"math"
 	"os"
 	"strings"
@@ -236,6 +237,51 @@ func TestConversationProgressCaptionCrossfadesAndMovesClockSmoothly(t *testing.T
 			})
 			if endPixels < 500 || firstPixels > endPixels/10 || middlePixels < 100 || remaining < 100 {
 				t.Fatal("conversation phase text replaces immediately", firstPixels, endPixels)
+			}
+		})
+	}
+}
+
+func TestToolPhaseKeepsPrefixAndClock(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dark=%v", dark), func(t *testing.T) {
+			v, ui := runningCaptionFixture("tools")
+			defer ui.Close()
+			ui.SetScale(2)
+			ui.SetDark(dark)
+			change := func(label string) {
+				v.runningProgress.label = label
+				rev := v.runningProgress.ensureCaptionRev()
+				rev.Set(rev.Peek() + 1)
+				ui.Render()
+			}
+			change("正在执行命令")
+			ui.Advance(time.Second)
+			for _, next := range []string{"正在执行工具", "正在执行命令"} {
+				before, ok := ui.Find("运行时长")
+				if !ok {
+					t.Fatal("lost tool group clock")
+				}
+				ink := func(first, last int) int {
+					left := before.X - 6*transcriptCaptionSize
+					x := func(i int) int { return int(2 * (left + float32(i)*transcriptCaptionSize)) }
+					return homeStatusInk(ui.Image(), image.Rect(x(first), int(2*before.Y), x(last), int(2*(before.Y+before.H))))
+				}
+				prefix, suffix := ink(0, 4), ink(4, 6)
+				minPrefix, minSuffix := prefix, suffix
+				change(next)
+				for range 45 {
+					ui.Frame()
+					clock, ok := ui.Find("运行时长")
+					if !ok || math.Abs(float64(before.X-clock.X)) > 1 {
+						t.Fatalf("clock moved from %v to %v", before, clock)
+					}
+					minPrefix, minSuffix = min(minPrefix, ink(0, 4)), min(minSuffix, ink(4, 6))
+				}
+				if !ui.HasText(next) || prefix == 0 || minPrefix*2 < prefix || minSuffix*2 >= suffix {
+					t.Fatalf("%s: prefix %d→%d, suffix %d→%d", next, prefix, minPrefix, suffix, minSuffix)
+				}
+				ui.Advance(time.Second)
 			}
 		})
 	}
