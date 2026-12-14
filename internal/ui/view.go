@@ -1672,19 +1672,18 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 	m := v.Model
 	sig := v.signals()
 
-	key := m.DraftKey()
-	waiting := v.homeSend != nil && m.SessionID == ""
-	if waiting {
-		key = "home-send-editor:" + v.homeSend.in.OperationID
+	curDraftKey := func() string {
+		if v.homeSend != nil && m.SessionID == "" {
+			return "home-send-editor:" + v.homeSend.in.OperationID
+		}
+		return m.DraftKey()
 	}
-	stackKey := key
-	if m.SessionID != "" {
-		stackKey = "session:" + m.SessionID
+	draftIdentity := func() string {
+		sig.activeSessionID.Get()
+		return curDraftKey()
 	}
-	stackKey = v.homeSendKey(stackKey)
-	binding := v.composerDocument(key)
-	cfg := m.Config()
-	stopped := v.sessionStopInFlight(m.SessionID)
+	stackKey := v.homeSendKey(m.DraftKey())
+	binding := v.composerDocument(curDraftKey())
 
 	bgColor := style.LightDark(style.Hex("#ffffff"), style.Hex("#202020"))
 	inputHeight := float32(42)
@@ -1699,21 +1698,23 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 	stack := n.Column().Key("composer-stack:"+stackKey).Label("消息编辑区").
 		Style(overlayHitArea, style.Width(style.Fill), style.MaxWidth(768), style.Gap(0)).
 		OnFileDrop(func(files []string) {
-			if len(files) > 0 {
-				v.addAttachmentFiles(key, files)
+			if len(files) > 0 && (home || m.SessionID != "") {
+				v.addAttachmentFiles(m.DraftKey(), files)
 				v.Sync()
 			}
 		})
 
 	stack.Children(func() {
-		v.remoteAttachmentsPanel(t, key)
+		n.DynamicOn(draftIdentity, func(key string) {
+			v.remoteAttachmentsPanel(t, key)
+		})
 		if !home && !n.Untrack(v.loadingBlocksComposer) {
 			goalShown = v.sessionGoal(t)
 			noticeColor := style.LightDark(style.Hex("#f4f4f4"), style.Hex("#1b1b1b"))
-			sid := m.SessionID
 			conversationui.ComposerNotice(conversationui.ComposerNoticeOptions{
 				Warning: func() (domain.Turn, string) {
 					sig.composerRev.Get()
+					sid := sig.activeSessionID.Get()
 					v.transcriptRev(sid).Get()
 					return conversationui.ComposerWarning(m.Details[sid], m.UsageLimitForSession(sid, c.Now()), m.Readiness.HarnessKind(m.Details[sid].Session.HarnessID))
 				},
@@ -1724,12 +1725,12 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 				BottomGap: 8,
 				CanRetry: func() bool {
 					sig.composerRev.Get()
-					return v.canRetryMessage(sid)
+					return v.canRetryMessage(sig.activeSessionID.Get())
 				},
 				OnRetry: func(button n.Rect) {
 					width := c.ShapeText(app.RetryMessageText, style.Of(style.Font(c.Theme().Font), style.FontSize(userMessageFontSize)), 0).Width
 					source := conversationui.MessageFlightOrigin(button, width+2*userMessagePaddingX, userMessageLeading+2*userMessagePaddingY)
-					v.retryComposerWarning(sid, source)
+					v.retryComposerWarning(m.SessionID, source)
 					v.Sync()
 				},
 			})
@@ -1737,13 +1738,6 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 
 		// The queue backplate extends behind the editor's rounded top edge.
 		v.queueDisclosure(t)
-		curDraftKey := func() string {
-			if v.homeSend != nil && m.SessionID == "" {
-				return "home-send-editor:" + v.homeSend.in.OperationID
-			}
-			return m.DraftKey()
-		}
-		binding = v.composerDocument(key)
 		n.Watch(func() [3]uint64 {
 			sid := sig.activeSessionID.Get()
 			return [3]uint64{sig.composerRev.Get(), sig.queueRev.Get(), uint64(len(sid))}
@@ -1876,7 +1870,12 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 				}),
 			)
 			v.loadingComposerContent(composer, home)
-			composer.Children(func() {
+			// The frame and its height animation survive the first receipt. Rebind
+			// draft controls together when the worker assigns the session ID.
+			renderDraft := func(key string) {
+				waiting := !home && m.SessionID == ""
+				// Only transfer focus if the outgoing editor still owns it.
+				restoreFocus := input.Valid() && v.composerHadFocus
 				n.Show(func() bool {
 					sig.queueRev.Get()
 					return m.ActiveQueueEdit(m.SessionID).ID != ""
@@ -2159,7 +2158,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 						})
 					})
 
-					if v.focusComposer && (home || !n.Untrack(v.loadingBlocksComposer)) {
+					if (restoreFocus || v.focusComposer) && (home || !n.Untrack(v.loadingBlocksComposer)) {
 						input.Focus()
 						v.focusComposer = false
 					}
@@ -2200,7 +2199,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 							v.Sync()
 						})
 
-					permission := control().Style(style.Height(28), style.Padding(0, 6, 0, 6), style.Radius(6)).Label("权限").Children(func() {
+					permission := control().Disabled(waiting).Style(style.Height(28), style.Padding(0, 6, 0, 6), style.Radius(6)).Label("权限").Children(func() {
 						inlineIconTextDyn(shieldIcon, func() string {
 							sig.composerRev.Get()
 							return m.PermissionName(m.Config().Permission)
@@ -2228,9 +2227,9 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 
 					n.Spacer().Style(style.Grow(1))
 					if !home {
-						v.contextMeter(t, cfg)
+						v.contextMeter(t, m.Config())
 					}
-					v.runControl(t, key, cfg)
+					v.runControl(t, key, waiting)
 
 					type sendButtonSnap struct {
 						icon     *n.SVG
@@ -2247,10 +2246,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 						sig.queueRev.Get()
 						sig.bannerRev.Get()
 						sig.activeSessionID.Get()
-						curKey := m.DraftKey()
-						if v.homeSend != nil && m.SessionID == "" {
-							curKey = "home-send-editor:" + v.homeSend.in.OperationID
-						}
+						curKey := curDraftKey()
 						curBinding := v.composerDocument(curKey)
 						curDraft := m.Drafts[curKey]
 						curStopped := v.sessionStopInFlight(m.SessionID)
@@ -2360,6 +2356,9 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 						v.Sync()
 					})
 				})
+			}
+			composer.Children(func() {
+				n.DynamicOn(draftIdentity, renderDraft)
 			})
 
 			composer.DrawOver(func(_ *n.Painter, r n.Rect) {
@@ -2411,7 +2410,6 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 				v.loadingComposerSkeleton(t)
 			}
 			_ = chromeHeightAnim
-			_ = stopped
 		})
 	})
 
@@ -2429,7 +2427,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 	return goalShown
 }
 
-func (v *View) runControl(t *n.Theme, key string, _ domain.RunConfig) {
+func (v *View) runControl(t *n.Theme, key string, waiting bool) {
 	c := n.Current()
 	sig := v.signals()
 
@@ -2529,6 +2527,7 @@ func (v *View) runControl(t *n.Theme, key string, _ domain.RunConfig) {
 		style.Padding(0, 6, 0, 6),
 		style.Radius(6),
 	).Label("运行配置").
+		Disabled(waiting).
 		Description(func() string {
 			return readRunMeta().description
 		}).
