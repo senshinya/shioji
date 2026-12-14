@@ -42,16 +42,16 @@ func TestToolPhaseChangeAtBottomKeepsReadingPosition(t *testing.T) {
 	}
 }
 
-// A compact progress owner replaces the running status in the same output slot;
-// changing its owner must not scroll existing content in either direction.
+// At the end of the list, the status stays put even as an expanded group
+// reveals its details above it. Compact replacements also keep history still.
 func TestProgressReplacementAtBottomKeepsReadingPosition(t *testing.T) {
-	for _, kind := range []string{"tool", "compaction"} {
+	for _, kind := range []string{"tool", "expanded", "compaction"} {
 		for _, dark := range []bool{false, true} {
 			for _, reduced := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/dark=%v/reduced=%v", kind, dark, reduced), func(t *testing.T) {
 					v, ui := progressFollowFixture()
 					ui.SetDark(dark)
-					v.Model.Preferences.CollapseLatestTools = true
+					v.Model.Preferences.CollapseLatestTools = kind != "expanded"
 					ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
 					v.Sync()
 					ui.Advance(time.Second)
@@ -65,6 +65,16 @@ func TestProgressReplacementAtBottomKeepsReadingPosition(t *testing.T) {
 					if dir := os.Getenv("SHIOJI_TOOL_START_CAPTURE"); dir != "" {
 						t.Setenv("SHIOJI_SKILL_SNAPSHOTS", filepath.Join(dir, fmt.Sprintf("%s-dark-%v-reduced-%v", kind, dark, reduced)))
 					}
+					// Bounds don't include the post-layout glide applied to the dot and caption.
+					dotY := func() float32 {
+						t.Helper()
+						dots := detectRenderedGreenDots(ui.Image(), before.X-24, before.X+24, before.Y, before.Y+90, 1)
+						if len(dots) != 1 {
+							t.Fatalf("expected one live dot at the bottom, got %+v", dots)
+						}
+						return dots[0].yCenter
+					}
+					startY := dotY()
 					saveNativeSkillImage(t, ui, "frame-0000.png")
 					d := v.Model.Details["s"]
 					item := domain.Item{ID: "tool", TurnID: "turn", Kind: "tool", Presentation: "mcp", Name: "检查执行设备", Status: "running"}
@@ -77,17 +87,28 @@ func TestProgressReplacementAtBottomKeepsReadingPosition(t *testing.T) {
 					v.Model.Details["s"] = d
 					v.Sync()
 					ui.Frame()
-					worst := float32(0)
+					worst, drift := float32(0), float32(0)
 					for frame := 0; frame < 60; frame++ {
 						current, visible := ui.Find("进度 35")
 						if !visible {
 							t.Fatal("progress replacement loses the previous reading marker", frame)
 						}
+						drift = max(drift, float32(math.Abs(float64(dotY()-startY))))
+						if kind == "tool" && ui.HasText(item.Name) {
+							t.Fatalf("frame %d: folded group exposed its tool", frame)
+						}
 						worst = max(worst, float32(math.Abs(float64(current.Y-before.Y))))
 						saveNativeSkillImage(t, ui, fmt.Sprintf("frame-%04d.png", frame+1))
 						ui.Advance(time.Second / 60)
 					}
-					if worst > 1 {
+					if drift > 1 {
+						t.Errorf("live status drifted %g DIP at the bottom", drift)
+					}
+					if kind == "expanded" {
+						if !ui.HasText(item.Name) {
+							t.Error("expanded group did not reveal its tool")
+						}
+					} else if worst > 1 {
 						t.Errorf("progress replacement moves visible history: %g DIP", worst)
 					}
 					if !ui.HasText(label) || !v.lists["s"].FollowingEnd() || !v.lists["s"].AtEnd() {

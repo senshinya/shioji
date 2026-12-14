@@ -613,6 +613,7 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 			}
 		}
 	}
+	var rows []transcriptRow
 	recordIndicatorHandoff := func(targetKey string, snap *indicatorHandoff) {
 		seen[targetKey] = true
 		arrivals.seen[targetKey] = true
@@ -626,7 +627,14 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 		if st := arrivals.liveStates[prevOwner.Key]; st != nil && prevOwner.Key != targetKey {
 			st.handedOff = true
 		}
-		arrivals.footerHandoffs[targetKey] = snap.Clone()
+		handoff := snap.Clone()
+		// A direct footer replacement inherits its slot. The list may revise
+		// its scroll estimate without moving any visible rows. Only glide from
+		// the footer when new content arrived ahead of the replacement too.
+		if prevOwner.Kind == conversationui.IndicatorOwnerTurnFooter && (len(rows) == 0 || arrivals.seen[rows[len(rows)-1].key]) {
+			handoff.ClearGlide()
+		}
+		arrivals.footerHandoffs[targetKey] = handoff
 		v.toolsAnimating = true
 	}
 	// Each tool run adds a title, optional trailing summary and gap.
@@ -652,7 +660,7 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 			}
 		}
 	}
-	rows := make([]transcriptRow, 0, max(16, rowCap))
+	rows = make([]transcriptRow, 0, max(16, rowCap))
 	for i := 0; i < len(items); {
 		item := items[i]
 		// A reply summary replaces the empty thinking slot in place.
