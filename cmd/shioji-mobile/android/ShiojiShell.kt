@@ -59,6 +59,7 @@ class ShiojiShell : MyGoPlugin {
     private var hinge: Rect? = null
     private var foldingJob: Job? = null
     private var width = 0
+    private var landscapePad = false
     private var density = 0f
     private var sidebar = true
     private var sidebarProgress = 1f
@@ -151,6 +152,9 @@ class ShiojiShell : MyGoPlugin {
         val rebuild = width == 0 || medium != (w in 600..839) || density != HostImpl.density
         density = HostImpl.density
         width = w
+        // Window metrics include the areas covered by the IME and system bars.
+        landscapePad = wide && activity.resources.configuration.smallestScreenWidthDp >= 600 &&
+            bounds.width() > bounds.height()
         emit("windowClass",w)
         if (changed) {
             sidebar = true
@@ -164,7 +168,7 @@ class ShiojiShell : MyGoPlugin {
     }
 
     private fun reportSplit() {
-        emit("splitMetrics",mapOf("width" to width,"sidebarVisible" to (wide && sidebar)))
+        emit("splitMetrics",mapOf("width" to width,"landscape" to landscapePad,"sidebarVisible" to (wide && sidebar)))
     }
 
     private fun settleSidebar() {
@@ -526,7 +530,7 @@ class ShiojiShell : MyGoPlugin {
         val fold = hinge?.takeIf { width >= 600 && it.left > dp(200) && it.right < root.width - dp(200) }
         val split = wide && tabs.selected == 0
         val left = tabs.stacks.first()
-        val sidebarWidth = fold?.left?.minus(b.left) ?: dp((width * .25).coerceIn(280.0,304.0))
+        val sidebarWidth = fold?.left?.minus(b.left) ?: dp(if (landscapePad) (width * .23).coerceIn(280.0,296.0) else (width * .25).coerceIn(280.0,304.0))
         val exposed = if (split) (sidebarWidth * sidebarProgress).roundToInt() else 0
         left.visibility = if (tabs.selected != 0 || split && !sidebar && sidebarAnimation == null) View.GONE else View.VISIBLE
         left.translationX = if (split) (exposed - sidebarWidth).toFloat() else 0f

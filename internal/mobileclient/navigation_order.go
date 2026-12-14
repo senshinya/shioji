@@ -2,17 +2,13 @@ package mobileclient
 
 import (
 	"errors"
-	"maps"
 	"slices"
-	"time"
 
 	"shioji/internal/domain"
 )
 
 type WorkspaceOrder struct {
-	Location WorkspaceLocation    `json:"location"`
-	Sessions []string             `json:"sessions,omitempty"`
-	Inputs   map[string]time.Time `json:"inputs,omitempty"`
+	Location WorkspaceLocation `json:"location"`
 }
 
 type NavigationOrder []WorkspaceOrder
@@ -25,129 +21,31 @@ func (order NavigationOrder) Locations() []WorkspaceLocation {
 	return locations
 }
 
-func (order NavigationOrder) index(location WorkspaceLocation) int {
-	return slices.IndexFunc(order, func(item WorkspaceOrder) bool { return item.Location == location })
-}
-
-func (order NavigationOrder) SessionIDs(location WorkspaceLocation) []string {
-	if i := order.index(location); i >= 0 {
-		return order[i].Sessions
-	}
-	return nil
-}
-
-// Observe learns positions from catalog identities and advances them only on
-// newer user-input timestamps. Missing catalog rows retain their sleep/offline positions.
+// Observe keeps the workspace picker stable across partial or offline catalogs.
+// The session list derives its sections and ordering directly from current activity.
 func (order NavigationOrder) Observe(catalog domain.Snapshot) (NavigationOrder, bool) {
-	if catalog.DeviceID == "" {
+	if catalog.DeviceID == "" || len(catalog.Workspaces) == 0 {
 		return order, false
 	}
-	byWorkspace := make(map[string][]domain.Session, len(catalog.Workspaces))
-	for _, session := range catalog.Sessions {
-		if session.ID != "" && (session.Context.DeviceID == "" || session.Context.DeviceID == catalog.DeviceID) {
-			byWorkspace[session.WorkspaceID] = append(byWorkspace[session.WorkspaceID], session)
-		}
+	known := make(map[WorkspaceLocation]bool, len(order))
+	for _, item := range order {
+		known[item.Location] = true
 	}
-	next := slices.Clone(order)
-	changed := false
+	next := slices.Clip(order)
 	for _, workspace := range catalog.Workspaces {
 		if workspace.ID == "" || workspace.DeviceID != catalog.DeviceID {
 			continue
 		}
 		location := WorkspaceLocation{DeviceID: workspace.DeviceID, WorkspaceID: workspace.ID}
-		i := next.index(location)
-		if i < 0 {
-			i = len(next)
+		if !known[location] {
 			next = append(next, WorkspaceOrder{Location: location})
-			changed = true
-		}
-		if updated, moved := next[i].observe(byWorkspace[workspace.ID], catalog.SessionInputTimes, workspace.Archived); moved {
-			next[i], changed = updated, true
+			known[location] = true
 		}
 	}
-	if !changed {
+	if len(next) == len(order) {
 		return order, false
 	}
 	return next, true
-}
-
-func (rank WorkspaceOrder) observe(sessions []domain.Session, times map[string]time.Time, archived bool) (WorkspaceOrder, bool) {
-	known := make(map[string]bool, len(rank.Sessions))
-	for _, id := range rank.Sessions {
-		known[id] = true
-	}
-	var added, promoted []string
-	updatedTimes := make(map[string]time.Time, len(sessions))
-	inputsChanged := false
-	for _, session := range sessions {
-		id := session.ID
-		stamp := SessionUpdatedAt(session, times)
-		updatedTimes[id] = stamp
-		if !known[id] {
-			known[id] = true
-			added = append(added, id)
-		} else if !archived && !session.Archived && stamp.After(rank.Inputs[id]) {
-			promoted = append(promoted, id)
-		}
-		if stamp.After(rank.Inputs[id]) {
-			if !inputsChanged {
-				rank.Inputs = maps.Clone(rank.Inputs)
-				if rank.Inputs == nil {
-					rank.Inputs = make(map[string]time.Time)
-				}
-				inputsChanged = true
-			}
-			rank.Inputs[id] = stamp
-		}
-	}
-	if len(added)+len(promoted) == 0 {
-		return rank, inputsChanged
-	}
-	slices.SortStableFunc(promoted, func(a, b string) int { return updatedTimes[b].Compare(updatedTimes[a]) })
-	moved := make(map[string]bool, len(promoted))
-	for _, id := range promoted {
-		moved[id] = true
-	}
-	next := make([]string, 0, len(rank.Sessions)+len(added))
-	next = append(next, added...)
-	next = append(next, promoted...)
-	for _, id := range rank.Sessions {
-		if !moved[id] {
-			next = append(next, id)
-		}
-	}
-	rank.Sessions = next
-	return rank, true
-}
-
-func (order NavigationOrder) ReorderWorkspaces(before, after []WorkspaceLocation) (NavigationOrder, error) {
-	locations, err := ReorderVisible(order.Locations(), before, after)
-	if err != nil {
-		return order, err
-	}
-	byLocation := make(map[WorkspaceLocation]WorkspaceOrder, len(order))
-	for _, item := range order {
-		byLocation[item.Location] = item
-	}
-	next := make(NavigationOrder, len(order))
-	for i, location := range locations {
-		next[i] = byLocation[location]
-	}
-	return next, nil
-}
-
-func (order NavigationOrder) ReorderSessions(location WorkspaceLocation, before, after []string) (NavigationOrder, error) {
-	i := order.index(location)
-	if i < 0 {
-		return order, errors.New("工作区归属已变化，请重新排列")
-	}
-	sessions, err := ReorderVisible(order[i].Sessions, before, after)
-	if err != nil {
-		return order, err
-	}
-	next := slices.Clone(order)
-	next[i].Sessions = sessions
-	return next, nil
 }
 
 // ReorderVisible replaces only the slots edited in the native list. This

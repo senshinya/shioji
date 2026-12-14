@@ -247,15 +247,16 @@ func TestSessionListRowsSortEveryGroupByUpdatedAtDescending(t *testing.T) {
 	root, dev := newSessionListTestApp(t, 0)
 	ws := domain.Workspace{ID: "ws-1", DeviceID: "dev-a", Name: "Shioji", Revision: 1}
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
-	dev.model.Snapshot.Workspaces = []domain.Workspace{ws}
+	other := domain.Workspace{ID: "ws-2", DeviceID: "dev-a", Name: "Atlas", Revision: 1}
+	dev.model.Snapshot.Workspaces = []domain.Workspace{ws, other}
 	dev.model.Snapshot.Sessions = []domain.Session{
 		{ID: "pin-1", WorkspaceID: ws.ID, Title: "置顶 1", Revision: 1, Status: domain.ExecutionIdle, Context: domain.LaunchContext{DeviceID: "dev-a"}},
 		{ID: "pin-2", WorkspaceID: ws.ID, Title: "置顶 2", Revision: 1, Status: domain.ExecutionIdle, Context: domain.LaunchContext{DeviceID: "dev-a"}},
 		{ID: "idle-old", WorkspaceID: ws.ID, Title: "旧空闲", Revision: 1, Status: domain.ExecutionIdle, Context: domain.LaunchContext{DeviceID: "dev-a"}},
-		{ID: "idle-comp", WorkspaceID: ws.ID, Title: "刚完成更新", Revision: 1, Status: domain.ExecutionIdle, Completion: &domain.ReplyCompletion{CompletedAt: now.Add(-5 * time.Minute)}, Context: domain.LaunchContext{DeviceID: "dev-a"}},
+		{ID: "idle-comp", WorkspaceID: other.ID, Title: "刚完成更新", Revision: 1, Status: domain.ExecutionIdle, Completion: &domain.ReplyCompletion{CompletedAt: now.Add(-5 * time.Minute)}, Context: domain.LaunchContext{DeviceID: "dev-a"}},
 		{ID: "idle-zero", WorkspaceID: ws.ID, Title: "无时间", Revision: 1, Status: domain.ExecutionIdle, Context: domain.LaunchContext{DeviceID: "dev-a"}},
 		{ID: "run-old", WorkspaceID: ws.ID, Title: "旧运行", Revision: 1, Status: domain.ExecutionRunning, Context: domain.LaunchContext{DeviceID: "dev-a"}},
-		{ID: "run-new", WorkspaceID: ws.ID, Title: "新运行", Revision: 1, Status: domain.ExecutionRunning, Context: domain.LaunchContext{DeviceID: "dev-a"}},
+		{ID: "run-new", WorkspaceID: other.ID, Title: "新运行", Revision: 1, Status: domain.ExecutionRunning, Context: domain.LaunchContext{DeviceID: "dev-a"}},
 	}
 	dev.model.Snapshot.SessionInputTimes = map[string]time.Time{
 		"pin-1":     now.Add(-60 * time.Minute),
@@ -279,16 +280,11 @@ func TestSessionListRowsSortEveryGroupByUpdatedAtDescending(t *testing.T) {
 	}
 
 	catalogs := root.browseCatalogs()
-	workspaces := root.orderedWorkspaces(catalogs)
-
-	// Legacy saved "manual" falls back to status grouping.
-	root.sessionGroupings.Workspace = sessionGrouping("manual")
-	if got := root.groupingForScope(false); got != groupByStatus {
-		t.Fatalf("legacy manual grouping = %q, want %q", got, groupByStatus)
+	// Sessions from both workspaces share status and date sections. Pins keep their manual order.
+	groups, _ := root.sessionListRows(catalogs, now, false)
+	if len(groups) != 6 {
+		t.Fatalf("got %d sections across two workspaces, want 6", len(groups))
 	}
-
-	// Flat sections: pinned keeps manual order; running, today & earlier sort by updatedAt desc.
-	groups, _ := root.sessionListRows(catalogs, workspaces, true, now, false)
 	if got := rowIDs(groups[0].rows); !slices.Equal(got, []string{"pin-1", "pin-2"}) {
 		t.Fatalf("pinned order = %v, want [pin-1 pin-2]", got)
 	}
@@ -303,7 +299,7 @@ func TestSessionListRowsSortEveryGroupByUpdatedAtDescending(t *testing.T) {
 	}
 
 	// Flat search list sorts all sessions by updatedAt desc.
-	flatGroups, _ := root.sessionListRows(catalogs, nil, false, now, true)
+	flatGroups, _ := root.sessionListRows(catalogs, now, true)
 	if got := rowIDs(flatGroups[0].rows); !slices.Equal(got, []string{"pin-2", "idle-comp", "run-new", "idle-old", "run-old", "pin-1", "idle-zero"}) {
 		t.Fatalf("flat order = %v, want [pin-2 idle-comp run-new idle-old run-old pin-1 idle-zero]", got)
 	}
@@ -321,7 +317,7 @@ func TestSessionListForkGroupsByItsOwnActivity(t *testing.T) {
 	}
 
 	catalogs := root.browseCatalogs()
-	groups, _ := root.sessionListRows(catalogs, root.orderedWorkspaces(catalogs), true, now, false)
+	groups, _ := root.sessionListRows(catalogs, now, false)
 	if rows := groups[3].rows; len(rows) != 1 || rows[0].session.ID != "fork" {
 		t.Fatalf("today should contain the fork before loading its history: %+v", rows)
 	}
@@ -330,7 +326,7 @@ func TestSessionListForkGroupsByItsOwnActivity(t *testing.T) {
 	}
 }
 
-func TestSessionListGroupingSwitchAnimatesSessionRows(t *testing.T) {
+func TestSessionListStatusChangeAnimatesSessionRows(t *testing.T) {
 	root, dev := newSessionListTestApp(t, 0)
 	ws1 := domain.Workspace{ID: "ws-1", DeviceID: "dev-a", Name: "Alpha", Revision: 1}
 	ws2 := domain.Workspace{ID: "ws-2", DeviceID: "dev-a", Name: "Beta", Revision: 1}
@@ -408,7 +404,7 @@ func TestSessionListGroupingSwitchAnimatesSessionRows(t *testing.T) {
 
 func TestSessionListScopeFiltersByDeviceNotWorkspace(t *testing.T) {
 	root := newTestPoolApp(t)
-	// Grouping invalidates the home window even when this test has no UIKit host.
+	// Selecting a device invalidates the home window even when this test has no UIKit host.
 	root.home = &mygo.Window{}
 	devA := attachTestPoolDevice(root, "dev-a", "MBA at Home", true)
 	devB := attachTestPoolDevice(root, "dev-b", "MBP at Work", true)
@@ -446,27 +442,17 @@ func TestSessionListScopeFiltersByDeviceNotWorkspace(t *testing.T) {
 	}
 
 	// Select device B as scope: shows all workspaces/sessions on dev-b, hides dev-a.
+	rev := root.signals().sessionsRev
+	before := rev.Peek()
 	root.selectListScope(mobileclient.WorkspaceLocation{DeviceID: "dev-b"})
+	if rev.Peek() == before {
+		t.Fatal("device selection did not refresh the session list")
+	}
 	if cmds := root.workspaceListCommands(root.filter); len(cmds) != 0 {
 		t.Fatalf("device-only scope unexpectedly produced workspace commands: %+v", cmds)
 	}
 
-	// Grouping persists across global and device scopes and allows groupByWorkspace.
-	root.setSessionGrouping(groupByWorkspace, false)
-	if got := root.groupingForScope(false); got != groupByWorkspace {
-		t.Fatalf("device grouping = %q, want %q", got, groupByWorkspace)
-	}
-	if got := root.groupingForScope(true); got != groupByWorkspace {
-		t.Fatalf("global grouping = %q, want %q", got, groupByWorkspace)
-	}
-
-	workspaces := root.orderedWorkspaces(catalogs)
-	scoped := root.scopedWorkspaces(workspaces)
-	if len(scoped) != 2 || scoped[0].location.DeviceID != "dev-b" || scoped[1].location.DeviceID != "dev-b" {
-		t.Fatalf("scopedWorkspaces for dev-b = %+v", scoped)
-	}
-
-	groups, count := root.sessionListRows(catalogs, workspaces, false, now, false)
+	groups, count := root.sessionListRows(catalogs, now, false)
 	if count != 2 {
 		t.Fatalf("dev-b session count = %d, want 2", count)
 	}
@@ -479,7 +465,7 @@ func TestSessionListScopeFiltersByDeviceNotWorkspace(t *testing.T) {
 			nonEmpty = append(nonEmpty, g)
 		}
 	}
-	if len(nonEmpty) != 1 || nonEmpty[0].key != "time:earlier" || nonEmpty[0].device != "" || nonEmpty[0].rows[0].session.ID != "sb2" || nonEmpty[0].rows[0].address != "" {
+	if len(nonEmpty) != 1 || nonEmpty[0].key != "time:earlier" || nonEmpty[0].rows[0].session.ID != "sb2" || nonEmpty[0].rows[0].address != "" {
 		t.Fatalf("dev-b scoped groups = %+v", nonEmpty)
 	}
 
@@ -511,7 +497,7 @@ func TestSessionListDeviceFilterMenuAllDevicesIconAndSeparator(t *testing.T) {
 	devices := root.sessionDeviceChoices(root.browseCatalogs())
 	tester := ui.NewTester(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			root.sessionListToolbar(devices, nil, root.filter.DeviceID == "")
+			root.sessionListToolbar(devices, root.filter.DeviceID == "")
 		})
 	}, 390, 120)
 	tester.Frame()
@@ -707,7 +693,7 @@ func TestSessionListMenuFollowsScrollAndFold(t *testing.T) {
 	var menu contextMenuFrame
 	tt := ui.NewTester(func() {
 		layout.zoom = 1
-		groups, _ := root.sessionListRows(root.browseCatalogs(), nil, true, ui.Current().Now(), true)
+		groups, _ := root.sessionListRows(root.browseCatalogs(), ui.Current().Now(), true)
 		group := groups[0]
 		group.key, group.title = "test", "工作区"
 		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 16)).Children(func() {

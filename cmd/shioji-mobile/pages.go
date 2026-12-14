@@ -274,11 +274,231 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 			editor.Doc.SetSelection(0, 0)
 			startAtTop = false
 		}
+		landscape := a.landscapePad() && parent == a.detail
+		drawGit := func() {
+			mobileDisclosureBody(showGitSlotFn, func() {
+				ui.Column().Key("git-slot").Style(style.Width(style.Fill)).Children(func() {
+					if !landscape {
+						ui.Row().Key("git-hairline-wrap").Style(style.Width(style.Fill), style.Padding(0, 0, 0, 40)).PassThrough(true).Children(func() {
+							ui.Box().Key("git-hairline").Style(style.Grow(1), style.Height(0.5), style.Background(p.line)).PassThrough(true)
+						})
+					}
+					ui.Dynamic(func() {
+						sig.detailRev.Get()
+						sig.devicesRev.Get()
+						sig.composerRev.Get()
+						sig.sessionsRev.Get()
+						m := a.model
+						ws := a.workspace(m.WorkspaceID)
+						editor := a.bindDraftEditor(a.draftTarget())
+						gitKey := "workspace:" + ws.ID
+						status := m.GitStatuses[gitKey]
+						gitState := a.gitLoads[gitKey]
+						gitLoading := a.gitLoading(ws.ID)
+						gitBlocks := a.gitBlocksSend(ws.ID)
+						gitChecking := gitLoading && (a.gitSendWait == gitKey || gitBlocks || status.Applicable || gitState != nil && gitState.showProblem)
+						gitShowIssue := !gitLoading && m.Connected && !a.connectionPresentation().recovering() && gitState != nil && gitState.problem != "" && (gitState.showProblem || gitBlocks)
+						reduceMotion := sig.appearanceSig.Get().ReduceMotion
+						rowHeight := mobileTapSize()
+						config := m.GitDrafts[ws.ID]
+						checkingText := "正在读取分支…"
+						if a.gitSendWait == gitKey || gitBlocks {
+							checkingText = "正在核对当前分支…"
+						}
+						isErrorTrack := !status.Applicable && !gitChecking && gitShowIssue
+						stageFade := mobileLiftFadeStyle(mobileReplyFade, 0)
+						if (status.Applicable && gitShowIssue) || (isErrorTrack && gitState != nil && gitState.details != "") {
+							helperSnap = gitHelperSnapshot{
+								applicable: status.Applicable,
+								showIssue:  gitShowIssue,
+								problem:    gitState.problem,
+								details:    gitState.details,
+							}
+						}
+						ui.Row().Key("git-track").Style(style.Width(style.Fill), style.MinHeight(rowHeight), style.Padding(0, 14, 0, 14), style.Align(style.Center), style.Gap(10)).Children(func() {
+							anchorSymbol, anchorColor := branchSymbol, p.secondary
+							if isErrorTrack {
+								anchorSymbol, anchorColor = alertTriangleSymbol, p.warning
+							}
+							ui.Row().Key("git-anchor").Style(style.Width(16), style.Height(16), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).PassThrough(true).Children(func() {
+								ui.Icon(anchorSymbol).Style(style.Width(16), style.Height(16), style.TextColor(anchorColor)).PassThrough(true)
+							})
+
+							if status.Applicable {
+								epoch := m.ConnectionEpoch
+								applyBranch := func(branch string) bool {
+									latest := m.GitStatuses[gitKey]
+									if !editor.current(a, draftParent()) || m.HasPendingInputForSession("") || m.ConnectionEpoch != epoch ||
+										!latest.Applicable || latest.Repository != status.Repository || !slices.Contains(latest.Branches, branch) {
+										return false
+									}
+									updated := m.GitDrafts[ws.ID]
+									updated.Branch = branch
+									m.GitDrafts[ws.ID] = updated
+									a.save()
+									a.refresh()
+									return true
+								}
+								stage := ui.Row().Key("git-branch-stage").Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(8))
+								if !reduceMotion {
+									stage.Style(stageFade)
+								}
+								stage.Children(func() {
+									branchTitle := config.Branch
+									if branchTitle == "" {
+										branchTitle = "选择分支"
+									}
+									triggerWrap := ui.Row().Key("branch-trigger-wrap").Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center))
+									if landscape {
+										triggerWrap.Style(style.Grow(0), style.Shrink(1))
+									}
+									triggerWrap.Children(func() {
+										trigger := ui.ButtonBase().Key("branch-trigger").Style(style.MinHeight(rowHeight), style.Padding(0, 6, 0, 0), style.Radius(7), style.Align(style.Center), style.Gap(5), style.MinWidth(0), style.Shrink(1)).
+											Label("选择分支").Value(config.Branch).Role(ui.RoleButton)
+										if gitChecking {
+											trigger.Style(ui.LiveOpacity(float32(0.62)))
+										}
+										trigger.Children(func() {
+											oneLine(branchTitle, 14.5, p.ink).Style(style.FontWeight(500), style.Shrink(1)).PassThrough(true)
+											ui.Icon(pickerSymbol).Style(style.Width(12), style.Height(12), style.TextColor(p.secondary), style.NoShrink(true)).PassThrough(true)
+										})
+										if len(status.Branches) > 0 && len(status.Branches) <= 12 {
+											trigger.Disabled(editor.pending() || m.HasPendingInputForSession("")).Menu(func(menu *ui.Menu) {
+												for _, branch := range status.Branches {
+													branch := branch
+													menuChoice(menu, branch, branch == config.Branch, func() {
+														applyBranch(branch)
+													})
+												}
+											})
+										} else {
+											trigger.Disabled(len(status.Branches) == 0 || editor.pending() || m.HasPendingInputForSession("")).OnClick(func() {
+												curParent := draftParent()
+												if !editor.current(a, curParent) || editor.pending() || m.HasPendingInputForSession("") {
+													return
+												}
+												if editor.Publish(m, editor.target.key) {
+													a.save()
+												}
+												a.openBranchPicker(curParent, status.Branches, config.Branch, applyBranch)
+											})
+										}
+									})
+
+									if gitChecking {
+										whisper := oneLine("核对中…", 12, p.secondary).Key("git-checking-whisper").
+											Style(style.NoShrink(true)).Role(ui.RoleStatus).Label(checkingText)
+										mobileShimmeredText(whisper)
+									} else {
+										worktreeSig := ui.NewSignal(config.NewWorktree)
+										ui.SwitchBase(worktreeSig).Key("worktree-toggle").Style(style.MinHeight(rowHeight), style.Align(style.Center), style.NoShrink(true)).Label("新建 worktree").OnChange(func() {
+											latest := m.GitDrafts[ws.ID]
+											latest.NewWorktree = worktreeSig.Peek()
+											m.GitDrafts[ws.ID] = latest
+											a.save()
+											a.refresh()
+										}).Children(func() {
+											bg, fg, border := p.inset, p.secondary, p.line
+											sym := plusSymbol
+											if config.NewWorktree {
+												bg, fg, border = p.ink, p.canvas, p.ink
+												sym = checkSymbol
+											}
+											if landscape {
+												ui.Row().Style(style.Gap(6), style.Align(style.Center)).PassThrough(true).Children(func() {
+													ui.Box().Style(style.Width(15), style.Height(15), style.Radius(4), style.BorderWidth(1), style.BorderColor(border), style.Background(bg), style.Align(style.Center), style.Justify(style.Center)).PassThrough(true).Children(func() {
+														if config.NewWorktree {
+															ui.Icon(checkSymbol).Style(style.Width(12), style.Height(12), style.TextColor(fg)).PassThrough(true)
+														}
+													})
+													oneLine("新建 worktree", 13, p.ink).PassThrough(true)
+												})
+												return
+											}
+											pill := ui.Row().Style(style.Height(28), style.Padding(0, 10, 0, 10), style.Radius(14), style.Gap(4.5), style.Align(style.Center), style.Background(bg), style.BorderWidth(1), style.BorderColor(border)).PassThrough(true)
+											if !reduceMotion {
+												pill.Style(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}, Colors: true}))
+											}
+											pill.Children(func() {
+												ui.Icon(sym).Style(style.Width(12), style.Height(12), style.TextColor(fg)).PassThrough(true)
+												oneLine("新建 worktree", 12, fg).Style(style.FontWeight(500)).PassThrough(true)
+											})
+										})
+									}
+								})
+							} else if gitChecking {
+								stage := ui.Row().Key("git-checking-stage").Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center))
+								if !reduceMotion {
+									stage.Style(stageFade)
+								}
+								stage.Children(func() {
+									lbl := oneLine(checkingText, 14, p.secondary).Key("git-checking-label").Style(style.FontWeight(450)).Role(ui.RoleStatus)
+									mobileShimmeredText(lbl)
+								})
+							} else if gitShowIssue {
+								stage := ui.Row().Key("git-error-stage").Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(8))
+								if !reduceMotion {
+									stage.Style(stageFade)
+								}
+								stage.Children(func() {
+									oneLine(gitState.problem, 13.5, p.warning).Key("git-error-label").Style(style.FontWeight(500), style.Grow(1), style.Shrink(1)).Role(ui.RoleStatus)
+									ui.ButtonBase().Key("retry-git").Style(style.MinHeight(rowHeight), style.Align(style.Center), style.NoShrink(true)).
+										Label("重新读取分支").Role(ui.RoleButton).Disabled(!m.Connected).OnClick(func() {
+										a.requestGit(ws.ID, true)
+										a.refresh()
+									}).Children(func() {
+										ui.Row().Style(style.Height(28), style.Padding(0, 10, 0, 10), style.Radius(14), style.Gap(4.5), style.Align(style.Center), style.Background(p.inset), style.BorderWidth(1), style.BorderColor(p.line)).PassThrough(true).Children(func() {
+											ui.Icon(refreshSymbol).Style(style.Width(11.5), style.Height(11.5), style.TextColor(p.ink)).PassThrough(true)
+											oneLine("重试", 12, p.ink).Style(style.FontWeight(500)).PassThrough(true)
+										})
+									})
+								})
+							}
+						})
+					})
+
+					mobileDisclosureBody(showHelperFn, func() {
+						ui.Dynamic(func() {
+							sig.detailRev.Get()
+							sig.devicesRev.Get()
+							sig.composerRev.Get()
+							m := a.model
+							ws := a.workspace(m.WorkspaceID)
+							editor := a.bindDraftEditor(a.draftTarget())
+							snap := helperSnap
+							if !snap.showIssue && snap.details == "" {
+								return
+							}
+							ui.Column().Key("git-helper:"+editor.target.device+":"+ws.ID).Style(style.Width(style.Fill), style.Padding(0, 14, 10, 40), style.Gap(4)).Children(func() {
+								if snap.applicable && snap.showIssue {
+									ui.Row().Key("git-cached-issue").Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+										label(snap.problem, captionTextSize, p.warning).Style(style.Grow(1)).Role(ui.RoleStatus)
+										action("重新读取分支", func() {
+											a.requestGit(ws.ID, true)
+											a.refresh()
+										}).Disabled(!m.Connected)
+									})
+								}
+								if snap.showIssue && snap.details != "" {
+									label(snap.details, captionTextSize, p.secondary)
+								}
+							})
+						})
+					})
+				})
+			})
+		}
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.canvas)).Children(func() {
 			a.connectionNotice(parent)
 			ui.Spacer().Style(style.MinHeight(0))
 			mobileContent(draftComposerWidth).Style(style.Padding(0, 12)).Children(func() {
-				ui.Column().Key("context-card").Style(style.Width(style.Fill), style.Radius(16), style.Background(p.panel), style.BorderWidth(1), style.BorderColor(p.line), style.Overflow(style.Clip), style.Margin(0, 0, 6)).Children(func() {
+				card := ui.Column().Key("context-card").Style(style.Width(style.Fill))
+				if landscape {
+					card.Style(style.Margin(0, 0, 16))
+				} else {
+					card.Style(style.Radius(16), style.Background(p.panel), style.BorderWidth(1), style.BorderColor(p.line), style.Overflow(style.Clip), style.Margin(0, 0, 6))
+				}
+				card.Children(func() {
 					type workspaceRowKey struct {
 						workspaceID   string
 						workspaceName string
@@ -311,9 +531,24 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 							title = "选择工作区"
 						}
 						rowHeight := mobileTapSize()
-						ui.ButtonBase().Key("workspace-row").Style(style.Width(style.Fill), style.MinHeight(rowHeight), style.Padding(0, 14, 0, 14), style.Align(style.Center), style.Gap(10)).
+						button := ui.ButtonBase().Key("workspace-row").Style(style.Width(style.Fill), style.MinHeight(rowHeight), style.Padding(0, 14, 0, 14), style.Align(style.Center), style.Gap(10))
+						if landscape {
+							button.Style(style.Justify(style.Center), style.Gap(6))
+						}
+						button.
 							Disabled(rk.disabled).
 							Label("选择工作区，" + title).Role(ui.RoleButton).Children(func() {
+							if landscape {
+								if rk.workspaceName != "" {
+									oneLine("在", 23, p.ink).Style(style.FontWeight(600), style.NoShrink(true)).PassThrough(true)
+								}
+								oneLine(title, 23, p.ink).Style(style.FontWeight(650), style.Shrink(1), style.MinWidth(0)).PassThrough(true)
+								ui.Icon(downSymbol).Style(style.Width(16), style.Height(16), style.NoShrink(true), style.TextColor(p.secondary)).PassThrough(true)
+								if rk.workspaceName != "" {
+									oneLine("中开始", 23, p.ink).Style(style.FontWeight(600), style.NoShrink(true)).PassThrough(true)
+								}
+								return
+							}
 							ui.Row().Style(style.Width(16), style.Height(16), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).PassThrough(true).Children(func() {
 								ui.Icon(folderSymbol).Style(style.Width(16), style.Height(16), style.TextColor(p.secondary)).PassThrough(true)
 							})
@@ -422,201 +657,9 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 						})
 					})
 
-					mobileDisclosureBody(showGitSlotFn, func() {
-						ui.Column().Key("git-slot").Style(style.Width(style.Fill)).Children(func() {
-							ui.Row().Key("git-hairline-wrap").Style(style.Width(style.Fill), style.Padding(0, 0, 0, 40)).PassThrough(true).Children(func() {
-								ui.Box().Key("git-hairline").Style(style.Grow(1), style.Height(0.5), style.Background(p.line)).PassThrough(true)
-							})
-							ui.Dynamic(func() {
-								sig.detailRev.Get()
-								sig.devicesRev.Get()
-								sig.composerRev.Get()
-								sig.sessionsRev.Get()
-								m := a.model
-								ws := a.workspace(m.WorkspaceID)
-								editor := a.bindDraftEditor(a.draftTarget())
-								gitKey := "workspace:" + ws.ID
-								status := m.GitStatuses[gitKey]
-								gitState := a.gitLoads[gitKey]
-								gitLoading := a.gitLoading(ws.ID)
-								gitBlocks := a.gitBlocksSend(ws.ID)
-								gitChecking := gitLoading && (a.gitSendWait == gitKey || gitBlocks || status.Applicable || gitState != nil && gitState.showProblem)
-								gitShowIssue := !gitLoading && m.Connected && !a.connectionPresentation().recovering() && gitState != nil && gitState.problem != "" && (gitState.showProblem || gitBlocks)
-								reduceMotion := sig.appearanceSig.Get().ReduceMotion
-								rowHeight := mobileTapSize()
-								config := m.GitDrafts[ws.ID]
-								checkingText := "正在读取分支…"
-								if a.gitSendWait == gitKey || gitBlocks {
-									checkingText = "正在核对当前分支…"
-								}
-								isErrorTrack := !status.Applicable && !gitChecking && gitShowIssue
-								stageFade := mobileLiftFadeStyle(mobileReplyFade, 0)
-								if (status.Applicable && gitShowIssue) || (isErrorTrack && gitState != nil && gitState.details != "") {
-									helperSnap = gitHelperSnapshot{
-										applicable: status.Applicable,
-										showIssue:  gitShowIssue,
-										problem:    gitState.problem,
-										details:    gitState.details,
-									}
-								}
-								ui.Row().Key("git-track").Style(style.Width(style.Fill), style.MinHeight(rowHeight), style.Padding(0, 14, 0, 14), style.Align(style.Center), style.Gap(10)).Children(func() {
-									anchorSymbol, anchorColor := branchSymbol, p.secondary
-									if isErrorTrack {
-										anchorSymbol, anchorColor = alertTriangleSymbol, p.warning
-									}
-									ui.Row().Key("git-anchor").Style(style.Width(16), style.Height(16), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).PassThrough(true).Children(func() {
-										ui.Icon(anchorSymbol).Style(style.Width(16), style.Height(16), style.TextColor(anchorColor)).PassThrough(true)
-									})
-
-									if status.Applicable {
-										epoch := m.ConnectionEpoch
-										applyBranch := func(branch string) bool {
-											latest := m.GitStatuses[gitKey]
-											if !editor.current(a, draftParent()) || m.HasPendingInputForSession("") || m.ConnectionEpoch != epoch ||
-												!latest.Applicable || latest.Repository != status.Repository || !slices.Contains(latest.Branches, branch) {
-												return false
-											}
-											updated := m.GitDrafts[ws.ID]
-											updated.Branch = branch
-											m.GitDrafts[ws.ID] = updated
-											a.save()
-											a.refresh()
-											return true
-										}
-										stage := ui.Row().Key("git-branch-stage").Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(8))
-										if !reduceMotion {
-											stage.Style(stageFade)
-										}
-										stage.Children(func() {
-											branchTitle := config.Branch
-											if branchTitle == "" {
-												branchTitle = "选择分支"
-											}
-											triggerWrap := ui.Row().Key("branch-trigger-wrap").Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center))
-											triggerWrap.Children(func() {
-												trigger := ui.ButtonBase().Key("branch-trigger").Style(style.MinHeight(rowHeight), style.Padding(0, 6, 0, 0), style.Radius(7), style.Align(style.Center), style.Gap(5), style.MinWidth(0), style.Shrink(1)).
-													Label("选择分支").Value(config.Branch).Role(ui.RoleButton)
-												if gitChecking {
-													trigger.Style(ui.LiveOpacity(float32(0.62)))
-												}
-												trigger.Children(func() {
-													oneLine(branchTitle, 14.5, p.ink).Style(style.FontWeight(500), style.Shrink(1)).PassThrough(true)
-													ui.Icon(pickerSymbol).Style(style.Width(12), style.Height(12), style.TextColor(p.secondary), style.NoShrink(true)).PassThrough(true)
-												})
-												if len(status.Branches) > 0 && len(status.Branches) <= 12 {
-													trigger.Disabled(editor.pending() || m.HasPendingInputForSession("")).Menu(func(menu *ui.Menu) {
-														for _, branch := range status.Branches {
-															branch := branch
-															menuChoice(menu, branch, branch == config.Branch, func() {
-																applyBranch(branch)
-															})
-														}
-													})
-												} else {
-													trigger.Disabled(len(status.Branches) == 0 || editor.pending() || m.HasPendingInputForSession("")).OnClick(func() {
-														curParent := draftParent()
-														if !editor.current(a, curParent) || editor.pending() || m.HasPendingInputForSession("") {
-															return
-														}
-														if editor.Publish(m, editor.target.key) {
-															a.save()
-														}
-														a.openBranchPicker(curParent, status.Branches, config.Branch, applyBranch)
-													})
-												}
-											})
-
-											if gitChecking {
-												whisper := oneLine("核对中…", 12, p.secondary).Key("git-checking-whisper").
-													Style(style.NoShrink(true)).Role(ui.RoleStatus).Label(checkingText)
-												mobileShimmeredText(whisper)
-											} else {
-												worktreeSig := ui.NewSignal(config.NewWorktree)
-												ui.SwitchBase(worktreeSig).Key("worktree-toggle").Style(style.MinHeight(rowHeight), style.Align(style.Center), style.NoShrink(true)).Label("新建 worktree").OnChange(func() {
-													latest := m.GitDrafts[ws.ID]
-													latest.NewWorktree = worktreeSig.Peek()
-													m.GitDrafts[ws.ID] = latest
-													a.save()
-													a.refresh()
-												}).Children(func() {
-													bg, fg, border := p.inset, p.secondary, p.line
-													sym := plusSymbol
-													if config.NewWorktree {
-														bg, fg, border = p.ink, p.canvas, p.ink
-														sym = checkSymbol
-													}
-													pill := ui.Row().Style(style.Height(28), style.Padding(0, 10, 0, 10), style.Radius(14), style.Gap(4.5), style.Align(style.Center), style.Background(bg), style.BorderWidth(1), style.BorderColor(border)).PassThrough(true)
-													if !reduceMotion {
-														pill.Style(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}, Colors: true}))
-													}
-													pill.Children(func() {
-														ui.Icon(sym).Style(style.Width(12), style.Height(12), style.TextColor(fg)).PassThrough(true)
-														oneLine("新建 worktree", 12, fg).Style(style.FontWeight(500)).PassThrough(true)
-													})
-												})
-											}
-										})
-									} else if gitChecking {
-										stage := ui.Row().Key("git-checking-stage").Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center))
-										if !reduceMotion {
-											stage.Style(stageFade)
-										}
-										stage.Children(func() {
-											lbl := oneLine(checkingText, 14, p.secondary).Key("git-checking-label").Style(style.FontWeight(450)).Role(ui.RoleStatus)
-											mobileShimmeredText(lbl)
-										})
-									} else if gitShowIssue {
-										stage := ui.Row().Key("git-error-stage").Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(8))
-										if !reduceMotion {
-											stage.Style(stageFade)
-										}
-										stage.Children(func() {
-											oneLine(gitState.problem, 13.5, p.warning).Key("git-error-label").Style(style.FontWeight(500), style.Grow(1), style.Shrink(1)).Role(ui.RoleStatus)
-											ui.ButtonBase().Key("retry-git").Style(style.MinHeight(rowHeight), style.Align(style.Center), style.NoShrink(true)).
-												Label("重新读取分支").Role(ui.RoleButton).Disabled(!m.Connected).OnClick(func() {
-												a.requestGit(ws.ID, true)
-												a.refresh()
-											}).Children(func() {
-												ui.Row().Style(style.Height(28), style.Padding(0, 10, 0, 10), style.Radius(14), style.Gap(4.5), style.Align(style.Center), style.Background(p.inset), style.BorderWidth(1), style.BorderColor(p.line)).PassThrough(true).Children(func() {
-													ui.Icon(refreshSymbol).Style(style.Width(11.5), style.Height(11.5), style.TextColor(p.ink)).PassThrough(true)
-													oneLine("重试", 12, p.ink).Style(style.FontWeight(500)).PassThrough(true)
-												})
-											})
-										})
-									}
-								})
-							})
-
-							mobileDisclosureBody(showHelperFn, func() {
-								ui.Dynamic(func() {
-									sig.detailRev.Get()
-									sig.devicesRev.Get()
-									sig.composerRev.Get()
-									m := a.model
-									ws := a.workspace(m.WorkspaceID)
-									editor := a.bindDraftEditor(a.draftTarget())
-									snap := helperSnap
-									if !snap.showIssue && snap.details == "" {
-										return
-									}
-									ui.Column().Key("git-helper:"+editor.target.device+":"+ws.ID).Style(style.Width(style.Fill), style.Padding(0, 14, 10, 40), style.Gap(4)).Children(func() {
-										if snap.applicable && snap.showIssue {
-											ui.Row().Key("git-cached-issue").Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-												label(snap.problem, captionTextSize, p.warning).Style(style.Grow(1)).Role(ui.RoleStatus)
-												action("重新读取分支", func() {
-													a.requestGit(ws.ID, true)
-													a.refresh()
-												}).Disabled(!m.Connected)
-											})
-										}
-										if snap.showIssue && snap.details != "" {
-											label(snap.details, captionTextSize, p.secondary)
-										}
-									})
-								})
-							})
-						})
-					})
+					if !landscape {
+						drawGit()
+					}
 				})
 			})
 			ui.DynamicOn(func() mobileDraftTarget {
@@ -626,8 +669,15 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 				return a.draftTarget()
 			}, func(target mobileDraftTarget) {
 				curEditor := a.bindDraftEditor(target)
-				a.drawComposer(draftParent(), a.session(), curEditor, true, false)
+				if landscape {
+					a.drawComposerWithHeader(draftParent(), a.session(), curEditor, true, false, drawGit)
+				} else {
+					a.drawComposer(draftParent(), a.session(), curEditor, true, false)
+				}
 			})
+			if landscape {
+				ui.Spacer().Style(style.MinHeight(0))
+			}
 		})
 	})
 }

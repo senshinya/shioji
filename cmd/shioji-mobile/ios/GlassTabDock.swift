@@ -69,13 +69,25 @@ final class GlassTabDock: UIView {
         onTap?(button.tag)
     }
 
+    private var safeBottom: NSLayoutConstraint?
+    private var landscapeBottom: NSLayoutConstraint?
+
+    func setLandscape(_ enabled: Bool) {
+        guard let safeBottom, let landscapeBottom, landscapeBottom.isActive != enabled else { return }
+        (enabled ? safeBottom : landscapeBottom).isActive = false
+        (enabled ? landscapeBottom : safeBottom).isActive = true
+    }
+
     func install(in page: UIView) {
         page.addSubview(self)
         let safe = page.safeAreaLayoutGuide
+        let bottom = bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -10)
+        safeBottom = bottom
+        landscapeBottom = bottomAnchor.constraint(equalTo: page.bottomAnchor, constant: -16)
         NSLayoutConstraint.activate([
             leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 11),
             trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -11),
-            bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -10),
+            bottom,
             heightAnchor.constraint(equalToConstant: 56),
         ])
     }

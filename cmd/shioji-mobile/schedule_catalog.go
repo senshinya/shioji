@@ -73,7 +73,7 @@ type mobileScheduleSelection struct {
 	deadline  time.Time
 }
 
-func (a *mobileApp) openSchedules(parent *mygo.Window, deviceID string) {
+func (a *mobileApp) openSchedules(parent *mygo.Window, deviceID string) *mygo.Window {
 	var sources []*mobileScheduleSource
 	var w *mygo.Window
 	var cancel context.CancelFunc
@@ -434,6 +434,7 @@ func (a *mobileApp) openSchedules(parent *mygo.Window, deviceID string) {
 	})
 	read()
 	a.pushNative(parent, w)
+	return w
 }
 
 func scheduleFilterName(status mobileclient.ScheduleStatus) string {

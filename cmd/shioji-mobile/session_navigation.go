@@ -6,9 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -46,44 +44,9 @@ type sessionListTarget struct {
 	retry        bool
 }
 
-type sessionGrouping string
-
-const (
-	groupByStatus    sessionGrouping = "status"
-	groupByTime      sessionGrouping = "time"
-	groupByWorkspace sessionGrouping = "workspace"
-)
-
-type sessionGroupingSettings struct {
-	Global    sessionGrouping `json:"global,omitempty"`
-	Workspace sessionGrouping `json:"workspace,omitempty"`
-}
-
-func (a *mobileApp) groupingForScope(global bool) sessionGrouping {
-	group := a.sessionGroupings.Global
-	if !global && a.filter.WorkspaceID != "" {
-		group = a.sessionGroupings.Workspace
-	}
-	if group == groupByTime || a.filter.WorkspaceID == "" && group == groupByWorkspace {
-		return group
-	}
-	return groupByStatus
-}
-
-func (a *mobileApp) groupingFile() string {
-	return filepath.Join(a.rootDirectory, "session-groupings.json")
-}
-
 func (a *mobileApp) loadSessionBrowsing() {
 	if a.rootDirectory != "" {
 		a.loadNavigationOrder()
-	}
-	if value, err := os.ReadFile(a.groupingFile()); err == nil {
-		_ = json.Unmarshal(value, &a.sessionGroupings)
-	} else if os.IsNotExist(err) {
-		if legacy, err := os.ReadFile(filepath.Join(a.rootDirectory, "workspace-grouping")); err == nil && strings.TrimSpace(string(legacy)) == "true" {
-			a.sessionGroupings.Global = groupByWorkspace
-		}
 	}
 	a.sessionCatalogs = make(map[string]mobileclient.DeviceCatalog)
 	for _, device := range a.savedDevices.Devices {
@@ -99,28 +62,6 @@ func (a *mobileApp) loadSessionBrowsing() {
 	for _, catalog := range a.browseCatalogs() {
 		a.observeNavigationOrder(catalog.Snapshot)
 	}
-}
-
-func (a *mobileApp) setSessionGrouping(group sessionGrouping, global bool) {
-	if a.groupingForScope(global) == group {
-		return
-	}
-	settings := a.sessionGroupings
-	if global || a.filter.WorkspaceID == "" {
-		settings.Global = group
-	} else {
-		settings.Workspace = group
-	}
-	if !a.preview && a.rootDirectory != "" {
-		data, _ := json.Marshal(settings)
-		if err := app.WriteState(a.groupingFile(), data); err != nil {
-			a.sessionListNotice = "无法保存会话分组"
-			a.bump(a.signals().sessionsRev, a.signals().toastRev)
-			return
-		}
-	}
-	a.sessionGroupings = settings
-	a.bump(a.signals().sessionsRev)
 }
 
 func (a *mobileApp) cacheSessionCatalog() {
@@ -351,6 +292,7 @@ func (a *mobileApp) selectListScope(scope mobileclient.WorkspaceLocation) {
 	if a.filter.DeviceID == "" && (a.inlineSearchScope == "device" || a.inlineSearchScope == "workspace") {
 		a.inlineSearchScope = ""
 	}
+	a.bump(a.signals().sessionsRev)
 }
 
 func (a *mobileApp) updateArchivedBrowseScope(snapshot domain.Snapshot) {

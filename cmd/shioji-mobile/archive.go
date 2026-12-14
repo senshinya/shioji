@@ -80,7 +80,10 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 		}
 		scroll := mobilePageBody(func() {
 			if scope.WorkspaceID == "" {
-				mobileSegments([]mobileSegment{{title: "会话"}, {title: "工作区"}}, tabSig.Get, func(title string) { tabSig.Set(title) })
+				tabs := func() {
+					mobileSegments([]mobileSegment{{title: "会话"}, {title: "工作区"}}, tabSig.Get, func(title string) { tabSig.Set(title) })
+				}
+				ui.Show(func() bool { sig.padLayoutRev.Get(); return a.landscapePad() }, func() { mobileContent(180).Children(tabs) }, tabs)
 			}
 			ui.Dynamic(func() {
 				curTab := tabSig.Get()

@@ -168,12 +168,23 @@ func (a *mobileApp) configureUIKit() {
 	uikit.On("splitMetrics", func(raw []byte) {
 		var metrics struct {
 			Width          float32 `json:"width"`
+			Landscape      bool    `json:"landscape"`
 			SidebarVisible bool    `json:"sidebarVisible"`
 		}
 		if json.Unmarshal(raw, &metrics) != nil {
 			return
 		}
-		widthChanged := a.padSceneWidth != metrics.Width
+		widthChanged := a.padSceneWidth != metrics.Width || a.padLandscape != metrics.Landscape
+		if a.padLandscape != metrics.Landscape {
+			a.padLandscape = metrics.Landscape
+			if !a.padLandscape && a.padRoute == padRouteSettings {
+				a.padRoute = padRouteSessions
+			}
+			if sheet := a.padSettingsPage; a.padLandscape && sheet != nil {
+				a.padRoute = padRouteSettings
+				a.callUIKit("dismissForm", map[string]uintptr{"window": sheet.NativeHandle()}, nil)
+			}
+		}
 		a.padSceneWidth = metrics.Width
 		a.padSidebarVisible = metrics.SidebarVisible
 		if metrics.SidebarVisible && a.padSidebarAutoHidden {
@@ -308,7 +319,7 @@ func (a *mobileApp) navigationShortcut(raw []byte) {
 	case "settings":
 		a.cancelAttentionShortcut()
 		if a.wide {
-			a.openPadSettingsSheet("")
+			a.openPadSettings("")
 			return
 		}
 		a.callUIKit("selectTab", map[string]int{"index": 2}, nil)

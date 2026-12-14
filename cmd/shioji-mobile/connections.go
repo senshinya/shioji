@@ -650,7 +650,7 @@ func (a *mobileApp) deviceRowPresentation(saved savedMobileDevice, p colors, now
 
 func (a *mobileApp) openTailnet(parent *mygo.Window) { a.openTailnetPage(parent, nil) }
 
-func (a *mobileApp) openTailnetPage(parent *mygo.Window, selectPeer func(tailnet.Peer)) {
+func (a *mobileApp) openTailnetPage(parent *mygo.Window, selectPeer func(tailnet.Peer)) *mygo.Window {
 	title := "Tailnet"
 	if selectPeer != nil {
 		title = "选择 Tailnet 设备"
@@ -891,6 +891,7 @@ func (a *mobileApp) openTailnetPage(parent *mygo.Window, selectPeer func(tailnet
 		})
 	})
 	a.pushNative(parent, w)
+	return w
 }
 
 func (a *mobileApp) openPair(parent *mygo.Window, draft mobileclient.Endpoint) {

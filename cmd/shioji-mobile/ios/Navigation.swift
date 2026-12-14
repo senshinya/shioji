@@ -1044,6 +1044,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         split.tabBarItem = primary.tabBarItem
         split.minimumWidth = minimumWidth
         split.primaryPage = home as? WindowController
+        split.sidebarDock = padDock
         split.detailPage = detail as? WindowController
         if let page = split.detailPage { observeTextDismissal(page) }
         split.tabHost = tabs
@@ -1662,6 +1663,8 @@ private final class TerminalTitleView: UIStackView {
 private final class SessionSplitController: UISplitViewController, UISplitViewControllerDelegate {
     private var reportedWide: Bool?
     private var reportedSceneWidth: CGFloat = 0
+    private var reportedLandscape = false
+    weak var sidebarDock: GlassTabDock?
     private var reportedSidebarVisible: Bool?
     private var forcedCompact = false
     var wideLayout: Bool { reportedWide == true }
@@ -1708,11 +1711,15 @@ private final class SessionSplitController: UISplitViewController, UISplitViewCo
     private func reportMetricsIfNeeded(wide: Bool) {
         let width = wide ? view.bounds.width.rounded() : 0
         let sidebarVisible = wide && displayMode != .secondaryOnly
-        if abs(width - reportedSceneWidth) >= 1 || reportedSidebarVisible != sidebarVisible {
+        let landscape = wide && traitCollection.userInterfaceIdiom == .pad && width > view.bounds.height && view.bounds.height > 0
+        if abs(width - reportedSceneWidth) >= 1 || reportedSidebarVisible != sidebarVisible || reportedLandscape != landscape {
+            reportedLandscape = landscape
+            sidebarDock?.setLandscape(landscape)
             reportedSceneWidth = width
             reportedSidebarVisible = sidebarVisible
             PluginHost.emit("shiojiUIKit", "splitMetrics", [
                 "width": Double(width),
+                "landscape": landscape,
                 "sidebarVisible": sidebarVisible,
             ])
         }
@@ -1759,7 +1766,8 @@ private final class SessionSplitController: UISplitViewController, UISplitViewCo
         // tab bar does not overlap it horizontally.
         let left = primary.window
         let right = detail.window
-        let statusEdge = window.convert(CGPoint(x: 0, y: max(window.safeAreaInsets.top, 33)), to: nil)
+        let landscape = traitCollection.userInterfaceIdiom == .pad && view.bounds.width > view.bounds.height
+        let statusEdge = window.convert(CGPoint(x: 0, y: max(window.safeAreaInsets.top, landscape ? 28 : 33)), to: nil)
         let tabBarHidden: Bool
         if #available(iOS 18.0, *) {
             tabBarHidden = tabHost?.isTabBarHidden == true

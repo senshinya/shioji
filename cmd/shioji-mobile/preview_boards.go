@@ -284,14 +284,11 @@ func (a *mobileApp) openPreviewBoard(board string) {
 				Sessions:   []domain.Session{{ID: "house-reply", WorkspaceID: "house", Title: "家庭设备巡检", Status: domain.ExecutionCompleted}},
 			},
 		}}
-		if board == "session-list-cached" || board == "session-list-fresh" {
-			a.sessionGroupings.Global = groupByWorkspace
-			if board == "session-list-cached" {
-				m.ConnectionPhase = app.ConnectionOpening
-				catalog := a.sessionCatalogs[other.DeviceID]
-				catalog.RequestedAt = time.Time{}
-				a.sessionCatalogs[other.DeviceID] = catalog
-			}
+		if board == "session-list-cached" {
+			m.ConnectionPhase = app.ConnectionOpening
+			catalog := a.sessionCatalogs[other.DeviceID]
+			catalog.RequestedAt = time.Time{}
+			a.sessionCatalogs[other.DeviceID] = catalog
 		}
 		if board == "session-list-motion" {
 			a.seedSessionListMotion(other.DeviceID)

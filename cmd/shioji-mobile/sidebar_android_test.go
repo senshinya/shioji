@@ -81,3 +81,29 @@ func TestPadTabsMoveThroughIntermediateWidths(t *testing.T) {
 		t.Fatalf("tab jumped instead of moving: %g → %g → %g", before, mid, after)
 	}
 }
+
+func TestAndroidLandscapePadDockFollowsInlineRoutes(t *testing.T) {
+	a := &mobileApp{mobileShared: newMobileShared(), model: app.NewModel()}
+	a.preview, a.wide, a.padLandscape = true, true, true
+	tester := ui.NewTester(a.padSidebarBar, 280, 640)
+	for _, zoom := range []float32{.84, mobileBaselineZoom, 1.68} {
+		tester.SetZoom(zoom)
+		tester.Frame()
+		for _, selection := range []struct{ route, label string }{
+			{padRouteSessions, "会话"}, {padRouteDevices, "设备"}, {padRouteSettings, "设置"}, {padRouteSessions, "会话"},
+		} {
+			a.signals().padRoute.Set(selection.route)
+			tester.Advance(mobileTabDuration)
+			for _, title := range []string{"会话", "设备", "设置"} {
+				r, ok := tester.Find(title)
+				width := float32(48)
+				if title == selection.label {
+					width += 34
+				}
+				if !ok || math.Abs(float64(r.W-width)) > .5 || math.Abs(float64(r.Y+r.H/2-596)) > .5 {
+					t.Fatalf("%s selected: %s at %+v", selection.label, title, r)
+				}
+			}
+		}
+	}
+}

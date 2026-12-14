@@ -4777,6 +4777,73 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertEqual(folder.value as? String, "/Users/developer/Shioji/docs")
     }
 
+    func testLandscapePadKeepsDraftAcrossTabs() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch("--preview")
+        let input = app.textFields["消息"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        app.typeText("paddraft")
+        let hide = app.keyboards.firstMatch.descendants(matching: .any)
+            .matching(NSPredicate(format: "label IN %@", ["Hide Keyboard", "Hide keyboard", "Dismiss Keyboard", "隐藏键盘", "收起键盘"]))
+            .firstMatch
+        let devices = app.buttons["设备"].firstMatch
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            hide.isHittable || devices.isHittable
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 6), .completed)
+        if hide.isHittable {
+            hide.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        }
+        for name in ["设备", "设置", "会话"] {
+            let tab = app.buttons[name].firstMatch
+            XCTAssertTrue(tab.waitForExistence(timeout: 5))
+            tab.tap()
+        }
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertEqual((input.value as? String)?.lowercased(), "paddraft")
+    }
+
+    func testLandscapePadTabsShareTheDetailPane() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch("--preview")
+        func button(_ name: String) -> XCUIElement {
+            let item = app.buttons[name].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 6), name)
+            return item
+        }
+        let scope = button("切换会话范围")
+        let session = button("检查移动端会话体验")
+        let sidebarRight = session.frame.maxX
+        let search = button("搜索会话")
+        let searchY = search.frame.midY
+        XCTAssertLessThan(sidebarRight, app.frame.width / 2)
+        XCTAssertGreaterThan(button("选择工作区，Shioji iOS").frame.minX, sidebarRight)
+        session.tap()
+        XCTAssertTrue(button("并排查看会话").isHittable)
+        button("设备").tap()
+        let device = button("Studio Display Mac")
+        XCTAssertLessThanOrEqual(device.frame.maxX, sidebarRight + 6)
+        XCTAssertGreaterThan(button("管理连接").frame.minX, sidebarRight)
+        XCTAssertFalse(scope.isHittable)
+        button("管理连接").tap()
+        button("设置").tap()
+        let field = app.textFields["搜索设置"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.frame.midY, searchY, accuracy: 3)
+        XCTAssertFalse(app.sheets.firstMatch.exists)
+        XCTAssertGreaterThan(button("跟随系统").frame.minX, sidebarRight)
+        button("关于").tap()
+        XCTAssertGreaterThan(button("第三方许可").frame.minX, sidebarRight)
+        button("会话").tap()
+        XCTAssertTrue(scope.waitForExistence(timeout: 4))
+        XCTAssertTrue(button("并排查看会话").isHittable)
+        XCTAssertTrue(session.isSelected)
+    }
+
     func testDeviceScheduleAndWorkspaceNavigation() {
         let tablet = UIDevice.current.userInterfaceIdiom == .pad
         if tablet {
@@ -4787,7 +4854,7 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(devices.waitForExistence(timeout: 8))
         devices.tap()
         app.buttons["Studio Display Mac"].firstMatch.tap()
-        let device = app.navigationBars["Studio Display Mac"]
+        let device = tablet ? app.staticTexts["设备详情"].firstMatch : app.navigationBars["Studio Display Mac"]
         XCTAssertTrue(device.waitForExistence(timeout: 5))
         capture("Native device detail", app: app)
         app.buttons["Shioji iOS"].firstMatch.tap()
@@ -6778,7 +6845,7 @@ final class ShiojiMobileUITests: XCTestCase {
         capture("Conversation list preserves its top after returning", app: app)
     }
 
-    func testWorkspaceGroupsStayClearOfToolbarAndReflow() {
+    func testSessionSectionsStayClearOfToolbarAndReflow() {
         if UIDevice.current.userInterfaceIdiom == .pad {
             XCUIDevice.shared.orientation = .landscapeLeft
         }
@@ -6786,10 +6853,8 @@ final class ShiojiMobileUITests: XCTestCase {
         let toolbar = app.buttons["切换会话范围"].firstMatch
         let views = app.buttons["会话视图"].firstMatch
         XCTAssertTrue(views.waitForExistence(timeout: 8), app.debugDescription)
-        views.tap()
-        app.buttons["按工作区分组"].firstMatch.tap()
-        let first = app.buttons["Shioji iOS"].firstMatch
-        let next = app.buttons["Shioji Mac"].firstMatch
+        let first = app.buttons["进行中"].firstMatch
+        let next = app.buttons["更早"].firstMatch
         let row = app.buttons["检查移动端会话体验"].firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(next.exists && row.exists)
@@ -6800,12 +6865,12 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(first.frame.minY - toolbar.frame.maxY, 4)
         XCTAssertLessThanOrEqual(first.frame.minY - toolbar.frame.maxY, 16)
         let expanded = next.frame.minY
-        capture("Compact workspace groups below the toolbar", app: app)
+        capture("Status and date sections below the toolbar", app: app)
         first.tap()
         XCTAssertTrue(row.waitForNonExistence(timeout: 5))
         XCTAssertLessThan(next.frame.minY, expanded - 30)
         XCTAssertTrue(views.isHittable && toolbar.isHittable)
-        capture("Compact workspace group collapsed", app: app)
+        capture("Collapsed running sessions", app: app)
         first.tap()
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         let reflow = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -6822,7 +6887,8 @@ final class ShiojiMobileUITests: XCTestCase {
             XCTAssertEqual((remote.value as? String)?.contains("上次读取"), cached)
             XCTAssertFalse(app.staticTexts["上次读取"].exists)
             XCTAssertFalse(app.staticTexts["正在连接"].exists)
-            let group = app.buttons["家庭项目"].firstMatch
+            let group = app.buttons["更早"].firstMatch
+            XCTAssertTrue((remote.value as? String)?.contains("家庭项目") == true)
             XCTAssertTrue(group.exists)
             capture("Session list " + route, app: app)
             return [group.frame, remote.frame]
@@ -6835,23 +6901,22 @@ final class ShiojiMobileUITests: XCTestCase {
         }
     }
 
-    func testCatalogRefreshReconcilesSessionsAndWorkspaceGroups() {
+    func testCatalogRefreshReconcilesSessionMetadata() {
         let app = launch("--preview-board-session-list-refresh")
         let stable = app.buttons["家庭设备巡检"].firstMatch
         let old = app.buttons["旧会话"].firstMatch
-        let oldGroup = app.buttons["旧工作区"].firstMatch
+        let oldWorkspaceRow = app.buttons["旧工作区的会话"].firstMatch
         XCTAssertTrue(old.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(oldGroup.exists)
+        XCTAssertTrue((oldWorkspaceRow.value as? String)?.contains("旧工作区") == true)
         let originalY = stable.frame.minY
         capture("Cached workspaces and sessions", app: app)
 
         let incoming = app.buttons["新会话"].firstMatch
-        let newGroup = app.buttons["新工作区"].firstMatch
+        let newWorkspaceRow = app.buttons["新工作区的会话"].firstMatch
         XCTAssertTrue(incoming.waitForExistence(timeout: 12), app.debugDescription)
-        XCTAssertTrue(newGroup.exists)
-        XCTAssertTrue(app.buttons["新工作区的会话"].exists)
+        XCTAssertTrue((newWorkspaceRow.value as? String)?.contains("新工作区") == true)
         XCTAssertTrue(old.waitForNonExistence(timeout: 5))
-        XCTAssertFalse(oldGroup.exists)
+        XCTAssertFalse(oldWorkspaceRow.exists)
         XCTAssertEqual(stable.frame.minY, originalY, accuracy: 1)
         capture("Refreshed workspaces and sessions", app: app)
     }
@@ -8417,17 +8482,11 @@ final class ShiojiMobileUITests: XCTestCase {
         func choice(_ name: String) -> XCUIElement {
             app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
         }
-        let filter = app.buttons["会话视图"]
         XCTAssertTrue(local.waitForExistence(timeout: 12))
         if let peer = environment["SHIOJI_TAILNET_FIXTURE_PEER"] {
             XCTAssertFalse(remote.exists)
             joinFixtureTailnet(peer, app: app)
         }
-        filter.tap()
-        capture("Session grouping menu", app: app)
-        let time = choice("按时间分组")
-        XCTAssertTrue(time.waitForExistence(timeout: 6), "The session list needs the time grouping choice")
-        time.tap()
         XCTAssertTrue(remote.waitForExistence(timeout: 12), app.debugDescription)
         XCTAssertTrue(today.exists)
         XCTAssertTrue(yesterday.exists)
@@ -8447,13 +8506,10 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertFalse(local.exists)
         XCTAssertTrue(yesterday.waitForExistence(timeout: 6))
         XCTAssertTrue(remote.exists)
-        filter.tap()
-        XCTAssertTrue(choice("按工作区分组").exists)
-        time.tap()
         capture("Time grouping inside a single device", app: app)
 
         scope.tap()
-        choice("全局视图").tap()
+        choice("全部设备").tap()
         XCTAssertTrue(today.waitForExistence(timeout: 8))
         XCTAssertTrue(yesterday.exists)
         app.terminate()
@@ -8463,7 +8519,7 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(local.exists && remote.exists)
     }
 
-    func testGlobalWorkspaceGroupsAcrossDevices() throws {
+    func testSameNamedWorkspacesAcrossDeviceScopes() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let remoteScope = environment["SHIOJI_WORKSPACE_REMOTE_SCOPE"],
               let localScope = environment["SHIOJI_WORKSPACE_LOCAL_SCOPE"] else {
@@ -8489,31 +8545,16 @@ final class ShiojiMobileUITests: XCTestCase {
         func choice(_ name: String) -> XCUIElement {
             app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
         }
-        app.buttons["会话视图"].tap()
-        capture("Global view grouping menu", app: app)
-        let workspaceGrouping = choice("按工作区分组")
-        XCTAssertTrue(workspaceGrouping.waitForExistence(timeout: 6), "Global view needs the workspace grouping option")
-        workspaceGrouping.tap()
         XCTAssertTrue(remote.waitForExistence(timeout: 12), app.debugDescription)
-        let headers = app.buttons.matching(NSPredicate(format: "label == %@", "test"))
-        XCTAssertEqual(headers.count, 2, app.debugDescription)
-        capture("Separate groups for identical workspace names", app: app)
-        headers.element(boundBy: 1).tap()
-        XCTAssertFalse(remote.exists)
-        XCTAssertTrue(local.exists)
-        headers.element(boundBy: 1).tap()
-        XCTAssertTrue(remote.waitForExistence(timeout: 6))
+        XCTAssertTrue((local.value as? String)?.contains(localScope) == true)
+        XCTAssertTrue((remote.value as? String)?.contains(remoteScope) == true)
+        capture("Same workspace name on two devices", app: app)
         app.buttons["切换会话范围"].tap()
         let remoteDevice = choice(remoteScope)
         XCTAssertTrue(remoteDevice.waitForExistence(timeout: 6), app.debugDescription)
         remoteDevice.tap()
         XCTAssertFalse(local.exists)
         XCTAssertTrue(remote.exists)
-        app.buttons["会话视图"].tap()
-        XCTAssertTrue(choice("按工作区分组").exists)
-        let statusGrouping = choice("按状态分组")
-        XCTAssertTrue(statusGrouping.exists)
-        statusGrouping.tap()
         remote.tap()
         XCTAssertTrue(app.links["另一设备的完整记录"].waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertFalse(app.links["当前设备的完整记录"].exists)
@@ -8524,19 +8565,15 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(remote.waitForExistence(timeout: 8))
         XCTAssertFalse(local.exists)
         app.buttons["切换会话范围"].tap()
-        choice("全局视图").tap()
+        choice("全部设备").tap()
         XCTAssertTrue(local.waitForExistence(timeout: 8))
         XCTAssertTrue(remote.exists)
-        app.buttons["会话视图"].tap()
-        workspaceGrouping.tap()
-        XCTAssertEqual(headers.count, 2)
         app.buttons["切换会话范围"].tap()
         choice(localScope).tap()
         let compose = app.buttons["新建会话"].firstMatch
         XCTAssertTrue(compose.waitForExistence(timeout: 8))
         compose.tap()
-        XCTAssertTrue(app.navigationBars["新建会话"].waitForExistence(timeout: 12), app.debugDescription)
-        XCTAssertTrue(app.buttons["选择工作区，test"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["选择工作区，test"].firstMatch.waitForExistence(timeout: 12), app.debugDescription)
         let draft = app.textFields["消息"].firstMatch
         XCTAssertTrue(draft.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(draft.value as? String, "草稿来自当前设备的归档校验")
@@ -8544,32 +8581,42 @@ final class ShiojiMobileUITests: XCTestCase {
         app.terminate()
         app.launch()
         XCTAssertTrue(local.waitForExistence(timeout: 12))
-        XCTAssertEqual(headers.count, 2)
+        XCTAssertTrue(remote.waitForExistence(timeout: 12))
     }
 
-    func testWorkspaceContextActionsArchiveAndRestore() {
+    private func openWorkspaceFromDevice(_ app: XCUIApplication, device: String, workspace: String) {
+        let devices = app.buttons["设备"].firstMatch
+        XCTAssertTrue(devices.waitForExistence(timeout: 8))
+        devices.tap()
+        let target = app.buttons[device].firstMatch
+        XCTAssertTrue(target.waitForExistence(timeout: 8))
+        target.tap()
+        let row = app.buttons[workspace].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        if !row.isHittable { app.swipeUp() }
+        row.tap()
+        XCTAssertTrue(app.navigationBars["工作区设置"].waitForExistence(timeout: 8))
+    }
+
+    private func returnToSessionsFromDevice(_ app: XCUIApplication, device: String) {
+        if UIDevice.current.userInterfaceIdiom != .pad {
+            let bar = app.navigationBars[device]
+            XCTAssertTrue(bar.waitForExistence(timeout: 8))
+            bar.buttons["BackButton"].firstMatch.tap()
+        }
+        let sessions = app.buttons["会话"].firstMatch
+        XCTAssertTrue(sessions.waitForExistence(timeout: 8))
+        sessions.tap()
+    }
+
+    func testWorkspaceSettingsArchiveAndRestore() {
         if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
         let app = launch("--preview")
-        func choose(_ title: String) {
-            let item = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
-            XCTAssertTrue(item.waitForExistence(timeout: 6), title)
-            item.tap()
-        }
-        let views = app.buttons["会话视图"].firstMatch
-        views.tap()
-        choose("按工作区分组")
-        let workspace = app.buttons["Shioji iOS"].firstMatch
-        let other = app.buttons["Shioji Mac"].firstMatch
+        let device = "Studio Display Mac"
         let session = app.buttons["检查移动端会话体验"].firstMatch
-        XCTAssertTrue(workspace.waitForExistence(timeout: 8))
-        workspace.press(forDuration: 0.8)
-        XCTAssertTrue(app.descendants(matching: .any)["工作区设置"].firstMatch.waitForExistence(timeout: 6))
-        XCTAssertTrue(app.descendants(matching: .any)["新建会话"].firstMatch.exists)
-        XCTAssertTrue(app.descendants(matching: .any)["导入会话"].firstMatch.exists)
-        capture("Native workspace context actions", app: app)
-        choose("工作区设置")
+        let other = app.buttons["核对本轮后台任务"].firstMatch
+        openWorkspaceFromDevice(app, device: device, workspace: "Shioji iOS")
         let settings = app.navigationBars["工作区设置"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 8))
         let archiveAction = app.buttons["归档工作区"].firstMatch
         if !archiveAction.isHittable { app.swipeUp() }
         XCTAssertTrue(archiveAction.waitForExistence(timeout: 6))
@@ -8579,42 +8626,40 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(confirmation.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Shioji iOS")).firstMatch.exists)
         confirmation.buttons["取消"].tap()
         XCTAssertTrue(settings.exists)
-        settings.buttons["BackButton"].tap()
-        XCTAssertTrue(workspace.waitForExistence(timeout: 8))
-        XCTAssertTrue(session.exists)
-        workspace.press(forDuration: 0.8)
-        choose("归档工作区")
+        archiveAction.tap()
         XCTAssertTrue(confirmation.waitForExistence(timeout: 6))
         capture("Workspace archive identifies its target", app: app)
         confirmation.buttons["归档工作区"].tap()
-        XCTAssertTrue(workspace.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
+        returnToSessionsFromDevice(app, device: device)
+        XCTAssertTrue(other.waitForExistence(timeout: 8))
         XCTAssertFalse(session.exists)
-        XCTAssertTrue(other.exists)
-        views.tap()
-        choose("归档")
+        app.buttons["会话视图"].firstMatch.tap()
+        app.descendants(matching: .any)["归档"].firstMatch.tap()
         let archive = app.navigationBars["已归档"]
         XCTAssertTrue(archive.waitForExistence(timeout: 8))
         app.buttons["工作区"].tap()
         let archivedWorkspace = app.buttons["Shioji iOS"].firstMatch
         XCTAssertTrue(archivedWorkspace.waitForExistence(timeout: 8))
-        archivedWorkspace.press(forDuration: 0.8)
-        choose("恢复工作区")
+        app.buttons["Shioji iOS 操作"].firstMatch.tap()
+        app.descendants(matching: .any)["恢复工作区"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["没有归档工作区"].waitForExistence(timeout: 8))
         archive.buttons["BackButton"].tap()
-        XCTAssertTrue(workspace.waitForExistence(timeout: 8))
-        XCTAssertTrue(session.exists && other.exists)
-
-        workspace.press(forDuration: 0.8)
-        choose("导入会话")
+        XCTAssertTrue(session.waitForExistence(timeout: 8))
+        XCTAssertTrue(other.exists)
+        openWorkspaceFromDevice(app, device: device, workspace: "Shioji iOS")
+        let importAction = app.buttons["导入会话"].firstMatch
+        if !importAction.isHittable { app.swipeUp() }
+        importAction.tap()
         let history = app.navigationBars["导入会话"]
         XCTAssertTrue(history.waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["检查旧版 SSH 配置"].waitForExistence(timeout: 8))
         history.buttons["BackButton"].tap()
-        XCTAssertTrue(workspace.waitForExistence(timeout: 8))
-        workspace.press(forDuration: 0.8)
-        choose("新建会话")
-        XCTAssertTrue(app.navigationBars["新建会话"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.buttons["选择工作区，Shioji iOS"].firstMatch.exists)
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        settings.buttons["BackButton"].tap()
+        returnToSessionsFromDevice(app, device: device)
+        app.buttons["新建会话"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["选择工作区，Shioji iOS"].firstMatch.waitForExistence(timeout: 8))
     }
 
     func testNewConversationOffersWorkspacesAfterAllAreArchived() {
@@ -8623,24 +8668,17 @@ final class ShiojiMobileUITests: XCTestCase {
             XCUIDevice.shared.orientation = .landscapeLeft
         }
         let app = launch("--preview")
-        func choose(_ title: String) {
-            let item = app.descendants(matching: .any)[title].firstMatch
-            XCTAssertTrue(item.waitForExistence(timeout: 6), title)
-            item.tap()
-        }
-        let views = app.buttons["会话视图"].firstMatch
-        XCTAssertTrue(views.waitForExistence(timeout: 8))
-        views.tap()
-        choose("按工作区分组")
+        let device = "Studio Display Mac"
         for title in ["Shioji iOS", "Shioji Mac"] {
-            let workspace = app.buttons[title].firstMatch
-            XCTAssertTrue(workspace.waitForExistence(timeout: 6))
-            workspace.press(forDuration: 0.8)
-            choose("归档工作区")
+            openWorkspaceFromDevice(app, device: device, workspace: title)
+            let action = app.buttons["归档工作区"].firstMatch
+            if !action.isHittable { app.swipeUp() }
+            action.tap()
             let confirm = app.alerts["归档工作区？"].buttons["归档工作区"]
             XCTAssertTrue(confirm.waitForExistence(timeout: 6))
             confirm.tap()
-            XCTAssertTrue(workspace.waitForNonExistence(timeout: 8))
+            XCTAssertTrue(app.navigationBars["工作区设置"].waitForNonExistence(timeout: 8))
+            returnToSessionsFromDevice(app, device: device)
         }
         app.buttons["新建会话"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["工作区已全部归档"].waitForExistence(timeout: 6))
@@ -8649,7 +8687,7 @@ final class ShiojiMobileUITests: XCTestCase {
         capture("New conversation with every workspace archived", app: app)
         app.buttons["查看已归档"].tap()
         XCTAssertTrue(app.navigationBars["已归档"].waitForExistence(timeout: 6))
-        XCTAssertTrue(app.buttons["Shioji iOS"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Shioji iOS"].firstMatch.waitForExistence(timeout: 6), app.debugDescription)
         XCTAssertTrue(app.buttons["Shioji Mac"].firstMatch.exists)
     }
 
@@ -8675,19 +8713,20 @@ final class ShiojiMobileUITests: XCTestCase {
         choose(scope)
         XCTAssertTrue(remote.exists)
         XCTAssertFalse(local.exists)
-        app.buttons["会话视图"].firstMatch.tap()
-        choose("按工作区分组")
-        let workspaceHeader = app.buttons["test"].firstMatch
-        XCTAssertTrue(workspaceHeader.waitForExistence(timeout: 8))
-        workspaceHeader.press(forDuration: 0.8)
-        choose("归档工作区")
+        openWorkspaceFromDevice(app, device: scope, workspace: "test")
+        let action = app.buttons["归档工作区"].firstMatch
+        if !action.isHittable { app.swipeUp() }
+        action.tap()
         let confirmation = app.alerts["归档工作区？"]
         XCTAssertTrue(confirmation.waitForExistence(timeout: 10))
         capture("Archive in the selected remote device", app: app)
         confirmation.buttons["归档工作区"].tap()
-        XCTAssertTrue(remote.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["工作区设置"].waitForNonExistence(timeout: 10))
+        returnToSessionsFromDevice(app, device: scope)
+        XCTAssertTrue(scopeButton.waitForExistence(timeout: 8))
+        XCTAssertFalse(remote.exists)
         scopeButton.tap()
-        choose("全局视图")
+        choose("全部设备")
         XCTAssertTrue(local.waitForExistence(timeout: 10))
         app.buttons["会话视图"].firstMatch.tap()
         choose("归档")
@@ -8696,7 +8735,7 @@ final class ShiojiMobileUITests: XCTestCase {
         app.buttons["工作区"].tap()
         let target = app.buttons["test"].firstMatch
         XCTAssertTrue(target.waitForExistence(timeout: 8))
-        target.press(forDuration: 0.8)
+        app.buttons["test 操作"].firstMatch.tap()
         choose("恢复工作区")
         XCTAssertTrue(target.waitForNonExistence(timeout: 10))
         archive.buttons["BackButton"].tap()
@@ -8704,65 +8743,28 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(local.exists)
     }
 
-    func testNativeWorkspaceAndSessionOrdering() {
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            XCUIDevice.shared.orientation = .landscapeLeft
+    func testSessionViewUsesFixedSectionsAndDeviceScopes() {
+        let app = launch("--preview-board-session-list-fresh")
+        let views = app.buttons["会话视图"].firstMatch
+        XCTAssertTrue(views.waitForExistence(timeout: 8))
+        views.tap()
+        let items = app.descendants(matching: .any)
+        XCTAssertTrue(items["排列置顶会话"].firstMatch.waitForExistence(timeout: 6))
+        for removed in ["按工作区分组", "按时间分组", "按状态分组", "排列工作区", "排列会话"] {
+            XCTAssertFalse(items[removed].firstMatch.exists)
         }
-        let app = launch("--preview")
-        func option(_ label: String) -> XCUIElement {
-            app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
-        }
-        func views() {
-            let button = app.buttons["会话视图"].firstMatch
-            XCTAssertTrue(button.waitForExistence(timeout: 8))
-            button.tap()
-        }
-        func choose(_ label: String) {
-            let entry = option(label)
-            XCTAssertTrue(entry.waitForExistence(timeout: 6), label)
-            entry.tap()
-        }
-        func moveBefore(_ source: String, _ destination: String, in title: String, save: Bool = true) {
-            let bar = app.navigationBars[title]
-            XCTAssertTrue(bar.waitForExistence(timeout: 8))
-            let list = app.tables["navigation-ordering"]
-            let from = list.cells.containing(.staticText, identifier: source).firstMatch
-            let to = list.cells.containing(.staticText, identifier: destination).firstMatch
-            XCTAssertTrue(from.waitForExistence(timeout: 5))
-            XCTAssertTrue(to.exists)
-            let handle = from.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.52))
-            let target = to.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.18))
-            handle.press(forDuration: 0.12, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.18)
-            XCTAssertLessThan(from.frame.midY, to.frame.midY)
-            capture(title, app: app)
-            bar.buttons[save ? "完成" : "取消"].tap()
-            XCTAssertTrue(bar.waitForNonExistence(timeout: 6))
-        }
-
-        views()
-        choose("按工作区分组")
-        let ios = app.buttons["Shioji iOS"].firstMatch
-        let mac = app.buttons["Shioji Mac"].firstMatch
-        XCTAssertTrue(ios.waitForExistence(timeout: 8))
-        XCTAssertTrue(mac.exists)
-        XCTAssertLessThan(ios.frame.midY, mac.frame.midY)
-        views()
-        choose("排列工作区")
-        moveBefore("Shioji Mac", "Shioji iOS", in: "排列工作区", save: false)
-        XCTAssertLessThan(ios.frame.midY, mac.frame.midY)
-        views()
-        choose("排列工作区")
-        moveBefore("Shioji Mac", "Shioji iOS", in: "排列工作区")
-        XCTAssertLessThan(mac.frame.midY, ios.frame.midY)
-
-        app.buttons["切换会话范围"].tap()
-        choose("Studio Display Mac")
-        views()
-        XCTAssertFalse(app.descendants(matching: .any)["排列会话"].firstMatch.waitForExistence(timeout: 2))
-        XCTAssertFalse(app.descendants(matching: .any)["按手动顺序"].firstMatch.exists)
-        XCTAssertTrue(app.descendants(matching: .any)["按工作区分组"].firstMatch.exists)
-        choose("按状态分组")
-        XCTAssertTrue(app.buttons["核对本轮后台任务"].waitForExistence(timeout: 6))
+        items["归档"].firstMatch.tap()
+        let archive = app.navigationBars["已归档"]
+        XCTAssertTrue(archive.waitForExistence(timeout: 6))
+        archive.buttons["BackButton"].tap()
+        app.buttons["切换会话范围"].firstMatch.tap()
+        items["家里 Mac mini"].firstMatch.tap()
+        let studio = app.buttons["检查移动端会话体验"].firstMatch
+        XCTAssertTrue(studio.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["家庭设备巡检"].firstMatch.exists)
+        app.buttons["切换会话范围"].firstMatch.tap()
+        items["全部设备"].firstMatch.tap()
+        XCTAssertTrue(studio.waitForExistence(timeout: 5))
     }
 
     func testNavigationOrderingSupportsTheMacKeyboardReorderShortcuts() {
@@ -8772,24 +8774,31 @@ final class ShiojiMobileUITests: XCTestCase {
         let app = launch("--preview")
         let views = app.buttons["会话视图"].firstMatch
         XCTAssertTrue(views.waitForExistence(timeout: 8))
+        for title in ["检查移动端会话体验", "核对本轮后台任务"] {
+            app.buttons[title].firstMatch.press(forDuration: 0.8)
+            let pin = app.descendants(matching: .any)["置顶会话"].firstMatch
+            XCTAssertTrue(pin.waitForExistence(timeout: 6))
+            pin.tap()
+            XCTAssertTrue(pin.waitForNonExistence(timeout: 6))
+        }
         func openOrdering() {
             views.tap()
-            let arrange = app.descendants(matching: .any)["排列工作区"].firstMatch
+            let arrange = app.descendants(matching: .any)["排列置顶会话"].firstMatch
             XCTAssertTrue(arrange.waitForExistence(timeout: 6))
             arrange.tap()
         }
         openOrdering()
-        let bar = app.navigationBars["排列工作区"]
+        let bar = app.navigationBars["排列置顶会话"]
         let list = app.tables["navigation-ordering"]
-        let ios = list.cells.containing(.staticText, identifier: "Shioji iOS").firstMatch
-        let mac = list.cells.containing(.staticText, identifier: "Shioji Mac").firstMatch
+        let ios = list.cells.containing(.staticText, identifier: "检查移动端会话体验").firstMatch
+        let mac = list.cells.containing(.staticText, identifier: "核对本轮后台任务").firstMatch
         XCTAssertTrue(mac.waitForExistence(timeout: 8))
         XCTAssertLessThan(ios.frame.midY, mac.frame.midY)
-        mac.staticTexts["Shioji Mac"].tap()
+        mac.staticTexts["核对本轮后台任务"].tap()
         app.typeKey(XCUIKeyboardKey.upArrow.rawValue, modifierFlags: .option)
         XCTAssertLessThan(mac.frame.midY, ios.frame.midY)
         XCTAssertTrue(bar.buttons["完成"].isEnabled)
-        capture("Option-Up moves the selected workspace", app: app)
+        capture("Option-Up moves the selected pin", app: app)
         app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: .option)
         XCTAssertLessThan(ios.frame.midY, mac.frame.midY)
         XCTAssertFalse(bar.buttons["完成"].isEnabled)
@@ -8883,7 +8892,7 @@ final class ShiojiMobileUITests: XCTestCase {
         capture("Pinned sessions on the home list", app: app)
         if !tablet {
             app.buttons["切换会话范围"].firstMatch.tap()
-            let global = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "全局视图")).firstMatch
+            let global = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "全部设备")).firstMatch
             XCTAssertTrue(global.waitForExistence(timeout: 5), "The scope control must open its menu at the top edge")
             global.tap()
         }
@@ -10622,25 +10631,6 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(file.waitForExistence(timeout: 5))
     }
 
-    func testIPadWorkspaceDragKeepsTheInPlaceOrder() throws {
-        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("Requires iPad") }
-        XCUIDevice.shared.orientation = .landscapeLeft
-        let app = launch("--preview-board-audit-navigation-order")
-        let first = app.buttons["shioji"].firstMatch
-        let second = app.buttons["shioji-design"].firstMatch
-        XCTAssertTrue(first.waitForExistence(timeout: 8))
-        XCTAssertTrue(second.waitForExistence(timeout: 8))
-        XCTAssertLessThan(first.frame.midY, second.frame.midY)
-        let grips = app.buttons.matching(identifier: "拖动工作区排序")
-        XCTAssertGreaterThanOrEqual(grips.count, 2)
-        let grip = grips.element(boundBy: 1)
-        grip.press(forDuration: 0.12, thenDragTo: first)
-        let reordered = NSPredicate { _, _ in second.frame.midY < first.frame.midY }
-        expectation(for: reordered, evaluatedWith: app)
-        waitForExpectations(timeout: 5)
-        capture("Workspace reordered in the iPad sidebar", app: app)
-    }
-
     func testTabletSplitReview() {
         if XCUIDevice.shared.orientation != .landscapeLeft {
             XCUIDevice.shared.orientation = .landscapeLeft
@@ -10675,28 +10665,16 @@ final class ShiojiMobileUITests: XCTestCase {
         let chatMore = app.buttons["会话活动"].firstMatch
         let sidebarToggle = app.buttons["切换侧栏"].firstMatch
         for element in [search, filter, compose, chatMore, sidebarToggle] { XCTAssertTrue(element.exists) }
-        XCTAssertEqual(workspace.frame.midY, search.frame.midY, accuracy: 1)
-        XCTAssertEqual(search.frame.midY, filter.frame.midY, accuracy: 1)
+        XCTAssertEqual(workspace.frame.midY, filter.frame.midY, accuracy: 1)
+        XCTAssertEqual(filter.frame.midY, sidebarToggle.frame.midY, accuracy: 1)
         XCTAssertEqual(sidebarToggle.frame.midY, chatMore.frame.midY, accuracy: 1)
-        XCTAssertEqual(search.frame.width, 44, accuracy: 1)
-        XCTAssertEqual(filter.frame.width, 44, accuracy: 1)
-        XCTAssertGreaterThan(compose.frame.midY, workspace.frame.midY)
+        XCTAssertGreaterThanOrEqual(search.frame.minY, workspace.frame.maxY - 1)
+        XCTAssertGreaterThan(search.frame.width, 200)
+        XCTAssertGreaterThanOrEqual(filter.frame.width, 44)
         let tab = app.buttons["设备"].firstMatch
         XCTAssertTrue(tab.exists)
-        if tab.frame.midY < app.frame.midY {
-            XCTAssertGreaterThanOrEqual(sidebarToggle.frame.minY, tab.frame.maxY)
-            let leadingTab = app.buttons["会话"].firstMatch
-            let tabMinX = leadingTab.exists ? min(leadingTab.frame.minX, tab.frame.minX) : tab.frame.minX
-            if tabMinX > filter.frame.maxX + 8 {
-                XCTAssertLessThan(workspace.frame.minY, tab.frame.maxY)
-                XCTAssertLessThan(workspace.frame.minY, sidebarToggle.frame.minY)
-            } else {
-                XCTAssertGreaterThanOrEqual(workspace.frame.minY, tab.frame.maxY)
-                XCTAssertEqual(search.frame.midY, sidebarToggle.frame.midY, accuracy: 1)
-            }
-        } else {
-            XCTAssertEqual(search.frame.midY, sidebarToggle.frame.midY, accuracy: 1)
-        }
+        XCTAssertGreaterThan(tab.frame.midY, app.frame.midY)
+        XCTAssertEqual(tab.frame.midY, compose.frame.midY, accuracy: 1)
         print("PIXEL-TOOLBAR", app.frame, workspace.frame, search.frame, filter.frame, compose.frame, chatMore.frame)
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = "iPad sidebar toolbar"

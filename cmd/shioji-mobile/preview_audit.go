@@ -214,8 +214,6 @@ func (a *mobileApp) openAuditPreviewBoard(board string) bool {
 	case "audit-terminal-tabs":
 		a.openRemoteTerminalInDir(a.home, workspacePrimaryFolder(ws))
 	case "audit-session-list":
-	case "audit-navigation-order":
-		a.sessionGroupings.Global = groupByWorkspace
 	case "audit-top-overlay-reconnect":
 		a.model.Connected = false
 		a.model.ConnectionPhase = app.ConnectionUnavailable

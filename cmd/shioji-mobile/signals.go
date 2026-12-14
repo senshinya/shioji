@@ -121,27 +121,27 @@ type mobileSignals struct {
 	postFn func(func())
 
 	// Previous fingerprints for selective invalidation in Sync()
-	initialized      bool
-	lastSessionsHash   uint64
-	lastDevicesHash    uint64
-	lastSettingsHash   uint64
-	lastDetailHash     uint64
-	lastHeaderHash     uint64
-	lastComposerHash   uint64
-	lastQueueHash      uint64
-	lastMentionHash    uint64
-	lastRequestsHash   uint64
-	lastReviewHash     uint64
-	lastArtideckHash   uint64
-	lastTerminalHash   uint64
-	lastFindHash       uint64
-	lastSchedulesHash  uint64
-	lastSkillsHash     uint64
-	lastHooksHash      uint64
-	lastArchiveHash    uint64
-	lastPadLayoutHash  uint64
-	lastOverlayHash    uint64
-	lastToastHash      uint64
+	initialized       bool
+	lastSessionsHash  uint64
+	lastDevicesHash   uint64
+	lastSettingsHash  uint64
+	lastDetailHash    uint64
+	lastHeaderHash    uint64
+	lastComposerHash  uint64
+	lastQueueHash     uint64
+	lastMentionHash   uint64
+	lastRequestsHash  uint64
+	lastReviewHash    uint64
+	lastArtideckHash  uint64
+	lastTerminalHash  uint64
+	lastFindHash      uint64
+	lastSchedulesHash uint64
+	lastSkillsHash    uint64
+	lastHooksHash     uint64
+	lastArchiveHash   uint64
+	lastPadLayoutHash uint64
+	lastOverlayHash   uint64
+	lastToastHash     uint64
 }
 
 func newMobileSignals() *mobileSignals {
@@ -979,7 +979,6 @@ func (a *mobileApp) hashMobileSessions() uint64 {
 	for _, w := range a.navigationOrder {
 		mWriteStr(h, w.Location.DeviceID)
 		mWriteStr(h, w.Location.WorkspaceID)
-		mWriteInt(h, len(w.Sessions))
 	}
 	// Both pooled and browse-only snapshots can change grouping or visible
 	// content without changing membership. Ignore transcript deltas.
@@ -1554,6 +1553,7 @@ func (a *mobileApp) hashMobilePadLayout(focus *mobileApp) uint64 {
 	mWriteFloat32(h, a.padInspectorWidth)
 	mWriteBool(h, a.padInspectorDragging)
 	mWriteFloat32(h, a.padSceneWidth)
+	mWriteBool(h, a.padLandscape)
 	mWriteBool(h, a.padSidebarVisible)
 	mWriteBool(h, a.padSidebarAutoHidden)
 	mWriteBool(h, a.ipadEmptyShownSidebar)

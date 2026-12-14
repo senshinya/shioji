@@ -61,7 +61,7 @@ func (a *mobileApp) forwardDial(id string) portforward.Dial {
 	}
 }
 
-func (a *mobileApp) openPortForwards(parent *mygo.Window) {
+func (a *mobileApp) openPortForwards(parent *mygo.Window) *mygo.Window {
 	initialDeviceID := a.focusDevice().endpoint.DeviceID
 	if initialDeviceID == "" && len(a.savedDevices.Devices) != 0 {
 		initialDeviceID = a.savedDevices.Devices[0].Endpoint.DeviceID
@@ -212,6 +212,7 @@ func (a *mobileApp) openPortForwards(parent *mygo.Window) {
 		})
 	})
 	a.pushNative(parent, w)
+	return w
 }
 
 func (a *mobileApp) mobileForwardRow(w *mygo.Window, mapping portforward.Mapping, retrying bool, retry func(), result func(error)) {

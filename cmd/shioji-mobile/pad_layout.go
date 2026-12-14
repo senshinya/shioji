@@ -23,6 +23,7 @@ const (
 
 	padRouteSessions = ""
 	padRouteDevices  = "devices"
+	padRouteSettings = "settings"
 
 	padInspectorChanges    = "changes"
 	padInspectorTasks      = "tasks"
@@ -42,10 +43,10 @@ const (
 	padSettingsAbout         = "about"
 )
 
-// padLayoutState holds iPadOS Regular-width (Scheme A) layout state.
-// Compact-width iPad and iPhone never read or mutate these fields.
+// padLayoutState is shared by both native windows of a wide tablet.
 type padLayoutState struct {
 	padRoute             string
+	padLandscape         bool
 	padBarRevision       uint64
 	padSettingsPage      *mygo.Window
 	padSettingsSection   string
@@ -196,16 +197,42 @@ func (a *mobileApp) enterPadInlineDraft() {
 	root.refresh()
 }
 
+func (a *mobileApp) landscapePad() bool {
+	root := a.splitRoot()
+	return root.wide && root.padLandscape
+}
+
+func (a *mobileApp) revealPadDetail() {
+	if a.landscapePad() && a.detail != nil {
+		a.callUIKit("showPage", map[string]uintptr{"window": a.detail.NativeHandle()}, nil)
+	}
+}
+
+func (a *mobileApp) showPadDevice() {
+	root := a.splitRoot()
+	root.padSelectedDeviceID = a.endpoint.DeviceID
+	if root.padSelectedDeviceID == "" {
+		root.padSelectedDeviceID = padDeviceFocus
+	}
+	root.selectPadTab(1)
+}
+
 func (a *mobileApp) selectPadTab(index int) {
+	if index == 2 {
+		a.openPadSettings("")
+		return
+	}
+	a.revealPadDetail()
 	switch index {
 	case 0:
 		a.padRoute = padRouteSessions
 		a.syncPadSidebarForDetail()
 	case 1:
 		a.padRoute = padRouteDevices
-	case 2:
-		a.openPadSettingsSheet("")
-		return
+		if a.landscapePad() {
+			a.ensurePadDeviceSelection()
+			a.syncPadSidebarForDetail()
+		}
 	case 3:
 		a.openDraft(a.home)
 		return
@@ -224,12 +251,20 @@ var padDockGlass = ui.GradientFill(ui.LinearGradient{
 })
 
 func (a *mobileApp) padSidebarBar() {
+	if a.landscapePad() {
+		ui.DynamicOn(ui.Current().Zoom, func(zoom float32) { a.drawPadSidebarBar(true, zoom) })
+		return
+	}
+	a.drawPadSidebarBar(false, ui.Current().Zoom())
+}
+
+func (a *mobileApp) drawPadSidebarBar(floating bool, zoom float32) {
 	p := mobilePalette
 	root := a.splitRoot()
 	sig := root.signals()
 	selected := ui.NewMemo(func() int {
 		sig.padLayoutRev.Get()
-		if root.padSettingsPage != nil {
+		if root.padSettingsPage != nil || sig.padRoute.Get() == padRouteSettings {
 			return 2
 		}
 		if sig.padRoute.Get() == padRouteDevices {
@@ -241,10 +276,11 @@ func (a *mobileApp) padSidebarBar() {
 		sig.devicesRev.Get()
 		return !a.hasSavedDevices() && !a.preview
 	}
-	zoom := ui.Current().Zoom()
 	if runtime.GOOS == "ios" {
 		// The glass controls live over the primary UIKit page, above the MyGo canvas.
-		ui.Box().Style(s.Height(78/zoom), s.NoShrink(true)).PassThrough(true)
+		if !floating {
+			ui.Box().Style(s.Height(78/zoom), s.NoShrink(true)).PassThrough(true)
+		}
 		hidden := ui.NewMemo(func() bool {
 			sig.sessionsRev.Get()
 			return root.searching
@@ -271,8 +307,17 @@ func (a *mobileApp) padSidebarBar() {
 	}
 	motion := ui.Animation{Duration: mobileTabDuration, Ease: ui.EaseOut}
 	position := ui.AnimateTo(func() float32 { return float32(selected.Get()) }, motion)
-	ui.Row().Key("pad-sidebar-bar").Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center),
-		s.Justify(s.Center), s.Padding(12/zoom, 11/zoom, 10/zoom), s.Gap(8/zoom)).Children(func() {
+	bar := ui.Row().Key("pad-sidebar-bar").Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center),
+		s.Justify(s.Center), s.Gap(8/zoom))
+	if floating {
+		c := ui.Current()
+		// The gesture bar is centered in the display, outside the sidebar.
+		// Android already reserves tappable system buttons in the native host.
+		bar.Style(s.Position(s.Absolute), s.Bottom(func() s.Length { return s.Px(16/c.Zoom() - c.SafeArea().Get().Bottom) }), s.Left(0), s.Height(navHeight), s.ZIndex(4))
+	} else {
+		bar.Style(s.Padding(12/zoom, 11/zoom, 10/zoom))
+	}
+	bar.Children(func() {
 		capsule := ui.Row().Key("pad-nav-capsule").Style(s.Width(3*size+caption+2*inset), s.Padding(0, inset-rim), s.Align(s.Center))
 		surface(capsule)
 		capsule.Children(func() {
@@ -317,6 +362,13 @@ func (a *mobileApp) padSidebarBar() {
 	})
 }
 
+func (a *mobileApp) padHeaderButton(title string, symbol *ui.SVG, action func()) ui.Element {
+	if !a.landscapePad() {
+		return mobileHeaderButton(title, symbol, action)
+	}
+	return iconButton(title, symbol, 18, action)
+}
+
 func padTopBar(key string, content func()) {
 	ui.Row().Key(key).Style(s.Width(s.Fill), s.Height(padBarHeight()), s.NoShrink(true), s.Padding(0, 14, 0, 14), s.Gap(10), s.Align(s.Center)).
 		Children(content)
@@ -340,7 +392,7 @@ func (a *mobileApp) padDetailView() {
 	ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
 		ui.DynamicOn(sig.padRoute.Get, func(route string) {
 			offset := float32(-100)
-			if route == padRouteDevices {
+			if route != padRouteSessions {
 				offset = 100
 			}
 			ui.Column().Key("pad-route:"+route).Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill),
@@ -365,7 +417,7 @@ func (a *mobileApp) padRouteContent(size ui.Reader[ui.Size], route string) {
 		sig.sessionsRev.Get()
 		sig.padLayoutRev.Get()
 		left := root.focusDevice()
-		if route == padRouteDevices {
+		if route != padRouteSessions {
 			return padDetailRouteKey{}
 		}
 		if left != nil {
@@ -383,8 +435,18 @@ func (a *mobileApp) padRouteContent(size ui.Reader[ui.Size], route string) {
 			left = root.focusDevice()
 		}
 		root.detailQueueMenu.drawQueues(left, root.detail)
+		if route == padRouteSettings {
+			root.padSettingsDetail(root.detail, nil)
+			return
+		}
 		if route == padRouteDevices {
-			root.padDevicesView()
+			ui.Show(func() bool { sig.padLayoutRev.Get(); return root.landscapePad() }, func() {
+				padTopBar("pad-device-header", func() {
+					root.padHeaderButton("切换侧栏", panelSymbol, func() { root.callUIKit("toggleSidebar", nil, nil) })
+					oneLineDyn(root.padDeviceTitle, conversationTitle, p.ink).Style(s.FontWeight(650), s.Grow(1))
+				})
+				root.padDeviceDetail()
+			}, root.padDevicesView)
 			return
 		}
 		if k.opening != "" {
@@ -507,19 +569,22 @@ func (a *mobileApp) padInlineHomeView() {
 	sig := root.signals()
 	p := mobilePalette
 	type padHomeKey struct {
-		owner    *mobileApp
-		firstSub bool
+		owner     *mobileApp
+		firstSub  bool
+		landscape bool
 	}
 	ui.DynamicOn(func() padHomeKey {
 		sig.detailRev.Get()
 		sig.devicesRev.Get()
+		sig.padLayoutRev.Get()
 		owner := root.draftOwner
 		if owner == nil || owner.closed {
 			owner = root.focusDevice()
 		}
 		return padHomeKey{
-			owner:    owner,
-			firstSub: owner != nil && owner.firstSubmissionVisible(root.detail),
+			owner:     owner,
+			landscape: root.landscapePad(),
+			firstSub:  owner != nil && owner.firstSubmissionVisible(root.detail),
 		}
 	}, func(k padHomeKey) {
 		owner := k.owner
@@ -532,7 +597,7 @@ func (a *mobileApp) padInlineHomeView() {
 		}
 		ui.Column().Key("pad-inline-home").Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.canvas)).Children(func() {
 			padTopBar("pad-home-header", func() {
-				mobileHeaderButton("切换侧栏", panelSymbol, func() { root.callUIKit("toggleSidebar", nil, nil) })
+				root.padHeaderButton("切换侧栏", panelSymbol, func() { root.callUIKit("toggleSidebar", nil, nil) })
 				oneLine("新建会话", conversationTitle, p.ink).Style(s.FontWeight(650), s.Grow(1))
 				ui.Dynamic(func() {
 					sig.devicesRev.Get()
@@ -540,6 +605,10 @@ func (a *mobileApp) padInlineHomeView() {
 						_, glyph := mobileDeviceIcon(root.savedDevice(owner.endpoint.DeviceID).Icon)
 						ui.ButtonBase().Key("pad-home-device").Style(s.MinHeight(mobileTapSize()), s.Padding(0, 8, 0, 8), s.Radius(8), s.Align(s.Center), s.Gap(5)).Role(ui.RoleButton).Label("查看设备").Value(name).
 							OnClick(func() {
+								if root.landscapePad() {
+									owner.showPadDevice()
+									return
+								}
 								root.padSelectedDeviceID = owner.endpoint.DeviceID
 								root.padRoute = padRouteDevices
 								root.refresh()
@@ -907,17 +976,36 @@ func (a *mobileApp) padInspectorPane(
 	})
 }
 
-func (a *mobileApp) padDevicesView() {
-	c := ui.Current()
-	root := a.splitRoot()
+var padParallelSymbol = mobileSymbol(`<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/>`)
+
+const padDockClearance = 84
+
+func (root *mobileApp) landscapeSidebar() {
 	sig := root.signals()
+	// Keep the session list mounted so its scroll position survives tab switches.
+	hidden := func() bool { return sig.padRoute.Get() != padRouteSessions }
+	ui.Column().Key("pad-session-sidebar").Style(s.Width(s.Fill), s.Height(s.Fill)).Hidden(hidden).IgnoreInput(hidden).AccessHidden(hidden).Children(root.sessionList)
+	ui.DynamicOn(sig.padRoute.Get, func(route string) {
+		switch route {
+		case padRouteDevices:
+			padTopBar("pad-devices-header", func() {
+				oneLine("设备", 20, mobilePalette.ink).Style(s.FontWeight(650), s.Grow(1))
+			})
+			root.padDeviceSidebar(true)
+		case padRouteSettings:
+			root.padSettingsSidebar(true)
+		}
+	})
+}
+
+func (a *mobileApp) padDevicesView() {
+	root := a.splitRoot()
 	p := mobilePalette
 	root.maintainSessionCatalogs()
-	querySig := root.stringSignal("pad-device-query", &root.padDeviceQuery)
 
 	ui.Column().Key("pad-devices-shell").Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.canvas)).Children(func() {
 		padTopBar("pad-devices-header", func() {
-			mobileHeaderButton("切换侧栏", panelSymbol, func() { root.callUIKit("toggleSidebar", nil, nil) })
+			root.padHeaderButton("切换侧栏", panelSymbol, func() { root.callUIKit("toggleSidebar", nil, nil) })
 			oneLine("设备", conversationTitle, p.ink).Style(s.FontWeight(650), s.Grow(1))
 			mobileHeaderButton("添加设备", plusSymbol, func() {
 				root.openPair(root.detail, mobileclient.Endpoint{})
@@ -925,210 +1013,302 @@ func (a *mobileApp) padDevicesView() {
 		})
 		ui.Row().Key("pad-devices-split").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			ui.Column().Key("pad-devices-master").Style(s.Width(272), s.NoShrink(true), s.Height(s.Percent(100)), s.Background(p.panel), s.BorderColor(p.line), s.BorderWidth(0, 1, 0, 0)).Children(func() {
-				ui.Column().Key("pad-devices-search-wrap").Style(s.Padding(10, 12, 6, 12), s.NoShrink(true)).Children(func() {
-					mobileSearchField(ui.Row().Key("pad-devices-search"), querySig, "搜索设备", "搜索设备", func() {
-						ui.Show(func() bool { return querySig.Get() != "" }, func() {
-							iconButton("清除设备搜索", closeSymbol, 13, func() {
-								root.padDeviceQuery = ""
-								querySig.Set("")
-								root.refresh()
-							}).Key("clear-pad-device-search").KeepFocus()
-						})
-					})
-				})
-				ui.ScrollView().Key("pad-devices-list").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(4, 10, 20, 10)).Children(func() {
-					ui.Dynamic(func() {
-						sig.devicesRev.Get()
-						sig.padLayoutRev.Get()
-						devices := root.savedDevices.Devices
-						if len(devices) == 0 && root.focusDevice().deviceName() != "" {
-							focus := root.focusDevice()
-							ep := focus.endpoint
-							if ep.DeviceID == "" {
-								ep.DeviceID = focus.model.Snapshot.DeviceID
-							}
-							if ep.DeviceID == "" {
-								ep.DeviceID = padDeviceFocus
-							}
-							devices = append([]savedMobileDevice{{Endpoint: ep, Name: focus.deviceName()}}, devices...)
-						}
-						if root.padSelectedDeviceID == "" {
-							if len(devices) > 0 {
-								root.padSelectedDeviceID = devices[0].Endpoint.DeviceID
-							} else {
-								root.padSelectedDeviceID = padDeviceTailnet
-							}
-						}
-						query := strings.ToLower(strings.TrimSpace(querySig.Get()))
-						mobileSection("远程设备")
-						for _, saved := range devices {
-							saved := saved
-							ep := saved.Endpoint
-							name, subtitle, status, statusInk := root.deviceRowPresentation(saved, p, c.Now())
-							if query != "" && !strings.Contains(strings.ToLower(name+" "+subtitle+" "+ep.Address), query) {
-								continue
-							}
-							selected := root.padSelectedDeviceID == ep.DeviceID
-							_, glyph := mobileDeviceIcon(saved.Icon)
-							bg := p.selected.Alpha(0)
-							if selected {
-								bg = p.selected
-							}
-							row := ui.ButtonBase().Key("pad-dev-"+ep.DeviceID).Style(s.Width(s.Fill), s.MinHeight(50), s.Padding(8, 10), s.Radius(10), s.Align(s.Center), s.Gap(10), s.Background(bg)).
-								Role(ui.RoleTab).Label(name).Value(status + "，" + subtitle).AccessSelected(selected).
-								OnClick(func() {
-									root.padSelectedDeviceID = ep.DeviceID
-									root.setupError = ""
-									if ep.DeviceID != padDeviceFocus && root.poolDevice(ep.DeviceID) == nil {
-										if _, err := root.acquireDevice(ep.DeviceID, acquirePage); err != nil {
-											root.setupError = err.Error()
-										}
-									}
-									root.refresh()
-								})
-							applyButtonPress(row)
-							row.Children(func() {
-								ui.Icon(glyph).Style(s.Width(17), s.Height(17), s.TextColor(p.secondary), s.NoShrink(true)).PassThrough(true)
-								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).PassThrough(true).Children(func() {
-									oneLine(name, controlTextSize, p.ink).Style(s.FontWeight(560)).PassThrough(true)
-									if subtitle != "" {
-										oneLine(subtitle, captionTextSize, p.secondary).PassThrough(true)
-									}
-								})
-								oneLine(status, captionTextSize, statusInk).Style(s.NoShrink(true)).PassThrough(true)
-							})
-						}
-						mobileGroupHeading("网络与自动化")
-						tnStatus, tnInk := root.tailnetRowStatus(p)
-						for _, entry := range []struct {
-							id, title, badge string
-							badgeInk         s.Color
-							icon             *ui.SVG
-						}{
-							{padDeviceTailnet, "Tailnet", tnStatus, tnInk, networkSymbol},
-							{padDeviceSchedules, "定时任务", "", p.secondary, clockSymbol},
-							{padDeviceForwards, "端口转发", "", p.secondary, linkSymbol},
-						} {
-							entry := entry
-							if query != "" && !strings.Contains(strings.ToLower(entry.title), query) {
-								continue
-							}
-							selected := root.padSelectedDeviceID == entry.id
-							bg := p.selected.Alpha(0)
-							if selected {
-								bg = p.selected
-							}
-							row := ui.ButtonBase().Key("pad-nav-"+entry.id).Style(s.Width(s.Fill), s.MinHeight(42), s.Padding(6, 10), s.Radius(10), s.Align(s.Center), s.Gap(10), s.Background(bg)).
-								Role(ui.RoleTab).Label(entry.title).AccessSelected(selected).
-								OnClick(func() {
-									root.padSelectedDeviceID = entry.id
-									root.refresh()
-								})
-							applyButtonPress(row)
-							row.Children(func() {
-								ui.Icon(entry.icon).Style(s.Width(16), s.Height(16), s.TextColor(p.secondary), s.NoShrink(true)).PassThrough(true)
-								oneLine(entry.title, controlTextSize, p.ink).Style(s.Grow(1)).PassThrough(true)
-								if entry.badge != "" {
-									oneLine(entry.badge, captionTextSize, entry.badgeInk).Style(s.NoShrink(true)).PassThrough(true)
-								}
-							})
-						}
-					})
-				})
+				root.padDeviceSidebar(false)
 			})
 
-			ui.Column().Key("pad-devices-detail").Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Percent(100)), s.Background(p.canvas)).Children(func() {
-				ui.Dynamic(func() {
-					sig.devicesRev.Get()
-					sig.padLayoutRev.Get()
-					switch root.padSelectedDeviceID {
-					case padDeviceTailnet:
-						mobilePageBody(func() {
-							mobileSection("Tailnet 应用内节点")
-							tnStatus, tnInk := root.tailnetRowStatus(p)
-							if tnStatus == "" {
-								tnStatus = "未连接"
-							}
-							mobileDetailRow("当前状态", "设备发现与加密隧道", "Tailnet 状态", networkSymbol, nil, func() {
-								oneLine(tnStatus, 13, tnInk)
-							})
-							if root.tailnetStatus.Hostname != "" {
-								mobileRow("本机节点", root.tailnetStatus.Hostname, root.tailnetStatus.Address, deviceSymbol, nil)
-							}
-							mobileRow("已发现节点", fmt.Sprintf("%d 台设备", len(root.tailnetLastPeers)), "", layersSymbol, nil)
-							ui.Row().Style(s.Padding(12, 0)).Children(func() {
-								primaryAction("管理 Tailnet 与节点", func() { root.openTailnet(root.detail) })
-							})
-						})
-					case padDeviceSchedules:
-						mobilePageBody(func() {
-							mobileSection("定时任务")
-							mobileMessage("跨设备查看和管理自动化定时任务。")
-							ui.Row().Style(s.Padding(12, 0)).Children(func() {
-								primaryAction("打开定时任务列表", func() { root.openSchedules(root.detail, "") })
-							})
-						})
-					case padDeviceForwards:
-						mobilePageBody(func() {
-							mobileSection("端口转发")
-							mobileMessage("管理远程设备的本地端口映射与隧道转发。")
-							ui.Row().Style(s.Padding(12, 0)).Children(func() {
-								primaryAction("管理端口转发", func() { root.openPortForwards(root.detail) })
-							})
-						})
-					default:
-						var dev *mobileApp
-						focus := root.focusDevice()
-						if root.padSelectedDeviceID == padDeviceFocus ||
-							(focus != nil && root.padSelectedDeviceID != "" &&
-								(root.padSelectedDeviceID == focus.endpoint.DeviceID ||
-									root.padSelectedDeviceID == focus.model.Snapshot.DeviceID)) {
-							dev = focus
-						}
-						if dev == nil {
-							dev = root.poolDevice(root.padSelectedDeviceID)
-						}
-						if dev == nil {
-							if acquired, err := root.acquireDevice(root.padSelectedDeviceID, acquirePage); err == nil {
-								dev = acquired
-								root.setupError = ""
-							} else if err != nil {
-								root.setupError = err.Error()
-							}
-						}
-						if dev == nil {
-							ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
-								msg := "请选择远程设备"
-								if root.setupError != "" {
-									msg = root.setupError
-								}
-								label(msg, controlTextSize, p.secondary)
-							})
-							return
-						}
-						ui.ScrollView().Key("pad-device-scroll-"+dev.endpoint.DeviceID).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-							mobilePageContent(34).Children(func() {
-								ui.Row().Key("pad-dev-title-row").Style(s.Width(s.Fill), s.Padding(4, 0, 8, 0), s.Align(s.Center), s.Gap(10)).Children(func() {
-									_, glyph := mobileDeviceIcon(root.savedDevice(dev.endpoint.DeviceID).Icon)
-									ui.Icon(glyph).Style(s.Width(20), s.Height(20), s.TextColor(p.ink), s.NoShrink(true))
-									oneLine(dev.deviceName(), 19, p.ink).Style(s.FontWeight(650), s.Grow(1))
-									if dev.endpoint.DeviceID != "" && root.savedDevice(dev.endpoint.DeviceID).Endpoint.DeviceID == dev.endpoint.DeviceID {
-										secondaryAction("编辑设备", func() {
-											dev.openDeviceAppearance(root.detail, dev.endpoint.DeviceID)
-										})
-									}
-								})
-								dev.drawDeviceDetailBody(root.detail)
-							})
-						})
-					}
-				})
-			})
+			root.padDeviceDetail()
 		})
 	})
 }
 
-func (a *mobileApp) openPadSettingsSheet(section string) {
+func (root *mobileApp) padDevices() []savedMobileDevice {
+	devices := root.savedDevices.Devices
+	if len(devices) == 0 && root.focusDevice().deviceName() != "" {
+		focus := root.focusDevice()
+		ep := focus.endpoint
+		if ep.DeviceID == "" {
+			ep.DeviceID = focus.model.Snapshot.DeviceID
+		}
+		if ep.DeviceID == "" {
+			ep.DeviceID = padDeviceFocus
+		}
+		return []savedMobileDevice{{Endpoint: ep, Name: focus.deviceName()}}
+	}
+
+	return devices
+}
+
+func (root *mobileApp) ensurePadDeviceSelection() {
+	if root.padSelectedDeviceID != "" {
+		return
+	}
+	devices := root.padDevices()
+
+	if len(devices) > 0 {
+		root.padSelectedDeviceID = devices[0].Endpoint.DeviceID
+	} else {
+		root.padSelectedDeviceID = padDeviceTailnet
+	}
+}
+
+func (root *mobileApp) padDeviceTitle() string {
+	root.signals().padLayoutRev.Get()
+	switch root.padSelectedDeviceID {
+	case padDeviceTailnet:
+		return "Tailnet"
+	case padDeviceSchedules:
+		return "定时任务"
+	case padDeviceForwards:
+		return "端口转发"
+	default:
+		return "设备详情"
+	}
+}
+
+func (root *mobileApp) padDeviceSidebar(floating bool) {
+	c := ui.Current()
+	p := mobilePalette
+	sig := root.signals()
+	querySig := root.stringSignal("pad-device-query", &root.padDeviceQuery)
+	management := ui.NewSignal("")
+	var managementPage *mygo.Window
+	top, bottom := float32(10), float32(20)
+	if floating {
+		top, bottom = 0, padDockClearance/c.Zoom()
+	}
+	ui.Column().Key("pad-devices-search-wrap").Style(s.Padding(top, 12, 6, 12), s.NoShrink(true)).Children(func() {
+		drawSearch := func() {
+			row := ui.Row().Key("pad-devices-search")
+			if floating {
+				row.Style(s.Grow(1), s.MinWidth(0))
+			}
+			mobileSearchField(row, querySig, "搜索设备", "搜索设备", func() {
+				ui.Show(func() bool { return querySig.Get() != "" }, func() {
+					iconButton("清除设备搜索", closeSymbol, 13, func() {
+						root.padDeviceQuery = ""
+						querySig.Set("")
+						root.refresh()
+					}).Key("clear-pad-device-search").KeepFocus()
+				})
+			})
+		}
+		if floating {
+			ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+				drawSearch()
+				root.padHeaderButton("添加设备", plusSymbol, func() { root.openPair(root.detail, mobileclient.Endpoint{}) })
+			})
+		} else {
+			drawSearch()
+		}
+	})
+	ui.ScrollView().Key("pad-devices-list").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(4, 10, bottom, 10)).Children(func() {
+		ui.Dynamic(func() {
+			sig.devicesRev.Get()
+			sig.padLayoutRev.Get()
+			root.ensurePadDeviceSelection()
+			devices := root.padDevices()
+			selectedID := management.Get()
+			if selectedID == "" {
+				selectedID = root.padSelectedDeviceID
+			}
+			query := strings.ToLower(strings.TrimSpace(querySig.Get()))
+			mobileSection("远程设备")
+			for _, saved := range devices {
+				saved := saved
+				ep := saved.Endpoint
+				name, subtitle, status, statusInk := root.deviceRowPresentation(saved, p, c.Now())
+				if query != "" && !strings.Contains(strings.ToLower(name+" "+subtitle+" "+ep.Address), query) {
+					continue
+				}
+				selected := selectedID == ep.DeviceID
+				_, glyph := mobileDeviceIcon(saved.Icon)
+				bg := p.selected.Alpha(0)
+				if selected {
+					bg = p.selected
+				}
+				row := ui.ButtonBase().Key("pad-dev-"+ep.DeviceID).Style(s.Width(s.Fill), s.MinHeight(50), s.Padding(8, 10), s.Radius(10), s.Align(s.Center), s.Gap(10), s.Background(bg)).
+					Role(ui.RoleTab).Label(name).Value(status + "，" + subtitle).AccessSelected(selected).
+					OnClick(func() {
+						if floating {
+							root.revealPadDetail()
+						}
+						root.padSelectedDeviceID = ep.DeviceID
+						root.setupError = ""
+						if ep.DeviceID != padDeviceFocus && root.poolDevice(ep.DeviceID) == nil {
+							if _, err := root.acquireDevice(ep.DeviceID, acquirePage); err != nil {
+								root.setupError = err.Error()
+							}
+						}
+						root.refresh()
+					})
+				applyButtonPress(row)
+				row.Children(func() {
+					ui.Icon(glyph).Style(s.Width(17), s.Height(17), s.TextColor(p.secondary), s.NoShrink(true)).PassThrough(true)
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).PassThrough(true).Children(func() {
+						oneLine(name, controlTextSize, p.ink).Style(s.FontWeight(560)).PassThrough(true)
+						if subtitle != "" {
+							oneLine(subtitle, captionTextSize, p.secondary).PassThrough(true)
+						}
+					})
+					oneLine(status, captionTextSize, statusInk).Style(s.NoShrink(true)).PassThrough(true)
+				})
+			}
+			mobileGroupHeading("网络与自动化")
+			tnStatus, tnInk := root.tailnetRowStatus(p)
+			for _, entry := range []struct {
+				id, title, badge string
+				badgeInk         s.Color
+				icon             *ui.SVG
+			}{
+				{padDeviceTailnet, "Tailnet", tnStatus, tnInk, networkSymbol},
+				{padDeviceSchedules, "定时任务", "", p.secondary, clockSymbol},
+				{padDeviceForwards, "端口转发", "", p.secondary, linkSymbol},
+			} {
+				entry := entry
+				if query != "" && !strings.Contains(strings.ToLower(entry.title), query) {
+					continue
+				}
+				selected := selectedID == entry.id
+				bg := p.selected.Alpha(0)
+				if selected {
+					bg = p.selected
+				}
+				row := ui.ButtonBase().Key("pad-nav-"+entry.id).Style(s.Width(s.Fill), s.MinHeight(42), s.Padding(6, 10), s.Radius(10), s.Align(s.Center), s.Gap(10), s.Background(bg)).
+					Role(ui.RoleTab).Label(entry.title).AccessSelected(selected).
+					OnClick(func() {
+						if floating {
+							page := root.openPadManagement(entry.id)
+							managementPage = page
+							management.Set(entry.id)
+							page.OnClosed(func() {
+								if managementPage == page {
+									managementPage = nil
+									management.Set("")
+								}
+							})
+							return
+						}
+						root.padSelectedDeviceID = entry.id
+						root.refresh()
+					})
+				applyButtonPress(row)
+				row.Children(func() {
+					ui.Icon(entry.icon).Style(s.Width(16), s.Height(16), s.TextColor(p.secondary), s.NoShrink(true)).PassThrough(true)
+					oneLine(entry.title, controlTextSize, p.ink).Style(s.Grow(1)).PassThrough(true)
+					if entry.badge != "" {
+						oneLine(entry.badge, captionTextSize, entry.badgeInk).Style(s.NoShrink(true)).PassThrough(true)
+					}
+				})
+			}
+		})
+	})
+}
+
+func (root *mobileApp) openPadManagement(id string) *mygo.Window {
+	root.revealPadDetail()
+	switch id {
+	case padDeviceTailnet:
+		return root.openTailnetPage(root.detail, nil)
+	case padDeviceSchedules:
+		return root.openSchedules(root.detail, "")
+	default:
+		return root.openPortForwards(root.detail)
+	}
+}
+
+func (root *mobileApp) padDeviceDetail() {
+	sig := root.signals()
+	p := mobilePalette
+	ui.Column().Key("pad-devices-detail").Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Percent(100)), s.Background(p.canvas)).Children(func() {
+		ui.Dynamic(func() {
+			sig.devicesRev.Get()
+			sig.padLayoutRev.Get()
+			switch root.padSelectedDeviceID {
+			case padDeviceTailnet:
+				mobilePageBody(func() {
+					mobileSection("Tailnet 应用内节点")
+					tnStatus, tnInk := root.tailnetRowStatus(p)
+					if tnStatus == "" {
+						tnStatus = "未连接"
+					}
+					mobileDetailRow("当前状态", "设备发现与加密隧道", "Tailnet 状态", networkSymbol, nil, func() {
+						oneLine(tnStatus, 13, tnInk)
+					})
+					if root.tailnetStatus.Hostname != "" {
+						mobileRow("本机节点", root.tailnetStatus.Hostname, root.tailnetStatus.Address, deviceSymbol, nil)
+					}
+					mobileRow("已发现节点", fmt.Sprintf("%d 台设备", len(root.tailnetLastPeers)), "", layersSymbol, nil)
+					ui.Row().Style(s.Padding(12, 0)).Children(func() {
+						primaryAction("管理 Tailnet 与节点", func() { root.openTailnet(root.detail) })
+					})
+				})
+			case padDeviceSchedules:
+				mobilePageBody(func() {
+					mobileSection("定时任务")
+					mobileMessage("跨设备查看和管理自动化定时任务。")
+					ui.Row().Style(s.Padding(12, 0)).Children(func() {
+						primaryAction("打开定时任务列表", func() { root.openSchedules(root.detail, "") })
+					})
+				})
+			case padDeviceForwards:
+				mobilePageBody(func() {
+					mobileSection("端口转发")
+					mobileMessage("管理远程设备的本地端口映射与隧道转发。")
+					ui.Row().Style(s.Padding(12, 0)).Children(func() {
+						primaryAction("管理端口转发", func() { root.openPortForwards(root.detail) })
+					})
+				})
+			default:
+				var dev *mobileApp
+				focus := root.focusDevice()
+				if root.padSelectedDeviceID == padDeviceFocus ||
+					(focus != nil && root.padSelectedDeviceID != "" &&
+						(root.padSelectedDeviceID == focus.endpoint.DeviceID ||
+							root.padSelectedDeviceID == focus.model.Snapshot.DeviceID)) {
+					dev = focus
+				}
+				if dev == nil {
+					dev = root.poolDevice(root.padSelectedDeviceID)
+				}
+				if dev == nil {
+					if acquired, err := root.acquireDevice(root.padSelectedDeviceID, acquirePage); err == nil {
+						dev = acquired
+						root.setupError = ""
+					} else if err != nil {
+						root.setupError = err.Error()
+					}
+				}
+				if dev == nil {
+					ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
+						msg := "请选择远程设备"
+						if root.setupError != "" {
+							msg = root.setupError
+						}
+						label(msg, controlTextSize, p.secondary)
+					})
+					return
+				}
+				ui.ScrollView().Key("pad-device-scroll-"+dev.endpoint.DeviceID).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					mobilePageContent(34).Children(func() {
+						ui.Row().Key("pad-dev-title-row").Style(s.Width(s.Fill), s.Padding(4, 0, 8, 0), s.Align(s.Center), s.Gap(10)).Children(func() {
+							_, glyph := mobileDeviceIcon(root.savedDevice(dev.endpoint.DeviceID).Icon)
+							ui.Icon(glyph).Style(s.Width(20), s.Height(20), s.TextColor(p.ink), s.NoShrink(true))
+							oneLine(dev.deviceName(), 19, p.ink).Style(s.FontWeight(650), s.Grow(1))
+							if dev.endpoint.DeviceID != "" && root.savedDevice(dev.endpoint.DeviceID).Endpoint.DeviceID == dev.endpoint.DeviceID {
+								secondaryAction("编辑设备", func() {
+									dev.openDeviceAppearance(root.detail, dev.endpoint.DeviceID)
+								})
+							}
+						})
+						dev.drawDeviceDetailBody(root.detail)
+					})
+				})
+			}
+		})
+	})
+}
+
+func (a *mobileApp) openPadSettings(section string) {
 	root := a.splitRoot()
 	if !root.wide {
 		root.callUIKit("selectTab", map[string]int{"index": 2}, nil)
@@ -1139,14 +1319,18 @@ func (a *mobileApp) openPadSettingsSheet(section string) {
 	} else if root.padSettingsSection == "" {
 		root.padSettingsSection = padSettingsAppearance
 	}
+	if root.landscapePad() {
+		root.revealPadDetail()
+		root.padRoute = padRouteSettings
+		root.syncPadSidebarForDetail()
+		root.refresh()
+		return
+	}
 	if root.padSettingsPage != nil {
 		root.refresh()
 		return
 	}
 
-	var shortcutError string
-	var showPreview bool
-	var target string
 	var w *mygo.Window
 
 	closeSheet := func() {
@@ -1156,229 +1340,10 @@ func (a *mobileApp) openPadSettingsSheet(section string) {
 	}
 
 	w = root.page("设置", func() {
-		sig := root.signals()
 		p := mobilePalette
-		querySig := root.stringSignal("pad-settings-query", &root.padSettingsQuery)
-		localRev := ui.NewSignal(uint64(0))
-		bumpLocal := func() { localRev.Set(localRev.Peek() + 1) }
-
-		version := mygo.App.Version()
-		if version == "" {
-			version = "开发版"
-		}
-		type category struct {
-			id, title string
-			icon      *ui.SVG
-		}
-		categories := []category{
-			{padSettingsAppearance, settingsAppearance, appearanceSymbol},
-			{padSettingsConnections, settingsConnections, linkSymbol},
-			{padSettingsNotifications, "通知偏好", infoSymbol},
-			{padSettingsShortcuts, settingsShortcuts, keyboardSymbol},
-			{padSettingsStorage, settingsLocalStorage, filesSymbol},
-			{padSettingsAbout, settingsAbout, infoSymbol},
-		}
-
 		ui.Row().Key("pad-settings-sheet").Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.canvas)).Children(func() {
-			ui.Column().Key("pad-settings-sidebar").Style(s.Width(208), s.NoShrink(true), s.Height(s.Percent(100)), s.Background(p.panel), s.BorderColor(p.line), s.BorderWidth(0, 1, 0, 0)).Children(func() {
-				ui.Column().Key("pad-settings-search-box").Style(s.Padding(14, 12, 8, 12), s.Gap(10), s.NoShrink(true)).Children(func() {
-					oneLine("设置", 17, p.ink).Style(s.FontWeight(650), s.Padding(0, 4, 0, 4))
-					mobileSearchField(ui.Row().Key("pad-settings-search"), querySig, "搜索设置", "搜索设置", func() {
-						ui.Show(func() bool { return querySig.Get() != "" }, func() {
-							iconButton("清除设置搜索", closeSymbol, 13, func() {
-								root.padSettingsQuery = ""
-								querySig.Set("")
-								bumpLocal()
-							}).Key("clear-pad-settings-search").KeepFocus()
-						})
-					})
-				})
-				ui.ScrollView().Key("pad-settings-nav").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(4, 10, 16, 10)).Children(func() {
-					for _, cat := range categories {
-						cat := cat
-						isSelected := ui.NewMemo(func() bool {
-							localRev.Get()
-							sig.padLayoutRev.Get()
-							return querySig.Get() == "" && root.padSettingsSection == cat.id
-						})
-						inkFn := func() s.Color {
-							if isSelected.Get() {
-								return p.ink
-							}
-							return p.secondary
-						}
-						row := ui.ButtonBase().Key("pad-set-cat-"+cat.id).Style(
-							s.Width(s.Fill), s.MinHeight(mobileTapSize()), s.Padding(6, 10), s.Radius(8),
-							s.Align(s.Center), s.Justify(s.Start), s.Gap(9),
-							s.Background(func() s.Color {
-								if isSelected.Get() {
-									return p.selected
-								}
-								return p.selected.Alpha(0)
-							}),
-						).Role(ui.RoleTab).Label(cat.title).AccessSelected(isSelected).
-							OnClick(func() {
-								mygo.Haptics.Selection()
-								root.padSettingsQuery = ""
-								querySig.Set("")
-								root.padSettingsSection = cat.id
-								bumpLocal()
-								root.refresh()
-							})
-						applyButtonPress(row)
-						row.Children(func() {
-							ui.Icon(cat.icon).Style(s.Width(16), s.Height(16), s.TextColor(inkFn), s.NoShrink(true)).PassThrough(true)
-							oneLine(cat.title, controlTextSize, p.ink).Style(
-								s.TextColor(inkFn),
-								s.FontWeight(func() s.Weight {
-									if isSelected.Get() {
-										return 600
-									}
-									return 500
-								}),
-								s.Grow(1),
-							).PassThrough(true)
-						})
-					}
-				})
-			})
-
-			ui.Column().Key("pad-settings-detail").Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Percent(100)), s.Background(p.canvas)).Children(func() {
-				padTopBar("pad-settings-header", func() {
-					oneLineDyn(func() string {
-						localRev.Get()
-						sig.padLayoutRev.Get()
-						if strings.TrimSpace(querySig.Get()) != "" {
-							return "搜索结果"
-						}
-						for _, cat := range categories {
-							if cat.id == root.padSettingsSection {
-								return cat.title
-							}
-						}
-						return settingsAppearance
-					}, 16, p.ink).Style(s.FontWeight(650), s.Grow(1))
-					action("完成", closeSheet).Key("pad-settings-done")
-				})
-				ui.ScrollView().Key("pad-settings-body").Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
-					ui.Column().Style(s.Width(s.Fill), s.Padding(12, 24, 28, 24)).Children(func() {
-						ui.Dynamic(func() {
-							localRev.Get()
-							sig.settingsRev.Get()
-							sig.padLayoutRev.Get()
-							q := querySig.Get()
-							if query := strings.Fields(strings.ToLower(q)); len(query) != 0 {
-								root.settingsResults(query, version, func(setting mobileSetting) {
-									root.padSettingsQuery = ""
-									querySig.Set("")
-									target = setting.key
-									switch setting.group {
-									case settingsAppearance:
-										root.padSettingsSection = padSettingsAppearance
-									case settingsConnections:
-										root.padSettingsSection = padSettingsConnections
-									case settingsNotices:
-										root.padSettingsSection = padSettingsNotifications
-									case settingsShortcuts:
-										root.padSettingsSection = padSettingsShortcuts
-									case settingsLocalStorage:
-										root.padSettingsSection = padSettingsStorage
-									case settingsAbout:
-										root.padSettingsSection = padSettingsAbout
-									case settingsArchive:
-										root.openArchivePage(w, true)
-									}
-									bumpLocal()
-									root.refresh()
-								})
-								return
-							}
-							switch root.padSettingsSection {
-							case padSettingsAppearance:
-								root.drawInputSettingsBody(w, &target, &shortcutError, &showPreview)
-							case padSettingsConnections:
-								root.drawConnectionSettingsBody(&target)
-							case padSettingsNotifications:
-								prefs := root.preferences.Notifications
-								commit := func() { _ = root.savePreferences(); bumpLocal(); root.refresh() }
-								mobileSection("系统通知")
-								if prefs != nil {
-									enabledSig := ui.NewSignal(prefs.Enabled)
-									formRow("允许通知", func() {
-										mobileSwitch("允许通知", enabledSig, func() {
-											if enabledSig.Peek() {
-												root.callUIKit("authorizeNotifications", nil, func(err error) {
-													if err == nil {
-														prefs.Enabled = true
-														commit()
-													} else {
-														enabledSig.Set(false)
-													}
-												})
-											} else {
-												prefs.Enabled = false
-												commit()
-											}
-										})
-									}).Key("pad-notif-enabled")
-									mobileToggle("前台也通知", root.boolSignal("pad-notif-fg", &prefs.Foreground), commit).Key("pad-notif-fg").Disabled(!prefs.Enabled)
-									mobileToggle("提示音", root.boolSignal("pad-notif-sound", &prefs.Sound), commit).Key("pad-notif-sound").Disabled(!prefs.Enabled)
-									mobileGroupHeading("事件")
-									mobileToggle("回复完成", root.boolSignal("pad-notif-done", &prefs.Completed), commit).Key("pad-notif-done").Disabled(!prefs.Enabled)
-									mobileToggle("需要回答或授权", root.boolSignal("pad-notif-att", &prefs.Attention), commit).Key("pad-notif-att").Disabled(!prefs.Enabled)
-									mobileToggle("执行失败", root.boolSignal("pad-notif-fail", &prefs.Failed), commit).Key("pad-notif-fail").Disabled(!prefs.Enabled)
-								}
-								ui.Row().Style(s.Padding(14, 0, 0)).Children(func() {
-									secondaryAction("打开系统通知授权与测试", func() {
-										root.openNotificationSettings(w, "")
-									})
-								})
-							case padSettingsShortcuts:
-								mobileSection("会话导航")
-								for _, shortcut := range conversationShortcuts {
-									mobileRow(shortcut.Title, "", shortcut.binding(), nil, nil).Key("sc-nav-" + shortcut.Title)
-								}
-								mobileGroupHeading("界面")
-								for _, shortcut := range interfaceShortcuts {
-									mobileRow(shortcut.Title, "", shortcut.binding(), nil, nil).Key("sc-ui-" + shortcut.Title)
-								}
-							case padSettingsStorage:
-								storage := root.deviceStorage()
-								storage.local.ensureSignals()
-								_ = storage.local.rev.Get()
-								local := func(clean bool) {
-									if !root.pageCurrent(w) || storage.local.busy {
-										return
-									}
-									if root.preview {
-										storage.local.preview(clean)
-										bumpLocal()
-										return
-									}
-									targets := root.displayStorageTargets()
-									storage.local.run(root, clean, true, func() bool { return root.pageCurrent(w) }, func() (domain.StorageReport, error) {
-										return readMobileDisplayStorage(targets, clean)
-									})
-								}
-								if !root.preview && !storage.localStarted {
-									storage.localStarted = true
-									local(false)
-								}
-								storage.local.heading("本机显示缓存", true, false, func() { local(false) })
-								storage.local.usageRow("预览与缩略图", func(u domain.StorageUsage) int64 { return u.PreviewBytes })
-								storage.local.cleanupRow("清理本机显示缓存", "", local)
-								mobileMessage("清理本机缓存不会删除远程设备上的会话或文件，需要时会重新加载。")
-							case padSettingsAbout:
-								mobileSection(settingsAbout)
-								mobileRow("版本", "", version, infoSymbol, nil).Key("about-version")
-								mobileRow("第三方许可", "", "", filesSymbol, func() {
-									root.openThirdPartyLicenses(w)
-								}).Key("about-licenses")
-							}
-						})
-					})
-				})
-			})
+			root.padSettingsSidebar(false)
+			root.padSettingsDetail(w, closeSheet)
 		})
 	})
 
@@ -1386,7 +1351,9 @@ func (a *mobileApp) openPadSettingsSheet(section string) {
 	w.OnClosed(func() {
 		if root.padSettingsPage == w {
 			root.padSettingsPage = nil
-			root.padSettingsQuery = ""
+			if !root.landscapePad() {
+				root.padSettingsQuery = ""
+			}
 			root.refresh()
 		}
 	})
@@ -1402,4 +1369,311 @@ func (a *mobileApp) openPadSettingsSheet(section string) {
 		}
 	})
 	root.refresh()
+}
+
+var padCategories = []struct {
+	id, title string
+	icon      *ui.SVG
+}{
+	{padSettingsAppearance, settingsAppearance, appearanceSymbol},
+	{padSettingsConnections, settingsConnections, linkSymbol},
+	{padSettingsNotifications, "通知偏好", infoSymbol},
+	{padSettingsShortcuts, settingsShortcuts, keyboardSymbol},
+	{padSettingsStorage, settingsLocalStorage, filesSymbol},
+	{padSettingsAbout, settingsAbout, infoSymbol},
+}
+
+func (root *mobileApp) padSettingsSidebar(floating bool) {
+	sig := root.signals()
+	p := mobilePalette
+	querySig := root.stringSignal("pad-settings-query", &root.padSettingsQuery)
+	top, bottom := float32(14), float32(16)
+	if floating {
+		top, bottom = 0, padDockClearance/ui.Current().Zoom()
+		padTopBar("pad-settings-title", func() { oneLine("设置", 20, p.ink).Style(s.FontWeight(650)) })
+	}
+	sidebar := ui.Column().Key("pad-settings-sidebar").Style(s.Height(s.Fill))
+	if floating {
+		sidebar.Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0))
+	} else {
+		sidebar.Style(s.Width(208), s.NoShrink(true), s.Background(p.panel), s.BorderColor(p.line), s.BorderWidth(0, 1, 0, 0))
+	}
+	sidebar.Children(func() {
+		ui.Column().Key("pad-settings-search-box").Style(s.Padding(top, 12, 8, 12), s.Gap(10), s.NoShrink(true)).Children(func() {
+			if !floating {
+				oneLine("设置", 17, p.ink).Style(s.FontWeight(650), s.Padding(0, 4, 0, 4))
+			}
+			mobileSearchField(ui.Row().Key("pad-settings-search"), querySig, "搜索设置", "搜索设置", func() {
+				ui.Show(func() bool { return querySig.Get() != "" }, func() {
+					iconButton("清除设置搜索", closeSymbol, 13, func() {
+						root.padSettingsQuery = ""
+						querySig.Set("")
+					}).Key("clear-pad-settings-search").KeepFocus()
+				})
+			})
+		})
+		ui.ScrollView().Key("pad-settings-nav").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(4, 10, bottom, 10)).Children(func() {
+			for _, cat := range padCategories {
+				cat := cat
+				isSelected := ui.NewMemo(func() bool {
+					sig.padLayoutRev.Get()
+					return querySig.Get() == "" && root.padSettingsSection == cat.id
+				})
+				inkFn := func() s.Color {
+					if isSelected.Get() {
+						return p.ink
+					}
+					return p.secondary
+				}
+				row := ui.ButtonBase().Key("pad-set-cat-"+cat.id).Style(
+					s.Width(s.Fill), s.MinHeight(mobileTapSize()), s.Padding(6, 10), s.Radius(8),
+					s.Align(s.Center), s.Justify(s.Start), s.Gap(9),
+					s.Background(func() s.Color {
+						if isSelected.Get() {
+							return p.selected
+						}
+						return p.selected.Alpha(0)
+					}),
+				).Role(ui.RoleTab).Label(cat.title).AccessSelected(isSelected).
+					OnClick(func() {
+						mygo.Haptics.Selection()
+						root.padSettingsQuery = ""
+						querySig.Set("")
+						if floating {
+							root.revealPadDetail()
+						}
+						root.padSettingsSection = cat.id
+						root.refresh()
+					})
+				applyButtonPress(row)
+				row.Children(func() {
+					ui.Icon(cat.icon).Style(s.Width(16), s.Height(16), s.TextColor(inkFn), s.NoShrink(true)).PassThrough(true)
+					oneLine(cat.title, controlTextSize, p.ink).Style(
+						s.TextColor(inkFn),
+						s.FontWeight(func() s.Weight {
+							if isSelected.Get() {
+								return 600
+							}
+							return 500
+						}),
+						s.Grow(1),
+					).PassThrough(true)
+				})
+			}
+		})
+	})
+
+}
+
+func (root *mobileApp) padSettingsDetail(w *mygo.Window, closeSheet func()) {
+	var shortcutError string
+	showPreview := closeSheet == nil
+	var target string
+	sig := root.signals()
+	p := mobilePalette
+	querySig := root.stringSignal("pad-settings-query", &root.padSettingsQuery)
+	localRev := ui.NewSignal(uint64(0))
+	bumpLocal := func() { localRev.Set(localRev.Peek() + 1) }
+
+	version := mygo.App.Version()
+	if version == "" {
+		version = "开发版"
+	}
+	ui.Column().Key("pad-settings-detail").Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Percent(100)), s.Background(p.canvas)).Children(func() {
+		padTopBar("pad-settings-header", func() {
+			if closeSheet == nil {
+				root.padHeaderButton("切换侧栏", panelSymbol, func() { root.callUIKit("toggleSidebar", nil, nil) })
+			}
+			oneLineDyn(func() string {
+				localRev.Get()
+				sig.padLayoutRev.Get()
+				if strings.TrimSpace(querySig.Get()) != "" {
+					return "搜索结果"
+				}
+				for _, cat := range padCategories {
+					if cat.id == root.padSettingsSection {
+						return cat.title
+					}
+				}
+				return settingsAppearance
+			}, 16, p.ink).Style(s.FontWeight(650), s.Grow(1))
+			if closeSheet != nil {
+				action("完成", closeSheet).Key("pad-settings-done")
+			}
+		})
+		ui.ScrollView().Key("pad-settings-body").Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
+			body := ui.Column().Style(s.Width(s.Fill), s.Padding(12, 24, 28, 24))
+			if closeSheet == nil {
+				body.Style(s.MaxWidth(748), s.AlignSelf(s.Center))
+			}
+			body.Children(func() {
+				ui.Dynamic(func() {
+					localRev.Get()
+					sig.settingsRev.Get()
+					sig.padLayoutRev.Get()
+					q := querySig.Get()
+					if query := strings.Fields(strings.ToLower(q)); len(query) != 0 {
+						root.settingsResults(query, version, func(setting mobileSetting) {
+							root.padSettingsQuery = ""
+							querySig.Set("")
+							target = setting.key
+							switch setting.group {
+							case settingsAppearance:
+								root.padSettingsSection = padSettingsAppearance
+							case settingsConnections:
+								root.padSettingsSection = padSettingsConnections
+							case settingsNotices:
+								root.padSettingsSection = padSettingsNotifications
+							case settingsShortcuts:
+								root.padSettingsSection = padSettingsShortcuts
+							case settingsLocalStorage:
+								root.padSettingsSection = padSettingsStorage
+							case settingsAbout:
+								root.padSettingsSection = padSettingsAbout
+							case settingsArchive:
+								root.openArchivePage(w, true)
+							}
+							bumpLocal()
+							root.refresh()
+						})
+						return
+					}
+					switch root.padSettingsSection {
+					case padSettingsAppearance:
+						root.drawInputSettingsBody(w, &target, &shortcutError, &showPreview)
+					case padSettingsConnections:
+						root.drawConnectionSettingsBody(&target)
+					case padSettingsNotifications:
+						prefs := root.preferences.Notifications
+						commit := func() { _ = root.savePreferences(); bumpLocal(); root.refresh() }
+						mobileSection("系统通知")
+						if prefs != nil {
+							enabledSig := ui.NewSignal(prefs.Enabled)
+							formRow("允许通知", func() {
+								mobileSwitch("允许通知", enabledSig, func() {
+									if enabledSig.Peek() {
+										root.callUIKit("authorizeNotifications", nil, func(err error) {
+											if err == nil {
+												prefs.Enabled = true
+												commit()
+											} else {
+												enabledSig.Set(false)
+											}
+										})
+									} else {
+										prefs.Enabled = false
+										commit()
+									}
+								})
+							}).Key("pad-notif-enabled")
+							mobileToggle("前台也通知", root.boolSignal("pad-notif-fg", &prefs.Foreground), commit).Key("pad-notif-fg").Disabled(!prefs.Enabled)
+							mobileToggle("提示音", root.boolSignal("pad-notif-sound", &prefs.Sound), commit).Key("pad-notif-sound").Disabled(!prefs.Enabled)
+							mobileGroupHeading("事件")
+							mobileToggle("回复完成", root.boolSignal("pad-notif-done", &prefs.Completed), commit).Key("pad-notif-done").Disabled(!prefs.Enabled)
+							mobileToggle("需要回答或授权", root.boolSignal("pad-notif-att", &prefs.Attention), commit).Key("pad-notif-att").Disabled(!prefs.Enabled)
+							mobileToggle("执行失败", root.boolSignal("pad-notif-fail", &prefs.Failed), commit).Key("pad-notif-fail").Disabled(!prefs.Enabled)
+						}
+						ui.Row().Style(s.Padding(14, 0, 0)).Children(func() {
+							secondaryAction("打开系统通知授权与测试", func() {
+								root.openNotificationSettings(w, "")
+							})
+						})
+					case padSettingsShortcuts:
+						mobileSection("会话导航")
+						for _, shortcut := range conversationShortcuts {
+							mobileRow(shortcut.Title, "", shortcut.binding(), nil, nil).Key("sc-nav-" + shortcut.Title)
+						}
+						mobileGroupHeading("界面")
+						for _, shortcut := range interfaceShortcuts {
+							mobileRow(shortcut.Title, "", shortcut.binding(), nil, nil).Key("sc-ui-" + shortcut.Title)
+						}
+					case padSettingsStorage:
+						storage := root.deviceStorage()
+						storage.local.ensureSignals()
+						_ = storage.local.rev.Get()
+						local := func(clean bool) {
+							if !root.pageCurrent(w) || storage.local.busy {
+								return
+							}
+							if root.preview {
+								storage.local.preview(clean)
+								bumpLocal()
+								return
+							}
+							targets := root.displayStorageTargets()
+							storage.local.run(root, clean, true, func() bool { return root.pageCurrent(w) }, func() (domain.StorageReport, error) {
+								return readMobileDisplayStorage(targets, clean)
+							})
+						}
+						if !root.preview && !storage.localStarted {
+							storage.localStarted = true
+							local(false)
+						}
+						storage.local.heading("本机显示缓存", true, false, func() { local(false) })
+						storage.local.usageRow("预览与缩略图", func(u domain.StorageUsage) int64 { return u.PreviewBytes })
+						storage.local.cleanupRow("清理本机显示缓存", "", local)
+						mobileMessage("清理本机缓存不会删除远程设备上的会话或文件，需要时会重新加载。")
+					case padSettingsAbout:
+						mobileSection(settingsAbout)
+						mobileRow("版本", "", version, infoSymbol, nil).Key("about-version")
+						mobileRow("第三方许可", "", "", filesSymbol, func() {
+							root.openThirdPartyLicenses(w)
+						}).Key("about-licenses")
+					}
+				})
+			})
+		})
+	})
+}
+
+// Show each theme against its own canvas, independent of the current appearance.
+func padThemeChoices(selected string, choose func(string)) ui.Element {
+	p := mobilePalette
+	return ui.Row().Key("theme").Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		for _, theme := range []string{"system", "light", "dark"} {
+			name := appearanceName(theme)
+			active := name == selected
+			button := mobileButton(name, func() { choose(theme) }).Style(s.Basis(0), s.Grow(1), s.MinWidth(0)).AccessSelected(active)
+			button.Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).PassThrough(true).Children(func() {
+					border := p.line
+					if active {
+						border = p.ink
+					}
+					ui.Row().Style(s.Width(s.Fill), s.Height(86), s.Align(s.Stretch), s.BorderWidth(1.5), s.BorderColor(border), s.Radius(12), s.Padding(3), s.Overflow(s.Clip)).PassThrough(true).Children(func() {
+						light, dark := s.Hex("#f7f7fa"), s.Hex("#1c1c20")
+						for _, left := range []bool{true, false} {
+							bg, ink := light, dark
+							if theme == "dark" || theme == "system" && !left {
+								bg, ink = dark, light
+							}
+							sample := ui.Column().Style(s.Grow(1), s.Basis(0), s.Height(s.Fill), s.Background(bg), s.Gap(7), s.Padding(12, 8)).PassThrough(true)
+							if left {
+								sample.Style(s.Radius(8, 0, 0, 8))
+							} else {
+								sample.Style(s.Radius(0, 8, 8, 0))
+							}
+							sample.Children(func() {
+								if left {
+									for _, width := range []float32{68, 48, 81} {
+										ui.Box().Style(s.Height(4), s.Width(s.Percent(width)), s.Radius(2), s.Background(ink.Alpha(.32))).PassThrough(true)
+									}
+								} else {
+									ui.Box().Style(s.Width(s.Percent(74)), s.Height(14), s.AlignSelf(s.End), s.Radius(7), s.Background(ink.Alpha(.13))).PassThrough(true)
+									ui.Spacer()
+									ui.Box().Style(s.Width(12), s.Height(12), s.AlignSelf(s.End), s.Radius(6), s.Background(ink)).PassThrough(true)
+								}
+							})
+						}
+					})
+					ui.Row().Style(s.Align(s.Center), s.Gap(3)).PassThrough(true).Children(func() {
+						if active {
+							ui.Icon(checkSymbol).Style(s.Width(13), s.Height(13), s.TextColor(p.ink)).PassThrough(true)
+						}
+						oneLine(name, 13, p.ink).PassThrough(true)
+					})
+				})
+			})
+		}
+	})
 }

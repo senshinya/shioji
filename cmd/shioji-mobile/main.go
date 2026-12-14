@@ -63,7 +63,6 @@ type mobileShared struct {
 	sessionLoadingTarget      string
 	attentionShortcut         *attentionShortcutScan
 	attentionFeedback         attentionShortcutFeedback
-	sessionGroupings          sessionGroupingSettings
 	sessionListMenu           mobileContextMenu
 	detailQueueMenu           mobileContextMenu
 	previewLinkedResource     app.LinkedFile
@@ -598,6 +597,9 @@ func (a *mobileApp) openConversationFrom(parent *mygo.Window, id string, jump tr
 		}
 	}
 	if a.wide {
+		if parent == a.home {
+			a.splitRoot().revealPadDetail()
+		}
 		a.splitRoot().padRoute = padRouteSessions
 	}
 	a.setFocusedDevice(a)

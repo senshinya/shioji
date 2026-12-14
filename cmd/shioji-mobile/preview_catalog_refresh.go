@@ -11,7 +11,6 @@ import (
 )
 
 func (a *mobileApp) seedSessionCatalogRefresh(device string) {
-	a.sessionGroupings.Global = groupByWorkspace
 	catalog := a.sessionCatalogs[device]
 	cached := catalog.Snapshot
 	cached.Workspaces = append(cached.Workspaces, domain.Workspace{ID: "old-workspace", DeviceID: device, Name: "旧工作区"})

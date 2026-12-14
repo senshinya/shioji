@@ -154,17 +154,23 @@ func (a *mobileApp) drawInputSettingsBody(host *mygo.Window, target *string, sho
 		a.refresh()
 	}
 	prefs := &a.preferences
-	mobileSection("外观")
-	revealSetting(target, "theme", formChoice("主题", appearanceName(prefs.Appearance), func(m *ui.Menu) {
-		for _, theme := range []string{"system", "light", "dark"} {
-			theme := theme
-			menuChoice(m, appearanceName(theme), prefs.Appearance == theme, func() {
-				prefs.Appearance = theme
-				mygo.Theme.SetSource(mygo.ThemeSource(theme))
-				commit()
-			})
-		}
-	}).Key("theme"))
+	chooseTheme := func(theme string) {
+		prefs.Appearance = theme
+		mygo.Theme.SetSource(mygo.ThemeSource(theme))
+		commit()
+	}
+	if a.landscapePad() && host == a.detail {
+		mobileSection("主题")
+		revealSetting(target, "theme", padThemeChoices(appearanceName(prefs.Appearance), chooseTheme))
+		mobileGroupHeading("文字与显示")
+	} else {
+		mobileSection("外观")
+		revealSetting(target, "theme", formChoice("主题", appearanceName(prefs.Appearance), func(m *ui.Menu) {
+			for _, theme := range []string{"system", "light", "dark"} {
+				menuChoice(m, appearanceName(theme), prefs.Appearance == theme, func() { chooseTheme(theme) })
+			}
+		}).Key("theme"))
+	}
 	revealSetting(target, "interface-zoom", a.interfaceZoom().Key("interface-zoom"))
 	revealSetting(target, "interface-font", formRow("界面字体", func() {
 		name := interfaceFontName(prefs.Normalized().InterfaceFont)

@@ -20,7 +20,6 @@ type mobileSessionRow struct {
 	pin       app.SessionLocation
 	address   string
 	requests  int
-	inGroup   bool
 	cached    bool
 	updatedAt time.Time
 	dateLabel string
@@ -142,9 +141,6 @@ func (a *mobileApp) isSessionPinned(ref app.SessionLocation) bool {
 }
 
 func (row mobileSessionRow) metadata() string {
-	parts := []string{row.session.GitBranch}
-	if !row.inGroup {
-		parts = []string{row.workspace.Name, row.session.GitBranch, row.address}
-	}
+	parts := []string{row.workspace.Name, row.session.GitBranch, row.address}
 	return strings.Join(slices.DeleteFunc(parts, func(part string) bool { return part == "" }), " · ")
 }

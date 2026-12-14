@@ -75,15 +75,6 @@ func (a *mobileApp) observeNavigationOrder(catalog domain.Snapshot) {
 	}
 }
 
-// Seed the displayed rows even in a preview or while using a cached catalog.
-func (a *mobileApp) currentNavigationOrder() mobileclient.NavigationOrder {
-	order := a.navigationOrder
-	for _, catalog := range a.browseCatalogs() {
-		order, _ = order.Observe(catalog.Snapshot)
-	}
-	return order
-}
-
 func (a *mobileApp) orderedWorkspaces(catalogs []mobileclient.DeviceCatalog) []sessionWorkspaceChoice {
 	choices := sessionWorkspaceChoices(catalogs)
 	positions := navigationRanks(a.navigationOrder.Locations())
@@ -150,53 +141,6 @@ func mobileOrderGrip[T comparable](title string, source T) ui.Element {
 	)
 }
 
-func (a *mobileApp) moveWorkspace(from, to mobileclient.WorkspaceLocation) {
-	workspaces := a.scopedWorkspaces(a.orderedWorkspaces(a.browseCatalogs()))
-	before := make([]mobileclient.WorkspaceLocation, 0, len(workspaces))
-	for _, workspace := range workspaces {
-		before = append(before, workspace.location)
-	}
-	if after := moveMobileRow(before, from, to); after != nil {
-		order, err := a.currentNavigationOrder().ReorderWorkspaces(before, after)
-		if err == nil {
-			err = a.saveNavigationOrder(order)
-		}
-		if err != nil {
-			a.sessionListNotice = "无法保存工作区顺序：" + err.Error()
-		}
-		a.refresh()
-	}
-}
-
-type mobileWorkspaceSessionDrag struct{ ref app.SessionLocation }
-
-func (a *mobileApp) moveWorkspaceSession(from, to app.SessionLocation) {
-	scope := mobileclient.WorkspaceLocation{DeviceID: to.DeviceID, WorkspaceID: to.WorkspaceID}
-	if from.DeviceID != scope.DeviceID || from.WorkspaceID != scope.WorkspaceID {
-		return
-	}
-	order := a.currentNavigationOrder()
-	catalog := a.sessionCatalog(scope.DeviceID).Snapshot
-	active := make(map[string]bool)
-	for _, session := range catalog.Sessions {
-		ref := app.SessionLocation{DeviceID: scope.DeviceID, WorkspaceID: session.WorkspaceID, SessionID: session.ID}
-		if session.WorkspaceID == scope.WorkspaceID && !session.Archived && !a.isSessionPinned(ref) {
-			active[session.ID] = true
-		}
-	}
-	before := slices.DeleteFunc(slices.Clone(order.SessionIDs(scope)), func(id string) bool { return !active[id] })
-	if after := moveMobileRow(before, from.SessionID, to.SessionID); after != nil {
-		next, err := order.ReorderSessions(scope, before, after)
-		if err == nil {
-			err = a.saveNavigationOrder(next)
-		}
-		if err != nil {
-			a.sessionListNotice = "无法保存会话顺序：" + err.Error()
-		}
-		a.refresh()
-	}
-}
-
 func (a *mobileApp) movePin(from, to app.SessionLocation) {
 	var before []app.SessionLocation
 	for _, entry := range a.pinnedRows() {
@@ -212,45 +156,6 @@ func (a *mobileApp) movePin(from, to app.SessionLocation) {
 		}
 		a.refresh()
 	}
-}
-
-func (a *mobileApp) arrangeWorkspaces() {
-	workspaces := a.scopedWorkspaces(a.orderedWorkspaces(a.browseCatalogs()))
-	var rows []navigationOrderRow
-	var before []mobileclient.WorkspaceLocation
-	for _, workspace := range workspaces {
-		detail := workspace.device
-		if a.filter.DeviceID != "" {
-			detail = ""
-		}
-		rows = append(rows, navigationOrderRow{Title: workspace.name, Detail: detail})
-		before = append(before, workspace.location)
-	}
-	a.presentNavigationOrdering("排列工作区", rows, func(indices []int) error {
-		catalogs := a.browseCatalogs()
-		valid := make(map[mobileclient.WorkspaceLocation]bool)
-		for _, workspace := range sessionWorkspaceChoices(catalogs) {
-			valid[workspace.location] = true
-		}
-		after := make([]mobileclient.WorkspaceLocation, len(indices))
-		for i, index := range indices {
-			after[i] = before[index]
-			if !valid[after[i]] {
-				return errors.New("工作区已变化，请重新排列")
-			}
-		}
-		order, err := a.currentNavigationOrder().ReorderWorkspaces(before, after)
-		if err != nil {
-			return err
-		}
-		if err := a.saveNavigationOrder(order); err != nil {
-			return err
-		}
-		if !slices.Equal(before, after) {
-			a.setSessionGrouping(groupByWorkspace, true)
-		}
-		return nil
-	})
 }
 
 func (a *mobileApp) arrangePins() {

@@ -137,10 +137,14 @@ func (a *mobileApp) homeView() {
 			style.Width(style.Fill), style.Height(style.Fill),
 			style.Opacity(func() float32 { return 1 - progress.Get() }),
 		).IgnoreInput(searching).AccessHidden(searching).Children(func() {
-			a.sessionList()
+			landscape := func() bool {
+				sig.padLayoutRev.Get()
+				return sig.wide.Get() && a.padLandscape
+			}
+			ui.Show(landscape, a.landscapeSidebar, a.sessionList)
 			ui.Show(sig.wide.Get, func() {
 				a.homeComposeBounds = ui.Rect{}
-				a.padSidebarBar()
+				ui.DynamicOn(landscape, func(bool) { a.padSidebarBar() })
 			}, func() {
 				ui.Dynamic(func() {
 					sig.sessionsRev.Get()
@@ -326,7 +330,13 @@ func (a *mobileApp) conversation(parent *mygo.Window, split bool) {
 					sig.detailRev.Get()
 					cur := a.session()
 					a.conversationHeader(cur.Title, a.conversationHeaderScope(cur),
-						func() { a.openDevice(parent) }, func() { a.openActivity(parent, cur.ID) })
+						func() {
+							if a.landscapePad() {
+								a.showPadDevice()
+							} else {
+								a.openDevice(parent)
+							}
+						}, func() { a.openActivity(parent, cur.ID) })
 				})
 			}
 			find := a.resolveConversationFind(parent, s, detail, false, func(ui.Modifiers, ui.Key) bool { return false })
@@ -356,7 +366,7 @@ func (a *mobileApp) conversationHeader(title, scope string, device, activity fun
 	root := a.splitRoot()
 	inspectorOpen := root.padInspectorOpen || a.currentSplitReview().state != nil
 	padTopBar("conversation-header", func() {
-		mobileHeaderButton("切换侧栏", panelSymbol, func() { a.callUIKit("toggleSidebar", nil, nil) })
+		root.padHeaderButton("切换侧栏", panelSymbol, func() { a.callUIKit("toggleSidebar", nil, nil) })
 		ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(8)).Children(func() {
 			oneLine(title, conversationTitle, p.ink).Key("conversation-title").Style(style.FontWeight(650), style.Grow(1), style.Shrink(1)).
 				ContentTransition(ui.ContentTransition{Animation: mobileTitleMotion})
@@ -383,12 +393,18 @@ func (a *mobileApp) conversationHeader(title, scope string, device, activity fun
 		})
 		if activity != nil {
 			sid := a.model.SessionID
+			if root.landscapePad() {
+				root.padHeaderButton("并排查看会话", padParallelSymbol, func() { a.openParallelPicker(root.detail, sid) })
+			}
 			activeWorks, pendingCount := a.sessionActivityCounts(sid)
 			inspSlot := ui.Box().Key("inspector-toggle-slot").Style(style.NoShrink(true))
 			inspSlot.Children(func() {
-				btn := mobileHeaderButton("切换检查器", filesSymbol, func() { root.togglePadInspector() }).
+				btn := root.padHeaderButton("切换检查器", filesSymbol, func() { root.togglePadInspector() }).
 					Key("inspector-toggle").AccessSelected(inspectorOpen)
 				if inspectorOpen {
+					if root.landscapePad() {
+						btn.Style(style.Radius(12))
+					}
 					btn.Style(style.Background(p.selected))
 				}
 				if pendingCount > 0 || activeWorks > 0 {
@@ -399,7 +415,7 @@ func (a *mobileApp) conversationHeader(title, scope string, device, activity fun
 					ui.Box().Key("inspector-badge").Style(style.Position(style.Absolute), style.Top(6), style.Right(6), style.Width(8), style.Height(8), style.Radius(4), style.Background(dotColor)).PassThrough(true)
 				}
 			})
-			mobileHeaderButton("会话活动", moreSymbol, activity).Key("session-activity")
+			root.padHeaderButton("会话活动", moreSymbol, activity).Key("session-activity")
 		}
 	})
 }
@@ -2902,6 +2918,10 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 }
 
 func (a *mobileApp) drawComposer(parent *mygo.Window, session domain.Session, editor *mobileDraftEditor, home, right bool) {
+	a.drawComposerWithHeader(parent, session, editor, home, right, nil)
+}
+
+func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.Session, editor *mobileDraftEditor, home, right bool, header func()) {
 	c := ui.Current()
 	sig := a.signals()
 	p := mobilePalette
@@ -3524,7 +3544,15 @@ func (a *mobileApp) drawComposer(parent *mygo.Window, session domain.Session, ed
 			g.ControlsY += growth
 			return g
 		})
-		surface.Style(style.Height(func() style.Length { return style.Px(layoutMemo.Get().Height) }))
+		body := surface
+		if header != nil {
+			surface.Style(style.Height(style.Auto))
+			surface.Children(func() {
+				header()
+				body = ui.Column().Style(style.Width(style.Fill), style.NoShrink(true))
+			})
+		}
+		body.Style(style.Height(func() style.Length { return style.Px(layoutMemo.Get().Height) }))
 		if !home {
 			ui.Watch(func() float32 {
 				send.frames.Get()
@@ -3563,7 +3591,7 @@ func (a *mobileApp) drawComposer(parent *mygo.Window, session domain.Session, ed
 				surface.Focus(ui.FocusOptions{PreventScroll: true})
 			}
 		})
-		surface.Children(func() {
+		body.Children(func() {
 			placeholder := "发消息…"
 			if home {
 				harness := "Agent"
