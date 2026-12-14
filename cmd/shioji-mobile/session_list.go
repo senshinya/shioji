@@ -992,26 +992,15 @@ func (a *mobileApp) sessionRow(store *ui.Store[sessionListItem], open func()) *s
 	button.Children(func() {
 		ui.Column().Style(style.Width(style.Percent(100)), style.Gap(3)).Children(func() {
 			ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
-				if landscape {
-					ui.Box().Style(style.Width(6), style.Height(6), style.NoShrink(true), style.Radius(3), style.Background(func() style.Color {
-						marker := store.Get().marker
-						if marker.active || marker.pending > 0 || marker.failed || marker.unread {
-							return marker.color
-						}
-						return p.secondary.Alpha(0)
-					})).PassThrough(true)
-				} else {
-					sessionRowMarker(store)
-				}
+				sessionRowMarker(store)
 				oneLineDyn(title, 15, p.ink).Style(style.Grow(1)).ContentTransition(ui.ContentTransition{Animation: mobileTitleMotion})
 				sessionRowTrailing(store)
 			})
 			ui.Show(func() bool { return store.Get().metadata != "" }, func() {
 				meta := oneLineDyn(func() string { return store.Get().metadata }, 11.5, p.secondary)
-				if landscape {
-					meta.Style(style.Margin(0, 0, 0, 16))
-				} else {
-					meta.Style(style.Font("monospace"), style.Margin(0, 0, 0, mobileSessionMarkerSlot+10))
+				meta.Style(style.Margin(0, 0, 0, mobileSessionMarkerSlot+10))
+				if !landscape {
+					meta.Style(style.Font("monospace"))
 				}
 			})
 		})

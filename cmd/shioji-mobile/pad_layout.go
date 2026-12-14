@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"path"
 	"runtime"
@@ -258,19 +259,27 @@ func (a *mobileApp) padSidebarBar() {
 	a.drawPadSidebarBar(false, ui.Current().Zoom())
 }
 
+func padRouteIndex(route string) int {
+	switch route {
+	case padRouteDevices:
+		return 1
+	case padRouteSettings:
+		return 2
+	default:
+		return 0
+	}
+}
+
 func (a *mobileApp) drawPadSidebarBar(floating bool, zoom float32) {
 	p := mobilePalette
 	root := a.splitRoot()
 	sig := root.signals()
 	selected := ui.NewMemo(func() int {
 		sig.padLayoutRev.Get()
-		if root.padSettingsPage != nil || sig.padRoute.Get() == padRouteSettings {
+		if root.padSettingsPage != nil {
 			return 2
 		}
-		if sig.padRoute.Get() == padRouteDevices {
-			return 1
-		}
-		return 0
+		return padRouteIndex(sig.padRoute.Get())
 	})
 	noDevice := func() bool {
 		sig.devicesRev.Get()
@@ -387,18 +396,9 @@ func (a *mobileApp) padDetailView() {
 	})
 	c.Root().Style(s.Background(p.canvas))
 
-	// Use the safe-area content box as the containing block for both sliding
-	// pages. Android keeps the full surface behind the expanded sidebar.
-	ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
-		ui.DynamicOn(sig.padRoute.Get, func(route string) {
-			offset := float32(-100)
-			if route != padRouteSessions {
-				offset = 100
-			}
-			ui.Column().Key("pad-route:"+route).Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill),
-				s.Background(p.canvas), mobileHorizontalStyle(offset)).Children(func() {
-				root.padRouteContent(size, route)
-			})
+	ui.DynamicOn(sig.padRoute.Get, func(route string) {
+		ui.Column().Key("pad-route:"+route).Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
+			root.padRouteContent(size, route)
 		})
 	})
 }
@@ -982,18 +982,42 @@ const padDockClearance = 84
 
 func (root *mobileApp) landscapeSidebar() {
 	sig := root.signals()
-	// Keep the session list mounted so its scroll position survives tab switches.
-	hidden := func() bool { return sig.padRoute.Get() != padRouteSessions }
-	ui.Column().Key("pad-session-sidebar").Style(s.Width(s.Fill), s.Height(s.Fill)).Hidden(hidden).IgnoreInput(hidden).AccessHidden(hidden).Children(root.sessionList)
-	ui.DynamicOn(sig.padRoute.Get, func(route string) {
-		switch route {
-		case padRouteDevices:
-			padTopBar("pad-devices-header", func() {
-				oneLine("设备", 20, mobilePalette.ink).Style(s.FontWeight(650), s.Grow(1))
+	ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
+		for index, route := range []string{padRouteSessions, padRouteDevices, padRouteSettings} {
+			target := func() float32 {
+				return 100 * float32(cmp.Compare(index, padRouteIndex(sig.padRoute.Get())))
+			}
+			offset := ui.NewAnimated(ui.Untrack(target), ui.Animation{Duration: mobileTabDuration, Ease: ui.EaseOut})
+			ui.Watch(target, func(next, prev float32) {
+				// Skip the middle page when jumping directly between the outer tabs.
+				if next != 0 && prev != 0 {
+					offset.Jump(next)
+				} else {
+					offset.Set(next)
+				}
 			})
-			root.padDeviceSidebar(true)
-		case padRouteSettings:
-			root.padSettingsSidebar(true)
+			inactive := func() bool { return sig.padRoute.Get() != route }
+			hidden := func() bool { return inactive() && offset.Settled() }
+			page := ui.Column().Key("pad-sidebar:"+route).Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill),
+				ui.LivePose(func() s.Transform { return s.Transform{XPercent: offset.Get()} }),
+			).Hidden(hidden).IgnoreInput(inactive).AccessHidden(inactive)
+			page.Children(func() {
+				// Keep the list mounted to preserve the reading position.
+				if route == padRouteSessions {
+					root.sessionList()
+					return
+				}
+				ui.Show(func() bool { return !hidden() }, func() {
+					if route == padRouteSettings {
+						root.padSettingsSidebar(true)
+						return
+					}
+					padTopBar("pad-devices-header", func() {
+						oneLine("设备", 20, mobilePalette.ink).Style(s.FontWeight(650), s.Grow(1))
+					})
+					root.padDeviceSidebar(true)
+				})
+			})
 		}
 	})
 }

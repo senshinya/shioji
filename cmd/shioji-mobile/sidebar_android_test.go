@@ -107,3 +107,96 @@ func TestAndroidLandscapePadDockFollowsInlineRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestLandscapePadTabMotion(t *testing.T) {
+	for _, pane := range []string{"sidebar", "detail"} {
+		t.Run(pane, func(t *testing.T) {
+			a := &mobileApp{mobileShared: newMobileShared(), model: app.NewModel()}
+			a.preview, a.wide, a.padLandscape = true, true, true
+			a.padSelectedDeviceID = padDeviceTailnet
+			a.Sync()
+			view, label := a.landscapeSidebar, "设备"
+			if pane == "detail" {
+				view, label = a.padDetailView, "切换侧栏"
+			}
+			tt := ui.NewTester(view, 320, 640)
+			defer tt.Close()
+			tt.Advance(mobileTabDuration)
+			a.signals().padRoute.Set(padRouteDevices)
+			tt.Advance(64 * time.Millisecond)
+			mid, visible := tt.Find(label)
+			tt.Advance(mobileTabDuration)
+			end, ok := tt.Find(label)
+			if !visible || !ok {
+				t.Fatalf("missing %s: %v", label, tt.Texts())
+			}
+			if pane == "sidebar" && !(mid.X > end.X && mid.X < 320) {
+				t.Fatalf("sidebar should slide in: %+v → %+v", mid, end)
+			}
+			if pane == "detail" && mid.X != end.X {
+				t.Fatalf("detail header moved: %+v → %+v", mid, end)
+			}
+		})
+	}
+}
+
+func TestLandscapePadIdleSessionShowsHarnessIcon(t *testing.T) {
+	a := &mobileApp{mobileShared: newMobileShared(), model: app.NewModel()}
+	a.wide, a.padLandscape = true, true
+	tt := ui.NewTester(func() {
+		a.sessionRow(ui.NewStore(sessionListItem{
+			key: "example", title: "检查会话", wide: true,
+			marker: sessionListMarker{token: "openai"},
+		}), func() {})
+	}, 280, 60)
+	defer tt.Close()
+	tt.Advance(mobileTabDuration)
+	img := tt.Image()
+	// The 20 DIP marker slot starts after the 10 DIP row inset.
+	ink := 0
+	for y := 14; y < 34; y++ {
+		for x := 10; x < 30; x++ {
+			if img.RGBAAt(x, y) != img.RGBAAt(8, y) {
+				ink++
+			}
+		}
+	}
+	if ink < 40 {
+		t.Fatalf("missing idle session icon: %d ink pixels", ink)
+	}
+}
+
+func TestLandscapePadSidebarReversalAndReducedMotion(t *testing.T) {
+	a := &mobileApp{mobileShared: newMobileShared(), model: app.NewModel()}
+	a.preview, a.wide, a.padLandscape = true, true, true
+	a.Sync()
+	tt := ui.NewTester(a.landscapeSidebar, 280, 640)
+	defer tt.Close()
+	tt.Advance(mobileTabDuration)
+	route := a.signals().padRoute
+	start, ok := tt.Find("搜索会话")
+	if !ok {
+		t.Fatal("missing session search")
+	}
+	route.Set(padRouteSettings)
+	tt.Advance(64 * time.Millisecond)
+	mid, ok := tt.Find("搜索会话")
+	if !ok || mid.X >= start.X || tt.HasText("搜索设备") {
+		t.Fatalf("direct jump to settings should slide sessions out and skip devices: %+v %v", mid, tt.Texts())
+	}
+	route.Set(padRouteSessions)
+	tt.Render()
+	if r, ok := tt.Find("搜索会话"); !ok || math.Abs(float64(r.X-mid.X)) > 1 {
+		t.Fatalf("reversal jumped: %+v → %+v", mid, r)
+	}
+	tt.Advance(mobileTabDuration)
+	if r, ok := tt.Find("搜索会话"); !ok || r.X != start.X || tt.HasText("搜索设置") {
+		t.Fatalf("session list didn't return: %+v %v", r, tt.Texts())
+	}
+	tt.SetReduceMotion(true)
+	route.Set(padRouteDevices)
+	tt.Frame()
+	if !tt.HasText("搜索设备") || tt.HasText("搜索会话") {
+		t.Fatalf("reduced motion should swap immediately: %v", tt.Texts())
+	}
+}

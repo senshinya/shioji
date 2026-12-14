@@ -67,6 +67,16 @@ object Navigation {
         var barAtRoot = ""
         var consumesInsets = false
         var splitRoot = false
+
+        override fun gatherTransparentRegion(region: android.graphics.Region?): Boolean {
+            val result = super.gatherTransparentRegion(region)
+            // The full-height detail surface would punch through the incoming
+            // native toolbar. Use actual window alpha while the pages overlap.
+            if (this === secondary && childCount > 1 && getChildAt(childCount - 2).isShown) {
+                region?.setEmpty()
+            }
+            return result
+        }
     }
 
     /** A bar of tabs, a stack in each. */
@@ -304,8 +314,12 @@ object Navigation {
         if (s.splitRoot && below === s.pages.first()) return
         if (animated && !reduceMotion && s.width > 0) {
             p.view.translationX = s.width.toFloat()
-            p.view.animate().translationX(0f).setDuration(250).withEndAction { below?.view?.visibility = View.INVISIBLE }.start()
-            below?.view?.animate()?.translationX(-s.width * 0.25f)?.setDuration(250)?.start()
+            p.view.animate().translationX(0f).setDuration(250).withEndAction {
+                below?.view?.visibility = View.INVISIBLE
+                s.requestTransparentRegion(p.view)
+            }.start()
+            // A translated detail SurfaceView extends over the sidebar.
+            if (s !== secondary) below?.view?.animate()?.translationX(-s.width * 0.25f)?.setDuration(250)?.start()
         } else {
             below?.view?.visibility = View.INVISIBLE
         }
@@ -322,17 +336,25 @@ object Navigation {
         val gone = s.pages.subList(i, s.pages.size).toList()
         s.pages.subList(i, s.pages.size).clear()
         val below = s.pages.lastOrNull()
+        below?.view?.animate()?.cancel()
         below?.view?.visibility = View.VISIBLE
         below?.view?.translationX = 0f
         below?.window?.let { tint(it) }
         s.tabs?.let { updateTabsVisibility(it) }
         for ((k, p) in gone.withIndex()) {
+            // A quick return must cancel the push's pending hide action.
+            p.view.animate().cancel()
             stacks.remove(p.window.id)
             val last = k == gone.size - 1
             if (animated && !reduceMotion && last && s.width > 0) {
-                below?.view?.translationX = -s.width * 0.25f
-                below?.view?.animate()?.translationX(0f)?.setDuration(220)?.start()
-                p.view.animate().translationX(s.width.toFloat()).setDuration(220).withEndAction { s.removeView(p.view) }.start()
+                if (s !== secondary) {
+                    below?.view?.translationX = -s.width * 0.25f
+                    below?.view?.animate()?.translationX(0f)?.setDuration(220)?.start()
+                }
+                p.view.animate().translationX(s.width.toFloat()).setDuration(220).withEndAction {
+                    s.removeView(p.view)
+                    below?.let { s.requestTransparentRegion(it.view) }
+                }.start()
             } else {
                 s.removeView(p.view)
             }

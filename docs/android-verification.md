@@ -82,3 +82,10 @@ OPD2515，Android 17（API 37），ColorOS 17，1680 × 2520 px，420 dpi。普�
 在 280 dp 侧栏上，`TestAndroidPadSidebarTabTargets` 覆盖界面缩放 75%、100%、150% 及会话 → 设备 → 设置 → 设备。检查三项与独立新建会话按钮各自至少 48 dp，选中项获得附加文字空间，点击区不重叠。原生截图另行检查图标、文字和选中态。Android 的 Compact 与 Medium 使用原生标签，Expanded 与 iPad 共用 Go 侧栏。
 
 2026-12-13 在 OPPO Pad Mini 上安装并核对 APK，实测侧栏展开、收起、切换设备和会话、打开及关闭设置。用 Android 模拟器核对手机底栏和中等宽度导航栏。在 iOS 27.2 的 iPhone 16 Pro、iPad Pro 13 英寸模拟器运行 `TabSelectionUITests`，检查三个入口的无障碍名称与切换截图。平板设置弹窗会遮住部分侧栏。真机录屏和各端截图在本机 `build/mobile/navigation-verification/`。
+
+### OPPO Pad Mini 横屏回归（2026-12-14）
+
+在 OPD2515 横屏 960 × 640 dp 上，用独立包 `ai.shioji.mobile.oppopreview` 和 `--preview-session` 离线示例对比 0.24.0（`bb718b64`）与本地修改版。真机使用深色模式，另在 Android 平板模拟器核对浅色模式。
+
+- 依次切换会话、设备、设置、会话。逐帧检查左栏按标签方向移动，右侧标题直接就位。进行中和已完成会话均有 Agent 图标。自动回归覆盖 `TestLandscapePadTabMotion`、`TestLandscapePadSidebarReversalAndReducedMotion` 和 `TestLandscapePadIdleSessionShowsHarnessIcon`。
+- 从设备左栏连续打开 Tailnet、定时任务、端口转发，再用返回箭头回到设备详情。核对每页的原生标题和返回箭头。需查看实际截图，旧版标题即使在无障碍树里存在，也可能被上一页全高 SurfaceView 遗留的透明区域遮住。

@@ -375,7 +375,10 @@ following 1.0-specific adjustments are carried:
   the larger bottom inset. Sheets observe their own window. The shell
   consumes side bars and opaque navigation buttons outside the content.
 - Navigation can mount a second stack, restore toolbar items created before
-  a push, and hand tab layout and shortcuts to a native plugin. The default
+  a push, and hand tab layout and shortcuts to a native plugin. During detail
+  transitions the underlying surface stays clear of the sidebar. Recompute
+  the transparent region after transitions so a full-height surface cannot
+  obscure the next page's native toolbar. The default
   Material theme does not sample wallpaper colors.
 - Paint takes language and OpenType settings through the generated mobile
   protocol. DrawText at scale zero reads baseline-relative ink bounds.
