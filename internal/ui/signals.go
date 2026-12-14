@@ -1015,6 +1015,9 @@ func (v *View) syncBody(s *viewSignals) {
 				}
 			}
 		drainedUpdates:
+			// Publish the confirmed archive and retire its pending state in
+			// the same sidebar revision, before computing the catalog hash.
+			v.syncArchiveChanges()
 			v.syncSessionStops()
 			if v.parent == nil {
 				v.readVisibleCompletedReplies()

@@ -178,20 +178,20 @@ func (v *View) selectAdjacentAfterArchive(archivedSessionID string) {
 	if idx >= 0 {
 		for i := idx + 1; i < len(order); i++ {
 			if isAvailable(order[i]) {
-				root.navigateSession(order[i].SessionID, order[i].WorkspaceID)
+				root.navigateDuringSidebarMotion(order[i].SessionID, order[i].WorkspaceID)
 				return
 			}
 		}
 		for i := idx - 1; i >= 0; i-- {
 			if isAvailable(order[i]) {
-				root.navigateSession(order[i].SessionID, order[i].WorkspaceID)
+				root.navigateDuringSidebarMotion(order[i].SessionID, order[i].WorkspaceID)
 				return
 			}
 		}
 	} else {
 		for _, loc := range order {
 			if isAvailable(loc) {
-				root.navigateSession(loc.SessionID, loc.WorkspaceID)
+				root.navigateDuringSidebarMotion(loc.SessionID, loc.WorkspaceID)
 				return
 			}
 		}

@@ -284,8 +284,8 @@ func (s *sessionLoading) finish() {
 	s.skeleton, s.progress, s.body = 0, 0, 0
 }
 
-// Opening a completed reply can coincide with a worker history read. Keep
-// the expensive first layout of a long reply out of the sidebar reorder.
+// Keep the first layout of a long reply out of sidebar reorders and archive
+// collapses, whether the history is cached or arrives during the animation.
 // The read, acknowledgement, selection and composer proceed immediately.
 func (v *View) waitingForSidebar(id string) bool {
 	g := &v.splitRoot().navigationGeometry

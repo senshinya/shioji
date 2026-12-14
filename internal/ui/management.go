@@ -53,7 +53,7 @@ type navVisibility struct {
 }
 
 func (s *navVisibility) value(now time.Time) float32 {
-	p := min(1, float32(now.Sub(s.Started))/float32(180*time.Millisecond))
+	p := min(1, float32(now.Sub(s.Started))/float32(navigationMoveDuration))
 	// Keep the departing title readable while its row starts closing.
 	if s.To < s.From {
 		return s.From + (s.To-s.From)*n.EaseInOut(p)

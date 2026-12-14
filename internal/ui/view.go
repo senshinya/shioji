@@ -492,7 +492,6 @@ func (v *View) reconcileShellState(c *n.Context) {
 	v.syncDeviceConnectionSave()
 	v.syncWorkspaceCreation()
 	m.RefreshDevices()
-	v.syncArchiveChanges()
 	v.syncSessionStops()
 	m.SyncHistoryEdits()
 	v.syncHistoryExit()

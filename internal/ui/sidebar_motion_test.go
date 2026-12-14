@@ -222,3 +222,90 @@ func TestSidebarCompletionHistoryDoesNotWaitForOtherReorders(t *testing.T) {
 		})
 	}
 }
+
+func TestSidebarArchiveKeepsLongHistoryOffCollapseFrames(t *testing.T) {
+	for _, mode := range []string{"cached", "arriving", "short", "reduced", "background"} {
+		t.Run(mode, func(t *testing.T) {
+			m := mygo1BudgetModel(100)
+			m.WorkerMinor = 40
+			next := m.Snapshot.Sessions[1]
+			const end = "相邻会话末尾"
+			body := end
+			if mode != "short" {
+				body = strings.Repeat("## 进度\n\n一段较长的 **Markdown** 正文。\n\n", 40) + end
+			}
+			detail := domain.SessionDetail{Session: next, HistoryLoaded: true,
+				Items: []domain.Item{{ID: "reply", Kind: "assistant", Final: true, Text: body}}}
+			if mode != "arriving" {
+				m.Details[next.ID] = detail
+			}
+			if mode == "background" {
+				m.SessionID = next.ID
+			}
+			v := New(m, app.NewController(""), "")
+			ui := n.NewTester(v.View, 1280, 800)
+			t.Cleanup(ui.Close)
+			ui.SetPreferences(n.Preferences{ReduceMotion: mode == "reduced"})
+			v.Sync()
+			ui.Advance(time.Second)
+			y := func() float32 {
+				t.Helper()
+				row, ok := ui.Find(next.Title)
+				if !ok {
+					t.Fatal("missing adjacent session")
+				}
+				return row.Y
+			}
+			before := y()
+			if err := ui.RightClick("Session 00"); err != nil {
+				t.Fatal(err)
+			}
+			feedbackClick(t, ui, "归档会话")
+			job := feedbackJob(t, v, "session.archive")
+			if m.SessionID != next.ID {
+				t.Fatal("selection waited for the archive")
+			}
+			if mode == "short" || mode == "reduced" || mode == "background" {
+				if !ui.HasText(end) {
+					t.Fatal("unnecessarily hid adjacent history")
+				}
+				return
+			}
+			start := ui.Now()
+			for frame := 0; frame <= 12; frame++ {
+				if frame == 3 {
+					rev := v.signals().sidebarRev.Peek()
+					m.Snapshot.Sessions[0].Archived = true
+					m.Details[next.ID] = detail
+					job.Apply(m, nil, nil)
+					v.Sync()
+					ui.Render()
+					if delta := v.signals().sidebarRev.Peek() - rev; delta != 1 {
+						t.Fatalf("one archive receipt caused %d sidebar refreshes", delta)
+					}
+				}
+				progress := min(1, float32(ui.Now().Sub(start))/float32(navigationMoveDuration))
+				want := before - 32*n.EaseInOut(progress)
+				if got := y(); math.Abs(float64(got-want)) > .1 {
+					t.Fatalf("frame %d: adjacent row reached %.2f, want %.2f", frame, got, want)
+				}
+				if frame >= 3 || mode == "cached" {
+					if ui.HasText(end) {
+						t.Fatalf("frame %d mounted long history during archive", frame)
+					}
+					if _, ok := ui.Find("会话正文加载骨架"); !ok {
+						t.Fatalf("frame %d lost the placeholder", frame)
+					}
+					// A cold read begins its normal composer fade at zero opacity.
+					if (mode == "cached" || frame > 3) && v.loadingBlocksComposer() {
+						t.Fatalf("frame %d blocked input", frame)
+					}
+				}
+				ui.Frame()
+			}
+			if !ui.HasText(end) || !v.lists[next.ID].AtEnd() {
+				t.Fatal("adjacent session did not open at the latest reply after collapse")
+			}
+		})
+	}
+}

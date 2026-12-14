@@ -874,14 +874,6 @@ func (v *View) sidebar(t *n.Theme, widthFn func() float32, dragWidthSig *n.Signa
 			navMotionLoop := n.OnFrame(func(f n.Frame) bool {
 				v.frameTime = f.Now
 				moving := v.advanceNavigationMotion(f.Now)
-				if id := opening.Peek(); id != "" && (!moving || !f.Now.Before(g.openingUntil)) {
-					// Present the final sidebar frame before mounting the reply.
-					c.Post(func() {
-						if opening.Peek() == id {
-							opening.Set("")
-						}
-					})
-				}
 				if revealing {
 					revealing = v.updateNavigationReveals(visible, f.Now)
 					if !revealing {
@@ -889,6 +881,14 @@ func (v *View) sidebar(t *n.Theme, widthFn func() float32, dragWidthSig *n.Signa
 						// or invalidating every sidebar binding on each tick.
 						v.bump(sig.sidebarRev)
 					}
+				}
+				if id := opening.Peek(); id != "" && (!moving && !revealing || !f.Now.Before(g.openingUntil)) {
+					// Present the final sidebar frame before mounting the reply.
+					c.Post(func() {
+						if opening.Peek() == id {
+							opening.Set("")
+						}
+					})
 				}
 				v.bump(navMotionTick)
 				return revealing || moving
@@ -1741,15 +1741,24 @@ func (v *View) navigationSessionRow(t *n.Theme, r navigationRow) {
 				return
 			}
 		}
-		g := &v.navigationGeometry
-		if g.opening != nil && rowSig.unread.Peek() && !r.pinned && !v.reduceMotion && s.ID != v.focusedSessionID() {
-			// Another session changing groups must not keep extending the wait.
-			g.openingUntil = c.Now().Add(navigationMoveDuration)
-			g.opening.Set(s.ID)
-			g.startMotion()
+		if rowSig.unread.Peek() && !r.pinned {
+			v.navigateDuringSidebarMotion(s.ID, s.WorkspaceID)
+			return
 		}
 		v.navigateSession(s.ID, s.WorkspaceID)
 	})
+}
+
+// Selection and history reads start immediately. Bound the layout handoff to
+// this reorder or collapse even if other sessions move in the meantime.
+func (v *View) navigateDuringSidebarMotion(id, workspace string) {
+	g := &v.navigationGeometry
+	if g.opening != nil && !v.reduceMotion && id != v.Model.SessionID && id != v.Model.SecondarySessionID {
+		g.openingUntil = v.uiContext().Now().Add(navigationMoveDuration)
+		g.opening.Set(id)
+		g.startMotion()
+	}
+	v.navigateSession(id, workspace)
 }
 
 func sessionNavigationDescription(s domain.Session, pending int, selected, finishing bool, stopLabel string) string {
