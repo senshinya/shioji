@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-14
+
+[源码](https://github.com/senshinya/shioji/tree/v0.23.0) · [与上一正式版 v0.22.4 比较](https://github.com/senshinya/shioji/compare/v0.22.4...v0.23.0)
+
+### Added
+
+- GitHub Release 新增正式签名的 Android APK 和 SHA-256 校验文件。Android 手机和平板共用一个安装包，支持 Android 11 及以上的 arm64-v8a 设备。
+
+### Changed
+
+- iPad 和 Android 平板横屏时，左侧切换会话、设备或设置，右侧同步显示对话、设备详情或设置内容。设置直接在右栏打开，切换分类时侧栏保持可见。
+- 调整横屏平板的顶部留白、侧栏宽度和底部控件间距，小屏平板也能留出更多对话空间。底部切换栏仅为选中项显示文字。
+
+### Fixed
+
+- 修复 macOS 已下载更新等待重启时，无法继续检查较新版本的问题。
+- 改善 macOS 折叠工具组、归档长会话时的流畅度，减少打开缓存会话时的滚动回弹。修复工具执行期间思考状态和耗时显示位置跳动的问题。
+- 修复移动端恢复会话时重连提示闪烁，以及远程 Artideck 卡片未及时刷新或显示空白预览的问题。
+
+GitHub Release 提供已签名并公证的 Apple Silicon macOS 安装包。已安装用户可在 Shioji 菜单或「设置 → 关于」检查更新。Android 用户可直接下载 APK。此前使用调试签名安装的版本无法直接覆盖升级，卸载会清除本地数据，请先备份。iPhone 和 iPad 通过 TestFlight 内部测试分发，构建号为 97。本版无需更新执行服务，沿用协议 2.75 和 schema 19。
+
 ## [0.22.4] - 2026-12-14
 
 [源码](https://github.com/senshinya/shioji/tree/v0.22.4) · [与上一正式版 v0.22.3 比较](https://github.com/senshinya/shioji/compare/v0.22.3...v0.22.4)
