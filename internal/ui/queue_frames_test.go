@@ -95,3 +95,58 @@ func TestQueueDisclosureReusesRows(t *testing.T) {
 		}
 	}
 }
+
+func TestImmediateQueueSendKeepsComposerAnchoredAfterHomeSend(t *testing.T) {
+	for _, count := range []int{1, 2} {
+		t.Run(fmt.Sprintf("queued=%d", count), func(t *testing.T) {
+			v, ui, first := sendFixture(t, true)
+			defer ui.Close()
+			v.Model.WorkerMinor = 2
+			sid := acceptSend(t, v, first, true)
+			ui.Advance(time.Second)
+
+			// Keep the composer that descended from Home mounted for the next send.
+			d := v.Model.Details[sid]
+			d.Turns = []domain.Turn{{ID: "active", Status: domain.ExecutionRunning}}
+			d.Queue = domain.QueueState{SessionID: sid, Revision: 1, Items: []domain.QueueItem{
+				{ID: "one", Input: domain.Submission{OperationID: "dispatch-one", Text: "先发这条"}},
+				{ID: "two", Input: domain.Submission{OperationID: "dispatch-two", Text: "继续排队"}},
+			}[:count]}
+			v.Model.Details[sid] = d
+			v.Model.QueueExpanded[sid] = true
+			v.Sync()
+			ui.Advance(time.Second)
+
+			editor, _ := ui.Find("消息编辑器")
+			input, _ := ui.Find("消息输入")
+			feedbackClick(t, ui, "立即发送待发消息 1")
+			job := feedbackJob(t, v, "queue.send")
+			var maxShift float64
+			for frame := range 60 {
+				if frame == 5 {
+					in := d.Queue.Items[0].Input
+					d.Items = append(d.Items, domain.Item{ID: "input:" + in.OperationID, Kind: "user", TurnID: "active", Text: in.Text, Status: "sent", Final: true})
+					v.Model.Details[sid] = d
+					d.Queue.Items = d.Queue.Items[1:]
+					d.Queue.Revision++
+					body, _ := json.Marshal(d.Queue)
+					job.Apply(v.Model, body, nil)
+					v.Sync()
+				}
+				ui.Frame()
+				box, visible := ui.Find("消息编辑器")
+				field, shown := ui.Find("消息输入")
+				if !visible || !shown {
+					t.Fatalf("frame %d: composer disappeared", frame)
+				}
+				maxShift = max(maxShift, math.Abs(float64(box.Y-editor.Y)), math.Abs(float64(field.Y-input.Y)))
+			}
+			if maxShift > .5 {
+				t.Errorf("immediate dispatch moved the composer by %.1f DIP", maxShift)
+			}
+			if ui.HasText(fmt.Sprintf("待发送 %d", count)) || !ui.HasText("先发这条") {
+				t.Fatal("queued message did not enter the conversation")
+			}
+		})
+	}
+}

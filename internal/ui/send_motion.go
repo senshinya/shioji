@@ -293,6 +293,13 @@ func (v *View) composerSendTransition(composer n.Element, home bool) {
 		tr.Match = composerSendMatch{sm.input}
 	}
 	composer.Style(n.Animate(tr))
+	// The stack stays mounted after the send. Once it lands, let the queue
+	// and editor own their heights without a second, lagging resize.
+	n.Watch(composer.Transitioning().Get, func(moving, wasMoving bool) {
+		if wasMoving && !moving {
+			composer.Style(n.Animate(nil))
+		}
+	})
 }
 
 // The new session's navigation context may arrive after its first message.
