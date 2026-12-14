@@ -29,8 +29,6 @@ type replyStream struct {
 	stopping     bool
 	questions    conversationui.InlineQuestions
 	mounts       int
-	mountedOnce  bool
-	seen         uint64
 	presentedLen int
 	seenCards    map[string]bool
 }
@@ -63,17 +61,41 @@ func (s *replyStream) fresh() bool         { return s.phase == replyFresh || s.p
 func (s *replyStream) mount()              { s.phase = replyPhaseFor(s.live(), false) }
 func (s *replyStream) replace(prefix bool) { s.phase = replyPhaseFor(prefix, s.fresh()) }
 
-func (s *replyStream) mountMarkdown(frame uint64) {
-	s.mount()
-	s.seen, s.mountedOnce = frame, true
+// Only a mounted reveal can delay sidebar completion. A virtual row may
+// disappear before it settles, and either pane can own the last reveal.
+func (v *View) watchReplyReveal(stream *replyStream, settled func() bool) {
+	if stream == nil {
+		return
+	}
+	sid := v.Model.SessionID
+	root := v.splitRoot()
+	publish := func() {
+		root.sessionRowSig(sid).animating.Set(root.sessionOutputAnimating(sid))
+	}
+
 	// DynamicOn builds the replacement before disposing the old row.
-	s.mounts++
+	stream.mounts++
 	n.OnCleanup(func() {
-		s.mounts--
-		if s.mounts == 0 {
-			s.continuation = markdown.RevealContinuation{}
-			s.revealing = false
+		stream.mounts--
+		if stream.mounts == 0 {
+			stream.continuation = markdown.RevealContinuation{}
+			if stream.revealing {
+				stream.revealing = false
+				publish()
+			}
 		}
+	})
+	first := true
+	n.Watch(settled, func(done, _ bool) {
+		wasRevealing := stream.revealing
+		stream.revealing = !done
+		if wasRevealing || !done {
+			publish()
+		}
+		if done && !first {
+			v.bump(v.transcriptRev(sid))
+		}
+		first = false
 	})
 }
 
@@ -162,8 +184,7 @@ func (v *View) syncReplyStreams(detail domain.SessionDetail) {
 			}
 			continue
 		}
-		// An unmounted virtual row has no animation to wait for.
-		if (stream.mountedOnce && stream.mounts == 0) || v.reduceMotion {
+		if v.reduceMotion {
 			stream.revealing = false
 		}
 	}
@@ -233,7 +254,9 @@ func (v *View) syncReplyStreams(detail domain.SessionDetail) {
 		} else if stream.text != item.Text {
 			stream.replace(strings.HasPrefix(item.Text, stream.text))
 			stream.text, stream.changedAt = item.Text, v.frameTime
-			stream.revealing = stream.live() && !v.reduceMotion && item.Text != ""
+			if stream.mounts == 0 {
+				stream.revealing = stream.live() && !v.reduceMotion && item.Text != ""
+			}
 		}
 		if item.Kind == "assistant" {
 			stream.questions.Observe(len(item.Questions) > 0, !reset && !v.reduceMotion && m.Connected && (stream.mounts > 0 || stream.fresh()))
@@ -259,7 +282,7 @@ func (v *View) requestSourceLabel(t *n.Theme, label string, stream *replyStream)
 		options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 	}
 	if stream != nil {
-		stream.mountMarkdown(v.replyFrame)
+		stream.mount()
 	}
 	var literal strings.Builder
 	for _, ch := range label {
@@ -268,7 +291,6 @@ func (v *View) requestSourceLabel(t *n.Theme, label string, stream *replyStream)
 		}
 		literal.WriteRune(ch)
 	}
-	sid := v.Model.SessionID
 	root.Children(func() {
 		var md *markdown.ViewElement
 		if fresh {
@@ -277,19 +299,7 @@ func (v *View) requestSourceLabel(t *n.Theme, label string, stream *replyStream)
 			md = markdown.View(literal.String(), &options)
 		}
 		md.Key("text")
-		if stream != nil {
-			stream.revealing = !md.Revealed().Peek()
-			n.Watch(md.Revealed().Get, func(revealed, _ bool) {
-				if stream.revealing != !revealed {
-					stream.revealing = !revealed
-					v.sessionRowSig(sid).animating.Set(v.sessionOutputAnimating(sid))
-					v.bump(v.signals().sidebarRev)
-					if revealed {
-						v.bump(v.transcriptRev(sid))
-					}
-				}
-			})
-		}
+		v.watchReplyReveal(stream, md.Revealed().Get)
 	})
 }
 
@@ -324,12 +334,9 @@ func (v *View) assistantReply(item domain.Item) {
 	// Receive all deltas normally, but let the preceding receipt finish its
 	// entrance before mounting Markdown and starting its own reveal clock.
 	if stream != nil && stream.live() && !v.reduceMotion && c.Now().Before(stream.revealAfter) {
-		stream.seen, stream.revealing = v.replyFrame, true
 		readySig := n.NewSignal(false)
-		cancel := c.After(stream.revealAfter.Sub(c.Now()), func() {
-			readySig.Set(true)
-			v.bump(v.transcriptRev(sid))
-		})
+		v.watchReplyReveal(stream, readySig.Get)
+		cancel := c.After(stream.revealAfter.Sub(c.Now()), func() { readySig.Set(true) })
 		n.OnCleanup(cancel)
 		root.Children(func() {
 			n.Show(readySig.Get, func() {
@@ -359,7 +366,7 @@ func (v *View) assistantReply(item domain.Item) {
 				initialShown = len(item.Text)
 			}
 		}
-		stream.mountMarkdown(v.replyFrame)
+		stream.mount()
 	}
 	opts := cloneMarkdownOptions(&v.md)
 	opts.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true, InitialShown: initialShown}
@@ -453,22 +460,6 @@ func (v *View) assistantReply(item domain.Item) {
 		}
 		return nil
 	}
-	watchRevealed := func(md *markdown.ViewElement) {
-		if stream == nil || md == nil {
-			return
-		}
-		stream.revealing = !md.Revealed().Peek()
-		n.Watch(md.Revealed().Get, func(revealed, _ bool) {
-			if stream.revealing != !revealed {
-				stream.revealing = !revealed
-				v.sessionRowSig(sid).animating.Set(v.sessionOutputAnimating(sid))
-				v.bump(v.signals().sidebarRev)
-				if revealed {
-					v.bump(v.transcriptRev(sid))
-				}
-			}
-		})
-	}
 	replySizeFn := func() float32 { return float32(v.signals().appearanceSig.Get().ReplySize) }
 	var childDelta float32
 	ch = conversationui.AnimatedContentHeightWith(root, func() bool { return true }, true, animFn, func() {
@@ -508,7 +499,7 @@ func (v *View) assistantReply(item domain.Item) {
 							var md *markdown.ViewElement
 							if isLastBlock {
 								md = markdown.Stream(blkText, item.Final, &segMD)
-								watchRevealed(md)
+								v.watchReplyReveal(stream, md.Revealed().Get)
 							} else {
 								md = markdown.View(blkText, &segMD)
 							}
@@ -547,10 +538,8 @@ func (v *View) assistantReply(item domain.Item) {
 						md = markdown.Stream(text, item.Final, &opts)
 					}
 					md.Key("body:0").Style(style.Width(style.Fill), style.FontSize(replySizeFn), style.Opacity(opacitySig.Get))
-					watchRevealed(md)
+					v.watchReplyReveal(stream, md.Revealed().Get)
 				})
-			} else if stream != nil {
-				stream.revealing = false
 			}
 			if len(item.Parts) > 0 {
 				n.Column().Key("assistant-parts").Style(style.Width(style.Fill), style.Gap(6), style.Padding(6, 0, 0, 0)).Children(func() {
@@ -626,7 +615,7 @@ func (v *View) visibleOutputAnimating() bool {
 		return false
 	}
 	for _, stream := range v.replyStreams {
-		if stream.revealing {
+		if stream.mounts > 0 && stream.revealing {
 			return true
 		}
 	}

@@ -547,7 +547,7 @@ func (v *View) navigationRows() []navigationRow {
 			updatedAt := m.SessionUpdatedAt(s)
 			stopping := v.sessionStopInFlight(s.ID)
 			status := s.Status
-			finishing := status == domain.ExecutionCompleted && v.sessionOutputAnimating(s.ID)
+			finishing := status == domain.ExecutionCompleted && v.sessionRowSig(s.ID).animating.Get()
 			pCount := v.pendingCount(s.ID)
 			unread := m.SessionHasUnreadCompletion(s)
 			if exit, ok := v.navigationGeometry.archiveExits[ref]; ok {
@@ -1442,8 +1442,7 @@ func (v *View) navigationSessionRow(t *n.Theme, r navigationRow) {
 			pending = 1
 		}
 		stopping := v.sessionStopInFlight(s.ID)
-		_ = rowSig.animating.Get()
-		finishing := status == domain.ExecutionCompleted && v.sessionOutputAnimating(s.ID)
+		finishing := status == domain.ExecutionCompleted && rowSig.animating.Get()
 		if leaving {
 			g := &v.navigationGeometry
 			if exit, ok := g.archiveExits[r.ref]; ok {

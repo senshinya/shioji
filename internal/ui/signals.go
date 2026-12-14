@@ -275,7 +275,7 @@ func (v *View) sessionRowSig(id string) *sessionRowSignals {
 			badge:     n.NewSignal(""),
 			sublabel:  n.NewSignal(""),
 			stopLabel: n.NewSignal("已停止"),
-			animating: n.NewSignal(false),
+			animating: n.NewSignal(false).OwnedWrite(),
 		}
 		s.sessionRows[id] = row
 	}
@@ -1598,7 +1598,6 @@ func (v *View) hashSidebar() uint64 {
 			writeBool(h, v.sessionStops[s.ID] != nil)
 			writeBool(h, s.Status.Active())
 			writeBool(h, s.Status.NeedsRecovery())
-			writeBool(h, v.sessionOutputAnimating(s.ID))
 			writeBool(h, m.SessionHasUnreadCompletion(s))
 			if ts, ok := m.Snapshot.SessionInputTimes[s.ID]; ok {
 				writeInt64(h, ts.UnixNano())

@@ -1161,18 +1161,11 @@ func (v *View) requestResultWithStream(t *n.Theme, item domain.Item, stream *rep
 			initProgress = n.EaseOut(min(1, max(0, float32(c.Now().Sub(stream.changedAt))/float32(receiptEntranceDuration))))
 		}
 		stream.mount()
-		stream.seen, stream.revealing = v.replyFrame, initProgress < 1
 	}
 	progAnim := n.NewAnimated(initProgress, n.Animation{Duration: receiptEntranceDuration, Ease: n.EaseOut})
 	if initProgress < 1 {
 		progAnim.Animate(1, n.Animation{Duration: receiptEntranceDuration, Ease: n.EaseOut})
-		if stream != nil {
-			n.Watch(progAnim.Settled, func(done, _ bool) {
-				if done {
-					stream.revealing = false
-				}
-			})
-		}
+		v.watchReplyReveal(stream, progAnim.Settled)
 	}
 	n.Column().Key("request-result").Style(
 		style.Width(style.Fill),

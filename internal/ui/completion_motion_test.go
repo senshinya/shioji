@@ -145,14 +145,18 @@ func TestCommentaryRendersAsAssistantProse(t *testing.T) {
 	}
 }
 
-func TestScrollingAwayDoesNotLeaveCompletionWaitingForUnmountedOutput(t *testing.T) {
-	v := liveCompletionModel()
-	d := v.Model.Details["s"]
+func completionHistory() []domain.Item {
 	var history []domain.Item
 	for i := 0; i < 80; i++ {
 		history = append(history, domain.Item{ID: fmt.Sprint("old-", i), Kind: "assistant", Text: strings.Repeat("Earlier conversation paragraph. ", 8), Final: true})
 	}
-	d.Items = append(history, d.Items...)
+	return history
+}
+
+func TestScrollingAwayDoesNotLeaveCompletionWaitingForUnmountedOutput(t *testing.T) {
+	v := liveCompletionModel()
+	d := v.Model.Details["s"]
+	d.Items = append(completionHistory(), d.Items...)
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1200, 820)
 	running := sidebarMark(ui)
@@ -267,5 +271,87 @@ func TestVisibleSessionCheckWaitsForAllReplyFragments(t *testing.T) {
 	ui.Advance(1200 * time.Millisecond)
 	if _, active := ui.Find("会话运行状态：s"); active {
 		t.Fatal("completed fragments never release the sidebar check")
+	}
+}
+
+func TestSidebarCompletionAfterLastOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		item      domain.Item
+		offscreen bool
+	}{
+		{"offscreen", domain.Item{Kind: "assistant", Text: "Final response."}, true},
+		{"receipt", domain.Item{Kind: "request_result", Text: "已提交回答", Parts: []domain.ContentPart{{Kind: "text", Text: "已回答"}}}, false},
+		{"question", domain.Item{Kind: "assistant", Text: "Which one?", Questions: []domain.Question{{ID: "q", Text: "Which one?", Custom: true}}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := liveCompletionModel()
+			d := v.Model.Details["s"]
+			d.Items[1].Final = true
+			if tc.offscreen {
+				d.Items = append(completionHistory(), d.Items...)
+			}
+			v.Model.Details["s"] = d
+			ui := n.NewTester(v.View, 1200, 820)
+			t.Cleanup(ui.Close)
+			ui.Advance(time.Second)
+			if tc.offscreen {
+				ui.Scroll(n.Point{X: 800, Y: 350}, 0, -100000)
+				ui.Advance(time.Second)
+				if ui.HasText("Prefix.") {
+					t.Fatal("expected the tail to be offscreen")
+				}
+			}
+			if !ui.HasText("会话运行状态：s") || !ui.HasText("分区：进行中") {
+				t.Fatal(ui.Texts())
+			}
+			item := tc.item
+			item.ID, item.TurnID, item.Final = "tail", "t", true
+			d.Items = append(d.Items, item)
+			d.Session.Status, d.Turns[0].Status = domain.ExecutionCompleted, domain.ExecutionCompleted
+			v.Model.Details["s"] = d
+			v.Model.Snapshot.Sessions[0].Status = domain.ExecutionCompleted
+			v.Sync()
+			ui.Frame()
+			ui.Advance(2 * time.Second)
+			saveNativeSkillImage(t, ui, "sidebar-"+tc.name+".png")
+			if !ui.HasText("会话图标：s") || ui.HasText("会话运行状态：s") || ui.HasText("分区：进行中") {
+				t.Fatal("completed session still shows as running")
+			}
+		})
+	}
+}
+
+func TestSecondaryReplyReleasesSidebarCompletion(t *testing.T) {
+	m := parallelModel()
+	m.SecondarySessionID = "other"
+	d := m.Details["other"]
+	d.Session.Status = domain.ExecutionRunning
+	d.Items[0].TurnID = "t"
+	d.Turns = []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}
+	m.Details["other"] = d
+	m.Snapshot.Sessions[1] = d.Session
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1600, 900)
+	t.Cleanup(ui.Close)
+	ui.Advance(time.Second)
+	d.Items[0].Text += " last words."
+	m.Details["other"] = d
+	v.Sync()
+	ui.Frame()
+	ui.Advance(50 * time.Millisecond)
+	d.Items[0].Final = true
+	d.Session.Status, d.Turns[0].Status = domain.ExecutionCompleted, domain.ExecutionCompleted
+	m.Details["other"] = d
+	m.Snapshot.Sessions[1] = d.Session
+	v.Sync()
+	ui.Frame()
+	if !ui.HasText("会话运行状态：other") {
+		t.Error("secondary reply marked complete during fade")
+	}
+	ui.Advance(2 * time.Second)
+	saveNativeSkillImage(t, ui, "sidebar-secondary.png")
+	if !ui.HasText(d.Items[0].Text) || !ui.HasText("会话图标：other") || ui.HasText("会话运行状态：other") || ui.HasText("分区：进行中") {
+		t.Fatal(ui.Texts())
 	}
 }
