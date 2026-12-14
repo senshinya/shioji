@@ -1108,13 +1108,6 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			break
 		}
 		lastIsAssistant := lastItem.Kind == "assistant" && lastItem.TurnID == workTurn.ID
-		firstReply := conversationui.FirstVisibleReply(prevOwner, timeline.tailItem, lastItem, workTurn.ID)
-		timeline.tailItem = lastItem.ID
-		if canAnimate && !stop.pending() && !steer.active(c.Now()) && prevActiveTurn == workTurn.ID && firstReply && timeline.handoff == nil {
-			if origin := timeline.rowBounds[prevOwner.Key]; origin.Y > 0 {
-				timeline.handoff = &mobileProgressHandoff{Turn: workTurn.ID, FadeAt: c.Now(), OriginY: origin.Y, OriginScrollY: timeline.scrollY, Label: prevFooterLabel, FromKind: prevOwner.Kind}
-			}
-		}
 		timeline.syncProgressHandoff(prevRunningGroup, prevRunningTurn, workTurn.ID, prevOwner, groups, toolsShowProgress, liveReasoning, lastIsAssistant, canAnimate && !stop.pending())
 		captionOwner := ""
 		if toolsShowProgress && liveToolGroupKey != "" {
@@ -1203,6 +1196,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 					if h.Glide != nil {
 						h.Glide.OriginX = x
 					}
+					timeline.proseOffset = nil
 					timeline.handoff = &mobileProgressHandoff{Group: prevOwner.Key, Turn: workTurn.ID, FadeAt: c.Now(), Label: prev.phase, Started: prev.started, FromKind: prevOwner.Kind}
 				}
 			}
@@ -1631,6 +1625,21 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			}
 			return false
 		})
+		if h := timeline.handoff; h != nil && h.Group != "" && lastIsAssistant && progressRow >= 0 && progressRow < len(baseToDisplay) {
+			// Transfer the outgoing status slot into the footer and open the
+			// first prose with the same curve as the tool group closes.
+			i := offset + baseToDisplay[progressRow]
+			remaining := h.SlotExtent(c.Now())
+			if m := timeline.closingProseGroup(); m != nil {
+				remaining, _ = m.sample(c.Now())
+				for k := range reveals {
+					if reveals[k].First == i-1 && reveals[k].End == i {
+						reveals[k].Progress = 1 - remaining
+					}
+				}
+			}
+			reveals = append(reveals, ui.ListReveal{First: i, End: i + 1, Progress: 1 - remaining, LayoutOnly: true})
+		}
 		foldedHandoffRemaining := float32(0)
 		_ = foldedHandoffFooter
 		_ = foldedHandoffRemaining

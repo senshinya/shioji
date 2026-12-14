@@ -454,6 +454,7 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 		clear(seen)
 	}
 	var nextStandalone map[string]standaloneReasoningSnapshot
+	var proseAfterCollapse string
 	arrival := func(key string) float32 {
 		seen[key] = true
 		if arrivals.seen != nil && !arrivals.seen[key] && !v.reduceMotion {
@@ -697,7 +698,29 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 				liveCompactionID == item.ID && item.TurnID == activeTurn && nextContent[i+1] == len(items) && latestTool < i
 			if (liveEmptyReasoning || liveStandaloneCompaction) && prevLiveSlot != nil && !baseline && !collapseHistory && !arrivals.seen[item.ID] {
 				recordIndicatorHandoff(item.ID, prevLiveSlot)
-			} else if item.Kind != "user" && item.Kind != "assistant" && item.Kind != "request" && item.Kind != "request_result" {
+			} else if item.Kind == "assistant" {
+				// A live first line needs a layout reveal as well as Markdown's
+				// ink reveal. Keep old rows visible on remount and history refresh.
+				stream := v.replyStreams[item.ID]
+				if stream != nil && stream.live() && !baseline && !collapseHistory &&
+					item.Text != "" && len(item.Questions) == 0 && item.PlanProposal == nil {
+					if item.ID == proseAfterCollapse && !arrivals.seen[item.ID] && arrivals.motions[item.ID] == nil {
+						// Replace the height of the closing group at the same rate,
+						// even when the next tool arrives alongside the prose.
+						arrivals.motions[item.ID] = &toolDisclosureMotion{
+							to: 1, start: v.frameTime, duration: toolDisclosureDuration,
+							ease: func(t float32) float32 { return 1 - toolDisclosureEase(1-t) },
+						}
+					}
+					// A preceding receipt delays mounting Markdown. Let its
+					// timer start this arrival when the text becomes visible.
+					if !v.frameTime.Before(stream.revealAfter) {
+						progress = arrival(item.ID)
+					}
+				} else {
+					seen[item.ID] = true
+				}
+			} else if item.Kind != "user" && item.Kind != "request" && item.Kind != "request_result" {
 				progress = arrival(item.ID)
 			}
 			if domain.ReasoningSummary(item) {
@@ -842,6 +865,9 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 				}
 				if visible && !disclosure.Closed() && !v.reduceMotion {
 					v.animateToolGroup(key, 0, v.frameTime, toolDisclosureDuration)
+					if next.Kind == "assistant" && v.toolMotions[key].from == 1 {
+						proseAfterCollapse = next.ID
+					}
 				}
 				disclosure = disclosure.ObserveProse()
 			}

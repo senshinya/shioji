@@ -338,7 +338,7 @@ func (v *View) syncRunningGroup(rows []transcriptRow, detail domain.SessionDetai
 	// The first visible prose replaces an invisible stream placeholder.
 	// Keep the old footer as the origin only for that insertion, never for
 	// later text deltas or a newly mounted history.
-	if p == oldProgress && p.handoff == nil && conversationui.FirstVisibleReply(prevOwner, p.tailItem, row.item, turn.ID) &&
+	if row.opacity >= 1 && p == oldProgress && p.handoff == nil && conversationui.FirstVisibleReply(prevOwner, p.tailItem, row.item, turn.ID) &&
 		!v.reduceMotion && v.steerFooterTransition() == nil {
 		if origin := v.historyRowBounds[prevOwner.Key]; origin.Y > 0 {
 			p.handoff = &progressHandoff{
@@ -855,56 +855,38 @@ func (v *View) renderProgressStatusWithReactiveGlide(t *n.Theme, a runningActivi
 	if running {
 		color = t.Success
 	}
-	var offsets *closingToolIndicator
-	var startHeight float32
-	if closing != nil {
-		offsets = &closingToolIndicator{motion: closing}
-		startHeight, _ = closing.sample(closing.start)
-	}
-	dotTransform := func(r n.Rect) s.Transform {
-		u := glideU.Peek()
-		if u >= 1 || originY <= 0 || v.reduceMotion {
-			return s.Transform{}
-		}
-		if offsets != nil {
-			height, _ := closing.sample(c.Now())
-			rem := float32(0)
-			if startHeight > 0 {
-				rem = height / startHeight
+	// Both the incoming reply and the tool group change real height. Measure
+	// the initial displacement once instead of chasing the moving footer.
+	var offsets closingToolIndicator
+	fromFold := p != nil && p.handoff != nil && p.handoff.FromFold
+	transform := func(offset *closingToolOffset, x float32, includeX bool) func(n.Rect) s.Transform {
+		return func(r n.Rect) s.Transform {
+			u := glideU.Peek()
+			if u >= 1 || originY <= 0 || v.reduceMotion {
+				return s.Transform{}
 			}
-			offsets.dot.remaining = rem
-			if fn := v.indicatorGlideTransformFunc(originY, originScrollY, 0, u, false, &offsets.dot); fn != nil {
+			var fn func(n.Rect) s.Transform
+			if closing != nil || fromFold {
+				offset.remaining = 1 - n.EaseOut(u)
+				if closing != nil {
+					height, _ := closing.sample(c.Now())
+					start, _ := closing.sample(closing.start)
+					if start > 0 {
+						offset.remaining = height / start
+					}
+				}
+				fn = v.indicatorGlideTransformFunc(originY, originScrollY, x, u, includeX, offset)
+			} else {
+				fn = v.indicatorGlideTransformFunc(originY, originScrollY, x, u, includeX)
+			}
+			if fn != nil {
 				return fn(r)
 			}
 			return s.Transform{}
 		}
-		if fn := v.indicatorGlideTransformFunc(originY, originScrollY, 0, u, false); fn != nil {
-			return fn(r)
-		}
-		return s.Transform{}
 	}
-	metaTransform := func(r n.Rect) s.Transform {
-		u := glideU.Peek()
-		if u >= 1 || originY <= 0 || v.reduceMotion {
-			return s.Transform{}
-		}
-		if offsets != nil {
-			height, _ := closing.sample(c.Now())
-			rem := float32(0)
-			if startHeight > 0 {
-				rem = height / startHeight
-			}
-			offsets.metadata.remaining = rem
-			if fn := v.indicatorGlideTransformFunc(originY, originScrollY, originX, u, true, &offsets.metadata); fn != nil {
-				return fn(r)
-			}
-			return s.Transform{}
-		}
-		if fn := v.indicatorGlideTransformFunc(originY, originScrollY, originX, u, true); fn != nil {
-			return fn(r)
-		}
-		return s.Transform{}
-	}
+	dotTransform := transform(&offsets.dot, 0, false)
+	metaTransform := transform(&offsets.metadata, originX, true)
 	v.smoothedIndicatorShimmer(row, phase, t.Text, 1, glideU.Peek() < 1)
 	var dotEl, metaEl n.Element
 	row.Children(func() {

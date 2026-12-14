@@ -3239,6 +3239,9 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			}
 			if entry.toolStatus {
 				bottom = 4
+				if p := v.runningProgress; p != nil && p.handoff != nil && p.handoff.Group == entry.toolParent && p.handoffCollapse != nil {
+					bottom = 0
+				}
 			} else if entry.toolTitle && entry.group == v.runningGroup {
 				if morph, _ := v.activeToolGroupMorph(entry.group); morph != nil && morph.keepStatus {
 					if !v.Model.ToolDisclosure(entry.group).Closed() {
@@ -3279,8 +3282,22 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			if domain.ReasoningSummary(item) && v.outgoingSteerReasoning(item.ID) != nil && v.runningReasoning != item.ID {
 				bottom = 0
 			}
+			if item.Kind == "assistant" && !v.reduceMotion {
+				if stream := v.replyStreams[item.ID]; stream != nil && stream.live() && c.Now().Before(stream.revealAfter) {
+					bottom = 0
+				}
+			}
 			var bottomSig *n.Signal[float32]
 			if entry.toolTitle {
+				if p := v.runningProgress; p != nil && p.handoff != nil && p.handoff.Group == entry.group && p.handoff.FromFold {
+					h := p.handoff
+					bottomSig = n.NewSignal(8 - 4*h.SlotExtent(c.Now()))
+					n.OnFrame(func(f n.Frame) bool {
+						remaining := h.SlotExtent(f.Now)
+						bottomSig.Set(8 - 4*remaining)
+						return remaining > 0
+					})
+				}
 				if motion := v.toolStopTransition(); motion != nil && motion.folded && motion.stop.toolGroup == entry.group {
 					bottom = 4 + 4*motion.fraction(c.Now())
 				}
@@ -3381,7 +3398,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 						}))
 					}
 				}
-				if (entry.group != "" || entry.toolParent == "" && !entry.restarting) && entry.opacity < 1 {
+				if (entry.group != "" || entry.toolParent == "" && !entry.restarting && item.Kind != "assistant") && entry.opacity < 1 {
 					contentAttrs = append(contentAttrs, style.Opacity(entry.opacity))
 				}
 				content := n.Column().Style(contentAttrs...).Selectable()
@@ -3988,8 +4005,13 @@ func (v *View) replyFooter(t *n.Theme, turn domain.Turn, preparing string) {
 		} else {
 			frame.Style(style.Overflow(style.Clip))
 		}
-		frame.Style(style.Height(24)).Children(func() {
-			n.Column().Key("natural-content").Style(style.Width(style.Fill)).Children(func() {
+		if glidingFromTool && handoff.FromFold {
+			frame.Style(style.Height(func() style.Length { return style.Px(24 * n.EaseOut(glideUSig.Get())) }))
+		} else {
+			frame.Style(style.Height(24))
+		}
+		frame.Children(func() {
+			n.Column().Key("natural-content").Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
 				replyFooterRow("running").Style(
 					style.Exit(style.Opacity(0)),
 					n.Animate(&n.Transition{Animation: n.Animation{Duration: steerFooterDuration, Ease: n.EaseOut}, Opacity: true}),

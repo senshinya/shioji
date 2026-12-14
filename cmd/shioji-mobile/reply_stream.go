@@ -278,6 +278,17 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		// For a newly caught-up already-final reply, keep full text mounted on frame 0
 		// and fade it in instead of pacing characters.
 		streamFresh := (fresh && !(catchup && item.Final)) || deferred
+		// Open the entire first visible row, including its padding. The worker
+		// may have sent an empty item earlier, without changing its order.
+		if itemContinuous && motion.arrivals && s.motion.stream && s.scope.connection == scope.connection &&
+			(streamFresh || s.seen[item.ID] || s.freshItems[item.ID]) &&
+			len(item.Questions) == 0 && item.PlanProposal == nil && item.Text != "" && !domain.HistorySpacer(item) &&
+			strings.TrimSpace(entry.stream.previous) == "" && s.arrivals[item.ID].IsZero() {
+			if s.arrivals == nil {
+				s.arrivals = make(map[any]time.Time)
+			}
+			s.arrivals[item.ID] = now
+		}
 		added := entry.stream.prepare(now, item, itemContinuous, mounted, streamFresh)
 		entry.revealing = entry.stream.live && (added || entry.revealing)
 	}
@@ -490,8 +501,14 @@ func mobileRevealRowKey(displayRows []mobileTranscriptDisplayRow, displayIdx int
 	return displayIdx
 }
 
-// New event rows get real space as they enter. Replies grow inside their own
-// measured clip, and accepted local inputs use the composer handoff.
+// Subsequent Markdown deltas grow inside the mounted row. Only the arrival
+// seeded above, catch-up replies and structured cards need a list reveal.
+func (s *replyTail) revealAssistant(item domain.Item) bool {
+	entry := s.streams[item.ID]
+	return !s.arrivals[item.ID].IsZero() || entry != nil && !entry.catchupAt.IsZero() ||
+		len(item.Questions) > 0 || item.Text == "" && len(item.Parts) > 0
+}
+
 func (s *replyTail) revealEvents(outReveals *[]ui.ListReveal, rows []mobileclient.TranscriptRow, items []domain.Item,
 	displayRows []mobileTranscriptDisplayRow, baseToDisplay []int, offset int, skip ...func(mobileclient.TranscriptRow) bool) map[any]float32 {
 	c := ui.Current()
@@ -517,9 +534,7 @@ func (s *replyTail) revealEvents(outReveals *[]ui.ListReveal, rows []mobileclien
 			case "command", "user":
 				continue
 			case "assistant":
-				entry := s.streams[item.ID]
-				catchupFinal := entry != nil && !entry.catchupAt.IsZero()
-				if !catchupFinal && len(item.Questions) == 0 && (item.Text != "" || len(item.Parts) == 0) {
+				if !s.revealAssistant(item) {
 					continue
 				}
 			}
@@ -561,10 +576,8 @@ func (s *replyTail) revealEvents(outReveals *[]ui.ListReveal, rows []mobileclien
 				continue // only remote insertions are seeded here
 			}
 		case "assistant":
-			entry := s.streams[item.ID]
-			catchupFinal := entry != nil && !entry.catchupAt.IsZero()
-			if !catchupFinal && len(item.Questions) == 0 && (item.Text != "" || len(item.Parts) == 0) {
-				continue // prose already animates its measured content height
+			if !s.revealAssistant(item) {
+				continue
 			}
 		}
 		displayIdx := index

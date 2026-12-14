@@ -345,6 +345,7 @@ func (t *mobileToolTimeline) syncProgressHandoff(prevGroup, prevTurn, workTurn s
 		t.handoff = nil
 	}
 	if t.handoff == nil && prevGroup != "" && prevTurn == workTurn && lastIsAssistant {
+		t.proseOffset = nil
 		fadeAt := c.Now()
 		prev := t.trailing[prevGroup]
 		fromKind := prevOwner.Kind
@@ -378,6 +379,16 @@ func (t *mobileToolTimeline) syncProgressHandoff(prevGroup, prevTurn, workTurn s
 			t.handoff = nil
 		}
 	}
+}
+
+func (t *mobileToolTimeline) closingProseGroup() *mobileToolDisclosure {
+	h := t.handoff
+	if h != nil && h.FromKind == conversationui.IndicatorOwnerExpandedTool {
+		if m := t.motions[h.Group]; m != nil && m.from == 1 && m.to == 0 && m.start.Equal(h.FadeAt) {
+			return m
+		}
+	}
+	return nil
 }
 
 type mobileToolStopMotion struct {
@@ -454,7 +465,7 @@ type mobileToolTimeline struct {
 	runningReasoning   string
 	showingProgressRow bool
 	prevFooterCaption  string
-	tailItem           string
+	proseOffset        *float32
 	prepSweepStart     time.Time
 	liveSweepStart     time.Time
 	indicatorState     conversationui.IndicatorTurnState
@@ -941,13 +952,12 @@ func (t *mobileToolTimeline) ToggleAnimated(key string, toOpen bool, maxHeight f
 }
 
 type mobileToolDisclosure struct {
-	indicatorOffset *float32
-	from, to        float32
-	start           time.Time
-	duration        time.Duration
-	maxHeight       float32
-	fromEnd         bool
-	ease            func(float32) float32
+	from, to  float32
+	start     time.Time
+	duration  time.Duration
+	maxHeight float32
+	fromEnd   bool
+	ease      func(float32) float32
 }
 
 func (m *mobileToolDisclosure) position(now time.Time) (float32, bool) {
