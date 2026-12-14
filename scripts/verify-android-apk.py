@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Inspect the packaged client with the same SDK and NDK as the build."""
+import argparse
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import zipfile
+
+from android_signing import verify_release
 
 
 def latest(path):
@@ -15,14 +17,17 @@ def latest(path):
                key=lambda p: tuple(map(int, p.name.split('.'))))
 
 
-def verify(apk):
+def verify(apk, release=None):
     sdk = Path(os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or Path.home()/'Library/Android/sdk')
     tools = latest(sdk/'build-tools')
     ndk = Path(os.environ.get('ANDROID_NDK_HOME') or latest(sdk/'ndk'))
     readelf = next(ndk.glob('toolchains/llvm/prebuilt/*/bin/llvm-readelf'))
-    subprocess.run([tools/'apksigner', 'verify', apk], check=True)
+    if release is not None:
+        info = verify_release(apk, release, tools)
+    else:
+        subprocess.run([tools/'apksigner', 'verify', apk], check=True)
+        info = subprocess.check_output([tools/'aapt', 'dump', 'badging', apk], text=True)
     subprocess.run([tools/'zipalign', '-c', '-P', '16', '4', apk], check=True)
-    info = subprocess.check_output([tools/'aapt', 'dump', 'badging', apk], text=True)
     for expected in ["package: name='ai.shioji.mobile'", "sdkVersion:'30'", "targetSdkVersion:'36'"]:
         if expected not in info:
             raise SystemExit(f'Missing Android package property {expected}')
@@ -45,4 +50,8 @@ def verify(apk):
 
 
 if __name__ == '__main__':
-    verify(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--release', metavar='VERSION', help='Require the pinned release signer and this production version')
+    parser.add_argument('apk', type=Path)
+    args = parser.parse_args()
+    verify(args.apk, args.release)

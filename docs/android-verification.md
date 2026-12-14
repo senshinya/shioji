@@ -14,7 +14,26 @@ packaging/build-mobile.sh android
 python3 scripts/verify-design-freeze.py --repository
 ```
 
-APK 位于 `build/mobile/android/`。脚本自动调用 `scripts/verify-android-apk.py` 检查签名、包标识、minSdk、targetSdk、ABI、未压缩原生库的 ZIP 偏移，以及 ELF LOAD 段的对齐。当前本机构建使用调试证书。发布前要用正式签名配置重建，并保管好签名密钥。正式签名与调试签名不兼容，避免覆盖已有正式安装。
+APK 位于 `build/mobile/android/`。脚本自动调用 `scripts/verify-android-apk.py` 检查签名、包标识、minSdk、targetSdk、ABI、未压缩原生库的 ZIP 偏移，以及 ELF LOAD 段的对齐。这里的中间包使用调试证书。调试包与正式包签名不同，不能互相覆盖安装。请在独立的测试环境验收，避免卸载已有安装造成数据丢失。
+
+## 发布签名
+
+[首次签名配置](releases.md#4-配置-android-apk-签名)完成后，在上面的构建环境中执行以下命令。先用 `packaging/build-mobile.sh android` 构建，省略 `-debug`。本地复验使用同一份项目密钥，证书指纹取自 GitHub 的 `release` 环境。
+
+```sh
+export PATH="$JAVA_HOME/bin:$ANDROID_HOME/build-tools/36.0.0:$PATH"
+export RELEASE_TAG="v$(cat VERSION)"
+export SHIOJI_ANDROID_CERT_SHA256="$(gh variable get SHIOJI_ANDROID_CERT_SHA256 --repo senshinya/shioji --env release)"
+python3 scripts/android_signing.py --local
+```
+
+发布后将同一标签的 APK 和校验文件下载到空目录，设置 `dir` 为该目录。在仓库根目录运行下列检查。本地验收时可将 `dir` 设为 `build/release`。
+
+```sh
+apk="Shioji-${RELEASE_TAG#v}-android-arm64-v8a.apk"
+(cd "$dir" && shasum -a 256 -c "$apk.sha256")
+python3 scripts/verify-android-apk.py --release "${RELEASE_TAG#v}" "$dir/$apk"
+```
 
 ## 模拟器测试
 

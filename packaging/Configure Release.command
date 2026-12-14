@@ -7,4 +7,5 @@ printf 'Shioji GitHub 发布配置\n目标仓库：senshinya/shioji\n\n先允许
 python3 scripts/configure-github-release.py certificate
 python3 scripts/configure-github-release.py notarization
 python3 scripts/configure-github-release.py updates
-printf '\n配置已完成。GitHub Release 发布后将自动生成签名并公证的 DMG 与 App 更新包。\n'
+python3 scripts/configure-github-release.py android
+printf '\n配置已完成。GitHub Release 发布后将自动生成签名并公证的 DMG、App 更新包和签名的 Android APK。\n'

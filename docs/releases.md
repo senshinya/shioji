@@ -185,7 +185,7 @@ v0.1.0 及之后版本可通过 App 内更新；v0.0.1 没有自动更新入口�
 1. 获取两个远端的最新引用，核对 `git status`、`git worktree list`、`git branch --no-merged main` 和 `git stash list`。检查本地改动的归属，避免把研究材料、临时构建或签名配置提交到 Git。保留用途不明的 stash。
 2. 将实现提交到 `main`，推送两个远端。比较上一正式标签到当前提交的变化，核对 GitHub 最新正式版和 App Store Connect 最新构建号。同步更新 `VERSION`、`cmd/shioji-mobile/mygo.json` 的版本和 iOS 构建号、`CHANGELOG.md` 和本页，提交后再推送两个远端。
 3. 本地运行 `go test ./...`、设计冻结、许可、发布脚本和凭据检查。用 `git ls-remote` 核对两个远端的 `refs/heads/main` 与本地 SHA 一致。发布前有修复时，重新验证最终提交。
-4. GitHub 发布前运行 `python3 scripts/require-successful-ci.py --repo senshinya/shioji --commit "$(git rev-parse HEAD)"`。通过后创建匹配 `VERSION` 的附注标签，分别推送该标签到两个远端。使用 `gh release create`，指定 `--repo senshinya/shioji --verify-tag`，正文复用变更日志。等待下方的 macOS 工作流完成，下载验证 DMG 的校验和、公证票据，以及自动更新归档的长度、SHA-256 和清单双签名。
+4. GitHub 发布前运行 `python3 scripts/require-successful-ci.py --repo senshinya/shioji --commit "$(git rev-parse HEAD)"`。通过后创建匹配 `VERSION` 的附注标签，分别推送该标签到两个远端。使用 `gh release create`，指定 `--repo senshinya/shioji --verify-tag`，正文复用变更日志。等待 macOS 和 Android 发布工作流完成。下载并核对 DMG 的校验和、公证票据、自动更新归档的长度、SHA-256 和清单双签名。按[Android 验收步骤](android-verification.md#发布签名)核对同一 Release 的 APK。
 
 ### TestFlight 内部分发
 
@@ -204,14 +204,14 @@ GitHub 仓库：`senshinya/shioji`，本地 remote 为 `upstream`。`origin` 保
 - `.github/workflows/release.yml` 在 GitHub Release **published** 时触发。只推 tag 不触发生产发布。手动触发会构建所选 commit 的版本，上传到该次 Actions 的临时构建附件；不创建或修改 GitHub Release。
 - CI 按提交保存 Go 编译／测试缓存，并复用相同源码和 Xcode 版本的 Swift 权限桥缓存。正式 Release 要求发布提交在 `main` 上的最新 CI 成功，并重新进行源码校验、构建、签名、公证和打包。全量 Go 测试在发布前本机运行。
 - Tag 必须与 `VERSION` 对应。生产构建强制要求 Developer ID Application 签名、hardened runtime、Apple 接受公证以及 stapled tickets；没有降级到 ad-hoc / 未公证包的路径。
-- 先公证并 staple App，再生成全量自动更新归档，然后生成、公证并 staple DMG。正式版本将 DMG、校验文件与 `Shioji-<版本>-darwin-arm64-<SHA256>.tar.gz` 上传到原 Release，全部成功后最后上传 `update-darwin-arm64.json`。归档按内容摘要命名，同一 Release 重跑也保留旧清单对应的归档。不创建额外 Release。预发行仅上传 DMG 与校验文件，不向正式客户端发布更新清单。
+- 先公证并 staple App，再生成全量自动更新归档，然后生成、公证并 staple DMG。正式版本将 DMG、签名的 Android APK、两份 SHA-256 校验文件与 `Shioji-<版本>-darwin-arm64-<SHA256>.tar.gz` 上传到原 Release，全部成功后最后上传 `update-darwin-arm64.json`。归档按内容摘要命名，同一 Release 重跑也保留旧清单对应的归档。不创建额外 Release。预发行仅上传 DMG、签名 APK 和各自的校验文件，不向正式客户端发布更新清单。
 - 正式打包检查 worker 的传递源码依赖与模块文件。输入沿用时，从 GitHub Release 复用同一 Go 版本构建的原始已签名 worker，以保留 BuildID。打包会核对归档摘要、Developer ID 和构建元数据，再将同一份 worker 放入两个 bundle，由 `cmp` 核验。
 
 ## 首次配置 GitHub：只需在这台 Mac 的终端执行
 
 工作流使用 GitHub 的 `release` 环境；已创建该环境。凭据输入不经过聊天、源码或提交记录。
 
-最简单的入口：在 Finder 中双击 `packaging/Configure Release.command`，它会依次完成下方两步；在系统窗口确认，在终端隐藏输入专用密码即可。
+最简单的入口：在 Finder 中双击 `packaging/Configure Release.command`，它会依次完成下方四步；在系统窗口确认，在终端隐藏输入专用密码即可。
 
 ### 1. 允许导出这一张开发者签名证书
 
@@ -235,7 +235,7 @@ python3 scripts/configure-github-release.py notarization
 
 全部配置完成、CI 通过后，再在 GitHub 的 Releases 页面发布与 `VERSION` 匹配的 Release。不要提前发布一个缺少签名凭据的正式版本。
 
-### 3. 配置 App 自动更新签名（新增，一次即可）
+### 3. 配置 App 自动更新签名
 
 已有证书和公证配置无需重复操作。在这台 Mac 的终端执行：
 
@@ -250,6 +250,18 @@ python3 scripts/configure-github-release.py updates
 App 菜单和设置「关于」提供检查更新，自动检查默认开启、通常每日一次；下载后由用户选择稍后或立即重启。开发包无更新源；不可写的安装位置无法自动替换。更新包在 HTTPS 下载和 Ed25519 验证后，还核对 Developer ID team、Bundle ID、版本、Apple Silicon 架构与最低 macOS 版本。App 退出仍可被草稿保存失败阻止。
 
 更新 GUI 不停止独立 worker 或 Tailnet 服务；本机 worker 继续按 `docs/local-worker-updates.md` 的安全空闲准入升级，远程 worker 仍需明确操作。首版不发布增量包，也不自动降级。
+
+### 4. 配置 Android APK 签名
+
+在装有 JDK 17 的发布机上执行一次。已有 Apple 签名和更新密钥时，只需执行这一项。
+
+```sh
+python3 scripts/configure-github-release.py android
+```
+
+首次配置在 `~/Library/Application Support/Shioji/Release Signing/Android/` 生成项目专用的 `shioji.p12` 和随机密码文件 `password`。请将整个目录加密离线备份。脚本将证书 SHA-256 写入 GitHub `release` 环境变量 `SHIOJI_ANDROID_CERT_SHA256`，通过标准输入将密钥库和密码写入同一环境的 `SHIOJI_ANDROID_KEYSTORE_BASE64`、`SHIOJI_ANDROID_KEYSTORE_PASSWORD` 两个 Secret。重新配置时复用同一把密钥。若本地备份丢失或指纹不一致，先恢复原始备份，否则已安装的用户将无法覆盖升级。
+
+发布工作流用 JDK 17、SDK 36 和 NDK 28.2.13676358 构建非调试包。仅签名步骤接收 Android 密钥，使用 `apksigner` 替换中间包的调试签名。附件为 `Shioji-<版本>-android-arm64-v8a.apk` 和同名的 `.apk.sha256`，手机与平板共用。上传前复核签名、包标识、版本、调试标志和校验文件。签名失败或附件不完整时停止上传。手动触发工作流可在 Actions 临时附件中验收两端产物。
 
 ## 本机构建
 

@@ -8,6 +8,8 @@ import re
 import subprocess
 from urllib.parse import urlparse
 
+from android_signing import release_name, verify_release
+
 
 def publish(repo, tag, directory):
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
@@ -16,7 +18,9 @@ def publish(repo, tag, directory):
     if metadata["tagName"] != tag or metadata["isDraft"]:
         raise SystemExit("Only the selected published release may receive update assets.")
     version = tag[1:]
-    names = [f"Shioji-{version}-macos-arm64.dmg", f"Shioji-{version}-macos-arm64.dmg.sha256"]
+    dmg = f"Shioji-{version}-macos-arm64.dmg"
+    apk = Path(directory) / release_name(version)
+    names = [dmg, dmg + ".sha256", apk.name, apk.name + ".sha256"]
     if not metadata["isPrerelease"]:
         manifest = json.loads((Path(directory) / "update-darwin-arm64.json").read_text())
         url = urlparse(manifest["url"])
@@ -34,6 +38,11 @@ def publish(repo, tag, directory):
     paths = [Path(directory) / name for name in names]
     if not all(path.is_file() and path.stat().st_size for path in paths):
         raise SystemExit("Required release assets are missing; nothing was uploaded.")
+    with apk.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    if apk.with_suffix(".apk.sha256").read_text() != f"{digest}  {apk.name}\n":
+        raise SystemExit("Android APK checksum mismatch; nothing was uploaded.")
+    verify_release(apk, version)
     prefix = ["gh", "release", "upload", tag, "--repo", repo, "--clobber"]
     if metadata["isPrerelease"]:
         subprocess.run([*prefix, *(str(p) for p in paths)], check=True)

@@ -12,7 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("part", choices=["certificate", "notarization", "updates"])
+parser.add_argument("part", choices=["certificate", "notarization", "updates", "android"])
 parser.add_argument("--repo", default="senshinya/shioji")
 parser.add_argument("--identity", help="Public SHA-1 fingerprint, only needed if more than one Developer ID identity exists")
 args = parser.parse_args()
@@ -27,9 +27,9 @@ def secret(name, value):
     gh("secret", "set", name, "--repo", args.repo, "--env", "release", value=value)
     print("Configured encrypted release secret:", name)
 
-if args.part == "updates":
+if args.part in ("updates", "android"):
     # Reuse the existing release environment without resetting its protection
-    # rules while adding update credentials.
+    # rules while adding release credentials.
     gh("api", "repos/" + args.repo + "/environments/release", "--silent")
 else:
     gh("api", "--method", "PUT", "repos/" + args.repo + "/environments/release", "--silent")
@@ -68,6 +68,10 @@ elif args.part == "notarization":
     secret("APPLE_ID", apple_id.encode())
     secret("APPLE_APP_SPECIFIC_PASSWORD", password.encode())
     print("Notarization credentials configured; the release workflow validates them with Apple before building.")
+elif args.part == "android":
+    from android_signing import BACKUP, configure_android_signing
+    configure_android_signing(BACKUP, args.repo, gh)
+    print("Android signing configured. Keep a secure backup of:", BACKUP)
 else:
     from update_signing import configure_update_signing
     directory = Path.home() / "Library/Application Support/Shioji/Release Signing"

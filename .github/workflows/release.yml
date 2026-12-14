@@ -1,4 +1,4 @@
-name: Release macOS
+name: Release macOS and Android
 
 on:
   release:
@@ -25,6 +25,7 @@ jobs:
       RELEASE_TAG: ${{ github.event.release.tag_name }}
       APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
       SHIOJI_UPDATE_PUBLIC_KEY: ${{ vars.SHIOJI_UPDATE_PUBLIC_KEY }}
+      SHIOJI_ANDROID_CERT_SHA256: ${{ vars.SHIOJI_ANDROID_CERT_SHA256 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -93,6 +94,26 @@ jobs:
       - name: Test native updater admission and preferences
         if: github.event_name != 'release'
         run: cd third_party/mygo && go test . ./plugins/updater
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          cmdline-tools-version: '13114758'
+          packages: 'platforms;android-36 build-tools;35.0.0 build-tools;36.0.0 ndk;28.2.13676358'
+      - name: Build Android production APK
+        run: |
+          set -euo pipefail
+          echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> "$GITHUB_ENV"
+          bash packaging/build-mobile.sh android
+      - name: Sign and verify Android release APK
+        env:
+          SHIOJI_ANDROID_KEYSTORE_BASE64: ${{ secrets.SHIOJI_ANDROID_KEYSTORE_BASE64 }}
+          SHIOJI_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.SHIOJI_ANDROID_KEYSTORE_PASSWORD }}
+        run: python3 scripts/android_signing.py
       - name: Import signing identity and notarization credentials
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
@@ -114,14 +135,16 @@ jobs:
             export SHIOJI_RELEASE_NOTES_FILE="$PWD/build/release/release-notes.md"
           fi
           bash packaging/build-release.sh
-      - name: Upload validation DMG
+      - name: Upload validation builds
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Shioji-macos-arm64-validation-${{ github.run_id }}
+          name: Shioji-macos-android-validation-${{ github.run_id }}
           path: |
             build/release/*.dmg
             build/release/*.dmg.sha256
+            build/release/*-android-arm64-v8a.apk
+            build/release/*-android-arm64-v8a.apk.sha256
             build/release/*-darwin-arm64-*.tar.gz
             build/release/update-darwin-arm64.json
           if-no-files-found: error
