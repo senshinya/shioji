@@ -214,6 +214,11 @@ func TestAuditMobileSendSingleOwnerNoReplayOrZeroClock(t *testing.T) {
 	if tester.HasText("发送时间未知") {
 		t.Fatalf("provisional send row should not show unknown timestamp: %v", tester.Texts())
 	}
+	tester.Advance(260 * time.Millisecond)
+	beforeReceipt, ok := tester.Find(sentText)
+	if !ok || !editor.sendScroll.flying("input:"+opID) {
+		t.Fatal("expected the provisional message to be in flight before the receipt")
+	}
 
 	// Now worker echoes the accepted user item and starts the turn.
 	d := a.model.Details[sid]
@@ -235,6 +240,10 @@ func TestAuditMobileSendSingleOwnerNoReplayOrZeroClock(t *testing.T) {
 	delete(a.model.Pending, opID)
 	a.model.Snapshot.Sessions[0] = d.Session
 	a.Sync()
+	tester.Frame()
+	if after, ok := tester.Find(sentText); !ok || after.X < beforeReceipt.X-1 {
+		t.Fatalf("receipt moved the bubble back towards the composer: before=%+v after=%+v", beforeReceipt, after)
+	}
 
 	// Step at 60Hz for 900ms.
 	var prevProgress float32

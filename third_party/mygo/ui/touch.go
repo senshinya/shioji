@@ -1010,6 +1010,9 @@ func (f *fingers) state(id nodeID) *overState {
 // whether something moved and any axes that hit a scrollable edge on momentum.
 func (f *fingers) pan(target nodeID, axes panAxes, x, y, dx, dy float32, momentum bool) (moved bool, edges panAxes) {
 	e := f.e
+	// Element.OnScroll reads the current event for both wheels and pans.
+	// A finger drag or fling must not inherit the last wheel's direction.
+	e.wheel = ScrollEvent{X: x, Y: y, DX: dx, DY: dy, Precise: true, Momentum: momentum}
 	for id := e.deepHit(Point{x, y}); id != 0 && id != target; id = e.n(id).parent {
 		if xe := e.ext[id]; xe != nil && e.n(id).flags&flagDisabled == 0 {
 			if fn := xe.userOnScroll; fn != nil {
@@ -1090,6 +1093,9 @@ func (f *fingers) panAxis(id nodeID, axis int, d float32, momentum bool) (moved,
 	went := float32(0)
 	if xe.virt != nil {
 		if axis == 1 {
+			// Measure only finger movement. Rows prepended since the last
+			// frame shift both offsets and must not count as overscroll.
+			xe.virt.syncBeforeScroll()
 			off, _, _ := xe.virt.bar()
 			fn := xe.onScroll
 			e.handle(func() { fn(0, d) })

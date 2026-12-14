@@ -41,6 +41,8 @@ type virtualLayout interface {
 	// bar returns where the view is in the content, how high the content
 	// is, and how high the view, for the scroll bar.
 	bar() (off, content, view float64)
+	// Resolve pending changes to the reading anchor before a scroll.
+	syncBeforeScroll()
 }
 
 // virtualOverscan is how many rows a virtual container makes beyond each
@@ -538,6 +540,14 @@ func (v *virtual[T, K]) setRowPlace(i int, off float64) {
 	v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
 }
 
+func (v *virtual[T, K]) syncBeforeScroll() {
+	if v.stale {
+		// The items changed since the rows were placed, as older messages
+		// load in the frame the user scrolls. Find the anchor's item first.
+		v.sync()
+	}
+}
+
 // scrollBy moves the view by dy, as far as the content goes as known.
 func (v *virtual[T, K]) scrollBy(dy float64) bool {
 	if dy != 0 && v.anchorMode == listAnchorEnd && !v.pinWithinContent {
@@ -591,12 +601,7 @@ func (v *virtual[T, K]) scrollBy(dy float64) bool {
 	if v.n == 0 || dy == 0 {
 		return false
 	}
-	if v.stale {
-		// The items changed since the rows were placed, as older messages
-		// load in the frame the wheel scrolls: the anchor finds its item
-		// first, and the wheel moves from there.
-		v.sync()
-	}
+	v.syncBeforeScroll()
 	curOff := v.top(v.anchor) + v.off
 	if dy < 0 && curOff <= 0 && !v.anchored() {
 		return false

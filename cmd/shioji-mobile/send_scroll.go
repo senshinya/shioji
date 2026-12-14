@@ -623,37 +623,33 @@ func (s *mobileSendScroll) bubble(bubble ui.Element, id string) {
 		}
 		return
 	}
-	if motion.progress >= 1 && motion.bubbleDuration <= 0 {
+	// The settle grace keeps an existing lift alive, but a newly mounted
+	// row must never start another one after the flight has landed.
+	if motion.progress >= 1 {
 		return
 	}
 	animation := motion.animation()
-	if motion.bubbleDuration <= 0 {
-		// Match the remaining flight time if the row mounted after scroll began,
-		// so MyGo's From transition lands in lockstep with progress and ScrollToEnd.
-		remaining := time.Duration((1 - motion.elapsed) * float32(animation.Duration))
-		motion.bubbleDuration = max(16*time.Millisecond, remaining)
-	}
+	remaining := time.Duration((1 - motion.elapsed) * float32(animation.Duration))
+	motion.bubbleDuration = max(time.Millisecond, remaining)
 	if !motion.fromNotice {
 		bubble.Style(style.Background(func() style.Color {
 			return palette().inset.Alpha(progress())
 		}))
 	}
+	// A receipt can remount any provisional row. Resume from its last
+	// painted position, even if a newer send has taken over the composer.
 	from := &motion.source
-	duration := motion.bubbleDuration
-	if motion.workspace != "" {
-		// Preparation and session promotion can remount the first message.
-		// Continue from the last painted position on the original deadline.
-		if motion.lastBubble.W > 0 {
-			from = &motion.lastBubble
-			duration = max(time.Millisecond, time.Duration((1-motion.elapsed)*float32(animation.Duration)))
-		}
-		bubble.DrawOver(func(*ui.Painter, ui.Rect) {
-			motion.lastBubble = bubble.Bounds()
-		})
+	if motion.lastBubble.W > 0 {
+		from = &motion.lastBubble
 	}
+	bubble.DrawOver(func(*ui.Painter, ui.Rect) {
+		if current := s.motionFor(id); current != nil {
+			current.lastBubble = bubble.Bounds()
+		}
+	})
 	bubble.Style(ui.Animate(&ui.Transition{
 		From:      from,
-		Animation: ui.Animation{Duration: duration, Ease: animation.Ease},
+		Animation: ui.Animation{Duration: motion.bubbleDuration, Ease: animation.Ease},
 		Position:  true,
 		Lift:      true,
 	}))

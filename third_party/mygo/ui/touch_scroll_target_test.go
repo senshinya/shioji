@@ -179,3 +179,56 @@ func TestFlingHandsItsLastStepToTheSpringAtEitherEndOfTheTranscript(t *testing.T
 		f.bouncing = nil
 	}
 }
+
+func TestTouchListScrollReportsPanInsteadOfLastWheelEvent(t *testing.T) {
+	var got ScrollEvent
+	items := make([]int, 20)
+	for i := range items {
+		items[i] = i
+	}
+	tester := NewTester(func() {
+		List(items, func(i int) int { return i }, func(int, ListRow) {
+			Box().Style(style.Height(44))
+		}).Style(style.Width(style.Fill), style.Height(style.Fill)).OnScroll(func(event ScrollEvent) bool {
+			got = event
+			return false
+		})
+	}, 240, 260)
+	tester.Scroll(Point{20, 40}, 0, 80)
+	tester.FingerDown(Point{60, 70})
+	tester.FingerMove(Point{60, 100})
+	tester.FingerMove(Point{60, 150})
+	if got.DY != -50 || !got.Precise || got.Momentum || got.X != 60 || got.Y != 70 {
+		t.Fatalf("expected current finger scroll at its origin, got %+v", got)
+	}
+	tester.FingerCancel()
+}
+
+func TestTouchListPrependDoesNotStartOverscroll(t *testing.T) {
+	previous := overscrollKind
+	overscrollKind = overscrollBounce
+	t.Cleanup(func() { overscrollKind = previous })
+	rows := make([]int, 40)
+	for i := range rows {
+		rows[i] = i
+	}
+	items := NewSignalFunc(rows[10:], nil)
+	state := NewScrollState()
+	tester := NewTester(func() {
+		List(items.Get, func(i int) int { return i }, func(int, ListRow) {
+			Box().Style(style.Height(44))
+		}).Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(state)
+	}, 240, 260)
+	state.ScrollTo(0, 350)
+	tester.Frame()
+	tester.FingerDown(Point{60, 50})
+	tester.FingerMove(Point{60, 80})
+	items.Set(rows)
+	tester.FingerMove(Point{60, 110})
+	before := state.Y()
+	tester.FingerMove(Point{60, 150})
+	if moved := before - state.Y(); moved < 39 || moved > 41 {
+		t.Fatalf("next 40 DIP drag moved the list %.1f after prepending", moved)
+	}
+	tester.FingerCancel()
+}

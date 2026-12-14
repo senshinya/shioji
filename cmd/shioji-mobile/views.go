@@ -2886,6 +2886,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 					}
 				})
 				prevFollowEnd := initSnap.followEnd
+				// The mounted list owns the read. Effect reruns on scroll and
+				// pending-state updates must keep the direction and request.
+				ui.OnCleanup(prefetch.stop)
 				ui.Effect(func() {
 					snap := snapMemo.Get()
 					if snap.mode != mobileTranscriptReady {

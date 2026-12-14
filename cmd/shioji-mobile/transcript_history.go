@@ -136,7 +136,6 @@ func (a *mobileApp) reloadInvalidatedTranscript(parent *mygo.Window, detail doma
 func (a *mobileApp) prefetchTranscript(list ui.Element, state *mobileTranscriptList, p *transcriptPrefetch,
 	parent *mygo.Window, detail domain.SessionDetail, current func() bool, allow bool) {
 	c := ui.Current()
-	ui.OnCleanup(p.stop)
 	h := detail.History
 	// A refresh of the displayed page owns the read until it completes.
 	if h != nil && h.Invalidated && p.edge == transcriptRefresh && a.model.Connected {
