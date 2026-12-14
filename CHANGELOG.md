@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-14
+
+[源码](https://github.com/senshinya/shioji/tree/v0.23.1) · [与上一正式版 v0.23.0 比较](https://github.com/senshinya/shioji/compare/v0.23.0...v0.23.1)
+
+### Fixed
+
+- 修复 macOS 从首页发送首条消息后，切换权限、模型、推理强度、Plan 或 Fast 仍保留旧选择的问题。新会话建立后，下一条消息会使用新选择的配置。
+- 修复同一场景下拖入文件、粘贴大段文本后附件未加入会话草稿，以及引用卡片、远程上传确认、斜杠菜单、Tab 输入建议和重试提示不显示的问题。
+
+GitHub Release 提供已签名并公证的 Apple Silicon macOS 安装包。已安装用户可在 Shioji 菜单或「设置 → 关于」检查更新。Android 用户可直接下载 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部测试分发，构建号为 98。本版无需更新执行服务，沿用协议 2.75 和 schema 19。
+
 ## [0.23.0] - 2026-12-14
 
 [源码](https://github.com/senshinya/shioji/tree/v0.23.0) · [与上一正式版 v0.22.4 比较](https://github.com/senshinya/shioji/compare/v0.22.4...v0.23.0)
