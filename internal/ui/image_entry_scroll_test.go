@@ -33,7 +33,7 @@ func TestSessionEntryImageLoadKeepsFollowingMessagesInPlace(t *testing.T) {
 			v := New(m, nil, "")
 			v.bindMarkdownImages(&v.md, d.Session)
 			defer v.closeMarkdownImages()
-			entry := &markdownImageEntry{id: "historical-image", thumbnail: attachmentImage{phase: attachmentImageLoading}}
+			entry := &markdownImageEntry{id: "historical-image", rev: n.NewSignal(uint64(0)), thumbnail: attachmentImage{phase: attachmentImageLoading}}
 			v.markdownImages.entries["docs/image.png"] = entry
 			ui := n.NewTester(v.View, 1200, 820)
 			ui.SetDark(preferences.dark)
@@ -50,23 +50,35 @@ func TestSessionEntryImageLoadKeepsFollowingMessagesInPlace(t *testing.T) {
 					saveNativeSkillImage(t, ui, fmt.Sprintf("frame-%04d.png", frame))
 				}
 			}
+			picture, found := ui.Find("预览图片：历史图片")
+			if !found || picture.H != 80 {
+				t.Fatal("missing loading placeholder", picture)
+			}
 			capture(0)
 			entry.thumbnail.phase = attachmentImageReady
 			entry.thumbnail.Image = deferredImageBitmap()
-			if entry.rev != nil {
-				entry.rev.Set(entry.rev.Peek() + 1)
-			}
+			entry.rev.Set(entry.rev.Peek() + 1)
 			worst := float64(0)
+			var sawTransition bool
 			for frame := 1; frame <= 60; frame++ {
 				ui.Frame()
+				if r, ok := ui.Find("预览图片：历史图片"); ok && r.H > picture.H && r.H < 170 {
+					sawTransition = true
+				}
 				current, visible := ui.Find("最后一条回复保持阅读位置。")
 				if !visible {
 					t.Fatal("image load lost latest reply", frame)
 				}
 				worst = max(worst, math.Abs(float64(current.Y-before.Y)))
 				capture(frame)
-				ui.Advance(time.Second / 60)
 			}
+			if loaded, ok := ui.Find("预览图片：历史图片"); !ok || loaded.H != 170 {
+				t.Fatal("thumbnail never reached its loaded height", loaded)
+			}
+			if sawTransition == preferences.reduced {
+				t.Errorf("unexpected height transition: animated=%t", sawTransition)
+			}
+			t.Logf("peak displacement %.3f DIP", worst)
 			if worst > 1 {
 				t.Errorf("historical image displaced following messages by %g DIP", worst)
 			}
@@ -134,7 +146,7 @@ func TestDeferredTranscriptContentKeepsReadingPosition(t *testing.T) {
 						}
 					}()
 					v.bindMarkdownImages(&v.md, d.Session)
-					entry := &markdownImageEntry{id: "historical-image", thumbnail: attachmentImage{phase: attachmentImageLoading}}
+					entry := &markdownImageEntry{id: "historical-image", rev: n.NewSignal(uint64(0)), thumbnail: attachmentImage{phase: attachmentImageLoading}}
 					v.markdownImages.entries["docs/image.png"] = entry
 					v.attachmentImages = map[string]*attachmentImage{a.ID: {phase: attachmentImageLoading}}
 					var diagram *mermaidEntry
@@ -204,13 +216,11 @@ func TestDeferredTranscriptContentKeepsReadingPosition(t *testing.T) {
 						}
 					case "tool-image":
 						v.attachmentImages[a.ID] = &attachmentImage{phase: attachmentImageReady, Image: deferredImageBitmap()}
-						v.bump(v.transcriptRev("s"))
+						v.Sync()
 					case "tool-markdown":
 						entry.thumbnail.phase = attachmentImageReady
 						entry.thumbnail.Image = deferredImageBitmap()
-						if entry.rev != nil {
-							entry.rev.Set(entry.rev.Peek() + 1)
-						}
+						entry.rev.Set(entry.rev.Peek() + 1)
 					case "tool-text", "command":
 						d.Items[1].Text = "读取完成\n" + strings.Repeat("工具返回的内容。\n", 5)
 						m.Details["s"] = d
@@ -236,7 +246,15 @@ func TestDeferredTranscriptContentKeepsReadingPosition(t *testing.T) {
 							t.Fatal("load lost reading marker", frame)
 						}
 						worst = max(worst, math.Abs(float64(current.Y-before.Y)))
-						ui.Advance(time.Second / 60)
+					}
+					if kind == "tool-image" || kind == "tool-markdown" {
+						name := "result.png"
+						if kind == "tool-markdown" {
+							name = "历史图片"
+						}
+						if r, ok := ui.Find("预览图片：" + name); !ok || r.H != 170 {
+							t.Fatal("tool thumbnail never reached its loaded height", r)
+						}
 					}
 					if worst > 1 {
 						t.Errorf("deferred content displaced following messages by %g DIP", worst)

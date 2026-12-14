@@ -93,8 +93,8 @@ func (h *ContentHeight) Element() n.Element {
 	return h.frame
 }
 
-// OnDelta registers a callback invoked whenever h changes its animated height
-// (not invoked during synchronous natural flow).
+// OnDelta reports animated height changes, including child animations
+// that pass through a parent in natural flow.
 func (h *ContentHeight) OnDelta(fn func(float32)) *ContentHeight {
 	if h != nil {
 		h.onDelta = fn
@@ -175,7 +175,15 @@ func (h *ContentHeight) Sync(height, naturalHeight float32) {
 // AddChildDelta absorbs a nested child's own height animation delta as an
 // additive offset so it never cancels or restarts an in-flight parent ease.
 func (h *ContentHeight) AddChildDelta(delta float32) {
-	if h == nil || delta == 0 || h.isNaturalFlow.Peek() {
+	if h == nil || delta == 0 {
+		return
+	}
+	if h.isNaturalFlow.Peek() {
+		// Layout already includes the child's movement. Notify the scroll
+		// owner before layout without adding any height to the parent.
+		if h.onDelta != nil {
+			h.onDelta(delta)
+		}
 		return
 	}
 	if h.natural.Peek() > 0 || h.childOffset.Peek() > 0 {

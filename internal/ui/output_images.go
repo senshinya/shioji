@@ -10,7 +10,7 @@ import (
 
 func (v *View) outputImage(t *n.Theme, a domain.Attachment) float32 {
 	v.capturePost()
-	return v.outputImageCardReactive(t, a, func() *attachmentImage {
+	return v.outputImageCard(conversationui.CurrentContentHeight(), a, func() *attachmentImage {
 		return v.loadAttachmentImage(a, v.Model.WorkspaceID, 512)
 	}, func(source n.Rect) {
 		v.openAttachment(a, v.Model.WorkspaceID, source, attachmentPreviewOrigin{Radius: 8})
@@ -22,11 +22,7 @@ func (v *View) outputImage(t *n.Theme, a domain.Attachment) float32 {
 
 // Tool results and Markdown use the same thumbnail geometry and transitions.
 // Their resource ownership and loading remain with their respective sources.
-func (v *View) outputImageCard(t *n.Theme, a domain.Attachment, cached *attachmentImage, open func(n.Rect), retry func()) float32 {
-	return v.outputImageCardReactive(t, a, func() *attachmentImage { return cached }, open, retry)
-}
-
-func (v *View) outputImageCardReactive(t *n.Theme, a domain.Attachment, load func() *attachmentImage, open func(n.Rect), retry func()) float32 {
+func (v *View) outputImageCard(parentCH *conversationui.ContentHeight, a domain.Attachment, load func() *attachmentImage, open func(n.Rect), retry func()) float32 {
 	sig := v.signals()
 	readCached := func() *attachmentImage {
 		_ = sig.overlayRev.Get()
@@ -49,7 +45,6 @@ func (v *View) outputImageCardReactive(t *n.Theme, a domain.Attachment, load fun
 	initCached := n.Untrack(readCached)
 	initHeight := heightOf(initCached)
 	c := n.Current()
-	parentCH := conversationui.CurrentContentHeight()
 	heightAnim := n.NewAnimated(initHeight, motionAnimation(180*time.Millisecond))
 	n.Watch(func() float32 { return heightOf(readCached()) }, func(h, _ float32) {
 		if n.Untrack(c.Preferences).ReduceMotion {
@@ -60,7 +55,7 @@ func (v *View) outputImageCardReactive(t *n.Theme, a domain.Attachment, load fun
 	})
 	if parentCH != nil {
 		n.Watch(heightAnim.Get, func(h, prev float32) {
-			if h != prev {
+			if prev > 0 && h != prev {
 				parentCH.AddChildDelta(h - prev)
 			}
 		})

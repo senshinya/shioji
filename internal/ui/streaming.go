@@ -463,6 +463,9 @@ func (v *View) assistantReply(item domain.Item) {
 	replySizeFn := func() float32 { return float32(v.signals().appearanceSig.Get().ReplySize) }
 	var childDelta float32
 	ch = conversationui.AnimatedContentHeightWith(root, func() bool { return true }, true, animFn, func() {
+		if v.markdownImages != nil {
+			v.bindMarkdownImageCard(&opts, detail.Session)
+		}
 		var extraDelta float32
 		mdDelta := v.markdownHeightDelta(func() {
 			blocks, trailingLinks, hasInPlaceArtideck := v.splitArtideckReplyBlocks(sid, text, item.Final)
@@ -574,11 +577,10 @@ func (v *View) assistantReply(item domain.Item) {
 		childDelta = mdDelta + extraDelta
 	})
 	ch.OnDelta(func(delta float32) {
-		if list == nil || delta == 0 {
-			return
-		}
-		if conversationui.TranscriptScrollable(list.ScrollState()) && (animFn() != nil || stream == nil || !stream.live()) {
-			list.ClearFollowAnimation()
+		// This movement is already animated. Rebase this layout only so the
+		// next streamed text can still glide without another transcript sync.
+		if list != nil && list.el != nil && delta != 0 {
+			list.el.ResetFollowBaseline()
 		}
 	})
 	// A live reply can gain a card, attachment, or notice on remount.
@@ -596,18 +598,11 @@ func (v *View) markdownHeightDelta(build func()) float32 {
 	if v.mermaid != nil {
 		v.mermaid.heightDelta = 0
 	}
-	if v.markdownImages != nil {
-		v.markdownImages.heightDelta = 0
-	}
 	build()
-	delta := float32(0)
-	if v.markdownImages != nil {
-		delta += v.markdownImages.heightDelta
-	}
 	if v.mermaid != nil {
-		delta += v.mermaid.heightDelta
+		return v.mermaid.heightDelta
 	}
-	return delta
+	return 0
 }
 
 func (v *View) visibleOutputAnimating() bool {

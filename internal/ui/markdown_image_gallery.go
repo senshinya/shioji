@@ -11,6 +11,7 @@ import (
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
@@ -22,16 +23,27 @@ type markdownImageEntry struct {
 	rev       *n.Signal[uint64]
 }
 
+// Read the completion signal inside the mounted thumbnail. Rebuilding the
+// whole card on completion would throw away its animated placeholder height.
+func (e *markdownImageEntry) readThumbnail() *attachmentImage {
+	if e == nil {
+		return nil
+	}
+	if e.rev != nil {
+		e.rev.Get()
+	}
+	return &e.thumbnail
+}
+
 // UI-owned, scoped to the accepted session and connection. File reads always
 // go through the owning worker; only verified downloaded copies are decoded.
 type markdownImageCache struct {
-	scope       string
-	ctx         context.Context
-	cancel      context.CancelFunc
-	heightDelta float32
-	slots       chan struct{}
-	entries     map[string]*markdownImageEntry
-	rev         *n.Signal[uint64]
+	scope   string
+	ctx     context.Context
+	cancel  context.CancelFunc
+	slots   chan struct{}
+	entries map[string]*markdownImageEntry
+	rev     *n.Signal[uint64]
 }
 
 func (v *View) closeMarkdownImages() {
@@ -56,7 +68,14 @@ func (v *View) bindMarkdownImages(options *markdown.Options, source domain.Sessi
 			rev:     n.NewSignal(uint64(0)),
 		}
 	}
+	v.bindMarkdownImageCard(options, source)
+}
+
+// Markdown mounts image blocks after the enclosing reply or tool was built.
+// Capture its height owner now, while the row is being built.
+func (v *View) bindMarkdownImageCard(options *markdown.Options, source domain.Session) {
 	cache := v.markdownImages
+	parent := conversationui.CurrentContentHeight()
 	options.Image = func(dest, label string) {
 		c := n.Current()
 		if label == "" {
@@ -74,16 +93,12 @@ func (v *View) bindMarkdownImages(options *markdown.Options, source domain.Sessi
 						cache.rev.Update(func(x uint64) uint64 { return x + 1 })
 					})
 					n.OnCleanup(cancel)
-				} else if entry.rev != nil {
-					_ = entry.rev.Get()
 				}
 				a := domain.Attachment{ID: "markdown:" + dest, Name: label, MIME: "image/png"}
-				var thumbnail *attachmentImage
 				if entry != nil {
-					thumbnail = &entry.thumbnail
 					a.ID = entry.id
 				}
-				cache.heightDelta += v.outputImageCard(c.Theme(), a, thumbnail, func(rect n.Rect) {
+				v.outputImageCard(parent, a, entry.readThumbnail, func(rect n.Rect) {
 					if entry == nil || entry.preview == nil || v.markdownImages != cache {
 						return
 					}
