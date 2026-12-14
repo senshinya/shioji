@@ -2,6 +2,7 @@ package mobileclient
 
 import (
 	"slices"
+	"strings"
 
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -56,6 +57,21 @@ func (t *ToolTimeline) Groups(items []domain.Item, rows []TranscriptRow, detail 
 		}
 	}
 	live := LatestTurnActivity(items, activeTurn)
+	// A new empty thinking record can follow a result whose start is
+	// earlier than the last reply, or absent. Bind it to the preceding
+	// visible member by ID, without promoting the result itself.
+	if i := LiveEmptyReasoningIndex(detail.Items, activeTurn); i >= 0 {
+		for j := i - 1; j >= 0; j-- {
+			item := &detail.Items[j]
+			if item.WorkID != "" || transcriptSpacer(*item) {
+				continue
+			}
+			if item.TurnID == activeTurn && domain.ToolGroupMember(*item) {
+				live = item
+			}
+			break
+		}
+	}
 	lastContent := -1
 	for _, row := range slices.Backward(rows) {
 		if row.Footer != "" || row.tool.ID != "" {
@@ -119,6 +135,37 @@ func (t *ToolTimeline) Groups(items []domain.Item, rows []TranscriptRow, detail 
 		groups[row.First] = group
 	}
 	return groups
+}
+
+// LiveEmptyReasoningIndex locates the current thinking placeholder before
+// ConversationItems removes invisible records from the display list.
+func LiveEmptyReasoningIndex(items []domain.Item, turnID string) int {
+	if turnID == "" {
+		return -1
+	}
+	latest := -1
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if item.TurnID != turnID || item.WorkID != "" {
+			continue
+		}
+		// An earlier invisible reasoning record cannot follow an accepted
+		// insertion to the other side of its bubble.
+		if acceptedReplyInput(item) {
+			break
+		}
+		eligible := item.Kind == "tool" ||
+			item.Kind == "assistant" && !(item.Final && domain.HistorySpacer(item)) && (item.ActivityOrder > 0 || strings.TrimSpace(item.Text) != "") ||
+			item.Kind == "activity" && item.Presentation == "compaction" ||
+			domain.ReasoningSummary(item)
+		if eligible && (latest < 0 || item.ActivityOrder > items[latest].ActivityOrder) {
+			latest = i
+		}
+	}
+	if latest >= 0 && domain.ReasoningSummary(items[latest]) && !items[latest].Final && domain.HistorySpacer(items[latest]) {
+		return latest
+	}
+	return -1
 }
 
 func LatestTurnActivity(items []domain.Item, turnID string) *domain.Item {

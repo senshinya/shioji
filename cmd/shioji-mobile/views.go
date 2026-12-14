@@ -4020,30 +4020,8 @@ func mobileClock(start time.Time, finish *time.Time, font ui.Font, sweep *mobile
 }
 
 func liveEmptyReasoningItem(items []domain.Item, turnID string) (domain.Item, bool) {
-	if turnID == "" {
-		return domain.Item{}, false
-	}
-	var latest *domain.Item
-	for i := len(items) - 1; i >= 0; i-- {
-		item := items[i]
-		if item.TurnID != turnID || item.WorkID != "" {
-			continue
-		}
-		// An earlier invisible reasoning record cannot follow an accepted
-		// insertion to the other side of its bubble.
-		if item.Kind == "user" && (item.Status == "" || item.Status == "sent") {
-			break
-		}
-		eligible := item.Kind == "tool" ||
-			item.Kind == "assistant" && !(item.Final && domain.HistorySpacer(item)) && (item.ActivityOrder > 0 || strings.TrimSpace(item.Text) != "") ||
-			item.Kind == "activity" && item.Presentation == "compaction" ||
-			domain.ReasoningSummary(item)
-		if eligible && (latest == nil || item.ActivityOrder > latest.ActivityOrder) {
-			latest = &items[i]
-		}
-	}
-	if latest != nil && domain.ReasoningSummary(*latest) && !latest.Final && domain.HistorySpacer(*latest) {
-		return *latest, true
+	if i := mobileclient.LiveEmptyReasoningIndex(items, turnID); i >= 0 {
+		return items[i], true
 	}
 	return domain.Item{}, false
 }

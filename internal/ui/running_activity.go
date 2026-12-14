@@ -19,7 +19,6 @@ type runningActivity struct {
 	label           string
 	sending         string
 	item            string
-	index           int
 	tool            bool
 	hiddenReasoning bool
 	waiting         bool
@@ -53,7 +52,6 @@ func (v *View) runningActivity(turn domain.Turn) runningActivity {
 		eligible := item.Kind == "tool" || item.Kind == "assistant" && !(item.Final && domain.HistorySpacer(item)) && (item.ActivityOrder > 0 || strings.TrimSpace(item.Text) != "") || item.Kind == "activity" && item.Presentation == "compaction" || domain.ReasoningSummary(item)
 		if eligible && (latest == nil || item.ActivityOrder > latest.ActivityOrder) {
 			latest = &items[i]
-			a.index = i
 		}
 	}
 	// ActivityOrder records starts, never output delivery. Older workers/history
@@ -297,22 +295,17 @@ func (v *View) syncRunningGroup(rows []transcriptRow, detail domain.SessionDetai
 		return
 	}
 	row := rows[len(rows)-1]
-	group := row.group
-	if group == "" {
-		group = row.toolParent
-	}
-	if row.item.TurnID != turn.ID || activity.item == "" {
-		group = ""
-	}
-	if group != "" {
-		ordered := withOrderedGoalContinuationItems(detail.Items)
-		// The tail group's source span includes invisible records. They can
-		// update the phase without creating a separate progress row.
-		for first, item := range ordered {
-			if item.ID == row.item.ID {
-				if activity.index < first || activity.index > row.end {
-					group = ""
-				}
+	group := ""
+	if tail := tailToolGroup(rows, turn.ID); tail != "" && activity.item != "" {
+		// Earlier reports may have been folded into continuation rows. Look
+		// up the activity by ID in the projected span, including hidden items.
+		for i := row.end; i >= 0; i-- {
+			id := detail.Items[i].ID
+			if id == activity.item {
+				group = tail
+				break
+			}
+			if id == row.item.ID {
 				break
 			}
 		}

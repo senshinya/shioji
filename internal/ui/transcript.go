@@ -16,7 +16,7 @@ import (
 type transcriptRow struct {
 	key           string
 	item          domain.Item
-	end           int // original event index; -1 for an expanded group heading
+	end           int // inclusive index in the projected items, including trailing spacers
 	group         string
 	count         int
 	toolParent    string
@@ -32,6 +32,17 @@ type transcriptRow struct {
 	preparing     string
 	restarting    bool
 	toolResult    string
+}
+
+func tailToolGroup(rows []transcriptRow, turnID string) string {
+	if len(rows) == 0 || rows[len(rows)-1].item.TurnID != turnID {
+		return ""
+	}
+	row := rows[len(rows)-1]
+	if row.toolTitle {
+		return row.group
+	}
+	return row.toolParent
 }
 
 type replyBoundary struct {
@@ -669,9 +680,11 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 			continue
 		}
 		outgoingReasoning := v.outgoingSteerReasoning(item.ID) != nil
+		// A hidden receipt with no turn or an older turn can end a source
+		// span without putting anything below the current tool group.
 		liveEmptyReasoning := liveReasoningID != "" && item.ID == liveReasoningID && !inToolSpan[i] &&
 			domain.ReasoningSummary(item) && !item.Final && item.WorkID == "" && item.TurnID == activeTurn &&
-			nextContent[i+1] == len(items) && latestTool < i
+			nextContent[i+1] == len(items) && latestTool < i && tailToolGroup(rows, activeTurn) == ""
 		if domain.HistorySpacer(item) && !liveEmptyReasoning && !outgoingReasoning {
 			if len(rows) > 0 {
 				rows[len(rows)-1].end = i
