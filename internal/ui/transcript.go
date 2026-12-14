@@ -1995,7 +1995,7 @@ func (v *View) toggleToolGroup(key string, index int, button n.Element, live boo
 	baseDuration := motionAnimation(toolDisclosureDuration).Duration
 	v.pendingToolReveal = nil
 	var budget float32
-	var fromEnd bool
+	var fromEnd, scrolling bool
 	var clampedReveal bool
 	var headingY float32
 	if list := v.lists[v.Model.SessionID]; list != nil {
@@ -2014,11 +2014,12 @@ func (v *View) toggleToolGroup(key string, index int, button n.Element, live boo
 			// on collapse). When opening, applyPendingToolReveal upgrades this
 			// anchor to a clamped reveal once the child rows enter layout.
 			list.KeepRowWithinContent(index, headingY)
+			scrolling = conversationui.TranscriptScrollable(list.ScrollState())
 			clampedReveal = opening
 			budget = v.toolRevealBudget(list, button.Bounds(), clampedReveal)
 		}
 	}
-	duration := v.animateToolGroupBudget(key, to, now, baseDuration, budget, fromEnd)
+	duration := v.animateToolGroupBudget(key, to, now, baseDuration, budget, fromEnd, scrolling)
 	if clampedReveal {
 		v.pendingToolReveal = &pendingToolReveal{
 			sessionID: v.Model.SessionID,
@@ -2081,6 +2082,18 @@ func (v *View) applyPendingToolReveal(state *transcriptList, rows []transcriptRo
 	if v.reduceMotion {
 		remaining = 0
 	}
+	ease := toolDisclosureEase
+	if motion := v.toolMotions[pending.group]; motion != nil && motion.scrolling {
+		// A reversal starts partway along the curve. Map only the remaining
+		// interval to the list glide so the heading keeps pace with its body.
+		from, _ := motion.position(c.Now())
+		start := toolScrollEase(from)
+		if start < 1 {
+			ease = func(t float32) float32 {
+				return (toolScrollEase(from+(1-from)*t) - start) / (1 - start)
+			}
+		}
+	}
 	state.KeepRowRevealWithinContent(
 		headingRow+1,
 		pending.headingY,
@@ -2088,15 +2101,15 @@ func (v *View) applyPendingToolReveal(state *transcriptList, rows []transcriptRo
 		revealEnd+1,
 		transcriptStartInset,
 		toolRevealBottomInset,
-		n.Animation{Duration: remaining, Ease: toolDisclosureEase},
+		n.Animation{Duration: remaining, Ease: ease},
 	)
 }
 
 func (v *View) animateToolGroup(key string, to float32, now time.Time, duration time.Duration) {
-	v.animateToolGroupBudget(key, to, now, duration, 0, false)
+	v.animateToolGroupBudget(key, to, now, duration, 0, false, false)
 }
 
-func (v *View) animateToolGroupBudget(key string, to float32, now time.Time, duration time.Duration, maxHeight float32, fromEnd bool) time.Duration {
+func (v *View) animateToolGroupBudget(key string, to float32, now time.Time, duration time.Duration, maxHeight float32, fromEnd, scrolling bool) time.Duration {
 	from := 1 - to
 	if motion := v.toolMotions[key]; motion != nil {
 		from, _ = motion.position(now)
@@ -2104,13 +2117,14 @@ func (v *View) animateToolGroupBudget(key string, to float32, now time.Time, dur
 		// visible height curve remains continuous without jumping.
 		if motion.maxHeight > 0 {
 			maxHeight = motion.maxHeight
+			scrolling = motion.scrolling
 		}
 	}
 	if v.toolMotions == nil {
 		v.toolMotions = map[string]*toolDisclosureMotion{}
 	}
 	duration = time.Duration(float32(duration) * max(to-from, from-to))
-	v.toolMotions[key] = &toolDisclosureMotion{from: from, to: to, start: now, duration: duration, maxHeight: maxHeight, fromEnd: fromEnd}
+	v.toolMotions[key] = &toolDisclosureMotion{from: from, to: to, start: now, duration: duration, maxHeight: maxHeight, fromEnd: fromEnd, scrolling: scrolling}
 	return duration
 }
 

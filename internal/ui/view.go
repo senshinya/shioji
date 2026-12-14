@@ -2864,7 +2864,6 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			historyEndRow int
 			items         []transcriptListItem
 			rowByKey      map[string]int
-			rowHash       map[string]uint64
 		}
 
 		rowBounds := map[string]n.Rect{}
@@ -2895,6 +2894,8 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 
 		// Keep a single FrameLoop owned by the transcript component (never inside
 		// computeSnap's Memo, which disposes its cleanups on every recomputation).
+		disclosureFrame := n.NewSignal(uint64(0))
+		var disclosureProjection *transcriptProjection
 		motionLoop := n.OnFrame(func(f n.Frame) bool {
 			v.frameTime = f.Now
 			v.syncSendMotion()
@@ -2902,6 +2903,10 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			v.syncHistoryExit()
 			v.syncSessionStops()
 			v.syncToolStopMotion()
+			if disclosureProjection.advanceDisclosure(v, state) {
+				v.bump(disclosureFrame)
+				return true
+			}
 			v.bump(v.transcriptRev(m.SessionID))
 			return v.hasActiveTranscriptMotion()
 		})
@@ -2914,6 +2919,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			sid := curSID()
 			v.transcriptRev(sid).Get()
 			sig.findRev.Get()
+			disclosureProjection = nil
 			if v.waitingForSidebar(sid) {
 				return transcriptSnapshot{}
 			}
@@ -2949,6 +2955,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			var turns map[string]domain.Turn
 			var projection *transcriptProjection
 			detail.Items, rows, turns, projection = v.buildTranscriptProjection(detail, reopening, heldSteer)
+			disclosureProjection = projection
 
 			var reveals []n.ListReveal
 			if !v.reduceMotion && projection != nil {
@@ -3061,12 +3068,10 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 
 			items := make([]transcriptListItem, historyEndRow+1)
 			rowByKey := make(map[string]int, historyEndRow+1)
-			rowHash := make(map[string]uint64, historyEndRow+1)
 			for i := range items {
 				rk := rowKeyFor(i)
 				items[i] = transcriptListItem{key: rk}
 				rowByKey[rk] = i
-				rowHash[rk] = v.hashTranscriptRow(sid, i, rows, detail, turns, hasNewer, historyEndRow)
 			}
 
 			v.positionHistoryTarget(state, rows)
@@ -3097,7 +3102,6 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				historyEndRow: historyEndRow,
 				items:         items,
 				rowByKey:      rowByKey,
-				rowHash:       rowHash,
 			}
 			})
 		}
@@ -3114,7 +3118,22 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				delete(rowBounds, rk)
 			})
 			n.DynamicOn(func() uint64 {
-				return snapMemo.Get().rowHash[rk]
+				// Only mounted rows need a fingerprint. Tool bodies bind their
+				// opacity directly and stay mounted while the heading rotates.
+				snap := snapMemo.Get()
+				row, ok := snap.rowByKey[rk]
+				if !ok {
+					return 0
+				}
+				if row > 0 && row <= len(snap.rows) {
+					entry := &snap.rows[row-1]
+					if entry.toolTitle || entry.toolStatus {
+						disclosureFrame.Get()
+					}
+				}
+				return n.Untrack(func() uint64 {
+					return v.hashTranscriptRow(m.SessionID, row, snap.rows, snap.detail, snap.turns, snap.hasNewer, snap.historyEndRow)
+				})
 			}, func(_ uint64) {
 				snap := snapMemo.Peek()
 				row, ok := snap.rowByKey[rk]
@@ -3373,6 +3392,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 					rowOpacityFn := func() float32 {
 						snapCur := snapMemo.Get()
 						if snapCur.projection != nil {
+							disclosureFrame.Get()
 							return snapCur.projection.toolGroupOpacity(entry.toolParent)
 						}
 						if rIdx, ok := snapCur.rowByKey[rk]; ok && rIdx > 0 && rIdx-1 < len(snapCur.rows) {

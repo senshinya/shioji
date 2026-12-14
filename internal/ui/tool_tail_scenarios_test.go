@@ -211,7 +211,7 @@ func TestToolTailScenarioRecordings(t *testing.T) {
 							}
 							ui.Frame()
 						case 240:
-							click("78 次工具调用")
+							click("77 次工具调用")
 						case 360:
 							click("78 次工具调用")
 						case 420:

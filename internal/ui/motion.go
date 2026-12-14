@@ -21,12 +21,20 @@ type toolDisclosureMotion struct {
 	duration        time.Duration
 	maxHeight       float32
 	fromEnd         bool
+	scrolling       bool
 	ease            func(float32) float32
 }
 
 func toolDisclosureEase(t float32) float32 {
 	u := 1 - max(0, min(1, t))
 	return 1 - u*u
+}
+
+// The list and the clipped body share this curve. Zero velocity at both
+// ends avoids landing at peak speed when a tall group closes against the dock.
+func toolScrollEase(t float32) float32 {
+	t = max(0, min(1, t))
+	return t * t * (3 - 2*t)
 }
 
 func toolDisclosureEaseInverse(y float32) float32 {
@@ -59,6 +67,9 @@ func (m *toolDisclosureMotion) sample(now time.Time) (float32, bool) {
 		return m.from + (m.to-m.from)*m.ease(fraction), true
 	}
 	position, active := m.position(now)
+	if m.scrolling {
+		return toolScrollEase(position), active
+	}
 	return toolDisclosureEase(position), active
 }
 

@@ -443,6 +443,38 @@ func (p *transcriptProjection) matches(v *View, detail domain.SessionDetail, sta
 	return true
 }
 
+func (p *transcriptProjection) setToolProgress(span *toolGroupRowSpan, progress float32) {
+	span.opacity = progress
+	p.rows[span.headingRow].toolReveal = progress
+	if span.statusRow >= 0 {
+		p.rows[span.statusRow].opacity = progress
+	}
+}
+
+// A click or model change already invalidates the snapshot. Between those
+// events only the mounted heading, status and reveal range need a new sample.
+// Leave the final frame to the normal projection to retire rows and save state.
+func (p *transcriptProjection) advanceDisclosure(v *View, state *transcriptList) bool {
+	if p == nil || p != v.transcriptCache || len(p.animatingSpans) == 0 || len(p.animatingSpans) != len(v.toolMotions) ||
+		v.reduceMotion || !v.canCacheTranscriptProjectionForToolMotion(false, nil) || v.asyncAnswers.Active(v.frameTime, false) {
+		return false
+	}
+	for _, idx := range p.animatingSpans {
+		span := &p.groupSpans[idx]
+		motion := v.toolMotions[span.key]
+		if motion == nil {
+			return false
+		}
+		progress, active := motion.sample(v.frameTime)
+		if !active {
+			return false
+		}
+		p.setToolProgress(span, progress)
+	}
+	p.appendReveals(v, state)
+	return true
+}
+
 // tryToolMotionUpdate updates an existing cached projection in-place during
 // tool group expand/collapse animations so frames 1..N (and collapse frame 0)
 // do not reallocate or rescan the full transcript row list.
@@ -501,29 +533,17 @@ func (p *transcriptProjection) tryToolMotionUpdate(v *View, detail domain.Sessio
 			opacity, active := motion.sample(v.frameTime)
 			if active {
 				v.toolsAnimating = true
-				span.opacity = opacity
-				p.rows[span.headingRow].toolReveal = opacity
-				if span.statusRow >= 0 {
-					p.rows[span.statusRow].opacity = opacity
-				}
+				p.setToolProgress(span, opacity)
 				p.animatingSpans = append(p.animatingSpans, i)
 			} else {
 				delete(v.toolMotions, span.key)
 				if v.Model.ToolDisclosure(span.key).Closed() && span.shown {
 					return false
 				}
-				span.opacity = 1
-				p.rows[span.headingRow].toolReveal = 1
-				if span.statusRow >= 0 {
-					p.rows[span.statusRow].opacity = 1
-				}
+				p.setToolProgress(span, 1)
 			}
 		} else if span.shown {
-			span.opacity = 1
-			p.rows[span.headingRow].toolReveal = 1
-			if span.statusRow >= 0 {
-				p.rows[span.statusRow].opacity = 1
-			}
+			p.setToolProgress(span, 1)
 		}
 	}
 	p.allOpaque = len(p.animatingSpans) == 0

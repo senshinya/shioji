@@ -638,7 +638,11 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 		}
 	}
 	if entry.toolParent != "" {
-		writeInt(h, int(v.Model.ToolDisclosure(entry.toolParent)))
+		// Only the live status changes presentation when its group closes.
+		// The list clips existing command rows until the motion finishes.
+		if entry.toolStatus {
+			writeInt(h, int(v.Model.ToolDisclosure(entry.toolParent)))
+		}
 		writeBool(h, entry.toolParent == v.runningGroup)
 		if morph, mp := v.activeToolGroupMorph(entry.toolParent); morph != nil && mp > 0 {
 			writeFloat32(h, mp)
