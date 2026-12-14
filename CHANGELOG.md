@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-14
+
+[源码](https://github.com/senshinya/shioji/tree/v0.24.0) · [与上一正式版 v0.23.1 比较](https://github.com/senshinya/shioji/compare/v0.23.1...v0.24.0)
+
+### Added
+
+- Mac、iPhone、iPad 和 Android 可以通过 SSH 添加 Linux 执行设备。提供 x86_64 和 ARM64 两种执行服务。Mac 内置这两个版本，移动端按需下载。已在 Debian 12 x86_64 上验证 SSH 部署、重连和升级，ARM64 实机及其他发行版仍待验证。详见 [Linux 使用说明](https://github.com/senshinya/shioji/blob/v0.24.0/docs/linux-execution-devices.md)。
+- 配置 Codex 和 Claude Code 时，可以直接在目标设备上安装运行环境，再登录账号或连接 API。
+- 移动端可以从新会话的工作区菜单添加设备、创建工作区，保留正在编辑的草稿。
+- macOS 对话中用 Markdown 图片语法嵌入的视频文件会显示为可点击播放的卡片。
+
+### Fixed
+
+- 修复 macOS 关闭 Artideck 预览后，再打开较窄的侧栏时先展开过宽又回缩的问题。
+- 修复 macOS 加载历史图片时阅读位置跳动，以及回复结束后侧栏仍显示运行中的问题。
+- 修复部分 Artideck 链接因产物 ID 与项目目录名不同而无法打开的问题。
+
+### 安装与更新
+
+Mac 用户可在「设置 → 关于」检查更新，或下载已签名并公证的 Apple Silicon DMG。Android 11 及以上用户可下载 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 99。使用新的运行环境安装功能和 Artideck 链接修复时，请一并更新目标设备的执行服务。本版沿用协议 2.75 和 schema 19。
+
 ## [0.23.1] - 2026-12-14
 
 [源码](https://github.com/senshinya/shioji/tree/v0.23.1) · [与上一正式版 v0.23.0 比较](https://github.com/senshinya/shioji/compare/v0.23.0...v0.23.1)
@@ -1561,7 +1582,7 @@ GitHub Release 提供适用于 Apple Silicon 的 macOS 安装包。已安装支�
 - 新增独立执行 worker 和 Tailnet 网络服务；退出 App 不停止设备端执行或网络连接，运行中状态不明时保留人工核对入口。
 - 提供 Developer ID 签名、经 Apple 公证并附带公证票据的 DMG，以及 SHA-256 校验文件。
 
-[Unreleased]: https://github.com/senshinya/shioji/compare/v0.22.1...HEAD
+[Unreleased]: https://github.com/senshinya/shioji/compare/v0.24.0...HEAD
 [0.22.1]: https://github.com/senshinya/shioji/compare/v0.22.0...v0.22.1
 [0.3.2]: https://github.com/senshinya/shioji/compare/v0.3.0...v0.3.2
 [0.3.0]: https://github.com/senshinya/shioji/compare/v0.2.0...v0.3.0
