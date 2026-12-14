@@ -817,6 +817,14 @@ func (l *ListElement[T, K]) FollowAnimation(a ...Animation) *ListElement[T, K] {
 	return l
 }
 
+// ResetFollowBaseline measures the next layout as the starting point for
+// FollowAnimation. Use it when replacing cached rows with loaded history.
+// It leaves the reader's anchor and any ongoing glide alone.
+func (l *ListElement[T, K]) ResetFollowBaseline() {
+	// Repeated layout passes at the same frame time use endsWas.
+	l.v.ends.seen, l.v.endsWas.seen = false, false
+}
+
 // HoldPlace keeps a list following its end (FollowEnd) where it is in its
 // next layout, rather than following the end, as a fold opening in the
 // last message of a chat does, for the line clicked to stay under the

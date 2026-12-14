@@ -817,6 +817,11 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		}
 		reopening := preview == nil && a.model.FoldToolHistory[sid]
 		if reopening && (detail.HasLoadedHistory() || len(detail.Items) > 0) {
+			// Another sync can run before layout. Start measuring growth from
+			// the loaded history while preserving the reader's anchor.
+			if state.el != nil {
+				state.el.ResetFollowBaseline()
+			}
 			delete(a.model.FoldToolHistory, sid)
 			timeline.ResetDisclosures()
 			clear(timeline.lastOpen)
@@ -943,7 +948,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		followEnd := !refreshPosition.preserve(c.Now(), detail, reconnecting, a.model.Snapshot.Sequence) && !newer
 		wasFollowingEnd := state.FollowingEnd()
 		reading := a.model.HistoryReads[sid]
-		motionAllowed := find == nil && !session.Archived && !session.ReadOnlyHistory() &&
+		motionAllowed := !reopening && find == nil && !session.Archived && !session.ReadOnlyHistory() &&
 			a.model.Connected && detail.HasLoadedHistory() && (detail.History == nil || !detail.History.Invalidated && !newer) &&
 			(reading == nil || !reading.Pending) && front && initial.caption == "" && !reduceMotion
 		canAnimate := motionAllowed && wasFollowingEnd
@@ -1411,7 +1416,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		var followAnim *ui.Animation
 		// Measure the cached tail while disconnected or awaiting history, so a
 		// background refresh has a starting position. Item entrances remain live-only.
-		if front && preview == nil && find == nil && initial.caption == "" && !reopening && !reduceMotion && !steer.holding(c.Now()) && timeline.toolStop == nil && !answerMotion {
+		if front && preview == nil && find == nil && initial.caption == "" && !reduceMotion && !steer.holding(c.Now()) && timeline.toolStop == nil && !answerMotion {
 			followAnim = &conversationui.TranscriptFollowAnimation
 		}
 		sendMotion := initial.motion

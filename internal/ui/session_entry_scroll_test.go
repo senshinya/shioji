@@ -78,6 +78,64 @@ func TestSessionEntryHydrationPreservesImmediateReaderScroll(t *testing.T) {
 	}
 }
 
+func TestSessionEntryHydrationRebasesFollowBeforeNextLayout(t *testing.T) {
+	for _, sameFrame := range []bool{false, true} {
+		t.Run(fmt.Sprintf("secondSync=%t", sameFrame), func(t *testing.T) {
+			v, ui := progressFollowFixture()
+			m := v.Model
+			m.WorkerMinor = 37
+			v.Controller = app.NewController("")
+			page := m.Details["s"]
+			for i := range page.Items {
+				page.Items[i].Order = int64(i + 1)
+			}
+			page.History = &domain.HistoryWindow{First: 1, Last: 36}
+			cached := page
+			// The last row is unchanged, but one earlier row is missing.
+			cached.Items = append(page.Items[:34:34], page.Items[35])
+			v.home()
+			ui.Frame()
+			m.Details["s"] = cached
+			read := m.BeginHistoryRead("s")
+			v.navigateSession("s", "w")
+			v.Sync()
+			ui.Advance(time.Second)
+			before, ok := ui.Find("进度 35")
+			if !ok || !v.lists["s"].FollowingEnd() {
+				t.Fatal("cached transcript not at latest")
+			}
+			if err := m.MergeHistoryPage(page, read, true, domain.HistoryQuery{SessionID: "s"}); err != nil {
+				t.Fatal(err)
+			}
+			m.FoldToolHistory["s"], m.HistoryOpenings["s"] = true, true
+			v.Sync()
+			if sameFrame {
+				// Another worker update can run after projection and before layout.
+				v.Sync()
+			}
+			ui.Frame()
+			after, ok := ui.Find("进度 35")
+			_, gap := v.lists["s"].ScrollEdges()
+			if !ok || !ui.HasText("进度 34") || math.Abs(float64(after.Y-before.Y)) > 1 || gap > 1 {
+				t.Fatalf("history moved latest row: before=%v after=%v gap=%g", before, after, gap)
+			}
+
+			// The very next live update must still glide from the hydrated end.
+			page.Items = append(page.Items, domain.Item{ID: "live", Kind: "activity", TurnID: "turn", Name: "新增进度", Order: 37, Final: true})
+			page.History.Last = 37
+			m.Details["s"] = page
+			v.Sync()
+			ui.Render()
+			first, ok := ui.Find("进度 35")
+			ui.Advance(time.Second)
+			end, visible := ui.Find("进度 35")
+			if !ok || !visible || math.Abs(float64(first.Y-after.Y)) > 1 || end.Y >= first.Y-10 || !v.lists["s"].AtEnd() {
+				t.Fatalf("first live update lost smooth following: after=%v first=%v end=%v", after, first, end)
+			}
+		})
+	}
+}
+
 func TestSessionEntryHydrationKeepsLatestWithoutReaderInterruption(t *testing.T) {
 	for _, cached := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cached=%t", cached), func(t *testing.T) {

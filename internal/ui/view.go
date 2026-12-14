@@ -2931,7 +2931,12 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			v.prefetchSessionArtideckMeta(sid, detail.Items)
 
 			reopening := m.FoldToolHistory[sid]
-			if !v.reduceMotion && !reopening && v.historyExit == nil && !answerMotion {
+			// Projection consumes the opening flag before layout. A second sync
+			// in this frame must not animate the difference from cached history.
+			if reopening && state.el != nil {
+				state.el.ResetFollowBaseline()
+			}
+			if !v.reduceMotion && v.historyExit == nil && !answerMotion {
 				state.SetFollowAnimation(&conversationFollowAnimation)
 			} else {
 				state.ClearFollowAnimation()

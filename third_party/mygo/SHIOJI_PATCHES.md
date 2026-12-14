@@ -186,6 +186,9 @@ not expose the following appearance settings required by the frozen design:
   followed progress above the dock throughout its height animation. Prepended
   history does not replay unchanged content. Covered by `list_follow_growth_test.go`
   and Shioji's live-follow, reader-interruption and history-reopening regressions.
+- `ui.ListElement.ResetFollowBaseline` lets a history replacement establish a
+  fresh measurement for live following even when several updates precede
+  layout. It preserves manual reading anchors and ongoing glides.
 - `ui.VirtualTextSelection` / `SelectionItem`: opt-in retention of a message's
   selected paragraphs and rune offsets across real virtual-row unmounts. Stable
   model keys and current source text invalidate removed/replaced content; remount

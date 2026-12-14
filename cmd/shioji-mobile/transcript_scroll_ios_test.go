@@ -155,7 +155,7 @@ func TestMobileReopenPositionsCompletedCachedSessionAtLatest(t *testing.T) {
 }
 
 func TestMobileCachedTranscriptRefreshFollowsOnlyAtEnd(t *testing.T) {
-	for _, mode := range []string{"following", "reading", "opening", "reduce-motion"} {
+	for _, mode := range []string{"following", "reading", "opening", "opening-second-sync", "reduce-motion"} {
 		t.Run(mode, func(t *testing.T) {
 			a, tester, cached := cachedMobileTranscript(t)
 			if mode == "reduce-motion" {
@@ -194,10 +194,13 @@ func TestMobileCachedTranscriptRefreshFollowsOnlyAtEnd(t *testing.T) {
 			if err := a.model.MergeHistoryPage(page, read, true, domain.HistoryQuery{SessionID: sid}); err != nil {
 				t.Fatal(err)
 			}
-			if mode == "opening" {
+			if mode == "opening" || mode == "opening-second-sync" {
 				a.model.FoldToolHistory[sid] = true
 			}
 			a.Sync()
+			if mode == "opening-second-sync" {
+				a.Sync()
+			}
 			tester.Frame()
 			first, firstVisible := tester.Find(marker)
 			tester.Advance(80 * time.Millisecond)
@@ -217,7 +220,7 @@ func TestMobileCachedTranscriptRefreshFollowsOnlyAtEnd(t *testing.T) {
 				if !near(before.Y, first.Y) || !(end.Y < middle.Y && middle.Y < first.Y) {
 					t.Fatalf("refresh did not glide from the cached position: before=%g first=%g middle=%g end=%g", before.Y, first.Y, middle.Y, end.Y)
 				}
-			case "opening", "reduce-motion":
+			case "opening", "opening-second-sync", "reduce-motion":
 				if !near(first.Y, end.Y) || !(end.Y < before.Y) {
 					t.Fatalf("refresh did not immediately show the updated end: before=%g first=%g end=%g", before.Y, first.Y, end.Y)
 				}
@@ -226,6 +229,35 @@ func TestMobileCachedTranscriptRefreshFollowsOnlyAtEnd(t *testing.T) {
 				t.Fatal("follower did not reach the updated end")
 			}
 		})
+	}
+}
+
+func TestMobileOpeningCompletesCachedReplyWithoutReplayingIt(t *testing.T) {
+	a, tester, page := cachedMobileTranscript(t)
+	sid := page.Session.ID
+	a.model.Connected = true
+	read := a.model.BeginHistoryRead(sid)
+	a.Sync()
+	tester.Advance(time.Second)
+	before, ok := tester.Find("缓存消息 40")
+	if !ok || !a.history[sid].FollowingEnd() {
+		t.Fatal("cached transcript not at latest")
+	}
+	page.Items = slices.Clone(page.Items)
+	page.Items[37].Text += "\n\n补齐已完成的历史回复。"
+	page.Items[37].Final = true
+	if err := a.model.MergeHistoryPage(page, read, true, domain.HistoryQuery{SessionID: sid}); err != nil {
+		t.Fatal(err)
+	}
+	a.model.FoldToolHistory[sid] = true
+	a.Sync()
+	a.Sync()
+	for frame := range 40 {
+		tester.Frame()
+		after, ok := tester.Find("缓存消息 40")
+		if !ok || math.Abs(float64(after.Y-before.Y)) > 1 || tester.HasText("正在回复") || !tester.HasText("补齐已完成的历史回复。") {
+			t.Fatalf("frame %d replayed history or moved the latest row: before=%v after=%v", frame, before, after)
+		}
 	}
 }
 

@@ -45,6 +45,45 @@ func TestFollowAnimationMeasuresGrowthAboveFixedTrailingRows(t *testing.T) {
 	}
 }
 
+func TestResetFollowBaselineMeasuresHistoryAndGlidesNextGrowth(t *testing.T) {
+	items := NewSignalFunc(intRange(30), nil)
+	var list *ListElement[int, int]
+	tt := NewTester(func() {
+		list = List(items, func(i int) int { return i }, func(i int, _ ListRow) {
+			Text(fmt.Sprint("row ", i)).Style(style.Height(20))
+		}).Style(style.Width(style.Fill), style.Height(style.Fill)).
+			FollowEnd().FollowAnimation(Animation{Duration: 200 * time.Millisecond, Ease: Linear})
+	}, 400, 300)
+	tt.Frame()
+	items.Set(intRange(31))
+	tt.Frame()
+	tt.Frame()
+	before := list.v.followLag.value[0]
+	if before <= 0 || before >= 20 {
+		t.Fatalf("expected a glide in progress: lag=%g", before)
+	}
+	// Replace history during an ongoing glide and lay out again at the
+	// same frame time. Only the pending live movement should remain.
+	list.ResetFollowBaseline()
+	items.Set(intRange(33))
+	tt.Render()
+	if lag := list.v.followLag.value[0]; math.Abs(lag-before) > .5 {
+		t.Fatalf("history changed the active glide: before=%g after=%g", before, lag)
+	}
+	tt.Advance(time.Second)
+	list.ResetFollowBaseline()
+	items.Set(intRange(35))
+	tt.Frame()
+	if list.v.followLagActive() {
+		t.Fatal("history replacement started a glide")
+	}
+	items.Set(intRange(36))
+	tt.Frame()
+	if lag := list.v.followLag.value[0]; math.Abs(lag-20) > .5 {
+		t.Fatalf("next live row did not glide from hydrated history: lag=%g", lag)
+	}
+}
+
 func TestFollowAnimationDoesNotAnimateHistoryInsertedAboveTheViewport(t *testing.T) {
 	makeSlice := func(first, count int) []int {
 		out := make([]int, count)
