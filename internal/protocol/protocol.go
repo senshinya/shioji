@@ -80,7 +80,8 @@ const Major = 2
 // Minor 75 adds explicit system Profile lifecycle (runtime.profile.add_system,
 // read-only runtime.profile.probe_system, deleting system Profiles via
 // runtime.profile.delete, and disabling silent background system Profile auto-addition).
-const Minor = 75
+// Minor 76 adds scoped HTML preview resources and bounded file streams.
+const Minor = 76
 
 const CatalogMinor = 53
 const SubmissionReceiptMinor = 55

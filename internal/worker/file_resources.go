@@ -39,6 +39,7 @@ func (s *Server) openFileResource(q protocol.FileResourceQuery) (*os.File, domai
 		path = filepath.Join(roots[0], path)
 	}
 	path = filepath.Clean(path)
+	sessionRootCount := len(roots)
 	// Generated documents and media use the same device-local temporary roots as
 	// tool images. Root.OpenFile confines symlinks to each permitted directory.
 	for _, dir := range []string{"/tmp", os.TempDir()} {
@@ -50,7 +51,12 @@ func (s *Server) openFileResource(q protocol.FileResourceQuery) (*os.File, domai
 			roots = append(roots, real)
 		}
 	}
-	f, err := openResourcePath(roots, path)
+	var f *os.File
+	if q.PreviewEntry != "" {
+		f, err = openPreviewResource(roots, sessionRootCount, path, q)
+	} else {
+		f, err = openResourcePath(roots, path)
+	}
 	if err != nil {
 		return nil, meta, err
 	}

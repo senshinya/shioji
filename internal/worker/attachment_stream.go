@@ -172,6 +172,8 @@ func (s *Server) serveFileReadStream(conn net.Conn, codec *protocol.Codec, f pro
 			err = errors.New("文件已改变，请重新打开")
 		} else if q.Offset < 0 || q.Offset > meta.Size {
 			err = errors.New("文件读取位置无效")
+		} else if q.Length < 0 || q.Length > meta.Size-q.Offset {
+			err = errors.New("文件读取长度无效")
 		} else if q.Offset > 0 {
 			_, err = of.Seek(q.Offset, io.SeekStart)
 		}
@@ -190,6 +192,9 @@ func (s *Server) serveFileReadStream(conn net.Conn, codec *protocol.Codec, f pro
 
 	conn.SetDeadline(time.Time{})
 	remaining := meta.Size - q.Offset
+	if q.Length > 0 {
+		remaining = q.Length
+	}
 	buf := make([]byte, 128<<10)
 	n, cerr := io.CopyBuffer(inactivityStreamWriter{conn: conn}, io.LimitReader(of, remaining), buf)
 	if cerr != nil || n != remaining {

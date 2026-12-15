@@ -138,7 +138,7 @@ func TestHTMLLinkRespectsDeviceAndSourceLocation(t *testing.T) {
 	m.Snapshot.Workspaces[0].DeviceID = "other-mac"
 	m.Connections = []app.DeviceConnection{{ID: "ssh", DeviceID: "other-mac"}}
 	v.startFileLink(source, "/project/result.html")
-	if v.fileLink.action != fileLinkPreview {
-		t.Fatal("remote document routed to local browser")
+	if v.fileLink.action != fileLinkBrowser {
+		t.Fatal("remote document skipped browser preview")
 	}
 }

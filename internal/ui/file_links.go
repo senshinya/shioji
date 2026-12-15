@@ -136,7 +136,7 @@ func (v *View) startLinkResource(source domain.Session, path string, action file
 }
 
 func (v *View) startFileDestination(source domain.Session, path string, action fileLinkAction, position fileLinkPosition, dest string) {
-	if action != fileLinkSave && position.Line == 0 && app.IsHTMLFile(path) && v.Model.WorkspaceConnection(source.WorkspaceID) == "local" {
+	if action != fileLinkSave && position.Line == 0 && app.IsHTMLFile(path) && !strings.HasPrefix(path, "http://") && !strings.HasPrefix(path, "https://") {
 		action = fileLinkBrowser
 	}
 	s := &fileLinkState{action: action, session: source.ID, workspace: source.WorkspaceID, epoch: v.Model.ConnectionEpoch, path: path, loading: true}
@@ -167,7 +167,7 @@ func (v *View) startLinkedFile(source domain.Session, s *fileLinkState, audio *d
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	s.cancel = cancel
 	if s.action == fileLinkBrowser {
-		v.openLocalHTML(ctx, target, s)
+		v.openLinkedHTML(ctx, target, s)
 		return
 	}
 	directory, controller := v.linkedFileDirectory(), v.Controller
@@ -249,8 +249,9 @@ var openHTMLInBrowser = func(ctx context.Context, address string) error {
 	return exec.CommandContext(ctx, "/usr/bin/open", "-a", browser.Path, "-u", address).Run()
 }
 
-func (v *View) openLocalHTML(ctx context.Context, target app.AttachmentTarget, s *fileLinkState) {
+func (v *View) openLinkedHTML(ctx context.Context, target app.AttachmentTarget, s *fileLinkState) {
 	controller := v.Controller
+	connection := v.Model.WorkspaceConnection(s.workspace)
 	finish := func(err error) app.Update {
 		return func(*app.Model) {
 			s.cancel()
@@ -267,11 +268,18 @@ func (v *View) openLocalHTML(ctx context.Context, target app.AttachmentTarget, s
 		}
 	}
 	controller.AttachmentTask(func() app.Update {
-		path, err := target.ResolveLocalHTML(ctx, s.session, s.path)
+		var page *url.URL
+		var err error
+		if connection == "local" {
+			var path string
+			path, err = target.ResolveLocalHTML(ctx, s.session, s.path)
+			page = &url.URL{Scheme: "file", Path: path}
+		} else {
+			page, err = controller.RemoteHTMLPreview(ctx, connection, target, s.session, s.path)
+		}
 		if err != nil {
 			return finish(err)
 		}
-		page := url.URL{Scheme: "file", Path: path}
 		if dest, err := url.Parse(s.destination); err == nil {
 			page.RawQuery, page.Fragment, page.RawFragment = dest.RawQuery, dest.Fragment, dest.RawFragment
 		}
@@ -280,7 +288,7 @@ func (v *View) openLocalHTML(ctx context.Context, target app.AttachmentTarget, s
 				s.cancel()
 				return
 			}
-			if v.Model.WorkspaceConnection(s.workspace) != "local" {
+			if v.Model.WorkspaceConnection(s.workspace) != connection {
 				v.cancelFileLink()
 				return
 			}
@@ -359,7 +367,7 @@ func defaultFileApplication(path string) bool {
 }
 func (v *View) fileLinkDialog(t *n.Theme) {
 	c := n.Current()
-	// Local pages need no download UI. Only show the dialog on failure.
+	// Browser previews need no download UI. Only show the dialog on failure.
 	visible := func() bool {
 		s := v.fileLink
 		return s != nil && (s.action != fileLinkBrowser || !s.loading)

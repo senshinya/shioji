@@ -39,6 +39,7 @@ type Controller struct {
 	forwardsStarted              bool
 	forwards                     *portforward.Manager
 	artideckProxies              ArtideckProxyManager
+	htmlPreviews                 htmlPreviews
 	paths                        *devicePaths
 	resolveSSH                   func(transport.SSH) (transport.SSH, error)
 	Tailnet                      tailnet.Connection
@@ -440,6 +441,7 @@ func (c *Controller) Run(ctx context.Context) {
 	c.mu.Unlock()
 	defer func() {
 		cancel()
+		c.htmlPreviews.close()
 		c.networkWG.Wait()
 		c.historyPool.shutdown()
 		c.lanePool.shutdown()
