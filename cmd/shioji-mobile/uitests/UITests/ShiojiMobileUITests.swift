@@ -6988,20 +6988,26 @@ final class ShiojiMobileUITests: XCTestCase {
         input.tap()
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        // The accessibility frame is the editor, not the entire floating surface.
+        // It widens when the controls move from its sides to the row below.
         let expanded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            input.frame.height > initial.height + 20 && input.frame.maxY < keyboard.frame.minY
+            keyboard.frame.height > 200 && input.frame.width > initial.width && input.frame.maxY < keyboard.frame.minY
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 5), .completed)
         XCTAssertTrue(permission.waitForExistence(timeout: 4))
         XCTAssertTrue(model.exists)
+        XCTAssertGreaterThanOrEqual(model.frame.minY, input.frame.maxY - 1)
+        XCTAssertLessThanOrEqual(model.frame.maxY, keyboard.frame.minY)
         let hide = keyboard.descendants(matching: .any)
             .matching(NSPredicate(format: "label IN %@", ["Hide keyboard", "Hide Keyboard", "Dismiss Keyboard", "隐藏键盘", "收起键盘"]))
             .firstMatch
         XCTAssertTrue(hide.exists, keyboard.debugDescription)
         hide.tap()
-        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        // UIKit can keep a shortcut bar in the accessibility tree.
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            abs(input.frame.height - initial.height) < 1 && abs(input.frame.minY - initial.minY) < 1
+            (!keyboard.exists || keyboard.frame.height <= 80) &&
+                abs(input.frame.width - initial.width) < 1 && abs(input.frame.height - initial.height) < 1 &&
+                abs(input.frame.minY - initial.minY) < 1
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 5), .completed)
         XCTAssertFalse(permission.exists)

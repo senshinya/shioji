@@ -3123,6 +3123,27 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 			editID:     st.queueEdit.ID,
 		}
 	})
+	// UIKit changes focus before it starts moving the keyboard. Keep the
+	// empty composer at its current size until that motion takes over. A
+	// hardware keyboard may never send a transition, so allow focus alone
+	// to drive the animation after a short wait.
+	waitingForKeyboard := ui.NewSignal(false)
+	if runtime.GOOS == "ios" && !home {
+		wasFocused := editor.focused
+		ui.Watch(sig.keyboardRev.Get, func(_, _ uint64) {
+			// The next UIKit notification cancels the fallback, even when
+			// it only announces the hardware keyboard's shortcut bar.
+			changed := editor.focused != wasFocused
+			wasFocused = editor.focused
+			visible := mobileclient.ComposerKeyboardVisible(c.SafeArea().Get().Bottom * c.Zoom())
+			wait := changed && editor.focused != visible && !a.splitRoot().keyboardMotion.Moving && !spaceMemo.Get().needsSpace
+			waitingForKeyboard.Set(wait)
+			if wait {
+				// A cold iPad keyboard can take over 300 ms to report its first frame.
+				ui.OnCleanup(c.After(400*time.Millisecond, func() { waitingForKeyboard.Set(false) }))
+			}
+		})
+	}
 	kbMemo := ui.NewMemo(func() composerKBState {
 		sig.keyboardRev.Get()
 		queueMotionRev.Get()
@@ -3133,18 +3154,24 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 		visibleCover := covered * zoom
 		keyboard := mobileclient.ComposerKeyboardVisible(visibleCover)
 		root := a.splitRoot()
-		dismissed := !home && !keyboard && editor.keyboardVisible && parentHandle != 0 && root.composerKeyboardDismissed == parentHandle
+		motion := root.keyboardMotion
+		// The iPad hide key can finish at the shortcut bar without resigning
+		// first responder. Don't let stale focus reopen the empty composer.
+		hidden := editor.trackingKeyboard && motion.Morphing && !motion.Moving
+		explicitDismissal := parentHandle != 0 && root.composerKeyboardDismissed == parentHandle
+		dismissed := !home && !keyboard && editor.keyboardVisible && (explicitDismissal || hidden)
 		if keyboard && editor.focused {
 			editor.keyboardVisible = true
 		}
-		if dismissed {
-			root.composerKeyboardDismissed = 0
-			editor.keyboardVisible = false
-		} else if !keyboard && parentHandle != 0 && root.composerKeyboardDismissed == parentHandle {
+		if !keyboard && explicitDismissal {
 			root.composerKeyboardDismissed = 0
 		}
-		motion := root.keyboardMotion
-		moving := !home && motion.Moving
+		if dismissed {
+			editor.keyboardVisible = false
+		}
+		// The hardware keyboard's shortcut bar changes the bottom inset
+		// without opening a full keyboard. Let focus animate that case.
+		moving := !home && motion.Moving && mobileclient.ComposerKeyboardVisible(motion.Peak)
 		wasTracking := editor.trackingKeyboard
 		editor.trackingKeyboard = moving && (editor.focused || editor.keyboardVisible || dismissed || wasTracking)
 		bottomInset := float32(0)
@@ -3159,26 +3186,24 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 			// the dock so the last message follows the same geometry.
 			bottomInset = composerBottomGap / zoom * min(1, max(0, (visibleCover-40)/60))
 		}
-		expanded := needsSpace || editor.focused
+		expanded := needsSpace || (editor.focused && !dismissed)
 		usingKeyboardMotion := editor.trackingKeyboard && motion.Morphing && motion.Peak > motion.Bottom
 		if !usingKeyboardMotion || needsSpace {
 			editor.keyboardTransition = mobileclient.ComposerKeyboardTransition{}
 		}
 		var kbProgressVal float32
 		hasKBProgress := false
-		// Insets alone (notably on Android) position the dock. Only an
-		// explicit transition or dismissal takes over the focus animation.
-		if !home && !needsSpace && (editor.trackingKeyboard || wasTracking || dismissed) {
+		// Hand any remaining distance back to the normal animation when
+		// UIKit stops reporting frames, including a partial dismissal.
+		if !needsSpace && usingKeyboardMotion {
 			hasKBProgress = true
-			switch {
-			case usingKeyboardMotion:
-				if !wasTracking {
-					editor.keyboardTransition.Begin(visibleCover, motion.Bottom, motion.Peak, send.composerProgress)
-				}
-				kbProgressVal = editor.keyboardTransition.Progress(visibleCover, motion.Bottom, motion.Peak)
-			case expanded:
-				kbProgressVal = 1
+			if !wasTracking {
+				editor.keyboardTransition.Begin(visibleCover, motion.Bottom, motion.Peak, send.composerProgress)
 			}
+			kbProgressVal = editor.keyboardTransition.Progress(visibleCover, motion.Bottom, motion.Peak)
+		} else if !needsSpace && waitingForKeyboard.Get() && editor.focused != keyboard {
+			hasKBProgress = true
+			kbProgressVal = send.composerProgress
 		}
 		if editor.queueMotion.editID != space.editID {
 			editor.queueMotion.editID = space.editID

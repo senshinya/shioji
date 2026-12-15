@@ -346,11 +346,14 @@ func TestMobileComposerKeyboardTakesOverWithoutReversing(t *testing.T) {
 		if err := tester.Focus("消息"); err != nil {
 			t.Fatal(err)
 		}
-		tester.Advance(50 * time.Millisecond)
+		tester.Advance(320 * time.Millisecond)
 		if a.signals().composerRev.Peek() != rev {
 			t.Error("focus invalidated unrelated draft and action controls")
 		}
 		last := draft.sendScroll.composerBounds
+		if last != compact {
+			t.Errorf("focus moved the empty composer before the keyboard: %+v -> %+v", compact, last)
+		}
 		a.keyboardMotion = mobileKeyboardMotion{Bottom: 34, Peak: 336, Moving: true, Morphing: true}
 		a.bump(a.signals().keyboardRev)
 		for _, cover := range []float32{34, 40, 60, 112, 191, 256, 306, 327, 336} {
@@ -370,7 +373,9 @@ func TestMobileComposerKeyboardTakesOverWithoutReversing(t *testing.T) {
 		tester.Advance(150 * time.Millisecond)
 		outside.Focus(ui.FocusOptions{PreventScroll: true})
 		tester.Advance(50 * time.Millisecond)
-		last = draft.sendScroll.composerBounds
+		if next := draft.sendScroll.composerBounds; next != last {
+			t.Errorf("blur moved the empty composer before keyboard dismissal: %+v -> %+v", last, next)
+		}
 		a.keyboardMotion.Moving = true
 		a.bump(a.signals().keyboardRev)
 		for _, cover := range []float32{336, 330, 275, 186, 97, 56, 37, 34} {
@@ -384,5 +389,87 @@ func TestMobileComposerKeyboardTakesOverWithoutReversing(t *testing.T) {
 		if last != compact || tester.Focused("消息") {
 			t.Errorf("active=%v: dismissal did not restore compact composer: %+v -> %+v", active, compact, last)
 		}
+	}
+}
+
+func TestMobileComposerFocusWithoutSoftwareKeyboard(t *testing.T) {
+	const sid = "hardware-keyboard"
+	a, draft := newAuditMobileApp(sid, makeFilledAuditDetail(sid, 1, false))
+	var c *ui.Context
+	tester := ui.NewTester(func() {
+		c = ui.Current()
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.drawComposer(nil, a.session(), draft, false, false)
+		})
+	}, 390, 844)
+	tester.SetInsets(100, 0, 34, 0)
+	tester.Advance(time.Second)
+	compact := draft.sendScroll.composerBounds.H
+	if err := tester.Focus("消息"); err != nil {
+		t.Fatal(err)
+	}
+	// A hardware keyboard may show only its shortcut bar. Its final
+	// notification must not snap the composer to the expanded endpoint.
+	a.keyboardMotion = mobileKeyboardMotion{Bottom: 34, Peak: 75, Moving: true, Morphing: true}
+	a.bump(a.signals().keyboardRev)
+	tester.SetInsets(100, 0, 75, 0)
+	c.After(time.Millisecond, func() {
+		a.keyboardMotion.Moving = false
+		a.bump(a.signals().keyboardRev)
+	})
+	tester.Advance(16 * time.Millisecond)
+	if got := draft.sendScroll.composerBounds.H; got >= compact+50 {
+		t.Errorf("shortcut bar snapped the composer open: %.1f -> %.1f", compact, got)
+	}
+	tester.Advance(time.Second)
+	if got := draft.sendScroll.composerBounds.H; got < compact+50 || !tester.Focused("消息") {
+		t.Fatalf("hardware keyboard focus did not expand the composer: %.1f -> %.1f", compact, got)
+	}
+}
+
+func TestMobileComposerHidesWithKeyboardWhileEditorStillFocused(t *testing.T) {
+	const sid = "hide-keyboard"
+	a, draft := newAuditMobileApp(sid, makeFilledAuditDetail(sid, 1, false))
+	var c *ui.Context
+	tester := ui.NewTester(func() {
+		c = ui.Current()
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.drawComposer(nil, a.session(), draft, false, false)
+		})
+	}, 1024, 768)
+	tester.SetInsets(40, 0, 20, 0)
+	tester.Advance(time.Second)
+	compact := draft.sendScroll.composerBounds.H
+	if err := tester.Focus("消息"); err != nil {
+		t.Fatal(err)
+	}
+	tester.SetInsets(40, 0, 498, 0)
+	tester.Advance(time.Second)
+	if draft.sendScroll.composerBounds.H < compact+50 {
+		t.Fatal("composer did not expand")
+	}
+
+	// The iPad hide key can leave the editor focused with a shortcut
+	// bar still visible after the full keyboard has gone.
+	a.keyboardMotion = mobileKeyboardMotion{Bottom: 20, Peak: 498, Moving: true, Morphing: true}
+	a.bump(a.signals().keyboardRev)
+	for _, cover := range []float32{498, 300, 130, 68.5} {
+		tester.SetInsets(40, 0, cover, 0)
+	}
+	last := draft.sendScroll.composerBounds.H
+	c.After(time.Millisecond, func() {
+		a.keyboardMotion.Moving = false
+		a.bump(a.signals().keyboardRev)
+	})
+	for range 20 {
+		tester.Advance(8 * time.Millisecond)
+		next := draft.sendScroll.composerBounds.H
+		if next > last+0.5 {
+			t.Fatalf("keyboard dismissal reopened the composer: %.1f -> %.1f", last, next)
+		}
+		last = next
+	}
+	if last != compact || tester.Focused("消息") {
+		t.Fatalf("composer did not settle at %.1f after hiding: %.1f", compact, last)
 	}
 }
