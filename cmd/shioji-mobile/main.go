@@ -654,6 +654,7 @@ func (a *mobileApp) pushConversationPage(parent *mygo.Window, resizing bool) {
 	}
 	var menu mobileContextMenu
 	w := a.splitRoot().page(title, func() {
+		a.watchConversationFocus()
 		sig := a.signals()
 		ui.DynamicOn(func() *mobileApp {
 			sig.detailRev.Get()
@@ -837,6 +838,7 @@ func (a *mobileApp) presentDraft(parent *mygo.Window, startAtTop bool) {
 				return
 			}
 			if k.promoted {
+				k.owner.watchConversationFocus()
 				k.owner.conversation(w, false)
 				return
 			}

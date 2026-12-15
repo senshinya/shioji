@@ -192,6 +192,22 @@ func (a *mobileApp) homeView() {
 	})
 }
 
+// MyGo restores focus by tree position as a window rebuilds. On Android
+// this can reopen the IME on another session, even after system Back.
+func (a *mobileApp) watchConversationFocus() {
+	if runtime.GOOS != "android" {
+		return
+	}
+	sig := a.signals()
+	ui.Watch(func() app.SessionLocation {
+		return app.SessionLocation{DeviceID: sig.focusedDeviceID.Get(), SessionID: sig.activeSessionID.Get()}
+	}, func(next, prev app.SessionLocation) {
+		if prev.SessionID != "" && next.SessionID != "" {
+			ui.Current().Root().Focus(ui.FocusOptions{PreventScroll: true})
+		}
+	})
+}
+
 func (a *mobileApp) detailView() {
 	sig := a.signals()
 	p := mobilePalette
@@ -2929,6 +2945,13 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 	key, sid := targetRef.key, targetRef.session
 	rt := a.transcriptRuntimeFor(key)
 	waitingForSession := !home && sid == ""
+	if runtime.GOOS == "android" && !home && parent != nil && parent == a.chat {
+		// A popped SurfaceView can go away without sending a blur. Keep
+		// the draft, but don't reopen its empty composer in the expanded state.
+		ui.OnCleanup(func() {
+			editor.focused, editor.keyboardVisible = false, false
+		})
+	}
 	send := &editor.sendScroll
 	sendTick := send.ensureTick()
 	queueMotionRev := editor.queueMotion.rev()

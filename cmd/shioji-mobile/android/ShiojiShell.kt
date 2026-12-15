@@ -124,7 +124,19 @@ class ShiojiShell : MyGoPlugin {
         nav = TabStrip(ctx)
         tabs.addView(nav)
         Navigation.onConfiguration = ::scheduleLayout
-        Navigation.layoutTabs = { arrange() }
+        val sessions = tabs.stacks.first()
+        var top = sessions.pages.last()
+        Navigation.layoutTabs = {
+            // A toolbar pop removes the editor without first blurring its SurfaceView.
+            val next = sessions.pages.last()
+            if (next !== top && sessions.pages.size == 1 && top.window.view.findFocus()?.onCheckIsTextEditor() == true) {
+                // Commit the IME's marked word while the outgoing draft is still mounted.
+                Go.send(Event.textUnmark(top.window.id))
+                root.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(root.windowToken, 0)
+            }
+            top = next
+            arrange()
+        }
         Navigation.onInsets = { if (width > 0) arrange() }
         Navigation.stylePage = ::style
         Navigation.onKey = ::key

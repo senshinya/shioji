@@ -407,6 +407,9 @@ func (a *mobileApp) padRouteContent(size ui.Reader[ui.Size], route string) {
 	root := a.splitRoot()
 	sig := root.signals()
 	p := mobilePalette
+	if route == padRouteSessions {
+		root.watchConversationFocus()
+	}
 	type padDetailRouteKey struct {
 		opening    string
 		hasSession bool

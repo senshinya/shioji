@@ -87,3 +87,32 @@ func TestAndroidComposerContinuesExpandingPastKeyboardThreshold(t *testing.T) {
 		t.Fatalf("composer jumped across IME threshold: %g -> %g -> %g", compact, first, expanded)
 	}
 }
+
+func TestAndroidConversationSwitchDoesNotRefocusComposer(t *testing.T) {
+	a := &mobileApp{mobileShared: newMobileShared(), model: app.NewModel(), history: map[string]*mobileTranscriptList{}}
+	a.preview, a.wide, a.padRoute = true, true, padRouteSessions
+	a.seedPreview()
+	a.model.SessionID = "keyboard"
+	a.Sync()
+	tester := ui.NewTester(a.detailView, 960, 720)
+	tester.Advance(time.Second)
+	if tester.Focused("消息") {
+		t.Fatal("opening a conversation focused its composer")
+	}
+	for _, id := range []string{"work", "keyboard"} {
+		if err := tester.Focus("消息"); err != nil {
+			t.Fatal(err)
+		}
+		a.bump(a.signals().detailRev)
+		tester.Advance(time.Second)
+		if !tester.Focused("消息") {
+			t.Fatal("refreshing the current session interrupted typing")
+		}
+		a.model.SessionID = id
+		a.Sync()
+		tester.Advance(time.Second)
+		if _, ok := tester.Find("消息"); !ok || tester.Focused("消息") {
+			t.Fatalf("expected an unfocused composer after switching to %s", id)
+		}
+	}
+}
