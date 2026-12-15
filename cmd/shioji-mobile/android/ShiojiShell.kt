@@ -101,6 +101,7 @@ class ShiojiShell : MyGoPlugin {
     }
 
     private fun configure(args: JSONObject) {
+        ShiojiAppUpdate.cleanOnLaunch()
         home = args
         menus.icons = args.optJSONObject("icons") ?: JSONObject()
         reduced = args.optBoolean("reduceMotion")
@@ -806,6 +807,7 @@ class ShiojiShell : MyGoPlugin {
         val id = args.optLong("window")
         val w = window(id)
         when (method) {
+            "appUpdateInfo", "verifyAppUpdate", "installAppUpdate" -> return ShiojiAppUpdate.call(method, args, reply)
             "watchNetwork" -> network
             "configureHome" -> configure(args)
             "configurePage","conversationTitle","configureTerminalPage","updateTerminalTitle" -> {

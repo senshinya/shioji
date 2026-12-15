@@ -85,6 +85,7 @@ type mobileShared struct {
 	devices                   *mygo.Window
 	settings                  *mygo.Window
 	settingsQuery             string
+	appUpdate                 mobileAppUpdate
 	detail                    *mygo.Window
 	chat                      *mygo.Window
 	chatOwner                 *mobileApp

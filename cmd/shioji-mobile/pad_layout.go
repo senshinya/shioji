@@ -1687,6 +1687,7 @@ func (root *mobileApp) padSettingsDetail(w *mygo.Window, closeSheet func()) {
 					case padSettingsAbout:
 						mobileSection(settingsAbout)
 						mobileRow("版本", "", version, infoSymbol, nil).Key("about-version")
+						root.appUpdateRow()
 						mobileRow("第三方许可", "", "", filesSymbol, func() {
 							root.openThirdPartyLicenses(w)
 						}).Key("about-licenses")

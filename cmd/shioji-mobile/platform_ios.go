@@ -18,6 +18,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+type mobileAppUpdate struct{}
+
+func (a *mobileApp) appUpdateRow() {}
+
 func isTablet() bool    { return C.shiojiIsTablet() != 0 }
 func isSimulator() bool { return C.shiojiIsSimulator() != 0 }
 

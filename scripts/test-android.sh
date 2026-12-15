@@ -21,7 +21,7 @@ remote=/data/local/tmp/shioji-tests.${tmp##*.}
 trap 'rm -rf "$tmp"; "$adb" shell rm -rf "$remote"' EXIT
 "$adb" shell mkdir "$remote"
 result=0
-for pkg in internal/mobileclient internal/diagram internal/conversationui cmd/shioji-mobile; do
+for pkg in internal/androidupdate internal/mobileclient internal/diagram internal/conversationui cmd/shioji-mobile; do
   echo "Testing $pkg"
   go test -p 2 -c -o "$tmp/client.test" "./$pkg"
   "$adb" push "$tmp/client.test" "$remote/client.test"

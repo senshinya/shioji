@@ -63,6 +63,7 @@ func (a *mobileApp) settingsView() {
 				mobileRow(settingsLocalStorage, "预览与缩略图缓存", "", filesSymbol, func() { a.openLocalStorage(a.settings) }).Key("row-storage")
 				mobileGroupHeading(settingsAbout)
 				mobileRow("版本", "", version, infoSymbol, nil).Key("row-version")
+				a.appUpdateRow()
 				mobileRow("第三方许可", "", "", filesSymbol, func() { a.openThirdPartyLicenses(a.settings) }).Key("row-licenses")
 			})
 		}).Key("settings-body").Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).TrackScroll(scroll)

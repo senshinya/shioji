@@ -19,7 +19,8 @@
       "class": "ShiojiShell",
       "permissions": [
         "android.permission.ACCESS_NETWORK_STATE",
-        "android.permission.POST_NOTIFICATIONS"
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.REQUEST_INSTALL_PACKAGES"
       ],
       "dependencies": [
         "androidx.window:window:1.4.0",

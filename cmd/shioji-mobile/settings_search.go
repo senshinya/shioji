@@ -3,6 +3,7 @@
 package main
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 
@@ -59,6 +60,9 @@ func (a *mobileApp) settingsResults(query []string, version string, onSelect ...
 	found := false
 	result := func(setting mobileSetting, value string) {
 		text := strings.ToLower(setting.title + " " + setting.group + " " + value)
+		if setting.key == "app-update" {
+			text += " 版本 升级 下载 安装 apk update"
+		}
 		if setting.key == "reply-size" {
 			text += " 回复字号"
 		}
@@ -71,6 +75,10 @@ func (a *mobileApp) settingsResults(query []string, version string, onSelect ...
 			}
 		}
 		found = true
+		if setting.key == "app-update" {
+			a.appUpdateRow()
+			return
+		}
 		if setting.key == "version" {
 			mobileRow(setting.title, setting.group, version, infoSymbol, nil).Key(setting.key)
 			return
@@ -111,6 +119,9 @@ func (a *mobileApp) settingsResults(query []string, version string, onSelect ...
 	}
 	for _, setting := range mobileSettings {
 		result(setting, "")
+		if setting.key == "version" && runtime.GOOS == "android" {
+			result(mobileSetting{settingsAbout, "app-update", "检查更新"}, "")
+		}
 	}
 	for _, shortcut := range slices.Concat(conversationShortcuts, interfaceShortcuts) {
 		result(mobileSetting{settingsShortcuts, shortcut.Action, shortcut.Title}, shortcut.binding())
