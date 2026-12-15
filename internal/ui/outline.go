@@ -707,8 +707,7 @@ func (v *View) returnToLatest(t *n.Theme, state *transcriptList, dock n.Element)
 						n.Effect(func() {
 							sn := readSnap.Get()
 							if sn.pulse {
-								curTh := c.Theme()
-								shimmerToolStatus(line, sn.phase, curTh.Text, 1)
+								shimmerToolStatus(line, sn.phase, s.Palette.Text, 1)
 							} else {
 								line.Effect(nil)
 							}
@@ -716,11 +715,7 @@ func (v *View) returnToLatest(t *n.Theme, state *transcriptList, dock n.Element)
 						line.Children(func() {
 							n.DynamicOn(func() bool { return readSnap.Get().pulse }, func(pulse bool) {
 								sn := readSnap.Peek()
-								dotColor := s.Palette.TextMuted
-								if pulse {
-									dotColor = s.Palette.Success
-								}
-								statusDot(sn.label, font11, dotColor, pulse, sn.phase).Style(s.Width(12))
+								statusDot(sn.label, font11, runningDotColor(pulse), pulse, sn.phase).Style(s.Width(12))
 							})
 							n.Text(func() string { return readSnap.Get().label }).Key("label").
 								Style(s.FontSize(11), s.FixedLineHeight(20), s.SingleLine(true), s.NoShrink(true)).
@@ -730,7 +725,7 @@ func (v *View) returnToLatest(t *n.Theme, state *transcriptList, dock n.Element)
 									return
 								}
 								started := time.Unix(0, ns)
-								runningElapsed(&started, s.Palette.TextMuted, true)
+								runningElapsed(&started, true)
 							})
 							inlineSymbol(latestIcon, "最新", font11, 14, s.Palette.TextMuted).Style(s.Margin(0, 0, 0, 6))
 						})

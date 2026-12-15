@@ -1438,7 +1438,7 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 			})
 		}
 		n.Watch(func() bool { return disclosing || statusHandoff || glidingIntoFold && fhGlideU() < 1 }, func(moving, _ bool) {
-			v.smoothedIndicatorShimmer(line, titleShimmerAt, s.Palette.Text, shimmerWeight, moving)
+			v.smoothedIndicatorShimmer(line, titleShimmerAt, shimmerWeight, moving)
 		})
 		line.Children(func() {
 			conversationui.IndicatorIconCrossfadeSlot(
@@ -1502,7 +1502,7 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 					n.Text(label).Key("heading-label").Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.SingleLine(true), s.NoShrink(true))
 					n.Text(phase).Key("phase").Style(s.MarginStart(toolSummaryGap), s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
 				})
-				runningElapsed(elapsed, s.Palette.TextMuted, true)
+				runningElapsed(elapsed, true)
 				inlineSymbolWithAnimation(transcriptChevron, label, font, 14, iconColor, n.Animation{}, -90).Style(
 					s.MarginStart(toolSummaryGap),
 					s.Opacity(func() float32 { return n.EaseOut(max(0, min(1, (uSig.Get()-0.25)/0.75))) }),
@@ -1597,7 +1597,7 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 					func(_ func() float32) {
 						n.Text(phase).Key("out-phase").Style(s.MarginStart(toolSummaryGap), s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
 						if !handoffToProse {
-							runningElapsed(elapsed, s.Palette.TextMuted, true)
+							runningElapsed(elapsed, true)
 						}
 					},
 					func(_ func() float32) {
@@ -1661,7 +1661,7 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 					inlineSymbolWithAnimation(transcriptChevron, label, font, 14, iconColor, n.Animation{}, angle).Style(s.MarginStart(toolSummaryGap), s.Opacity(chevronOpacityFn))
 					clockSlot := n.Row().Key("elapsed-slot").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Height(20), s.Align(s.Baseline), s.Opacity(clockOpacity))
 					clockSlot.Children(func() {
-						runningElapsed(morph.origin.started, s.Palette.TextMuted, true)
+						runningElapsed(morph.origin.started, true)
 					})
 				})
 			} else {
@@ -1733,7 +1733,7 @@ func (v *View) toolGroupProgress(t *n.Theme, row transcriptRow) {
 		line := n.Row().Style(s.Height(20), s.AlignSelf(s.Start), s.Align(s.Baseline)).Label("工具组运行状态")
 		v.bindIndicatorGlide(line, fh.Glide, glideU)
 		n.Watch(func() bool { return glideU() < 1 }, func(moving, _ bool) {
-			v.smoothedIndicatorShimmer(line, progress.started, s.Palette.Text, 1, moving)
+			v.smoothedIndicatorShimmer(line, progress.started, 1, moving)
 		})
 		line.Children(func() {
 			phase := progress.toolCaption()
@@ -1799,7 +1799,7 @@ func (v *View) toolGroupProgress(t *n.Theme, row transcriptRow) {
 			0,
 			"工具组运行状态",
 			func(line n.Element) {
-				v.smoothedIndicatorShimmer(line, progress.started, s.Palette.Text, 1, true)
+				v.smoothedIndicatorShimmer(line, progress.started, 1, true)
 			},
 			func() n.Element {
 				return transcriptStatusDot(phase, font, s.Palette.Success, true, progress.started)
@@ -1829,7 +1829,7 @@ func (v *View) toolProgressLine(t *n.Theme, phase string, elapsed *time.Time, sh
 func (v *View) toolProgressLineWithShimmer(t *n.Theme, phase string, elapsed *time.Time, shimmerAt time.Time, opacity float32, withShimmer bool, progress *runningProgress) {
 	line := n.Row().Style(s.Height(20), s.AlignSelf(s.Start), s.Align(s.Baseline)).Label("工具组运行状态")
 	if withShimmer {
-		v.smoothedIndicatorShimmer(line, shimmerAt, s.Palette.Text, opacity, false)
+		v.smoothedIndicatorShimmer(line, shimmerAt, opacity, false)
 	} else if opacity < 1 {
 		line.Style(s.Opacity(opacity))
 	}
@@ -1886,7 +1886,7 @@ func (v *View) toolProgressCaptionHandoff(t *n.Theme, phase string, started *tim
 			}
 			n.Row().Style(s.Align(s.Baseline), s.MarginStart(toolSummaryGap)).Children(func() {
 				v.toolPhaseTransition(n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}, from, phase, u, true)
-				runningElapsed(started, s.Palette.TextMuted, true)
+				runningElapsed(started, true)
 			})
 		})
 	})
@@ -1932,7 +1932,7 @@ func (v *View) toolProgressCaptionReactive(t *n.Theme, phase string, progress *r
 				})
 			})
 		})
-		_, clockWidth := runningElapsed(started, s.Palette.TextMuted, true)
+		_, clockWidth := runningElapsed(started, true)
 		if clipped && extent < 1 {
 			fade := max(0, (extent-.15)/.85)
 			shown := v.singleLineTextWidth(last, font) + toolSummaryGap

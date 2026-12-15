@@ -302,7 +302,7 @@ func (v *View) childToolGroupTitle(t *n.Theme, w domain.WorkActivity, u *workDet
 		if dotWeight > 0 {
 			line.Label("工具组运行状态")
 		}
-		v.smoothedIndicatorShimmer(line, shimmerAt, s.Palette.Text, dotWeight, disclosing)
+		v.smoothedIndicatorShimmer(line, shimmerAt, dotWeight, disclosing)
 		line.Children(func() {
 			conversationui.IndicatorIconCrossfadeSlot(
 				transcriptGlyphSlot,

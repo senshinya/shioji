@@ -462,12 +462,19 @@ func elapsedActivityLabel(started, now time.Time) string {
 	return conversationui.IndicatorElapsedLabel(now.Sub(started))
 }
 
+func runningDotColor(running bool) s.Color {
+	if running {
+		return s.Palette.Success
+	}
+	return s.Palette.TextMuted
+}
+
 // Same-width ticks only repaint the clock on the next worker-relative second.
 // A compact clock refreshes layout only when its text width actually changes
 // (for example when seconds become minutes); shaping is cached between ticks.
 // Compact tool titles expose the natural width to their owning handoff, so
 // width removal has a single animation owner instead of another local clock.
-func runningElapsed(started *time.Time, color s.Color, compact bool) (n.Element, float32) {
+func runningElapsed(started *time.Time, compact bool) (n.Element, float32) {
 	c := n.Current()
 	if started == nil || started.IsZero() {
 		return n.Element{}, 0
@@ -477,7 +484,7 @@ func runningElapsed(started *time.Time, color s.Color, compact bool) (n.Element,
 	style := conversationui.IndicatorNumberStyle{
 		Font:         font,
 		Metrics:      conversationui.IndicatorMetrics{Ascent: m.ascent, Descent: m.descent, LineHeight: 20},
-		Ink:          color,
+		Ink:          s.Palette.TextMuted,
 		Label:        "运行时长",
 		ReservedText: "9999 分 59 秒",
 	}
@@ -651,15 +658,11 @@ func (v *View) liveReplyFooter(t *n.Theme, readRow func() (domain.Turn, string))
 		row.Children(func() {
 			initSnap := n.Untrack(readSnap)
 			statusRow := n.Row().Key("running-status").Style(s.Gap(6), s.Align(s.Baseline))
-			v.smoothedIndicatorShimmer(statusRow, initSnap.phase, t.Text, 1, false)
+			v.smoothedIndicatorShimmer(statusRow, initSnap.phase, 1, false)
 			statusRow.Children(func() {
 				n.DynamicOn(func() bool { return readSnap().running }, func(isRunning bool) {
 					sn := n.Untrack(readSnap)
-					color := t.TextMuted
-					if isRunning {
-						color = t.Success
-					}
-					transcriptStatusDot(sn.label, font, color, isRunning, sn.phase)
+					transcriptStatusDot(sn.label, font, runningDotColor(isRunning), isRunning, sn.phase)
 				})
 				metadata := n.Row().Key("activity-metadata").Style(s.Gap(6), s.Align(s.Baseline))
 				metadata.Children(func() {
@@ -739,7 +742,7 @@ func (v *View) liveReplyFooter(t *n.Theme, readRow func() (domain.Turn, string))
 							return
 						}
 						started := time.Unix(0, ns)
-						clock, _ := runningElapsed(&started, t.TextMuted, false)
+						clock, _ := runningElapsed(&started, false)
 						// Only a newly introduced clock waits for the preparation
 						// caption to make room. An existing clock rides every resize.
 						if clock.Valid() && initSnap.started == nil && !n.Untrack(c.Preferences).ReduceMotion {
@@ -777,15 +780,11 @@ func (v *View) renderReactiveProgressStatus(t *n.Theme, a runningActivity, p *ru
 		phase = v.indicatorState.VisualPhase
 	}
 	running := a.sending == ""
-	color := t.TextMuted
-	if running {
-		color = t.Success
-	}
 	row := n.Row().Key("running-status").Style(s.Gap(6), s.Align(s.Baseline))
 	if !skipEntrance && p.handoff == nil {
 		row.Style(fadeStyle(120 * time.Millisecond))
 	}
-	v.smoothedIndicatorShimmer(row, phase, t.Text, 1, false)
+	v.smoothedIndicatorShimmer(row, phase, 1, false)
 	row.Children(func() {
 		readLabel := func() string {
 			_ = captionRev.Get()
@@ -799,7 +798,7 @@ func (v *View) renderReactiveProgressStatus(t *n.Theme, a runningActivity, p *ru
 			return p.activityCaptionWithWake(lbl, p.captionWake)
 		}
 		initLabel := n.Untrack(readLabel)
-		transcriptStatusDot(initLabel, font, color, running, phase)
+		transcriptStatusDot(initLabel, font, runningDotColor(running), running, phase)
 		metadata := n.Row().Key("activity-metadata").Style(s.Gap(6), s.Align(s.Baseline))
 		metadata.Children(func() {
 			slot, _ := conversationui.IndicatorAnimatedLabelSlot(20, func() (string, float32) {
@@ -817,7 +816,7 @@ func (v *View) renderReactiveProgressStatus(t *n.Theme, a runningActivity, p *ru
 				)
 			})
 			slot.Key("activity-caption")
-			clock, _ := runningElapsed(a.started, t.TextMuted, false)
+			clock, _ := runningElapsed(a.started, false)
 			if clock.Valid() && !skipEntrance {
 				clock.Style(fadeStyle(120 * time.Millisecond))
 			}
@@ -844,10 +843,6 @@ func (v *View) renderProgressStatusWithReactiveGlide(t *n.Theme, a runningActivi
 		phase = v.indicatorState.VisualPhase
 	}
 	running := a.sending == "" && (p != nil || a.label == "进行中")
-	color := t.TextMuted
-	if running {
-		color = t.Success
-	}
 	// Both the incoming reply and the tool group change real height. Measure
 	// the initial displacement once instead of chasing the moving footer.
 	var offsets closingToolIndicator
@@ -880,10 +875,10 @@ func (v *View) renderProgressStatusWithReactiveGlide(t *n.Theme, a runningActivi
 	}
 	dotTransform := transform(&offsets.dot, 0, false)
 	metaTransform := transform(&offsets.metadata, originX, true)
-	v.smoothedIndicatorShimmer(row, phase, t.Text, 1, glideU.Peek() < 1)
+	v.smoothedIndicatorShimmer(row, phase, 1, glideU.Peek() < 1)
 	var dotEl, metaEl n.Element
 	row.Children(func() {
-		dotEl = transcriptStatusDot(a.label, n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}, color, running, phase)
+		dotEl = transcriptStatusDot(a.label, n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}, runningDotColor(running), running, phase)
 		dotEl.TransformFunc(dotTransform)
 		metaEl = n.Row().Key("activity-metadata").Style(s.Gap(6), s.Align(s.Baseline))
 		metaEl.TransformFunc(metaTransform)
@@ -894,7 +889,7 @@ func (v *View) renderProgressStatusWithReactiveGlide(t *n.Theme, a runningActivi
 			} else {
 				v.animatedStatusLabelSlot(t, "activity-caption", "activity-label", a.label, s.Palette.TextMuted, 180*time.Millisecond, "", nil, nil)
 			}
-			runningElapsed(a.started, t.TextMuted, false)
+			runningElapsed(a.started, false)
 		})
 	})
 	n.Watch(glideU.Get, func(_, _ float32) {
@@ -934,10 +929,6 @@ func (v *View) renderProgressStatusWithGlide(t *n.Theme, a runningActivity, p *r
 		phase = v.indicatorState.VisualPhase
 	}
 	running := a.sending == "" && (p != nil || a.label == "进行中")
-	color := t.TextMuted
-	if running {
-		color = t.Success
-	}
 	gliding := glideU < 1 && originY > 0 && !n.Untrack(c.Preferences).ReduceMotion
 	var dotGlideFn func(n.Rect) s.Transform
 	var metaGlideFn func(n.Rect) s.Transform
@@ -959,9 +950,9 @@ func (v *View) renderProgressStatusWithGlide(t *n.Theme, a runningActivity, p *r
 	}
 	// Sweep the entire row that contains the green dot (AGENTS.md), matching
 	// tool groups, reasoning, compaction, and iOS.
-	v.smoothedIndicatorShimmer(row, phase, t.Text, 1, gliding)
+	v.smoothedIndicatorShimmer(row, phase, 1, gliding)
 	row.Children(func() {
-		dot := transcriptStatusDot(a.label, n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}, color, running, phase)
+		dot := transcriptStatusDot(a.label, n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}, runningDotColor(running), running, phase)
 		if gliding && dotGlideFn != nil {
 			// Glide the single green dot smoothly from the outgoing indicator's
 			// exact painted position into this footer row's Frame 0 laid-out slot.
@@ -988,7 +979,7 @@ func (v *View) renderProgressStatusWithGlide(t *n.Theme, a runningActivity, p *r
 				fhU, _ = v.handoffProgressSignals(fh)
 			}
 			settledWidth := v.animatedStatusLabelSlot(t, "activity-caption", "activity-label", a.label, s.Palette.TextMuted, 180*time.Millisecond, handoffKey, fh, fhU)
-			clock, _ := runningElapsed(a.started, t.TextMuted, false)
+			clock, _ := runningElapsed(a.started, false)
 			if clock.Valid() {
 				// A newly available clock enters at the settled caption, rather
 				// than flashing beside the outgoing long preparation label first.

@@ -673,10 +673,10 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 		if streaming || turnStillActive {
 			line.Style(n.LiveOpacity(settledHeadingAnim.Get))
 		}
-		v.smoothedIndicatorShimmer(line, liveState.phase, t.Text, liveProgress, glidingDown)
+		v.smoothedIndicatorShimmer(line, liveState.phase, liveProgress, glidingDown)
 		line.Children(func() {
 			font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-			indicatorIconCrossfadeReactive(activityIcon("reasoning"), summaryLabel, font, color, t.Success, settledIconFn, liveAnim.Get, liveStatus, liveState.phase)
+			indicatorIconCrossfadeReactive(activityIcon("reasoning"), summaryLabel, font, color, s.Palette.Success, settledIconFn, liveAnim.Get, liveStatus, liveState.phase)
 			titleAnim := morphAnim
 			if liveStatus {
 				metaRow := n.Row().Key("reasoning-live-meta").Style(s.Height(20), s.Align(s.Baseline))
@@ -729,7 +729,7 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 					if liveState.started != nil && !liveState.started.IsZero() {
 						clockSlot := n.Row().Key("elapsed-slot").Style(s.Height(20), s.Align(s.Baseline))
 						clockSlot.Children(func() {
-							runningElapsed(liveState.started, t.TextMuted, true)
+							runningElapsed(liveState.started, true)
 						})
 					}
 				})
@@ -795,7 +795,7 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 							n.Show(func() bool { return clockOpacityFn() > 0 }, func() {
 								clockSlot := n.Row().Key("elapsed-slot").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Height(20), s.Align(s.Baseline), s.Opacity(clockOpacityFn))
 								clockSlot.Children(func() {
-									runningElapsed(liveState.started, t.TextMuted, true)
+									runningElapsed(liveState.started, true)
 								})
 							})
 						}

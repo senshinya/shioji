@@ -614,11 +614,11 @@ func (v *View) contextCompactionItem(t *n.Theme, item domain.Item, transcriptAnc
 			}
 			liveProgress := liveAnim.Peek()
 			if liveProgress > 0 {
-				v.smoothedIndicatorShimmer(line, liveState.phase, t.Text, liveProgress, gliding)
+				v.smoothedIndicatorShimmer(line, liveState.phase, liveProgress, gliding)
 			}
 			line.Children(func() {
 				font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-				indicatorIconCrossfadeReactive(settledIcon, label, font, t.TextMuted, t.Success, settledIconFn, liveAnim.Get, live, liveState.phase)
+				indicatorIconCrossfadeReactive(settledIcon, label, font, style.Palette.TextMuted, style.Palette.Success, settledIconFn, liveAnim.Get, live, liveState.phase)
 				meta := n.Row().Style(style.Align(style.Baseline))
 				if gliding && fh.Glide.OriginX > 0 {
 					meta.Style(style.MarginStart(func() float32 { return fh.Glide.OriginX * (1 - n.EaseOut(fhGlideU())) }))
@@ -645,7 +645,7 @@ func (v *View) contextCompactionItem(t *n.Theme, item domain.Item, transcriptAnc
 						n.Show(func() bool { return clockAnim.Get() > 0 }, func() {
 							clockSlot := n.Row().Key("elapsed-slot").Style(style.Height(20), style.Align(style.Baseline), style.Opacity(clockAnim.Get))
 							clockSlot.Children(func() {
-								runningElapsed(clockStart, t.TextMuted, true)
+								runningElapsed(clockStart, true)
 							})
 						})
 					}

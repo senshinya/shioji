@@ -269,7 +269,7 @@ func indicatorIconCrossfadeReactive(settledIcon *n.SVG, label string, font n.Fon
 // smoothedIndicatorShimmer suspends the offscreen sweep shader immediately
 // while layout/disclosure/glide is moving and ramps it back over 140ms from 0
 // via the turn-level IndicatorShimmerGate (immune to first-mount AnimateTo jumps).
-func (v *View) smoothedIndicatorShimmer(line n.Element, started time.Time, highlight s.Color, weight float32, suspend bool) {
+func (v *View) smoothedIndicatorShimmer(line n.Element, started time.Time, weight float32, suspend bool) {
 	c := n.Current()
 	if n.Untrack(c.Preferences).ReduceMotion || weight <= 0 {
 		return
@@ -278,7 +278,7 @@ func (v *View) smoothedIndicatorShimmer(line n.Element, started time.Time, highl
 		gain, animating := v.indicatorState.Shimmer.Sample(now, suspend, n.Untrack(c.Preferences).ReduceMotion)
 		effective := weight * gain
 		if effective > 0.01 {
-			shimmerToolStatus(line, started, highlight, effective)
+			shimmerToolStatus(line, started, s.Palette.Text, effective)
 		} else {
 			line.Effect(nil)
 		}

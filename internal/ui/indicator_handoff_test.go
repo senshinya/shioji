@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"math"
 	"os"
@@ -115,6 +116,63 @@ func indicatorHandoffModel(collapseLatest bool) (*app.Model, time.Time) {
 	}
 	m.Details["s"] = d
 	return m, started
+}
+
+func TestLiveIndicatorColorsFollowSystemAppearance(t *testing.T) {
+	const scale = 2
+	for _, kind := range []string{"footer", "folded", "expanded", "reasoning", "compaction"} {
+		t.Run(kind, func(t *testing.T) {
+			m, _ := indicatorHandoffModel(kind != "expanded")
+			m.Preferences.Appearance = "system"
+			if kind != "footer" {
+				item := domain.Item{ID: "i1", TurnID: "t", Order: 2, ActivityOrder: 2, Kind: "activity", Presentation: kind, Status: "running"}
+				if kind == "folded" || kind == "expanded" {
+					item.Kind, item.Presentation, item.Name = "tool", "files", "读取 view.go"
+				}
+				d := m.Details["s"]
+				d.Items = append(d.Items, item)
+				m.Details["s"] = d
+			}
+			// Keep the row mounted across both changes. Disable shimmer and
+			// breathing so we can sample fully opaque glyph and dot pixels.
+			ui := n.NewTesterWith(New(m, nil, "").View, 820, 580, n.TesterOptions{ReduceMotion: true})
+			ui.SetScale(scale)
+			for _, dark := range []bool{true, false} {
+				ui.SetDark(dark)
+				ui.Advance(500 * time.Millisecond)
+				clock, ok := ui.Find("运行时长")
+				if !ok {
+					t.Fatal("missing live clock")
+				}
+				img := ui.Image()
+				dots := detectRenderedGreenDots(img, 220, clock.X, clock.Y, clock.Y+clock.H, scale)
+				if len(dots) != 1 {
+					t.Fatalf("expected one live dot, got %v", dots)
+				}
+				wantDot := color.RGBA{0x13, 0x8a, 0x43, 255}
+				wantGray := uint8(0x66)
+				if dark {
+					wantDot = color.RGBA{0x32, 0xd7, 0x69, 255}
+					wantGray = 0xab
+				}
+				if got := img.RGBAAt(int(dots[0].xCenter*scale), int(dots[0].yCenter*scale)); got != wantDot {
+					t.Errorf("dark=%v dot %v, want %v", dark, got, wantDot)
+				}
+				ink := img.RGBAAt(int(clock.X*scale), int(clock.Y*scale))
+				for y := int(clock.Y * scale); y < int((clock.Y+clock.H)*scale); y++ {
+					for x := int(clock.X * scale); x < int((clock.X+clock.W)*scale); x++ {
+						p := img.RGBAAt(x, y)
+						if dark && p.R > ink.R || !dark && p.R < ink.R {
+							ink = p
+						}
+					}
+				}
+				if ink != (color.RGBA{wantGray, wantGray, wantGray, 255}) {
+					t.Errorf("dark=%v clock %v, want gray %d", dark, ink, wantGray)
+				}
+			}
+		})
+	}
 }
 
 func maybeSaveIndicatorFrame(dir, scenario, name string, img *image.RGBA) {
