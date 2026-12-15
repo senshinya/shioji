@@ -5,6 +5,21 @@
 
 ## [Unreleased]
 
+## [0.24.2] - 2026-12-15
+
+[源码](https://github.com/senshinya/shioji/tree/v0.24.2) · [与上一正式版 v0.24.1 比较](https://github.com/senshinya/shioji/compare/v0.24.1...v0.24.2)
+
+### Fixed
+
+- 统一 macOS、iPhone、iPad 和 Android 上运行指示器的计时文字和绿点颜色，切换浅色和深色模式时保持一致。
+- 修复 macOS 编辑历史消息时，换行会让原本可见的文字短暂消失的问题。
+- 修复 iPhone 和 iPad 键盘弹出前空输入框提前展开、收起键盘后输入框再次展开的问题。使用外接键盘时，快捷栏出现也能平滑展开输入框。
+- 打开会话时，已回答的异步问题直接显示结果。提交单选或多选答案时，卡片收起和答案消息出现保持同步，避免对话上下跳动。macOS 上切换长短选项时，底部提示保持单行，悬停可查看全文。
+
+### 安装与更新
+
+Mac 用户可在「设置 → 关于」检查更新，或下载已签名并公证的 Apple Silicon DMG。Android 11 及以上用户可下载 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 101。本版无需更新执行服务，沿用协议 2.75 和 schema 19。
+
 ## [0.24.1] - 2026-12-14
 
 [源码](https://github.com/senshinya/shioji/tree/v0.24.1) · [与上一正式版 v0.24.0 比较](https://github.com/senshinya/shioji/compare/v0.24.0...v0.24.1)
@@ -1596,7 +1611,7 @@ GitHub Release 提供适用于 Apple Silicon 的 macOS 安装包。已安装支�
 - 新增独立执行 worker 和 Tailnet 网络服务；退出 App 不停止设备端执行或网络连接，运行中状态不明时保留人工核对入口。
 - 提供 Developer ID 签名、经 Apple 公证并附带公证票据的 DMG，以及 SHA-256 校验文件。
 
-[Unreleased]: https://github.com/senshinya/shioji/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/senshinya/shioji/compare/v0.24.2...HEAD
 [0.22.1]: https://github.com/senshinya/shioji/compare/v0.22.0...v0.22.1
 [0.3.2]: https://github.com/senshinya/shioji/compare/v0.3.0...v0.3.2
 [0.3.0]: https://github.com/senshinya/shioji/compare/v0.2.0...v0.3.0
