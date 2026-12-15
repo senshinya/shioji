@@ -5,6 +5,31 @@
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-15
+
+[源码](https://github.com/senshinya/shioji/tree/v0.25.0) · [与上一正式版 v0.24.2 比较](https://github.com/senshinya/shioji/compare/v0.24.2...v0.25.0)
+
+### Added
+
+- Android 手机和平板可在「设置 → 关于 → 检查更新」查看新版本、下载 APK 和取消下载。校验文件摘要与应用签名后，由用户在系统安装界面确认更新。
+- macOS 可用默认浏览器预览远程工作区的 HTML 文件。预览支持加载关联资源和拖动视频进度条，访问范围受工作区权限限制。
+
+### Changed
+
+- iPad 和 Android 平板竖屏时，切换标签立即显示对应页面。在会话详情页再次点击「会话」可返回列表，「新建会话」和「设置」都在主页面打开。旋转屏幕时保留当前页面和草稿。
+- iPhone、iPad 和 Android 按可见范围渲染长会话列表，减少滚动和切换时的卡顿。
+
+### Fixed
+
+- 修复 Android 打开会话时自动弹出键盘，以及平板竖屏时点到隐藏会话的问题。
+- 修复移动端工具内容收起和运行状态切换时的跳动、Android 底部标签切换时的动画衔接，以及 macOS 配置标签快速反向切换时的位移问题。
+
+### 安装与更新
+
+Mac 用户可在「设置 → 关于」检查更新，或下载已签名并公证的 Apple Silicon DMG。Android 11 及以上用户需先手动安装本版 arm64-v8a APK，后续即可在应用内更新。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 102。
+
+使用远程 HTML 预览前，请将工作区所属设备的执行服务更新到本版（协议 2.76，schema 19）。本次提供 Linux x86_64 和 ARM64 执行服务。
+
 ## [0.24.2] - 2026-12-15
 
 [源码](https://github.com/senshinya/shioji/tree/v0.24.2) · [与上一正式版 v0.24.1 比较](https://github.com/senshinya/shioji/compare/v0.24.1...v0.24.2)
@@ -1611,7 +1636,7 @@ GitHub Release 提供适用于 Apple Silicon 的 macOS 安装包。已安装支�
 - 新增独立执行 worker 和 Tailnet 网络服务；退出 App 不停止设备端执行或网络连接，运行中状态不明时保留人工核对入口。
 - 提供 Developer ID 签名、经 Apple 公证并附带公证票据的 DMG，以及 SHA-256 校验文件。
 
-[Unreleased]: https://github.com/senshinya/shioji/compare/v0.24.2...HEAD
+[Unreleased]: https://github.com/senshinya/shioji/compare/v0.25.0...HEAD
 [0.22.1]: https://github.com/senshinya/shioji/compare/v0.22.0...v0.22.1
 [0.3.2]: https://github.com/senshinya/shioji/compare/v0.3.0...v0.3.2
 [0.3.0]: https://github.com/senshinya/shioji/compare/v0.2.0...v0.3.0
