@@ -1122,7 +1122,13 @@ func (t *mobileToolTimeline) groupRevealProgress(group mobileclient.ToolGroup, m
 			if t.motions == nil {
 				t.motions = make(map[string]*mobileToolDisclosure)
 			}
-			m = &mobileToolDisclosure{from: 1 - target, to: target, start: now, duration: mobileToolDisclosureDuration, maxHeight: defaultMaxHeight}
+			start := now
+			// Outside a frame, successive Now calls read the wall clock.
+			// The automatic collapse and its footer must share one origin.
+			if h := t.handoff; !group.Open && h != nil && h.Group == group.Key && h.FromKind == conversationui.IndicatorOwnerExpandedTool {
+				start = h.FadeAt
+			}
+			m = &mobileToolDisclosure{from: 1 - target, to: target, start: start, duration: mobileToolDisclosureDuration, maxHeight: defaultMaxHeight}
 			t.motions[group.Key] = m
 		}
 	} else if m.to != target {
@@ -2269,7 +2275,8 @@ func (a *mobileApp) toolGroupStatus(d mobileTranscriptDisplayRow, timeline *mobi
 	}
 	disclosingStatus := !d.outside && !(d.keepStatus && d.group.Open) && !d.hasOutgoing && ((d.reveal > 0 && d.reveal < 1) || (d.reveal == 0 && d.morph != nil && d.morph.origin.wasLive && d.group.Open))
 	if disclosingStatus {
-		rowStep := lineHeight + float32(transcriptItemGap)
+		// The heading and trailing row meet at the half-gap inset.
+		rowStep := lineHeight + float32(transcriptItemGap)/2
 		if d.morph != nil && d.morph.origin.wasLive && d.group.Open {
 			rowStep = d.morph.statusBaseHeight()
 		}

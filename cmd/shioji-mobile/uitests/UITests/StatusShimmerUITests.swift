@@ -40,7 +40,10 @@ final class StatusShimmerUITests: XCTestCase {
         let task = app.buttons["重连回归"]
         XCTAssertTrue(task.waitForExistence(timeout: 10))
         task.tap()
-        let frames = try samples(["运行中", "42 秒"].map { visibleFrame($0, in: app) }, in: app)
+        let status = visibleFrame("运行中", in: app)
+        let elapsed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "本轮计时")).firstMatch
+        XCTAssertTrue(elapsed.waitForExistence(timeout: 5))
+        let frames = try samples([status, elapsed.frame], in: app)
         XCTAssertGreaterThan(frames[0].count, 1)
         XCTAssertGreaterThan(frames[1].count, 1, "The recorded duration must take part in the live sweep")
     }

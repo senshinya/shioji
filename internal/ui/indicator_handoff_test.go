@@ -1185,6 +1185,40 @@ func TestFoldedToolLiveExitAnimatesSmoothly(t *testing.T) {
 //   - folded tool group -> tall multiline prose (>160 DIP, exact Frame 0 post-layout start)
 //   - long scrollable transcript (fromEnd==true) live tool expand/collapse
 //   - mid-disclosure Reduce Motion immediate settle
+func TestFoldedToolToParagraphsKeepsMoving(t *testing.T) {
+	for _, final := range []bool{false, true} {
+		t.Run(fmt.Sprintf("final=%v", final), func(t *testing.T) {
+			m, _ := indicatorHandoffModel(true)
+			d := m.Details["s"]
+			d.Items = append(d.Items, domain.Item{ID: "tool", TurnID: "t", Kind: "tool", Presentation: "command", Name: "go test", Status: "completed", Final: true, Order: 2, ActivityOrder: 2})
+			m.Details["s"] = d
+			v := New(m, nil, "")
+			ui := n.NewTester(v.View, 960, 800)
+			defer ui.Close()
+			ui.SetScale(2)
+			ui.Advance(time.Second)
+
+			d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "t", Kind: "assistant", Final: final, Order: 3, ActivityOrder: 3,
+				Text: strings.Repeat("多行最终回复说明：双端已统一使用共享状态机与 post-layout 坐标计算，在长正文下同样保持零跳变连续滑移。\n\n", 5)})
+			m.Details["s"] = d
+			v.Sync()
+			ui.Render()
+			var y [30]float32
+			for f := range y {
+				dots := detectRenderedGreenDots(ui.Image(), 230, 550, 60, 720, 2)
+				if len(dots) != 1 {
+					t.Fatalf("frame %d: expected one dot, got %+v", f, dots)
+				}
+				y[f] = dots[0].yCenter
+				if f > 0 && y[f]-y[f-1] > 17 || f >= 5 && y[f]-y[f-5] < 1 {
+					t.Fatalf("jump or pause while revealing paragraphs: %v", y[:f+1])
+				}
+				ui.Frame()
+			}
+		})
+	}
+}
+
 func TestMacIndicatorHandoffAuditEdgeCases(t *testing.T) {
 	const scale = 2
 	const frameStep = time.Second/60 + time.Microsecond
@@ -1316,9 +1350,9 @@ func TestMacIndicatorHandoffAuditEdgeCases(t *testing.T) {
 			ui.Render()
 
 			prevY := startY
-			for f := 0; f <= 20; f++ {
+			for f := 0; f <= 40; f++ {
 				if f > 0 {
-					ui.Advance(frameStep)
+					ui.Frame()
 				}
 				dots := detectRenderedGreenDots(ui.Image(), 280, 700, 60, 720, scale)
 				if len(dots) != 1 {
@@ -1330,6 +1364,9 @@ func TestMacIndicatorHandoffAuditEdgeCases(t *testing.T) {
 				}
 				if dots[0].yCenter < prevY-1.0 {
 					t.Fatalf("frame %d: dot jumped backward on tall prose (prev=%.1f now=%.1f)", f, prevY, dots[0].yCenter)
+				}
+				if step := dots[0].yCenter - prevY; step > 17 {
+					t.Fatalf("frame %d: prose height snapped by %.1f DIP", f, step)
 				}
 				prevY = dots[0].yCenter
 			}
@@ -1616,7 +1653,8 @@ func TestRecordMacIndicatorHandoffVideoFrames(t *testing.T) {
 				if _, err := f.Write(img.Pix); err != nil {
 					t.Fatalf("write frame %d: %v", frame, err)
 				}
-				ui.Advance(frameStep)
+				// Tester.Advance ends with an additional 16 ms frame.
+				ui.Advance(frameStep - 16*time.Millisecond)
 			}
 		})
 	}

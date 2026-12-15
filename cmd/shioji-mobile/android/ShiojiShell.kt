@@ -65,6 +65,8 @@ class ShiojiShell : MyGoPlugin {
     private var sidebarProgress = 1f
     private var sidebarAnimation: ValueAnimator? = null
     private var drawer = false
+    private var drawerProgress = 0f
+    private var drawerAnimation: ValueAnimator? = null
     private var startX = 0f
     private var startY = 0f
     private var tracking = false
@@ -211,15 +213,46 @@ class ShiojiShell : MyGoPlugin {
 
     private fun canDrawList() = medium && tabs.selected == 0 && tabs.stacks[0].pages.size > 1 && hinge == null
 
+    private fun settleDrawer() {
+        val animation = drawerAnimation
+        drawerAnimation = null
+        animation?.cancel()
+        drawerProgress = if (drawer) 1f else 0f
+    }
+
     private fun setDrawer(open: Boolean) {
         if (open == drawer || open && !canDrawList()) return
         drawer = open
-        arrange()
-        if (open && !reduced) {
-            val list = tabs.stacks[0].pages.first().view
-            list.translationX = -dp(304).toFloat()
-            list.animate().translationX(0f).setDuration(200).start()
+        val target = if (open) 1f else 0f
+        val distance = kotlin.math.abs(target - drawerProgress)
+        if (reduced || !ValueAnimator.areAnimatorsEnabled() || distance == 0f || !canDrawList()) {
+            settleDrawer()
+            arrange()
+            return
         }
+        val previous = drawerAnimation
+        val motion = ValueAnimator.ofFloat(drawerProgress, target)
+        drawerAnimation = motion
+        previous?.cancel()
+        motion.duration = (200 * distance).roundToInt().coerceAtLeast(1).toLong()
+        motion.addUpdateListener {
+            drawerProgress = it.animatedValue as Float
+            positionDrawer()
+        }
+        motion.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                if (drawerAnimation !== animation) return
+                drawerAnimation = null
+                layoutSplit()
+            }
+        })
+        arrange()
+        motion.start()
+    }
+
+    private fun positionDrawer() {
+        tabs.stacks.first().pages.first().view.translationX = dp(304) * (drawerProgress - 1f)
+        shade.alpha = drawerProgress
     }
 
     // Limit horizontal swipes to the rail, drawer or sidebar separator.
@@ -450,39 +483,51 @@ class ShiojiShell : MyGoPlugin {
 
     private fun selectDestination(index: Int) {
         val previous = tabs.selected
+        if (previous == index && pageSlide != null) return
         val old = tabs.stacks[previous]
         val next = tabs.stacks[index]
-        val distance = tabs.content.width * (if (index > previous) 1f else -1f)
-        val start = if (pageSlide != null && next.visibility == View.VISIBLE) next.translationX else distance
-        val from = old.translationX
-        pageSlide?.cancel()
-        tabs.select(index)
+        val width = tabs.content.width.toFloat()
         if (previous == index || medium || wide || reduced || !ValueAnimator.areAnimatorsEnabled() ||
-            distance == 0f || old.pages.size > 1 || next.pages.size > 1) return
+            width == 0f || old.pages.size > 1 || next.pages.size > 1) {
+            pageSlide?.end()
+            tabs.select(index)
+            return
+        }
 
-        // Navigation owns the active stack. Keep its outgoing neighbour visible
-        // only while the two native surfaces slide in the content viewport.
-        old.visibility = View.VISIBLE
-        old.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        next.translationX = start
+        // Retarget the whole strip. During A -> B -> C, A may still cover
+        // most of the viewport. A reversal reuses its exact on-screen offset.
+        val offsets = tabs.stacks.filter { it.visibility == View.VISIBLE }.associateWith { it.translationX }.toMutableMap()
+        val start = offsets.getOrPut(next) {
+            if (index > previous) offsets.values.max() + width else offsets.values.min() - width
+        }
+        val previousSlide = pageSlide
         val slide = ValueAnimator.ofFloat(0f, 1f)
         pageSlide = slide
+        previousSlide?.cancel()
+        tabs.select(index)
+        for ((stack, x) in offsets) {
+            stack.translationX = x
+            stack.visibility = View.VISIBLE
+            stack.importantForAccessibility = if (stack === next) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
         tabs.requestTransparentRegion(nav)
         slide.duration = 260
         slide.interpolator = PathInterpolator(.22f, .61f, .36f, 1f)
         slide.addUpdateListener {
-            val t = it.animatedValue as Float
-            old.translationX = from - (distance + from) * t
-            next.translationX = start * (1 - t)
+            val shift = start * (it.animatedValue as Float)
+            for ((stack, x) in offsets) stack.translationX = x - shift
         }
         slide.addListener(object : AnimatorListenerAdapter() {
             override fun onAnimationEnd(animation: Animator) {
+                if (pageSlide !== animation) return
                 pageSlide = null
                 tabs.requestTransparentRegion(nav)
-                old.visibility = View.GONE
-                old.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-                old.translationX = 0f
-                next.translationX = 0f
+                for (stack in offsets.keys) {
+                    if (stack !== tabs.stacks[tabs.selected]) stack.visibility = View.GONE
+                    stack.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                    stack.translationX = 0f
+                }
             }
         })
         slide.start()
@@ -546,19 +591,22 @@ class ShiojiShell : MyGoPlugin {
                 s.layoutParams = lp
             }
         }
-        if (!canDrawList()) drawer = false
+        if (!canDrawList()) {
+            drawer = false
+            settleDrawer()
+        } else if (reduced && drawerAnimation != null) settleDrawer()
+        val drawerVisible = drawer || drawerAnimation != null
         val list = left.pages.first().view
         val book = medium && fold != null && tabs.selected == 0 && left.pages.size > 1
         left.splitRoot = book
         val railEnd = b.left + dp(72)
         val wasOpen = list.elevation > 0f
-        if (book || drawer || wasOpen) {
-            list.animate().cancel()
-            list.visibility = if (book || drawer || left.pages.size == 1) View.VISIBLE else View.INVISIBLE
-            list.translationX = 0f
-            list.elevation = if (book || drawer) dp(3).toFloat() else 0f
-            shade.visibility = if (drawer) View.VISIBLE else View.GONE
-            place(list, when { book -> fold!!.left-railEnd; drawer -> dp(304); else -> FILL },0)
+        if (book || drawerVisible || wasOpen) {
+            list.visibility = if (book || drawerVisible || left.pages.size == 1) View.VISIBLE else View.INVISIBLE
+            list.elevation = if (book || drawerVisible) dp(3).toFloat() else 0f
+            shade.visibility = if (drawerVisible) View.VISIBLE else View.GONE
+            if (drawerVisible) positionDrawer() else list.translationX = 0f
+            place(list, when { book -> fold!!.left-railEnd; drawerVisible -> dp(304); else -> FILL },0)
         }
         for (p in left.pages.drop(1)) place(p.view,FILL,if (book) fold!!.right-railEnd else 0)
         place(left,if (split) sidebarWidth else FILL,0)

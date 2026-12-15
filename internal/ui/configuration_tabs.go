@@ -211,7 +211,8 @@ func configurationTabPanel(selected func() (key string, index int), layout confi
 		return c.Size().Peek().Width
 	}
 
-	var activePage n.Element
+	var activePage, retiringPage n.Element
+	var activeKey, retiringKey string
 	enterDir := float32(1)
 	switched := len(initialMotion) > 0 && initialMotion[0]
 
@@ -244,7 +245,6 @@ func configurationTabPanel(selected func() (key string, index int), layout confi
 			activePage.Style(s.Exit(s.X(-dir * dist)))
 		}
 		if layout == configurationPanelFit && !c.Preferences().ReduceMotion && lastHeight > 0 {
-			heightAnim.Jump(lastHeight)
 			resizing.Set(true)
 			stopResize()
 			resizeCancel = c.After(configurationTabDuration, func() {
@@ -271,13 +271,21 @@ func configurationTabPanel(selected func() (key string, index int), layout confi
 				}),
 			}
 			if switched && dist > 0 {
-				attrs = append(attrs, s.Enter(s.X(enterDir*dist)))
+				start := enterDir * dist
+				// Rebuild the page so it installs fresh controls and footer
+				// actions, but take over the departing copy's displayed pose.
+				if key == retiringKey && retiringPage.Valid() {
+					start = retiringPage.Bounds().X - frame.Bounds().X
+					retiringPage.Hidden(true)
+				}
+				attrs = append(attrs, s.Enter(s.X(start)))
 			}
 			if layout == configurationPanelFill {
 				attrs = append(attrs, s.Height(s.Fill), s.Grow(1))
 			}
 			page := n.Column().Key(key).Style(attrs...)
-			activePage = page
+			retiringPage, retiringKey = activePage, activeKey
+			activePage, activeKey = page, key
 			page.Children(func() {
 				build(key)
 			})

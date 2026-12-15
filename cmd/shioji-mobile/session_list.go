@@ -190,30 +190,41 @@ func (a *mobileApp) sessionList() {
 		a.sessionListToolbar(devices, global)
 	})
 	ui.Column().Key("session-list-body").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
-		scroll := ui.ScrollView().Key("session-list-scroll").Style(style.Width(style.Fill), style.Height(style.Fill), style.Dynamic(func() style.Attr {
-			sig.padLayoutRev.Get()
-			top := float32(6)
-			bottom := float32(28)
-			if a.landscapePad() {
-				return style.Padding(top, 12, padDockClearance/c.Zoom())
-			} else if a.wide {
-				bottom = 12
-			} else if !a.prominentCompose {
-				bottom = max(bottom, mobileTapSize()+20)
+		state := ui.NewScrollState()
+		// Unmeasured virtual rows have estimated heights. Change containers
+		// only at the top so a refresh cannot move the reader's anchor.
+		virtual := false
+		ui.DynamicOn(func() bool {
+			large := snapshot.Get().count > sessionVirtualThreshold
+			if large != virtual && (state.Y() > 0 || state.Scrolling()) {
+				return virtual
 			}
-			return style.Padding(top, 16, bottom)
-		}))
-		mobilePullToRefresh(scroll, func() bool { return false }, func() {
-			a.refreshSessionCatalogs()
-			a.retryDisconnectedPoolDevices()
-			a.refresh()
-		})
-		scroll.Children(func() {
-			ui.Column().Style(style.NoShrink(true)).Children(func() {
-				a.sessionGroups(layout, func() []mobileSessionGroup { return snapshot.Get().groups })
+			return large
+		}, func(large bool) {
+			virtual = large
+			layout = &sessionListLayout{}
+			scroll := a.sessionScroll(layout, large, func() []mobileSessionGroup { return snapshot.Get().groups })
+			scroll.Key("session-list-scroll").TrackScroll(state).Style(style.Width(style.Fill), style.Height(style.Fill), style.Dynamic(func() style.Attr {
+				sig.padLayoutRev.Get()
+				top := float32(6)
+				bottom := float32(28)
+				if a.landscapePad() {
+					return style.Padding(top, 12, padDockClearance/c.Zoom())
+				} else if a.wide {
+					bottom = 12
+				} else if !a.prominentCompose {
+					bottom = max(bottom, mobileTapSize()+20)
+				}
+				return style.Padding(top, 16, bottom)
+			}))
+			mobilePullToRefresh(scroll, func() bool { return false }, func() {
+				a.refreshSessionCatalogs()
+				a.retryDisconnectedPoolDevices()
+				a.refresh()
 			})
-		}).DrawOver(func(_ *ui.Painter, viewport ui.Rect) {
-			scrollViewport = viewport
+			scroll.DrawOver(func(_ *ui.Painter, viewport ui.Rect) {
+				scrollViewport = viewport
+			})
 		})
 		ui.Dynamic(func() {
 			subscribeList()
@@ -465,9 +476,8 @@ func (a *mobileApp) sessionSearchResults() {
 		return
 	}
 	layout := sessionListLayout{zoom: c.Zoom()}
-	ui.ScrollView().Key("search-recent").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, 16, 28)).Children(func() {
-		a.sessionGroups(&layout, func() []mobileSessionGroup { return groups })
-	}).DrawOver(func(_ *ui.Painter, viewport ui.Rect) {
+	a.sessionScroll(&layout, count > sessionVirtualThreshold, func() []mobileSessionGroup { return groups }).
+		Key("search-recent").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, 16, 28)).DrawOver(func(_ *ui.Painter, viewport ui.Rect) {
 		if a.searching && a.home != nil && strings.TrimSpace(search.query) == "" {
 			a.sessionListMenu.publish(a, a.home, layout.visibleMenu(viewport), viewport)
 		}
@@ -722,59 +732,122 @@ type sessionListTrailing struct {
 	since time.Time
 }
 
-func (a *mobileApp) sessionGroups(layout *sessionListLayout, groups func() []mobileSessionGroup) {
-	c := ui.Current()
+// Ordinary lists keep the full enter/exit transitions. For large catalogs
+// List owns scrolling, sticky headers and moves, and mounts only nearby rows.
+const sessionVirtualThreshold = 512
+
+func (a *mobileApp) sessionScroll(layout *sessionListLayout, large bool, groups func() []mobileSessionGroup) ui.Element {
+	if !large {
+		return ui.ScrollView().Children(func() {
+			ui.Column().Style(style.NoShrink(true)).Children(func() { a.sessionGroups(layout, groups) })
+		})
+	}
 	layout.nodes = make(map[string]*sessionMenuRow)
-	ui.ForStore(func() []sessionListItem {
-		var items []sessionListItem
-		layout.zoom = c.Zoom()
-		layout.targets = make(map[string]contextMenuTarget)
-		layout.rows = layout.rows[:0]
-		layout.headers = layout.headers[:0]
-		for _, group := range groups() {
-			if len(group.rows) == 0 {
-				continue
-			}
-			if group.key != "" {
-				header := sessionListItem{wide: a.landscapePad(), key: "header:" + group.key, group: group.key, title: group.title}
-				for _, row := range group.rows {
-					header.pending += row.requests
-				}
-				items = append(items, header)
-				layout.headers = append(layout.headers, header.key)
-				if !a.sessionGroupExpandedSig(group.key).Get() {
-					continue
-				}
-			}
-			for _, row := range group.rows {
-				item, target := a.sessionListItem(row)
-				item.order = sessionListOrder{group.key, row.updatedAt}
-				layout.targets[item.key] = target
-				layout.rows = append(layout.rows, item.key)
-				items = append(items, item)
-			}
+	type catalog struct {
+		keys  []string
+		items []sessionListItem
+		index map[string]int
+	}
+	data := ui.NewMemo(func() *catalog {
+		items := a.sessionItems(layout, groups())
+		d := &catalog{keys: make([]string, len(items)), items: items, index: make(map[string]int, len(items))}
+		for i := range items {
+			d.keys[i] = items[i].key
+			d.index[items[i].key] = i
 		}
-		layout.movingUntil = c.Now().Add(sessionListMoveDuration)
-		return items
-	}, func(item sessionListItem) string { return item.key }, func(store *ui.Store[sessionListItem]) {
-		item := store.Peek()
-		var entry *sessionMenuRow
-		if item.group != "" {
-			entry = a.sessionHeader(store)
-		} else {
-			entry = a.sessionRow(store, func() {
-				if target, ok := layout.targets[item.key]; ok {
-					target.open()
-				}
-			})
+		return d
+	})
+	// Key the virtual list by identity alone. A title or status change must
+	// update the mounted store without replacing its button or live marker.
+	lookup := func(key string) sessionListItem {
+		d := data.Get()
+		if i, ok := d.index[key]; ok {
+			return d.items[i]
 		}
-		entry.node = strconv.FormatUint(entry.button.ID(), 10)
-		layout.nodes[item.key] = entry
-		ui.OnCleanup(func() {
-			if layout.nodes[item.key] == entry {
-				delete(layout.nodes, item.key)
+		return sessionListItem{}
+	}
+	list := ui.List(func() []string { return data.Get().keys }, func(key string) string { return key }, func(key string, _ ui.ListRow) {
+		read := func() sessionListItem { return lookup(key) }
+		store := ui.NewStore(ui.Untrack(read))
+		ui.Watch(read, func(item, _ sessionListItem) {
+			if item.key != "" {
+				store.Set(item)
 			}
 		})
+		a.mountSessionItem(layout, store)
+	}).Header(func(key string) bool { return lookup(key).group != "" }).
+		KeepOffset(true).
+		EstimatedRowHeight(max(46, mobileHeaderSize()) + 2).
+		MoveAnimation(ui.Animation{Duration: sessionListMoveDuration, Ease: ui.EaseOut})
+	layout.visible = func() []string {
+		first, end := list.Visible()
+		keys := data.Peek().keys
+		return keys[min(first, len(keys)):min(end, len(keys))]
+	}
+	return list.Element
+}
+
+func (a *mobileApp) sessionGroups(layout *sessionListLayout, groups func() []mobileSessionGroup) {
+	layout.nodes = make(map[string]*sessionMenuRow)
+	ui.ForStore(func() []sessionListItem {
+		return a.sessionItems(layout, groups())
+	}, func(item sessionListItem) string { return item.key }, func(store *ui.Store[sessionListItem]) {
+		a.mountSessionItem(layout, store)
+	})
+}
+
+func (a *mobileApp) sessionItems(layout *sessionListLayout, groups []mobileSessionGroup) []sessionListItem {
+	c := ui.Current()
+	var items []sessionListItem
+	layout.zoom = c.Zoom()
+	layout.targets = make(map[string]contextMenuTarget)
+	layout.rows = layout.rows[:0]
+	layout.headers = layout.headers[:0]
+	for _, group := range groups {
+		if len(group.rows) == 0 {
+			continue
+		}
+		if group.key != "" {
+			header := sessionListItem{wide: a.landscapePad(), key: "header:" + group.key, group: group.key, title: group.title}
+			for _, row := range group.rows {
+				header.pending += row.requests
+			}
+			items = append(items, header)
+			layout.headers = append(layout.headers, header.key)
+			if !a.sessionGroupExpandedSig(group.key).Get() {
+				continue
+			}
+		}
+		for _, row := range group.rows {
+			item, target := a.sessionListItem(row)
+			item.order = sessionListOrder{group.key, row.updatedAt}
+			layout.targets[item.key] = target
+			layout.rows = append(layout.rows, item.key)
+			items = append(items, item)
+		}
+	}
+	layout.movingUntil = c.Now().Add(sessionListMoveDuration)
+	return items
+}
+
+func (a *mobileApp) mountSessionItem(layout *sessionListLayout, store *ui.Store[sessionListItem]) {
+	item := store.Peek()
+	var entry *sessionMenuRow
+	if item.group != "" {
+		entry = a.sessionHeader(store)
+	} else {
+		entry = a.sessionRow(store, func() {
+			if target, ok := layout.targets[item.key]; ok {
+				target.open()
+			}
+		})
+	}
+	entry.node = strconv.FormatUint(entry.button.ID(), 10)
+	layout.nodes[item.key] = entry
+	ui.OnCleanup(func() {
+		if layout.nodes[item.key] == entry {
+			delete(layout.nodes, item.key)
+		}
 	})
 }
 

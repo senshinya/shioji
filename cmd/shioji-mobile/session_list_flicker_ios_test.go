@@ -640,6 +640,73 @@ func TestArchiveUndoToastRepaintsWithoutRebuildingSessionList(t *testing.T) {
 	}
 }
 
+func TestSessionListThresholdPreservesReadingPosition(t *testing.T) {
+	root, dev := newSessionListTestApp(t, sessionVirtualThreshold+1)
+	sessions := dev.model.Snapshot.Sessions
+	dev.model.Snapshot.Sessions = sessions[:sessionVirtualThreshold]
+	tt := ui.NewTester(root.homeView, 390, 800)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	first, _ := tt.Find("会话 1")
+	second, _ := tt.Find("会话 2")
+	tt.Scroll(ui.Point{X: 195, Y: 300}, 0, 256*(second.Y-first.Y))
+	tt.Advance(time.Second)
+	before, ok := tt.Find("会话 260")
+	if !ok || before.Y < 0 || before.Y > 800 {
+		t.Fatal("fixture did not scroll to the middle", before)
+	}
+	dev.model.Snapshot.Sessions = sessions
+	root.Sync()
+	tt.Advance(time.Second)
+	if after, ok := tt.Find("会话 260"); !ok || math.Abs(float64(before.Y-after.Y)) > 1 {
+		t.Fatalf("crossing the threshold moved the visible row: %v -> %v", before, after)
+	}
+	tt.Scroll(ui.Point{X: 195, Y: 300}, 0, -30000)
+	tt.Advance(time.Second)
+	if _, ok := tt.Find("会话 1"); !ok {
+		t.Fatal("missing first session after returning to the top")
+	}
+	if _, mounted := tt.Find("会话 260"); mounted {
+		t.Fatal("offscreen session still mounted after returning to the top")
+	}
+}
+
+func TestLongSessionListReordersWithoutScrolling(t *testing.T) {
+	root, dev := newSessionListTestApp(t, 2000)
+	tt := ui.NewTester(root.homeView, 390, 800)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	first, _ := tt.Find("会话 1")
+	before, _ := tt.Find("会话 4")
+	dev.model.Snapshot.Sessions[3].Status = domain.ExecutionRunning
+	root.Sync()
+	tt.Frame()
+	tt.Advance(64 * time.Millisecond)
+	mid, ok := tt.Find("会话 4")
+	if !ok || mid.Y >= before.Y || mid.Y <= first.Y {
+		t.Fatalf("row did not glide to the running group: %v -> %v", before, mid)
+	}
+	tt.Advance(time.Second)
+	if after, ok := tt.Find("会话 4"); !ok || math.Abs(float64(after.Y-first.Y)) > 1 {
+		t.Fatalf("list scrolled with the old first session: %v -> %v", first, after)
+	}
+}
+
+func TestLongSessionListScrollPaintsVisibleRows(t *testing.T) {
+	root, _ := newSessionListTestApp(t, 2000)
+	tt := ui.NewTester(root.homeView, 390, 800)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	before := tt.Stats()
+	tt.Scroll(ui.Point{X: 195, Y: 300}, 0, 112)
+	if _, ok := tt.Find("会话 5"); !ok {
+		t.Fatal("lost visible session after scroll")
+	}
+	if painted := tt.Stats().Painted - before.Painted; painted > 1500 {
+		t.Fatalf("scroll painted %d nodes for a single viewport", painted)
+	}
+}
+
 func BenchmarkSessionListScroll(b *testing.B) {
 	for _, count := range []int{100, 500} {
 		b.Run(fmt.Sprint(count), func(b *testing.B) {
@@ -688,7 +755,13 @@ func TestSessionListScrollDuringRefresh(t *testing.T) {
 }
 
 func TestSessionListMenuFollowsScrollAndFold(t *testing.T) {
-	root, _ := newSessionListTestApp(t, 100)
+	for _, count := range []int{100, 2000} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) { checkSessionMenu(t, count) })
+	}
+}
+
+func checkSessionMenu(t *testing.T, count int) {
+	root, _ := newSessionListTestApp(t, count)
 	var layout sessionListLayout
 	var menu contextMenuFrame
 	tt := ui.NewTester(func() {
@@ -696,14 +769,16 @@ func TestSessionListMenuFollowsScrollAndFold(t *testing.T) {
 		groups, _ := root.sessionListRows(root.browseCatalogs(), ui.Current().Now(), true)
 		group := groups[0]
 		group.key, group.title = "test", "工作区"
-		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 16)).Children(func() {
-			root.sessionGroups(&layout, func() []mobileSessionGroup { return []mobileSessionGroup{group} })
-		}).DrawOver(func(_ *ui.Painter, r ui.Rect) { menu = layout.visibleMenu(r) })
+		root.sessionScroll(&layout, count > sessionVirtualThreshold, func() []mobileSessionGroup { return []mobileSessionGroup{group} }).
+			Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 16)).DrawOver(func(_ *ui.Painter, r ui.Rect) { menu = layout.visibleMenu(r) })
 	}, 390, 500)
 	t.Cleanup(tt.Close)
 	tt.Advance(time.Second)
 	for _, delta := range []float32{0, 240, 48, 1234.5, -500, -5000} {
 		tt.Scroll(ui.Point{X: 195, Y: 250}, 0, delta)
+		if header, ok := tt.Find("工作区"); !ok || header.Y < -1 || header.Y > 5 {
+			t.Fatalf("sticky header lost at delta %g: %v", delta, header)
+		}
 		if len(menu.rows) == 0 || len(menu.rows) > 13 {
 			t.Fatalf("got %d rows at delta %g", len(menu.rows), delta)
 		}

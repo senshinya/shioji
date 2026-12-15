@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
 )
@@ -80,26 +79,9 @@ func (a *mobileApp) seedPreviewIndicatorHandoff(sid string) {
 				if open == tl.lastOpen[key] {
 					return
 				}
+				// Let groupRevealProgress handle the change and any reversal
+				// on the same frame clock as a normal disclosure.
 				tl.Toggle(key)
-				if tl.motions == nil {
-					tl.motions = make(map[string]*mobileToolDisclosure)
-				}
-				target := float32(0)
-				if open {
-					target = 1
-				}
-				from := 1 - target
-				if prev := tl.motions[key]; prev != nil {
-					from, _ = prev.position(time.Now())
-				}
-				dist := max(target-from, from-target)
-				tl.motions[key] = &mobileToolDisclosure{
-					from:     from,
-					to:       target,
-					start:    time.Now(),
-					duration: time.Duration(float32(mobileToolDisclosureDuration) * dist),
-					ease:     ui.EaseOut,
-				}
 				a.refresh()
 			})
 		})

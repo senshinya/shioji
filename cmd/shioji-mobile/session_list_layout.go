@@ -13,6 +13,7 @@ import (
 // Departing rows can finish painting without accepting stale menu commands.
 type sessionListLayout struct {
 	zoom          float32
+	visible       func() []string
 	rows, headers []string
 	nodes         map[string]*sessionMenuRow
 	targets       map[string]contextMenuTarget
@@ -43,20 +44,27 @@ func (l *sessionListLayout) visibleMenu(view ui.Rect) contextMenuFrame {
 	}
 	moving := ui.Current().Now().Before(l.movingUntil)
 	first := 0
-	if !moving {
+	rows := l.rows
+	if l.visible != nil {
+		rows = l.visible()
+	} else if !moving {
 		first = sort.Search(len(l.rows), func(i int) bool {
 			r := l.nodes[l.rows[i]].button.LayoutBounds()
 			return r.Y+r.H > view.Y
 		})
 	}
 	var front []string
-	for _, key := range l.rows[first:] {
-		b := l.nodes[key].button.Bounds()
+	for _, key := range rows[first:] {
+		row := l.nodes[key]
+		if row == nil || row.lifted == nil {
+			continue // Sticky headers take priority and are added last.
+		}
+		b := row.button.Bounds()
 		if !moving && b.Y >= view.Y+view.H {
 			break
 		}
 		if !b.Intersect(view).Empty() {
-			if moving && l.nodes[key].lifted.Peek() {
+			if moving && row.lifted.Peek() {
 				front = append(front, key)
 				continue
 			}
@@ -65,6 +73,9 @@ func (l *sessionListLayout) visibleMenu(view ui.Rect) contextMenuFrame {
 	}
 	// UIKit picks the last matching rect. Sticky headers cover rows.
 	for _, key := range l.headers {
+		if l.nodes[key] == nil {
+			continue
+		}
 		if b := l.nodes[key].button.Bounds(); !b.Intersect(view).Empty() {
 			add(key, b)
 		}

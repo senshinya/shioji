@@ -6083,7 +6083,7 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(running.waitForExistence(timeout: 8))
 
         func amplitude(in frame: CGRect) -> Int {
-            let crop = CGRect(x: frame.minX, y: frame.minY, width: 22, height: frame.height).integral
+            let crop = CGRect(x: frame.minX, y: frame.minY, width: 48, height: frame.height).integral
             let width = Int(crop.width)
             let height = Int(crop.height)
             let levels: [Int] = (0..<5).map { index in
@@ -10425,8 +10425,11 @@ final class ShiojiMobileUITests: XCTestCase {
         keyboard.keys["i"].tap()
         let candidate = app.staticTexts["你"].firstMatch
         XCTAssertTrue(candidate.waitForExistence(timeout: 4), app.debugDescription)
-        candidate.tap()
-        XCTAssertTrue((editor.value as? String)?.contains("你") == true, app.debugDescription)
+        // The keyboard exposes candidate text without a hittable accessibility action.
+        let frame = candidate.frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
+        let committed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "你"), object: editor)
+        XCTAssertEqual(XCTWaiter.wait(for: [committed], timeout: 4), .completed, app.debugDescription)
         capture("iPhone editor above keyboard", app: app)
         app.navigationBars.buttons["BackButton"].tap()
         let row = app.buttons["检查移动端会话体验"]

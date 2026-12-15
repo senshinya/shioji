@@ -17,6 +17,7 @@ import (
 	"shioji/internal/app"
 	"shioji/internal/conversationui"
 	"shioji/internal/domain"
+	"shioji/internal/mobileclient"
 )
 
 type mobileRenderedGreenDot struct {
@@ -363,6 +364,23 @@ func TestMobileToolTitleKeepsInlineGlyphsDuringReveal(t *testing.T) {
 	}
 }
 
+func TestExpandedToolProseUsesOneStartTime(t *testing.T) {
+	const key = "tools"
+	var timeline mobileToolTimeline
+	tt := ui.NewTester(func() {
+		// A live model update can run between refreshes. Wall time advances
+		// between the ownership change and building the disclosure.
+		timeline.lastOpen = map[string]bool{key: true}
+		timeline.handoff = &mobileProgressHandoff{Group: key, FromKind: conversationui.IndicatorOwnerExpandedTool, FadeAt: ui.Current().Now().Add(-20 * time.Microsecond)}
+		timeline.groupRevealProgress(mobileclient.ToolGroup{Key: key}, nil, false, 400)
+	}, 390, 640)
+	defer tt.Close()
+	tt.Frame()
+	if timeline.closingProseGroup() == nil {
+		t.Fatal("prose and automatic collapse are running on separate clocks")
+	}
+}
+
 func TestMobileLiveToolDisclosureContinuousGlideNoDeadZone(t *testing.T) {
 	const scale = 2
 	const frameStep = time.Second/60 + time.Microsecond
@@ -442,6 +460,22 @@ func TestMobileLiveToolDisclosureContinuousGlideNoDeadZone(t *testing.T) {
 				if len(dots) != 1 {
 					t.Fatalf("reverse frame %d (+%dms): expected exactly 1 green dot, got %d (%+v)", f, f*16, len(dots), dots)
 				}
+			}
+
+			// Sample immediately before the trailing row hands the dot back to
+			// the heading. A full refresh step can skip the last moving frame.
+			tester.Advance(time.Second)
+			headRect, _ = tester.Find("3 次工具调用")
+			tester.ClickAt(ui.Point{X: headRect.X + 20, Y: headRect.Y + headRect.H/2})
+			tester.Render()
+			// Advance includes a final 16 ms refresh.
+			tester.Advance(mobileToolDisclosureDuration - 16*time.Millisecond - 100*time.Microsecond)
+			for range 2 {
+				dots := detectMobileGreenDots2D(tester.Image(), 0, 390, 0, 640, scale)
+				if len(dots) != 1 || math.Abs(float64(dots[0].yCenter-beforeDots[0].yCenter)) > .75 {
+					t.Fatalf("collapse overshot heading at %.2f: %+v", beforeDots[0].yCenter, dots)
+				}
+				tester.Frame()
 			}
 		})
 	}

@@ -460,7 +460,11 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 	}
 	writeStr(h, entry.key)
 	writeInt(h, entry.end)
-	writeFloat32(h, entry.opacity)
+	// The list clips arriving prose. Rebuilding Markdown for each clip
+	// fraction discards its measured height and restarts the reveal clock.
+	if item.Kind != "assistant" || entry.group != "" || entry.toolParent != "" {
+		writeFloat32(h, entry.opacity)
+	}
 	writeFloat32(h, entry.toolReveal)
 	writeBool(h, entry.toolTitle)
 	writeStr(h, entry.toolResult)

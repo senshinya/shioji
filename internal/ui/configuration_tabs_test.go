@@ -211,6 +211,40 @@ func TestTabPanelsReduceMotionAndRapidReversal(t *testing.T) {
 	}
 }
 
+func TestFittedTabReversalKeepsDisplayedPosition(t *testing.T) {
+	v := New(welcomeModel(), nil, "")
+	f := v.setupFlow()
+	f.step = welcomeAgentOptions
+	f.agents = agentEditor(setupCatalog())
+	f.agents.edit(f.agents.catalog[0])
+	f.agents.tab = "常规"
+	ui := n.NewTester(v.View, 1240, 820)
+	defer ui.Close()
+	ui.Advance(time.Second)
+	start, _ := ui.Find("保存")
+	ui.Click("高级")
+	for range 3 {
+		ui.Frame()
+	}
+	before, _ := ui.Find("保存")
+	incoming, _ := ui.Find("启动参数")
+	ui.Click("常规")
+	after, _ := ui.Find("保存")
+	page, ok := ui.Find("可执行文件")
+	if before.Y <= start.Y || after.Y < before.Y-1 || after.Y-before.Y > 20 {
+		t.Errorf("footer jumped at reversal: %v -> %v -> %v", start, before, after)
+	}
+	// The two pages share an edge, even as they change direction.
+	if !ok || math.Abs(float64(page.X+560-incoming.X)) > 85 {
+		t.Errorf("returning page restarted offscreen: %v -> %v", incoming, page)
+	}
+	ui.Frame()
+	back, _ := ui.Find("保存")
+	if back.Y >= after.Y {
+		t.Fatalf("footer did not reverse: %v -> %v", after, back)
+	}
+}
+
 func TestFittedTabHeightMovesFooterWithContent(t *testing.T) {
 	selected := n.NewSignal("short")
 	ui := n.NewTester(func() {
