@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +49,108 @@ func findVisible(tester *n.Tester, text string) (n.Rect, bool) {
 		}
 	}
 	return n.Rect{}, false
+}
+
+func TestOpeningAnsweredAsyncQuestionSkipsFormExit(t *testing.T) {
+	m := app.NewModel()
+	detail := asyncMotionFixture(m)
+	detail.Items = append(detail.Items, domain.Item{
+		ID: "input:answer", Kind: "user", Order: 4, ReplyTo: "q", Text: probeChoice, Status: "sent", Final: true,
+	})
+	detail.History.Last = 4
+	m.Details["s"] = detail
+	_, tester := asyncMotionTester(t, m, app.NewController(""))
+	defer tester.Close()
+
+	for _, elapsed := range []time.Duration{0, 70 * time.Millisecond, 200 * time.Millisecond} {
+		tester.Advance(elapsed)
+		if !tester.HasText("已回答") || !tester.HasText(probeChoice) || tester.HasText("提交答案") || tester.HasText("全部更新") {
+			t.Fatalf("answered history replayed the question form after advancing %v: %v", elapsed, tester.Texts())
+		}
+	}
+}
+
+func TestAsyncQuestionSelectionKeepsCardHeight(t *testing.T) {
+	m := app.NewModel()
+	detail := asyncMotionFixture(m)
+	long := strings.Repeat("较长的单个备选答案", 10)
+	detail.Items[1].Questions[0].Options[1].Label = long
+	_, tester := asyncMotionTester(t, m, app.NewController(""))
+	defer tester.Close()
+	tester.Advance(time.Second)
+	height := func() float32 {
+		prompt, found := tester.Find(detail.Items[1].Questions[0].Text)
+		next, visible := tester.Find(probeAfter)
+		if !found || !visible {
+			t.Fatal("missing question or following message")
+		}
+		return next.Y - prompt.Y
+	}
+	initial := height()
+	for _, choice := range []string{long, probeChoice, "自定义答案", long} {
+		if err := tester.Click(choice); err != nil {
+			t.Fatal(err)
+		}
+		if choice == "自定义答案" {
+			tester.Type("保留自定义草稿")
+		}
+		for range 14 {
+			tester.Frame()
+			if got := height(); got != initial {
+				t.Fatalf("changing the selection resized the card: %.1f -> %.1f", initial, got)
+			}
+		}
+	}
+}
+
+func TestAsyncAnswerCollapseAtTranscriptEndDoesNotReverse(t *testing.T) {
+	for _, multi := range []bool{false, true} {
+		name := "single"
+		if multi {
+			name = "multiple"
+		}
+		t.Run(name, func(t *testing.T) {
+			m := app.NewModel()
+			detail := asyncMotionFixture(m)
+			detail.Items[0].Text = strings.Repeat("较早的会话内容\n", 36)
+			detail.Items[1].Questions[0].MultiSelect = multi
+			_, tester := asyncMotionTester(t, m, app.NewController(""))
+			defer tester.Close()
+			tester.Advance(time.Second)
+			if err := tester.Click(probeChoice); err != nil {
+				t.Fatal(err)
+			}
+			if multi {
+				if err := tester.Click("全部更新"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tester.Advance(300 * time.Millisecond)
+			position := func(text string) float32 {
+				r, ok := tester.Find(text)
+				if !ok {
+					t.Fatalf("missing %q", text)
+				}
+				return r.Y
+			}
+			prompt := detail.Items[1].Questions[0].Text
+			top, below := position(prompt), position(probeAfter)
+			if err := tester.Click("提交答案"); err != nil {
+				t.Fatal(err)
+			}
+			for frame := range 22 {
+				tester.Frame()
+				nextTop, nextBelow := position(prompt), position(probeAfter)
+				if nextTop < top-1 || nextBelow > below+1 {
+					t.Fatalf("answer card reversed at frame %d: prompt %.1f -> %.1f, next row %.1f -> %.1f", frame, top, nextTop, below, nextBelow)
+				}
+				top, below = nextTop, nextBelow
+			}
+			if !tester.HasText("正在提交答案") || tester.HasExactText("提交答案") {
+				t.Fatal("question did not collapse")
+			}
+		})
+	}
 }
 
 func TestAsyncAnswerMovesFromOptionIntoItsPendingMessage(t *testing.T) {

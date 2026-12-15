@@ -662,7 +662,10 @@ func (v *View) questionSelectionControls(t *n.Theme, page requestPage, expandedO
 		})
 	})
 	n.Show(func() bool { return stateMemo.Get().status != "" }, func() {
-		n.Text(func() string { return stateMemo.Get().status }).Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted)).Role(n.RoleStatus)
+		n.Text(func() string { return stateMemo.Get().status }).Style(
+			style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted),
+			style.MinWidth(0), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"),
+		).TooltipTruncated().Role(n.RoleStatus)
 	})
 }
 func (v *View) formField(t *n.Theme, r domain.PendingRequest, f domain.FormField) {

@@ -287,18 +287,33 @@ func (a *AsyncAnswers) FlightProgress(c *n.Context, item domain.Item) float32 {
 	return 1
 }
 
-// ReserveRow makes room for the destination on the same clock as the flight.
+// ReserveRow trades the form's height for the answer row on the same easing
+// curve. Following the longer bubble flight would scroll the title back up
+// after the card has already settled at the end of a long transcript.
 func (a *AsyncAnswers) ReserveRow(c *n.Context, reveals []n.ListReveal, index int, item domain.Item) []n.ListReveal {
-	p := a.FlightProgress(c, item)
-	if p >= 1 {
+	if item.ReplyTo == "" || n.Untrack(c.Preferences).ReduceMotion {
 		return reveals
 	}
-	for _, reveal := range reveals {
-		if index >= reveal.First && index < reveal.End {
+	for _, reply := range a.replies {
+		if reply.item.ID != item.ID {
+			continue
+		}
+		elapsed := c.Now().Sub(reply.clicked)
+		if elapsed >= AsyncQuestionCollapse {
 			return reveals
 		}
+		for _, reveal := range reveals {
+			if index >= reveal.First && index < reveal.End {
+				return reveals
+			}
+		}
+		return append(reveals, n.ListReveal{
+			First: index, End: index + 1,
+			Progress:   n.EaseOut(float32(elapsed) / float32(AsyncQuestionCollapse)),
+			LayoutOnly: reply.origin.Bounds.W > 0,
+		})
 	}
-	return append(reveals, n.ListReveal{First: index, End: index + 1, Progress: p, LayoutOnly: true})
+	return reveals
 }
 
 func (a *AsyncAnswers) Bubble(bubble n.Element, item domain.Item, color s.Color, radius float32) bool {
@@ -392,7 +407,7 @@ func (a *AsyncAnswers) Statuses(items []domain.Item, model *app.Model, session s
 // Only the status contributes height while the form leaves.
 func AsyncQuestionBody(statusFn func() string, form func(outgoing bool), receipt func(status string)) {
 	c := n.Current()
-	closedMemo := n.NewMemo(func() bool { return statusFn() != "" })
+	formOpen := n.NewMemo(func() bool { return statusFn() == "" })
 	pSig := n.NewSignal(float32(1))
 	leavingSig := n.NewSignal(false)
 	var start time.Time
@@ -408,31 +423,25 @@ func AsyncQuestionBody(statusFn func() string, form func(outgoing bool), receipt
 	})
 	animLoop.Stop()
 
-	n.Watch(closedMemo.Get, func(closed, wasClosed bool) {
-		if closed && !wasClosed {
-			if n.Untrack(c.Preferences).ReduceMotion {
-				animLoop.Stop()
-				pSig.Set(1)
-				leavingSig.Set(false)
-				return
-			}
-			start = c.Now()
-			pSig.Set(0)
-			leavingSig.Set(true)
-			animLoop.Start()
-			return
-		}
-		if !closed {
+	// Watch starts with a zero previous value. Only animate a form that
+	// was open on this mount, never a receipt restored from history.
+	n.Watch(formOpen.Get, func(open, wasOpen bool) {
+		if open || !wasOpen || n.Untrack(c.Preferences).ReduceMotion {
 			animLoop.Stop()
 			leavingSig.Set(false)
 			pSig.Set(1)
+			return
 		}
+		start = c.Now()
+		pSig.Set(0)
+		leavingSig.Set(true)
+		animLoop.Start()
 	})
 
 	frame := n.Box().Key("answer-body").Style(s.Width(s.Fill))
 	frame.Children(func() {
-		n.DynamicOn(closedMemo.Get, func(closed bool) {
-			if !closed {
+		n.DynamicOn(formOpen.Get, func(open bool) {
+			if open {
 				n.Column().Key("form").Style(s.Width(s.Fill)).Children(func() {
 					form(false)
 				})
