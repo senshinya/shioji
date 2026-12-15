@@ -9,6 +9,8 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.*
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -75,8 +77,9 @@ class ShiojiShell : MyGoPlugin {
     private var pageSlide: ValueAnimator? = null
     private var reduced = false
         set(value) { field = value; Navigation.reduceMotion = value }
-    private val wide get() = width >= 840
-    private val medium get() = width in 600..839
+    private var portraitRail = false
+    private val wide get() = width >= 840 && !portraitRail
+    private val medium get() = width in 600..839 || portraitRail
     private val resize = Runnable { resizeNow() }
 
     private fun watchFolding() {
@@ -129,10 +132,9 @@ class ShiojiShell : MyGoPlugin {
         Navigation.layoutTabs = {
             // A toolbar pop removes the editor without first blurring its SurfaceView.
             val next = sessions.pages.last()
-            if (next !== top && sessions.pages.size == 1 && top.window.view.findFocus()?.onCheckIsTextEditor() == true) {
+            if (next !== top && (sessions.pages.size == 1 || portraitRail && top !in sessions.pages)) {
                 // Commit the IME's marked word while the outgoing draft is still mounted.
-                Go.send(Event.textUnmark(top.window.id))
-                root.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(root.windowToken, 0)
+                finishEditing(top)
             }
             top = next
             arrange()
@@ -154,7 +156,7 @@ class ShiojiShell : MyGoPlugin {
             }
         })
         watchFolding()
-        emit("prominentCompose")
+        emit("prominentCompose", true)
         resizeNow()
     }
 
@@ -162,8 +164,14 @@ class ShiojiShell : MyGoPlugin {
         if (PluginHost.activity == null) return
         val bounds = WindowMetricsCalculator.getOrCreate().computeCurrentWindowMetrics(activity).bounds
         val w = (bounds.width()/HostImpl.density + .5f).toInt()
-        val changed = width == 0 || wide != (w >= 840)
-        val rebuild = width == 0 || medium != (w in 600..839) || density != HostImpl.density
+        val rail = w >= 600 && bounds.height() >= bounds.width() && hinge == null
+        val changed = width == 0 || wide != (w >= 840 && !rail)
+        val rebuild = width == 0 || portraitRail != rail || medium != (w in 600..839 || rail) || density != HostImpl.density
+        if (portraitRail != rail) {
+            portraitRail = rail
+            emit("portraitRail",rail)
+            if (rail) forms[tabs.stacks[2].pages.first().window.id]?.dismiss()
+        }
         density = HostImpl.density
         width = w
         // Window metrics include the areas covered by the IME and system bars.
@@ -223,7 +231,7 @@ class ShiojiShell : MyGoPlugin {
         reportSplit()
     }
 
-    private fun canDrawList() = medium && tabs.selected == 0 && tabs.stacks[0].pages.size > 1 && hinge == null
+    private fun canDrawList() = medium && !portraitRail && tabs.selected == 0 && tabs.stacks[0].pages.size > 1 && hinge == null
 
     private fun settleDrawer() {
         val animation = drawerAnimation
@@ -296,7 +304,9 @@ class ShiojiShell : MyGoPlugin {
         return false
     }
 
-    private class Destination(context: Context, item: MenuItem, private val rail: Boolean) : FrameLayout(context) {
+    private class Destination(
+        context: Context, title: CharSequence?, image: Drawable?, private val rail: Boolean, val fixedLabel: Boolean
+    ) : FrameLayout(context) {
         private val icon = ImageView(context)
         private val label = TextView(context)
         val iconSlot = dp(if (rail) 48 else 54)
@@ -305,15 +315,15 @@ class ShiojiShell : MyGoPlugin {
             set(value) {
                 if (field == value) return
                 field = value
-                requestLayout()
+                if (fixedLabel) alpha = .58f + .42f * weight else requestLayout()
             }
 
         init {
-            contentDescription = item.title
-            icon.setImageDrawable(item.icon?.mutate())
+            contentDescription = title
+            icon.setImageDrawable(image?.mutate())
             val side = dp(if (rail) 21 else 24)
             addView(icon, LayoutParams(side, side, Gravity.CENTER))
-            label.text = item.title
+            label.text = title
             label.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             label.isSingleLine = true
             label.includeFontPadding = false
@@ -327,14 +337,14 @@ class ShiojiShell : MyGoPlugin {
 
         override fun onMeasure(widthSpec: Int, heightSpec: Int) {
             super.onMeasure(widthSpec, heightSpec)
-            val extent = iconSlot + (captionSize * weight).roundToInt()
+            val extent = if (fixedLabel) dp(68) else iconSlot + (captionSize * weight).roundToInt()
             if (rail) setMeasuredDimension(measuredWidth, extent)
             else setMeasuredDimension(extent, measuredHeight)
         }
 
         override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
             super.onLayout(changed, l, t, r, b)
-            val shift = -captionSize * weight / 2f
+            val shift = -captionSize * (if (fixedLabel) 1f else weight) / 2f
             if (rail) {
                 icon.translationY = shift
                 label.translationY = shift + (icon.height + label.height) / 2f + dp(3)
@@ -342,7 +352,7 @@ class ShiojiShell : MyGoPlugin {
                 icon.translationX = shift
                 label.translationX = shift + (icon.width + label.width) / 2f + dp(6)
             }
-            label.alpha = if (rail) (weight * 2f - 1f).coerceAtLeast(0f) else weight
+            label.alpha = if (fixedLabel) 1f else if (rail) (weight * 2f - 1f).coerceAtLeast(0f) else weight
             alpha = if (rail) .58f + .42f * weight else 1f
         }
 
@@ -396,7 +406,7 @@ class ShiojiShell : MyGoPlugin {
         private var selected = -1
         private var position = 0f
         private var motion: ValueAnimator? = null
-        private val buttons get() = (0 until childCount).mapNotNull { getChildAt(it) as? Destination }
+        private val buttons get() = ((if (orientation == VERTICAL) 1 else 0) until childCount).mapNotNull { getChildAt(it) as? Destination }
 
         fun reset() {
             motion?.cancel()
@@ -442,13 +452,14 @@ class ShiojiShell : MyGoPlugin {
                     drawCapsule(canvas, first.left - dp(4), compose.left - dp(8), first)
                     drawCapsule(canvas, compose.left, compose.right, compose)
                 }
-                val extent = first.iconSlot + first.captionSize
-                val offset = first.iconSlot * position + extent / 2f
+                val extent = if (first.fixedLabel) first.height else first.iconSlot + first.captionSize
+                val offset = (if (first.fixedLabel) extent else first.iconSlot) * position + extent / 2f
                 val x = first.left + if (rail) first.width / 2f else offset
                 val y = first.top + if (rail) offset else first.height / 2f
-                val rx = if (rail) first.width / 2f - dp(3) else extent / 2f
+                val rx = if (first.fixedLabel) dp(30).toFloat() else if (rail) first.width / 2f - dp(3) else extent / 2f
                 val ry = (if (rail) extent else first.height) / 2f - dp(4)
-                canvas.drawRoundRect(x-rx, y-ry, x+rx, y+ry, ry, ry, fill)
+                val radius = if (first.fixedLabel) dp(16).toFloat() else ry
+                canvas.drawRoundRect(x-rx, y-ry, x+rx, y+ry, radius, radius, fill)
             }
             super.dispatchDraw(canvas)
         }
@@ -462,24 +473,36 @@ class ShiojiShell : MyGoPlugin {
         tabs.addView(nav,if (medium) 0 else tabs.childCount,if (medium) LinearLayout.LayoutParams(dp(72),FILL) else LinearLayout.LayoutParams(FILL,WRAP))
         tabs.content.layoutParams = if (medium) LinearLayout.LayoutParams(0,FILL,1f) else LinearLayout.LayoutParams(FILL,0,1f)
         nav.gravity = if (medium) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER
-        val plus = ImageButton(nav.context).apply {
-            contentDescription = "新建会话"
-            val bytes = Base64.decode(home.getString("composeIcon"), Base64.DEFAULT)
-            setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+        val bytes = Base64.decode(home.getString("composeIcon"), Base64.DEFAULT)
+        val image = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val plus = if (portraitRail) {
+            Destination(nav.context, "新建", BitmapDrawable(nav.resources, image), rail = true, fixedLabel = true).apply {
+                weight = 1f
+            }
+        } else ImageButton(nav.context).apply {
+            setImageBitmap(image)
             scaleType = ImageView.ScaleType.FIT_CENTER
             val inset = dp(if (medium) 12 else 19)
             setPadding(inset, inset, inset, inset)
             if (!medium) background = null
-            setOnClickListener { setDrawer(false); pageSlide?.end(); tabs.select(0); emit("compose") }
         }
-        if (medium) nav.addView(plus, LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+        plus.contentDescription = "新建会话"
+        plus.setOnClickListener {
+            setDrawer(false)
+            pageSlide?.end()
+            if (portraitRail) selectRailTab(0, compose = true) else tabs.select(0)
+            emit("compose")
+        }
+        if (portraitRail) nav.addView(plus, LinearLayout.LayoutParams(FILL, WRAP))
+        else if (medium) nav.addView(plus, LinearLayout.LayoutParams(dp(48), dp(48)).apply {
             setMargins(dp(10), dp(5), dp(10), dp(5))
         })
         tabs.stacks.indices.forEach { i ->
             val item = tabs.bar.menu.getItem(i)
-            val button = Destination(nav.context, item, medium).apply {
+            val button = Destination(nav.context, item.title, item.icon, medium, portraitRail).apply {
                 setOnClickListener {
-                    if (i == 0 && canDrawList()) setDrawer(!drawer)
+                    if (portraitRail) selectRailTab(i)
+                    else if (i == 0 && canDrawList()) setDrawer(!drawer)
                     else if (medium && i == 2) showSettings()
                     else {
                         if (tabs.selected == i) Navigation.reveal(tabs.stacks[i].pages.first().window)
@@ -491,6 +514,26 @@ class ShiojiShell : MyGoPlugin {
             nav.addView(button, if (medium) LinearLayout.LayoutParams(FILL, WRAP) else LinearLayout.LayoutParams(WRAP, dp(62)))
         }
         if (!medium) nav.addView(plus, LinearLayout.LayoutParams(dp(62),dp(62)).apply { leftMargin = dp(12) })
+    }
+
+    private fun finishEditing(page: Navigation.Page) {
+        if (page.window.view.findFocus()?.onCheckIsTextEditor() != true) return
+        Go.send(Event.textUnmark(page.window.id))
+        root.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(root.windowToken, 0)
+    }
+
+    private fun selectRailTab(index: Int, compose: Boolean = false, reselect: Boolean = true) {
+        val previous = tabs.selected
+        if (previous != index || compose) {
+            closeSearch()
+            finishEditing(tabs.stacks[previous].pages.last())
+        } else if (reselect) {
+            closeSearch()
+            Navigation.reveal(tabs.stacks[index].pages.first().window)
+        }
+        tabs.select(index)
+        emit("railTab", index)
+        Go.send(Event.tabSelected(tabs.id,index.toLong()))
     }
 
     private fun selectDestination(index: Int) {
@@ -566,6 +609,7 @@ class ShiojiShell : MyGoPlugin {
         nav.select(selected, ink, !reduced)
         for (i in 0 until nav.childCount) {
             val v = nav.getChildAt(i)
+            if (portraitRail && i == 0 && v is Destination) v.style(false, ink)
             if (v is ImageButton) {
                 v.setColorFilter(if (medium) bg else ink)
                 if (medium) v.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ink) }
@@ -750,7 +794,7 @@ class ShiojiShell : MyGoPlugin {
                 bar?.navigationIcon = null
                 stack.visibility = View.GONE
                 tabs.content.addView(stack)
-                tabs.select(tabs.selected)
+                if (portraitRail) selectRailTab(2, reselect = false) else tabs.select(tabs.selected)
             } else emit("formDismissed",id)
         }
         dialog.present()
@@ -771,7 +815,9 @@ class ShiojiShell : MyGoPlugin {
             }
             "selectTab" -> {
                 pageSlide?.end()
-                if (medium && args.getInt("index")==2) showSettings() else tabs.select(args.getInt("index"))
+                val index = args.getInt("index")
+                if (portraitRail) selectRailTab(index, reselect = false)
+                else if (medium && index == 2) showSettings() else tabs.select(index)
             }
             "showPage" -> w?.let { setDrawer(false); Navigation.reveal(it) }
             "popPage" -> w?.let { Navigation.pop(it,false) }

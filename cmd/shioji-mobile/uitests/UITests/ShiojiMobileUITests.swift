@@ -4804,6 +4804,10 @@ final class ShiojiMobileUITests: XCTestCase {
         }
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual((input.value as? String)?.lowercased(), "paddraft")
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(app.buttons["portrait-tab-3"].waitForExistence(timeout: 6))
+        XCTAssertTrue(input.waitForExistence(timeout: 6))
+        XCTAssertEqual((input.value as? String)?.lowercased(), "paddraft")
     }
 
     func testLandscapePadTabsShareTheDetailPane() throws {
@@ -10444,32 +10448,97 @@ final class ShiojiMobileUITests: XCTestCase {
     }
 
     func testTabletNewSessionForm() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Only applies to iPad new-session presentation")
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        XCUIDevice.shared.orientation = .portrait
         let app = launch("--preview")
-        let compose = app.buttons["新建会话"].firstMatch
-        XCTAssertTrue(compose.waitForExistence(timeout: 8), app.debugDescription)
+        let row = app.buttons["检查移动端会话体验"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        let activity = app.buttons["会话活动"].firstMatch
+        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        let compose = app.buttons["portrait-tab-3"]
         compose.tap()
-        let workspacePicker = app.buttons["选择工作区，Shioji iOS"].firstMatch
-        if app.windows.firstMatch.frame.width >= 840 {
-            // Regular-width iPad opens the inline new-session home view in the detail pane.
-            XCTAssertTrue(workspacePicker.waitForExistence(timeout: 8), app.debugDescription)
-            XCTAssertTrue(app.staticTexts["新建会话"].firstMatch.exists, app.debugDescription)
-            capture("iPad inline new session home", app: app)
-            let session = app.buttons["检查移动端会话体验"].firstMatch
-            XCTAssertTrue(session.exists, app.debugDescription)
-            session.tap()
-            XCTAssertTrue(workspacePicker.waitForNonExistence(timeout: 5), app.debugDescription)
-        } else {
-            let nav = app.navigationBars["新建会话"]
-            XCTAssertTrue(nav.waitForExistence(timeout: 8), app.debugDescription)
-            XCTAssertTrue(workspacePicker.exists, app.debugDescription)
-            capture("iPad native form sheet", app: app)
-            nav.buttons["取消"].tap()
-            XCTAssertTrue(nav.waitForNonExistence(timeout: 5), app.debugDescription)
-            XCTAssertTrue(app.buttons["检查移动端会话体验"].exists)
-        }
+        let picker = app.buttons["选择工作区，Shioji iOS"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.sheets.firstMatch.exists)
+        XCTAssertTrue(compose.isHittable)
+        XCTAssertFalse(activity.exists)
+        capture("Portrait draft from conversation", app: app)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(row.waitForExistence(timeout: 6))
+        XCTAssertTrue(picker.waitForExistence(timeout: 6))
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(compose.waitForExistence(timeout: 6))
+        XCTAssertTrue(picker.waitForExistence(timeout: 6))
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        app.buttons["portrait-tab-0"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        compose.tap()
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        let input = app.textFields["消息"].firstMatch
+        input.tap()
+        app.typeText("paddraft")
+        app.buttons["portrait-tab-1"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        app.buttons["portrait-tab-0"].tap()
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(row.waitForExistence(timeout: 6))
+        XCTAssertTrue(picker.waitForExistence(timeout: 6))
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(compose.waitForExistence(timeout: 6))
+        XCTAssertTrue(picker.waitForExistence(timeout: 6))
+        XCTAssertEqual((input.value as? String)?.lowercased(), "paddraft")
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
     }
 
+    func testPortraitPadNavigation() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch("--preview")
+        let sessions = app.buttons["portrait-tab-0"]
+        let settings = app.buttons["portrait-tab-2"]
+        let row = app.buttons["检查移动端会话体验"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertLessThan(sessions.frame.maxX, row.frame.minX)
+        row.tap()
+        let activity = app.buttons["会话活动"].firstMatch
+        XCTAssertTrue(activity.waitForExistence(timeout: 6))
+        XCTAssertFalse(row.exists)
+        capture("Portrait session", app: app)
+        settings.tap()
+        let appearance = app.buttons["输入与外观"].firstMatch
+        XCTAssertTrue(appearance.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.sheets.firstMatch.exists)
+        XCTAssertFalse(activity.exists)
+        appearance.tap()
+        XCTAssertTrue(app.buttons["主题"].firstMatch.waitForExistence(timeout: 5))
+        settings.tap()
+        XCTAssertTrue(appearance.waitForExistence(timeout: 5))
+        capture("Portrait settings", app: app)
+        XCTAssertFalse(app.tabBars.firstMatch.exists)
+        sessions.tap()
+        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        sessions.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertFalse(activity.exists)
+        capture("Portrait session list after reselect", app: app)
+        app.buttons["搜索会话"].firstMatch.tap()
+        let search = app.descendants(matching: .any)["session-search"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        settings.tap()
+        XCTAssertTrue(appearance.waitForExistence(timeout: 5))
+        XCTAssertFalse(search.exists)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(app.buttons["跟随系统"].firstMatch.waitForExistence(timeout: 6))
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(appearance.waitForExistence(timeout: 6))
+        XCTAssertTrue(settings.isSelected)
+        sessions.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+    }
 
     func testInlineSearchShowsResultsAtTopAndFindsConversationText() {
         if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
@@ -10746,16 +10815,10 @@ final class ShiojiMobileUITests: XCTestCase {
             return frame.height > frame.width
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [rotated], timeout: 6), .completed, app.debugDescription)
-        if app.windows.firstMatch.frame.width < 840 {
-            let back = app.navigationBars.buttons["BackButton"].firstMatch
-            XCTAssertTrue(back.waitForExistence(timeout: 8), app.debugDescription)
-            XCTAssertTrue(scope.waitForNonExistence(timeout: 4))
-            capture("Audit iPad compact conversation", app: app)
-        } else {
-            // 13-inch iPad portrait stays >= 840pt and keeps regular split layout.
-            XCTAssertTrue(scope.waitForExistence(timeout: 6), app.debugDescription)
-            capture("Audit iPad regular portrait conversation", app: app)
-        }
+        XCTAssertTrue(app.buttons["portrait-tab-0"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.navigationBars.buttons["BackButton"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(scope.waitForNonExistence(timeout: 4))
+        capture("Audit iPad portrait conversation", app: app)
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(scope.waitForExistence(timeout: 8), app.debugDescription)
         let filter = app.buttons["会话视图"].firstMatch

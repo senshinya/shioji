@@ -23,6 +23,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     private weak var tabs: UITabBarController?
     private var phoneDock: GlassTabDock?
     private var padDock: GlassTabDock?
+    private var portraitRail: PortraitTabRail?
     private var padBarRevision = 0
     private weak var returningTabBar: ReturningTabBar?
     private var canvasColor = UIColor.systemBackground
@@ -96,6 +97,22 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                 dock.onTap = { index in PluginHost.emit("shiojiUIKit", "padTab", index) }
                 dock.install(in: home.view)
                 padDock = dock
+                let rail = PortraitTabRail(items: items, pencil: pencil, canvas: sidebarColor)
+                portraitRail = rail
+                rail.onTap = { [weak self] index in self?.tapRail(index) }
+                rail.onChange = { [weak self] visible in
+                    guard let self, let tabs = self.tabs else { return }
+                    for case let nav as UINavigationController in tabs.viewControllers ?? [] {
+                        (nav.viewControllers.first as? WindowController)?.keepsTabBarHidden = visible
+                    }
+                    PluginHost.emit("shiojiUIKit", "portraitRail", visible)
+                    PluginHost.emit("shiojiUIKit", "prominentCompose", visible)
+                    if !visible && (tabs.view.superview?.bounds.width ?? 0) >= 840 {
+                        tabs.selectedIndex = 0
+                    }
+                    self.syncSplitTabs()
+                }
+                if let tabs { rail.install(beside: tabs) }
                 installSplit(home: home, detail: detail, minimumWidth: args["minimumWidth"] as? Double ?? 840)
             } else if #available(iOS 27.0, *), let tabs {
                 let dock = GlassTabDock(items: items, pencil: pencil, sidebar: false)
@@ -786,8 +803,28 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         search.open()
     }
 
+    private func tapRail(_ index: Int) {
+        guard let tabs else { return }
+        sessionSearch?.close()
+        tabs.view.endEditing(true)
+        if index == 3 {
+            openComposeTab()
+        } else if tabs.selectedIndex == index {
+            let nav = index == 0 ? split?.primaryPage?.navigationController : tabs.selectedViewController as? UINavigationController
+            nav?.popToRootViewController(animated: false)
+        } else {
+            selectTab(index)
+        }
+    }
+
     private func selectTab(_ index: Int) {
         guard let tabs else { return }
+        if portraitRail?.visible == true {
+            UIView.performWithoutAnimation { tabs.selectedIndex = index }
+            PluginHost.emit("shiojiUIKit", "railTab", index)
+            syncSplitTabs()
+            return
+        }
         if #available(iOS 27.0, *), tabs.prominentTabIdentifier == composeTabID,
            tabs.tabs.indices.contains(index), tabs.tabs[index].identifier != composeTabID {
             tabs.selectedTab = tabs.tabs[index]
@@ -883,6 +920,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
 
     private var shouldHideSplitTabs: Bool {
         guard let tabs else { return false }
+        if portraitRail?.visible == true { return true }
         if tabs.traitCollection.userInterfaceIdiom == .pad {
             // Regular-width iPad uses the unified split shell + sidebar PadBar
             // instead of the floating top UITabBarController pill.
@@ -904,6 +942,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
 
     private func syncSplitTabs() {
         guard let tabs else { return }
+        portraitRail?.select(tabs.selectedIndex, animated: !effectiveReduceMotion)
         phoneDock?.select(tabs.selectedIndex, animated: !effectiveReduceMotion)
         let hidden = shouldHideSplitTabs
         if #available(iOS 18.0, *) {
@@ -975,7 +1014,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     func tabBarController(_ tabBarController: UITabBarController,
                           animationControllerForTransitionFrom fromVC: UIViewController,
                           to toVC: UIViewController) -> (any UIViewControllerAnimatedTransitioning)? {
-        guard !effectiveReduceMotion, fromVC !== toVC else { return nil }
+        guard portraitRail?.visible != true, !effectiveReduceMotion, fromVC !== toVC else { return nil }
         let roots = tabRoots.isEmpty ? tabBarController.viewControllers ?? [] : tabRoots
         guard let previous = roots.firstIndex(of: fromVC),
               let next = roots.firstIndex(of: toVC) else { return nil }
@@ -1676,7 +1715,7 @@ private final class SessionSplitController: UISplitViewController, UISplitViewCo
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let narrow = view.bounds.width < minimumWidth
+        let narrow = view.bounds.width < minimumWidth || view.bounds.height >= view.bounds.width
         alignSidebarToolbar(wide: !narrow && !isCollapsed)
         if narrow != forcedCompact {
             forcedCompact = narrow

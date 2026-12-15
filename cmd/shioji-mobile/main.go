@@ -97,6 +97,7 @@ type mobileShared struct {
 	previousConversation      app.SessionLocation
 	draftPage                 *mygo.Window
 	draftIsForm               bool
+	draftFromRail             bool
 	terminalPage              *mygo.Window
 	terminalSession           *mobileTerminalSession
 	terminalTabs              []*mobileTerminalSession
@@ -598,6 +599,10 @@ func (a *mobileApp) openConversationFrom(parent *mygo.Window, id string, jump tr
 	}
 	if a.wide {
 		if parent == a.home {
+			a.padReturnToList = false
+			if a.draftPage == nil {
+				a.draftOwner, a.draftReturnOwner, a.draftReturnSession = nil, nil, ""
+			}
 			a.splitRoot().revealPadDetail()
 		}
 		a.splitRoot().padRoute = padRouteSessions
@@ -639,10 +644,10 @@ func (a *mobileApp) updateChatHeader() {
 }
 
 func (a *mobileApp) pushConversation(parent *mygo.Window) {
-	a.pushConversationPage(parent, false)
+	a.pushConversationPage(parent, false, nil)
 }
 
-func (a *mobileApp) pushConversationPage(parent *mygo.Window, resizing bool) {
+func (a *mobileApp) pushConversationPage(parent *mygo.Window, resizing bool, onPushed func()) {
 	if !resizing {
 		delete(a.toolTimelines, a.model.WorkKey(a.model.SessionID, ""))
 	}
@@ -681,8 +686,15 @@ func (a *mobileApp) pushConversationPage(parent *mygo.Window, resizing bool) {
 		if err != nil || a.chat != w || (a.wide && parent == a.home) {
 			w.Close()
 		} else {
-			parent.Push(w)
+			if resizing && a.portraitRail {
+				parent.PushWithoutAnimation(w)
+			} else {
+				parent.Push(w)
+			}
 			a.updateChatHeader()
+			if onPushed != nil {
+				onPushed()
+			}
 			if resizing {
 				a.collapseInspector(w)
 			}
@@ -797,9 +809,12 @@ func (a *mobileApp) presentDraft(parent *mygo.Window, startAtTop bool) {
 			}
 		}
 	}
+	restoring := a.portraitRail && a.draftOwner == a
+	if !restoring {
+		a.draftReturnOwner = a
+		a.draftReturnSession = a.model.SessionID
+	}
 	a.draftOwner = a
-	a.draftReturnOwner = a
-	a.draftReturnSession = a.model.SessionID
 	a.closeConversationFind()
 	a.model.SessionID = ""
 	a.rebindHomeDraftAttachments()
@@ -864,7 +879,8 @@ func (a *mobileApp) presentDraft(parent *mygo.Window, startAtTop bool) {
 		}
 		a.refresh()
 	})
-	a.draftIsForm = isTablet()
+	a.draftFromRail = a.portraitRail
+	a.draftIsForm = isTablet() && !a.draftFromRail
 	if a.draftIsForm {
 		a.callUIKit("presentForm", map[string]uintptr{"window": w.NativeHandle()}, func(err error) {
 			if err != nil {
@@ -872,8 +888,22 @@ func (a *mobileApp) presentDraft(parent *mygo.Window, startAtTop bool) {
 			}
 		})
 	} else {
+		if a.portraitRail && parent == a.home && a.chat != nil {
+			parent = a.chat
+		}
 		// The first submission can promote this page in place to a conversation.
-		a.pushNativePage(parent, w, nativePageOptions{SlideTabBarWithRoot: true})
+		options := nativePageOptions{SlideTabBarWithRoot: true}
+		if restoring {
+			a.configureNativePage(w, options, func(err error) {
+				if err == nil && !a.wide && a.draftPage == w && a.pageCurrent(parent) {
+					parent.PushWithoutAnimation(w)
+				} else {
+					w.Close()
+				}
+			})
+		} else {
+			a.pushNativePage(parent, w, options)
+		}
 	}
 }
 

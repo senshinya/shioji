@@ -152,6 +152,16 @@ func (t *Tabs) OnSelect(fn func(i int)) (off func()) { return t.onSelect.add(fn,
 // WindowOptions.HideTabsWhenPushed to hide the bar of tabs meanwhile.
 // On desktops, which have no such stack, child shows as a window.
 func (w *Window) Push(child *Window) {
+	w.push(child, true)
+}
+
+// PushWithoutAnimation restores a stack after a layout change without
+// replaying the entrance transition of each page.
+func (w *Window) PushWithoutAnimation(child *Window) {
+	w.push(child, false)
+}
+
+func (w *Window) push(child *Window, animated bool) {
 	onMain(func() {
 		if w.native == nil || child.native == nil {
 			return
@@ -163,7 +173,7 @@ func (w *Window) Push(child *Window) {
 			return
 		}
 		child.shown = true
-		nb.PushWindow(w.native, child.native, true)
+		nb.PushWindow(w.native, child.native, animated)
 	})
 }
 

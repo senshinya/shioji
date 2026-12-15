@@ -120,6 +120,8 @@ final class WindowController: ScreenController {
     /// Allow content to start immediately below the inline bar's controls.
     /// The remaining transparent bar space overlaps the content.
     var compactInlineBar = false
+    /// A custom tab control can also replace the system bar at the stack root.
+    var keepsTabBarHidden = false
     var preparePushFromRoot: ((UINavigationController) -> (() -> Void)?)?
     var alongsideReturnToRoot: ((UINavigationController, any UIViewControllerTransitionCoordinator) -> Void)?
 
@@ -339,7 +341,8 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
     private func syncPushedTabBar(_ nav: UINavigationController, showing vc: UIViewController, animated: Bool) {
         guard #available(iOS 18.0, *), nav.traitCollection.userInterfaceIdiom == .pad,
               let tabs = nav.tabBarController, tabs.selectedViewController === nav else { return }
-        let hidden = vc !== nav.viewControllers.first && vc.hidesBottomBarWhenPushed
+        let root = nav.viewControllers.first
+        let hidden = (root as? WindowController)?.keepsTabBarHidden == true || (vc !== root && vc.hidesBottomBarWhenPushed)
         if tabs.isTabBarHidden != hidden { tabs.setTabBarHidden(hidden, animated: animated) }
     }
 

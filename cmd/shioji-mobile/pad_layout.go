@@ -47,6 +47,8 @@ const (
 // padLayoutState is shared by both native windows of a wide tablet.
 type padLayoutState struct {
 	padRoute             string
+	portraitRail         bool
+	padReturnToList      bool
 	padLandscape         bool
 	padBarRevision       uint64
 	padSettingsPage      *mygo.Window
@@ -61,6 +63,48 @@ type padLayoutState struct {
 	padSceneWidth        float32
 	padSidebarVisible    bool
 	padSidebarAutoHidden bool
+}
+
+// In portrait the three native stacks own navigation. Remember which stack
+// is visible so the landscape sidebar can reopen the same destination.
+func (a *mobileApp) selectRailTab(index int) {
+	switch index {
+	case 0:
+		a.padRoute = padRouteSessions
+	case 1:
+		a.padRoute = padRouteDevices
+	case 2:
+		if a.padSettingsSection == "" {
+			a.padSettingsSection = padSettingsAppearance
+		}
+		a.padRoute = padRouteSettings
+	}
+}
+
+// A selected session can still be in the model after returning to the
+// list. Restore the page the user left, unless a new session was opened.
+func (a *mobileApp) restorePortraitPages() {
+	left := a.focusDevice()
+	// The initial landscape composer has no explicit owner until the
+	// user chooses a workspace. Keep an unfinished first message visible.
+	if a.draftOwner == nil && left.model.SessionID == "" && left.model.HasDraftContent("home") {
+		a.draftOwner = left
+	}
+	if draft := a.draftOwner; draft != nil && draft.model.SessionID == "" {
+		owner, id := a.draftReturnOwner, a.draftReturnSession
+		if !a.padReturnToList && owner != nil && id != "" && owner.sessionByID(id).ID != "" {
+			owner.model.SessionID = id
+			owner.pushConversationPage(a.home, true, func() {
+				if a.portraitRail && !a.wide && a.draftOwner == draft {
+					draft.presentDraft(a.home, false)
+				}
+			})
+		} else {
+			draft.presentDraft(a.home, false)
+		}
+	} else if !a.padReturnToList && left.model.SessionID != "" && a.chat == nil {
+		left.pushConversationPage(a.home, true, nil)
+	}
 }
 
 func padBarHeight() float32 {

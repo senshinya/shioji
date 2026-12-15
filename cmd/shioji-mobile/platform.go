@@ -119,9 +119,12 @@ func (a *mobileApp) configureUIKit() {
 			a.refresh()
 		}
 	})
-	uikit.On("prominentCompose", func(_ []byte) {
-		a.prominentCompose = true
-		a.refresh()
+	uikit.On("prominentCompose", func(raw []byte) {
+		var enabled bool
+		if json.Unmarshal(raw, &enabled) == nil && a.prominentCompose != enabled {
+			a.prominentCompose = enabled
+			a.refresh()
+		}
 	})
 	uikit.On("compose", func(_ []byte) { a.openDraft(a.home) })
 	uikit.On("navigationShortcut", a.navigationShortcut)
@@ -137,6 +140,28 @@ func (a *mobileApp) configureUIKit() {
 			a.selectPadTab(index)
 		}
 	})
+	uikit.On("portraitRail", func(raw []byte) {
+		var visible bool
+		if json.Unmarshal(raw, &visible) == nil {
+			if a.portraitRail && !visible {
+				a.padReturnToList = a.chat == nil
+			}
+			a.portraitRail = visible
+			if visible && !a.wide && a.draftPage != nil && a.draftIsForm && a.draftOwner != nil {
+				// A narrow landscape window can still have the old form open.
+				form := a.draftPage
+				a.draftPage = nil
+				a.callUIKit("dismissForm", map[string]uintptr{"window": form.NativeHandle()}, nil)
+				a.draftOwner.presentDraft(a.home, false)
+			}
+		}
+	})
+	uikit.On("railTab", func(raw []byte) {
+		var index int
+		if a.portraitRail && !a.wide && json.Unmarshal(raw, &index) == nil {
+			a.selectRailTab(index)
+		}
+	})
 	uikit.On("wideChanged", func(raw []byte) {
 		var wide bool
 		if json.Unmarshal(raw, &wide) != nil {
@@ -149,16 +174,31 @@ func (a *mobileApp) configureUIKit() {
 				a.callUIKit("dismissForm", map[string]uintptr{"window": sheet.NativeHandle()}, nil)
 			}
 			a.padSidebarAutoHidden = false
-			a.padRoute = padRouteSessions
+			if a.portraitRail {
+				a.callUIKit("selectTab", map[string]int{"index": padRouteIndex(a.padRoute)}, nil)
+			} else {
+				a.padRoute = padRouteSessions
+			}
 		}
 		a.wide, a.widthReported = wide, true
+		if wide && !wasWide && a.draftPage != nil && a.draftFromRail {
+			// Move the same draft to the inline host without running its
+			// normal back action, which restores the previous session.
+			draft := a.draftPage
+			a.draftPage = nil
+			if a.chat == nil {
+				a.callUIKit("popPage", map[string]uintptr{"window": draft.NativeHandle()}, nil)
+			}
+		}
 		if a.draftPage == nil {
 			left := a.focusDevice()
 			if wide && a.chat != nil {
 				left.expandReview()
 				a.callUIKit("popPage", map[string]uintptr{"window": a.chat.NativeHandle()}, nil)
+			} else if wasWide && !wide && a.portraitRail {
+				a.restorePortraitPages()
 			} else if wasWide && !wide && left.model.SessionID != "" && a.chat == nil {
-				left.pushConversationPage(a.home, true)
+				left.pushConversationPage(a.home, true, nil)
 			}
 		}
 		a.openPreviewRoute()
@@ -177,7 +217,7 @@ func (a *mobileApp) configureUIKit() {
 		widthChanged := a.padSceneWidth != metrics.Width || a.padLandscape != metrics.Landscape
 		if a.padLandscape != metrics.Landscape {
 			a.padLandscape = metrics.Landscape
-			if !a.padLandscape && a.padRoute == padRouteSettings {
+			if !a.padLandscape && !a.portraitRail && a.padRoute == padRouteSettings {
 				a.padRoute = padRouteSessions
 			}
 			if sheet := a.padSettingsPage; a.padLandscape && sheet != nil {
