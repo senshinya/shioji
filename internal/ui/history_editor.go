@@ -106,7 +106,7 @@ func (v *View) historyUserMessage(t *n.Theme, item domain.Item) {
 	if editing == prevEditing {
 		st.surfaceGen++
 	}
-	morphing := editing || (!v.reduceMotion && now.Before(st.until))
+	morphing := !v.reduceMotion && ((editing && !prevEditing) || (!editing && now.Before(st.until)))
 	if st.flowing && morphing {
 		startH := st.naturalH
 		if startH <= 0 {
@@ -127,11 +127,13 @@ func (v *View) historyUserMessage(t *n.Theme, item domain.Item) {
 	pinHeight := morphing || animRunning
 	naturalSig := n.NewSignal(st.naturalH)
 	var heightAnim *n.Animated
+	var pinned *n.Signal[bool]
 	if !pinHeight {
 		st.flowing = true
 		st.animEnd = time.Time{}
 	} else {
 		st.flowing = false
+		pinned = n.NewSignal(true)
 		startH := st.lastShownH
 		if startH <= 0 {
 			startH = st.naturalH
@@ -160,13 +162,23 @@ func (v *View) historyUserMessage(t *n.Theme, item domain.Item) {
 			}
 		})
 		n.OnCleanup(func() {
-			if h := heightAnim.Peek(); h > 0 {
+			if h := heightAnim.Peek(); pinned.Peek() && h > 0 {
 				st.lastShownH = h
 			}
 		})
+		// Once the bubble has opened, the panel's native size transition
+		// already lays out each intermediate height. Follow it in normal
+		// flow instead of easing the same change again in the list row.
+		if editing {
+			n.Watch(func() bool { return !heightAnim.Settled() }, func(moving, wasMoving bool) {
+				if wasMoving && !moving {
+					pinned.Set(false)
+				}
+			})
+		}
 		frame.Style(
 			s.Height(func() s.Length {
-				if naturalSig.Get() <= 0 {
+				if !pinned.Get() || naturalSig.Get() <= 0 {
 					return s.Auto
 				}
 				return s.Px(heightAnim.Get())
@@ -185,7 +197,7 @@ func (v *View) historyUserMessage(t *n.Theme, item domain.Item) {
 		row := n.Column().Key("user-content").Style(s.Width(s.Fill), s.Align(s.End), s.Gap(4))
 		if pinHeight {
 			row.Style(s.Dynamic(func() s.Attr {
-				if naturalSig.Get() > 0 {
+				if pinned.Get() && naturalSig.Get() > 0 {
 					return s.Of(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0))
 				}
 				return s.Of()
@@ -195,7 +207,10 @@ func (v *View) historyUserMessage(t *n.Theme, item domain.Item) {
 			if r.H <= 0 {
 				return
 			}
-			if !pinHeight {
+			if pinned == nil || !pinned.Peek() {
+				if editing {
+					naturalSig.Set(r.H)
+				}
 				st.naturalH = r.H
 				st.lastShownH = r.H
 				st.animTarget = r.H
@@ -602,10 +617,14 @@ func (v *View) historyEditor(t *n.Theme, item domain.Item, cancel func()) {
 		if !locked {
 			options.OnPaste = func(text string) bool { return v.pasteAttachments(key, text) }
 		}
-		input = composerInput{
-			Element: richtext.EditorBase(binding.doc, options).Key("text").Style(s.Width(s.Fill), s.MinHeight(24), s.MaxHeight(320)),
-			binding: binding,
-		}
+		// Let the panel reveal new lines without shrinking the native editor.
+		// Otherwise caret reveal scrolls the first line away until the panel catches up.
+		n.Column().Style(s.Width(s.Fill), s.MinHeight(24), s.Overflow(s.Clip)).Children(func() {
+			input = composerInput{
+				Element: richtext.EditorBase(binding.doc, options).Key("text").Style(s.Width(s.Fill), s.MinHeight(24), s.MaxHeight(320), s.NoShrink(true)),
+				binding: binding,
+			}
+		})
 		st := v.historyUserMessageStateFor(item.ID)
 		if v.historyFocus == item.ID {
 			input.Focus()

@@ -217,7 +217,7 @@ func mobileIndicatorCrossfadeBox(outLabel string, outW, inW, u float32, size flo
 func mobileToolPhaseTransition(from, to string, font ui.Font, u float32, sweep *mobileToolSweep, revealingGroup bool) {
 	phase := conversationui.NewToolPhaseTransition(from, to, font, mobileSingleLineTextWidth)
 	phase.RevealingGroup = revealingGroup
-	ink := palette().secondary
+	ink := mobilePalette.secondary
 	mobileInlineText(to, font, phase.Width(u), func(p *ui.Painter, r ui.Rect, baseline float32) {
 		phase.Draw(p, r.X, baseline, u, ink, sweep.text)
 	})
@@ -283,7 +283,7 @@ func mobileToolStatusDotAt(title string, font ui.Font, sweep *mobileToolSweep, v
 		transcriptGlyphSlot,
 		size,
 		m.center,
-		mobilePalette.active,
+		mobileIndicatorGreen,
 		true,
 		phase,
 		nil,

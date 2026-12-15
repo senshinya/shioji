@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
 
@@ -54,5 +55,45 @@ func TestHistoryEditorEntryDoesNotRewrapInlineMessageForOneFrame(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestHistoryEditorKeepsVisibleLinesWhileResizing(t *testing.T) {
+	v, ui, item := historyFixture()
+	v.beginHistoryEdit(item)
+	ui.Frame()
+	ui.Advance(600 * time.Millisecond)
+	ui.Key(n.Cmd, n.KeyA)
+	ui.Type("第一行 first\n第二行 second")
+	ui.Advance(500 * time.Millisecond)
+	doc := v.composerDocuments[v.Model.HistoryDraftKey()].doc
+	before, _ := ui.Find("历史消息编辑器")
+	for frame := 0; frame < 32; frame++ {
+		switch frame {
+		case 0, 3:
+			ui.Key(0, n.KeyEnter)
+			ui.Type("新的一行")
+		case 8:
+			ui.Key(n.Cmd, n.KeyA)
+			ui.Type("第一行 first\n第二行 second")
+		}
+		ui.Frame()
+		lines := doc.VisibleParagraphs()
+		if len(lines) < 2 || lines[0].Index != 0 || math.Abs(float64(lines[0].Top)) > .5 {
+			t.Fatalf("frame %d: existing lines scrolled away during resize: %+v", frame, lines)
+		}
+		row, _ := ui.Find("用户消息")
+		panel, _ := ui.Find("历史消息编辑器")
+		if math.Abs(float64(row.H-panel.H)) > 1 {
+			t.Fatalf("frame %d: row height %.1f lags editor %.1f", frame, row.H, panel.H)
+		}
+		if frame == 3 && (panel.H <= before.H || panel.H >= before.H+2*userMessageLeading) {
+			t.Fatalf("editor did not grow smoothly: %.1f -> %.1f", before.H, panel.H)
+		}
+		ui.Advance(time.Second / 60)
+	}
+	after, _ := ui.Find("历史消息编辑器")
+	if math.Abs(float64(after.H-before.H)) > 1 {
+		t.Fatalf("editor did not settle after deletion: %.1f -> %.1f", before.H, after.H)
 	}
 }

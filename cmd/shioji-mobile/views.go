@@ -4048,6 +4048,7 @@ func mobileNumberStyle(font ui.Font, sweep *mobileToolSweep) conversationui.Indi
 
 func mobileClock(start time.Time, finish *time.Time, font ui.Font, sweep *mobileToolSweep) {
 	style := mobileNumberStyle(font, sweep)
+	style.Ink = mobileIndicatorTime
 	style.Label = "本轮计时，开始于 " + start.Local().Format("15:04:05")
 	conversationui.IndicatorClock(start, finish, style)
 }

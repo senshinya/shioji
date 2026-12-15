@@ -18,7 +18,13 @@ type mobileToolSweep struct {
 	strength         float32
 }
 
-var mobileSweepMask = style.RGB(255, 255, 255)
+var (
+	mobileSweepMask = style.RGB(255, 255, 255)
+	// Only the running indicators use the desktop clock and dot colors.
+	mobileIndicatorTime      = style.LightDark(style.Hex("#666666"), style.Hex("#ababab"))
+	mobileIndicatorGreen     = style.LightDark(style.Hex("#138a43"), style.Hex("#32d769"))
+	mobileIndicatorHighlight = style.LightDark(style.Hex("#1c1c1c"), style.Hex("#e9e9e9"))
+)
 
 // Tint the native text's alpha mask so line wrapping, ellipsis and baseline
 // remain under native layout. iOS uses tinted bitmap slices for this effect.
@@ -91,7 +97,7 @@ func newMobileToolSweep(row ui.Element, started time.Time) *mobileToolSweep {
 		return nil
 	}
 	green := style.LightDark(style.RGB(1, 107, 59), style.RGB(114, 255, 165))
-	return &mobileToolSweep{row: row, started: started, highlight: mobilePalette.ink, green: green, strength: 1}
+	return &mobileToolSweep{row: row, started: started, highlight: mobileIndicatorHighlight, green: green, strength: 1}
 }
 
 // Use the same continuous band as the Mac status row. Paint the shaped
@@ -210,7 +216,7 @@ func (s *mobileToolSweep) captionMorph(origin, target string, size, morphP float
 }
 
 func (s *mobileToolSweep) captionCrossDissolve(origin, target string, size, outAlpha, inAlpha float32) {
-	ink := palette().secondary
+	ink := mobilePalette.secondary
 	font := mobileStatusFont(size)
 	targetW := mobileSingleLineTextWidth(target, font)
 	targetGlyphs := ui.Shape(target, font)
@@ -232,7 +238,7 @@ func (s *mobileToolSweep) captionSized(title string, size float32, transition ui
 
 func (s *mobileToolSweep) captionSizedReactive(titleFn func() string, size float32, transition ui.ContentTransition) func() bool {
 	c := ui.Current()
-	ink := palette().secondary
+	ink := mobilePalette.secondary
 	font := mobileStatusFont(size)
 	animDur := mobileReplyFade
 	if transition.Animation.Duration > 0 {

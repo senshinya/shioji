@@ -211,7 +211,7 @@ func mobileTranscriptProgressWithGlide(
 		return initial
 	}
 	reduce := ui.Untrack(c.Preferences).ReduceMotion
-	p := palette()
+	p := mobilePalette
 	font := mobileStatusFont(mobileToolTextSize)
 	lineHeight := mobileStatusLineHeight(font)
 	ui.Row().Style(style.MinHeight(lineHeight), style.Align(style.Center)).Children(func() {
@@ -239,7 +239,7 @@ func mobileTranscriptProgressWithGlide(
 				current := ui.Untrack(status)
 				curInk := p.secondary
 				if current.live {
-					curInk = p.active
+					curInk = mobileIndicatorGreen
 				} else if current.caption == waitingForRequest {
 					curInk = p.warning
 				}
