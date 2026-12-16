@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -275,6 +276,10 @@ func (a *mobileApp) configureUIKit() {
 	})
 }
 
+func (a *mobileApp) isOtherPhoneTab(page *mygo.Window) bool {
+	return runtime.GOOS == "ios" && page != nil && (page == a.devices || page == a.settings) && !isTablet()
+}
+
 func (a *mobileApp) navigationShortcut(raw []byte) {
 	var event struct {
 		Action string
@@ -316,7 +321,7 @@ func (a *mobileApp) navigationShortcut(raw []byte) {
 			a.refresh()
 		}
 	case "compose":
-		if source == a.chat {
+		if source == a.chat || a.isOtherPhoneTab(source) {
 			a.openDraft(source)
 			return
 		}

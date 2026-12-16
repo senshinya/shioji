@@ -31,6 +31,7 @@ const (
 )
 
 type sessionListTarget struct {
+	draftParent  *mygo.Window
 	location     app.SessionLocation
 	action       string
 	pinned       bool
@@ -451,7 +452,11 @@ func (a *mobileApp) presentSessionListTarget(target sessionListTarget) {
 			}
 		default:
 			a.model.WorkspaceID = workspace.ID
-			a.presentDraft(a.home, false)
+			origin := target.draftParent
+			if origin == nil {
+				origin = a.home
+			}
+			a.presentDraft(origin, false)
 		}
 		return
 	}

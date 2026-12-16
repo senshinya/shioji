@@ -99,6 +99,7 @@ type mobileShared struct {
 	draftPage                 *mygo.Window
 	draftIsForm               bool
 	draftFromRail             bool
+	draftFromOtherTab         bool
 	terminalPage              *mygo.Window
 	terminalSession           *mobileTerminalSession
 	terminalTabs              []*mobileTerminalSession
@@ -743,7 +744,7 @@ func (a *mobileApp) mountConversationPage(w *mygo.Window, title, scope string, o
 
 func (a *mobileApp) openDraft(parent *mygo.Window) {
 	a.cancelSessionListOpening()
-	if a.draftPage == nil && parent == a.home && a.filter.DeviceID != "" {
+	if a.draftPage == nil && (parent == a.home || a.isOtherPhoneTab(parent)) && a.filter.DeviceID != "" {
 		workspaceID := a.filter.WorkspaceID
 		if workspaceID == "" {
 			if dev := a.poolDevice(a.filter.DeviceID); dev != nil {
@@ -761,9 +762,10 @@ func (a *mobileApp) openDraft(parent *mygo.Window) {
 			}
 		}
 		if workspaceID != "" {
-			a.openSessionListTarget(sessionListTarget{location: app.SessionLocation{
-				DeviceID: a.filter.DeviceID, WorkspaceID: workspaceID,
-			}})
+			a.openSessionListTarget(sessionListTarget{
+				draftParent: parent,
+				location:    app.SessionLocation{DeviceID: a.filter.DeviceID, WorkspaceID: workspaceID},
+			})
 			return
 		}
 	}
@@ -881,6 +883,7 @@ func (a *mobileApp) presentDraft(parent *mygo.Window, startAtTop bool) {
 		a.refresh()
 	})
 	a.draftFromRail = a.portraitRail
+	a.draftFromOtherTab = a.isOtherPhoneTab(parent)
 	a.draftIsForm = isTablet() && !a.draftFromRail
 	if a.draftIsForm {
 		a.callUIKit("presentForm", map[string]uintptr{"window": w.NativeHandle()}, func(err error) {

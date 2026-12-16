@@ -332,6 +332,19 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
         }
     }
 
+    // Transfer pushed screens between tabs. Update the source tracking before
+    // didShow runs so the move does not send Popped and destroy live windows.
+    func movePushedStack(from page: WindowController, to destination: UINavigationController) -> Bool {
+        guard let source = page.navigationController, source !== destination,
+              let index = source.viewControllers.firstIndex(of: page), index > 0 else { return false }
+        let moving = Array(source.viewControllers[index...])
+        let ids = moving.compactMap { ($0 as? WindowController)?.window.id }
+        stacks[ObjectIdentifier(source)]?.removeAll { ids.contains($0) }
+        source.setViewControllers(Array(source.viewControllers[..<index]), animated: false)
+        destination.setViewControllers(destination.viewControllers + moving, animated: false)
+        return true
+    }
+
     func pop(_ w: HostWindow, animated: Bool) {
         guard let c = controllers[w.id], let nav = c.navigationController,
               let i = nav.viewControllers.firstIndex(of: c), i > 0 else { return }

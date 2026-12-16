@@ -8,7 +8,7 @@
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
 
-v0.27.2 将归档保留期和中转权限归入设备常规设置，更新 iPhone 和 iPad 的纯图标导航，支持 Mac 上的 Chromium 画板引擎默认常驻，修复历史文件链接、移动端图片加载、进度提示和待发消息操作问题。无需更新执行服务，沿用协议 2.76 和 schema 19。GitHub Release 提供 Apple Silicon DMG、可选 Chromium 组件、Android arm64-v8a APK 和两种 Linux 执行服务。iPhone 和 iPad 使用 TestFlight 内部构建 106。
+v0.27.2 将归档保留期和中转权限归入设备常规设置，更新 iPhone 和 iPad 的纯图标导航，修复 iPhone 跨标签新建会话时的多余跳转，支持 Mac 上的 Chromium 画板引擎默认常驻，修复历史文件链接、移动端图片加载、进度提示和待发消息操作问题。无需更新执行服务，沿用协议 2.76 和 schema 19。GitHub Release 提供 Apple Silicon DMG、可选 Chromium 组件、Android arm64-v8a APK 和两种 Linux 执行服务。iPhone 和 iPad 使用 TestFlight 内部构建 107。
 
 v0.27.1 修复控制端沿用 Mac 旧版执行程序路径导致的中转和重连失败，并修复移动端快速输出时进度提示与正文或输入框重叠的问题。已有连接自动迁移，沿用协议 2.76 和 schema 19。GitHub Release 提供 Apple Silicon DMG、可选 Chromium 组件、Android arm64-v8a APK 和两种 Linux 执行服务。iPhone 和 iPad 使用 TestFlight 内部构建 105。
 

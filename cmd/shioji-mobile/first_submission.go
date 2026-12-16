@@ -149,21 +149,40 @@ func (a *mobileApp) completeDraftSubmission(id string) {
 	if a.draftOwner != nil && a.draftOwner != a {
 		return
 	}
+	visible := a.firstSubmissionVisible(draft)
+	// A late receipt for a different draft must not change the selected tab.
+	if a.draftFromOtherTab && (!visible || a.newSessionSend.session != "" && a.newSessionSend.session != id) {
+		return
+	}
 	a.goalEntranceSession = a.model.WorkKey(id, "")
-	if a.firstSubmissionVisible(draft) {
+	if visible {
 		a.promotedDraftSession, a.promotedDraftOperation = id, a.newSessionSend.operation
 	}
 	// On iPhone the draft is already a full-size conversation surface. Keep
 	// its transcript mounted as the provisional input receives a session ID.
-	if session := a.sessionByID(id); !a.draftIsForm && a.chat == nil && session.ID != "" && a.firstSubmissionVisible(draft) {
+	if session := a.sessionByID(id); !a.draftIsForm && a.chat == nil && session.ID != "" && visible {
 		a.draftPage, a.draftOwner, a.draftReturnOwner, a.draftReturnSession = nil, nil, nil, ""
 		a.setFocusedDevice(a)
 		a.selectConversation(id, transcriptJump{})
 		a.mountConversationPage(draft, "", "", nil)
+		if a.draftFromOtherTab {
+			a.callUIKit("promoteDraft", map[string]uintptr{"window": draft.NativeHandle()}, nil)
+		}
 		a.updateChatHeader()
 		return
 	}
-	draft.OnClosed(func() { a.openSession(id) })
+	fromOtherTab := a.draftFromOtherTab
+	draft.OnClosed(func() {
+		if fromOtherTab {
+			a.callUIKit("selectTab", map[string]int{"index": 0}, func(err error) {
+				if err == nil {
+					a.openSession(id)
+				}
+			})
+			return
+		}
+		a.openSession(id)
+	})
 	if a.draftIsForm {
 		if a.wide && a.detail != nil {
 			a.bump(a.signals().detailRev)

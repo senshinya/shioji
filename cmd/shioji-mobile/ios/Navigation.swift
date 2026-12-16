@@ -312,6 +312,11 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                 padDock?.isHidden = split?.wideLayout != true || args["hidden"] as? Bool == true
             }
             reply(.success(nil))
+        case "promoteDraft":
+            if let id = args["window"] as? Int, let page = controller(id) as? WindowController {
+                promoteDraft(page)
+            }
+            reply(.success(nil))
         case "selectTab":
             if let index = args["index"] as? Int {
                 selectTab(index)
@@ -1020,7 +1025,8 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     func tabBarController(_ tabBarController: UITabBarController,
                           animationControllerForTransitionFrom fromVC: UIViewController,
                           to toVC: UIViewController) -> (any UIViewControllerAnimatedTransitioning)? {
-        guard portraitRail?.visible != true, !effectiveReduceMotion, fromVC !== toVC else { return nil }
+        guard UIView.areAnimationsEnabled, portraitRail?.visible != true,
+              !effectiveReduceMotion, fromVC !== toVC else { return nil }
         let roots = tabRoots.isEmpty ? tabBarController.viewControllers ?? [] : tabRoots
         guard let previous = roots.firstIndex(of: fromVC),
               let next = roots.firstIndex(of: toVC) else { return nil }
@@ -1081,7 +1087,33 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         PluginHost.emit("shiojiUIKit", "prominentCompose", true)
     }
 
+    // A draft belongs to the tab that opened it until the worker accepts a
+    // session. Move the existing conversation without replaying either animation.
+    private func promoteDraft(_ page: WindowController) {
+        guard let tabs, let source = page.navigationController,
+              source === tabs.selectedViewController,
+              let sessions = (tabRoots.first ?? tabs.viewControllers?.first) as? UINavigationController,
+              sessions !== source else { return }
+        // An interactive pop may finish or be cancelled while the receipt arrives.
+        if let transition = source.transitionCoordinator,
+           transition.animate(alongsideTransition: nil, completion: { [weak self, weak page] _ in
+               DispatchQueue.main.async {
+                   if let page { self?.promoteDraft(page) }
+               }
+           }) { return }
+        UIView.performWithoutAnimation {
+            if Navigation.shared.movePushedStack(from: page, to: sessions) {
+                selectTab(0)
+            }
+        }
+    }
+
     private func openComposeTab() {
+        if tabs?.traitCollection.userInterfaceIdiom == .phone {
+            guard let page = shortcutSource(allowDraft: false) else { return }
+            PluginHost.emit("shiojiUIKit", "navigationShortcut", ["action": "compose", "window": page.window.id])
+            return
+        }
         selectTab(0)
         PluginHost.emit("shiojiUIKit", "compose", true)
     }

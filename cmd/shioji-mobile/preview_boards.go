@@ -245,6 +245,10 @@ func (a *mobileApp) openPreviewBoard(board string) {
 		a.seedArtboardConversation(false)
 		a.seedConversationMotion(board, review.ID)
 		a.openSession(review.ID)
+	case "motion-tab-compose":
+		a.seedArtboardConversation(false)
+		a.previewConversationMotion = "motion-home-handoff"
+		a.model.Drafts["home"] = "核对新会话的准备状态"
 	case "motion-home-preparing", "motion-home-handoff":
 		a.seedArtboardConversation(false)
 		a.previewConversationMotion = board

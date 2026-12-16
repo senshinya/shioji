@@ -18,6 +18,52 @@ final class NewConversationUITests: XCTestCase {
         add(attachment)
     }
 
+    func testPhoneComposeReturnsToOriginUntilSubmission() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        guard #available(iOS 26.0, *) else { throw XCTSkip("Requires the system compose tab") }
+        let app = launch("motion-tab-compose")
+        let tabs = app.tabBars.buttons
+        let compose = tabs["新建会话"].firstMatch
+        let draft = app.navigationBars["新建会话"].firstMatch
+        let back = app.navigationBars.buttons["BackButton"].firstMatch
+        let sessions = tabs["会话"].firstMatch
+        XCTAssertTrue(compose.waitForExistence(timeout: 10))
+
+        for name in ["设备", "设置"] {
+            let origin = tabs[name].firstMatch
+            origin.tap()
+            XCTAssertTrue(origin.wait(for: \.isSelected, toEqual: true, timeout: 4))
+            compose.tap()
+            XCTAssertTrue(draft.waitForExistence(timeout: 5))
+            if name == "设备" {
+                back.tap()
+            } else {
+                let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.002, dy: 0.4))
+                let shortDrag = app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.4))
+                edge.press(forDuration: 0.05, thenDragTo: shortDrag, withVelocity: .slow, thenHoldForDuration: 0.5)
+                XCTAssertTrue(draft.exists)
+                edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.4)))
+            }
+            XCTAssertTrue(compose.waitForExistence(timeout: 5))
+            XCTAssertTrue(origin.isSelected, name)
+            capture(name + " after leaving draft")
+        }
+
+        compose.tap()
+        XCTAssertTrue(draft.waitForExistence(timeout: 5))
+        let send = app.buttons["发送"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        send.tap()
+        XCTAssertTrue(app.buttons["会话活动"].firstMatch.waitForExistence(timeout: 12))
+        capture("Accepted conversation")
+        back.tap()
+        XCTAssertTrue(compose.waitForExistence(timeout: 5))
+        XCTAssertTrue(sessions.isSelected)
+        XCTAssertTrue(app.buttons["首条消息验收"].firstMatch.waitForExistence(timeout: 5))
+        tabs["设置"].firstMatch.tap()
+        XCTAssertTrue(app.textFields["搜索设置"].firstMatch.waitForExistence(timeout: 5))
+    }
+
     func testFirstSubmissionKeepsComposerVisibleWhileWaiting() {
         let app = launch("motion-home-handoff")
         let send = app.buttons["发送"].firstMatch
