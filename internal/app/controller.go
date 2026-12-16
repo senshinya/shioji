@@ -751,6 +751,9 @@ func (c *Controller) Run(ctx context.Context) {
 	}
 
 	stageCandidate := func(force bool) {
+		if ssh := c.currentSSH(); ssh != nil && ssh.RelayID != "" {
+			return
+		}
 		if c.WorkerBinary == "" || candidateChecked && !force {
 			return
 		}
@@ -779,6 +782,12 @@ func (c *Controller) Run(ctx context.Context) {
 	}
 	tryWorkerUpdate := func(explicit bool, schema *WorkerSchemaConfirmation, policy ...string) (bool, error) {
 		if c.WorkerBinary == "" {
+			return false, nil
+		}
+		if ssh := c.configuredSSH(); ssh != nil && ssh.RelayID != "" {
+			if explicit {
+				return false, errors.New("请在中转设备上更新执行服务")
+			}
 			return false, nil
 		}
 		if explicit {

@@ -21,6 +21,7 @@ type deviceSceneRoute struct {
 	Route                       app.DeviceRoute
 	Status                      app.DevicePathStatus
 	Name, Phase, Network, Relay string
+	Gateway, FirstHop           string
 	Active, SSHReachable        bool
 }
 type deviceSceneProjection struct {
@@ -151,6 +152,24 @@ func (v *View) deviceSceneProjection(key string, state *app.DeviceState, now tim
 		item.SSHReachable = !state.Connected && status.Phase == app.PathWorkerUnavailable
 		if !state.Connected && (status.Phase == app.PathActive || status.Phase == app.PathReady) {
 			item.Phase = "未连接"
+		}
+		if route.SSH.RelayID != "" {
+			item.Gateway = route.SSH.RelayName
+			item.FirstHop = "—"
+			item.Name = "经 " + route.SSH.RelayName
+			item.Network = "中转设备 → SSH"
+			for _, gateway := range v.Model.Connections {
+				if gateway.DeviceID == route.SSH.RelayID {
+					item.Name = "经 " + gateway.Name
+					first := "SSH"
+					if gateway.ActiveSSH().TailnetPeer != "" {
+						first = "Tailnet"
+					}
+					item.FirstHop = first
+					item.Gateway = gateway.Name
+					item.Network = first + " → " + gateway.Name + " → SSH"
+				}
+			}
 		}
 		if route.SSH.TailnetPeer != "" {
 			item.Name = "Tailnet SSH"
@@ -345,7 +364,19 @@ func (v *View) deviceStatusScene(t *n.Theme, key string, state *app.DeviceState,
 							openSig.Set(next)
 						})
 					})
+					if r.Gateway != "" && len(projection.Routes) == 1 {
+						deviceSceneText(r.FirstHop, 88, g.Caption, 94, height, 12, style.Palette.TextMuted, "第一段连接", style.Center)
+						deviceSceneText("SSH", 261, g.Caption, 77, height, 12, style.Palette.TextMuted, "第二段连接", style.Center)
+						deviceSceneText(r.Gateway, 134, 154+extra, 176, height, 11, style.Palette.TextMuted, "中转设备:"+r.Route.ID, style.Center)
+						n.DynamicOn(latency, func(value string) {
+							deviceSceneText("端到端 "+value, 122, 174+extra, 200, height, 11, style.Palette.TextMuted, "路径延迟:"+r.Route.ID, style.Center)
+						})
+						continue
+					}
 					deviceSceneRouteCaption(r, g, height, openSig, latency)
+					if r.Route.SSH.RelayID != "" {
+						deviceSceneText("中转", 201, g.Lane, 42, height, 10, style.Palette.TextMuted, "中转设备:"+r.Route.ID, style.Center)
+					}
 					if r.Relay != "" {
 						deviceSceneText(r.Relay, 201, g.Lane, 42, height, 10, style.Palette.TextMuted, "中继节点:"+r.Route.ID, style.Center)
 					}
@@ -382,6 +413,14 @@ func (v *View) deviceStatusScene(t *n.Theme, key string, state *app.DeviceState,
 					})
 				})
 			})
+		}
+		if !state.Connected {
+			for _, r := range projection.Routes {
+				if r.Gateway != "" && r.Status.Error != "" {
+					deviceMeta("中转访问", app.RelayMessage(r.Status.Error))
+					break
+				}
+			}
 		}
 		if projection.Connection.DeviceID != "" {
 			deviceDisclosure("设备身份", &ui.identity, func() { deviceMeta("设备 ID", projection.Connection.DeviceID) })
@@ -681,7 +720,11 @@ func (v *View) drawDeviceScene(p *n.Painter, box n.Rect, t *n.Theme, icon app.De
 				}
 				p.AnimationFrameRate(30)
 			}
-			if r.Relay != "" {
+			if r.Gateway != "" && len(state.Routes) == 1 {
+				// The laptop artwork uses the common 600×210 scene, centred at (466,106).
+				const factor = float32(.27)
+				p.Image(deviceSceneTarget(t, app.DeviceIconLaptop, false), n.Rect{X: x(222 - 466*factor), Y: y(lane - 106*factor), W: 600 * factor * scale, H: 210 * factor * scale}, n.Contain)
+			} else if r.Relay != "" || r.Route.SSH.RelayID != "" {
 				rect := n.Rect{X: x(201), Y: y(lane) - 10*scale, W: 42 * scale, H: 20 * scale}
 				p.Fill(rect, t.Background, 4*scale)
 				p.Border(rect, t.Border, .8*scale, 4*scale)

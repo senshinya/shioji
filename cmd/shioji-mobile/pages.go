@@ -176,6 +176,9 @@ func (a *mobileApp) devicesView() {
 }
 
 func deviceHost(endpoint mobileclient.Endpoint) string {
+	if endpoint.RelayID != "" {
+		return endpoint.TargetName
+	}
 	if host, _, err := net.SplitHostPort(endpoint.Address); err == nil && host != "" {
 		return host
 	}

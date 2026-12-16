@@ -68,6 +68,7 @@ func run() error {
 	probe := flag.Bool("probe", false, "Probe isolated local storage without harnesses or credentials")
 	describe := flag.Bool("describe", false, "Print worker build metadata without opening state")
 	ensure := flag.Bool("ensure", false, "Start or reuse the developer worker and print connection metadata")
+	relay := flag.Bool("relay-bridge", false, "Connect to the private Shioji relay")
 	bridge := flag.Bool("bridge", false, "Forward stdio to this user’s existing private worker")
 	recovery := flag.String("recovery-helper", "", "Independent execution recovery: inspect, start, status, cancel or run")
 	recoveryID := flag.String("recovery-id", "", "Stable recovery operation")
@@ -115,6 +116,9 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *relay {
+		return worker.RelayBridge(ctx, dir, os.Stdin, os.Stdout)
+	}
 	if *registration != "" {
 		return serviceRegistration(ctx, dir, *registration)
 	}

@@ -565,6 +565,16 @@ func Connect(ctx context.Context, conn net.Conn, target string) (*Client, error)
 	if err := client.codec.Read(&f); err != nil {
 		return nil, err
 	}
+	if f.Type == "error" && f.Nonce == nonce {
+		switch f.ErrorCode {
+		case "relayWorker":
+			return nil, errors.New("目标设备执行服务未响应")
+		case "relayAuth":
+			return nil, errors.New("请在中转设备上重新登录")
+		case "relayUnavailable":
+			return nil, errors.New("中转设备无法连接目标设备")
+		}
+	}
 	if f.Type != "welcome" || f.Major != Major || f.Nonce != nonce || f.DeviceID == "" || f.Epoch == "" {
 		return nil, errors.New("incompatible or invalid worker handshake")
 	}

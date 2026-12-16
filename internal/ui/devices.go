@@ -150,7 +150,7 @@ func (v *View) deviceView(t *n.Theme) {
 							v.beginTailnet()
 							v.bump(v.signals().devicesRev, v.signals().tailnetRev, v.signals().overlayRev)
 							v.Sync()
-						}}})
+						}}, v.relayChoice("")})
 					})
 					n.ScrollView().Style(style.Width(style.Fill), style.Grow(1)).Children(func() {
 						type deviceRow struct {
@@ -284,6 +284,11 @@ func (v *View) deviceRowStatus(c *n.Context, theme *n.Theme, key string) {
 				return "这台 Mac"
 			}
 			transportName := "直连 SSH"
+			for _, d := range v.Model.Connections {
+				if d.ID == key && d.ActiveSSH().RelayID != "" {
+					transportName = "经 " + d.ActiveSSH().RelayName
+				}
+			}
 			if status.tailnet {
 				transportName = "Tailnet"
 			}
@@ -318,6 +323,7 @@ func (v *View) deviceDialogs(t *n.Theme) {
 		})
 	}
 
+	v.relayDialog(t)
 	sshOpenSig := v.dialogOpenSignal("ssh-setup-dialog")
 	n.Watch(func() bool {
 		v.signals().devicesRev.Get()

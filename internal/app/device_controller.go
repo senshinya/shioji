@@ -21,6 +21,7 @@ type deviceSource struct {
 	cancel     context.CancelFunc
 }
 type deviceFleet struct {
+	relay        relayHost
 	mu           sync.RWMutex
 	sources      map[string]*deviceSource
 	workerBinary string
@@ -154,8 +155,15 @@ func (c *Controller) startDevice(ctx context.Context, key string, source *device
 	source.cancel = cancel
 	source.ctx = childCtx
 	if source.controller.paths != nil && source.controller.paths.open == nil {
+		targetID := source.connection.DeviceID
 		source.controller.resolveSSH = c.TailnetSSH
 		source.controller.paths.open = func(ctx context.Context, s transport.SSH) (net.Conn, error) {
+			if s.RelayID != "" {
+				if s.RelayTarget != targetID {
+					return nil, errors.New("中转设备身份不匹配")
+				}
+				return protocol.OpenRelay(ctx, c.relayDial(s.RelayID), s.RelayID, s.RelayTarget)
+			}
 			routed, err := c.TailnetSSH(s)
 			if err != nil {
 				return nil, err
@@ -201,8 +209,17 @@ func (c *Controller) runDevices(ctx context.Context) {
 		go c.Tailnet.Run(ctx, func(s tailnet.Snapshot) { c.postContext(ctx, func(m *Model) { m.Tailnet = s }) })
 	}
 	defer c.signInForwards.Close()
+	localID := ""
+	if local := c.fleet.sources["local"]; local != nil {
+		localID = local.controller.ExpectedDeviceID
+	}
 	for key, source := range c.fleet.sources {
 		c.startDevice(ctx, key, source)
+		if source.connection.RelayOwner != "" && source.connection.RelayOwner == localID {
+			if err := c.configureRelay(ctx, source.connection); err != nil {
+				c.postContext(ctx, func(m *Model) { m.Error = "无法启动中转访问：" + err.Error() })
+			}
+		}
 	}
 	defer func() {
 		for _, source := range c.fleet.sources {
@@ -227,7 +244,7 @@ func (c *Controller) runDevices(ctx context.Context) {
 	apply := func(job Job, body json.RawMessage, err error) {
 		if job.Apply != nil {
 			c.postContext(ctx, func(m *Model) {
-				if err == nil && job.Method != "$device.check" && job.Method != "$device.complete" {
+				if err == nil && job.Method != "$device.check" && job.Method != "$device.complete" && job.Method != "$device.configure" {
 					key := job.ConnectionID
 					if key == "" {
 						key = "local"
@@ -402,6 +419,10 @@ func (c *Controller) runDevices(ctx context.Context) {
 					continue
 				}
 				input.Connection = input.Connection.Normalized()
+				if err := c.configureRelay(ctx, input.Connection); err != nil {
+					apply(job, nil, err)
+					continue
+				}
 				key := input.Connection.ID
 				c.fleet.mu.Lock()
 				previous := c.fleet.sources[key]

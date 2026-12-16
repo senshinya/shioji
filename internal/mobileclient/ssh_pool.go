@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"shioji/internal/protocol"
 	"shioji/internal/transport"
 )
 
@@ -250,6 +251,9 @@ func (p *SSHPool) runKeepalive(entry *pooledSSHClient) {
 // Concurrent cold dials for the same key coalesce into one SSH handshake up to
 // maxSSHChannelsPerClient waiters.
 func (p *SSHPool) acquire(ctx context.Context, e Endpoint, signer ssh.Signer, route RouteDial) (*pooledSSHClient, bool, error) {
+	if e.RelayID != "" {
+		return nil, false, errors.New("请在中转设备上操作")
+	}
 	key, err := sshPoolKeyFor(e, signer)
 	if err != nil {
 		return nil, false, err
@@ -600,8 +604,41 @@ func openBridgeSession(ctx context.Context, client *ssh.Client, command string, 
 // authenticated *ssh.Client. If a reused client is dead or half-open, it is
 // evicted and transparently redialed once.
 func (p *SSHPool) DialRoute(ctx context.Context, e Endpoint, signer ssh.Signer, route RouteDial) (net.Conn, error) {
+	if e.RelayID != "" {
+		gateway := e
+		gateway.DeviceID, gateway.RelayID, gateway.RelayName, gateway.TargetName = e.RelayID, "", "", ""
+		return protocol.OpenRelay(ctx, p.relayDial(gateway, signer, route), e.RelayID, e.DeviceID)
+	}
+	return p.dialBridge(ctx, e, signer, route, false)
+}
+func (p *SSHPool) relayDial(e Endpoint, signer ssh.Signer, route RouteDial) protocol.RelayDial {
+	return func(ctx context.Context) (net.Conn, error) { return p.dialBridge(ctx, e, signer, route, true) }
+}
+func (p *SSHPool) RelayTargets(ctx context.Context, e Endpoint, signer ssh.Signer, route RouteDial) ([]protocol.RelayTarget, error) {
+	if e.RelayID != "" {
+		return nil, errors.New("请选择直连设备")
+	}
+	return protocol.RelayTargets(ctx, p.relayDial(e, signer, route), e.DeviceID)
+}
+func (p *SSHPool) CheckRelay(ctx context.Context, gateway Endpoint, name string, target protocol.RelayTarget, signer ssh.Signer, route RouteDial) (Endpoint, error) {
+	if gateway.RelayID != "" || gateway.DeviceID == "" {
+		return Endpoint{}, errors.New("请选择直连设备")
+	}
+	e := gateway
+	e.RelayID, e.RelayName, e.DeviceID, e.TargetName, e.LinuxArch = gateway.DeviceID, name, target.DeviceID, target.Name, ""
+	conn, err := p.DialRoute(ctx, e, signer, route)
+	if err != nil {
+		return Endpoint{}, err
+	}
+	defer conn.Close()
+	if _, err = protocol.Connect(ctx, conn, e.DeviceID); err != nil {
+		return Endpoint{}, err
+	}
+	return e, nil
+}
+func (p *SSHPool) dialBridge(ctx context.Context, e Endpoint, signer ssh.Signer, route RouteDial, relay bool) (net.Conn, error) {
 	if p == nil {
-		return e.DialRoute(ctx, signer, route)
+		return e.dialBridge(ctx, signer, route, relay)
 	}
 	if err := e.Validate(); err != nil {
 		return nil, err
@@ -620,7 +657,7 @@ func (p *SSHPool) DialRoute(ctx context.Context, e Endpoint, signer ssh.Signer, 
 		}
 		var released sync.Once
 		release := func() { released.Do(func() { p.release(entry) }) }
-		conn, err := openBridgeSession(openCtx, entry.client, e.command(), release)
+		conn, err := openBridgeSession(openCtx, entry.client, e.bridgeCommand(relay), release)
 		openCancel()
 		if err == nil {
 			return conn, nil

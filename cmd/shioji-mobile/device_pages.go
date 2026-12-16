@@ -53,6 +53,13 @@ func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
 		a.signals().devicesRev.Get()
 		state := detailState{connection: a.connectionPresentation(), endpoint: a.activeEndpoint(), connected: a.model.Connected,
 			problem: a.model.ConnectionError, readiness: string(a.model.Readiness.State), minor: a.model.WorkerMinor, pending: a.agentReadinessPending()}
+		if state.endpoint.RelayID != "" && !state.connected {
+			for _, path := range a.model.DevicePaths {
+				if path.ID == state.endpoint.RouteID() && path.Error != "" {
+					state.problem = app.RelayMessage(path.Error)
+				}
+			}
+		}
 		if state.connection.tailnet == deviceTailnetPaused {
 			state.paused = a.tailnetPausedRowLabel()
 		}
@@ -85,17 +92,31 @@ func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
 				diagnostic = "前往 Tailnet 恢复连接后可重新访问此设备"
 			}
 		}
+		if state.endpoint.RelayID != "" && !state.connected && state.problem != "" && connection.tailnet != deviceTailnetPaused && connection.tailnet != deviceTailnetStarting {
+			diagnostic = app.RelayMessage(state.problem)
+		}
 		mobileDetailRow("连接状态", diagnostic, "连接状态", infoSymbol, nil, func() {
 			oneLine(status, 13, statusInk)
 		})
 		endpoint := state.endpoint
+		if endpoint.RelayID != "" {
+			a.relayScene(endpoint)
+			if !state.connected && a.controller != nil {
+				mobileRow("重新检测", "", "", linkSymbol, func() {
+					if a.controller != nil {
+						a.controller.WakeRoutes()
+						a.controller.WakeConnect()
+					}
+				})
+			}
+		}
 		transportLive := a.model.Connected || phase == app.ConnectionWorkerUnavailable
 		ui.DynamicOn(func() mobileDeviceRouteDisplay {
 			a.signals().devicesRev.Get()
 			a.signals().timingRev.Get()
 			return a.deviceRouteDisplay(endpoint, a.activeDeviceTiming(endpoint.RouteID()), transportLive, c.Now())
 		}, func(route mobileDeviceRouteDisplay) {
-			if endpoint.TailnetPeerID != "" {
+			if endpoint.RelayID == "" && endpoint.TailnetPeerID != "" {
 				devicePathRow("当前线路", route.summary())
 				devicePathRow("连接方式", route.tailnet.Mode)
 				if route.tailnet.Region != "" {
@@ -107,23 +128,39 @@ func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
 				if latency == "" {
 					latency = "尚未测得"
 				}
-				mobileRow("往返延迟", "", latency, clockSymbol, nil)
+				latencyLabel := "往返延迟"
+				if endpoint.RelayID != "" {
+					latencyLabel = "端到端延迟"
+				}
+				mobileRow(latencyLabel, "", latency, clockSymbol, nil)
 			}
 		})
-		host := deviceHost(endpoint)
-		mobileDetailRow("主机", "", "主机", deviceSymbol, nil, func() {
-			oneLine(host, 11.5, mobilePalette.secondary).Style(s.Font("monospace"), s.MaxWidth(s.Percent(64)))
-		})
+		if endpoint.RelayID == "" {
+			host := deviceHost(endpoint)
+			mobileDetailRow("主机", "", "主机", deviceSymbol, nil, func() {
+				oneLine(host, 11.5, mobilePalette.secondary).Style(s.Font("monospace"), s.MaxWidth(s.Percent(64)))
+			})
+		} else {
+			mobileRow("中转设备", "", endpoint.RelayName, deviceSymbol, func() {
+				if via := a.poolDevice(endpoint.RelayID); via != nil {
+					via.openDevice(parent)
+				} else {
+					a.openDevicePaths(parent)
+				}
+			})
+		}
 		mobileRow("管理连接", "", "", linkSymbol, func() { a.openDevicePaths(parent) })
 		mobileRow("设备诊断", "", "", infoSymbol, func() { a.openDeviceHealth(parent) })
 		mobileGroupHeading("运行环境")
-		terminalRouteLabel := "直连"
-		if endpoint.TailnetPeerID != "" {
-			terminalRouteLabel = "Tailnet"
+		if endpoint.RelayID == "" {
+			terminalRouteLabel := "直连"
+			if endpoint.TailnetPeerID != "" {
+				terminalRouteLabel = "Tailnet"
+			}
+			mobileRow("远程终端", "", terminalRouteLabel, terminalSymbol, func() {
+				a.openRemoteTerminal(parent)
+			})
 		}
-		mobileRow("远程终端", "", terminalRouteLabel, terminalSymbol, func() {
-			a.openRemoteTerminal(parent)
-		})
 		workerStatus := status
 		if phase == app.ConnectionWorkerUnavailable {
 			workerStatus = "未运行"
@@ -131,7 +168,11 @@ func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
 		if state.worker != "" {
 			workerStatus = state.worker
 		}
-		mobileRow("Shioji Worker", "", workerStatus, terminalSymbol, func() { a.openWorker(parent) })
+		if endpoint.RelayID != "" {
+			mobileRow("Shioji Worker", "", workerStatus, terminalSymbol, nil)
+		} else {
+			mobileRow("Shioji Worker", "", workerStatus, terminalSymbol, func() { a.openWorker(parent) })
+		}
 		if a.model.WorkerMinor >= protocol.AgentProfileMinor {
 			mobileRow("Profile", "", "", mobileHarnessSymbol("profile-sliders"), func() {
 				a.openRemoteAgents(parent)
@@ -196,7 +237,11 @@ func (a *mobileApp) openDevicePaths(parent *mygo.Window) {
 		controller := a.controller
 		ctx, cancel := context.WithCancel(context.Background())
 		unregister := w.OnClosed(cancel)
-		args := map[string]any{"window": w.NativeHandle(), "title": "移除此连接？", "detail": endpoint.User + " · " + endpoint.Address}
+		detail := endpoint.User + " · " + endpoint.Address
+		if endpoint.RelayID != "" {
+			detail = "经 " + endpoint.RelayName
+		}
+		args := map[string]any{"window": w.NativeHandle(), "title": "移除此连接？", "detail": detail}
 		go func() {
 			defer cancel()
 			var accepted bool
@@ -255,14 +300,25 @@ func (a *mobileApp) openDevicePaths(parent *mygo.Window) {
 							break
 						}
 					}
-					accessibilityName := method + "，" + ep.Address + "，" + state
+					description := ep.User + " · " + ep.Address
+					if ep.RelayID != "" {
+						method = "中转访问"
+						description = "经 " + ep.RelayName
+					}
+					accessibilityName := method + "，" + description + "，" + state
 					canRemove := !confirming && a.controller != nil && a.controller.CanRemoveAuthenticatedDevicePath(route)
-					row := mobileDetailRow(method, ep.User+" · "+ep.Address, accessibilityName, linkSymbol, func() {
+					row := mobileDetailRow(method, description, accessibilityName, linkSymbol, func() {
 						page := a.page(method, func() {
 							ui.Dynamic(func() {
 								_ = a.signals().devicesRev.Get()
 								pc := ui.Current()
 								mobilePageBody(func() {
+									if ep.RelayID != "" {
+										a.relayScene(ep)
+										devicePathRow("中转设备", ep.RelayName)
+										devicePathRow("目标设备", a.deviceName())
+										return
+									}
 									mobilePageContext(ep.Address, ep.User)
 									if ep.TailnetPeerID != "" {
 										observed := a.tailnetObservation(ep, true, pc.Now())

@@ -88,11 +88,12 @@ func (d SavedDevice) WithoutRoute(id, replacement string) (SavedDevice, error) {
 }
 
 func (e Endpoint) sameRoute(other Endpoint) bool {
-	return e.Address == other.Address && e.User == other.User && e.TailnetPeerID == other.TailnetPeerID
+	return e.RelayID == other.RelayID && e.Address == other.Address && e.User == other.User && e.TailnetPeerID == other.TailnetPeerID
 }
 
 // RouteID changes when this route's verified transport settings change.
 func (e Endpoint) RouteID() string {
+	e.RelayName, e.TargetName = "", ""
 	encoded, _ := json.Marshal(e)
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:16])

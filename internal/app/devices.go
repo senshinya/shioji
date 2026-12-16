@@ -15,6 +15,7 @@ import (
 )
 
 type DeviceConnection struct {
+	RelayOwner    string          `json:"relayOwner,omitempty"`
 	Routes        []DeviceRoute   `json:"routes,omitempty"`
 	ActiveRouteID string          `json:"activeRouteId,omitempty"`
 	OtherSSH      []transport.SSH `json:"otherSSH,omitempty"`
@@ -549,6 +550,10 @@ func (m *Model) BindDeviceConnection(connection DeviceConnection) DeviceConnecti
 		connection.Routes, connection.ActiveRouteID = old.Routes, old.ActiveRouteID
 		connection.ID = old.ID
 		connection.Name = old.Name
+		connection.RelayOwner = old.RelayOwner
+		if connection.Home == "" {
+			connection.Home = old.Home
+		}
 		if old.Icon != DeviceIconAuto {
 			connection.Icon = old.Icon
 		}

@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -74,7 +76,7 @@ func (v *View) saveDeviceConnection(connection app.DeviceConnection, removal boo
 	result := make(chan error, 1)
 	pending := &deviceConnectionSave{connection: connection, before: before, merged: before != nil, duplicate: duplicate, removal: removal, request: v.sshRequest, result: result}
 	v.deviceConnectionSave = pending
-	if !removal {
+	if !removal && connection.SSH.RelayID == "" {
 		v.sshCheck = sshSaving
 	}
 	data, err := m.EncodeState()
@@ -129,7 +131,7 @@ func (v *View) syncDeviceConnectionSave() {
 			return
 		}
 		v.sshError = "无法保存连接：" + err.Error()
-		if !p.removal {
+		if !p.removal && p.connection.SSH.RelayID == "" {
 			v.sshCheck = sshEditing
 		} else {
 			v.Model.Error = v.sshError
@@ -137,13 +139,38 @@ func (v *View) syncDeviceConnectionSave() {
 		return
 	}
 	pending := v.Model.RestoredSubmissionQueries()[p.connection.ID]
-	if v.Controller != nil && !v.Controller.Do(app.Job{Method: "$device.configure", Input: app.ConfigureDevice{Connection: p.connection, Pending: pending}}) {
+	var applied func(*app.Model, json.RawMessage, error)
+	toggle := p.removal && p.before != nil && p.before.RelayOwner != p.connection.RelayOwner
+	if toggle {
+		applied = func(m *app.Model, _ json.RawMessage, err error) {
+			if err == nil {
+				return
+			}
+			for i, d := range m.Connections {
+				if d.ID == p.connection.ID && d.RelayOwner == p.connection.RelayOwner {
+					m.Connections[i].RelayOwner = p.before.RelayOwner
+				}
+			}
+			m.Error = "中转设置未生效：" + err.Error()
+			v.queueState()
+			v.bump(v.signals().devicesRev)
+		}
+	}
+	if v.Controller != nil && !v.Controller.Do(app.Job{Method: "$device.configure", Apply: applied, Input: app.ConfigureDevice{Connection: p.connection, Pending: pending}}) {
+		if toggle {
+			applied(v.Model, nil, errors.New("设备操作繁忙"))
+			return
+		}
 		v.sshError = "连接已保存，设备操作繁忙，请重试"
-		if !p.removal {
+		if !p.removal && p.connection.SSH.RelayID == "" {
 			v.sshCheck = sshEditing
 		} else {
 			v.Model.Error = v.sshError
 		}
+		return
+	}
+	if toggle {
+		v.bump(v.signals().devicesRev)
 		return
 	}
 	if p.removal {
@@ -297,7 +324,7 @@ func (v *View) deviceAddPath(t *n.Theme, connection app.DeviceConnection) {
 		v.sshExpectedDevice = connection.DeviceID
 		v.bump(v.signals().devicesRev, v.signals().tailnetRev, v.signals().overlayRev)
 		v.Sync()
-	}}})
+	}}, v.relayChoice(connection.DeviceID)})
 }
 
 func (v *View) canRemoveDevicePath(connection app.DeviceConnection, route app.DeviceRoute, state *app.DeviceState) bool {
@@ -323,6 +350,9 @@ func (v *View) devicePathMenu(menu *n.Menu, connection app.DeviceConnection, rou
 
 func (v *View) deviceScenePathDetails(t *n.Theme, connection app.DeviceConnection, route app.DeviceRoute, status app.DevicePathStatus, state *app.DeviceState, dismiss func()) {
 	name := "直连 SSH"
+	if route.SSH.RelayID != "" {
+		name = "中转访问"
+	}
 	if route.SSH.TailnetPeer != "" {
 		name = "Tailnet SSH"
 	}
@@ -355,6 +385,9 @@ func (v *View) deviceScenePathDetails(t *n.Theme, connection app.DeviceConnectio
 }
 
 func devicePathAddress(ssh transport.SSH, endpoint *transport.SSHEndpoint) string {
+	if ssh.RelayID != "" {
+		return "经 " + ssh.RelayName
+	}
 	address, port := ssh.Target, ssh.Port
 	if endpoint != nil {
 		if !strings.Contains(address, "@") {
@@ -369,6 +402,11 @@ func devicePathAddress(ssh transport.SSH, endpoint *transport.SSHEndpoint) strin
 }
 
 func (v *View) devicePathDetails(route app.DeviceRoute, status app.DevicePathStatus) {
+	if route.SSH.RelayID != "" {
+		deviceMeta("中转设备", route.SSH.RelayName)
+		deviceMeta("目标连接", "SSH")
+		return
+	}
 	user, port := "使用 SSH 配置", "使用 SSH 配置"
 	if before, _, ok := strings.Cut(route.SSH.Target, "@"); ok {
 		user = before
@@ -405,6 +443,9 @@ func (v *View) removeDevicePath(connection app.DeviceConnection, id string) {
 		}
 	}
 	connection.Routes = routes
+	if _, ok := connection.DirectSSH(); !ok {
+		connection.RelayOwner = ""
+	}
 	connection = connection.Normalized()
 	connection.SSH = connection.ActiveSSH()
 	connection.OtherSSH = nil

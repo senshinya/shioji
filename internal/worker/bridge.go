@@ -12,8 +12,17 @@ import (
 // Bridge connects an authenticated SSH user's stdio to that user's private
 // worker. It never starts or owns a harness, and stdin EOF preserves the reply.
 func Bridge(ctx context.Context, directory string, input io.Reader, output io.Writer, prepare ...func(context.Context, string) error) error {
+	return bridgeSocket(ctx, directory, "worker.sock", input, output, prepare...)
+}
+
+// RelayBridge reaches only the signed-in user's running Shioji client.
+func RelayBridge(ctx context.Context, directory string, input io.Reader, output io.Writer) error {
+	return bridgeSocket(ctx, directory, "via.sock", input, output)
+}
+
+func bridgeSocket(ctx context.Context, directory, socket string, input io.Reader, output io.Writer, prepare ...func(context.Context, string) error) error {
 	dial := func() (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(directory, "worker.sock"))
+		return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(directory, socket))
 	}
 	conn, err := dial()
 	// Retry only a failed dial, before consuming any input.

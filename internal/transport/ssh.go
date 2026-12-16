@@ -19,6 +19,9 @@ import (
 )
 
 type SSH struct {
+	RelayID        string `json:"relayId,omitempty"`
+	RelayName      string `json:"relayName,omitempty"`
+	RelayTarget    string `json:"relayTarget,omitempty"`
 	LinuxArch      string `json:"linuxArch,omitempty"`
 	TailnetPeer    string `json:"tailnetPeer,omitempty"`
 	ProxySocket    string `json:"-"`
@@ -31,6 +34,9 @@ type SSH struct {
 var sshTarget = regexp.MustCompile(`^[A-Za-z0-9_.@:%\[\]-]+$`)
 
 func (s SSH) Validate() error {
+	if s.RelayID != "" {
+		return errors.New("请在中转设备上操作")
+	}
 	if s.Target == "" || len(s.Target) > 255 || strings.HasPrefix(s.Target, "-") || !sshTarget.MatchString(s.Target) {
 		return errors.New("SSH 地址应为用户名@主机或 SSH 别名")
 	}
@@ -86,10 +92,16 @@ func workerUnavailableError(stderr string, cause error) error {
 }
 
 func (s SSH) Dial(ctx context.Context) (net.Conn, error) {
+	return s.dialBridge(ctx, " --bridge")
+}
+func (s SSH) DialRelay(ctx context.Context) (net.Conn, error) {
+	return s.dialBridge(ctx, " --relay-bridge")
+}
+func (s SSH) dialBridge(ctx context.Context, mode string) (net.Conn, error) {
 	if !strings.HasPrefix(s.Worker, "/") || strings.ContainsAny(s.Worker+s.StateDirectory, "\x00\r\n") {
 		return nil, errors.New("远端 worker 路径无效，请重新检查设备")
 	}
-	remote := shellQuote(s.Worker) + " --bridge"
+	remote := shellQuote(s.Worker) + mode
 	if s.StateDirectory != "" {
 		remote += " --state-dir " + shellQuote(s.StateDirectory)
 	}

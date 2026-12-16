@@ -27,6 +27,9 @@ import (
 const DefaultWorkerPath = "/Applications/Shioji.app/Contents/MacOS/shioji-worker"
 
 type Endpoint struct {
+	RelayID         string `json:"relayId,omitempty"`
+	RelayName       string `json:"relayName,omitempty"`
+	TargetName      string `json:"targetName,omitempty"`
 	LinuxArch       string `json:"linuxArch,omitempty"`
 	Address         string `json:"address"`
 	User            string `json:"user"`
@@ -50,6 +53,9 @@ func (e Endpoint) validateAddress() error {
 }
 
 func (e Endpoint) Validate() error {
+	if e.RelayID != "" && (e.RelayID == e.DeviceID || e.DeviceID == "") {
+		return errors.New("中转路径无效")
+	}
 	if err := e.validateAddress(); err != nil {
 		return err
 	}
@@ -75,7 +81,13 @@ func (e Endpoint) verifyHostKey(_ string, _ net.Addr, key ssh.PublicKey) error {
 }
 
 func (e Endpoint) command() string {
+	return e.bridgeCommand(false)
+}
+func (e Endpoint) bridgeCommand(relay bool) string {
 	remote := quote(e.WorkerPath) + " --bridge"
+	if relay {
+		remote = quote(e.WorkerPath) + " --relay-bridge"
+	}
 	if e.StateDirectory != "" {
 		remote += " --state-dir " + quote(e.StateDirectory)
 	}
@@ -96,6 +108,9 @@ func (e Endpoint) Dial(ctx context.Context, signer ssh.Signer) (net.Conn, error)
 type RouteDial func(context.Context, string, string) (net.Conn, error)
 
 func (e Endpoint) open(ctx context.Context, route RouteDial) (net.Conn, error) {
+	if e.RelayID != "" {
+		return nil, errors.New("请在中转设备上操作")
+	}
 	if e.TailnetPeerID != "" {
 		if route == nil {
 			return nil, fmt.Errorf("Tailnet 网络尚未连接：%w", tailnet.ErrTailnetStarting)
@@ -150,6 +165,9 @@ func (e Endpoint) InspectHostKey(ctx context.Context, route RouteDial) (HostKeyI
 }
 
 func (e Endpoint) DialRoute(ctx context.Context, signer ssh.Signer, route RouteDial) (net.Conn, error) {
+	return (*SSHPool)(nil).DialRoute(ctx, e, signer, route)
+}
+func (e Endpoint) dialBridge(ctx context.Context, signer ssh.Signer, route RouteDial, relay bool) (net.Conn, error) {
 	if err := e.Validate(); err != nil {
 		return nil, err
 	}
@@ -165,7 +183,7 @@ func (e Endpoint) DialRoute(ctx context.Context, signer ssh.Signer, route RouteD
 		client.Close()
 		return nil, fmt.Errorf("%w：%v", transport.ErrWorkerUnavailable, err)
 	}
-	stream, err := startBridge(session, e.command(), func() { _ = client.Close() })
+	stream, err := startBridge(session, e.bridgeCommand(relay), func() { _ = client.Close() })
 	if err != nil {
 		client.Close()
 		return nil, fmt.Errorf("%w：%v", transport.ErrWorkerUnavailable, err)

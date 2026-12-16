@@ -24,6 +24,9 @@ func deviceRoute(s transport.SSH) DeviceRoute {
 		Port   int
 		Peer   string
 	}{s.Target, s.Port, s.TailnetPeer})
+	if s.RelayID != "" {
+		b, _ = json.Marshal([]string{"relay", s.RelayID, s.RelayTarget})
+	}
 	sum := sha256.Sum256(b)
 	return DeviceRoute{ID: hex.EncodeToString(sum[:16]), SSH: s}
 }
@@ -32,7 +35,7 @@ func (c DeviceConnection) Normalized() DeviceConnection {
 	c.Routes = append([]DeviceRoute(nil), c.Routes...)
 	if len(c.Routes) == 0 {
 		for _, s := range append([]transport.SSH{c.SSH}, c.OtherSSH...) {
-			if s.Target == "" {
+			if s.Target == "" && s.RelayID == "" {
 				continue
 			}
 			r := deviceRoute(s)

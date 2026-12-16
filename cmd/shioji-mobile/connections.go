@@ -100,6 +100,9 @@ func (a *mobileApp) rememberDevice(endpoint mobileclient.Endpoint, activate bool
 			slot = ""
 		}
 		d := savedMobileDevice{Slot: slot, Endpoint: endpoint}
+		if endpoint.RelayID != "" {
+			d.Name = endpoint.TargetName
+		}
 		if _, err := a.deviceDirectory(d); err != nil {
 			return err
 		}
@@ -147,6 +150,10 @@ func (a *mobileApp) authenticatedPaths(device savedMobileDevice, signer ssh.Sign
 		if endpoint.DeviceID != device.Endpoint.DeviceID || endpoint.Validate() != nil {
 			continue
 		}
+		if endpoint.RelayID != "" {
+			paths = append(paths, app.AuthenticatedDevicePath{ID: endpoint.RouteID(), Dial: func(ctx context.Context) (net.Conn, error) { return pool.DialRoute(ctx, endpoint, signer, route) }})
+			continue
+		}
 		host, port, _ := net.SplitHostPort(endpoint.Address)
 		number, _ := strconv.Atoi(port)
 		ep := endpoint
@@ -180,6 +187,9 @@ func (a *mobileApp) activeEndpoint() mobileclient.Endpoint {
 }
 
 func (a *mobileApp) connectionName() string {
+	if ep := a.activeEndpoint(); ep.RelayID != "" {
+		return "经 " + ep.RelayName
+	}
 	if a.activeEndpoint().TailnetPeerID != "" {
 		return "Tailnet"
 	}
@@ -211,7 +221,7 @@ func (route mobileDeviceRouteDisplay) summary() string {
 }
 
 func (a *mobileApp) deviceRouteDisplay(endpoint mobileclient.Endpoint, timing *app.DeviceTiming, online bool, now time.Time) mobileDeviceRouteDisplay {
-	if endpoint.TailnetPeerID != "" {
+	if endpoint.RelayID == "" && endpoint.TailnetPeerID != "" {
 		observation := a.tailnetObservation(endpoint, online, now)
 		route := mobileDeviceRouteDisplay{name: "Tailnet", tailnet: observation}
 		if observation.Measured {
@@ -223,6 +233,9 @@ func (a *mobileApp) deviceRouteDisplay(endpoint mobileclient.Endpoint, timing *a
 		return mobileDeviceRouteDisplay{name: "尚未确认"}
 	}
 	route := mobileDeviceRouteDisplay{name: "直接 SSH"}
+	if endpoint.RelayID != "" {
+		route.name = "经 " + endpoint.RelayName
+	}
 	if timing == nil || timing.Milliseconds <= 0 || timing.ObservedAt.IsZero() || timing.ObservedAt.After(now) {
 		return route
 	}
@@ -992,6 +1005,7 @@ func (a *mobileApp) pairForm(parent *mygo.Window, draft mobileclient.Endpoint, p
 							hostSig.Set(directHost)
 						}
 					})
+					menuChoice(m, "通过已有设备", false, func() { a.openRelay(w, draft.DeviceID, picker) })
 					menuChoice(m, "通过 Tailnet 连接", peerID != "", func() {
 						a.openTailnetPage(w, func(peer tailnet.Peer) {
 							if tailnetPeerSig.Get() == "" {

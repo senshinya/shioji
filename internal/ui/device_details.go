@@ -90,6 +90,9 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 			if connection.ID == key {
 				ssh := connection.ActiveSSH()
 				name, address, deviceID = connection.Name, ssh.Target, connection.DeviceID
+				if ssh.RelayID != "" {
+					address = "经 " + ssh.RelayName
+				}
 				if at := strings.LastIndex(address, "@"); at >= 0 {
 					address = address[at+1:]
 				}
@@ -324,6 +327,11 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 					if key != "local" {
 						n.DynamicOn(func() bool {
 							v.signals().devicesRev.Get()
+							for _, d := range m.Connections {
+								if d.ID == key && d.ActiveSSH().RelayID != "" {
+									return false
+								}
+							}
 							return v.deviceState(key).TransportReachable()
 						}, func(reachable bool) {
 							tip := "在独立窗口打开远程 SSH 终端"
@@ -555,6 +563,9 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 										v.deviceStatusScene(n.Untrack(c.Theme), key, liveState, scene)
 									})
 									n.Column().Style(s.Width(s.Fill), s.Gap(0)).Label("设备执行服务区域").Children(func() {
+										if key != "local" {
+											v.relayAccess(key)
+										}
 										deviceHeading("执行服务", nil)
 										v.deviceWorker(curTheme, key, curState, detailRev.Get)
 									})
@@ -644,6 +655,16 @@ func (v *View) deviceWorker(t *n.Theme, key string, state *app.DeviceState, revi
 	}
 	n.DynamicOn(revision, func(uint64) {
 		curState := resolveState()
+		for _, d := range v.Model.Connections {
+			if d.ID == key && d.ActiveSSH().RelayID != "" {
+				label := "未连接"
+				if curState.Connected {
+					label = "已就绪"
+				}
+				deviceMeta("Shioji Worker", label)
+				return
+			}
+		}
 		service := curState.WorkerService
 		flow := v.migrationForConnection(key)
 		label := "服务未运行"
@@ -757,7 +778,19 @@ func (v *View) deviceWorker(t *n.Theme, key string, state *app.DeviceState, revi
 	}, func(_ [2]uint64) {
 		v.workerUpgradeConfirmation(t, key, resolveState())
 	})
-	v.backgroundSwitch(t, key, state)
+	n.DynamicOn(func() bool {
+		revision()
+		for _, d := range v.Model.Connections {
+			if d.ID == key {
+				return d.ActiveSSH().RelayID != ""
+			}
+		}
+		return false
+	}, func(relayed bool) {
+		if !relayed {
+			v.backgroundSwitch(t, key, state)
+		}
+	})
 	detailsOpen := false
 	n.Column().Style(s.Width(s.Fill)).Children(func() {
 		deviceDisclosure("服务详情", &detailsOpen, func() {

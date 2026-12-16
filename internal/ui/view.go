@@ -248,6 +248,7 @@ type View struct {
 	deviceSearch                                                                                                    string
 	deviceStorageStates                                                                                             map[string]*deviceStorageState
 	clientStorageState                                                                                              *deviceStorageState
+	relayForm                                                                                                       *relayForm
 	sshCheck                                                                                                        sshCheckPhase
 	sshSetup                                                                                                        app.DeviceSetupCheck
 	sshAgents                                                                                                       *deviceAgentEditor
