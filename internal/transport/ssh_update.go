@@ -474,12 +474,16 @@ actual=$(/usr/bin/shasum -a 256 "$helper")
 [ "${actual%% *}" = ` + shellQuote(digest) + ` ]
 exec "$helper" --state-dir "$root" ` + strings.Join(quoted, " ")
 	if s.LinuxArch != "" {
-		if !linuxworker.Supported(s.LinuxArch) || s.Directory == "" || s.Worker != filepath.Join(s.Directory, "shioji-worker") {
-			return nil, errors.New("无效的 Linux 执行服务路径")
+		if !linuxworker.Supported(s.LinuxArch) {
+			return nil, errors.New("未知的 Linux 架构")
+		}
+		entry, err := linuxWorkerEntry(ctx, s.Directory, s.Worker, s.Run)
+		if err != nil {
+			return nil, err
 		}
 		// Ordinary status/cancel commands always use the fixed trusted entry.
 		// Schema and repair helpers are pinned to the verified release digest.
-		helper := shellQuote(s.Worker)
+		helper := shellQuote(entry)
 		command = "set -eu\nroot=" + root + "\n"
 		if input != nil {
 			helper = shellQuote(filepath.Join(s.Directory, "updates", digest, "shioji-worker"))

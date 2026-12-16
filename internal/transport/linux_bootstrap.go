@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"shioji/internal/domain"
@@ -145,8 +146,42 @@ ensure_linux
 	if e != nil {
 		return none, e
 	}
-	if result.Worker != filepath.Join(result.Directory, "shioji-worker") || result.Build == nil || result.Build.OS != "linux" || result.Build.Arch != arch {
+	if result.Build == nil || result.Build.OS != "linux" || result.Build.Arch != arch {
 		return none, errors.New("Linux 服务平台与目标不符")
 	}
+	result.Worker, e = linuxWorkerEntry(ctx, result.Directory, result.Worker, run)
+	if e != nil {
+		return none, e
+	}
 	return result, nil
+}
+
+// Linux /proc/self/exe resolves a symlinked home, but --state-dir and the
+// service registration use $HOME. Only accept the physical path of that
+// fixed entry, checked on the execution device, and keep the logical route.
+func linuxWorkerEntry(ctx context.Context, directory, worker string, run WorkerBootstrapCommand) (string, error) {
+	invalid := errors.New("无效的 Linux 执行服务路径")
+	if !filepath.IsAbs(directory) || !filepath.IsAbs(worker) || strings.ContainsAny(directory+worker, "\x00\r\n") {
+		return "", invalid
+	}
+	entry := filepath.Join(directory, "shioji-worker")
+	if worker == entry {
+		return entry, nil
+	}
+	const resolve = `set -eu
+root="$HOME/.local/state/shioji/worker"
+[ ! -L "$HOME/.local/state/shioji" ] && [ ! -L "$root" ] || exit 1
+cd -P "$root"
+[ -f shioji-worker ] && [ ! -L shioji-worker ] || exit 1
+printf '%s\n%s/shioji-worker\n' "$root" "$(pwd -P)"
+`
+	var paths bytes.Buffer
+	_, err := run(ctx, "/bin/sh -c "+shellQuote(resolve), nil, &boundedWriter{w: &paths, remaining: 16384}, io.Discard)
+	if err != nil {
+		return "", fmt.Errorf("无法核对 Linux 执行服务路径：%w", err)
+	}
+	if paths.String() != directory+"\n"+worker+"\n" {
+		return "", invalid
+	}
+	return entry, nil
 }

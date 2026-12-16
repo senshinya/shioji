@@ -68,13 +68,20 @@ func BootstrapWithLinux(ctx context.Context, worker, directory string, linux Lin
 		return WorkerInfo{}, err
 	}
 	probe, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
 	var output, diagnostic bytes.Buffer
 	code, err := command(probe, "/bin/sh -c "+shellQuote(script), nil,
 		&boundedWriter{w: &output, remaining: 16 << 10}, &boundedWriter{w: &diagnostic, remaining: 8192})
 	probeErr := probe.Err()
-	cancel()
 	if err == nil {
-		return decodeBootstrapInfo(output.Bytes())
+		info, err := decodeBootstrapInfo(output.Bytes())
+		if err == nil && info.Build != nil && info.Build.OS == "linux" {
+			info.Worker, err = linuxWorkerEntry(probe, info.Directory, info.Worker, command)
+			if err != nil {
+				return WorkerInfo{}, err
+			}
+		}
+		return info, err
 	}
 	if probeErr != nil {
 		return WorkerInfo{}, probeErr
