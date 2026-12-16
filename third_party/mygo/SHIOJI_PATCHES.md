@@ -186,6 +186,8 @@ not expose the following appearance settings required by the frozen design:
   followed progress above the dock throughout its height animation. Prepended
   history does not replay unchanged content. Covered by `list_follow_growth_test.go`
   and Shioji's live-follow, reader-interruption and history-reopening regressions.
+  A row can disarm following animation during measurement. The list rechecks
+  the animation before adding new lag and lets any existing glide finish.
 - `ui.ListElement.ResetFollowBaseline` lets a history replacement establish a
   fresh measurement for live following even when several updates precede
   layout. It preserves manual reading anchors and ongoing glides.

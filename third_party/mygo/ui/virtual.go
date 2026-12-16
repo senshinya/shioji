@@ -2257,7 +2257,9 @@ func (v *virtual[T, K]) followEnd(justify style.Alignment) float64 {
 	}
 	C := v.naturalTotal() + float64(v.endOverlayH)
 	hugs := math.Abs(H-C) < 0.5
-	if p.seen && p.width == v.w && ok {
+	// Mounting a row above can disarm FollowAnimation when the row animates
+	// its own height. Drain any existing lag without adding this growth.
+	if glide := v.glide; glide != nil && p.seen && p.width == v.w && ok {
 		// Track growth below the visible keyed row, excluding EndOverlay delta
 		// so animated overlays move followed content synchronously.
 		d := C - v.top(prev) - p.below - float64(v.endOverlayH-p.overlay)
@@ -2281,7 +2283,7 @@ func (v *virtual[T, K]) followEnd(justify style.Alignment) float64 {
 			v.followLag.n = 1
 			v.followLag.at = e.now
 			v.followLag.value[0] = max(min(v.followLag.value[0]+m, maxLag), -maxLag)
-			v.followLag.retarget([maxChannels]float64{}, *v.glide)
+			v.followLag.retarget([maxChannels]float64{}, *glide)
 		}
 		hugs = hugs || p.hugs && (d != 0 || follows)
 	}

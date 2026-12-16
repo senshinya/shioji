@@ -3,7 +3,6 @@ package ui
 import (
 	"fmt"
 	"math"
-	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -43,21 +42,8 @@ func (v *View) runningActivity(turn domain.Turn) runningActivity {
 		return a
 	}
 	items := withOrderedGoalContinuationItems(d.Items)
-	var latest *domain.Item
-	for i := len(items) - 1; i >= 0; i-- {
+	if i := app.LatestTurnActivityIndex(items, turn.ID, false); i >= 0 {
 		item := items[i]
-		if item.TurnID != turn.ID || item.WorkID != "" {
-			continue
-		}
-		eligible := item.Kind == "tool" || item.Kind == "assistant" && !(item.Final && domain.HistorySpacer(item)) && (item.ActivityOrder > 0 || strings.TrimSpace(item.Text) != "") || item.Kind == "activity" && item.Presentation == "compaction" || domain.ReasoningSummary(item)
-		if eligible && (latest == nil || item.ActivityOrder > latest.ActivityOrder) {
-			latest = &items[i]
-		}
-	}
-	// ActivityOrder records starts, never output delivery. Older workers/history
-	// without this metadata retain their stable display-order fallback.
-	if latest != nil {
-		item := *latest
 		a.item = item.ID
 		switch item.Kind {
 		case "assistant":

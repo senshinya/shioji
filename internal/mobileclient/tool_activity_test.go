@@ -39,6 +39,21 @@ func TestHiddenThinkingOwnsOnlyItsTailToolGroup(t *testing.T) {
 			if got[0].Live || got[2].Live != tc.wantLive || got[2].Open || got[2].Count != 1 {
 				t.Fatalf("unexpected groups after hidden thinking: %+v", got)
 			}
+			d.Items[len(d.Items)-1].Final = true
+			if got := groups(); got[0].Live || got[2].Live != tc.wantLive {
+				t.Fatalf("finishing without a summary moved progress: %+v", got)
+			}
+			d.Items = append(d.Items, domain.Item{ID: "empty", Kind: "assistant", TurnID: "t", ActivityOrder: 5})
+			for _, final := range []bool{false, true} {
+				d.Items[len(d.Items)-1].Final = final
+				if got := groups(); got[0].Live || got[2].Live != tc.wantLive {
+					t.Fatalf("empty reply (final=%v) moved progress: %+v", final, got)
+				}
+			}
+			d.Items = append(d.Items, domain.Item{ID: "body", Kind: "assistant", TurnID: "t", Text: "有结果了", ActivityOrder: 6})
+			if got := groups(); got[0].Live || got[2].Live {
+				t.Fatalf("visible reply did not take over: %+v", got)
+			}
 		})
 	}
 }

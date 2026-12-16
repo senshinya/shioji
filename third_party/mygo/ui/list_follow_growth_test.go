@@ -154,6 +154,30 @@ func TestFollowAnimationBoundsLagDuringRapidLargeOutput(t *testing.T) {
 	}
 }
 
+func TestFollowAnimationDisarmedWhileMeasuringNewRow(t *testing.T) {
+	items := NewSignalFunc(intRange(32), nil)
+	var list *ListElement[int, int]
+	tt := NewTester(func() {
+		list = List(items, func(i int) int { return i }, func(i int, _ ListRow) {
+			if i == 32 {
+				// The new row animates its own height during the follow pass.
+				list.FollowAnimation()
+			}
+			Text(fmt.Sprint("row ", i)).Style(style.Height(24))
+		}).Style(style.Width(style.Fill), style.Height(style.Fill)).
+			FollowEnd().FollowAnimation(Animation{Duration: 200 * time.Millisecond, Ease: Linear})
+	}, 400, 300)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	before, _ := tt.Find("row 31")
+	items.Set(intRange(33))
+	tt.Frame()
+	after, ok := tt.Find("row 32")
+	if !ok || !list.FollowingEnd() || math.Abs(float64(after.Y-before.Y)) > .5 {
+		t.Fatalf("new row should follow immediately after disarming: before=%v after=%v", before, after)
+	}
+}
+
 func TestFollowAnimationDrainsExistingLagWhenNil(t *testing.T) {
 	anim := Animation{Spring: SpringOptions{Duration: 360 * time.Millisecond}}
 	items := NewSignalFunc(intRange(22), nil)

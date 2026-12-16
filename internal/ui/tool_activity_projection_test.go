@@ -9,6 +9,44 @@ import (
 	"shioji/internal/domain"
 )
 
+func TestFoldedToolKeepsProgressWhenEmptyStreamEnds(t *testing.T) {
+	for _, kind := range []string{"assistant", "reasoning"} {
+		t.Run(kind, func(t *testing.T) {
+			v := toolTailFixture(1)
+			m := v.Model
+			m.Preferences.CollapseLatestTools = true
+			d := m.Details["s"]
+			d.Items = []domain.Item{
+				{ID: "prose", TurnID: "t", Kind: "assistant", Text: "检查中", Final: true, ActivityOrder: 1},
+				{ID: "late", TurnID: "t", Kind: "tool", Name: "检查", Status: "completed", Final: true},
+				{ID: "stream", TurnID: "t", Kind: kind, ActivityOrder: 2},
+			}
+			m.Details["s"] = d
+			ui := n.NewTester(v.View, 1200, 820)
+			defer ui.Close()
+			ui.Advance(time.Second)
+			group := v.runningGroup
+			if group == "" {
+				t.Fatal("empty stream did not delegate progress to the tool group")
+			}
+			stream := d.Items[2]
+			stream.Final = true
+			if err := m.ApplyEvent(domain.Event{Type: "item.upsert", SessionID: "s", Sequence: m.Sequence + 1, Item: &stream}); err != nil {
+				t.Fatal(err)
+			}
+			v.Sync()
+			for frame := 0; frame < 30; frame++ {
+				ui.Frame()
+				title, found := ui.Find("1 次工具调用")
+				status, live := ui.Find("进行中状态")
+				if v.runningGroup != group || !found || !live || title.Y != status.Y {
+					t.Fatalf("frame %d: group=%q title=%v status=%v", frame, v.runningGroup, title, status)
+				}
+			}
+		})
+	}
+}
+
 func TestToolProgressSurvivesEarlierReportMerge(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dark=%v", dark), func(t *testing.T) {

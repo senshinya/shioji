@@ -2,9 +2,42 @@ package app
 
 import (
 	"slices"
+	"strings"
 
 	"shioji/internal/domain"
 )
+
+// LatestTurnActivityIndex selects the latest start before invisible items
+// are removed. A caption follows the active turn across insertions, while a
+// hidden row can only attach to a group after the latest accepted input.
+func LatestTurnActivityIndex(items []domain.Item, turnID string, afterInput bool) int {
+	if turnID == "" {
+		return -1
+	}
+	latest := -1
+	for i := len(items) - 1; i >= 0; i-- {
+		item := &items[i]
+		if item.TurnID != turnID || item.WorkID != "" {
+			continue
+		}
+		if afterInput && item.Kind == "user" && (item.Status == "sent" || item.Status == "") {
+			break
+		}
+		// Finishing an empty reply does not undo its start. Older history
+		// without activity metadata falls back to visible text in display order.
+		if item.Kind == "assistant" {
+			if item.ActivityOrder == 0 && (strings.TrimSpace(item.Text) == "" || domain.HistorySpacer(*item)) {
+				continue
+			}
+		} else if !domain.ToolGroupMember(*item) {
+			continue
+		}
+		if latest < 0 || item.ActivityOrder > items[latest].ActivityOrder {
+			latest = i
+		}
+	}
+	return latest
+}
 
 // ToolSpan is a consecutive run of tool calls and contiguous public reasoning
 // summaries from one turn, including leading summaries immediately before the
