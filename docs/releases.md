@@ -1,12 +1,14 @@
 # Shioji 发布
 
-当前正式版为 `v0.26.0`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.27.0`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
 完整变更见 [CHANGELOG.md](../CHANGELOG.md)。每次发布前比较上一正式标签与待发布代码的实际差异，核对面向用户的行为、兼容性和升级要求；不能只根据 commit message 生成说明。
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
+
+v0.27.0 支持 Mac、iPhone、iPad 和 Android 通过 Mac 访问内网设备，修复远程设备显示本机画板引擎控件的问题。中转功能需要更新控制端、中转 Mac 上的 Shioji 和配套执行服务，并按目标设备开启访问。协议 2.76，schema 19。GitHub Release 提供 Apple Silicon DMG、可选 Chromium 组件、Android arm64-v8a APK 和两种 Linux 执行服务。iPhone 和 iPad 使用 TestFlight 内部构建 104。
 
 v0.26.0 为 macOS 侧栏画板提供独立安装的 Chromium 引擎，移动端设备编辑新增确认和取消操作，修复 Android 键盘收起后输入框仍展开的问题。使用指定网卡上的 Artideck Hub 需要更新所属设备的执行服务（协议 2.76，schema 19）。GitHub Release 提供 Apple Silicon macOS 安装包、可选 Chromium 组件、Android arm64-v8a APK 和两种 Linux 执行服务。iPhone 和 iPad 使用 TestFlight 内部构建 103。
 

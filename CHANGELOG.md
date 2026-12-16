@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-16
+
+[源码](https://github.com/senshinya/shioji/tree/v0.27.0) · [与上一正式版 v0.26.0 比较](https://github.com/senshinya/shioji/compare/v0.26.0...v0.27.0)
+
+### Added
+
+- Mac、iPhone、iPad 和 Android 可以通过已连接的 Mac 访问内网设备。中转 Mac 使用自己的 SSH 配置和登录凭据，目标设备上的工作区和会话保持不变。
+- 设备详情显示中转路径和端到端延迟。关闭中转访问会断开该路径，目标设备上的任务继续运行。
+
+### Fixed
+
+- 修复远程设备的 Artideck 设置中误显示本机画板渲染引擎控件的问题。
+
+### 安装与更新
+
+Mac 和 Android 用户可在应用内检查更新，也可下载 Apple Silicon DMG 或 Android 11 及以上版本的 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 104。本版同时提供可选 Chromium 组件和 Linux x86_64、ARM64 执行服务，沿用协议 2.76 和 schema 19。
+
+使用中转前，请更新控制端、中转 Mac 上的 Shioji 和配套执行服务。在中转 Mac 的目标设备设置中开启「允许其他设备通过本机访问」，再从控制端选择「通过已有设备」添加。中转 Mac 需要保持唤醒并运行 Shioji。
+
+开关默认关闭。开启后，能以同一系统用户通过 SSH 登录中转 Mac 的客户端均可访问该目标。请确认访问范围符合你的预期和组织规定。
+
 ## [0.26.0] - 2026-12-16
 
 [源码](https://github.com/senshinya/shioji/tree/v0.26.0) · [与上一正式版 v0.25.0 比较](https://github.com/senshinya/shioji/compare/v0.25.0...v0.26.0)
