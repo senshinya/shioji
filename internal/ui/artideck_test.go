@@ -20,9 +20,78 @@ import (
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/appupdate"
+	"shioji/internal/chromium"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 )
+
+func TestArtideckCoversSlowChromiumUntilFirstFrame(t *testing.T) {
+	ready, checks := false, 0
+	ui := n.NewTester(func() {
+		artideckFirstFrameCover(n.Current().Now().Add(-time.Minute), func() bool {
+			checks++
+			return ready
+		}, func() { t.Fatal("idle time counted against the first page") })
+	}, 540, 720)
+	ui.Advance(6 * time.Second)
+	if !ui.HasText("正在加载 Artideck…") {
+		t.Fatal("slow cold start exposed the empty native view")
+	}
+	if _, ok := ui.Find("Artideck 加载曲线"); !ok {
+		t.Fatal("no loading curve while waiting for Chromium")
+	}
+	ready = true
+	ui.Advance(40 * time.Millisecond)
+	if ui.HasText("正在加载 Artideck…") {
+		t.Fatal("first frame still covered")
+	}
+	if _, ok := ui.Find("Artideck 加载曲线"); ok {
+		t.Fatal("curve still visible over Chromium")
+	}
+	atPaint := checks
+	ui.Advance(time.Second)
+	if checks != atPaint {
+		t.Fatal("still polling after the first frame")
+	}
+}
+
+func TestArtideckTimeoutStartsAtNavigation(t *testing.T) {
+	failures := 0
+	ui := n.NewTester(func() {
+		artideckFirstFrameCover(n.Current().Now().Add(-time.Hour), func() bool { return false }, func() { failures++ })
+	}, 540, 720)
+	ui.Advance(14 * time.Second)
+	if failures != 0 {
+		t.Fatal("idle renderer timed out too early")
+	}
+	ui.Advance(2 * time.Second)
+	if failures != 1 {
+		t.Fatalf("stalled renderer failures = %d", failures)
+	}
+}
+
+func TestArtideckLoadingCurveMotion(t *testing.T) {
+	for _, reduced := range []bool{false, true} {
+		v := New(layoutModel(), nil, "")
+		stage := &artideckStageUI{loading: true}
+		ui := n.NewTester(func() {
+			v.artideckStageContent(n.Current().Theme(), stage)
+		}, 540, 720)
+		ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+		ui.Advance(400 * time.Millisecond)
+		r, ok := ui.Find("Artideck 加载曲线")
+		if !ok || r.W != 168 || r.H != 168 || r.X+r.W/2 != 270 {
+			t.Fatalf("missing or misaligned Artideck loader: %+v", r)
+		}
+		before := copyFrame(ui)
+		ui.Advance(300 * time.Millisecond)
+		area := image.Rect(int(r.X), int(r.Y), int(r.X+r.W), int(r.Y+r.H))
+		changed := differentPixels(before, ui.Image(), area)
+		if reduced && changed != 0 || !reduced && changed < 100 {
+			t.Fatalf("Artideck loader motion: reduced=%v changed=%d", reduced, changed)
+		}
+	}
+}
 
 func TestArtideckReplyCardsHaveMoreRoomThanParagraphs(t *testing.T) {
 	m := layoutModel()
@@ -1968,7 +2037,7 @@ func TestArtideckRemoteDeviceExcludesControllerEngine(t *testing.T) {
 	if !ui.HasText("v1.156.0") || !ui.HasText("运行中") || !ui.HasText("检查更新") {
 		t.Fatalf("missing remote CLI or Hub controls: %v", ui.Texts())
 	}
-	if ui.HasText("Chromium 156.0.8078.149") || ui.HasText("卸载") {
+	if ui.HasText("Chromium 156.0.8078.149") || ui.HasText("卸载") || ui.HasText("允许引擎常驻") {
 		t.Fatalf("remote device shows controller engine: %v", ui.Texts())
 	}
 }
@@ -2011,8 +2080,11 @@ func TestArtideckLocalEngineStates(t *testing.T) {
 			}
 		}
 		capture("standard", "系统 WebView", "安装 Chromium")
+		if ui.HasText("允许引擎常驻") {
+			t.Fatal("system WebView has no resident Chromium")
+		}
 		state.version = "156.0.8078.149"
-		capture("installed", "Chromium 156.0.8078.149", "卸载")
+		capture("installed", "Chromium 156.0.8078.149", "卸载", "允许引擎常驻", "随 Shioji 启动")
 		state.fallback = true
 		capture("fallback", "Chromium 不可用，正在使用系统 WebView。", "卸载")
 		state.fallback = false
@@ -2023,5 +2095,70 @@ func TestArtideckLocalEngineStates(t *testing.T) {
 		state.progress = ""
 		state.pending = true
 		capture("restart", "重启后生效", "重启 Shioji")
+	}
+}
+
+func TestArtideckEngineResidencyPreference(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(path, []byte(`{"preferences":{"appearance":"dark"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []bool{true, false, true} {
+		m := app.NewModel()
+		if err := m.Load(path); err != nil {
+			t.Fatal(err)
+		}
+		v := New(m, nil, path)
+		t.Cleanup(v.Saver.Close)
+		v.engineState().version = "156.0.8078.149"
+		ui := n.NewTester(v.artideckEngineRow, 620, 240)
+		ui.Advance(time.Second)
+		const toggle = "允许引擎常驻开关"
+		if ui.Checked(toggle) != want {
+			t.Fatalf("resident after load = %t, want %t", ui.Checked(toggle), want)
+		}
+		if err := ui.Click(toggle); err != nil {
+			t.Fatal(err)
+		}
+		ui.Advance(time.Second)
+		if ui.Checked(toggle) == want {
+			t.Fatal("resident toggle did not change")
+		}
+		if err := v.Saver.FlushLatest(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestArtideckRendererLifetimeFollowsStage(t *testing.T) {
+	for _, onDemand := range []bool{true, false} {
+		v := New(layoutModel(), nil, "")
+		stage := v.artideckStageFor()
+		stage.showingList = false
+		stage.proxyURL = "http://127.0.0.1:1234/"
+		board := &chromium.Board{}
+		stage.chromium = board
+		visible := n.NewSignal(true)
+		ui := n.NewTester(func() {
+			n.Show(visible.Get, func() { v.artideckStageContent(n.Untrack(n.Current().Theme), stage) })
+		}, 540, 720)
+		ui.Frame()
+		v.Model.Preferences.ChromiumOnDemand = onDemand
+		v.syncArtideckResidency()
+		if stage.chromium == nil {
+			t.Fatal("changing residency interrupted an open board")
+		}
+		visible.Set(false)
+		ui.Advance(time.Second)
+		if (stage.chromium == nil) != onDemand {
+			t.Fatalf("hidden renderer retained=%v, on demand=%v", stage.chromium != nil, onDemand)
+		}
+		if !onDemand {
+			visible.Set(true)
+			ui.Advance(time.Second)
+			if !stage.stageActive || stage.chromium != board {
+				t.Fatal("reopening the stage lost its resident renderer")
+			}
+		}
 	}
 }

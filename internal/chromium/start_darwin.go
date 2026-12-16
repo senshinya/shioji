@@ -11,8 +11,41 @@ import (
 	"time"
 
 	"github.com/ebitengine/purego"
+	"github.com/ebitengine/purego/objc"
 	"github.com/egoist/mygo"
 )
+
+// The installed v1 bridge's ShiojiCEFCreate always navigates, even for
+// an empty URL. Use its launch-only step so the first real Load pins the
+// origin. Bridges without this entry point still use normal creation.
+func prepareCanvas() uintptr {
+	class := objc.ID(objc.GetClass("ShiojiCanvas"))
+	launch := objc.RegisterName("launch")
+	if class == 0 || !objc.Send[bool](class, objc.RegisterName("instancesRespondToSelector:"), launch) {
+		return 0
+	}
+	view := class.Send(objc.RegisterName("new"))
+	view.Send(objc.RegisterName("setWantsLayer:"), true)
+	if !objc.Send[bool](view, launch) {
+		view.Send(objc.RegisterName("release"))
+		return 0
+	}
+	// ShiojiCEFClose takes ownership of the +1 reference from new.
+	return uintptr(view)
+}
+
+func (b *Board) HasFrame() bool {
+	return b.view != 0 && objc.ID(b.view).Send(objc.RegisterName("layer")).Send(objc.RegisterName("contents")) != 0
+}
+
+// The Artideck loading page paints a transparent frame before its CSS
+// arrives. Give it the same backing color as the surrounding inspector.
+func (b *Board) SetBackground(r, g, blue uint8) {
+	color := objc.ID(objc.GetClass("NSColor")).Send(objc.RegisterName("colorWithSRGBRed:green:blue:alpha:"),
+		float64(r)/255, float64(g)/255, float64(blue)/255, 1.0)
+	layer := objc.ID(b.view).Send(objc.RegisterName("layer"))
+	layer.Send(objc.RegisterName("setBackgroundColor:"), color.Send(objc.RegisterName("CGColor")))
+}
 
 func lockVersion(dir string, exclusive bool) *os.File {
 	f, err := os.Open(dir)
@@ -90,6 +123,15 @@ func Start(team string) func() {
 	}
 	onFailure := purego.NewCallback(func(view uintptr) {
 		if failed := failures[view]; failed != nil {
+			// The v1 bridge also calls this 15s after process launch if it
+			// hasn't painted. A resident process may still be waiting for
+			// its first URL. The stage times out from the visible load.
+			canvas := objc.ID(view)
+			task := objc.RegisterName("task")
+			if objc.Send[bool](canvas, objc.RegisterName("respondsToSelector:"), task) &&
+				objc.Send[bool](canvas.Send(task), objc.RegisterName("isRunning")) {
+				return
+			}
 			failed()
 		}
 	})
@@ -98,6 +140,13 @@ func Start(team string) func() {
 		os.RemoveAll(root)
 		return noop
 	}
+	api.prepare = prepareCanvas
 	running = true
-	return func() { running = false; api.stop(); os.RemoveAll(root); noop() }
+	return func() {
+		discardPrepared()
+		running = false
+		api.stop()
+		os.RemoveAll(root)
+		noop()
+	}
 }

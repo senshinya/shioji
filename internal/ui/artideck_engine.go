@@ -37,6 +37,21 @@ func (v *View) engineState() *artideckEngineUI {
 }
 func (st *artideckEngineUI) bump() { st.rev.Set(st.rev.Peek() + 1) }
 
+// A mounted or retained board is already the resident renderer. Only
+// prepare a blank one when the Mac has no Chromium board yet.
+func (v *View) syncArtideckResidency() {
+	root := v.splitRoot()
+	stage := root.artideckStage
+	resident := !root.Model.Preferences.ChromiumOnDemand
+	if stage != nil && stage.chromium != nil {
+		if !resident && !stage.stageActive {
+			root.closeArtideckWebView()
+		}
+		return
+	}
+	chromium.SetStandby(resident && chromium.Available() && !root.engineState().fallback)
+}
+
 func (v *View) watchEngine(ctx context.Context) {
 	if chromium.Version == "" || !mygo.ComponentUpdatesEnabled() {
 		return
@@ -192,6 +207,19 @@ func (v *View) artideckEngineRow() {
 			configurationInlineError("", "Chromium 不可用，正在使用系统 WebView。", "", nil)
 		} else if st.notice != "" {
 			n.Text(st.notice).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		}
+		if st.version != "" {
+			deviceConfigRow("允许引擎常驻", func() {
+				n.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(12)).Children(func() {
+					n.Text("随 Shioji 启动").Style(s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
+					on := n.NewSignal(!root.Model.Preferences.ChromiumOnDemand)
+					configurationSwitch(on).Key("artideck-engine-resident").Label("允许引擎常驻开关").OnChange(func() {
+						root.Model.Preferences.ChromiumOnDemand = !on.Peek()
+						root.queueState()
+						root.syncArtideckResidency()
+					})
+				})
+			})
 		}
 	})
 }

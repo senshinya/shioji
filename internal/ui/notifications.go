@@ -19,6 +19,7 @@ func (v *View) AttachWindow(window *mygo.Window, settings *Settings) {
 	v.settings = settings
 	v.notificationContext, v.cancelNotifications = context.WithCancel(context.Background())
 	v.watchEngine(v.notificationContext)
+	window.Update(v.syncArtideckResidency)
 	window.OnClosed(func() {
 		v.cancelNotifications()
 		v.closeArtideckWebView()

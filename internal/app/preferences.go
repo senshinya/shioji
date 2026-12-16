@@ -31,6 +31,7 @@ type ClientPreferences struct {
 	TerminalFontSize        int                      `json:"terminalFontSize,omitempty"`
 	ReduceMotion            bool                     `json:"reduceMotion"`
 	CollapseLatestTools     bool                     `json:"collapseLatestTools"`
+	ChromiumOnDemand        bool                     `json:"chromiumOnDemand,omitempty"`
 	HistoryPageRounds       int                      `json:"historyPageRounds"`
 	MobileMaxConnections    int                      `json:"mobileMaxConnections,omitempty"`
 	MobileReturnSends       bool                     `json:"mobileReturnSends,omitempty"`

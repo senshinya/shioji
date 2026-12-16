@@ -37,6 +37,7 @@ var Version string
 var StartupError error
 var running bool
 var failures = map[uintptr]func(){}
+var prepared *Board
 
 func Available() bool { return running }
 
@@ -50,6 +51,7 @@ var api struct {
 	read    func(uintptr, int32, *byte, int32) int32
 	start   func(string, string, uintptr) int32
 	stop    func()
+	prepare func() uintptr
 	create  func(string, int32) uintptr
 	load    func(uintptr, string)
 	reload  func(uintptr)
@@ -63,9 +65,53 @@ func flag(dark bool) int32 {
 	}
 	return 0
 }
+
+// SetStandby keeps one empty renderer until first use. Disabling it never
+// interrupts a board that has already taken ownership of the renderer.
+func SetStandby(enabled bool) {
+	if !enabled {
+		discardPrepared()
+		return
+	}
+	if !running || prepared != nil || api.prepare == nil {
+		return
+	}
+	h := api.prepare()
+	if h == 0 {
+		return
+	}
+	b := &Board{view: h}
+	prepared = b
+	b.OnFailure(func() {
+		if prepared == b {
+			discardPrepared()
+		}
+	})
+}
+
+func takePrepared() *Board {
+	b := prepared
+	if b != nil {
+		prepared = nil
+		delete(failures, b.view)
+	}
+	return b
+}
+
+func discardPrepared() {
+	if b := takePrepared(); b != nil {
+		b.Close()
+	}
+}
+
 func New(url string, dark bool) *Board {
 	if !running {
 		return nil
+	}
+	if b := takePrepared(); b != nil {
+		b.Theme(dark)
+		b.Load(url)
+		return b
 	}
 	h := api.create(url, flag(dark))
 	if h == 0 {

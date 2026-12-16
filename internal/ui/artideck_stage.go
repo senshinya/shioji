@@ -1339,6 +1339,17 @@ func applyArtideckWebViewTheme(wv *mygo.WebView, dark bool) {
 	wv.Page().Eval(fmt.Sprintf(`try{document.documentElement.dataset.theme=%q;document.documentElement.dataset.appearance=%q;}catch(_){}`, mode, mode))
 }
 
+func (v *View) artideckChromiumFailed(board *chromium.Board) {
+	if v.artideckStage == nil || v.artideckStage.chromium != board {
+		return
+	}
+	v.closeArtideckWebView()
+	st := v.engineState()
+	st.fallback = true
+	st.bump()
+	v.bumpArtideck()
+}
+
 func (v *View) syncArtideckWebView(t *n.Theme, stage *artideckStageUI) {
 	if stage.proxyURL == "" || stage.showingList {
 		return
@@ -1365,16 +1376,7 @@ func (v *View) syncArtideckWebView(t *n.Theme, stage *artideckStageUI) {
 			stage.chromium = chromium.New(stage.proxyURL, t.Dark)
 			root := v.splitRoot()
 			if board := stage.chromium; board != nil {
-				board.OnFailure(func() {
-					if stage.chromium != board {
-						return
-					}
-					root.closeArtideckWebView()
-					st := root.engineState()
-					st.fallback = true
-					st.bump()
-					root.bumpArtideck()
-				})
+				board.OnFailure(func() { root.artideckChromiumFailed(board) })
 				stage.webViewScope = desiredScope
 				stage.loadedURL = stage.proxyURL
 				stage.appliedDark = t.Dark
@@ -1393,6 +1395,8 @@ func (v *View) syncArtideckWebView(t *n.Theme, stage *artideckStageUI) {
 				stage.appliedDark = t.Dark
 			}
 			if changed {
+				bg := t.Background
+				stage.chromium.SetBackground(bg.R, bg.G, bg.B)
 				v.scheduleArtideckSnapshot(stage, t.Dark)
 			}
 			return
@@ -1615,6 +1619,14 @@ type artideckStageContentKey struct {
 func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
 	c := n.Current()
 	root := v.splitRoot()
+	// Keep the trace moving through the handoff from proxy setup to Chromium.
+	started := c.Now()
+	n.OnCleanup(func() {
+		if root.Model.Preferences.ChromiumOnDemand && stage.chromium != nil {
+			// A layout change can remount the stage in the same update.
+			c.Post(root.syncArtideckResidency)
+		}
+	})
 
 	n.DynamicOn(func() artideckStageContentKey {
 		root.signals().artideckRev.Get()
@@ -1636,9 +1648,7 @@ func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
 			return
 		}
 		if key.loading {
-			n.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(20)).Children(func() {
-				n.Text("正在建立安全环回隧道并加载 Artideck…").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-			})
+			artideckLoading(started)
 			return
 		}
 		if key.proxyURL == "" {
@@ -1656,8 +1666,12 @@ func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
 		var stageHost n.Element
 		stageHost = n.Column().Key("artideck-stage-surface").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0))
 		stageHost.Children(func() {
-			if stage.chromium != nil {
-				n.NativeView(stage.chromium).Key("artideck-chromium").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0))
+			if board := stage.chromium; board != nil {
+				n.NativeView(board).Key("artideck-chromium").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+					if !board.HasFrame() {
+						artideckFirstFrameCover(started, board.HasFrame, func() { root.artideckChromiumFailed(board) })
+					}
+				})
 				return
 			}
 			if stage.webView != nil {
@@ -1703,6 +1717,49 @@ func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
 			}
 		})
 	})
+}
+
+func artideckLoading(started time.Time) {
+	c := n.Current()
+	n.Column().Key("artideck-loading").Style(
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Background(s.Palette.Background),
+		s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Overflow(s.Clip),
+	).Children(func() {
+		n.Column().Style(s.Width(loadingCurveSize), s.Height(loadingCurveSize), s.NoShrink(true)).
+			Role(n.RoleNone).Label("Artideck 加载曲线").Draw(func(p *n.Painter, box n.Rect) {
+			reduced := n.Untrack(c.Preferences).ReduceMotion
+			conversationui.PaintArtideckLoadingCurve(p, box, p.Theme().Text, p.Now().Sub(started), reduced)
+			if !reduced {
+				p.AnimationFrameRate(60)
+			}
+		})
+		label := n.Text("正在加载 Artideck…").Style(s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
+		shimmer(label, s.Palette.TextMuted, s.Palette.Text, started)
+	})
+}
+
+// Keep the native view mounted at its final size so it can paint behind
+// the cover. Check the layer independently of window redraws, which can
+// pause while Chromium is the only thing painting.
+func artideckFirstFrameCover(started time.Time, ready func() bool, failed func()) {
+	c := n.Current()
+	waiting := n.NewSignal(true)
+	deadline := c.Now().Add(15 * time.Second)
+	var check, cancel func()
+	check = func() {
+		if ready() {
+			waiting.Set(false)
+			return
+		}
+		if !c.Now().Before(deadline) {
+			failed()
+			return
+		}
+		cancel = c.After(time.Second/30, check)
+	}
+	cancel = c.After(time.Second/30, check)
+	n.OnCleanup(func() { cancel() })
+	n.Show(waiting.Get, func() { artideckLoading(started) })
 }
 
 func (v *View) artideckLibraryContent(t *n.Theme, sessionID string, lib *artideckLibraryUI) {

@@ -8,23 +8,49 @@ import (
 	n "github.com/egoist/mygo/ui"
 )
 
-const sessionCurveCycle = 6400 * time.Millisecond
+const loadingCurveCycle = 6400 * time.Millisecond
 
-// Rose Curve selected from Paidax01's Math Curve Loaders:
-// https://paidax01.github.io/math-curve-loaders/ . Keep the source shape and
-// relative motion rates; the approved trace cycle is 6.4 seconds.
+// Rose Curve and Lissajous Drift from Paidax01's Math Curve Loaders:
+// https://paidax01.github.io/math-curve-loaders/ . Preserve each shape's
+// relative pulse and rotation rates at the shared 6.4 second trace speed.
+type loadingCurve struct {
+	point                func(progress, detail float64) (float32, float32)
+	particles            int
+	trail, pulses, turns float64
+	stroke               float32
+}
+
 func roseCurvePoint(progress, detail float64) (float32, float32) {
 	t := progress * math.Pi * 2
 	r := (9.2 + .6*detail) * (.72 + .28*detail) * math.Cos(5*t) * 3.25
 	return float32(50 + math.Cos(t)*r), float32(50 + math.Sin(t)*r)
 }
 
+func lissajousPoint(progress, detail float64) (float32, float32) {
+	t := progress * 2 * math.Pi
+	amp := 24 + 6*detail
+	return float32(50 + amp*math.Sin(3*t+1.57)), float32(50 + .92*amp*math.Sin(4*t))
+}
+
 // PaintSessionLoadingCurve draws the shared Shioji conversation loader.
 func PaintSessionLoadingCurve(p *n.Painter, box n.Rect, ink s.Color, elapsed time.Duration, reduced bool) {
-	sourceTime := max(0, elapsed.Seconds()) * 5.4 / sessionCurveCycle.Seconds()
-	progress := math.Mod(max(0, elapsed.Seconds())/sessionCurveCycle.Seconds(), 1)
-	detail := .52 + (math.Sin(sourceTime/4.6*math.Pi*2+.55)+1)/2*.48
-	rotation := float32(-math.Mod(sourceTime/28, 1) * 360)
+	paintLoadingCurve(p, box, ink, elapsed, reduced, loadingCurve{
+		point: roseCurvePoint, particles: 78, trail: .32, stroke: 4.5, pulses: 5.4 / 4.6, turns: 5.4 / 28,
+	})
+}
+
+// PaintArtideckLoadingCurve follows a stationary 3:4 Lissajous figure.
+func PaintArtideckLoadingCurve(p *n.Painter, box n.Rect, ink s.Color, elapsed time.Duration, reduced bool) {
+	paintLoadingCurve(p, box, ink, elapsed, reduced, loadingCurve{
+		point: lissajousPoint, particles: 68, trail: .34, stroke: 4.7, pulses: 6 / 5.4,
+	})
+}
+
+func paintLoadingCurve(p *n.Painter, box n.Rect, ink s.Color, elapsed time.Duration, reduced bool, curve loadingCurve) {
+	cycles := max(0, elapsed.Seconds()) / loadingCurveCycle.Seconds()
+	progress := math.Mod(cycles, 1)
+	detail := .52 + (math.Sin(cycles*curve.pulses*math.Pi*2+.55)+1)/2*.48
+	rotation := float32(-math.Mod(cycles*curve.turns, 1) * 360)
 	if reduced {
 		detail, rotation = .76, 0
 	}
@@ -32,7 +58,7 @@ func PaintSessionLoadingCurve(p *n.Painter, box n.Rect, ink s.Color, elapsed tim
 	p.Transform(n.Rotation(rotation).Around(box.X+box.W/2, box.Y+box.H/2), func() {
 		var path n.Path
 		for i := 0; i <= 240; i++ {
-			x, y := roseCurvePoint(float64(i)/240, detail)
+			x, y := curve.point(float64(i)/240, detail)
 			if i == 0 {
 				path.MoveTo(box.X+x*scale, box.Y+y*scale)
 			} else {
@@ -43,11 +69,11 @@ func PaintSessionLoadingCurve(p *n.Painter, box n.Rect, ink s.Color, elapsed tim
 		if reduced {
 			track = .45
 		}
-		p.StrokePath(&path, 4.5*scale, ink.Alpha(track))
+		p.StrokePath(&path, curve.stroke*scale, ink.Alpha(track))
 		if !reduced {
-			for i := 77; i >= 0; i-- {
-				offset := float64(i) / 77
-				x, y := roseCurvePoint(math.Mod(progress-offset*.32+1, 1), detail)
+			for i := curve.particles - 1; i >= 0; i-- {
+				offset := float64(i) / float64(curve.particles-1)
+				x, y := curve.point(math.Mod(progress-offset*curve.trail+1, 1), detail)
 				fade := math.Pow(1-offset, .56)
 				radius := float32(.9+fade*2.7) * scale
 				p.Fill(n.Rect{X: box.X + x*scale - radius, Y: box.Y + y*scale - radius, W: radius * 2, H: radius * 2}, ink.Alpha(float32(.04+fade*.96)), radius)

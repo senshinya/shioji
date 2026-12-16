@@ -11,6 +11,7 @@ import (
 )
 
 const (
+	loadingCurveSize    = 168
 	sessionLoadingDelay = 200 * time.Millisecond
 	sessionLoadingFade  = 120 * time.Millisecond
 )
@@ -473,7 +474,7 @@ func (v *View) sessionLoadingOverlay(t *n.Theme) {
 					// Reserve the curve and label before their delayed entrance, so the
 					// immediately visible skeleton keeps the same position throughout.
 					n.Column().Style(
-						style.Height(168+8+20),
+						style.Height(loadingCurveSize+8+20),
 						style.Align(style.Center),
 						style.Gap(8),
 						style.Opacity(func() float32 {
@@ -541,7 +542,7 @@ func (v *View) retrySessionLoading() {
 func (v *View) sessionLoadingCurve(t *n.Theme, s *sessionLoading) {
 	c := n.Current()
 	reduced := n.Untrack(c.Preferences).ReduceMotion
-	n.Column().Key("opening-rose").Style(style.Width(168), style.Height(168)).Role(n.RoleNone).Label("会话加载曲线").Draw(func(p *n.Painter, box n.Rect) {
+	n.Column().Key("opening-rose").Style(style.Width(loadingCurveSize), style.Height(loadingCurveSize)).Role(n.RoleNone).Label("会话加载曲线").Draw(func(p *n.Painter, box n.Rect) {
 		now := p.Now()
 		if !s.ready.IsZero() {
 			// Freeze the exit pose while the curve fades.
