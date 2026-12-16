@@ -4841,7 +4841,12 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 6), .completed)
         if hide.isHittable {
             hide.tap()
-            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+            // A collapsed shortcuts bar can remain in UIKit's keyboard hierarchy.
+            let keyboard = app.keyboards.firstMatch
+            let dockReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                (!keyboard.exists || keyboard.frame.height <= 80) && devices.isHittable
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [dockReady], timeout: 5), .completed)
         }
         for name in ["设备", "设置", "会话"] {
             let tab = app.buttons[name].firstMatch

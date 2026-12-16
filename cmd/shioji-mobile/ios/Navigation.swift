@@ -21,7 +21,6 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     private let composerPhotoPicker = ComposerPhotoPicker()
     private var split: SessionSplitController?
     private weak var tabs: UITabBarController?
-    private var phoneDock: GlassTabDock?
     private var padDock: GlassTabDock?
     private var portraitRail: PortraitTabRail?
     private var padBarRevision = 0
@@ -91,8 +90,11 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                 .flatMap { Data(base64Encoded: $0) }
                 .flatMap { UIImage(data: $0, scale: 3)?.withRenderingMode(.alwaysTemplate) }
             let items = tabs?.tabBar.items ?? []
+            if tabs?.traitCollection.userInterfaceIdiom == .phone, let pencil {
+                alignPhoneTabIcons(items, to: pencil)
+            }
             if let detailID = args["detail"] as? Int, let detail = controller(detailID) {
-                let dock = GlassTabDock(items: items, pencil: pencil, sidebar: true)
+                let dock = GlassTabDock(items: items, pencil: pencil)
                 dock.isHidden = true
                 dock.onTap = { index in PluginHost.emit("shiojiUIKit", "padTab", index) }
                 dock.install(in: home.view)
@@ -106,7 +108,9 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                         (nav.viewControllers.first as? WindowController)?.keepsTabBarHidden = visible
                     }
                     PluginHost.emit("shiojiUIKit", "portraitRail", visible)
-                    PluginHost.emit("shiojiUIKit", "prominentCompose", visible)
+                    if #unavailable(iOS 26.0) {
+                        PluginHost.emit("shiojiUIKit", "prominentCompose", visible)
+                    }
                     if !visible && (tabs.view.superview?.bounds.width ?? 0) >= 840 {
                         tabs.selectedIndex = 0
                     }
@@ -114,20 +118,16 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                 }
                 if let tabs { rail.install(beside: tabs) }
                 installSplit(home: home, detail: detail, minimumWidth: args["minimumWidth"] as? Double ?? 840)
-            } else if #available(iOS 27.0, *), let tabs {
-                let dock = GlassTabDock(items: items, pencil: pencil, sidebar: false)
-                installComposeTab(in: tabs, image: pencil)
-                dock.onTap = { [weak self] index in
-                    if index == items.count {
-                        self?.openComposeTab()
-                    } else {
-                        self?.selectTab(index)
-                    }
-                }
-                dock.mirror(tabs.tabBar)
-                phoneDock = dock
             }
-            if phoneDock == nil, let bar = tabs?.tabBar { configureTabBarLabels(bar) }
+            // Compact iPad windows use the same system tab bar as iPhone.
+            if #available(iOS 26.0, *), let tabs {
+                installComposeTab(in: tabs, image: pencil)
+            } else {
+                for item in items {
+                    item.accessibilityLabel = item.title
+                    item.title = nil
+                }
+            }
             installNavigationShortcuts(args["shortcuts"] as? [[String: Any]] ?? [])
             reply(.success(nil))
         case "search":
@@ -308,7 +308,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         case "padBar":
             if let revision = args["revision"] as? Int, revision > padBarRevision, let index = args["index"] as? Int {
                 padBarRevision = revision
-                padDock?.select(index, disabled: args["disabled"] as? Bool == true, animated: !effectiveReduceMotion)
+                padDock?.select(index, disabled: args["disabled"] as? Bool == true)
                 padDock?.isHidden = split?.wideLayout != true || args["hidden"] as? Bool == true
             }
             reply(.success(nil))
@@ -805,8 +805,12 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
 
     private func tapRail(_ index: Int) {
         guard let tabs else { return }
-        sessionSearch?.close()
-        tabs.view.endEditing(true)
+        // The rail detaches the old page immediately. Finish resigning first
+        // responder and remove its search bar before switching controllers.
+        UIView.performWithoutAnimation {
+            sessionSearch?.close(animated: false)
+            tabs.view.endEditing(true)
+        }
         if index == 3 {
             openComposeTab()
         } else if tabs.selectedIndex == index {
@@ -828,7 +832,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
             syncSplitTabs()
             return
         }
-        if #available(iOS 27.0, *), tabs.prominentTabIdentifier == composeTabID,
+        if #available(iOS 26.0, *), !tabRoots.isEmpty,
            tabs.tabs.indices.contains(index), tabs.tabs[index].identifier != composeTabID {
             tabs.selectedTab = tabs.tabs[index]
         } else if tabs.viewControllers?.indices.contains(index) == true {
@@ -945,8 +949,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
 
     private func syncSplitTabs() {
         guard let tabs else { return }
-        portraitRail?.select(tabs.selectedIndex, animated: !effectiveReduceMotion)
-        phoneDock?.select(tabs.selectedIndex, animated: !effectiveReduceMotion)
+        portraitRail?.select(tabs.selectedIndex)
         let hidden = shouldHideSplitTabs
         if #available(iOS 18.0, *) {
             if tabs.isTabBarHidden != hidden {
@@ -963,7 +966,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
               tabs.traitCollection.userInterfaceIdiom == .phone,
               let page = nav.topViewController?.viewIfLoaded else { return nil }
         returningTabBar?.finish()
-        let bar: UIView = phoneDock ?? tabs.tabBar
+        let bar: UIView = tabs.tabBar
         guard let window = bar.window, page.window === window, !bar.isHidden else { return nil }
         let frame = window.convert(bar.bounds, from: bar).intersection(window.bounds)
         guard !frame.isEmpty else { return nil }
@@ -1000,7 +1003,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
               let incoming = transition.view(forKey: .to), let outgoing = transition.view(forKey: .from) else { return }
         returningTabBar?.finish()
         let content = transition.containerView.layer
-        let bar = ReturningTabBar(phoneDock ?? tabs.tabBar, incoming: incoming, outgoing: outgoing, destinationX: content.convert(content.bounds, to: nil).minX)
+        let bar = ReturningTabBar(tabs.tabBar, incoming: incoming, outgoing: outgoing, destinationX: content.convert(content.bounds, to: nil).minX)
         returningTabBar = bar
         bar.start(moving: !effectiveReduceMotion)
         if !transition.animate(alongsideTransition: { _ in }, completion: { _ in
@@ -1024,41 +1027,57 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         return TabSlideAnimator(direction: previous < next ? 1 : -1)
     }
 
-    private func configureTabBarLabels(_ bar: UITabBar) {
-        // Use the icon-only slot so UIKit centers both states in the capsule.
-        // UITab retains its own title for VoiceOver and keyboard navigation.
-        for item in bar.items ?? [] {
-            guard let title = item.title, let icon = item.image else { continue }
-            item.accessibilityLabel = title
-            item.selectedImage = tabSelection(icon, title: title)
-            item.title = nil
+    private func alignPhoneTabIcons(_ items: [UITabBarItem], to pencil: UIImage) {
+        guard let target = iconBounds(pencil) else { return }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = pencil.scale
+        let renderer = UIGraphicsImageRenderer(size: pencil.size, format: format)
+        for item in items {
+            guard let icon = item.image, let bounds = iconBounds(icon) else { continue }
+            item.image = renderer.image { context in
+                context.cgContext.translateBy(x: target.midX, y: target.midY)
+                context.cgContext.scaleBy(x: target.width / bounds.width, y: target.height / bounds.height)
+                icon.draw(at: CGPoint(x: -bounds.midX, y: -bounds.midY))
+            }.withRenderingMode(.alwaysTemplate)
         }
     }
 
-    private func tabSelection(_ icon: UIImage, title: String) -> UIImage {
-        let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 14, weight: .semibold)]
-        let textSize = title.size(withAttributes: attributes)
-        let textX = icon.size.width + 6
-        let size = CGSize(width: textX + ceil(textSize.width), height: icon.size.height)
-        return UIGraphicsImageRenderer(size: size).image { _ in
-            icon.draw(at: .zero)
-            title.draw(at: CGPoint(x: textX, y: (size.height - textSize.height) / 2), withAttributes: attributes)
-        }.withRenderingMode(.alwaysTemplate)
+    // The tab PNGs share a 24 pt canvas, but have different transparent margins.
+    private func iconBounds(_ image: UIImage) -> CGRect? {
+        guard let source = image.cgImage,
+              let mask = CGContext(data: nil, width: source.width, height: source.height,
+                                   bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = mask.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        mask.draw(source, in: CGRect(x: 0, y: 0, width: source.width, height: source.height))
+        var bounds = CGRect.null
+        for y in 0..<source.height {
+            for x in 0..<source.width where pixels[y * mask.bytesPerRow + 2 * x + 1] >= 128 {
+                bounds = bounds.union(CGRect(x: x, y: y, width: 1, height: 1))
+            }
+        }
+        guard !bounds.isNull else { return nil }
+        return bounds.applying(CGAffineTransform(scaleX: 1 / image.scale, y: 1 / image.scale))
     }
 
-    @available(iOS 27.0, *)
+    @available(iOS 26.0, *)
     private func installComposeTab(in tabs: UITabBarController, image: UIImage?) {
         guard let roots = tabs.viewControllers, roots.count == 3 else { return }
         tabRoots = roots
         let destinations = roots.enumerated().map { index, root in
             let item = root.tabBarItem
-            return UITab(title: item?.title ?? "", image: item?.image, identifier: "shioji.root.\(index)") { _ in root }
+            let tab = UITab(title: "", image: item?.image, identifier: "shioji.root.\(index)") { _ in root }
+            tab.accessibilityLabel = item?.title
+            return tab
         }
-        let compose = UITab(title: "新建会话", image: image ?? UIImage(systemName: "square.and.pencil"),
+        let compose = UITab(title: "", image: image ?? UIImage(systemName: "square.and.pencil"),
                             identifier: composeTabID) { _ in UIViewController() }
+        compose.accessibilityLabel = "新建会话"
         tabs.tabs = destinations + [compose]
         tabs.selectedTab = destinations[0]
-        tabs.prominentTabIdentifier = composeTabID
+        if #available(iOS 27.0, *) {
+            tabs.prominentTabIdentifier = composeTabID
+        }
         PluginHost.emit("shiojiUIKit", "prominentCompose", true)
     }
 
@@ -1423,7 +1442,7 @@ private final class SessionSearchBar: UIView {
         field.becomeFirstResponder()
     }
 
-    func close() {
+    func close(animated: Bool = true) {
         guard !closing else { return }
         closing = true
         expanded = false
@@ -1435,6 +1454,12 @@ private final class SessionSearchBar: UIView {
         accessibilityElementsHidden = true
         onClosing?()
         field.resignFirstResponder()
+        guard animated else {
+            animating = false
+            removeFromSuperview()
+            onClose?()
+            return
+        }
         UIView.animate(withDuration: duration, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
             self.capsule.frame = self.collapsedFrame

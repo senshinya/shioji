@@ -5,7 +5,6 @@ import UIKit
 final class PortraitTabRail: UIView {
     private weak var host: UITabBarController?
     private let column = UIView()
-    private let selection = UIView()
     private var buttons = [UIButton]()
     private var selectedIndex = 0
     private(set) var visible = false
@@ -16,23 +15,27 @@ final class PortraitTabRail: UIView {
         super.init(frame: .zero)
         column.backgroundColor = canvas
         addSubview(column)
-        selection.backgroundColor = UIColor.label.withAlphaComponent(0.09)
-        selection.layer.cornerRadius = 16
-        column.addSubview(selection)
         for index in [3, 0, 1, 2] {
             let compose = index == 3
-            let title = compose ? "新建" : items[index].title
-            let icon = compose ? pencil : items[index].image
-            var config = UIButton.Configuration.plain()
-            config.image = icon?.preparingThumbnail(of: CGSize(width: 22, height: 22))?.withRenderingMode(.alwaysTemplate) ?? icon
-            config.imagePlacement = .top
-            config.imagePadding = 4
-            config.contentInsets = .zero
-            config.baseForegroundColor = .label
-            config.attributedTitle = AttributedString(title ?? "", attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 12, weight: .medium)]))
-            let button = UIButton(configuration: config)
+            let icon = compose ? pencil ?? UIImage(systemName: "square.and.pencil") : items[index].image
+            let image = icon?.preparingThumbnail(of: CGSize(width: 22, height: 22))?.withRenderingMode(.alwaysTemplate) ?? icon
+            let button = UIButton(configuration: .plain())
+            button.tintColor = .label
+            button.configurationUpdateHandler = { button in
+                let active = compose || button.isSelected
+                var config: UIButton.Configuration
+                if #available(iOS 26.0, *) {
+                    config = active || button.isHighlighted ? .glass() : .plain()
+                } else {
+                    config = button.isSelected ? .gray() : .plain()
+                }
+                config.image = image
+                config.contentInsets = .zero
+                config.baseForegroundColor = active ? .label : .secondaryLabel
+                button.configuration = config
+            }
             button.tag = index
-            button.accessibilityLabel = compose ? "新建会话" : title
+            button.accessibilityLabel = compose ? "新建会话" : items[index].title
             button.accessibilityIdentifier = "portrait-tab-\(index)"
             button.addTarget(self, action: #selector(tapped), for: .touchUpInside)
             column.addSubview(button)
@@ -71,25 +74,15 @@ final class PortraitTabRail: UIView {
             for (i, button) in buttons.enumerated() {
                 button.frame = CGRect(x: 6, y: max(44, safeAreaInsets.top) + 8 + CGFloat(i) * 68, width: 60, height: 60)
             }
-            select(selectedIndex, animated: false)
+            select(selectedIndex)
         }
         if changed { onChange?(show) }
     }
 
-    func select(_ index: Int, animated: Bool) {
-        let move = visible && animated && selectedIndex != index
+    func select(_ index: Int) {
         selectedIndex = index
-        for button in buttons {
-            let selected = button.tag == index
-            button.alpha = selected || button.tag == 3 ? 1 : 0.62
-            if selected { button.accessibilityTraits.insert(.selected) }
-            else { button.accessibilityTraits.remove(.selected) }
-            if selected && selection.frame != button.frame {
-                let update = { self.selection.frame = button.frame }
-                if move {
-                    UIView.animate(withDuration: 0.26, delay: 0, options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction], animations: update)
-                } else { update() }
-            }
+        for button in buttons where button.isSelected != (button.tag == index) {
+            button.isSelected = button.tag == index
         }
     }
 
