@@ -32,6 +32,12 @@ def release_files(base, payload=b"archive"):
     name = f"Shioji-1.2.3-darwin-arm64-{digest}.tar.gz"
     (base / name).write_bytes(payload)
     (base / "update-darwin-arm64.json").write_text(json.dumps({"version": "1.2.3", "url": f"https://github.com/test/repo/releases/download/v1.2.3/{name}", "size": len(payload), "signature": "test-signature"}))
+    engine = payload + b"-chromium"
+    alternate = f"Shioji-Chromium-156.0.8078.149-darwin-arm64-{hashlib.sha256(engine).hexdigest()}.tar.gz"
+    (base / alternate).write_bytes(engine)
+    (base / "update-chromium-darwin-arm64.json").write_text(json.dumps({
+        "api": 1, "version": "156.0.8078.149", "signature2": "sig", "size": len(engine),
+        "url": f"https://github.com/test/repo/releases/download/v1.2.3/{alternate}"}))
     return name
 
 
@@ -64,6 +70,7 @@ class AppUpdatePublicationTests(unittest.TestCase):
                     self.assertIn(str(base / archive), uploads[0])
                     self.assertNotIn(str(base / "update-darwin-arm64.json"), uploads[0])
                     self.assertIn(str(base / "update-darwin-arm64.json"), uploads[-1])
+                    self.assertIn(str(base / "update-chromium-darwin-arm64.json"), uploads[-1])
 
     def test_invalid_android_asset_prevents_all_uploads(self):
         for problem in ("missing", "tampered", "wrong signer"):

@@ -33,17 +33,18 @@ const (
 )
 
 type manifest struct {
+	API        int    `json:"api,omitempty"`
 	Version    string `json:"version"`
 	Notes      string `json:"notes,omitempty"`
 	Date       string `json:"date"`
 	URL        string `json:"url"`
 	Size       int64  `json:"size"`
-	Signature  string `json:"signature"`
+	Signature  string `json:"signature,omitempty"`
 	Signature2 string `json:"signature2"`
 }
 
-func updateFileStatement(version string, digest []byte) []byte {
-	return fmt.Appendf(nil, "mygo-update-file-2\napp %s\nkind archive\ntarget %s\nversion %s\nfrom \nsha256 %x\n", appIdentifier, updateTarget, version, digest)
+func updateFileStatement(kind, version string, digest []byte) []byte {
+	return fmt.Appendf(nil, "mygo-update-file-2\napp %s\nkind %s\ntarget %s\nversion %s\nfrom \nsha256 %x\n", appIdentifier, kind, updateTarget, version, digest)
 }
 
 func main() {
@@ -172,7 +173,17 @@ func publish(app, version, base, notes, out, public string) error {
 	if err != nil {
 		return err
 	}
-	if filepath.Base(app) != "Shioji.app" || out == "" {
+	engine := filepath.Base(app) == "Shioji Engine.app"
+	kind, prefix, feed := "archive", "Shioji-", "update-darwin-arm64.json"
+	if engine {
+		raw, err := os.ReadFile(filepath.Join(app, "Contents", "Resources", "chromium.version"))
+		version = strings.TrimSpace(string(raw))
+		if err != nil || !regexp.MustCompile(`^[0-9]+(?:\.[0-9]+){3}$`).MatchString(version) {
+			return errors.New("invalid Chromium version")
+		}
+		kind, prefix, feed = "component-chromium-v1", "Shioji-Chromium-", "update-chromium-darwin-arm64.json"
+	}
+	if (!engine && filepath.Base(app) != "Shioji.app") || out == "" {
 		return errors.New("package requires Shioji.app and --out")
 	}
 	if st, err := os.Lstat(app); err != nil || !st.IsDir() {
@@ -201,7 +212,7 @@ func publish(app, version, base, notes, out, public string) error {
 	}
 	// Keep every advertised archive immutable, including workflow reruns.
 	digest := h.Sum(nil)
-	name := fmt.Sprintf("Shioji-%s-darwin-arm64-%x.tar.gz", version, digest)
+	name := fmt.Sprintf("%s%s-darwin-arm64-%x.tar.gz", prefix, version, digest)
 	m := manifest{
 		Version:    version,
 		Notes:      notes,
@@ -209,7 +220,11 @@ func publish(app, version, base, notes, out, public string) error {
 		URL:        strings.TrimRight(base, "/") + "/" + name,
 		Size:       st.Size(),
 		Signature:  base64.StdEncoding.EncodeToString(ed25519.Sign(key, digest)),
-		Signature2: base64.StdEncoding.EncodeToString(ed25519.Sign(key, updateFileStatement(version, digest))),
+		Signature2: base64.StdEncoding.EncodeToString(ed25519.Sign(key, updateFileStatement(kind, version, digest))),
+	}
+	if engine {
+		m.API = 1
+		m.Signature = ""
 	}
 	if err := os.Rename(f.Name(), filepath.Join(out, name)); err != nil {
 		return err
@@ -218,7 +233,7 @@ func publish(app, version, base, notes, out, public string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(out, "update-darwin-arm64.json"), append(data, '\n'), 0644)
+	return os.WriteFile(filepath.Join(out, feed), append(data, '\n'), 0644)
 }
 
 func writeArchive(w io.Writer, app string) error {

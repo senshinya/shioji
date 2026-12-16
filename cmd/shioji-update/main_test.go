@@ -102,7 +102,7 @@ func TestPublishedArchiveHasMyGoCompatibleSignatureAndBundleLayout(t *testing.T)
 	signature, _ := base64.StdEncoding.DecodeString(m.Signature)
 	signature2, _ := base64.StdEncoding.DecodeString(m.Signature2)
 	public, _ := base64.StdEncoding.DecodeString(string(pub))
-	if !ed25519.Verify(public, digest[:], signature) || !ed25519.Verify(public, updateFileStatement("1.2.3", digest[:]), signature2) || m.Size != int64(len(archive)) || m.Version != "1.2.3" || m.Notes != "Release notes" || m.URL != "https://github.com/senshinya/shioji/releases/download/v1.2.3/Shioji-1.2.3-darwin-arm64-"+hex.EncodeToString(digest[:])+".tar.gz" {
+	if !ed25519.Verify(public, digest[:], signature) || !ed25519.Verify(public, updateFileStatement("archive", "1.2.3", digest[:]), signature2) || m.Size != int64(len(archive)) || m.Version != "1.2.3" || m.Notes != "Release notes" || m.URL != "https://github.com/senshinya/shioji/releases/download/v1.2.3/Shioji-1.2.3-darwin-arm64-"+hex.EncodeToString(digest[:])+".tar.gz" {
 		t.Fatal("invalid update manifest", m)
 	}
 	f, _ := os.Open(filepath.Join(out, filepath.Base(asset.Path)))
@@ -145,5 +145,41 @@ func TestPublishedArchiveHasMyGoCompatibleSignatureAndBundleLayout(t *testing.T)
 	}
 	if err := publish(app, "1.2.3", "http://example.com", "", out, string(pub)); err == nil {
 		t.Fatal("insecure update URL accepted")
+	}
+}
+
+func TestStandaloneEngineHasSeparateSignatureAndVersion(t *testing.T) {
+	dir := t.TempDir()
+	if err := keygen(dir); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "update.key"))
+	pub, _ := os.ReadFile(filepath.Join(dir, "update.pub"))
+	key, _ := base64.StdEncoding.DecodeString(string(pub))
+	t.Setenv("SHIOJI_UPDATE_PRIVATE_KEY", string(raw))
+	app := filepath.Join(dir, "Shioji Engine.app")
+	resources := filepath.Join(app, "Contents", "Resources")
+	os.MkdirAll(resources, 0755)
+	const version = "156.0.8078.149"
+	os.WriteFile(filepath.Join(resources, "chromium.version"), []byte(version), 0644)
+	if err := publish(app, "1.2.3", "https://example.com/updates", "", dir, string(pub)); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, "update-chromium-darwin-arm64.json"))
+	var m manifest
+	if json.Unmarshal(data, &m) != nil || m.Version != version || m.API != 1 || m.Signature != "" {
+		t.Fatal(m)
+	}
+	archive, err := os.ReadFile(filepath.Join(dir, filepath.Base(m.URL)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, _ := base64.StdEncoding.DecodeString(m.Signature2)
+	digest := sha256.Sum256(archive)
+	if !ed25519.Verify(key, updateFileStatement("component-chromium-v1", version, digest[:]), sig) || ed25519.Verify(key, updateFileStatement("archive", version, digest[:]), sig) {
+		t.Fatal("engine signature domain")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "update-darwin-arm64.json")); !os.IsNotExist(err) {
+		t.Fatal("wrote GUI feed")
 	}
 }

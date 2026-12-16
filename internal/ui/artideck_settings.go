@@ -389,6 +389,7 @@ func (v *View) deviceArtideck(t *n.Theme, key string, state *app.DeviceState) {
 	c := n.Current()
 	ad := v.ensureArtideckFullStatusLoaded(key)
 	n.Column().Key("device-artideck:"+key).Style(s.Width(s.Fill), s.Gap(0)).Label("设备 Artideck 设置").Children(func() {
+		v.artideckEngineRow(key)
 		n.Dynamic(func() {
 			ad.signal().Get()
 			if ad.error != "" {

@@ -28,6 +28,7 @@ import (
 	n "github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
+	"shioji/internal/chromium"
 	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/portforward"
@@ -59,6 +60,7 @@ type artideckStageUI struct {
 	error          string
 	showingList    bool
 	openSeq        uint64
+	chromium       *chromium.Board
 	webView        *mygo.WebView
 	webViewScope   string
 	webViewSession *mygo.Session
@@ -770,7 +772,7 @@ func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatc
 }
 
 func (v *View) scheduleArtideckSnapshot(stage *artideckStageUI, dark bool) {
-	if stage == nil || stage.webView == nil || stage.path == "" {
+	if stage == nil || (stage.webView == nil && stage.chromium == nil) || stage.path == "" {
 		return
 	}
 	stage.cancelPendingSnapshot()
@@ -778,7 +780,12 @@ func (v *View) scheduleArtideckSnapshot(stage *artideckStageUI, dark bool) {
 	snapCtx, snapCancel := context.WithCancel(context.Background())
 	stage.snapCancel = snapCancel
 
-	wv := stage.webView
+	var capture func() ([]byte, error)
+	if stage.chromium != nil {
+		capture = stage.chromium.CapturePage
+	} else {
+		capture = stage.webView.CapturePage
+	}
 	connKey := stage.connKey
 	wsID := stage.workspaceID
 	sessID := stage.sessionID
@@ -796,7 +803,7 @@ func (v *View) scheduleArtideckSnapshot(stage *artideckStageUI, dark bool) {
 	diskPath := v.artideckSnapshotFile(snapKey)
 
 	go func() {
-		dst := conversationui.CaptureArtideckPreview(snapCtx, wv.CapturePage)
+		dst := conversationui.CaptureArtideckPreview(snapCtx, capture)
 		if dst == nil {
 			return
 		}
@@ -1347,11 +1354,50 @@ func (v *View) syncArtideckWebView(t *n.Theme, stage *artideckStageUI) {
 	}
 	desiredScope := stage.connKey + "|" + modeBucket + "|" + origin
 
-	// Never reuse a WKWebView across devices, trust domains, or proxy origins.
-	if stage.webView != nil && stage.webViewScope != desiredScope {
-		v.closeArtideckWebView()
+	// Never reuse a browser across devices, trust domains, or proxy origins.
+	if (stage.chromium != nil || stage.webView != nil) && stage.webViewScope != desiredScope {
+		v.splitRoot().closeArtideckWebView()
 	}
 
+	if stage.webView == nil && chromium.Available() && !v.engineState().fallback {
+		changed := stage.chromium == nil || stage.loadedURL != stage.proxyURL || stage.appliedDark != t.Dark
+		if stage.chromium == nil {
+			stage.chromium = chromium.New(stage.proxyURL, t.Dark)
+			root := v.splitRoot()
+			if board := stage.chromium; board != nil {
+				board.OnFailure(func() {
+					if stage.chromium != board {
+						return
+					}
+					root.closeArtideckWebView()
+					st := root.engineState()
+					st.fallback = true
+					st.bump()
+					root.bumpArtideck()
+				})
+				stage.webViewScope = desiredScope
+				stage.loadedURL = stage.proxyURL
+				stage.appliedDark = t.Dark
+			} else {
+				st := root.engineState()
+				st.fallback = true
+				st.bump()
+			}
+		} else if stage.loadedURL != stage.proxyURL {
+			stage.chromium.Load(stage.proxyURL)
+			stage.loadedURL = stage.proxyURL
+		}
+		if stage.chromium != nil {
+			if t.Dark != stage.appliedDark {
+				stage.chromium.Theme(t.Dark)
+				stage.appliedDark = t.Dark
+			}
+			if changed {
+				v.scheduleArtideckSnapshot(stage, t.Dark)
+			}
+			return
+		}
+	}
 	needsSnap := false
 	if stage.webView == nil {
 		session := mygo.NewEphemeralSession()
@@ -1434,10 +1480,13 @@ func (v *View) closeArtideckWebView() {
 		return
 	}
 	v.artideckStage.cancelPendingSnapshot()
-	if v.artideckStage.webView == nil {
-		return
+	if v.artideckStage.chromium != nil {
+		v.artideckStage.chromium.Close()
+		v.artideckStage.chromium = nil
 	}
-	v.artideckStage.webView.Destroy()
+	if v.artideckStage.webView != nil {
+		v.artideckStage.webView.Destroy()
+	}
 	v.artideckStage.webView = nil
 	v.artideckStage.webViewScope = ""
 	v.artideckStage.webViewSession = nil
@@ -1501,6 +1550,11 @@ func (v *View) artideckInspectorBody(t *n.Theme, sessionID string) {
 						n.Text(stage.title).Style(s.FontSize(12), s.FontWeight(500), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1)).TooltipTruncated()
 						if stage.proxyURL != "" {
 							iconButton(refreshIcon, "刷新当前视图").Key("artideck-reload").OnClick(func() {
+								if stage.chromium != nil {
+									stage.chromium.Reload()
+									v.scheduleArtideckSnapshot(stage, t.Dark)
+									return
+								}
 								if stage.webView != nil {
 									stage.pageLoaded = false
 									stage.themeApplied = false
@@ -1551,6 +1605,7 @@ func (v *View) openDeviceArtideckSettings(key string) {
 }
 
 type artideckStageContentKey struct {
+	fallback bool
 	errText  string
 	loading  bool
 	proxyURL string
@@ -1564,6 +1619,7 @@ func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
 	n.DynamicOn(func() artideckStageContentKey {
 		root.signals().artideckRev.Get()
 		return artideckStageContentKey{
+			fallback: root.engineState().fallback,
 			errText:  stage.error,
 			loading:  stage.loading,
 			proxyURL: stage.proxyURL,
@@ -1600,6 +1656,10 @@ func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
 		var stageHost n.Element
 		stageHost = n.Column().Key("artideck-stage-surface").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0))
 		stageHost.Children(func() {
+			if stage.chromium != nil {
+				n.NativeView(stage.chromium).Key("artideck-chromium").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0))
+				return
+			}
 			if stage.webView != nil {
 				n.WebView(stage.webView).Key("artideck-webview").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0))
 				return

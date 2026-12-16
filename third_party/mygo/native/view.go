@@ -35,3 +35,7 @@ func viewGone(view uintptr) {
 		f()
 	}
 }
+
+// DetachView lets the windows release a manually hosted view before its
+// owner closes it. Like Object.Close for a generated view, run on main.
+func DetachView(view uintptr) { viewGone(view) }

@@ -14,6 +14,7 @@ import (
 	"shioji/internal/app"
 	"shioji/internal/appupdate"
 	"shioji/internal/background"
+	"shioji/internal/chromium"
 	"shioji/internal/diagram"
 	"shioji/internal/permissionflow"
 	"shioji/internal/runtimehost"
@@ -85,6 +86,8 @@ func run() error {
 		defer close(controllerDone)
 		controller.Run(ctx)
 	}()
+	stopRenderer := chromium.Start(appupdate.TeamID)
+	defer stopRenderer()
 	mygo.App.SetName("Shioji")
 	presentation.PreloadTerminalLibrary()
 	appupdate.Configure(func(session updater.Session) { presentation.OpenAppUpdate(model, session) })

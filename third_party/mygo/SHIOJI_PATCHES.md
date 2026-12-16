@@ -394,3 +394,8 @@ following 1.0-specific adjustments are carried:
   window's coordinates.
 - The release APK build fails on ELF LOAD or stored-library alignment errors.
   Regenerate protocol files from internal/mobile/wire with go run ./gen.
+
+For Artideck, native.DetachView releases a manually hosted NSView on
+close. DownloadComponent reuses the update transport, signature checks
+and rooted archive extraction for a separate runtime. Its signature
+kind is distinct from GUI updates and it never stages an app replacement.

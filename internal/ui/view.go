@@ -48,6 +48,7 @@ type View struct {
 	devicePower                      map[string]*devicePowerUI
 	artideckDevices                  map[string]*artideckDeviceState
 	artideckStage                    *artideckStageUI
+	artideckEngine                   *artideckEngineUI
 	artideckLibrary                  *artideckLibraryUI
 	backgroundChanges                map[string]backgroundChange
 	feedback                         *conversationFeedback

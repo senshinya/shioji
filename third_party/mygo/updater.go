@@ -1189,3 +1189,42 @@ func (p *progressReader) Read(b []byte) (int, error) {
 	}
 	return n, err
 }
+
+// ComponentUpdatesEnabled is independent of write access to the GUI bundle.
+func ComponentUpdatesEnabled() bool {
+	return !IsDev() && packageUpdateKey != "" && packageIdentifier != ""
+}
+
+// ComponentFeed uses the same HTTPS transport and redirect policy as Check.
+func ComponentFeed(ctx context.Context, url string) (io.ReadCloser, error) {
+	return httpGet(ctx, url)
+}
+
+// DownloadComponent verifies a separately signed component in an empty
+// private work directory. The caller checks the unpacked platform identity.
+func DownloadComponent(ctx context.Context, kind, version, url, signature string, size int64, work string, progress func(int64, int64)) error {
+	if !ComponentUpdatesEnabled() {
+		return ErrUpdatesDisabled
+	}
+	if size <= 0 || size > update.MaxArchiveSize {
+		return errors.New("invalid component size")
+	}
+	pub, err := update.ParsePublicKey(packageUpdateKey)
+	if err != nil {
+		return err
+	}
+	file := update.File{App: packageIdentifier, Kind: "component-" + kind, Target: updateTarget(), Version: version}
+	archive := filepath.Join(work, "component.tar.gz")
+	if err := download(ctx, httpGet, url, size, file, signature, nil, pub, archive, progress); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f, err := os.Open(archive)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return update.ExtractArchive(f, filepath.Join(work, "unpacked"))
+}

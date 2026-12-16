@@ -158,6 +158,7 @@ jobs:
             build/release/*-darwin-arm64-*.tar.gz
             build/release/shioji-worker-linux-*
             build/release/update-darwin-arm64.json
+            build/release/update-chromium-darwin-arm64.json
           if-no-files-found: error
           retention-days: 7
           compression-level: 0

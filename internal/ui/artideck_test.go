@@ -19,6 +19,7 @@ import (
 
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
+	"shioji/internal/appupdate"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 )
@@ -1940,5 +1941,58 @@ func TestArtideckStreamingPrefetchesMetadataBeforeCardPromotes(t *testing.T) {
 	previewQuery, ok := previewJob.Input.(protocol.ArtideckCardQuery)
 	if !ok || previewQuery.Path != "/artboard/PRE1" || !previewQuery.IncludePreview {
 		t.Fatalf("expected async preview fetch after promoted card mounts, got %+v", previewJob.Input)
+	}
+}
+
+func TestArtideckLocalEngineStates(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		m := deviceUIModel()
+		m.DeviceStates["local"].WorkerMinor = protocol.ArtideckMinor
+		v := New(m, app.NewController(""), "")
+		v.devices = true
+		v.selectedDevice = "local"
+		v.deviceTab = "artideck"
+		ad := v.artideckDeviceFor("local")
+		ad.epoch = m.DeviceStates["local"].ConnectionEpoch
+		ad.fullLoaded = true
+		ad.loaded = true
+		ad.status = protocol.ArtideckStatus{Installed: true, CLIVersion: "1.156.0", HubRunning: true, HubPort: 27319, AgentBrowser: true}
+		state := v.engineState()
+		ui := n.NewTester(v.View, 1140, 760)
+		ui.SetDark(dark)
+		ui.SetScale(2)
+		v.Sync()
+		ui.Advance(time.Second)
+		capture := func(name string, labels ...string) {
+			t.Helper()
+			state.bump()
+			ui.Frame()
+			ui.Advance(time.Second)
+			for _, label := range labels {
+				if !ui.HasText(label) {
+					t.Fatalf("missing %s: %v", label, ui.Texts())
+				}
+			}
+			if dir := os.Getenv("SHIOJI_CAPTURE_VERIFY_DIR"); dir != "" {
+				mode := "light"
+				if dark {
+					mode = "dark"
+				}
+				saveVerifyPNG(t, dir, "engine-"+name+"-"+mode+".png", ui)
+			}
+		}
+		capture("standard", "系统 WebView", "安装 Chromium")
+		state.version = "156.0.8078.149"
+		capture("installed", "Chromium 156.0.8078.149", "卸载")
+		state.fallback = true
+		capture("fallback", "Chromium 不可用，正在使用系统 WebView。", "卸载")
+		state.fallback = false
+		state.available = &appupdate.EngineUpdate{Version: "157.0.8100.1"}
+		capture("upgrade", "更新", "卸载")
+		state.progress = "下载中 65%"
+		capture("download", "下载中 65%", "取消")
+		state.progress = ""
+		state.pending = true
+		capture("restart", "重启后生效", "重启 Shioji")
 	}
 }

@@ -216,8 +216,16 @@ GitHub 仓库：`senshinya/shioji`，本地 remote 为 `upstream`。`origin` 保
 - `.github/workflows/release.yml` 在 GitHub Release **published** 时触发。只推 tag 不触发生产发布。手动触发会构建所选 commit 的版本，上传到该次 Actions 的临时构建附件；不创建或修改 GitHub Release。需要补建时，在最新工作流中将 `rebuild_tag` 设为已发布的原标签。工作流会核对该提交的主分支 CI，使用标签源码和原发布说明生成临时附件。下载并验证附件后，使用 `scripts/publish-app-update.py` 按原顺序上传。保留已有标签和已发布的二进制文件。
 - CI 按提交保存 Go 编译／测试缓存，并复用相同源码和 Xcode 版本的 Swift 权限桥缓存。正式 Release 要求发布提交在 `main` 上的最新 CI 成功，并重新进行源码校验、构建、签名、公证和打包。全量 Go 测试在发布前本机运行。
 - Tag 必须与 `VERSION` 对应。生产构建强制要求 Developer ID Application 签名、hardened runtime、Apple 接受公证以及 stapled tickets；没有降级到 ad-hoc / 未公证包的路径。
-- 先公证并 staple App，再生成全量自动更新归档，然后生成、公证并 staple DMG。正式版本将 DMG、签名的 Android APK、两份 SHA-256 校验文件与 `Shioji-<版本>-darwin-arm64-<SHA256>.tar.gz` 上传到原 Release，全部成功后最后上传 `update-darwin-arm64.json`。归档按内容摘要命名，同一 Release 重跑也保留旧清单对应的归档。不创建额外 Release。预发行仅上传 DMG、签名 APK 和各自的校验文件，不向正式客户端发布更新清单。
+- 先公证并 staple App，再生成全量自动更新归档，然后生成、公证并 staple DMG。正式版本将 DMG、签名的 Android APK、两份 SHA-256 校验文件与 `Shioji-<版本>-darwin-arm64-<SHA256>.tar.gz` 上传到原 Release，两个 macOS 归档都上传成功后，再上传 `update-darwin-arm64.json` 和 `update-chromium-darwin-arm64.json`。归档按内容摘要命名，同一 Release 重跑也保留旧清单对应的归档。不创建额外 Release。预发行仅上传 DMG、签名 APK 和各自的校验文件，不向正式客户端发布更新清单。
 - 正式打包检查 worker 的传递源码依赖与模块文件。输入沿用时，从 GitHub Release 复用同一 Go 版本构建的原始已签名 worker，以保留 BuildID。打包会核对归档摘要、Developer ID 和构建元数据，再将同一份 worker 放入两个 bundle，由 `cmp` 核验。
+
+### macOS Artideck 可选 Chromium
+
+DMG 和 Shioji 自动更新包使用系统 WebView。正式版在「设备 → Artideck」管理当前 Mac 的画板引擎。安装和更新只下载独立的 `Shioji Engine.app`，卸载只移除本地选择。下次启动时加载所选引擎并回收未使用的旧版本。引擎存放在 `~/Library/Application Support/Shioji/Chromium/v1`，不会写入 Shioji.app。后台检查遵循应用自动检查偏好，用户确认后才下载。
+
+- `packaging/build-chromium-release.sh` 用固定 SHA-256 的 macOS arm64 CEF SDK 构建独立引擎和沙箱 helper，附带许可与致谢。引擎单独签名、公证并 staple，使用 `component-chromium-v1` 签名域和四段 Chromium 版本。应用校验归档签名、开发者团队、组件标识与包内版本。引擎进程通过私有套接字接收事件，使用匿名共享内存把画面交给原生侧栏。
+- 只更新 Chromium 时，更新 `scripts/bundle-chromium.py` 的 SDK 版本和摘要，保持仓库根目录的 `VERSION` 与当前正式标签一致。在正式签名环境运行 `bash packaging/build-chromium-release.sh <空输出目录>`。核对 Apple 签名、公证票据、归档摘要、清单大小与组件签名。先向当前正式 Release 添加新摘要归档，再替换 `update-chromium-darwin-arm64.json`，保留旧归档、应用清单和 DMG。后续正式版需携带该版本或更高版本的引擎归档。
+- 本地验证执行 `python3 scripts/bundle-chromium.py "out/Shioji Engine.app" -`。运行开发包时用 `SHIOJI_CHROMIUM_DEV_BUNDLE` 指定该包绝对路径。正式版忽略此变量。检查画板首屏、中键平移、⌘＋滚轮缩放、主题、刷新和预览，区分画板空白区域与播放中的交互内容。
 
 ## 首次配置 GitHub：只需在这台 Mac 的终端执行
 

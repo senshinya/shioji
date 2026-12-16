@@ -67,6 +67,8 @@ fi
 env -u GOROOT go run ./cmd/shioji-update package --app "$app" --version "$version" --out "$out" \
   --base-url "https://github.com/senshinya/shioji/releases/download/v$version" \
   --public-key "$SHIOJI_UPDATE_PUBLIC_KEY" "${update_options[@]}"
+# The optional engine is a separate release asset.
+bash packaging/build-chromium-release.sh "$out"
 stage=$(mktemp -d "$out/dmg-stage.XXXXXX")
 trap 'rm -rf "$stage" "$worker_stage"' EXIT
 ditto "$app" "$stage/Shioji.app"
