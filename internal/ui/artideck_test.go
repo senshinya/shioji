@@ -1944,6 +1944,35 @@ func TestArtideckStreamingPrefetchesMetadataBeforeCardPromotes(t *testing.T) {
 	}
 }
 
+func TestArtideckRemoteDeviceExcludesControllerEngine(t *testing.T) {
+	m := deviceUIModel()
+	m.DeviceStates["air"].WorkerMinor = protocol.ArtideckMinor
+	v := New(m, app.NewController(""), "")
+	v.devices = true
+	v.deviceSelected = "air"
+	v.deviceTab = "artideck"
+	ad := v.artideckDeviceFor("air")
+	ad.epoch = m.DeviceStates["air"].ConnectionEpoch
+	ad.loaded, ad.fullLoaded = true, true
+	ad.status = protocol.ArtideckStatus{Installed: true, CLIVersion: "1.156.0", HubRunning: true, HubPort: 27319}
+	v.engineState().version = "156.0.8078.149"
+
+	ui := n.NewTester(v.View, 1140, 760)
+	ui.SetDark(true)
+	ui.SetScale(2)
+	v.Sync()
+	ui.Advance(time.Second)
+	if dir := os.Getenv("SHIOJI_CAPTURE_VERIFY_DIR"); dir != "" {
+		saveVerifyPNG(t, dir, "artideck-remote.png", ui)
+	}
+	if !ui.HasText("v1.156.0") || !ui.HasText("运行中") || !ui.HasText("检查更新") {
+		t.Fatalf("missing remote CLI or Hub controls: %v", ui.Texts())
+	}
+	if ui.HasText("Chromium 156.0.8078.149") || ui.HasText("卸载") {
+		t.Fatalf("remote device shows controller engine: %v", ui.Texts())
+	}
+}
+
 func TestArtideckLocalEngineStates(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		m := deviceUIModel()

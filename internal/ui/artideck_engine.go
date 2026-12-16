@@ -137,16 +137,12 @@ func (v *View) changeEngine(action string) {
 	}()
 }
 
-func (v *View) artideckEngineRow(key string) {
+func (v *View) artideckEngineRow() {
 	root := v.splitRoot()
 	st := root.engineState()
 	n.Dynamic(func() {
 		st.rev.Get()
-		label := "画板渲染引擎"
-		if key != "" && key != "local" {
-			label = "本机画板引擎"
-		}
-		deviceConfigRow(label, func() {
+		deviceConfigRow("画板渲染引擎", func() {
 			n.Row().Key("artideck-engine").Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
 				text := func(label string) {
 					n.Text(label).Style(s.FontSize(configurationValueSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
