@@ -196,6 +196,48 @@ final class ShiojiMobileUITests: XCTestCase {
         ])
     }
 
+    func testDeviceAppearanceRequiresConfirmation() {
+        let app = launch("--preview-board-device-detail")
+        let edit = app.buttons["编辑设备"].firstMatch
+        let name = app.textFields["设备显示名称"].firstMatch
+        let icon = app.buttons["设备图标"].firstMatch
+        let cancel = app.buttons["取消"].firstMatch
+        let confirm = app.buttons["确认"].firstMatch
+        func openEditor() {
+            XCTAssertTrue(edit.waitForExistence(timeout: 8))
+            edit.tap()
+            XCTAssertTrue(name.waitForExistence(timeout: 5))
+            XCTAssertTrue(cancel.isHittable && confirm.isHittable)
+            XCTAssertGreaterThanOrEqual(cancel.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(confirm.frame.height, 44)
+            XCTAssertLessThanOrEqual(cancel.frame.maxX, confirm.frame.minX)
+        }
+        func change(_ alias: String) {
+            name.tap()
+            app.typeText(alias + "\n")
+            XCTAssertTrue(confirm.isHittable)
+            icon.tap()
+            let laptop = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "笔记本")).firstMatch
+            XCTAssertTrue(laptop.waitForExistence(timeout: 5))
+            laptop.tap()
+            XCTAssertEqual(icon.value as? String, "笔记本")
+        }
+        openEditor()
+        change("Discard")
+        cancel.tap()
+        openEditor()
+        XCTAssertFalse((name.value as? String ?? "").contains("Discard"))
+        XCTAssertEqual(icon.value as? String, "自动")
+        change("MacBook Pro")
+        capture("iOS device appearance draft", app: app)
+        confirm.tap()
+        XCTAssertTrue(app.navigationBars["MacBook Pro"].firstMatch.waitForExistence(timeout: 6))
+        openEditor()
+        XCTAssertEqual(name.value as? String, "MacBook Pro")
+        XCTAssertEqual(icon.value as? String, "笔记本")
+        capture("iOS device appearance confirmed", app: app)
+    }
+
     func testConnectedDeviceAppearanceFollowsTheDeviceAndPersists() throws {
         guard ProcessInfo.processInfo.environment["SHIOJI_DEVICE_APPEARANCE_FIXTURE"] == "1" else {
             throw XCTSkip("Requires two enrolled Workers")
@@ -239,7 +281,7 @@ final class ShiojiMobileUITests: XCTestCase {
         server.tap()
         XCTAssertEqual(icon.value as? String, "服务器")
         capture("Device appearance uses the shared native form", app: app)
-        app.buttons["保存设备外观"].firstMatch.tap()
+        app.buttons["确认"].firstMatch.tap()
         let renamed = app.navigationBars[alias].firstMatch
         XCTAssertTrue(renamed.waitForExistence(timeout: 6), app.debugDescription)
         XCTAssertTrue(app.staticTexts[host].firstMatch.exists)

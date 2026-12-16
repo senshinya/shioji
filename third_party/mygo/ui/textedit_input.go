@@ -282,8 +282,10 @@ func (ed *textEdit) compose(s string, caret int, replace bool, from, to int) {
 }
 
 func (ed *textEdit) blur() {
-	// The composition goes, and with it its step of the history: what
-	// is typed next is a step of its own.
+	if ed.commitOnBlur {
+		ed.commitComposition()
+	}
+	// What is typed next is a step of its own.
 	ed.tx, ed.txStep = false, false
 	if ed.composing != "" {
 		ed.setComposing("")

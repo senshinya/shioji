@@ -243,6 +243,13 @@ func (t *TextInputElement) ReplaceText(start, end int, s string) *TextInputEleme
 // ends.
 func (t *TextInputElement) Composing() bool { return t.ed.isComposing() }
 
+// CommitOnBlur keeps the visible composition in the field's value when
+// focus moves away, including a word still underlined by a mobile keyboard.
+func (t *TextInputElement) CommitOnBlur() *TextInputElement {
+	t.ed.commitOnBlur = true
+	return t
+}
+
 // isComposing reports whether an input method composes, tracked.
 func (ed *textEdit) isComposing() bool {
 	readChanges(&ed.composeSig)

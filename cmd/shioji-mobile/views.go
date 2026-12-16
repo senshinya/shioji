@@ -3214,7 +3214,8 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 		if !keyboard && explicitDismissal {
 			root.composerKeyboardDismissed = 0
 		}
-		if dismissed {
+		// Android ends editing through the IME event, without UIKit motion.
+		if dismissed || (runtime.GOOS == "android" && !keyboard) {
 			editor.keyboardVisible = false
 		}
 		// The hardware keyboard's shortcut bar changes the bottom inset

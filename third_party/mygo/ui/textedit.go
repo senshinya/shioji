@@ -79,7 +79,8 @@ type textEdit struct {
 	composeSel TextInputRange
 	// composeSig tells those reading Composing that composing started
 	// or ended.
-	composeSig changeSig
+	composeSig   changeSig
+	commitOnBlur bool
 	// imeBase is the start of the paragraph input methods last read.
 	imeBase int
 

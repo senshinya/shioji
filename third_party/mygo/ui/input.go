@@ -481,6 +481,17 @@ func (e *engine) event(ev platform.SurfaceEvent) bool {
 		e.textEvent(ev)
 	case platform.TextComposition:
 		return e.compositionEvent(ev)
+	case platform.TextInputDismissed:
+		// Keep the last marked word even when the IME hides without
+		// sending finishComposingText. Leave any newer focus alone.
+		if id := e.textInput; id != 0 && id == e.focused {
+			if client := e.sentInput.Client; client != nil {
+				client.UnmarkText()
+			}
+			if id == e.focused {
+				e.setFocus(0, false)
+			}
+		}
 	case platform.SurfaceShown:
 		if e.held {
 			// What moves goes on from where the time puts it.

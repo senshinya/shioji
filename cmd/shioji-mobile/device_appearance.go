@@ -102,7 +102,7 @@ func (a *mobileApp) openDeviceAppearance(parent *mygo.Window, deviceID string) {
 	w = a.page("编辑设备", func() {
 		mobilePageBody(func() {
 			formRow("显示名称", func() {
-				input = formInput("设备显示名称", deviceHost(entry.Endpoint), nameSig).OnSubmit(save)
+				input = formInput("设备显示名称", deviceHost(entry.Endpoint), nameSig).CommitOnBlur()
 			}).Key("device-appearance-name")
 			formRow("设备图标", func() {
 				ui.Dynamic(func() {
@@ -122,9 +122,13 @@ func (a *mobileApp) openDeviceAppearance(parent *mygo.Window, deviceID string) {
 			ui.Show(func() bool { return messageSig.Get() != "" }, func() {
 				labelDyn(messageSig.Get, captionTextSize, mobilePalette.warning).Role(ui.RoleStatus).Style(s.Padding(6, 0, 0))
 			})
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(10), s.Padding(16, 0, 0)).Children(func() {
+				secondaryAction("取消", w.Pop).Style(s.MinWidth(80)).Key("device-appearance-cancel")
+				primaryAction("确认", save).Style(s.MinWidth(80)).Key("device-appearance-confirm")
+			})
 		})
 	})
-	a.pushWithCommit(parent, w, "保存设备外观", save)
+	a.pushNative(parent, w)
 }
 
 func (a *mobileApp) saveDeviceAppearance(deviceID, name string, icon app.DeviceIcon) error {

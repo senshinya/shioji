@@ -86,6 +86,11 @@ func TestAndroidComposerContinuesExpandingPastKeyboardThreshold(t *testing.T) {
 	if first < compact || first >= expanded || expanded < compact+50 {
 		t.Fatalf("composer jumped across IME threshold: %g -> %g -> %g", compact, first, expanded)
 	}
+	tester.SetInsets(40, 0, 24, 0)
+	tester.Advance(time.Second)
+	if draft.keyboardVisible {
+		t.Fatal("composer still reports a software keyboard after the IME is hidden")
+	}
 }
 
 func TestAndroidConversationSwitchDoesNotRefocusComposer(t *testing.T) {

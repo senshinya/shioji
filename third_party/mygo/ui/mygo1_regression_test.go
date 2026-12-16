@@ -4,8 +4,62 @@ import (
 	"math"
 	"testing"
 
+	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
+
+func TestDismissKeyboardEndsEditing(t *testing.T) {
+	value := NewSignal("")
+	tt := NewTester(func() {
+		TextInput(value).Label("draft")
+	}, 300, 100)
+	defer tt.Close()
+	if err := tt.Focus("draft"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Compose("Pro", 3)
+	tt.e.event(platform.SurfaceEvent{Kind: platform.TextInputDismissed})
+	tt.Frame()
+	if tt.Focused("draft") || tt.TextInputState().Active || value.Peek() != "Pro" {
+		t.Fatalf("dismissed keyboard left focus=%v, text=%q", tt.Focused("draft"), value.Peek())
+	}
+	if err := tt.Click("draft"); err != nil || !tt.TextInputState().Active {
+		t.Fatalf("tapping after dismissal should reactivate input: %v", err)
+	}
+}
+
+func TestTextInputCommitOnBlur(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		value := NewSignal("MacBook ")
+		tt := NewTester(func() {
+			Column().Children(func() {
+				field := TextInput(value)
+				field.Label("name")
+				if keep {
+					field.CommitOnBlur()
+				}
+				Button("confirm")
+			})
+		}, 300, 120)
+		defer tt.Close()
+		if err := tt.Focus("name"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Key(0, KeyEnd)
+		tt.Compose("Pro", 3)
+		if err := tt.Focus("confirm"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		want := "MacBook "
+		if keep {
+			want += "Pro"
+		}
+		if got := value.Peek(); got != want {
+			t.Fatalf("commitOnBlur=%v: got %q, want %q", keep, got, want)
+		}
+	}
+}
 
 func TestElementOnFocusChainsHandlers(t *testing.T) {
 	var events []string

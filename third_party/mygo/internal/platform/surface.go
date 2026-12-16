@@ -734,6 +734,8 @@ const (
 	// gesture, writing a TouchBack* constant into *BackPolicy without
 	// mutating UI state.
 	TouchBackPolicyAt
+	// TextInputDismissed ends editing when the user hides the soft keyboard.
+	TextInputDismissed
 )
 
 // TouchBackPolicyAt answers.

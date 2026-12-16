@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"math"
+	"runtime"
 
 	"github.com/egoist/mygo/internal/mobile/wire"
 	"github.com/egoist/mygo/internal/platform"
@@ -293,8 +294,14 @@ func (b *Backend) textEvent(op uint64, r *wire.Reader, w *wire.Writer) {
 		}
 		reply.Encode(w)
 	case wire.EventTextInputEnded:
-		// The content keeps its selection and the focus as the keyboard goes,
-		// as UIKit's text fields do until the app ends editing.
+		// UIKit can hide the keyboard without resigning first responder.
+		if runtime.GOOS == "android" {
+			var e wire.TextInputEndedEvent
+			e.Decode(r)
+			if s := sf(e.ID); s != nil && s.text.Active {
+				s.send(platform.SurfaceEvent{Kind: platform.TextInputDismissed})
+			}
+		}
 	}
 }
 
