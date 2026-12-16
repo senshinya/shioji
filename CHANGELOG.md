@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+## [0.27.2] - 2026-12-16
+
+[源码](https://github.com/senshinya/shioji/tree/v0.27.2) · [与上一正式版 v0.27.1 比较](https://github.com/senshinya/shioji/compare/v0.27.1...v0.27.2)
+
+### Changed
+
+- Mac、iPhone、iPad 和 Android 上的归档保留期移到对应设备的「常规」中。Mac 上的「允许通过这台 Mac 中转」也移到这里。已有保留期和中转权限保持不变。
+- 重新整理设备详情中的执行服务、设备身份和存储用量，区分设备上的数据与本机显示缓存。
+- iPhone 和 iPad 的会话、设备、设置及新建会话改用纯图标导航，保留辅助功能名称。在支持的系统上使用原生 Liquid Glass。iPhone 的三个标签图标与新建会话对齐。
+- Mac 上已选用的 Chromium 画板引擎默认随 Shioji 启动并保持常驻，可在设备的 Artideck 设置中关闭。画板首次加载时显示过渡动画。
+
+### Fixed
+
+- 修复 Mac 切换会话后，稍后加载的历史消息中的文件链接无法打开的问题。
+- 修复移动端历史图片加载时会话位置跳动，以及工具转入后台后折叠组丢失「进行中」提示的问题。
+- 恢复移动端待发消息的编辑动画和长按预览。iPhone 和 iPad 可长按消息进行编辑或删除。
+
+### 安装与更新
+
+Mac 和 Android 用户可在应用内检查更新，也可下载 Apple Silicon DMG 或 Android 11 及以上版本的 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 106。本版提供可选 Chromium 组件和 Linux x86_64、ARM64 执行服务。无需更新执行服务，沿用协议 2.76 和 schema 19。
+
 ## [0.27.1] - 2026-12-16
 
 [源码](https://github.com/senshinya/shioji/tree/v0.27.1) · [与上一正式版 v0.27.0 比较](https://github.com/senshinya/shioji/compare/v0.27.0...v0.27.1)
