@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"math"
 	"time"
 
@@ -17,10 +18,10 @@ var deviceSceneWorkerIcon = svg("M3 3l7 7-7 7M12 17h5")
 var deviceSceneAgentIcon = svg("M7 4 2 10l5 6M13 4l5 6-5 6")
 
 type deviceSceneRoute struct {
-	Route                               app.DeviceRoute
-	Status                              app.DevicePathStatus
-	Name, Timing, Phase, Network, Relay string
-	Active, SSHReachable                bool
+	Route                       app.DeviceRoute
+	Status                      app.DevicePathStatus
+	Name, Phase, Network, Relay string
+	Active, SSHReachable        bool
 }
 type deviceSceneProjection struct {
 	Connection                                                  app.DeviceConnection
@@ -145,7 +146,7 @@ func (v *View) deviceSceneProjection(key string, state *app.DeviceState, now tim
 				break
 			}
 		}
-		item := deviceSceneRoute{Route: route, Status: status, Name: "直连 SSH", Timing: deviceSceneTiming(status, state.Connected, now), Phase: pathPhaseLabel(status.Phase)}
+		item := deviceSceneRoute{Route: route, Status: status, Name: "直连 SSH", Phase: pathPhaseLabel(status.Phase)}
 		item.Active = state.Connected && status.Phase == app.PathActive
 		item.SSHReachable = !state.Connected && status.Phase == app.PathWorkerUnavailable
 		if !state.Connected && (status.Phase == app.PathActive || status.Phase == app.PathReady) {
@@ -234,6 +235,17 @@ func (v *View) deviceRecheckAction(key string, state *app.DeviceState, ui *devic
 	})
 }
 
+func (v *View) deviceSceneRevision(key string, detail uint64, now time.Time) uint64 {
+	h := fnv.New64a()
+	writeUint64(h, detail)
+	writeStr(h, string(v.deviceDefaultIcon(key)))
+	for _, route := range v.deviceSceneProjection(key, v.deviceState(key), now).Routes {
+		writeStr(h, route.Network)
+		writeStr(h, route.Relay)
+	}
+	return h.Sum64()
+}
+
 func (v *View) deviceStatusScene(t *n.Theme, key string, state *app.DeviceState, ui *deviceSceneUI) {
 	c := n.Current()
 	projection := v.deviceSceneProjection(key, state, c.Now())
@@ -296,6 +308,27 @@ func (v *View) deviceStatusScene(t *n.Theme, key string, state *app.DeviceState,
 				for index, item := range projection.Routes {
 					r, g := item, lanes[index]
 					openSig := ui.routeOpen(r.Route.ID)
+					currentPath := func() app.DevicePathStatus {
+						v.signals().deviceTimingRev.Get()
+						for _, path := range v.deviceState(key).Paths {
+							if path.ID == r.Route.ID {
+								return path
+							}
+						}
+						return app.DevicePathStatus{ID: r.Route.ID, Phase: app.PathConnecting}
+					}
+					n.Watch(func() time.Time {
+						if t := currentPath().Timing; t != nil {
+							return t.ObservedAt
+						}
+						return time.Time{}
+					}, func(at, _ time.Time) {
+						until := at.Add(15 * time.Second).Sub(c.Now())
+						if until > 0 && until <= 15*time.Second {
+							n.OnCleanup(c.After(until+time.Millisecond, func() { v.bump(v.signals().deviceTimingRev) }))
+						}
+					})
+					latency := func() string { return deviceSceneTiming(currentPath(), v.deviceState(key).Connected, c.Now()) }
 					row := n.Column().Key("route:"+r.Route.ID).Style(
 						style.Position(style.Absolute),
 						style.Left(style.Percent(18)),
@@ -304,7 +337,7 @@ func (v *View) deviceStatusScene(t *n.Theme, key string, state *app.DeviceState,
 						style.Height(style.Percent(g.HitHeight/height*100)),
 					).Label("连接路径:" + r.Route.ID)
 					row.Children(func() {
-						button := control(6).Style(style.Width(style.Fill), style.Height(style.Fill)).Label("展开连接路径:" + r.Route.ID).Description(r.Name + " · " + r.Timing + " · " + r.Phase).Tooltip(devicePathAddress(r.Route.SSH, r.Status.Endpoint) + "\n" + r.Network + "\n" + r.Status.Error)
+						button := control(6).Style(style.Width(style.Fill), style.Height(style.Fill)).Label("展开连接路径:" + r.Route.ID).Description(func() string { return r.Name + " · " + latency() + " · " + r.Phase }).Tooltip(devicePathAddress(r.Route.SSH, r.Status.Endpoint) + "\n" + r.Network + "\n" + r.Status.Error)
 						button.ContextMenu(func(menu *n.Menu) { v.devicePathMenu(menu, projection.Connection, r.Route, state) })
 						button.OnClick(func() {
 							next := !openSig.Peek()
@@ -312,33 +345,26 @@ func (v *View) deviceStatusScene(t *n.Theme, key string, state *app.DeviceState,
 							openSig.Set(next)
 						})
 					})
-					deviceSceneRouteCaption(r, g, height, openSig)
+					deviceSceneRouteCaption(r, g, height, openSig, latency)
 					if r.Relay != "" {
 						deviceSceneText(r.Relay, 201, g.Lane, 42, height, 10, style.Palette.TextMuted, "中继节点:"+r.Route.ID, style.Center)
 					}
 					if r.Network != "" {
 						deviceSceneText(r.Network, 110, g.Network, 222, height, 11, style.Palette.TextMuted, "网络路径:"+r.Route.ID, style.Center)
 					}
-					if timing := r.Status.Timing; timing != nil {
-						until := timing.ObservedAt.Add(15 * time.Second).Sub(c.Now())
-						if until > 0 && until <= 15*time.Second {
-							cancel := c.After(until+time.Millisecond, func() {
-								v.bump(v.signals().devicesRev)
-							})
-							n.OnCleanup(cancel)
-						}
-					}
 					if r.Route.SSH.TailnetPeer != "" {
-						peer := v.tailnetPathPeer(r.Route.SSH.TailnetPeer)
-						if m := peer.Measurement; m != nil {
-							until := m.ObservedAt.Add(30 * time.Second).Sub(c.Now())
-							if until > 0 && until <= 30*time.Second {
-								cancel := c.After(until+time.Millisecond, func() {
-									v.bump(v.signals().devicesRev)
-								})
-								n.OnCleanup(cancel)
+						n.Watch(func() time.Time {
+							v.signals().tailnetRev.Get()
+							if m := v.tailnetPathPeer(r.Route.SSH.TailnetPeer).Measurement; m != nil {
+								return m.ObservedAt
 							}
-						}
+							return time.Time{}
+						}, func(at, _ time.Time) {
+							until := at.Add(30 * time.Second).Sub(c.Now())
+							if until > 0 && until <= 30*time.Second {
+								n.OnCleanup(c.After(until+time.Millisecond, func() { v.bump(v.signals().tailnetRev) }))
+							}
+						})
 					}
 				}
 			}
@@ -436,7 +462,7 @@ func deviceSceneText(text string, x, y, width, height, size float32, color style
 	})
 }
 
-func deviceSceneRouteCaption(r deviceSceneRoute, g deviceSceneRouteGeometry, height float32, opened *n.Signal[bool]) {
+func deviceSceneRouteCaption(r deviceSceneRoute, g deviceSceneRouteGeometry, height float32, opened *n.Signal[bool], latency func() string) {
 	c := n.Current()
 	t := n.Untrack(c.Theme)
 	font := n.Font{Family: t.Font, Size: 12, Weight: 400}
@@ -462,7 +488,7 @@ func deviceSceneRouteCaption(r deviceSceneRoute, g deviceSceneRouteGeometry, hei
 		style.Y(inlineCenterOffset(r.Name, font)),
 	).IgnoreInput(true).Children(func() {
 		n.Text(r.Name).Style(style.FontSize(12), style.FixedLineHeight(20), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.TextColor(color)).Label("路径名称:" + r.Route.ID)
-		n.Text(r.Timing).Style(style.FontSize(12), style.FixedLineHeight(20), style.FontFeatures("tnum"), style.TextColor(color)).Label("路径延迟:" + r.Route.ID).ContentTransition(n.ContentTransition{Numeric: true, Animation: motionAnimation(160 * time.Millisecond)})
+		n.Text(latency).Style(style.FontSize(12), style.FixedLineHeight(20), style.FontFeatures("tnum"), style.TextColor(color)).Label("路径延迟:" + r.Route.ID).ContentTransition(n.ContentTransition{Numeric: true, Animation: motionAnimation(160 * time.Millisecond)})
 		n.Text(r.Phase).Style(style.FontSize(11), style.FixedLineHeight(20), style.TextColor(phaseColor)).Label("路径状态:" + r.Route.ID)
 		inlineSymbolRotated(chevron, r.Name, font, 10, style.Palette.TextMuted, nonMotionAnimation(180*time.Millisecond), func() float32 {
 			if opened.Get() {

@@ -397,9 +397,10 @@ func (a *mobileApp) agentSignInProgress(w *mygo.Window, p *mobileAgentSignIn) {
 		}
 		input := protocol.SignInInput{ID: p.status.ID, HarnessID: p.status.HarnessID}
 		manualCodeSig := a.stringSignal("signin-manual-code:"+p.status.HarnessID+":"+p.status.ID, &p.manualCode)
+		unavailable := func() bool { a.signals().signInRev.Get(); return p.pending || !a.model.Connected }
 		if challenge.ManualCode {
 			formRow("授权码", func() {
-				formInput("授权码", "粘贴授权码或回调地址", manualCodeSig).Autocorrect(false).Capitalize(ui.CapitalizeNone).Disabled(p.pending || !a.model.Connected)
+				formInput("授权码", "粘贴授权码或回调地址", manualCodeSig).Autocorrect(false).Capitalize(ui.CapitalizeNone).Disabled(!a.model.Connected)
 			})
 		}
 		if p.opening {
@@ -418,21 +419,21 @@ func (a *mobileApp) agentSignInProgress(w *mygo.Window, p *mobileAgentSignIn) {
 						manualCodeSig.Set("")
 					}
 				}).Style(s.Padding(0, 16, 0, 16)).Disabled(func() bool {
-					return p.pending || !a.model.Connected || strings.TrimSpace(manualCodeSig.Get()) == ""
+					return unavailable() || strings.TrimSpace(manualCodeSig.Get()) == ""
 				})
 			}
 			if agentAuthorizationURL(challenge.URL) {
 				secondaryAction("打开授权页", func() { a.openAgentAuthorization(w, p) }).Style(s.Padding(0, 16, 0, 16)).Disabled(p.opening || !a.model.Connected)
 			}
 			if !p.repair {
-				secondaryAction("检查授权结果", func() { a.sendAgentSignIn(p, "status", input) }).Style(s.Padding(0, 16, 0, 16)).Disabled(p.pending || !a.model.Connected)
+				secondaryAction("检查授权结果", func() { a.sendAgentSignIn(p, "status", input) }).Style(s.Padding(0, 16, 0, 16)).Disabled(unavailable)
 			}
 			if (p.method != domain.SignInAPI || p.repair) && (p.method != "" || challenge.URL != "") {
 				cancelLabel := "取消登录"
 				if p.repair || p.status.Setup != nil && p.status.Phase == domain.SignInStarting {
 					cancelLabel = "取消安装"
 				}
-				secondaryAction(cancelLabel, func() { a.sendAgentSignIn(p, "cancel", input) }).Style(s.Padding(0, 16, 0, 16)).Disabled(p.pending || !a.model.Connected)
+				secondaryAction(cancelLabel, func() { a.sendAgentSignIn(p, "cancel", input) }).Style(s.Padding(0, 16, 0, 16)).Disabled(unavailable)
 			}
 		})
 	})
@@ -491,7 +492,7 @@ func accountAuthenticated(account *domain.RuntimeAccount) bool {
 	return account != nil && (account.State == "authenticated" || account.Mode != "api" && account.State == "configured")
 }
 
-func (a *mobileApp) agentAccountView(w *mygo.Window, agent domain.HarnessInfo, draft *mobileAgentAccountDraft, blocked bool, refresh func()) {
+func (a *mobileApp) agentAccountView(w *mygo.Window, agent domain.HarnessInfo, draft *mobileAgentAccountDraft, blocked bool, refresh, changed func()) {
 	attempt := a.agentSignIns[agent.ID]
 	active := attempt != nil && attempt.status.Phase.Active()
 	if attempt != nil && attempt.status.ID == draft.reauthorizeAttempt && attempt.status.Phase == domain.SignInCompleted {
@@ -513,7 +514,7 @@ func (a *mobileApp) agentAccountView(w *mygo.Window, agent domain.HarnessInfo, d
 					a.startAgentSignIn(agent, domain.SignInAPI, &domain.APIConfiguration{InstallRuntime: true})
 				}).Style(s.Padding(0, 16, 0, 16)).Disabled(blocked || active)
 			} else if len(methods) != 0 && accountAuthenticated(account) && (agent.Installation == nil || !agent.Installation.NoReSignIn) {
-				secondaryAction("更换账号", func() { draft.reauthorize = true; a.bump(a.signals().devicesRev) }).Style(s.Padding(0, 16, 0, 16)).Disabled(blocked || active)
+				secondaryAction("更换账号", func() { draft.reauthorize = true; changed() }).Style(s.Padding(0, 16, 0, 16)).Disabled(blocked || active)
 			}
 		})
 		if attempt != nil && attempt.repair {
@@ -540,8 +541,8 @@ func (a *mobileApp) agentAccountView(w *mygo.Window, agent domain.HarnessInfo, d
 	apiAvailable := slices.Contains(methods, domain.SignInAPI)
 	if apiAvailable && methods[0] != domain.SignInAPI {
 		formChoice("接入方式", accountMode, func(menu *ui.Menu) {
-			menuChoice(menu, "订阅账号", selected != domain.SignInAPI, func() { draft.method = methods[0]; a.bump(a.signals().devicesRev) })
-			menuChoice(menu, "自定义 API", selected == domain.SignInAPI, func() { draft.method = domain.SignInAPI; a.bump(a.signals().devicesRev) })
+			menuChoice(menu, "订阅账号", selected != domain.SignInAPI, func() { draft.method = methods[0]; changed() })
+			menuChoice(menu, "自定义 API", selected == domain.SignInAPI, func() { draft.method = domain.SignInAPI; changed() })
 		}).Disabled(active || blocked)
 	} else if agent.Account != nil || len(methods) != 0 {
 		agentInfoRow("接入方式", accountMode)
@@ -567,7 +568,7 @@ func (a *mobileApp) agentAccountView(w *mygo.Window, agent domain.HarnessInfo, d
 					if draft.endpoint == "" && account.Endpoint != "" {
 						draft.endpoint = account.Endpoint
 					}
-					a.bump(a.signals().devicesRev)
+					changed()
 				}).Style(s.Padding(0, 16, 0, 16)).Disabled(blocked || active)
 			}
 		})
@@ -592,7 +593,7 @@ func (a *mobileApp) agentAccountView(w *mygo.Window, agent domain.HarnessInfo, d
 				draft.reauthorize = false
 				draft.credential = ""
 				credSig.Set("")
-				a.bump(a.signals().devicesRev)
+				changed()
 			}).Style(s.AlignSelf(s.Start), s.Padding(0, 0, 0, 0)).Disabled(active)
 		}
 	} else {
@@ -603,8 +604,8 @@ func (a *mobileApp) agentAccountView(w *mygo.Window, agent domain.HarnessInfo, d
 				name = "浏览器授权"
 			}
 			formChoice("登录方式", name, func(menu *ui.Menu) {
-				menuChoice(menu, "验证码授权", selected == domain.SignInDeviceCode, func() { draft.method = domain.SignInDeviceCode; a.bump(a.signals().devicesRev) })
-				menuChoice(menu, "浏览器授权", selected == domain.SignInBrowser, func() { draft.method = domain.SignInBrowser; a.bump(a.signals().devicesRev) })
+				menuChoice(menu, "验证码授权", selected == domain.SignInDeviceCode, func() { draft.method = domain.SignInDeviceCode; changed() })
+				menuChoice(menu, "浏览器授权", selected == domain.SignInBrowser, func() { draft.method = domain.SignInBrowser; changed() })
 			}).Disabled(active || blocked)
 		}
 		rowDivider(ui.Row().Style(s.MinHeight(max(contentRowHeight, mobileTapSize())), s.Padding(8, 0), s.Gap(12), s.Align(s.Center)), mobilePalette.line).Children(func() {

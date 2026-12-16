@@ -80,49 +80,40 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 
 	n.ScrollView().Key("profile-scroll").Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 		n.Column().Style(s.Width(s.Fill), s.Padding(configurationSubpageHeaderGap, configurationInset, configurationSectionGap, configurationInset)).Children(func() {
-			n.DynamicOn(func() struct {
-				rev     uint64
-				pRev    uint64
-				harness string
-				mode    domain.AgentProfileMode
-				locked  bool
-				models  bool
-				infoID  string
-				confirm bool
-			} {
-				rev := v.signals().devicesRev.Get()
-				pRev := profileRev.Get()
+			// Only changes to this editor or its own authorization can replace inputs.
+			type formState struct {
+				revision, modelRequest                          uint64
+				connected, loading, working, locked             bool
+				models, confirm, probing, loadingModels, repair bool
+				minor                                           int
+				harness, infoID, problem, modelError            string
+				probeError, probeID, infoError                  string
+				mode                                            domain.AgentProfileMode
+				probe                                           *domain.HarnessInfo
+				status                                          domain.SignInStatus
+				progress                                        domain.RuntimeSetupProgress
+			}
+			n.DynamicOn(func() formState {
+				v.signals().devicesRev.Get()
 				curState := v.deviceState(key)
 				v.syncDeviceProfileSetup(curState, e, p)
-				return struct {
-					rev     uint64
-					pRev    uint64
-					harness string
-					mode    domain.AgentProfileMode
-					locked  bool
-					models  bool
-					infoID  string
-					confirm bool
-				}{
-					rev:     rev,
-					pRev:    pRev,
-					harness: p.draft.HarnessID,
-					mode:    p.draft.Mode,
-					locked:  p.info.ID != "" || !p.working && p.request.ID != "",
-					models:  p.info.Profile != nil && p.info.Profile.Authorized,
-					infoID:  p.info.ID,
-					confirm: p.confirmDelete,
+				snap := formState{
+					revision: profileRev.Get(), connected: curState.Connected, minor: curState.WorkerMinor, loading: e.loading,
+					harness: p.draft.HarnessID, mode: p.draft.Mode, working: p.working,
+					locked: p.info.ID != "" || !p.working && p.request.ID != "", models: p.info.Profile != nil && p.info.Profile.Authorized,
+					infoID: p.info.ID, infoError: p.info.Error, repair: p.info.CanRepairRuntime(), confirm: p.confirmDelete,
+					problem: p.error, modelRequest: p.modelRequest, loadingModels: p.loadingModels, modelError: p.modelError,
+					probing: p.systemProbing, probe: p.systemProbe, probeID: p.systemProbeID, probeError: p.systemProbeError,
 				}
-			}, func(snap struct {
-				rev     uint64
-				pRev    uint64
-				harness string
-				mode    domain.AgentProfileMode
-				locked  bool
-				models  bool
-				infoID  string
-				confirm bool
-			}) {
+				if op := v.agentSignIn(key, p.info.ID); op != nil {
+					snap.status = op.status
+					if op.status.Setup != nil {
+						snap.progress = *op.status.Setup
+						snap.status.Setup = nil
+					}
+				}
+				return snap
+			}, func(snap formState) {
 				curTheme := n.Untrack(c.Theme)
 				curState := v.deviceState(key)
 				op := v.agentSignIn(key, p.info.ID)
@@ -425,7 +416,7 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 						cancelDisabled := leaveDisabled
 						cancelingAuth := (waiting || active && (domain.IsCustomAgent(p.draft.HarnessID) || repair || p.installRequested || op.status.Setup != nil)) && curState.Connected
 						if cancelingAuth {
-							cancel, cancelDisabled = "取消授权", disabled || op.pending
+							cancel, cancelDisabled = "取消授权", disabled
 							if repair || p.installRequested && !waiting {
 								cancel = "取消安装"
 							} else if api {
@@ -434,8 +425,12 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 						} else if p.info.ID != "" {
 							cancel = "稍后设置"
 						}
+						cannotCancel := func() bool {
+							v.signals().devicesRev.Get()
+							return cancelDisabled || cancelingAuth && op.pending
+						}
 						doCancel := func() {
-							if cancelDisabled {
+							if cannotCancel() {
 								return
 							}
 							if cancelingAuth {
@@ -446,7 +441,7 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 								v.Sync()
 							}
 						}
-						configurationAction(cancel).Disabled(cancelDisabled).OnClick(doCancel)
+						configurationAction(cancel).Disabled(cannotCancel).OnClick(doCancel)
 						n.Shortcut(0, n.KeyEscape, doCancel)
 
 						fill, ink := s.Palette.Text, s.Palette.Background

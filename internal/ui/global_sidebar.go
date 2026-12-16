@@ -566,6 +566,7 @@ func (v *View) quickDevices(t *n.Theme) {
 
 	itemsFn := func() []quickDeviceItem {
 		sig.devicesRev.Get()
+		sig.deviceTimingRev.Get()
 		m := v.Model
 		now := c.Now()
 		items := make([]quickDeviceItem, 0, 1+len(m.Connections))

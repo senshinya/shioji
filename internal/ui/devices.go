@@ -153,120 +153,74 @@ func (v *View) deviceView(t *n.Theme) {
 						}}})
 					})
 					n.ScrollView().Style(style.Width(style.Fill), style.Grow(1)).Children(func() {
-						n.DynamicOn(func() struct {
-							rev     uint64
-							tnRev   uint64
-							query   string
-							current string
-							theme   *n.Theme
-						} {
-							return struct {
-								rev     uint64
-								tnRev   uint64
-								query   string
-								current string
-								theme   *n.Theme
-							}{
-								rev:     v.signals().devicesRev.Get(),
-								tnRev:   v.signals().tailnetRev.Get(),
-								query:   searchSig.Get(),
-								current: selectedSig.Get(),
-								theme:   c.Theme(),
+						type deviceRow struct {
+							key, name string
+							glyph     *n.SVG
+							selected  bool
+							theme     *n.Theme
+						}
+						n.For(func() []deviceRow {
+							v.signals().devicesRev.Get()
+							v.signals().tailnetRev.Get()
+							q := strings.ToLower(strings.TrimSpace(searchSig.Get()))
+							current, theme := selectedSig.Get(), c.Theme()
+							var rows []deviceRow
+							add := func(key, name, address string) {
+								if q == "" || strings.Contains(strings.ToLower(name+" "+address), q) {
+									rows = append(rows, deviceRow{key, name, v.deviceGlyph(key), key == current, theme})
+								}
 							}
-						}, func(snap struct {
-							rev     uint64
-							tnRev   uint64
-							query   string
-							current string
-							theme   *n.Theme
-						}) {
-							theme := snap.theme
-							q := strings.ToLower(strings.TrimSpace(snap.query))
-							row := func(key, name, address string) {
-								if q != "" && !strings.Contains(strings.ToLower(name+" "+address), q) {
-									return
-								}
-								state := v.deviceState(key)
-								isSelected := key == snap.current
-								btnAttrs := []style.Attr{style.Width(style.Fill), style.Height(52), style.Padding(6, 10), style.Radius(7)}
-								if isSelected {
-									btnAttrs = append(btnAttrs, style.Background(style.Palette.SurfacePressed))
-								}
-								btn := control(6).Key(key).Style(btnAttrs...).Label("选择设备：" + name)
-								btn.Children(func() {
-									n.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Baseline)).Children(func() {
-										inlineSymbol(v.deviceGlyph(key), name, n.Font{Family: theme.Font, Size: 13, Weight: 400}, 16, style.Palette.TextMuted)
-										n.Column().Style(style.Grow(1)).Children(func() {
-											weight := style.Weight(400)
-											if isSelected {
-												weight = 500
-											}
-											n.Text(name).Style(style.FontSize(13), style.FontWeight(weight), style.FixedLineHeight(20), style.SingleLine(true)).TooltipTruncated()
-											n.Row().Style(style.Gap(5), style.Align(style.Baseline)).Children(func() {
-												label := "这台 Mac"
-												if key == "local" && state.WorkerUnavailable() {
-													label = "这台 Mac · 服务未就绪"
-												} else if key != "local" {
-													transportName := "直连 SSH"
-													if _, ok := v.connectionPeer(key); ok {
-														transportName = "Tailnet"
-													}
-													if state.WorkerUnavailable() {
-														label = transportName + " · 仅 SSH"
-													} else {
-														label = transportName + " · " + deviceLatency(state, c.Now())
-													}
-												}
-												color := style.Palette.TextMuted
-												if state.Connected {
-													color = style.Palette.Success
-												} else if state.WorkerUnavailable() {
-													color = style.Palette.Warning
-												}
-												statusDot(label, n.Font{Family: theme.Font, Size: 11, Weight: 400}, color, false)
-												n.Text(label).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted))
-											})
+							add("local", m.LocalName(), "")
+							for _, conn := range m.Connections {
+								add(conn.ID, conn.Name, conn.ActiveSSH().Target)
+							}
+							return rows
+						}, func(item deviceRow) string { return item.key }, func(item deviceRow) {
+							key, name, isSelected, theme := item.key, item.name, item.selected, item.theme
+							btnAttrs := []style.Attr{style.Width(style.Fill), style.Height(52), style.Padding(6, 10), style.Radius(7)}
+							if isSelected {
+								btnAttrs = append(btnAttrs, style.Background(style.Palette.SurfacePressed))
+							}
+							btn := control(6).Key(key).Style(btnAttrs...).Label("选择设备：" + name)
+							btn.Children(func() {
+								n.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Baseline)).Children(func() {
+									inlineSymbol(item.glyph, name, n.Font{Family: theme.Font, Size: 13, Weight: 400}, 16, style.Palette.TextMuted)
+									n.Column().Style(style.Grow(1)).Children(func() {
+										weight := style.Weight(400)
+										if isSelected {
+											weight = 500
+										}
+										n.Text(name).Style(style.FontSize(13), style.FontWeight(weight), style.FixedLineHeight(20), style.SingleLine(true)).TooltipTruncated()
+										n.Row().Style(style.Gap(5), style.Align(style.Baseline)).Children(func() {
+											v.deviceRowStatus(c, theme, key)
 										})
 									})
 								})
-								btn.OnClick(func() {
-									if v.deviceSelected == key {
-										v.deviceTab = ""
-									}
-									v.deviceSelected = key
-									v.deviceList = false
-									selectedSig.Set(key)
-									listOpenSig.Set(false)
-									v.bump(v.signals().devicesRev)
-									v.Sync()
-								})
-							}
-							row("local", m.LocalName(), "")
-							for _, connection := range m.Connections {
-								row(connection.ID, connection.Name, connection.ActiveSSH().Target)
-							}
+							})
+							btn.OnClick(func() {
+								if v.deviceSelected == key {
+									v.deviceTab = ""
+								}
+								v.deviceSelected = key
+								v.deviceList = false
+								selectedSig.Set(key)
+								listOpenSig.Set(false)
+								v.bump(v.signals().devicesRev)
+								v.Sync()
+							})
 						})
 					})
 					deviceDivider()
-					n.DynamicOn(func() struct {
-						tnRev    uint64
-						selected bool
-						theme    *n.Theme
-					} {
-						return struct {
-							tnRev    uint64
-							selected bool
-							theme    *n.Theme
-						}{
-							tnRev:    v.signals().tailnetRev.Get(),
-							selected: selectedSig.Get() == "tailnet",
-							theme:    c.Theme(),
-						}
-					}, func(snap struct {
-						tnRev    uint64
-						selected bool
-						theme    *n.Theme
-					}) {
+					type tailnetRow struct {
+						selected, starting bool
+						color              style.Color
+						theme              *n.Theme
+					}
+					n.DynamicOn(func() tailnetRow {
+						v.signals().tailnetRev.Get()
+						theme := c.Theme()
+						return tailnetRow{selectedSig.Get() == "tailnet", m.Tailnet.State == "Starting", tailnetStatusColor(theme, m.Tailnet), theme}
+					}, func(snap tailnetRow) {
 						theme := snap.theme
 						btnAttrs := []style.Attr{style.Width(style.Fill), style.Height(32), style.Padding(0, 10, 0, 10), style.Radius(7)}
 						if snap.selected {
@@ -276,11 +230,11 @@ func (v *View) deviceView(t *n.Theme) {
 						if snap.selected {
 							tailnetColor, tailnetWeight = style.Palette.Text, 500
 						}
-						tailnetDot := tailnetStatusColor(theme, m.Tailnet)
+
 						control(6).Style(btnAttrs...).Label("Tailnet").Children(func() {
 							n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline)).Children(func() {
 								inlineIconText(tailscaleMark, "Tailnet", n.Font{Family: theme.Font, Size: 12, Weight: tailnetWeight}, 14, 8, tailnetColor).Style(style.Grow(1))
-								statusDot("Tailnet", n.Font{Family: theme.Font, Size: 12, Weight: tailnetWeight}, tailnetDot, m.Tailnet.State == "Starting")
+								statusDot("Tailnet", n.Font{Family: theme.Font, Size: 12, Weight: tailnetWeight}, snap.color, snap.starting)
 							})
 						}).OnClick(func() {
 							v.deviceSelected = "tailnet"
@@ -310,6 +264,44 @@ func (v *View) deviceView(t *n.Theme) {
 				})
 			})
 		})
+	})
+}
+
+func (v *View) deviceRowStatus(c *n.Context, theme *n.Theme, key string) {
+	type rowStatus struct{ connected, unavailable, tailnet bool }
+	n.DynamicOn(func() rowStatus {
+		v.signals().devicesRev.Get()
+		v.signals().tailnetRev.Get()
+		state := v.deviceState(key)
+		_, tailnet := v.connectionPeer(key)
+		return rowStatus{state.Connected, state.WorkerUnavailable(), tailnet}
+	}, func(status rowStatus) {
+		label := func() string {
+			if key == "local" {
+				if status.unavailable {
+					return "这台 Mac · 服务未就绪"
+				}
+				return "这台 Mac"
+			}
+			transportName := "直连 SSH"
+			if status.tailnet {
+				transportName = "Tailnet"
+			}
+			if status.unavailable {
+				return transportName + " · 仅 SSH"
+			}
+			v.signals().deviceTimingRev.Get()
+			v.signals().devicesRev.Get()
+			return transportName + " · " + deviceLatency(v.deviceState(key), c.Now())
+		}
+		color := style.Palette.TextMuted
+		if status.connected {
+			color = style.Palette.Success
+		} else if status.unavailable {
+			color = style.Palette.Warning
+		}
+		statusDot(n.Untrack(label), n.Font{Family: theme.Font, Size: 11, Weight: 400}, color, false)
+		n.Text(label).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted))
 	})
 }
 

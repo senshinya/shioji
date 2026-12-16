@@ -111,7 +111,7 @@ func (d *mobileAgentSettingsDraft) titleModel(models []domain.Model, disabled bo
 	}).Disabled(disabled)
 }
 
-func (a *mobileApp) runtimeSettingsFields(w *mygo.Window, harnessID string, d *mobileAgentSettingsDraft, disabled bool) {
+func (a *mobileApp) runtimeSettingsFields(w *mygo.Window, harnessID string, d *mobileAgentSettingsDraft, disabled bool, changed func()) {
 	supported := d.base.Support
 	if supported.Arguments {
 		argsSig := a.stringSignal("runtime-args:"+harnessID, &d.arguments)
@@ -129,7 +129,7 @@ func (a *mobileApp) runtimeSettingsFields(w *mygo.Window, harnessID string, d *m
 	if supported.Environment {
 		ui.Row().Key("environment-heading").Style(s.Margin(17, 0, 0, 0), s.Align(s.Center)).Children(func() {
 			ui.Column().Style(s.Grow(1)).Children(func() { mobileSection("环境变量") })
-			action("添加变量", func() { a.openRuntimeVariable(w, harnessID, d, nil) }).Style(s.Padding(0, 0, 0, 0)).Disabled(disabled)
+			action("添加变量", func() { a.openRuntimeVariable(w, harnessID, d, nil, changed) }).Style(s.Padding(0, 0, 0, 0)).Disabled(disabled)
 		})
 		for _, variable := range d.variables {
 			status := "已保存"
@@ -139,14 +139,14 @@ func (a *mobileApp) runtimeSettingsFields(w *mygo.Window, harnessID string, d *m
 				status = "待保存"
 			}
 			rowDivider(mobileDetailRow(variable.name, "", variable.name, nil,
-				func() { a.openRuntimeVariable(w, harnessID, d, variable) }, func() {
+				func() { a.openRuntimeVariable(w, harnessID, d, variable, changed) }, func() {
 					oneLine(status, captionTextSize, mobilePalette.secondary).PassThrough(true)
 				}), mobilePalette.line).Key(fmt.Sprintf("env-%d", variable.id)).Disabled(disabled)
 		}
 	}
 }
 
-func (a *mobileApp) openRuntimeVariable(parent *mygo.Window, harnessID string, draft *mobileAgentSettingsDraft, target *mobileRuntimeVariable) {
+func (a *mobileApp) openRuntimeVariable(parent *mygo.Window, harnessID string, draft *mobileAgentSettingsDraft, target *mobileRuntimeVariable, changed func()) {
 	if !a.pageCurrent(parent) {
 		return
 	}
@@ -189,7 +189,7 @@ func (a *mobileApp) openRuntimeVariable(parent *mygo.Window, harnessID string, d
 		} else {
 			*target = edit
 		}
-		a.bump(a.signals().devicesRev)
+		changed()
 		w.Pop()
 	}
 	w = a.page("环境变量", func() {
@@ -254,7 +254,7 @@ func (a *mobileApp) openRuntimeVariable(parent *mygo.Window, harnessID string, d
 						}).Disabled(req.busy)
 						action("删除变量", func() {
 							draft.variables = slices.DeleteFunc(draft.variables, func(other *mobileRuntimeVariable) bool { return other == target })
-							a.bump(a.signals().devicesRev)
+							changed()
 							w.Pop()
 						}).Disabled(req.busy)
 					}

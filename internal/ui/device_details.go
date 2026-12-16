@@ -154,6 +154,7 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 		return name, address, deviceID, state
 	}
 	reconcile()
+	detailRev := n.NewMemo(func() uint64 { return v.deviceDetailRevision(key) })
 
 	scope := n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1))
 	scope.Children(func() {
@@ -232,7 +233,7 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 						rev  uint64
 						name string
 					} {
-						rev := v.signals().devicesRev.Get()
+						rev := detailRev.Get()
 						curName, _, _, _ := resolveDevice()
 						return struct {
 							rev  uint64
@@ -427,7 +428,7 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 						return struct {
 							tab string
 							rev uint64
-						}{tab: deviceTabSig.Get(), rev: v.signals().devicesRev.Get()}
+						}{tab: deviceTabSig.Get(), rev: detailRev.Get()}
 					}, func(snap struct {
 						tab string
 						rev uint64
@@ -521,16 +522,14 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 						n.Column().Style(s.Width(s.Fill), s.Gap(configurationSectionGap)).Children(func() {
 							switch tab {
 							case "agents":
-								n.DynamicOn(func() uint64 {
-									return v.signals().devicesRev.Get() + v.signals().tailnetRev.Get()
-								}, func(uint64) {
+								n.DynamicOn(detailRev.Get, func(uint64) {
 									curTheme := n.Untrack(c.Theme)
 									_, _, _, curState := reconcile()
 									v.deviceAgents(curTheme, key, curState, agentStatePtr)
 								})
 							case "artideck":
 								n.DynamicOn(func() uint64 {
-									return v.signals().devicesRev.Get() + v.signals().artideckRev.Get()
+									return detailRev.Get() + v.signals().artideckRev.Get()
 								}, func(uint64) {
 									curTheme := n.Untrack(c.Theme)
 									_, _, _, curState := reconcile()
@@ -538,7 +537,7 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 								})
 							case "workspaces":
 								n.DynamicOn(func() uint64 {
-									return v.signals().devicesRev.Get() + v.signals().sidebarRev.Get()
+									return detailRev.Get() + v.signals().sidebarRev.Get()
 								}, func(uint64) {
 									curTheme := n.Untrack(c.Theme)
 									_, _, curDeviceID, _ := reconcile()
@@ -549,19 +548,18 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 								_, _, _, curState := reconcile()
 								n.Column().Style(s.Width(s.Fill), s.Gap(deviceSceneContentGap)).Children(func() {
 									n.DynamicOn(func() uint64 {
-										return v.signals().devicesRev.Get() + v.signals().tailnetRev.Get()
+										v.signals().tailnetRev.Get()
+										return v.deviceSceneRevision(key, detailRev.Get(), c.Now())
 									}, func(uint64) {
 										_, _, _, liveState := reconcile()
 										v.deviceStatusScene(n.Untrack(c.Theme), key, liveState, scene)
 									})
 									n.Column().Style(s.Width(s.Fill), s.Gap(0)).Label("设备执行服务区域").Children(func() {
 										deviceHeading("执行服务", nil)
-										v.deviceWorker(curTheme, key, curState)
+										v.deviceWorker(curTheme, key, curState, detailRev.Get)
 									})
 								})
-								n.DynamicOn(func() uint64 {
-									return v.signals().devicesRev.Get()
-								}, func(uint64) {
+								n.DynamicOn(detailRev.Get, func(uint64) {
 									_, _, _, liveState := reconcile()
 									v.deviceStorage(n.Untrack(c.Theme), key, liveState)
 								})
@@ -637,16 +635,14 @@ func (v *View) deviceWorkspaces(t *n.Theme, key, deviceID string) {
 	})
 }
 
-func (v *View) deviceWorker(t *n.Theme, key string, state *app.DeviceState) {
+func (v *View) deviceWorker(t *n.Theme, key string, state *app.DeviceState, revision func() uint64) {
 	resolveState := func() *app.DeviceState {
 		if live := v.Model.DeviceStates[key]; live != nil {
 			return live
 		}
 		return state
 	}
-	n.DynamicOn(func() uint64 {
-		return v.signals().devicesRev.Get()
-	}, func(uint64) {
+	n.DynamicOn(revision, func(uint64) {
 		curState := resolveState()
 		service := curState.WorkerService
 		flow := v.migrationForConnection(key)
@@ -757,7 +753,7 @@ func (v *View) deviceWorker(t *n.Theme, key string, state *app.DeviceState) {
 	})
 
 	n.DynamicOn(func() [2]uint64 {
-		return [2]uint64{v.signals().overlayRev.Get(), v.signals().devicesRev.Get()}
+		return [2]uint64{v.signals().overlayRev.Get(), revision()}
 	}, func(_ [2]uint64) {
 		v.workerUpgradeConfirmation(t, key, resolveState())
 	})
@@ -765,9 +761,7 @@ func (v *View) deviceWorker(t *n.Theme, key string, state *app.DeviceState) {
 	detailsOpen := false
 	n.Column().Style(s.Width(s.Fill)).Children(func() {
 		deviceDisclosure("服务详情", &detailsOpen, func() {
-			n.DynamicOn(func() uint64 {
-				return v.signals().devicesRev.Get()
-			}, func(uint64) {
+			n.DynamicOn(revision, func(uint64) {
 				curState := resolveState()
 				service := curState.WorkerService
 				if service != nil {

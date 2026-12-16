@@ -120,7 +120,39 @@ func profileFormInput(title, placeholder string, value *ui.Signal[string]) *ui.T
 	return el
 }
 
+// The devices signal is shared by the whole pool. An editor only follows
+// its own connection and the authorization attempt for its current profile.
+type agentFormState struct {
+	connected, opening bool
+	epoch, message     string
+	minor              int
+	status             domain.SignInStatus
+	progress           domain.RuntimeSetupProgress
+}
+
+func (a *mobileApp) agentFormState(id string) agentFormState {
+	a.signals().devicesRev.Get()
+	a.signals().signInRev.Get()
+	state := agentFormState{connected: a.model.Connected, epoch: a.model.ConnectionEpoch, minor: a.model.WorkerMinor}
+	if attempt := a.agentSignIns[id]; attempt != nil {
+		state.status = attempt.status
+		if attempt.status.Setup != nil {
+			state.progress = *attempt.status.Setup
+			state.status.Setup = nil
+		}
+		state.message, state.opening = attempt.message, attempt.opening
+	}
+	return state
+}
+
 func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []domain.HarnessInfo, apply func(protocol.AgentSetupResult), initial ...domain.HarnessInfo) {
+	title, draw := a.agentProfileForm(providers, apply, initial...)
+	var w *mygo.Window
+	w = a.page(title, func() { draw(w) })
+	a.pushNative(parent, w)
+}
+
+func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(protocol.AgentSetupResult), initial ...domain.HarnessInfo) (string, func(*mygo.Window)) {
 	request := mobileRequest{}
 	modelRequest := mobileRequest{}
 	customProviders := map[string]domain.HarnessInfo{}
@@ -175,12 +207,15 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 	bumpForm := func() { formRev.Set(formRev.Peek() + 1) }
 	nameSig := ui.NewSignal(name)
 	credSig := ui.NewSignal(credential)
-	var w *mygo.Window
-	w = a.page(pageTitle, func() {
+	return pageTitle, func(w *mygo.Window) {
 		ui.Watch(nameSig.Get, func(next, _ string) { name = next })
 		ui.Watch(credSig.Get, func(next, _ string) { credential = next })
+		device := ui.NewMemo(func() agentFormState {
+			formRev.Get()
+			return a.agentFormState(saved.ID)
+		})
 		ui.Dynamic(func() {
-			_ = a.signals().devicesRev.Get()
+			device.Get()
 			_ = formRev.Get()
 			_ = request.signal().Get()
 			_ = modelRequest.signal().Get()
@@ -441,7 +476,7 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 					mobileMessage(message)
 					action("取消", func() {
 						a.sendAgentSignIn(attempt, "cancel", protocol.SignInInput{ID: attempt.status.ID, HarnessID: saved.ID})
-					}).Disabled(attempt.pending)
+					}).Disabled(func() bool { a.signals().signInRev.Get(); return attempt.pending })
 				} else if custom && attempt != nil {
 					errMsg := attempt.message
 					if errMsg == "" {
@@ -549,6 +584,5 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 				})
 			})
 		})
-	})
-	a.pushNative(parent, w)
+	}
 }

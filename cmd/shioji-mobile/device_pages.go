@@ -41,11 +41,28 @@ func (a *mobileApp) openDevice(parent *mygo.Window) {
 }
 
 func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
-	ui.Dynamic(func() {
-		_ = a.signals().devicesRev.Get()
-		c := ui.Current()
+	type detailState struct {
+		connection                         mobileConnectionPresentation
+		endpoint                           mobileclient.Endpoint
+		problem, readiness, worker, paused string
+		minor                              int
+		connected, pending                 bool
+	}
+	c := ui.Current()
+	ui.DynamicOn(func() detailState {
+		a.signals().devicesRev.Get()
+		state := detailState{connection: a.connectionPresentation(), endpoint: a.activeEndpoint(), connected: a.model.Connected,
+			problem: a.model.ConnectionError, readiness: string(a.model.Readiness.State), minor: a.model.WorkerMinor, pending: a.agentReadinessPending()}
+		if state.connection.tailnet == deviceTailnetPaused {
+			state.paused = a.tailnetPausedRowLabel()
+		}
+		if service := a.model.WorkerService; service != nil && service.Phase != app.WorkerCurrent {
+			state.worker = service.Label()
+		}
+		return state
+	}, func(state detailState) {
 		mobileSection("连接")
-		connection := a.connectionPresentation()
+		connection := state.connection
 		phase := connection.phase
 		status, statusInk := mobileConnectionLabel(phase), mobilePalette.secondary
 		diagnostic := mobileclient.RedactOperationDiagnostics(a.model.ConnectionError)
@@ -71,23 +88,28 @@ func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
 		mobileDetailRow("连接状态", diagnostic, "连接状态", infoSymbol, nil, func() {
 			oneLine(status, 13, statusInk)
 		})
-		endpoint := a.activeEndpoint()
+		endpoint := state.endpoint
 		transportLive := a.model.Connected || phase == app.ConnectionWorkerUnavailable
-		route := a.deviceRouteDisplay(endpoint, a.activeDeviceTiming(endpoint.RouteID()), transportLive, c.Now())
-		if endpoint.TailnetPeerID != "" {
-			devicePathRow("当前线路", route.summary())
-			devicePathRow("连接方式", route.tailnet.Mode)
-			if route.tailnet.Region != "" {
-				devicePathRow("DERP 区域", route.tailnet.Region)
+		ui.DynamicOn(func() mobileDeviceRouteDisplay {
+			a.signals().devicesRev.Get()
+			a.signals().timingRev.Get()
+			return a.deviceRouteDisplay(endpoint, a.activeDeviceTiming(endpoint.RouteID()), transportLive, c.Now())
+		}, func(route mobileDeviceRouteDisplay) {
+			if endpoint.TailnetPeerID != "" {
+				devicePathRow("当前线路", route.summary())
+				devicePathRow("连接方式", route.tailnet.Mode)
+				if route.tailnet.Region != "" {
+					devicePathRow("DERP 区域", route.tailnet.Region)
+				}
+			} else {
+				devicePathRow("当前线路", route.name)
+				latency := route.latency
+				if latency == "" {
+					latency = "尚未测得"
+				}
+				mobileRow("往返延迟", "", latency, clockSymbol, nil)
 			}
-		} else {
-			devicePathRow("当前线路", route.name)
-			latency := route.latency
-			if latency == "" {
-				latency = "尚未测得"
-			}
-			mobileRow("往返延迟", "", latency, clockSymbol, nil)
-		}
+		})
 		host := deviceHost(endpoint)
 		mobileDetailRow("主机", "", "主机", deviceSymbol, nil, func() {
 			oneLine(host, 11.5, mobilePalette.secondary).Style(s.Font("monospace"), s.MaxWidth(s.Percent(64)))
@@ -106,8 +128,8 @@ func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
 		if phase == app.ConnectionWorkerUnavailable {
 			workerStatus = "未运行"
 		}
-		if service := a.model.WorkerService; service != nil && service.Phase != app.WorkerCurrent {
-			workerStatus = service.Label()
+		if state.worker != "" {
+			workerStatus = state.worker
 		}
 		mobileRow("Shioji Worker", "", workerStatus, terminalSymbol, func() { a.openWorker(parent) })
 		if a.model.WorkerMinor >= protocol.AgentProfileMinor {
@@ -142,13 +164,16 @@ func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
 			})
 		}
 		mobileGroupHeading("工作区")
-		for _, workspace := range a.model.Snapshot.Workspaces {
-			if workspace.Archived {
-				continue
+		ui.For(func() []domain.Workspace {
+			a.signals().devicesRev.Get()
+			a.signals().sessionsRev.Get()
+			return a.model.Snapshot.Workspaces
+		}, func(ws domain.Workspace) string { return ws.ID }, func(ws domain.Workspace) {
+			if ws.Archived {
+				return
 			}
-			ws := workspace
 			mobileRow(ws.Name, "", "", folderSymbol, func() { a.openWorkspace(parent, ws) }).Key("ws-" + ws.ID)
-		}
+		})
 		mobileRow("新建工作区", "", "", folderSymbol, func() { a.openWorkspace(parent, domain.Workspace{}) })
 		mobileGroupHeading("自动化")
 		mobileRow("定时任务", "", "", clockSymbol, func() { a.openSchedules(parent, a.endpoint.DeviceID) })
@@ -1009,12 +1034,13 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 				refetch()
 			}
 		}
+		device := ui.NewMemo(func() agentFormState { return a.agentFormState(agent.ID) })
 		type agentSyncKey struct {
-			devRev uint64
+			device agentFormState
 			tab    string
 		}
 		ui.Watch(func() agentSyncKey {
-			return agentSyncKey{devRev: a.signals().devicesRev.Get(), tab: tabSig.Get()}
+			return agentSyncKey{device: device.Get(), tab: tabSig.Get()}
 		}, func(_, _ agentSyncKey) { maybeLoad() })
 		a.post(maybeLoad)
 
@@ -1074,7 +1100,7 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 				switch activeTab {
 				case "Skills":
 					ui.Dynamic(func() {
-						_ = a.signals().devicesRev.Get()
+						device.Get()
 						_ = revSig.Get()
 						current := a.signedInAgent(agent)
 						configured := current.Installation != nil && current.Installation.Configurable
@@ -1083,7 +1109,7 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 					})
 				case "MCP":
 					ui.Dynamic(func() {
-						_ = a.signals().devicesRev.Get()
+						device.Get()
 						_ = revSig.Get()
 						current := a.signedInAgent(agent)
 						configured := current.Installation != nil && current.Installation.Configurable
@@ -1092,7 +1118,7 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 					})
 				case "Hooks":
 					ui.Dynamic(func() {
-						_ = a.signals().devicesRev.Get()
+						device.Get()
 						_ = revSig.Get()
 						current := a.signedInAgent(agent)
 						configured := current.Installation != nil && current.Installation.Configurable
@@ -1101,7 +1127,7 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 					})
 				default:
 					ui.Dynamic(func() {
-						_ = a.signals().devicesRev.Get()
+						device.Get()
 						_ = revSig.Get()
 						current := a.signedInAgent(agent)
 						attempt := a.agentSignIns[agent.ID]
@@ -1133,7 +1159,7 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 									})
 								}
 								mobileSection("账户")
-								a.agentAccountView(w, current, &account, blocked || unsaved, refetch)
+								a.agentAccountView(w, current, &account, blocked || unsaved, refetch, bump)
 								if unsaved {
 									mobileMessage("保存运行设置后可登录")
 								}
@@ -1273,7 +1299,7 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 											formField("覆盖路径", "自动发现", pathSig).Disabled(authBusy || req.busy)
 										}
 										if modern {
-											a.runtimeSettingsFields(w, agent.ID, settings, authBusy || req.busy)
+											a.runtimeSettingsFields(w, agent.ID, settings, authBusy || req.busy, bump)
 										}
 									}
 								}
@@ -1283,7 +1309,7 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 				}
 			}).Key("agent-settings-panel")
 			ui.Dynamic(func() {
-				_ = a.signals().devicesRev.Get()
+				device.Get()
 				_ = revSig.Get()
 				activeTab := tabSig.Get()
 				current := a.signedInAgent(agent)
@@ -1539,8 +1565,12 @@ func (a *mobileApp) workspaceForm(parent *mygo.Window, workspace domain.Workspac
 						mobileHeaderButton("创建工作区", checkSymbol, save).Disabled(cannotCreate)
 					})
 				}
-				ui.Dynamic(func() {
+				connection := ui.NewMemo(func() mobileConnectionPresentation {
 					a.signals().devicesRev.Get()
+					return a.connectionPresentation()
+				})
+				ui.Dynamic(func() {
+					connection.Get()
 					if !a.model.Connected || a.connectionPhase() != app.ConnectionIdle {
 						mobilePageBody(func() {
 							mobilePageContext(a.deviceName())

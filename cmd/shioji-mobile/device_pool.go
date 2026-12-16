@@ -87,10 +87,15 @@ func (a *mobileApp) allPoolDevices() []*mobileApp {
 			seen[id] = true
 		}
 	}
+	var extra []string
 	for id, dev := range root.poolDevices {
 		if !seen[id] && dev != nil {
-			out = append(out, dev)
+			extra = append(extra, id)
 		}
+	}
+	slices.Sort(extra)
+	for _, id := range extra {
+		out = append(out, root.poolDevices[id])
 	}
 	return out
 }

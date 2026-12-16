@@ -76,6 +76,8 @@ type mobileSignals struct {
 	// Granular feature & domain revision signals
 	sessionsRev   *ui.Signal[uint64]
 	devicesRev    *ui.Signal[uint64]
+	timingRev     *ui.Signal[uint64]
+	signInRev     *ui.Signal[uint64]
 	settingsRev   *ui.Signal[uint64]
 	detailRev     *ui.Signal[uint64]
 	headerRev     *ui.Signal[uint64]
@@ -124,6 +126,8 @@ type mobileSignals struct {
 	initialized       bool
 	lastSessionsHash  uint64
 	lastDevicesHash   uint64
+	lastTimingHash    uint64
+	lastSignInHash    uint64
 	lastSettingsHash  uint64
 	lastDetailHash    uint64
 	lastHeaderHash    uint64
@@ -149,6 +153,8 @@ func newMobileSignals() *mobileSignals {
 	return &mobileSignals{
 		sessionsRev:  ui.NewSignal(uint64(0)),
 		devicesRev:   ui.NewSignal(uint64(0)),
+		timingRev:    ui.NewSignal(uint64(0)),
+		signInRev:    ui.NewSignal(uint64(0)),
 		settingsRev:  ui.NewSignal(uint64(0)),
 		detailRev:    ui.NewSignal(uint64(0)),
 		headerRev:    ui.NewSignal(uint64(0)),
@@ -589,7 +595,10 @@ func (root *mobileApp) syncBody(sig *mobileSignals) {
 	}
 
 	bumpIfChanged(&sig.lastSessionsHash, root.hashMobileSessions(), sig.sessionsRev)
-	bumpIfChanged(&sig.lastDevicesHash, root.hashMobileDevices(), sig.devicesRev)
+	devices := root.hashMobileDevices()
+	bumpIfChanged(&sig.lastDevicesHash, devices.state, sig.devicesRev)
+	bumpIfChanged(&sig.lastTimingHash, devices.timing, sig.timingRev)
+	bumpIfChanged(&sig.lastSignInHash, devices.signIn, sig.signInRev)
 	bumpIfChanged(&sig.lastSettingsHash, root.hashMobileSettings(), sig.settingsRev)
 	bumpIfChanged(&sig.lastDetailHash, root.hashMobileDetail(focus), sig.detailRev)
 	bumpIfChanged(&sig.lastHeaderHash, root.hashMobileHeader(focus), sig.headerRev)
@@ -1032,8 +1041,10 @@ func (a *mobileApp) hashMobileSessions() uint64 {
 	return h.Sum64()
 }
 
-func (a *mobileApp) hashMobileDevices() uint64 {
-	h := fnv.New64a()
+type mobileDeviceHashes struct{ state, timing, signIn uint64 }
+
+func (a *mobileApp) hashMobileDevices() mobileDeviceHashes {
+	h, timing, auth := fnv.New64a(), fnv.New64a(), fnv.New64a()
 	mWriteStr(h, a.focusedDeviceID)
 	mWriteStr(h, a.setupError)
 	mWriteBool(h, a.networkStatusKnown)
@@ -1054,6 +1065,14 @@ func (a *mobileApp) hashMobileDevices() uint64 {
 		mWriteStr(h, p.Address)
 		mWriteBool(h, p.Online)
 		mWriteBool(h, p.Measurement != nil)
+		if t := p.Measurement; t != nil {
+			mWriteStr(timing, p.ID)
+			mWriteStr(timing, t.Path)
+			mWriteStr(timing, t.Region)
+			mWriteStr(timing, t.RegionName)
+			mWriteFloat64(timing, t.Milliseconds)
+			mWriteInt64(timing, t.ObservedAt.UnixNano())
+		}
 	}
 	mWriteInt(h, len(a.savedDevices.Devices))
 	for _, d := range a.savedDevices.Devices {
@@ -1061,6 +1080,7 @@ func (a *mobileApp) hashMobileDevices() uint64 {
 		mWriteStr(h, d.Endpoint.Address)
 		mWriteStr(h, d.Endpoint.TailnetPeerID)
 		mWriteStr(h, d.Name)
+		mWriteStr(h, string(d.Icon))
 	}
 	for _, dev := range a.activeDevicesForSync() {
 		if dev == nil || dev.model == nil {
@@ -1068,6 +1088,18 @@ func (a *mobileApp) hashMobileDevices() uint64 {
 		}
 		m := dev.model
 		mWriteStr(h, dev.endpoint.DeviceID)
+		mWriteStr(h, m.ConnectionEpoch)
+		mWriteInt(h, m.WorkerMinor)
+		for _, path := range m.DevicePaths {
+			mWriteStr(h, path.ID)
+			mWriteStr(h, string(path.Phase))
+			if t := path.Timing; t != nil {
+				mWriteStr(timing, dev.endpoint.DeviceID)
+				mWriteStr(timing, path.ID)
+				mWriteFloat64(timing, t.Milliseconds)
+				mWriteInt64(timing, t.ObservedAt.UnixNano())
+			}
+		}
 		mWriteBool(h, m.Connected)
 		mWriteStr(h, string(m.ConnectionPhase))
 		mWriteStr(h, m.ConnectionError)
@@ -1078,10 +1110,45 @@ func (a *mobileApp) hashMobileDevices() uint64 {
 		mWriteInt(h, len(m.DevicePaths))
 		mWriteBool(h, m.DeviceHealth != nil)
 		mWriteInt(h, len(dev.agentSignIns))
+		if len(dev.agentSignIns) > 0 {
+			mWriteStr(auth, dev.endpoint.DeviceID)
+			ids := make([]string, 0, len(dev.agentSignIns))
+			for id := range dev.agentSignIns {
+				ids = append(ids, id)
+			}
+			slices.Sort(ids)
+			for _, id := range ids {
+				attempt := dev.agentSignIns[id]
+				if attempt == nil {
+					continue
+				}
+				status := attempt.status
+				// Only a completed authorization changes the catalog displayed by the device.
+				if status.Phase == domain.SignInCompleted {
+					mWriteStr(h, id)
+					mWriteStr(h, status.ID)
+				}
+				mWriteStr(auth, id)
+				mWriteStr(auth, status.ID)
+				mWriteStr(auth, string(status.Phase))
+				mWriteStr(auth, status.Message)
+				mWriteStr(auth, status.Challenge.Code)
+				mWriteStr(auth, status.Challenge.URL)
+				mWriteBool(auth, status.Challenge.ManualCode)
+				mWriteStr(auth, attempt.message)
+				mWriteBool(auth, attempt.pending)
+				mWriteBool(auth, attempt.opening)
+				if setup := status.Setup; setup != nil {
+					mWriteStr(auth, setup.Phase)
+					mWriteInt64(auth, setup.Downloaded)
+					mWriteInt64(auth, setup.Total)
+				}
+			}
+		}
 		mWriteInt(h, len(dev.agentSettingsDrafts))
 		mWriteInt(h, len(dev.mcpDrafts))
 	}
-	return h.Sum64()
+	return mobileDeviceHashes{state: h.Sum64(), timing: timing.Sum64(), signIn: auth.Sum64()}
 }
 
 func (a *mobileApp) hashMobileSettings() uint64 {

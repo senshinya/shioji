@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"hash"
 	"hash/fnv"
 	"math"
 	"slices"
@@ -107,6 +108,8 @@ type viewSignals struct {
 
 	// Subpage & domain slice revision signals
 	devicesRev         *n.Signal[uint64]
+	deviceTimingRev    *n.Signal[uint64]
+	deviceActionRev    uint64
 	deviceHealthRev    *n.Signal[uint64]
 	tailnetRev         *n.Signal[uint64]
 	skillsRev          *n.Signal[uint64]
@@ -144,40 +147,41 @@ type viewSignals struct {
 	boolFieldSigs      map[string]*boundBoolField
 
 	// Previous fingerprints for selective invalidation in View.Sync
-	initialized         bool
-	inSync              bool
-	lastSidebarHash     uint64
-	lastTranscriptHash  map[string]uint64
-	lastComposerHash    uint64
-	lastMentionHash     uint64
-	lastQueueHash       uint64
-	lastHeaderHash      uint64
-	lastBannerHash      uint64
-	lastInspectorHash   uint64
-	lastArtideckHash    uint64
-	lastFindHash        uint64
-	lastSearchHash      uint64
-	lastBranchHash      uint64
-	lastOverlayHash     uint64
-	lastDevicesHash     uint64
+	initialized          bool
+	inSync               bool
+	lastSidebarHash      uint64
+	lastTranscriptHash   map[string]uint64
+	lastComposerHash     uint64
+	lastMentionHash      uint64
+	lastQueueHash        uint64
+	lastHeaderHash       uint64
+	lastBannerHash       uint64
+	lastInspectorHash    uint64
+	lastArtideckHash     uint64
+	lastFindHash         uint64
+	lastSearchHash       uint64
+	lastBranchHash       uint64
+	lastOverlayHash      uint64
+	lastDevicesHash      uint64
+	lastDeviceTimingHash uint64
 	lastDeviceHealthHash uint64
-	lastTailnetHash     uint64
-	lastSkillsHash      uint64
-	lastHooksHash       uint64
-	lastSchedulesHash   uint64
-	lastArchivesHash    uint64
-	lastWorkspaceEdHash uint64
-	lastWelcomeHash     uint64
-	lastQuotaHash       uint64
-	lastFeedbackHash    uint64
-	lastImportHash      uint64
-	lastToolsHash       uint64
-	lastSideChatHash    uint64
-	lastRequestsHash    uint64
-	lastOrchHash        uint64
-	lastUndoToastSeq    uint64
-	lastSettingsHash    uint64
-	lastTerminalHash    uint64
+	lastTailnetHash      uint64
+	lastSkillsHash       uint64
+	lastHooksHash        uint64
+	lastSchedulesHash    uint64
+	lastArchivesHash     uint64
+	lastWorkspaceEdHash  uint64
+	lastWelcomeHash      uint64
+	lastQuotaHash        uint64
+	lastFeedbackHash     uint64
+	lastImportHash       uint64
+	lastToolsHash        uint64
+	lastSideChatHash     uint64
+	lastRequestsHash     uint64
+	lastOrchHash         uint64
+	lastUndoToastSeq     uint64
+	lastSettingsHash     uint64
+	lastTerminalHash     uint64
 }
 
 func newViewSignals() *viewSignals {
@@ -215,6 +219,7 @@ func newViewSignals() *viewSignals {
 		undoToastRev:  n.NewSignal(uint64(0)),
 
 		devicesRev:         n.NewSignal(uint64(0)),
+		deviceTimingRev:    n.NewSignal(uint64(0)),
 		deviceHealthRev:    n.NewSignal(uint64(0)),
 		tailnetRev:         n.NewSignal(uint64(0)),
 		skillsRev:          n.NewSignal(uint64(0)),
@@ -861,6 +866,9 @@ func (v *View) bump(sigs ...*n.Signal[uint64]) {
 				if v != nil && v.sig != nil && sig == v.sig.composerRev {
 					v.sig.lastComposerHash = 0
 				}
+				if v != nil && v.sig != nil && sig == v.sig.devicesRev {
+					v.sig.deviceActionRev++
+				}
 				sig.Set(sig.Peek() + 1)
 			}
 		}
@@ -1144,7 +1152,9 @@ func (v *View) syncBody(s *viewSignals) {
 		bumpIfChanged(&s.lastSearchHash, v.hashSearch(), s.searchRev)
 		bumpIfChanged(&s.lastBranchHash, v.hashBranch(), s.branchRev)
 		bumpIfChanged(&s.lastOverlayHash, v.hashOverlay(), s.overlayRev)
-		bumpIfChanged(&s.lastDevicesHash, v.hashDevices(), s.devicesRev)
+		deviceHashes := v.hashDevices()
+		bumpIfChanged(&s.lastDevicesHash, deviceHashes.state, s.devicesRev)
+		bumpIfChanged(&s.lastDeviceTimingHash, deviceHashes.timing, s.deviceTimingRev)
 		bumpIfChanged(&s.lastDeviceHealthHash, v.hashDeviceHealth(), s.deviceHealthRev)
 		bumpIfChanged(&s.lastTailnetHash, v.hashTailnet(), s.tailnetRev)
 		bumpIfChanged(&s.lastSkillsHash, v.hashSkills(), s.skillsRev)
@@ -2059,8 +2069,24 @@ func (v *View) hashOverlay() uint64 {
 	return h.Sum64()
 }
 
-func (v *View) hashDevices() uint64 {
-	h := fnv.New64a()
+// Keep measurement timestamps out of the revision that drives configuration pages.
+type deviceHashes struct{ state, timing uint64 }
+
+func (v *View) hashDevices() deviceHashes {
+	h, timing := fnv.New64a(), fnv.New64a()
+	sample := func(t *app.DeviceTiming) {
+		writeBool(timing, t != nil)
+		if t != nil {
+			writeFloat64(timing, t.Milliseconds)
+			writeInt64(timing, t.ObservedAt.UnixNano())
+		}
+	}
+	paths := func(paths []app.DevicePathStatus) {
+		for _, path := range paths {
+			writeStr(timing, path.ID)
+			sample(path.Timing)
+		}
+	}
 	writeBool(h, v.devices)
 	writeStr(h, v.deviceSelected)
 	writeBool(h, v.deviceList)
@@ -2150,65 +2176,88 @@ func (v *View) hashDevices() uint64 {
 				if st == nil {
 					continue
 				}
-				writeBool(h, st.Connected)
-				writeStr(h, st.ConnectionEpoch)
-				writeStr(h, st.Snapshot.DeviceID)
-				writeStr(h, string(st.ConnectionPhase))
-				writeStr(h, st.ConnectionError)
-				writeStr(h, st.Error)
-				writeInt(h, st.WorkerMinor)
-				writeStr(h, string(st.Readiness.State))
-				writeInt(h, len(st.Readiness.Harnesses))
-				for _, hInfo := range st.Readiness.Harnesses {
-					writeStr(h, hInfo.ID)
-					writeStr(h, string(hInfo.State))
-					writeBool(h, hInfo.Configured)
-					writeBool(h, hInfo.Capabilities.ToolServices)
-					writeInt(h, len(hInfo.Models))
-					for _, md := range hInfo.Models {
-						writeStr(h, md.ID)
-						writeStr(h, md.Name)
-					}
-				}
-				writeBool(h, st.Timing != nil)
-				if st.Timing != nil {
-					writeFloat32(h, float32(st.Timing.Milliseconds))
-					writeInt64(h, st.Timing.ObservedAt.UnixNano())
-				}
-				writeInt(h, len(st.Paths))
-				for _, p := range st.Paths {
-					writeStr(h, p.ID)
-					writeStr(h, string(p.Phase))
-					writeStr(h, p.Error)
-					writeBool(h, p.Timing != nil)
-					if p.Timing != nil {
-						writeFloat32(h, float32(p.Timing.Milliseconds))
-						writeInt64(h, p.Timing.ObservedAt.UnixNano())
-					}
-				}
-				writeBool(h, st.WorkerService != nil)
-				if ws := st.WorkerService; ws != nil {
-					writeStr(h, ws.OperationID)
-					writeStr(h, ws.OperationPhase)
-					writeStr(h, string(ws.Phase))
-					writeStr(h, ws.Message)
-					writeBool(h, ws.Build != nil)
-					if ws.Build != nil {
-						writeStr(h, ws.Build.BuildID)
-					}
-					writeBool(h, ws.Available != nil)
-					if ws.Available != nil {
-						writeStr(h, ws.Available.BuildID)
-					}
-					if ws.Background != nil {
-						writeStr(h, ws.Background.State)
-						writeStr(h, ws.Background.Message)
-					}
-				}
+				writeDeviceState(h, st)
+				writeStr(timing, k)
+				sample(st.Timing)
+				paths(st.Paths)
 			}
 		}
+		sample(m.ConnectionTiming)
+		paths(m.DevicePaths)
 		writeInt(h, len(m.DevicePaths))
 		writeInt(h, len(m.PortForwards))
+	}
+	return deviceHashes{state: h.Sum64(), timing: timing.Sum64()}
+}
+
+func writeDeviceState(h hash.Hash64, st *app.DeviceState) {
+	writeBool(h, st.Connected)
+	writeStr(h, st.ConnectionEpoch)
+	writeStr(h, st.Snapshot.DeviceID)
+	writeStr(h, string(st.ConnectionPhase))
+	writeStr(h, st.ConnectionError)
+	writeStr(h, st.Error)
+	writeInt(h, st.WorkerMinor)
+	writeStr(h, string(st.Readiness.State))
+	writeInt(h, len(st.Readiness.Harnesses))
+	for _, hInfo := range st.Readiness.Harnesses {
+		writeStr(h, hInfo.ID)
+		writeStr(h, string(hInfo.State))
+		writeBool(h, hInfo.Configured)
+		writeBool(h, hInfo.Capabilities.ToolServices)
+		writeInt(h, len(hInfo.Models))
+		for _, md := range hInfo.Models {
+			writeStr(h, md.ID)
+			writeStr(h, md.Name)
+		}
+	}
+	writeInt(h, len(st.Paths))
+	for _, p := range st.Paths {
+		writeStr(h, p.ID)
+		writeStr(h, string(p.Phase))
+		writeStr(h, p.Error)
+	}
+	writeBool(h, st.WorkerService != nil)
+	if ws := st.WorkerService; ws != nil {
+		writeStr(h, ws.OperationID)
+		writeStr(h, ws.OperationPhase)
+		writeStr(h, string(ws.Phase))
+		writeStr(h, ws.Message)
+		writeBool(h, ws.Build != nil)
+		if ws.Build != nil {
+			writeStr(h, ws.Build.BuildID)
+		}
+		writeBool(h, ws.Available != nil)
+		if ws.Available != nil {
+			writeStr(h, ws.Available.BuildID)
+		}
+		if ws.Background != nil {
+			writeStr(h, ws.Background.State)
+			writeStr(h, ws.Background.Message)
+		}
+	}
+}
+
+// Explicit editor actions also cover local state such as pending operations
+// that is not part of the controller's device snapshot.
+func (v *View) deviceDetailRevision(key string) uint64 {
+	sig := v.signals()
+	sig.devicesRev.Get()
+	h := fnv.New64a()
+	writeUint64(h, sig.deviceActionRev)
+	writeDeviceState(h, v.deviceState(key))
+	writeStr(h, string(v.Model.DeviceIconChoice(key)))
+	for _, conn := range v.Model.Connections {
+		if conn.ID == key {
+			writeStr(h, conn.Name)
+			writeStr(h, conn.DeviceID)
+			for _, route := range conn.Normalized().Routes {
+				writeStr(h, route.ID)
+				writeStr(h, route.SSH.Target)
+				writeStr(h, route.SSH.TailnetPeer)
+			}
+			break
+		}
 	}
 	return h.Sum64()
 }

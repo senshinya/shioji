@@ -288,7 +288,7 @@ func (v *View) currentDeviceControl(t *n.Theme) {
 				Style(s.Width(292), popupMotionStyle()).Label("当前设备状态").Children(func() {
 				n.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
 					n.DynamicOn(func() uint64 {
-						return sig.deviceHealthRev.Get() + sig.devicesRev.Get() + sig.headerRev.Get() + sig.tailnetRev.Get()
+						return sig.deviceHealthRev.Get() + sig.deviceTimingRev.Get() + sig.devicesRev.Get() + sig.headerRev.Get() + sig.tailnetRev.Get()
 					}, func(uint64) {
 						theme := n.Untrack(c.Theme)
 						curKey := m.ConnectionID()

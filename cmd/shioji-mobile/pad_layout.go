@@ -1174,57 +1174,59 @@ func (root *mobileApp) padDeviceSidebar(floating bool) {
 		}
 	})
 	ui.ScrollView().Key("pad-devices-list").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(4, 10, bottom, 10)).Children(func() {
-		ui.Dynamic(func() {
+		selection := func() string {
 			sig.devicesRev.Get()
 			sig.padLayoutRev.Get()
 			root.ensurePadDeviceSelection()
-			devices := root.padDevices()
-			selectedID := management.Get()
-			if selectedID == "" {
-				selectedID = root.padSelectedDeviceID
+			if id := management.Get(); id != "" {
+				return id
 			}
-			query := strings.ToLower(strings.TrimSpace(querySig.Get()))
-			mobileSection("远程设备")
-			for _, saved := range devices {
-				saved := saved
-				ep := saved.Endpoint
-				name, subtitle, status, statusInk := root.deviceRowPresentation(saved, p, c.Now())
-				if query != "" && !strings.Contains(strings.ToLower(name+" "+subtitle+" "+ep.Address), query) {
-					continue
-				}
-				selected := selectedID == ep.DeviceID
-				_, glyph := mobileDeviceIcon(saved.Icon)
-				bg := p.selected.Alpha(0)
-				if selected {
-					bg = p.selected
-				}
-				row := ui.ButtonBase().Key("pad-dev-"+ep.DeviceID).Style(s.Width(s.Fill), s.MinHeight(50), s.Padding(8, 10), s.Radius(10), s.Align(s.Center), s.Gap(10), s.Background(bg)).
-					Role(ui.RoleTab).Label(name).Value(status + "，" + subtitle).AccessSelected(selected).
-					OnClick(func() {
-						if floating {
-							root.revealPadDetail()
+			return root.padSelectedDeviceID
+		}
+		search := func() string { return strings.ToLower(strings.TrimSpace(querySig.Get())) }
+		mobileSection("远程设备")
+		ui.For(func() []deviceListRow {
+			return root.deviceRows(root.padDevices(), c.Now(), search(), selection(), false)
+		}, deviceListRow.key, func(item deviceListRow) {
+			name, subtitle, status, statusInk, glyph, selected := item.name, item.subtitle, item.status, item.statusInk, item.glyph, item.selected
+			bg := p.selected.Alpha(0)
+			if selected {
+				bg = p.selected
+			}
+			row := ui.ButtonBase().Key("pad-dev-"+item.id).Style(s.Width(s.Fill), s.MinHeight(50), s.Padding(8, 10), s.Radius(10), s.Align(s.Center), s.Gap(10), s.Background(bg)).
+				Role(ui.RoleTab).Label(name).Value(status + "，" + subtitle).AccessSelected(selected).
+				OnClick(func() {
+					if floating {
+						root.revealPadDetail()
+					}
+					root.padSelectedDeviceID = item.id
+					root.setupError = ""
+					if item.id != padDeviceFocus && root.poolDevice(item.id) == nil {
+						if _, err := root.acquireDevice(item.id, acquirePage); err != nil {
+							root.setupError = err.Error()
 						}
-						root.padSelectedDeviceID = ep.DeviceID
-						root.setupError = ""
-						if ep.DeviceID != padDeviceFocus && root.poolDevice(ep.DeviceID) == nil {
-							if _, err := root.acquireDevice(ep.DeviceID, acquirePage); err != nil {
-								root.setupError = err.Error()
-							}
-						}
-						root.refresh()
-					})
-				applyButtonPress(row)
-				row.Children(func() {
-					ui.Icon(glyph).Style(s.Width(17), s.Height(17), s.TextColor(p.secondary), s.NoShrink(true)).PassThrough(true)
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).PassThrough(true).Children(func() {
-						oneLine(name, controlTextSize, p.ink).Style(s.FontWeight(560)).PassThrough(true)
-						if subtitle != "" {
-							oneLine(subtitle, captionTextSize, p.secondary).PassThrough(true)
-						}
-					})
-					oneLine(status, captionTextSize, statusInk).Style(s.NoShrink(true)).PassThrough(true)
+					}
+					root.refresh()
 				})
-			}
+			applyButtonPress(row)
+			row.Children(func() {
+				ui.Icon(glyph).Style(s.Width(17), s.Height(17), s.TextColor(p.secondary), s.NoShrink(true)).PassThrough(true)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).PassThrough(true).Children(func() {
+					oneLine(name, controlTextSize, p.ink).Style(s.FontWeight(560)).PassThrough(true)
+					if subtitle != "" {
+						oneLine(subtitle, captionTextSize, p.secondary).PassThrough(true)
+					}
+				})
+				oneLine(status, captionTextSize, statusInk).Style(s.NoShrink(true)).PassThrough(true)
+			})
+		})
+		type navState struct{ selected, query, tailnet string }
+		ui.DynamicOn(func() navState {
+			selected := selection()
+			status, _ := root.tailnetRowStatus(p)
+			return navState{selected, search(), status}
+		}, func(nav navState) {
+			selectedID, query := nav.selected, nav.query
 			mobileGroupHeading("网络与自动化")
 			tnStatus, tnInk := root.tailnetRowStatus(p)
 			for _, entry := range []struct {
@@ -1292,10 +1294,40 @@ func (root *mobileApp) padDeviceDetail() {
 	sig := root.signals()
 	p := mobilePalette
 	ui.Column().Key("pad-devices-detail").Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Percent(100)), s.Background(p.canvas)).Children(func() {
-		ui.Dynamic(func() {
-			sig.devicesRev.Get()
+		type detailPage struct {
+			id, name, icon, problem string
+			dev                     *mobileApp
+			tailnetRev              uint64
+		}
+		ui.DynamicOn(func() detailPage {
+			rev := sig.devicesRev.Get()
 			sig.padLayoutRev.Get()
-			switch root.padSelectedDeviceID {
+			page := detailPage{id: root.padSelectedDeviceID}
+			if page.id == padDeviceTailnet {
+				page.tailnetRev = rev
+				return page
+			}
+			var dev *mobileApp
+			focus := root.focusDevice()
+			if root.padSelectedDeviceID == padDeviceFocus ||
+				(focus != nil && root.padSelectedDeviceID != "" &&
+					(root.padSelectedDeviceID == focus.endpoint.DeviceID ||
+						root.padSelectedDeviceID == focus.model.Snapshot.DeviceID)) {
+				dev = focus
+			}
+			if dev == nil {
+				dev = root.poolDevice(root.padSelectedDeviceID)
+			}
+			page.dev = dev
+			if dev != nil {
+				page.name = dev.deviceName()
+				page.icon = string(root.savedDevice(dev.endpoint.DeviceID).Icon)
+			} else {
+				page.problem = root.setupError
+			}
+			return page
+		}, func(page detailPage) {
+			switch page.id {
 			case padDeviceTailnet:
 				mobilePageBody(func() {
 					mobileSection("Tailnet 应用内节点")
@@ -1331,17 +1363,7 @@ func (root *mobileApp) padDeviceDetail() {
 					})
 				})
 			default:
-				var dev *mobileApp
-				focus := root.focusDevice()
-				if root.padSelectedDeviceID == padDeviceFocus ||
-					(focus != nil && root.padSelectedDeviceID != "" &&
-						(root.padSelectedDeviceID == focus.endpoint.DeviceID ||
-							root.padSelectedDeviceID == focus.model.Snapshot.DeviceID)) {
-					dev = focus
-				}
-				if dev == nil {
-					dev = root.poolDevice(root.padSelectedDeviceID)
-				}
+				dev := page.dev
 				if dev == nil {
 					if acquired, err := root.acquireDevice(root.padSelectedDeviceID, acquirePage); err == nil {
 						dev = acquired

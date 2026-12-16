@@ -730,8 +730,9 @@ func (v *View) agentManualAuthorization(u *agentSignInUI, disabled bool) {
 	n.Row().Key("manual-google-auth").Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Margin(8, 0, 0, 0)).Children(func() {
 		ed := textField(codeSig).Placeholder("粘贴授权码或回调地址").Password(true)
 		ed.Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(configurationControlHeight), s.Padding(4, configurationFieldInset), s.Radius(configurationFieldRadius), s.FontSize(configurationValueSize), s.FixedLineHeight(configurationTextLine), s.Background(s.Palette.Background)).
-			Label("授权码").Disabled(disabled || u.pending)
+			Label("授权码").Disabled(disabled)
 		configurationAction("提交授权").Style(s.NoShrink(true)).Disabled(func() bool {
+			v.signals().devicesRev.Get()
 			return disabled || u.pending || strings.TrimSpace(codeSig.Get()) == ""
 		}).OnClick(func() {
 			code := codeSig.Peek()

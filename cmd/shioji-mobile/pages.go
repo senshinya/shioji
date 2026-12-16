@@ -53,6 +53,43 @@ func (a *mobileApp) deviceName() string {
 	return mobileDeviceName("", a.endpoint.Address)
 }
 
+type deviceListRow struct {
+	id, name, subtitle, status string
+	statusInk                  style.Color
+	glyph                      *ui.SVG
+	selected                   bool
+}
+
+func (a *mobileApp) deviceRows(devices []savedMobileDevice, now time.Time, query, selected string, singleColumn bool) []deviceListRow {
+	a.signals().timingRev.Get()
+	p := mobilePalette
+	rows := make([]deviceListRow, 0, len(devices))
+	for i, saved := range devices {
+		ep := saved.Endpoint
+		name, subtitle, status, statusInk := a.deviceRowPresentation(saved, p, now)
+		if singleColumn && a.preview && ep.DeviceID != a.endpoint.DeviceID {
+			switch ep.DeviceID {
+			case "preview-laptop":
+				name, subtitle, status, statusInk = "MacBook Pro", "直接 SSH · 18 ms", "在线", p.active
+			case "preview-builder":
+				name, subtitle, status = "构建机", "上次连接 09:26", "离线"
+			}
+		}
+		if query != "" && !strings.Contains(strings.ToLower(name+" "+subtitle+" "+ep.Address), query) {
+			continue
+		}
+		highlight := selected == ep.DeviceID
+		if singleColumn {
+			highlight = i == 0 && isTablet()
+		}
+		_, glyph := mobileDeviceIcon(saved.Icon)
+		rows = append(rows, deviceListRow{ep.DeviceID, name, subtitle, status, statusInk, glyph, highlight})
+	}
+	return rows
+}
+
+func (row deviceListRow) key() string { return row.id }
+
 func (a *mobileApp) devicesView() {
 	c := ui.Current()
 	sig := a.signals()
@@ -71,51 +108,47 @@ func (a *mobileApp) devicesView() {
 		}
 	})
 	scroll := mobilePageBody(func() {
-		ui.Dynamic(func() {
+		mobileSection("远程设备")
+		ui.For(func() []deviceListRow {
 			sig.devicesRev.Get()
-			mobileSection("远程设备")
 			devices := a.savedDevices.Devices
 			if len(devices) == 0 && a.focusDevice().deviceName() != "" {
 				focus := a.focusDevice()
 				devices = append([]savedMobileDevice{{Endpoint: focus.endpoint, Name: focus.deviceName()}}, devices...)
 			}
-			for i, saved := range devices {
-				saved := saved
-				ep := saved.Endpoint
-				name, subtitle, status, statusInk := a.deviceRowPresentation(saved, p, c.Now())
-				if a.preview && ep.DeviceID != a.endpoint.DeviceID {
-					switch ep.DeviceID {
-					case "preview-laptop":
-						name, subtitle, status, statusInk = "MacBook Pro", "直接 SSH · 18 ms", "在线", p.active
-					case "preview-builder":
-						name, subtitle, status = "构建机", "上次连接 09:26", "离线"
-					}
+
+			return a.deviceRows(devices, c.Now(), "", "", true)
+		}, deviceListRow.key, func(item deviceListRow) {
+			name, subtitle, status, statusInk, glyph := item.name, item.subtitle, item.status, item.statusInk, item.glyph
+			row := mobileDetailRow(name, subtitle, name, glyph, func() {
+				dev, err := a.acquireDevice(item.id, acquirePage)
+				if err != nil {
+					a.setupError = err.Error()
+					a.bump(sig.devicesRev)
+					a.refresh()
+					return
 				}
-				_, glyph := mobileDeviceIcon(saved.Icon)
-				row := mobileDetailRow(name, subtitle, name, glyph, func() {
-					dev, err := a.acquireDevice(saved.Endpoint.DeviceID, acquirePage)
-					if err != nil {
-						a.setupError = err.Error()
-						a.bump(sig.devicesRev)
-						a.refresh()
-						return
-					}
-					a.setupError = ""
-					dev.openDevice(a.devices)
-				}, func() {
-					oneLine(status, 13, statusInk).PassThrough(true)
-				}).Key("device:" + ep.DeviceID).Value(status + "，" + subtitle).
-					Style(style.Margin(0, -8), style.Padding(8))
-				if i == 0 && isTablet() {
-					row.AccessSelected(true).Style(style.Background(p.selected))
-				}
+				a.setupError = ""
+				dev.openDevice(a.devices)
+			}, func() {
+				oneLine(status, 13, statusInk).PassThrough(true)
+			}).Key("device:"+item.id).Value(status+"，"+subtitle).
+				Style(style.Margin(0, -8), style.Padding(8))
+			if item.selected {
+				row.AccessSelected(true).Style(style.Background(p.selected))
 			}
-			mobileGroupHeading("自动化")
-			mobileRow("定时任务", "", "", clockSymbol, func() {
-				a.openSchedules(a.devices, "")
-			}).Key("schedules")
-			mobileGroupHeading("网络")
-			tnStatus, tnInk := a.tailnetRowStatus(p)
+		})
+		mobileGroupHeading("自动化")
+		mobileRow("定时任务", "", "", clockSymbol, func() {
+			a.openSchedules(a.devices, "")
+		}).Key("schedules")
+		mobileGroupHeading("网络")
+		ui.DynamicOn(func() string {
+			sig.devicesRev.Get()
+			status, _ := a.tailnetRowStatus(p)
+			return status
+		}, func(tnStatus string) {
+			_, tnInk := a.tailnetRowStatus(p)
 			tnRow := mobileDetailRow("Tailnet", "设备发现与连接", "Tailnet", networkSymbol, func() {
 				a.openTailnet(a.devices)
 			}, func() {
@@ -126,9 +159,11 @@ func (a *mobileApp) devicesView() {
 			if tnStatus != "" {
 				tnRow.Value(tnStatus)
 			}
-			mobileRow("端口转发", "", "", linkSymbol, func() { a.openPortForwards(a.devices) }).Key("forwards")
-			if a.setupError != "" {
-				label(a.setupError, 13, p.warning).Style(style.Padding(6, 12))
+		})
+		mobileRow("端口转发", "", "", linkSymbol, func() { a.openPortForwards(a.devices) }).Key("forwards")
+		ui.DynamicOn(func() string { sig.devicesRev.Get(); return a.setupError }, func(problem string) {
+			if problem != "" {
+				label(problem, 13, p.warning).Style(style.Padding(6, 12))
 			}
 		})
 	})

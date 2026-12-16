@@ -3,6 +3,7 @@ package ui
 import (
 	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
+	"reflect"
 	"shioji/internal/app"
 	"shioji/internal/domain"
 	"slices"
@@ -259,9 +260,14 @@ func (v *View) agentConfigurationContent(t *n.Theme, key string, connected bool,
 		if e.tab == "模型" {
 			modelPane := n.Column().Key("model-configuration").Style(s.Width(s.Fill), s.Overflow(s.Clip))
 			animatedContentHeight(modelPane, func() bool { return true }, 180*time.Millisecond, func() {
-				n.DynamicOn(func() uint64 {
-					return v.signals().devicesRev.Get() + v.signals().welcomeRev.Get()
-				}, func(_ uint64) {
+				type modelForm struct {
+					info                                domain.HarnessInfo
+					selected, effortError, contextError string
+					busy, loading                       bool
+				}
+				form := n.NewMemoFunc(func() modelForm {
+					v.signals().devicesRev.Get()
+					v.signals().welcomeRev.Get()
 					curInfo := info
 					for _, candidate := range e.catalog {
 						if candidate.ID == info.ID {
@@ -269,7 +275,10 @@ func (v *View) agentConfigurationContent(t *n.Theme, key string, connected bool,
 							break
 						}
 					}
-					curInfo = v.signInProfileInfo(key, e, curInfo)
+					return modelForm{info: v.signInProfileInfo(key, e, curInfo), selected: e.effortModel, effortError: e.effortError, contextError: e.contextWindowError, busy: e.busy, loading: e.loading}
+				}, func(a, b modelForm) bool { return reflect.DeepEqual(a, b) })
+				n.Dynamic(func() {
+					curInfo := form.Get().info
 					curInstall := curInfo.Installation
 					if len(curInfo.Models) > 0 {
 						modelBoxAttrs := []s.Attr{s.Width(s.Fill), s.Padding(sectionInset, 0, 0, 0)}
