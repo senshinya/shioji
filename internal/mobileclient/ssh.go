@@ -24,7 +24,7 @@ import (
 	"shioji/internal/transport"
 )
 
-const DefaultWorkerPath = "/Applications/Shioji.app/Contents/MacOS/shioji-worker"
+const DefaultWorkerPath = transport.DefaultMacWorkerPath
 
 type Endpoint struct {
 	RelayID         string `json:"relayId,omitempty"`
@@ -84,14 +84,7 @@ func (e Endpoint) command() string {
 	return e.bridgeCommand(false)
 }
 func (e Endpoint) bridgeCommand(relay bool) string {
-	remote := quote(e.WorkerPath) + " --bridge"
-	if relay {
-		remote = quote(e.WorkerPath) + " --relay-bridge"
-	}
-	if e.StateDirectory != "" {
-		remote += " --state-dir " + quote(e.StateDirectory)
-	}
-	return remote
+	return transport.WorkerBridgeCommand(e.WorkerPath, e.StateDirectory, relay)
 }
 
 func quote(value string) string {
@@ -287,7 +280,7 @@ func (e Endpoint) Bootstrap(ctx context.Context, signer ssh.Signer, route RouteD
 	if e.DeviceID != "" && e.DeviceID != info.DeviceID {
 		return e, info, errors.New("此连接路径指向其他 Shioji 执行设备")
 	}
-	e.WorkerPath, e.StateDirectory, e.LinuxArch = info.Worker, info.Directory, ""
+	e.WorkerPath, e.StateDirectory, e.LinuxArch = transport.StableWorkerPath(info.Worker, info.Directory), info.Directory, ""
 	if info.Build != nil && info.Build.OS == "linux" {
 		e.LinuxArch = info.Build.Arch
 	}

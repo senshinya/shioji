@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -91,20 +92,68 @@ func workerUnavailableError(stderr string, cause error) error {
 	return ErrWorkerUnavailable
 }
 
+const DefaultMacWorkerPath = "/Applications/Shioji.app/Contents/MacOS/shioji-worker"
+
+// StableWorkerPath keeps a Mac's discovered build out of saved SSH routes.
+// Only recognize Shioji's own content-addressed paths, relative to the
+// verified state directory. Custom executables and Linux entries stay intact.
+func StableWorkerPath(worker, directory string) string {
+	if worker == DefaultMacWorkerPath || !path.IsAbs(directory) || !strings.HasSuffix(worker, "/shioji-worker") {
+		return worker
+	}
+	digest := path.Base(path.Dir(worker))
+	staged, err := StagedWorkerPath(directory, digest)
+	if err != nil {
+		return worker
+	}
+	if worker == staged || (strings.HasSuffix(directory, "/Library/Application Support/Shioji/worker") &&
+		worker == path.Join(path.Dir(directory), "Runtime/development", digest, "shioji-worker")) {
+		return DefaultMacWorkerPath
+	}
+	return worker
+}
+
+// WorkerBridgeCommand is shared by OpenSSH and mobile SSH. A Mac can also
+// run without an installed app. Resolve that case on the owning device,
+// without running --ensure or changing the worker selection.
+func WorkerBridgeCommand(worker, directory string, relay bool) string {
+	mode := " --bridge"
+	if relay {
+		mode = " --relay-bridge"
+	}
+	worker = StableWorkerPath(worker, directory)
+	if directory == "" {
+		return shellQuote(worker) + mode
+	}
+	if worker != DefaultMacWorkerPath {
+		return shellQuote(worker) + mode + " --state-dir " + shellQuote(directory)
+	}
+	script := "set -eu\ndirectory=" + shellQuote(directory) + `
+use_worker() {
+  [ -f "$1" ] && [ ! -L "$1" ] || exit 1
+  /usr/bin/codesign --verify --strict "$1"
+  exec "$1"` + mode + ` --state-dir "$directory"
+}
+[ -d "$directory" ] && [ ! -L "$directory" ] || exit 1
+[ "$(/usr/bin/stat -f %u:%Lp "$directory")" = "$(/usr/bin/id -u):700" ]
+` + selectedMacWorker + `
+if [ -x ` + DefaultMacWorkerPath + ` ]; then use_worker ` + DefaultMacWorkerPath + `; fi
+` + runningMacWorker + `
+use_worker "$HOME/Applications/Shioji.app/Contents/MacOS/shioji-worker"`
+	return "/bin/sh -c " + shellQuote(script)
+}
+
 func (s SSH) Dial(ctx context.Context) (net.Conn, error) {
-	return s.dialBridge(ctx, " --bridge")
+	return s.dialBridge(ctx, false)
 }
 func (s SSH) DialRelay(ctx context.Context) (net.Conn, error) {
-	return s.dialBridge(ctx, " --relay-bridge")
+	return s.dialBridge(ctx, true)
 }
-func (s SSH) dialBridge(ctx context.Context, mode string) (net.Conn, error) {
+func (s SSH) dialBridge(ctx context.Context, relay bool) (net.Conn, error) {
 	if !strings.HasPrefix(s.Worker, "/") || strings.ContainsAny(s.Worker+s.StateDirectory, "\x00\r\n") {
 		return nil, errors.New("远端 worker 路径无效，请重新检查设备")
 	}
-	remote := shellQuote(s.Worker) + mode
-	if s.StateDirectory != "" {
-		remote += " --state-dir " + shellQuote(s.StateDirectory)
-	}
+	remote := WorkerBridgeCommand(s.Worker, s.StateDirectory, relay)
 	cmd, err := s.command(ctx, remote)
 	if err != nil {
 		return nil, err

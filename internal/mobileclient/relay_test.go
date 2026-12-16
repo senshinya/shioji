@@ -32,11 +32,11 @@ func TestRelayThroughAuthenticatedSSH(t *testing.T) {
 				return nil, nil
 			}}
 			config.AddHostKey(host)
-			gateway := Endpoint{User: "work", Address: listener.Addr().String(), DeviceID: "mac", HostFingerprint: ssh.FingerprintSHA256(host.PublicKey()), WorkerPath: DefaultWorkerPath, StateDirectory: "/test state"}
+			gateway := Endpoint{User: "work", Address: listener.Addr().String(), DeviceID: "mac", HostFingerprint: ssh.FingerprintSHA256(host.PublicKey()), WorkerPath: "/opt/shioji-worker", StateDirectory: "/test state"}
 			target := protocol.RelayTarget{DeviceID: "box", Name: "Devbox"}
 			done := make(chan error, 1)
 			go func() {
-				done <- serveBridgeFixture(listener, config, quote(DefaultWorkerPath)+" --relay-bridge --state-dir '/test state'", func(ch ssh.Channel) error {
+				done <- serveBridgeFixture(listener, config, `'/opt/shioji-worker' --relay-bridge --state-dir '/test state'`, func(ch ssh.Channel) error {
 					a, b := net.Pipe()
 					defer b.Close()
 					go func() { io.Copy(a, ch); a.Close() }()

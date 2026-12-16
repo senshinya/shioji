@@ -2,6 +2,7 @@ package mobileclient
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -55,5 +56,34 @@ func TestSavedDeviceRemovesOnlyVerifiedRouteAndPromotesReplacement(t *testing.T)
 	edited.HostFingerprint = "new-pin"
 	if _, err := device.WithoutRoute(edited.RouteID(), second.RouteID()); err == nil {
 		t.Fatal("a route with changed trust settings was removed")
+	}
+}
+
+func TestSavedMacRoutesMigrateBuildPathsWithoutChangingTrust(t *testing.T) {
+	const dir = "/Users/test/Library/Application Support/Shioji/worker"
+	ep := Endpoint{User: "work", Address: "work:22", StateDirectory: dir, DeviceID: "mac", HostFingerprint: "pin", TailnetPeerID: "peer"}
+	ep.WorkerPath = dir + "/updates/" + strings.Repeat("a", 64) + "/shioji-worker"
+	gateway := ep
+	gateway.RelayID, gateway.DeviceID = ep.DeviceID, "box"
+	saved := SavedDevice{Slot: "keep", Endpoint: ep, Routes: []Endpoint{ep, gateway}}
+	raw, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var loaded SavedDevice
+	if err = json.Unmarshal(raw, &loaded); err != nil {
+		t.Fatal(err)
+	}
+	want, via := ep, gateway
+	want.WorkerPath, via.WorkerPath = DefaultWorkerPath, DefaultWorkerPath
+	if loaded.Slot != "keep" || loaded.Endpoint != want || len(loaded.Routes) != 2 || loaded.Routes[0] != want || loaded.Routes[1] != via {
+		t.Fatal("migration changed route identity or trust", loaded)
+	}
+	ep.WorkerPath = dir + "/updates/" + strings.Repeat("b", 64) + "/shioji-worker"
+	if ep.RouteID() != want.RouteID() {
+		t.Fatal("worker replacement changed route ID")
+	}
+	if b, err := json.Marshal(loaded); err != nil || strings.Contains(string(b), "/updates/") {
+		t.Fatal("re-saved a pinned path", err)
 	}
 }

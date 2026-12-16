@@ -83,3 +83,25 @@ func TestDeviceRouteLegacyLoadPersistsStableIDs(t *testing.T) {
 }
 
 func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
+
+func TestMacWorkerUpgradePreservesSavedPaths(t *testing.T) {
+	dir := "/Users/work/Library/Application Support/Shioji/worker"
+	old, err := transport.StagedWorkerPath(dir, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssh := transport.SSH{Target: "work", StateDirectory: dir, Worker: old}
+	other := ssh
+	other.Target, other.TailnetPeer = "work@100.64.0.1", "peer"
+	d := DeviceConnection{ID: "work", DeviceID: "device", SSH: ssh, OtherSSH: []transport.SSH{other}}.Normalized()
+	d.ActiveRouteID = d.Routes[1].ID
+	got := normalizedConnections([]DeviceConnection{d})[0]
+	if got.ActiveRouteID != d.ActiveRouteID || got.ActiveSSH().TailnetPeer != "peer" || got.DeviceID != d.DeviceID || len(got.Routes) != 2 {
+		t.Fatal("migration changed the selected device or route", got)
+	}
+	for _, route := range []transport.SSH{got.SSH, got.OtherSSH[0], got.Routes[0].SSH, got.Routes[1].SSH, ssh.WithWorker(transport.WorkerInfo{Worker: old, Directory: dir})} {
+		if route.Worker != transport.DefaultMacWorkerPath || route.StateDirectory != dir {
+			t.Fatal("did not persist a stable entry", route)
+		}
+	}
+}

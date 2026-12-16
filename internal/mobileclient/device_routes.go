@@ -9,7 +9,20 @@ import (
 	"strings"
 
 	"shioji/internal/app"
+	"shioji/internal/transport"
 )
+
+// Old device.json and devices.json records (including relay gateways)
+// stored the executable returned by --ensure. Migrate on read so every
+// consumer sees the same route, even before the next registry save.
+func (e *Endpoint) UnmarshalJSON(data []byte) error {
+	type wire Endpoint
+	if err := json.Unmarshal(data, (*wire)(e)); err != nil {
+		return err
+	}
+	e.WorkerPath = transport.StableWorkerPath(e.WorkerPath, e.StateDirectory)
+	return nil
+}
 
 // SavedDevice owns one catalog and draft storage slot. Each route carries its
 // own SSH login and host verification.
@@ -94,6 +107,7 @@ func (e Endpoint) sameRoute(other Endpoint) bool {
 // RouteID changes when this route's verified transport settings change.
 func (e Endpoint) RouteID() string {
 	e.RelayName, e.TargetName = "", ""
+	e.WorkerPath = transport.StableWorkerPath(e.WorkerPath, e.StateDirectory)
 	encoded, _ := json.Marshal(e)
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:16])

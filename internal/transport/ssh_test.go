@@ -126,3 +126,22 @@ func TestProcessTransportCloseAlsoStopsOwnedProxyChildren(t *testing.T) {
 		t.Fatal("owned proxy remains running after close", string(output))
 	}
 }
+
+func TestStableMacWorkerPathOnlyMigratesManagedBuilds(t *testing.T) {
+	dir := "/Users/work/Library/Application Support/Shioji/worker"
+	digest := strings.Repeat("b", 64)
+	for _, file := range []string{dir + "/updates/" + digest + "/shioji-worker", "/Users/work/Library/Application Support/Shioji/Runtime/development/" + digest + "/shioji-worker"} {
+		if StableWorkerPath(file, dir) != DefaultMacWorkerPath {
+			t.Fatal("pinned to build", file)
+		}
+	}
+	for _, file := range []string{"/usr/local/bin/shioji-worker", dir + "/updates/custom/shioji-worker", "/another/updates/" + digest + "/shioji-worker", dir + "/updates/" + digest + "/helper"} {
+		if StableWorkerPath(file, dir) != file {
+			t.Fatal("changed explicit helper", file)
+		}
+	}
+	linux := "/home/user/.local/state/shioji/worker"
+	if got := WorkerBridgeCommand(linux+"/shioji-worker", linux, false); got != "'"+linux+"/shioji-worker' --bridge --state-dir '"+linux+"'" {
+		t.Fatal("changed Linux bridge", got)
+	}
+}

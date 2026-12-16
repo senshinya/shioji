@@ -27,7 +27,7 @@ func bundledLinux(binary string) LinuxArtifact {
 }
 
 func (s SSH) WithWorker(info WorkerInfo) SSH {
-	s.Worker, s.StateDirectory = info.Worker, info.Directory
+	s.Worker, s.StateDirectory = StableWorkerPath(info.Worker, info.Directory), info.Directory
 	s.LinuxArch = ""
 	if info.Build != nil && info.Build.OS == "linux" {
 		s.LinuxArch = info.Build.Arch

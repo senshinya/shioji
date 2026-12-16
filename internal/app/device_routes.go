@@ -76,7 +76,18 @@ func (c DeviceConnection) ActiveSSH() transport.SSH {
 func normalizedConnections(in []DeviceConnection) []DeviceConnection {
 	out := make([]DeviceConnection, len(in))
 	for i, c := range in {
-		out[i] = c.Normalized()
+		c = c.Normalized()
+		c.SSH.Worker = transport.StableWorkerPath(c.SSH.Worker, c.SSH.StateDirectory)
+		c.OtherSSH = append([]transport.SSH(nil), c.OtherSSH...)
+		for j := range c.OtherSSH {
+			s := &c.OtherSSH[j]
+			s.Worker = transport.StableWorkerPath(s.Worker, s.StateDirectory)
+		}
+		for j := range c.Routes {
+			s := &c.Routes[j].SSH
+			s.Worker = transport.StableWorkerPath(s.Worker, s.StateDirectory)
+		}
+		out[i] = c
 	}
 	return out
 }

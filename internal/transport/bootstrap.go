@@ -175,6 +175,23 @@ func decodeBootstrapInfo(data []byte) (WorkerInfo, error) {
 	return info, nil
 }
 
+const runningMacWorker = `if [ -S "$directory/worker.sock" ]; then
+  for pid in $(/usr/sbin/lsof -t "$directory/worker.sock" 2>/dev/null); do
+    candidate=$(/bin/ps -p "$pid" -o comm=)
+    case "$candidate" in */shioji-worker) use_worker "$candidate";; esac
+  done
+fi
+`
+
+const selectedMacWorker = `if [ -e "$directory/active-worker.json" ] || [ -L "$directory/active-worker.json" ]; then
+  [ ! -L "$directory/active-worker.json" ]
+  build=$(/usr/bin/plutil -extract buildId raw -o - "$directory/active-worker.json")
+  [ "${#build}" = 64 ]
+  case "$build" in *[!a-f0-9]*) exit 1;; esac
+  use_worker "$directory/updates/$build/shioji-worker"
+fi
+`
+
 func sshWorkerProbeScript(worker, directory string) (string, error) {
 	for _, path := range []string{worker, directory} {
 		if path != "" && (!filepath.IsAbs(path) || strings.ContainsAny(path, "\x00\r\n")) {
@@ -200,22 +217,9 @@ use_worker() {
   exec "$1" --ensure --state-dir "$directory"
 }
 # Prefer the actual owner, even if an older App or development artifact remains.
-if [ -S "$directory/worker.sock" ]; then
-  for pid in $(/usr/sbin/lsof -t "$directory/worker.sock" 2>/dev/null); do
-    candidate=$(/bin/ps -p "$pid" -o comm=)
-    case "$candidate" in */shioji-worker) use_worker "$candidate";; esac
-  done
-fi
-candidate=` + shellQuote(worker) + `
+` + runningMacWorker + `candidate=` + shellQuote(worker) + `
 if [ -e "$candidate" ] || [ -L "$candidate" ]; then use_worker "$candidate"; fi
-if [ -e "$directory/active-worker.json" ] || [ -L "$directory/active-worker.json" ]; then
-  [ ! -L "$directory/active-worker.json" ]
-  build=$(/usr/bin/plutil -extract buildId raw -o - "$directory/active-worker.json")
-  [ "${#build}" = 64 ]
-  case "$build" in *[!a-f0-9]*) exit 1;; esac
-  use_worker "$directory/updates/$build/shioji-worker"
-fi
-for candidate in /Applications/Shioji.app/Contents/MacOS/shioji-worker "$HOME/Applications/Shioji.app/Contents/MacOS/shioji-worker"; do
+` + selectedMacWorker + `for candidate in /Applications/Shioji.app/Contents/MacOS/shioji-worker "$HOME/Applications/Shioji.app/Contents/MacOS/shioji-worker"; do
   if [ -e "$candidate" ] || [ -L "$candidate" ]; then use_worker "$candidate"; fi
 done
 # Standalone developer installs have no App or selected update marker. Pick the
