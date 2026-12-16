@@ -5,6 +5,32 @@
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-16
+
+[源码](https://github.com/senshinya/shioji/tree/v0.26.0) · [与上一正式版 v0.25.0 比较](https://github.com/senshinya/shioji/compare/v0.25.0...v0.26.0)
+
+### Added
+
+- macOS 可在「设备 → Artideck」单独安装和更新 Chromium。重启 Shioji 后，画板仍在侧栏打开。未安装或引擎不可用时，继续使用系统 WebView。
+
+### Changed
+
+- iPhone、iPad 和 Android 编辑设备时，点「确认」才会一起保存显示名称和图标。点「取消」或返回会放弃本次修改，按回车不会直接保存。
+- 打开设备页时从列表第一项开始，手机上的设备列表不再高亮上次选中的设备。
+
+### Fixed
+
+- 修复 Android 收起软键盘后，空白消息框仍保持焦点和展开状态的问题。编辑设备名称时，确认保存会保留输入法仍标有下划线的末尾文字。
+- 修复设备状态在后台刷新时打断表单输入的问题。
+- 修复回复末尾的运行指示器在流式输出或插入消息时跳动、工具进度脱离工具组，以及列表自动跟随时可能崩溃的问题。
+- 修复 Artideck Hub 只监听指定网卡时无法打开画板，以及 Linux 用户主目录为符号链接时无法验证执行服务路径的问题。
+
+### 安装与更新
+
+Mac 用户可在「设置 → 关于」检查更新，或下载已签名并公证的 Apple Silicon DMG。Chromium 为可选组件，更新引擎无需替换 Shioji。Android 0.25.0 用户可在应用内检查更新，也可手动安装 Android 11 及以上版本的 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 103。
+
+如需使用指定网卡上的 Artideck Hub，请将所属设备的执行服务更新到本版。协议仍为 2.76，schema 仍为 19。本次提供 Linux x86_64 和 ARM64 执行服务。
+
 ## [0.25.0] - 2026-12-15
 
 [源码](https://github.com/senshinya/shioji/tree/v0.25.0) · [与上一正式版 v0.24.2 比较](https://github.com/senshinya/shioji/compare/v0.24.2...v0.25.0)
@@ -1636,7 +1662,7 @@ GitHub Release 提供适用于 Apple Silicon 的 macOS 安装包。已安装支�
 - 新增独立执行 worker 和 Tailnet 网络服务；退出 App 不停止设备端执行或网络连接，运行中状态不明时保留人工核对入口。
 - 提供 Developer ID 签名、经 Apple 公证并附带公证票据的 DMG，以及 SHA-256 校验文件。
 
-[Unreleased]: https://github.com/senshinya/shioji/compare/v0.25.0...HEAD
+[Unreleased]: https://github.com/senshinya/shioji/compare/v0.26.0...HEAD
 [0.22.1]: https://github.com/senshinya/shioji/compare/v0.22.0...v0.22.1
 [0.3.2]: https://github.com/senshinya/shioji/compare/v0.3.0...v0.3.2
 [0.3.0]: https://github.com/senshinya/shioji/compare/v0.2.0...v0.3.0
