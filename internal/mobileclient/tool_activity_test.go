@@ -57,3 +57,49 @@ func TestHiddenThinkingOwnsOnlyItsTailToolGroup(t *testing.T) {
 		})
 	}
 }
+
+func TestHiddenThinkingKeepsGroupLiveWhenLastCallMovesToBackground(t *testing.T) {
+	d := domain.SessionDetail{
+		Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}},
+		Items: []domain.Item{
+			{ID: "reply", TurnID: "t", Order: 1, ActivityOrder: 1, Kind: "assistant", Text: "正在检查。", Final: true},
+			{ID: "first", TurnID: "t", Order: 2, ActivityOrder: 2, Kind: "tool", Final: true},
+			{ID: "last", TurnID: "t", Order: 3, ActivityOrder: 3, Kind: "tool"},
+			{ID: "thinking", TurnID: "t", Order: 4, ActivityOrder: 4, Kind: "activity", Presentation: "reasoning"},
+		},
+		History: &domain.HistoryWindow{First: 1, Last: 4, Groups: []domain.HistoryToolGroup{
+			{ID: "first", TurnID: "t", First: 2, Last: 4, Count: 2},
+		}},
+	}
+	var timeline ToolTimeline
+	group := func() ToolGroup {
+		items := ConversationItems(d)
+		rows := TranscriptRows(items, d.Turns, true, d.History)
+		return timeline.Groups(items, rows, d, true, true)[1]
+	}
+	before := group()
+	d.Works = []domain.WorkActivity{{ID: "task", Kind: "background", SourceItemID: "last"}}
+	for _, final := range []bool{false, true} {
+		d.Items[3].Final = final
+		if got := group(); !got.Live || got.Open || got.Count != 2 || got.Key != before.Key {
+			t.Errorf("background handoff moved progress (thinking final=%v): %+v", final, got)
+		}
+	}
+}
+
+func TestHiddenThinkingDoesNotAttachToLaterResult(t *testing.T) {
+	d := domain.SessionDetail{
+		Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}},
+		Items: []domain.Item{
+			{ID: "reply", TurnID: "t", Order: 1, ActivityOrder: 2, Kind: "assistant", Text: "正在检查。", Final: true},
+			{ID: "thinking", TurnID: "t", Order: 2, ActivityOrder: 3, Kind: "activity", Presentation: "reasoning"},
+			{ID: "late", TurnID: "t", Order: 3, ActivityOrder: 1, Kind: "tool", Final: true},
+		},
+	}
+	var timeline ToolTimeline
+	items := ConversationItems(d)
+	rows := TranscriptRows(items, d.Turns, true, nil)
+	if got := timeline.Groups(items, rows, d, true, true)[1]; got.Live {
+		t.Fatal("a delayed tool result took progress from earlier hidden thinking")
+	}
+}

@@ -56,12 +56,13 @@ func (t *ToolTimeline) Groups(items []domain.Item, rows []TranscriptRow, detail 
 		}
 	}
 	live := LatestTurnActivity(items, activeTurn)
-	// ConversationItems drops empty replies and reasoning. Keep their
-	// progress in the preceding group even after the placeholder settles.
+	// Locate an empty reply or reasoning in history, but find its preceding
+	// group in the visible transcript. A call moved to background work is
+	// still in history and can no longer own the group's indicator by ID.
 	if i := app.LatestTurnActivityIndex(detail.Items, activeTurn, true); i >= 0 && domain.HistorySpacer(detail.Items[i]) {
-		for j := i - 1; j >= 0; j-- {
-			item := &detail.Items[j]
-			if item.WorkID != "" || transcriptSpacer(*item) {
+		for j := len(items) - 1; j >= 0; j-- {
+			item := &items[j]
+			if item.Order > detail.Items[i].Order || item.WorkID != "" || transcriptSpacer(*item) {
 				continue
 			}
 			if item.TurnID == activeTurn && domain.ToolGroupMember(*item) {

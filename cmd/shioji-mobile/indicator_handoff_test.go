@@ -1095,3 +1095,56 @@ func TestMobileFullProseSteerKeepsIndicatorAtEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestMobileFoldedToolKeepsIndicatorAcrossBackgroundHandoff(t *testing.T) {
+	a, sid, start := newMobileIndicatorTestApp(true)
+	d := a.model.Details[sid]
+	d.Items = append(d.Items,
+		domain.Item{ID: "first", TurnID: "t1", Order: 2, ActivityOrder: 2, Kind: "tool", Status: "completed", Final: true},
+		domain.Item{ID: "last", TurnID: "t1", Order: 3, ActivityOrder: 3, Kind: "tool", Presentation: "command", Status: "running"},
+	)
+	d.History = &domain.HistoryWindow{First: 1, Last: 3, Groups: []domain.HistoryToolGroup{
+		{ID: "first", TurnID: "t1", First: 2, Last: 3, Count: 2},
+	}}
+	a.model.Details[sid] = d
+	a.Sync()
+	tt := ui.NewTester(func() {
+		a.capturePost()
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(mobilePalette.canvas)).Children(func() {
+			a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 320)
+	defer tt.Close()
+	tt.SetScale(2)
+	tt.Frame()
+	tt.Advance(time.Second)
+	check := func(phase string) {
+		t.Helper()
+		d.Sequence++
+		a.model.Details[sid] = d
+		a.Sync()
+		tt.Render()
+		for frame := 0; frame < 60; frame++ {
+			tt.Frame()
+			title, found := tt.Find("2 次工具调用")
+			clock, timed := tt.Find("本轮计时，开始于 " + start.Local().Format("15:04:05"))
+			dots := detectMobileGreenDots2D(tt.Image(), 0, 390, 0, 320, 2)
+			if !found || !timed || len(dots) != 1 || dots[0].yCenter < title.Y || dots[0].yCenter > title.Y+title.H ||
+				clock.Y >= title.Y+title.H || clock.Y+clock.H <= title.Y {
+				t.Fatalf("%s frame %d: title=%v dots=%v clock=%v texts=%v", phase, frame, title, dots, clock, tt.Texts())
+			}
+		}
+		if !tt.HasText(phase) {
+			t.Fatalf("missing %s: %v", phase, tt.Texts())
+		}
+	}
+	check("正在执行命令")
+	d.Items = append(d.Items, domain.Item{ID: "thinking", TurnID: "t1", Order: 4, ActivityOrder: 4, Kind: "activity", Presentation: "reasoning"})
+	d.History.Last = 4
+	check("正在思考")
+	d.Works = []domain.WorkActivity{{ID: "task", TurnID: "t1", Kind: "background", SourceItemID: "last"}}
+	check("正在思考")
+	d.Items = append([]domain.Item(nil), d.Items...)
+	d.Items[3].Final = true
+	check("进行中")
+}

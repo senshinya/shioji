@@ -175,3 +175,52 @@ func TestThinkingAfterHiddenReceiptUsesVisibleToolTail(t *testing.T) {
 		})
 	}
 }
+
+func TestFoldedToolKeepsIndicatorAcrossBackgroundHandoff(t *testing.T) {
+	v := toolTailFixture(2)
+	m := v.Model
+	m.Preferences.CollapseLatestTools = true
+	d := m.Details["s"]
+	for i := range d.Items {
+		d.Items[i].Order = int64(i + 1)
+		d.Items[i].ActivityOrder = int64(i + 1)
+	}
+	m.Details["s"] = d
+	ui := n.NewTester(v.View, 1240, 820)
+	defer ui.Close()
+	ui.Advance(time.Second)
+	check := func(phase string) {
+		t.Helper()
+		v.Sync()
+		for frame := 0; frame < 60; frame++ {
+			ui.Advance(time.Second / 60)
+			title, found := ui.Find("2 次工具调用")
+			clock, timed := ui.Find("运行时长")
+			dots := detectRenderedGreenDots(ui.Image(), title.X-4, title.X+title.W, title.Y-4, title.Y+140, 1)
+			if !found || !timed || clock.Y != title.Y || len(dots) != 1 || dots[0].yCenter < title.Y || dots[0].yCenter > title.Y+title.H {
+				t.Fatalf("%s frame %d: title=%v clock=%v dots=%v", phase, frame, title, clock, dots)
+			}
+		}
+		if !ui.HasText(phase) {
+			t.Fatalf("missing %s: %v", phase, ui.Texts())
+		}
+	}
+	apply := func(event domain.Event) {
+		t.Helper()
+		event.SessionID, event.Sequence = "s", m.Sequence+1
+		if err := m.ApplyEvent(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("正在执行命令")
+	thinking := domain.Item{ID: "thinking", TurnID: "t", Order: 4, ActivityOrder: 4, Kind: "activity", Presentation: "reasoning"}
+	apply(domain.Event{Type: "item.upsert", Item: &thinking})
+	check("正在思考")
+	apply(domain.Event{Type: "work.upsert", Work: &domain.WorkActivity{
+		ID: "task", TurnID: "t", Kind: "background", SourceItemID: d.Items[2].ID,
+	}})
+	check("正在思考")
+	thinking.Final = true
+	apply(domain.Event{Type: "item.upsert", Item: &thinking})
+	check("进行中")
+}
