@@ -1020,3 +1020,78 @@ func checkMobileToolPhase(t *testing.T, folded bool, from, phase string) {
 		t.Fatalf("tool caption snapped: %v", xs)
 	}
 }
+
+func TestMobileFullProseSteerKeepsIndicatorAtEnd(t *testing.T) {
+	for _, mode := range []string{"remote", "local", "pending", "keyboard"} {
+		t.Run(mode, func(t *testing.T) {
+			a, sid, _ := newMobileIndicatorTestApp(true)
+			d := a.model.Details[sid]
+			d.Items = append(d.Items, domain.Item{ID: "body", Kind: "assistant", TurnID: "t1", Order: 2, Text: strings.Repeat("正在核对请求顺序。\n\n", 30), Status: "running"})
+			d.History.Last = 2
+			a.model.Details[sid] = d
+			var editor *mobileDraftEditor
+			if mode != "remote" {
+				editor = &mobileDraftEditor{model: a.model, target: mobileDraftTarget{key: a.model.DraftKey(), workspace: "w1", session: sid}}
+				editor.Sync(a.model, editor.target.key, nil)
+			}
+			width := float32(390)
+			if mode == "keyboard" {
+				width = 834
+			}
+			tt := ui.NewTester(func() {
+				a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			}, width, 540)
+			defer tt.Close()
+			tt.Advance(time.Second)
+			list := a.history[sid]
+			if before, _ := list.ScrollEdges(); before <= 0 || !list.FollowingEnd() {
+				t.Fatal("expected a full transcript")
+			}
+			now := tt.Now()
+			item := domain.Item{ID: "input:insert", TurnID: "t1", Order: 3, Kind: "user", Text: "先说怎么修。", Status: "sent", SentAt: &now, Final: true}
+			if editor != nil {
+				editor.sendScroll.begin("insert", a.model.ConversationGeneration(), ui.Rect{X: 24, Y: 530, W: 300, H: 40}, true, false)
+			}
+			if mode == "keyboard" {
+				editor.sendScroll.keyboardComposer = true
+			}
+			indicator := func(frame int) float32 {
+				t.Helper()
+				dots := detectMobileGreenDots2D(tt.Image(), 0, width/2, 0, 540, 1)
+				if len(dots) != 1 {
+					t.Fatalf("frame %d: expected one live indicator, got %v", frame, dots)
+				}
+				return dots[0].yCenter
+			}
+			pin := indicator(-1)
+			for f := range 70 {
+				if f == 0 && mode == "pending" {
+					pending := item
+					pending.Status = "dispatching"
+					editor.sendScroll.setProvisional(&pending, a.model.ConversationGeneration())
+					a.model.Pending["insert"] = domain.Submission{OperationID: "insert", SessionID: sid, WorkspaceID: "w1", Text: item.Text}
+					a.Sync()
+				}
+				if f == 9 {
+					delete(a.model.Pending, "insert")
+					d.Items = append(d.Items, item)
+					if mode == "keyboard" {
+						d.Items = append(d.Items, domain.Item{ID: "next", TurnID: "t1", Order: 4, Kind: "assistant", Text: "我先给出修改建议。", Status: "running"})
+						d.History.Last++
+					}
+					d.Sequence++
+					d.History.Last++
+					a.model.Details[sid] = d
+					a.Sync()
+				}
+				tt.Frame()
+				if y := indicator(f); math.Abs(float64(y-pin)) > 1 {
+					t.Fatalf("frame %d: indicator moved %.2f → %.2f", f, pin, y)
+				}
+			}
+			if !tt.HasText(item.Text) || !list.AtEnd() {
+				t.Fatal("steer did not settle at the end")
+			}
+		})
+	}
+}

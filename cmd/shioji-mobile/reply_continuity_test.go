@@ -13,6 +13,64 @@ import (
 	"shioji/internal/domain"
 )
 
+func TestMobileStreamingIndicatorStopsAtViewportEnd(t *testing.T) {
+	for _, width := range []float32{390, 834} {
+		a, sid, _ := newMobileIndicatorTestApp(true)
+		d := a.model.Details[sid]
+		d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "t1", Order: 2, Kind: "assistant", Status: "running", Text: "第一段。"})
+		d.History.Last = 2
+		a.model.Details[sid] = d
+		tt := ui.NewTester(func() {
+			a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+		}, width, 540)
+		defer tt.Close()
+		tt.Advance(time.Second)
+		statusY := func() float32 {
+			t.Helper()
+			r, ok := tt.Find("正在回复")
+			if !ok {
+				t.Fatalf("width %.0f: missing reply status: %v", width, tt.Texts())
+			}
+			return r.Y
+		}
+		appendText := func() {
+			d.Items = slices.Clone(d.Items)
+			d.Items[1].Text += "\n\n新的一段。\n\n再追加一段。"
+			d.Sequence++
+			a.model.Details[sid] = d
+			a.Sync()
+			tt.Frame()
+		}
+		list := a.history[sid]
+		start := statusY()
+		var pinned float32
+		for chunk := range 12 {
+			appendText()
+			for frame := range 18 {
+				y := statusY()
+				if before, _ := list.ScrollEdges(); before > .5 && pinned == 0 {
+					pinned = y
+				}
+				if pinned != 0 && (y < pinned-1 || y > pinned+1) {
+					t.Fatalf("width %.0f chunk %d frame %d: status moved from %.1f to %.1f", width, chunk, frame, pinned, y)
+				}
+				tt.Advance(time.Second / 60)
+			}
+		}
+		if pinned <= start+1 || !list.FollowingEnd() {
+			t.Fatalf("width %.0f: expected short reply to grow and then follow the end: start=%.1f pinned=%.1f", width, start, pinned)
+		}
+		tt.Scroll(ui.Point{X: width / 2, Y: 250}, 0, -120)
+		tt.Advance(time.Second)
+		before, _ := list.ScrollEdges()
+		appendText()
+		tt.Advance(time.Second)
+		if after, _ := list.ScrollEdges(); list.FollowingEnd() || after < before-1 || after > before+1 {
+			t.Fatalf("width %.0f: streaming moved the reader from %.1f to %.1f", width, before, after)
+		}
+	}
+}
+
 func TestMobileReplyRemountPreservesVisibleText(t *testing.T) {
 	for _, event := range []string{"part", "partAndFinal", "partThenFinal", "question", "questionAndFinal", "truncated", "correctedPrefix"} {
 		t.Run(event, func(t *testing.T) {

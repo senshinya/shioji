@@ -18,6 +18,7 @@ type steerFooterHandoff struct {
 	toolGroup, reasoning, label string
 	inline                      bool
 	direct                      bool // No reply summary to insert before the bubble.
+	keepProgress                bool
 	originY                     float32
 	originScrollY               float32
 	originX                     float32
@@ -186,7 +187,9 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 			}
 			if motion := v.motionForInput(handoff.input); motion != nil {
 				motion.afterToolFooter = true
-				if r := v.historyRowBounds["reply-before:"+handoff.input]; r.Y > 0 {
+				if handoff.keepProgress {
+					motion.opensProgressSpace = !v.reduceMotion
+				} else if r := v.historyRowBounds["reply-before:"+handoff.input]; r.Y > 0 {
 					motion.footerOriginY = r.Y + steerSummaryHeight
 				}
 			}
@@ -252,6 +255,9 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 					originKey = v.runningReasoning
 				}
 				handoff.originY = v.historyRowBounds[originKey].Y
+				list := v.lists[sid]
+				before, after := list.ScrollEdges()
+				handoff.keepProgress = replied && !delegatedProgress && list.FollowingEnd() && before > .5 && after < .5
 				arrivals.steerFooter = handoff
 				scheduleHandoff(handoff)
 				if handoff.direct {

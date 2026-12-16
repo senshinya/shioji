@@ -10,10 +10,16 @@ import (
 	"shioji/internal/domain"
 )
 
-// When the conversation already overflows its viewport, streaming prose renders
-// in natural flow so ListState.FollowAnimation (the velocity-preserving damped
-// spring) is the single scroll owner instead of resetting a 180ms EaseOut clip
-// on every wrapped line.
+func streamingIndicatorY(t *testing.T, ui *n.Tester) float32 {
+	t.Helper()
+	dot, ok := ui.Find("进行中状态")
+	if !ok {
+		t.Fatal("missing live reply indicator")
+	}
+	return dot.Y
+}
+
+// Text glides upward while the live status stays at the same screen position.
 func TestOverflowingStreamingReplyKeepsListFollowAnimationAndSmoothVelocity(t *testing.T) {
 	m := layoutModel()
 	d := m.Details["s"]
@@ -60,13 +66,14 @@ func TestOverflowingStreamingReplyKeepsListFollowAnimationAndSmoothVelocity(t *t
 	}
 
 	streamingActive = true
+	pinned := streamingIndicatorY(t, ui)
 	prevBefore, _ := list.ScrollEdges()
 	var maxStep float32
 	var movingFrames int
 	var stalledMidStream bool
 
 	// Stream 10 paragraphs spaced by ~200ms (12 frames at 60fps). With a 360ms
-	// critically damped spring on ListState.FollowAnimation, scroll offset
+	// critically damped spring on the live reply height, scroll offset
 	// advances smoothly without jumping a full paragraph in one frame or
 	// braking to a dead stop between consecutive chunks.
 	for chunk := 1; chunk <= 10; chunk++ {
@@ -78,6 +85,9 @@ func TestOverflowingStreamingReplyKeepsListFollowAnimationAndSmoothVelocity(t *t
 
 		chunkMoving := 0
 		for frame := 0; frame < 12; frame++ {
+			if y := streamingIndicatorY(t, ui); y < pinned-1 || y > pinned+1 {
+				t.Fatalf("chunk %d frame %d: live indicator moved from %.1f to %.1f", chunk, frame, pinned, y)
+			}
 			ui.Advance(time.Second / 60)
 			curBefore, _ := list.ScrollEdges()
 			step := curBefore - prevBefore
@@ -131,9 +141,8 @@ func TestOverflowingStreamingReplyKeepsListFollowAnimationAndSmoothVelocity(t *t
 	}
 }
 
-// A reply starting in a short, non-overflowing conversation smoothly glides
-// progress below it with the spring height animation and hands off to
-// ListState.FollowAnimation seamlessly once the reply overflows the viewport.
+// Progress follows a short reply down, then stays put from the first frame
+// in which the viewport starts scrolling.
 func TestStreamingReplyTransitionsSmoothlyFromNonOverflowToOverflow(t *testing.T) {
 	v := liveCompletionModel()
 	d := v.Model.Details["s"]
@@ -152,6 +161,8 @@ func TestStreamingReplyTransitionsSmoothlyFromNonOverflowToOverflow(t *testing.T
 	}
 
 	prevBefore := float32(0)
+	start := streamingIndicatorY(t, ui)
+	var pinned float32
 	var maxScrollJump float32
 	crossedOverflow := false
 
@@ -165,8 +176,16 @@ func TestStreamingReplyTransitionsSmoothlyFromNonOverflowToOverflow(t *testing.T
 		for frame := 0; frame < 6; frame++ {
 			ui.Advance(time.Second / 60)
 			before, _ := list.ScrollEdges()
-			if before > 0.5 {
+			y := streamingIndicatorY(t, ui)
+			if !crossedOverflow && before > 0.5 {
 				crossedOverflow = true
+				pinned = y
+				if pinned <= start+1 {
+					t.Fatal("indicator did not follow the short reply down")
+				}
+			}
+			if crossedOverflow && (y < pinned-1 || y > pinned+1) {
+				t.Fatalf("chunk %d frame %d: indicator moved after overflow from %.1f to %.1f", chunk, frame, pinned, y)
 			}
 			if step := before - prevBefore; step > maxScrollJump {
 				maxScrollJump = step

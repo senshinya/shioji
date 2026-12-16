@@ -35,6 +35,7 @@ type sentMessageMotion struct {
 	focused, departed, queued, steer         bool
 	fromNotice                               bool
 	afterToolFooter                          bool
+	opensProgressSpace                       bool
 	footerOriginY, footerOffsetY             float32
 }
 
@@ -113,22 +114,28 @@ func (v *View) syncSendMotion() {
 func (v *View) anchorSentMessage(state *transcriptList, rows []transcriptRow) {
 	c := n.Current()
 	anchor := func(sm *sentMessageMotion) {
-		if sm == nil || sm.session != v.Model.SessionID || sm.phase == sentAnimating {
+		if sm == nil || sm.session != v.Model.SessionID || sm.phase == sentAnimating && !sm.opensProgressSpace {
 			return
 		}
 		for i := len(rows) - 1; i >= 0; i-- {
 			if rows[i].key != sm.input {
 				continue
 			}
+			if sm.phase == sentAnimating {
+				sm.revealAboveFooter(state, i+1)
+				return
+			}
 			sm.started, sm.phase = c.Now(), sentAnimating
 			scrollAnim := sm.animation()
 			if c.Preferences().ReduceMotion {
 				scrollAnim = n.Animation{}
 			}
-			if sm.steer {
-				if !sm.queued && v.jumpSteerComposerHeight != nil {
-					v.jumpSteerComposerHeight()
-				}
+			if sm.steer && !sm.queued && v.settleSteerComposerHeight != nil {
+				v.settleSteerComposerHeight()
+			}
+			if sm.opensProgressSpace {
+				sm.revealAboveFooter(state, i+1)
+			} else if sm.steer {
 				// Start the measured end reveal at the previous reading position.
 				// The bubble uses the same curve as the room it is entering.
 				state.ScrollToEnd(scrollAnim)
@@ -159,6 +166,32 @@ func (v *View) anchorSentMessage(state *transcriptList, rows []transcriptRow) {
 		anchor(previous.motion)
 	}
 	anchor(v.sent)
+}
+
+// The matched bubble already paints at its flight position. Reveal only its
+// measured space above the live footer, without a second scroll animation.
+func (sm *sentMessageMotion) revealAboveFooter(list *transcriptList, index int) {
+	p := sm.progress()
+	if p >= 1 {
+		return
+	}
+	list.ClearFollowAnimation()
+	r := n.ListReveal{First: index, End: index + 1, Progress: p, LayoutOnly: true}
+	reveals := append(list.reveals.Peek(), r)
+	slices.SortFunc(reveals, func(a, b n.ListReveal) int { return a.First - b.First })
+	list.SetReveals(reveals)
+	// This snapshot owns the index. Reprojection resolves it again by ID.
+	n.OnFrame(func(n.Frame) bool {
+		current := list.reveals.Peek()
+		for i, row := range current {
+			if row.LayoutOnly && row.First == index && row.End == index+1 {
+				current[i].Progress = sm.progress()
+				list.SetReveals(current)
+				return current[i].Progress < 1
+			}
+		}
+		return false
+	})
 }
 
 // Measure the distance once on the first layout of the new footer. Anchoring

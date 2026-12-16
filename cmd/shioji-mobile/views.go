@@ -631,6 +631,7 @@ type mobileTranscriptSnap struct {
 	liveReasoning       string
 	liveSweepStart      time.Time
 	progressRow         int
+	keepSteerProgress   bool
 	offset              int
 	target              string
 	reveal              bool
@@ -991,7 +992,19 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			onSteerHandoff = draft.sendScroll.markAfterToolFooter
 		}
 		prevInsertion := steer.insertion
-		transcript = steer.project(scope, transcript, items, a.model.UncertainSubmissions, animateArrivals, onSteerHandoff, localSteerInput)
+		projected := steer.project(scope, transcript, items, a.model.UncertainSubmissions, animateArrivals, onSteerHandoff, localSteerInput)
+		// Keep the live footer mounted while the preceding reply gains its
+		// receipt. Only the input and subsequent output wait for the handoff.
+		fullSteer := animateArrivals && (steer.insertion != "" || localSteerInput != "") && conversationui.TranscriptScrollable(state.ScrollState())
+		keepProgress := false
+		if fullSteer && len(projected) < len(transcript) && !steer.toolOnly && steer.tool == nil && steer.reasoning == nil {
+			last := transcript[len(transcript)-1]
+			if last.Footer == steer.insertionTurn && last.Receipt.BeforeInput == "" {
+				projected = append(slices.Clip(projected), last)
+				keepProgress = true
+			}
+		}
+		transcript = projected
 		if steer.toolOnly && steer.active(c.Now()) {
 			if prevInsertion != steer.insertion {
 				steer.captureGlide(timeline, groups)
@@ -1559,7 +1572,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 					return transcriptToolGapKey(d.gapKey)
 				}
 				row := d.row
-				if d.baseIndex == progressRow || !steer.toolOnly && steer.insertion != "" && row.Receipt.BeforeInput == steer.insertion {
+				if d.baseIndex == progressRow || !keepProgress && !steer.toolOnly && steer.insertion != "" && row.Receipt.BeforeInput == steer.insertion {
 					return transcriptProgressKey{}
 				}
 				if row.Footer != "" {
@@ -1864,7 +1877,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 							status = workCaption
 						}
 						if submissionCaption != "" {
-							status, live = submissionCaption, submissionCaption == "进行中"
+							// A pending steer changes the caption, but the current turn
+							// still owns its live indicator until the worker replies.
+							status, live = submissionCaption, submissionCaption == "进行中" || fullSteer && localSteer && live && presentConnected
 							sweeping = presentConnected
 						}
 						footerStatus = mobileProgressStatus{caption: status, started: start, live: live, sweeping: sweeping}
@@ -1883,7 +1898,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 						mWriteBool(rh, turn.Status == domain.ExecutionCompleted && tail.holdReceipt(turn.ID, ""))
 					}
 					turnFooterKey := "turn-footer:" + entry.Footer
-					if d.baseIndex == foldedHandoffFooter || timeline.toolStop != nil || timeline.handoff != nil || timeline.handoffs[turnFooterKey] != nil || (steer.active(c.Now()) && (steer.toolOnly || entry.Receipt.BeforeInput == steer.insertion)) {
+					if d.baseIndex == foldedHandoffFooter || timeline.toolStop != nil || timeline.handoff != nil || timeline.handoffs[turnFooterKey] != nil || (!keepProgress && steer.active(c.Now()) && (steer.toolOnly || entry.Receipt.BeforeInput == steer.insertion)) {
 						mWriteUint64(rh, frameSeq)
 					}
 				} else {
@@ -2010,6 +2025,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			liveReasoning:       liveReasoning,
 			liveSweepStart:      liveSweepStart,
 			progressRow:         progressRow,
+			keepSteerProgress:   keepProgress,
 			offset:              offset,
 			target:              target,
 			reveal:              reveal,
@@ -2365,6 +2381,15 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 							if settled {
 								footerKey = fmt.Sprintf("%v:settled-footer", rowKey)
 							}
+							if snap.keepSteerProgress && intermediate && receipt.BeforeInput == steer.insertion {
+								frame := ui.Column().Key(footerKey).Style(style.Width(style.Fill), style.Overflow(style.Clip))
+								conversationui.AnimatedContentHeight(frame, nil, false, conversationui.IndicatorSteerDuration, func() {
+									mobileContent(contentMaxWidth).Style(style.Padding(transcriptItemGap/2, pageInset, bottom)).Children(func() {
+										a.replyFooter(parent, sid, turn, receipt, historyActions, "", previewTail)
+									})
+								})
+								return
+							}
 							fadeStyle := style.Of()
 							if settled && canAnimate {
 								if delay := sendMotion.replyFooterDelay(receipt.BeforeInput); delay > 0 {
@@ -2401,7 +2426,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 									}
 									enterAttr := style.Of()
 									if canAnimate && !steer.toolOnly && timeline.handoff == nil {
-										if motion := sendMotion.motionFor(entry.Receipt.AfterInput); motion != nil && motion.steer {
+										if motion := sendMotion.motionFor(entry.Receipt.AfterInput); motion != nil && motion.steer && !(motion.opensProgressSpace && conversationui.TranscriptScrollable(state.ScrollState())) {
 											if delay := sendMotion.replyFooterDelay(entry.Receipt.AfterInput); delay > 0 {
 												enterAttr = style.Enter(style.Opacity(0))
 												runAnim.Animation.Delay = delay

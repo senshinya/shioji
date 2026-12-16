@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 // Check painted pixels, not just the two footer bounds. A perfectly stable
 // layout can still hide the live indicator throughout the message flight.
 func TestSteerIndicatorIntermediateFrames(t *testing.T) {
-	for _, source := range []string{"running", "reply", "stream", "tool", "folded", "reasoning", "summary", "reply-tool", "reply-folded", "reply-reasoning"} {
+	for _, source := range []string{"running", "reply", "stream", "full", "tool", "folded", "reasoning", "summary", "reply-tool", "reply-folded", "reply-reasoning"} {
 		for _, dark := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/dark=%v", source, dark), func(t *testing.T) {
 				v, ui := nativeQueueFixture()
@@ -26,6 +27,8 @@ func TestSteerIndicatorIntermediateFrames(t *testing.T) {
 				d.Queue.Items = nil
 				d.Items = []domain.Item{{ID: "prompt", TurnID: "active", Kind: "user", Text: "检查当前任务。", Status: "sent", Final: true}}
 				switch source {
+				case "full":
+					d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "active", Kind: "assistant", Text: strings.Repeat("正在核对请求顺序。\n\n", 36), Status: "running"})
 				case "reply", "stream", "reply-tool", "reply-folded", "reply-reasoning":
 					d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "active", Kind: "assistant", Text: "我先检查现有实现。", Final: source != "stream"})
 				}
@@ -54,6 +57,12 @@ func TestSteerIndicatorIntermediateFrames(t *testing.T) {
 					t.Fatal("the initial user input started a steer")
 				}
 				x := v.historyRowBounds["prompt"].X
+				if source == "full" {
+					x = v.historyRowBounds["reply"].X
+					if before, _ := v.lists["s"].ScrollEdges(); before <= 0 || !v.lists["s"].FollowingEnd() {
+						t.Fatal("expected a full transcript")
+					}
+				}
 				var first, prev, clockOffset float32
 				phase := v.indicatorState.VisualPhase
 				moving := 0
@@ -70,6 +79,9 @@ func TestSteerIndicatorIntermediateFrames(t *testing.T) {
 					if frame == 0 {
 						first, clockOffset = y, y-clock.Y
 					} else {
+						if source == "full" && math.Abs(float64(y-first)) > 1 {
+							t.Fatalf("frame %d: full transcript indicator moved %.1f → %.1f", frame, first, y)
+						}
 						step := y - prev
 						if step < -1 || step > 41 {
 							t.Fatalf("frame %d: indicator jumped %.1f → %.1f", frame, prev, y)
@@ -124,6 +136,12 @@ func TestSteerIndicatorIntermediateFrames(t *testing.T) {
 					ui.Frame()
 				}
 				footer := v.historyRowBounds["turn-footer:active"]
+				if source == "full" {
+					if !ui.HasText(in.Text) || !v.lists["s"].AtEnd() {
+						t.Fatal("steer did not settle at the end")
+					}
+					return
+				}
 				if moving < 5 || prev-first < 40 || math.Abs(float64(prev-clockOffset-footer.Y)) > 1 {
 					t.Fatalf("incomplete glide: %d steps %.1f → %.1f footer=%v", moving, first, prev, footer)
 				}

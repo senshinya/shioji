@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,20 +55,24 @@ func TestFollowLagDrainsWithoutSnapOnProseSteerAndToolArrival(t *testing.T) {
 		ui.Advance(time.Second)
 		v.lists["s"].ScrollToEnd()
 		ui.Frame()
+		ui.Frame() // Establish the list's measured baseline after ScrollToEnd.
+		// Live prose no longer creates list lag. A correction to the previous
+		// turn can still leave the list gliding when a new event arrives.
+		detail.Items = slices.Clone(detail.Items)
+		detail.Items[len(detail.Items)-3].Text = "修订后的历史消息。\n\n补充一段说明。"
+		v.Model.Details["s"] = detail
+		v.Sync()
+		ui.Frame()
+		detail.Items[len(detail.Items)-1].Text += "继续输出下一段。\n\n"
+		v.Model.Details["s"] = detail
+		v.Sync()
+		ui.Frame()
+		ui.Advance(time.Second / 60)
 		return v, ui, "reply"
 	}
 
 	t.Run("prose-steer-mid-glide", func(t *testing.T) {
 		v, ui, replyID := makeOverflowingStream()
-		// Stream a burst to build active followLag while scrolling.
-		for step := range 4 {
-			detail := v.Model.Details["s"]
-			detail.Items[len(detail.Items)-1].Text += fmt.Sprintf("第 %d 批流式输出正文，包含足够长度触发换行并积累跟随滞后。\n\n", step)
-			v.Model.Details["s"] = detail
-			v.Sync()
-			ui.Frame()
-			ui.Advance(time.Second / 60)
-		}
 		prevY := v.historyRowBounds[replyID].Y
 		_, prevAfter := v.lists["s"].ScrollEdges()
 		if prevAfter < 10 {
@@ -106,14 +111,6 @@ func TestFollowLagDrainsWithoutSnapOnProseSteerAndToolArrival(t *testing.T) {
 
 	t.Run("tool-arrival-mid-glide", func(t *testing.T) {
 		v, ui, _ := makeOverflowingStream()
-		for step := range 4 {
-			detail := v.Model.Details["s"]
-			detail.Items[len(detail.Items)-1].Text += fmt.Sprintf("第 %d 批流式输出正文，用于建立非零 followLag。\n\n", step)
-			v.Model.Details["s"] = detail
-			v.Sync()
-			ui.Frame()
-			ui.Advance(time.Second / 60)
-		}
 		_, prevAfter := v.lists["s"].ScrollEdges()
 		if prevAfter < 10 {
 			t.Fatalf("fixture did not build active followLag before tool arrival: after=%.1f", prevAfter)

@@ -44,7 +44,11 @@
 
 `internal/ui/prose_entry_test.go` 和 `cmd/shioji-mobile/prose_entry_test.go` 在超过一屏的会话里检查正文到达前、到达当帧及后续各帧的滚动上限和视口位置，覆盖正文直接到达、先有空消息、一次到达完整正文和两种工具组状态。
 
-会话正文的流式增量只揭示新文本，同时以 180 ms 过渡其真实高度，下面的运行状态随布局连续移动，不再按新增段落的 32 DIP 高度跳动。新正文入场、历史／虚拟行重新挂载分别建立正确基线，工具转正文沿用已有状态交接，不叠加首段入场时钟。新增工具继续复用明细已有的高度动画；工具摘要的阶段文案补齐内容过渡，常规状态的短文案扩大时平滑让出计时位置，缩短时仍保留退场文字至渐隐完成。最新消息胶囊的空计时槽不参与基线对齐，避免未知计时和断线时文字被下推约 6 DIP。`internal/ui/running_caption_motion_test.go` 与 `internal/ui/latest_alignment_test.go` 检查正文／工具新增、文案切换、胶囊字面居中及有无计时；`SHIOJI_PROGRESS_RECORDING` 导出亮暗主题的原生会话录制。
+macOS、iOS／iPadOS 和 Android 的流式正文只渐显新增文字。会话未满一屏时，运行状态紧跟正文向下移动。填满可用高度后，只要仍在跟随末尾，运行状态就停在输入区上方，正文平滑向上移动。三端共用 360 ms 的正文高度弹簧动画，列表在同一帧跟随实际高度变化，避免再对这段位移做一次滚动动画。用户上滑回看时保留阅读位置。逐帧回归见 `internal/ui/streaming_scroll_test.go` 和 `cmd/shioji-mobile/reply_continuity_test.go`。
+
+流式正文期间插话也沿用方案 C。未满屏时状态行随消息自然下移，已满屏且跟随末尾时保留同一位置，上一段回复的操作栏和插入的用户消息依次在上方展开。气泡动画按实际高度给消息让位，列表不再同时滚动追赶。主动回看和工具状态交接保留各自的处理。逐帧检查见 `TestSteerIndicatorIntermediateFrames` 和 `TestMobileFullProseSteerKeepsIndicatorAtEnd`。
+
+新正文入场、历史／虚拟行重新挂载分别建立正确基线，工具转正文沿用已有状态交接，不叠加首段入场时钟。新增工具继续复用明细已有的高度动画；工具摘要的阶段文案补齐内容过渡，常规状态的短文案扩大时平滑让出计时位置，缩短时仍保留退场文字至渐隐完成。最新消息胶囊的空计时槽不参与基线对齐，避免未知计时和断线时文字被下推约 6 DIP。`internal/ui/running_caption_motion_test.go` 与 `internal/ui/latest_alignment_test.go` 检查正文／工具新增、文案切换、胶囊字面居中及有无计时；`SHIOJI_PROGRESS_RECORDING` 导出亮暗主题的原生会话录制。
 
 “正在准备会话”交给“进行中”时，首次计时在文案槽位完成收窄后以 120 ms 淡入，避免先出现在长文案右侧、再向左回收约 33 DIP。已显示的计时继续随阶段文案平滑移动，减少动态效果直接展示。`internal/ui/home_status_motion_test.go` 使用带 worker 开始时间的运行轮次，检查首次交接不闪现、最终计时可见、原文案退场与输入焦点；`SHIOJI_HOME_STATUS_CAPTURE` 可导出原生逐帧夹具。
 

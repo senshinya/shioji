@@ -354,6 +354,9 @@ func (v *View) assistantReply(item domain.Item) {
 	}
 	initialShown := 0
 	live := false
+	// A completed row remounted by the virtual list has no incoming
+	// deltas. Let it contribute its full layout to the reader's anchor.
+	canGrow := !item.Final || (stream != nil && stream.fresh())
 	if stream != nil {
 		live = stream.live()
 		if !live {
@@ -440,29 +443,16 @@ func (v *View) assistantReply(item domain.Item) {
 		}
 		return v.findDecorationFor(item, cur, c.Theme().Dark)
 	}
-	var ch *conversationui.ContentHeight
-	animFn := func() *n.Animation {
+	isLive := func() bool {
 		if useLiveSig {
 			_ = streamSig.text.Get()
 			_ = streamSig.done.Get()
 		}
-		if stream == nil || !stream.live() {
-			return nil
-		}
-		scrollable := conversationui.TranscriptScrollable(list.ScrollState())
-		if !scrollable || (list != nil && list.followAnim == nil) || (ch != nil && ch.Pending()) {
-			// Before the transcript overflows its viewport, List.FollowAnimation
-			// cannot glide rows below a growing reply (such as the live progress row).
-			// Use a velocity-preserving spring rather than EaseOut; once scrollable,
-			// keep any active height spring converging smoothly before handing off
-			// to natural flow so buffered height never snaps in a single frame.
-			return &conversationFollowAnimation
-		}
-		return nil
+		return canGrow && stream != nil && stream.live()
 	}
 	replySizeFn := func() float32 { return float32(v.signals().appearanceSig.Get().ReplySize) }
 	var childDelta float32
-	ch = conversationui.AnimatedContentHeightWith(root, func() bool { return true }, true, animFn, func() {
+	ch := conversationui.StreamingReplyHeight(root, isLive, func() {
 		if v.markdownImages != nil {
 			v.bindMarkdownImageCard(&opts, detail.Session)
 		}

@@ -422,20 +422,6 @@ func (s *replyTail) draw(item domain.Item, options *markdown.Options, list *mobi
 			return true
 		})
 	}
-	var scrollState *ui.ScrollState
-	if list != nil {
-		scrollState = list.ScrollState()
-	}
-	var ch *conversationui.ContentHeight
-	animFn := func() *ui.Animation {
-		if !stream.live {
-			return nil
-		}
-		if !conversationui.TranscriptScrollable(scrollState) || ch.Pending() {
-			return &conversationui.TranscriptFollowAnimation
-		}
-		return nil
-	}
 	watchRevealed := func(md *markdown.ViewElement) {
 		if entry == nil || md == nil {
 			return
@@ -464,7 +450,10 @@ func (s *replyTail) draw(item domain.Item, options *markdown.Options, list *mobi
 		sig = streamSig[0]
 	}
 	var childDelta float32
-	ch = conversationui.AnimatedContentHeightWith(frame, func() bool { return true }, true, animFn, func() {
+	// Unfinished rows mounted from history can receive deltas through sig
+	// without rebuilding the row or updating the captured stream.
+	live := stream.live || (s.motion.stream && sig != nil && !item.Final)
+	ch := conversationui.StreamingReplyHeight(frame, func() bool { return live }, func() {
 		if embedDelta != nil {
 			*embedDelta = 0
 		}
@@ -479,11 +468,8 @@ func (s *replyTail) draw(item domain.Item, options *markdown.Options, list *mobi
 		}
 	})
 	ch.OnDelta(func(delta float32) {
-		if list == nil || delta == 0 {
-			return
-		}
-		if conversationui.TranscriptScrollable(scrollState) && animFn() != nil {
-			list.ClearFollowAnimation()
+		if list != nil && list.el != nil && delta != 0 {
+			list.el.ResetFollowBaseline()
 		}
 	})
 	if list != nil && childDelta != 0 {

@@ -13,8 +13,20 @@ import (
 // streaming line-wrap intervals instead of braking to a stop between lines.
 var TranscriptFollowAnimation = n.Animation{Spring: n.SpringOptions{Duration: 360 * time.Millisecond}}
 
-// TranscriptScrollable reports whether the transcript scroll container currently
-// overflows its viewport so List.FollowAnimation can own vertical scroll motion.
+// StreamingReplyHeight animates the measured reply even after the transcript
+// fills the viewport. FollowEnd then moves the text up by exactly the height
+// revealed in each frame, keeping the trailing status on the bottom edge.
+// The caller rebases list following on each delta to avoid a second glide.
+func StreamingReplyHeight(frame n.Element, live func() bool, build func()) *ContentHeight {
+	return AnimatedContentHeightWith(frame, nil, true, func() *n.Animation {
+		if live() {
+			return &TranscriptFollowAnimation
+		}
+		return nil
+	}, build)
+}
+
+// TranscriptScrollable reports whether the transcript currently overflows its viewport.
 func TranscriptScrollable(scroll *n.ScrollState) bool {
 	if scroll == nil {
 		return false

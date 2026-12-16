@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 )
@@ -357,8 +358,12 @@ func (s *mobileSendScroll) reveal(reveals *[]ui.ListReveal, frame ui.Element, li
 		}
 		if s.advance(frame) {
 			anim := s.animation()
-			s.opensProgressSpace = s.steer && !s.afterToolFooter && !s.keyboardComposer && s.source.W > 0 && list.FollowingEnd() &&
-				i+1 < len(rows) && rows[i+1].Footer == item.TurnID && rows[i+1].Receipt.BeforeInput == ""
+			if s.steer && list.FollowingEnd() {
+				last := rows[len(rows)-1]
+				full := conversationui.TranscriptScrollable(list.ScrollState())
+				direct := !s.afterToolFooter && !s.keyboardComposer && s.source.W > 0 && i+2 == len(rows)
+				s.opensProgressSpace = last.Footer == item.TurnID && last.Receipt.BeforeInput == "" && (full || direct)
+			}
 			switch {
 			case s.opensProgressSpace:
 				// The growing row owns the room under the flying bubble.

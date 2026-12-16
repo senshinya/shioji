@@ -212,7 +212,7 @@ type View struct {
 	composerChromeHeight                                                                                            float32
 	composerEditID                                                                                                  string
 	composerHeightUntil                                                                                             time.Time
-	jumpSteerComposerHeight                                                                                         func()
+	settleSteerComposerHeight                                                                                       func()
 	composerBounds                                                                                                  n.Rect
 	inputBounds                                                                                                     n.Rect
 	reduceMotion                                                                                                    bool
@@ -1777,12 +1777,19 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 
 		inputHeightAnim := n.NewAnimated(max(inputHeight, v.composerInputHeight), motionAnimation(180*time.Millisecond))
 		chromeHeightAnim := n.NewAnimated(v.composerChromeHeight, motionAnimation(180*time.Millisecond))
-		v.jumpSteerComposerHeight = func() {
+		settleSteerComposerHeight := func() {
 			if editorEmpty() {
-				inputHeightAnim.Jump(inputHeight)
+				// Release a multiline draft at the same rate as its bubble
+				// takes up space, so the old reply never reverses direction.
+				if s := v.sent; s != nil && s.opensProgressSpace {
+					inputHeightAnim.Animate(inputHeight, s.animation())
+				} else {
+					inputHeightAnim.Jump(inputHeight)
+				}
 			}
 		}
-		n.OnCleanup(func() { v.jumpSteerComposerHeight = nil })
+		v.settleSteerComposerHeight = settleSteerComposerHeight
+		n.OnCleanup(func() { v.settleSteerComposerHeight = nil })
 
 		shouldResize := func() bool {
 			curEdit := m.ActiveQueueEdit(m.SessionID).ID
@@ -1821,9 +1828,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 				chromeHeightAnim.Animate(v.composerChromeHeight, heightAnimation)
 			}
 			if s := v.sent; s != nil && s.steer && !s.queued && s.session == m.SessionID && s.phase == sentAnimating && s.started.Equal(c.Now()) && editorEmpty() {
-				// The list is measuring its end this frame. Give it the
-				// empty editor's height before positioning the new input.
-				inputHeightAnim.Jump(inputHeight)
+				settleSteerComposerHeight()
 			} else {
 				inputHeightAnim.Animate(shownIn, heightAnimation)
 			}
@@ -3248,7 +3253,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				bottom = 32
 			}
 			if entry.footer != "" || entry.restarting || entry.preparing != "" {
-				bottom = 32
+				bottom = transcriptTurnGap
 			}
 			if entry.footer != "" && row < len(rows) && (domain.ContinuationPresentation(rows[row].item.Presentation) || rows[row].item.DelegationReport != nil) {
 				bottom = 8
@@ -3295,7 +3300,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				bottom = 24 - 20
 			}
 			if row < len(rows) && rows[row].item.Kind == "user" {
-				bottom = 32
+				bottom = transcriptTurnGap
 			}
 			if row < len(rows) && rows[row].toolGap {
 				bottom = 8
@@ -4296,13 +4301,14 @@ func (v *View) replyFooter(t *n.Theme, turn domain.Turn, preparing string) {
 	})
 }
 
-const steerSummaryHeight = 24
+const (
+	steerSummaryHeight = 24
+	transcriptTurnGap  = 32
+)
 
 func (v *View) replyBeforeInputFooter(t *n.Theme, turn domain.Turn, boundary *replyBoundary) {
 	frame := n.Column().Key("reply-footer").Label("回复信息").Style(style.Width(style.Fill), style.MinHeight(steerSummaryHeight), style.Overflow(style.Clip))
 	if h := v.steerFooterTransition(); h != nil && h.input == boundary.inputID {
-		// Move the whole live line into the clearance below the summary.
-		// The next stage starts here when the bubble enters the list.
 		u := v.bindSteerGlide(h)
 		if h.inline {
 			frame.Style(style.MinHeight(0), style.Height(func() style.Length { return style.Px(steerSummaryHeight * n.EaseOut(u.Get())) }))
@@ -4310,10 +4316,24 @@ func (v *View) replyBeforeInputFooter(t *n.Theme, turn domain.Turn, boundary *re
 		// Leave the first half of the glide clear of overlapping text.
 		actions := func() float32 { return n.EaseOut(max(0, 2*u.Get()-1)) }
 		frame.Children(func() {
-			replyFooterRow("reply-before-input").Style(n.LiveOpacity(actions)).IgnoreInput(true).Children(func() {
+			summary := replyFooterRow("reply-before-input").Style(n.LiveOpacity(actions)).IgnoreInput(true)
+			if h.keepProgress {
+				// Grow the actual summary above the live row so end following
+				// lifts the previous reply in the same layout pass.
+				summary.Style(style.MinHeight(0), style.Height(func() style.Length {
+					return style.Px((steerSummaryHeight + transcriptTurnGap) * n.EaseOut(u.Get()))
+				}))
+			}
+			summary.Children(func() {
 				v.replyFooterSummary(t, turn, boundary, "")
 			})
+			if h.keepProgress {
+				replyFooterRow("running").IgnoreInput(true).Children(func() { v.runningStatus(t, turn, true) })
+			}
 		})
+		if h.keepProgress {
+			return
+		}
 		running := replyFooterRow("running").Style(style.Position(style.Absolute), style.Top(steerSummaryHeight), style.Left(0)).IgnoreInput(true)
 		running.Children(func() {
 			v.runningStatusGlideReactive(t, turn, u, h.originY, h.originScrollY, h.originX, h.label, nil)
