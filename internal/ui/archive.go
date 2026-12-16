@@ -376,16 +376,6 @@ func (v *View) openArchivedSession(session domain.Session) {
 	root.bump(root.signals().archivesRev)
 }
 
-func (v *View) archiveSettings() {
-	root := v.splitRoot()
-	if root.settings != nil {
-		root.settings.selectArchiveRetention()
-	}
-	if root.OpenSettings != nil {
-		root.OpenSettings()
-	}
-}
-
 func (v *View) archiveScopeWorkspace(a *archiveUI) domain.Workspace {
 	if a.scope == "" {
 		return domain.Workspace{}
@@ -461,18 +451,12 @@ func (v *View) archivePage(t *n.Theme) {
 							v.bump(v.signals().archivesRev)
 						})
 					}
-					n.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Baseline)).Children(func() {
+					n.Row().Label("归档页标题").Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Baseline)).Children(func() {
 						n.Text(title).Style(style.SingleLine(true), style.Ellipsis("…"), style.Font(font.Family), style.FontSize(font.Size), style.FontWeight(style.Weight(font.Weight)), style.FixedLineHeight(28), style.MinWidth(0)).TooltipTruncated()
 						if scope.ID != "" {
 							name := m.DeviceName(scope.DeviceID)
 							n.Text(name).Style(style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(120), style.NoShrink(true), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).TooltipTruncated()
 						}
-					})
-					button := control().Key("archive-retention-btn").Style(style.Height(28), style.Padding(0, 8, 0, 8), style.Radius(6)).Label("归档保留设置").Tooltip("查看和调整各设备的归档保留期。").Children(func() {
-						inlineIconText(settingsIcon, archiveRetentionTitle, n.Font{Family: t.Font, Size: 12}, 14, 6, style.Palette.TextMuted)
-					})
-					button.OnClick(func() {
-						v.archiveSettings()
 					})
 				})
 				if scope.ID == "" {
@@ -1153,7 +1137,6 @@ func (v *View) syncArchivePolicies() {
 				delete(v.archivePolicyPending, key)
 			}
 			apply(m, b, err)
-			v.syncSettings()
 		}
 		if v.Controller.Do(job) {
 			v.archivePolicyPending[key] = token

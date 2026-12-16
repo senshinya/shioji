@@ -15,7 +15,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
-	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 )
 
@@ -1624,8 +1623,6 @@ func (root *mobileApp) padSettingsDetail(w *mygo.Window, closeSheet func()) {
 								root.padSettingsSection = padSettingsStorage
 							case settingsAbout:
 								root.padSettingsSection = padSettingsAbout
-							case settingsArchive:
-								root.openArchivePage(w, true)
 							}
 							bumpLocal()
 							root.refresh()
@@ -1682,31 +1679,7 @@ func (root *mobileApp) padSettingsDetail(w *mygo.Window, closeSheet func()) {
 							mobileRow(shortcut.Title, "", shortcut.binding(), nil, nil).Key("sc-ui-" + shortcut.Title)
 						}
 					case padSettingsStorage:
-						storage := root.deviceStorage()
-						storage.local.ensureSignals()
-						_ = storage.local.rev.Get()
-						local := func(clean bool) {
-							if !root.pageCurrent(w) || storage.local.busy {
-								return
-							}
-							if root.preview {
-								storage.local.preview(clean)
-								bumpLocal()
-								return
-							}
-							targets := root.displayStorageTargets()
-							storage.local.run(root, clean, true, func() bool { return root.pageCurrent(w) }, func() (domain.StorageReport, error) {
-								return readMobileDisplayStorage(targets, clean)
-							})
-						}
-						if !root.preview && !storage.localStarted {
-							storage.localStarted = true
-							local(false)
-						}
-						storage.local.heading("本机显示缓存", true, false, func() { local(false) })
-						storage.local.usageRow("预览与缩略图", func(u domain.StorageUsage) int64 { return u.PreviewBytes })
-						storage.local.cleanupRow("清理本机显示缓存", "", local)
-						mobileMessage("清理本机缓存不会删除远程设备上的会话或文件，需要时会重新加载。")
+						root.localStorageView(w)
 					case padSettingsAbout:
 						mobileSection(settingsAbout)
 						mobileRow("版本", "", version, infoSymbol, nil).Key("about-version")

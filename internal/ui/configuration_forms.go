@@ -191,6 +191,10 @@ func configurationChoiceField(label, value string, disabled bool) n.Element {
 	})
 }
 
+func configurationInlinePicker(label string, value func() string, disabled func() bool) n.Element {
+	return configurationChoiceFieldDyn(label, value, disabled).Style(s.Width(160), s.Background(colorCodeSurface), s.BorderWidth(0), s.BorderColor(s.Transparent))
+}
+
 func configurationChoiceFieldDyn(label string, value func() string, disabled func() bool) n.Element {
 	c := n.Current()
 	font := n.Font{Family: c.Theme().Font, Size: configurationValueSize, Weight: 400}

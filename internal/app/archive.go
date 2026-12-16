@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
@@ -99,6 +100,22 @@ type ArchivePolicyChange struct {
 	Revision    int64  `json:"revision"`
 	Error       string `json:"error,omitempty"`
 	FailedEpoch string `json:"-"`
+}
+
+func ArchiveRetentionChoices() [4]int { return [4]int{7, 14, 30, 0} }
+
+func ArchiveRetentionLabel(days int) string {
+	if days == 0 {
+		return "永久保留"
+	}
+	return fmt.Sprintf("%d 天", days)
+}
+
+func ArchiveRetentionHint(days int) string {
+	if days == 0 {
+		return "这台设备不会自动删除已归档的会话和工作区。"
+	}
+	return "从归档时起计算。到期后永久删除归档会话和工作区，保留项目文件。"
 }
 
 type ArchiveRetentionDevice struct {

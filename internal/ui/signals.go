@@ -2149,6 +2149,7 @@ func (v *View) hashDevices() deviceHashes {
 	writeBool(h, v.deviceConnectionSave != nil)
 	if m := v.Model; m != nil {
 		writeStr(h, m.ActiveConnection)
+		writeStr(h, m.LocalDeviceID)
 		writeStr(h, m.LocalDeviceName)
 		writeStr(h, string(m.LocalDeviceIcon))
 		writeBool(h, m.Connected)
@@ -2161,6 +2162,7 @@ func (v *View) hashDevices() deviceHashes {
 			writeStr(h, c.DeviceID)
 			writeStr(h, string(c.Icon))
 			writeStr(h, c.SSH.Target)
+			writeStr(h, c.RelayOwner)
 			writeInt(h, len(c.Routes))
 		}
 		writeInt(h, len(m.DeviceStates))
@@ -2177,10 +2179,14 @@ func (v *View) hashDevices() deviceHashes {
 					continue
 				}
 				writeDeviceState(h, st)
+				writeDeviceArchivePolicy(h, m, &st.Snapshot)
 				writeStr(timing, k)
 				sample(st.Timing)
 				paths(st.Paths)
 			}
+		}
+		if len(m.DeviceStates) == 0 {
+			writeDeviceArchivePolicy(h, m, &m.Snapshot)
 		}
 		sample(m.ConnectionTiming)
 		paths(m.DevicePaths)
@@ -2188,6 +2194,17 @@ func (v *View) hashDevices() deviceHashes {
 		writeInt(h, len(m.PortForwards))
 	}
 	return deviceHashes{state: h.Sum64(), timing: timing.Sum64()}
+}
+
+func writeDeviceArchivePolicy(h hash.Hash64, m *app.Model, snapshot *domain.Snapshot) {
+	if policy := snapshot.ArchivePolicy; policy != nil {
+		writeInt(h, policy.Days)
+		writeInt64(h, policy.Revision)
+	}
+	if change, ok := m.ArchivePolicyChanges[snapshot.DeviceID]; ok {
+		writeStr(h, change.ID)
+		writeStr(h, change.Error)
+	}
 }
 
 func writeDeviceState(h hash.Hash64, st *app.DeviceState) {
@@ -2226,10 +2243,13 @@ func writeDeviceState(h hash.Hash64, st *app.DeviceState) {
 		writeBool(h, ws.Build != nil)
 		if ws.Build != nil {
 			writeStr(h, ws.Build.BuildID)
+			writeInt64(h, ws.Build.BuiltAt)
+			writeBool(h, ws.Build.Managed)
 		}
 		writeBool(h, ws.Available != nil)
 		if ws.Available != nil {
 			writeStr(h, ws.Available.BuildID)
+			writeInt64(h, ws.Available.BuiltAt)
 		}
 		if ws.Background != nil {
 			writeStr(h, ws.Background.State)
@@ -2247,10 +2267,12 @@ func (v *View) deviceDetailRevision(key string) uint64 {
 	writeUint64(h, sig.deviceActionRev)
 	writeDeviceState(h, v.deviceState(key))
 	writeStr(h, string(v.Model.DeviceIconChoice(key)))
+	writeStr(h, v.Model.LocalDeviceID)
 	for _, conn := range v.Model.Connections {
 		if conn.ID == key {
 			writeStr(h, conn.Name)
 			writeStr(h, conn.DeviceID)
+			writeStr(h, conn.RelayOwner)
 			for _, route := range conn.Normalized().Routes {
 				writeStr(h, route.ID)
 				writeStr(h, route.SSH.Target)
@@ -2618,13 +2640,7 @@ func (v *View) hashSettingsWindow() uint64 {
 			writeBool(h, p.Notifications.Failed)
 			writeBool(h, p.Notifications.Sound)
 		}
-		writeBool(h, m.Snapshot.ArchivePolicy != nil)
-		if m.Snapshot.ArchivePolicy != nil {
-			writeInt(h, m.Snapshot.ArchivePolicy.Days)
-			writeInt64(h, m.Snapshot.ArchivePolicy.Revision)
-		}
 		writeInt(h, len(m.Connections))
-		writeInt(h, len(m.ArchivePolicyChanges))
 	}
 	return h.Sum64()
 }

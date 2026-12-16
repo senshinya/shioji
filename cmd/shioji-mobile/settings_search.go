@@ -16,7 +16,6 @@ const (
 	settingsConnections  = "连接"
 	settingsNotices      = "通知"
 	settingsLocalStorage = "本机缓存"
-	settingsArchive      = "已归档"
 	settingsAbout        = "关于"
 )
 
@@ -47,7 +46,6 @@ var mobileSettings = []mobileSetting{
 	{settingsNotices, "test-notice", "发送测试通知"},
 	{settingsNotices, "system-settings", "打开系统通知设置"},
 	{settingsLocalStorage, "local-storage", "清理本机显示缓存"},
-	{settingsArchive, "retention", "归档保留期"},
 	{settingsAbout, "version", "版本"},
 	{settingsAbout, "licenses", "第三方许可"},
 }
@@ -91,7 +89,7 @@ func (a *mobileApp) settingsResults(query []string, version string, onSelect ...
 			icon = linkSymbol
 		case settingsShortcuts:
 			icon = keyboardSymbol
-		case settingsArchive, settingsAbout, settingsLocalStorage:
+		case settingsAbout, settingsLocalStorage:
 			icon = filesSymbol
 		}
 		mobileRow(setting.title, setting.group, value, icon, func() {
@@ -110,8 +108,6 @@ func (a *mobileApp) settingsResults(query []string, version string, onSelect ...
 				a.openKeyboardSettings(a.settings, setting.key)
 			case settingsLocalStorage:
 				a.openLocalStorage(a.settings)
-			case settingsArchive:
-				a.openArchivePage(a.settings, true)
 			case settingsAbout:
 				a.openThirdPartyLicenses(a.settings)
 			}

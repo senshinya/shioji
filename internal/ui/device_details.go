@@ -23,13 +23,47 @@ func deviceTabAction(label string) n.Element {
 }
 
 func deviceHeading(label string, action func()) {
-	n.Row().Style(s.Width(s.Fill), s.Height(configurationSectionHeader), s.Align(s.Start)).Children(func() {
+	n.Row().Style(s.Width(s.Fill), s.Height(configurationSectionHeader), s.Align(s.Center)).Children(func() {
 		configurationSectionTitle(label).Label(label).Style(s.Grow(1))
 		if action != nil {
 			action()
 		}
 	})
 }
+
+// Settings with a consequence or scope note share one control column.
+func deviceSettingRow(title, hint, status string, control func()) {
+	n.Row().Key(title).Style(s.Width(s.Fill), s.MinHeight(configurationRowHeight), s.Align(s.Center), s.Gap(12), s.Padding(6, 0)).Children(func() {
+		n.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+			n.Text(title).Style(s.FontSize(configurationLabelSize), s.FixedLineHeight(configurationTextLine))
+			for _, line := range []string{hint, status} {
+				if line != "" {
+					n.Text(line).Style(s.Width(s.Fill), s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
+				}
+			}
+		})
+		control()
+	})
+}
+
+func deviceInfoRow(label, note string, value func()) {
+	n.Row().Key(label).Style(s.Width(s.Fill), s.MinHeight(deviceInfoRowHeight), s.Gap(12), s.Align(s.Center)).Children(func() {
+		n.Row().Style(s.Grow(1), s.NoShrink(true), s.Gap(8), s.Align(s.Baseline)).Children(func() {
+			n.Text(label).Style(s.FontSize(configurationLabelSize), s.FixedLineHeight(configurationTextLine))
+			if note != "" {
+				n.Text(note).Style(s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
+			}
+		})
+		value()
+	})
+}
+
+func deviceInfo(label, value string) {
+	deviceInfoRow(label, "", func() {
+		n.Text(value).Style(s.MinWidth(0), s.FontSize(configurationValueSize), s.FixedLineHeight(configurationTextLine), s.TextAlign(s.End), s.TextColor(s.Palette.TextMuted)).Selectable().ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+	})
+}
+
 func deviceMeta(label, value string) {
 	deviceConfigRow(label, func() {
 		n.Text(value).Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(20), s.TextAlign(s.End)).Selectable().ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
@@ -554,21 +588,17 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 							default:
 								curTheme := n.Untrack(c.Theme)
 								_, _, _, curState := reconcile()
-								n.Column().Style(s.Width(s.Fill), s.Gap(deviceSceneContentGap)).Children(func() {
-									n.DynamicOn(func() uint64 {
-										v.signals().tailnetRev.Get()
-										return v.deviceSceneRevision(key, detailRev.Get(), c.Now())
-									}, func(uint64) {
-										_, _, _, liveState := reconcile()
-										v.deviceStatusScene(n.Untrack(c.Theme), key, liveState, scene)
-									})
-									n.Column().Style(s.Width(s.Fill), s.Gap(0)).Label("设备执行服务区域").Children(func() {
-										if key != "local" {
-											v.relayAccess(key)
-										}
-										deviceHeading("执行服务", nil)
-										v.deviceWorker(curTheme, key, curState, detailRev.Get)
-									})
+								n.DynamicOn(func() uint64 {
+									v.signals().tailnetRev.Get()
+									return v.deviceSceneRevision(key, detailRev.Get(), c.Now())
+								}, func(uint64) {
+									_, _, _, liveState := reconcile()
+									v.deviceStatusScene(n.Untrack(c.Theme), key, liveState, scene)
+								})
+								v.deviceGeneral(curTheme, key, curState, detailRev.Get)
+								n.Column().Style(s.Width(s.Fill), s.Gap(0)).Label("设备执行服务区域").Children(func() {
+									deviceHeading("执行服务", nil)
+									v.deviceWorker(curTheme, key, curState, detailRev.Get)
 								})
 								n.DynamicOn(detailRev.Get, func(uint64) {
 									_, _, _, liveState := reconcile()
@@ -646,6 +676,31 @@ func (v *View) deviceWorkspaces(t *n.Theme, key, deviceID string) {
 	})
 }
 
+func (v *View) deviceGeneral(t *n.Theme, key string, state *app.DeviceState, revision func() uint64) {
+	n.Column().Style(s.Width(s.Fill)).Label("设备常规区域").Children(func() {
+		deviceHeading("常规", nil)
+		if key != "local" {
+			n.DynamicOn(revision, func(uint64) {
+				if d, ok := v.remoteConnection(key); ok {
+					if _, direct := d.DirectSSH(); direct {
+						v.relayAccess(d)
+					}
+				}
+			})
+		}
+		n.DynamicOn(func() bool {
+			revision()
+			d, ok := v.remoteConnection(key)
+			return ok && d.ActiveSSH().RelayID != ""
+		}, func(relayed bool) {
+			if !relayed {
+				v.backgroundSwitch(t, key, state)
+			}
+		})
+		v.deviceArchiveRetention(t, key)
+	})
+}
+
 func (v *View) deviceWorker(t *n.Theme, key string, state *app.DeviceState, revision func() uint64) {
 	resolveState := func() *app.DeviceState {
 		if live := v.Model.DeviceStates[key]; live != nil {
@@ -655,15 +710,13 @@ func (v *View) deviceWorker(t *n.Theme, key string, state *app.DeviceState, revi
 	}
 	n.DynamicOn(revision, func(uint64) {
 		curState := resolveState()
-		for _, d := range v.Model.Connections {
-			if d.ID == key && d.ActiveSSH().RelayID != "" {
-				label := "未连接"
-				if curState.Connected {
-					label = "已就绪"
-				}
-				deviceMeta("Shioji Worker", label)
-				return
+		if d, ok := v.remoteConnection(key); ok && d.ActiveSSH().RelayID != "" {
+			label := "未连接"
+			if curState.Connected {
+				label = "已就绪"
 			}
+			deviceInfo("Shioji worker", label)
+			return
 		}
 		service := curState.WorkerService
 		flow := v.migrationForConnection(key)
@@ -726,7 +779,7 @@ func (v *View) deviceWorker(t *n.Theme, key string, state *app.DeviceState, revi
 		if service != nil && service.Phase == app.WorkerUpdating && flow == nil {
 			label = ""
 		}
-		n.Row().Style(s.Width(s.Fill), s.Height(40), s.Gap(8), s.Align(s.Center)).Children(func() {
+		n.Row().Style(s.Width(s.Fill), s.Height(configurationRowHeight), s.Gap(8), s.Align(s.Center)).Children(func() {
 			n.Row().Style(s.Gap(8), s.Align(s.Baseline)).Children(func() {
 				n.Text("Shioji worker").Style(s.FontSize(configurationLabelSize), s.FixedLineHeight(20), s.TextColor(s.Palette.Text), s.SingleLine(true))
 				n.Text(label).Style(s.FontSize(12), s.FixedLineHeight(20), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
@@ -778,50 +831,33 @@ func (v *View) deviceWorker(t *n.Theme, key string, state *app.DeviceState, revi
 	}, func(_ [2]uint64) {
 		v.workerUpgradeConfirmation(t, key, resolveState())
 	})
-	n.DynamicOn(func() bool {
-		revision()
-		for _, d := range v.Model.Connections {
-			if d.ID == key {
-				return d.ActiveSSH().RelayID != ""
+	n.DynamicOn(revision, func(uint64) {
+		curState := resolveState()
+		service := curState.WorkerService
+		if service == nil {
+			return
+		}
+		if curState.Connected {
+			deviceInfo("当前构建", app.WorkerBuildLabel(service.Build))
+		} else if service.Build != nil {
+			deviceInfo("上次连接的构建", app.WorkerBuildLabel(service.Build))
+		}
+		if service.Available != nil && service.Phase != app.WorkerCurrent {
+			deviceInfo("可用构建", app.WorkerBuildLabel(service.Available))
+		}
+		if curState.Connected && service.Build != nil {
+			managed := "独立运行"
+			if service.Build.Managed {
+				managed = "由系统托管"
+			}
+			deviceInfo("当前进程", managed)
+		}
+		if curState.Connected && service.Background != nil && (service.Background.State == "unavailable" || service.Background.State == "unsupported") {
+			deviceInfo("后台服务", "不可用")
+			if service.Background.Message != "" {
+				n.Text(service.Background.Message).Style(s.Width(s.Fill), s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
 			}
 		}
-		return false
-	}, func(relayed bool) {
-		if !relayed {
-			v.backgroundSwitch(t, key, state)
-		}
-	})
-	detailsOpen := false
-	n.Column().Style(s.Width(s.Fill)).Children(func() {
-		deviceDisclosure("服务详情", &detailsOpen, func() {
-			n.DynamicOn(revision, func(uint64) {
-				curState := resolveState()
-				service := curState.WorkerService
-				if service != nil {
-					if curState.Connected {
-						deviceMeta("构建", app.WorkerBuildLabel(service.Build))
-					} else if service.Build != nil {
-						deviceMeta("上次连接的构建", app.WorkerBuildLabel(service.Build))
-					}
-					if service.Available != nil && service.Phase != app.WorkerCurrent {
-						deviceMeta("可用构建", app.WorkerBuildLabel(service.Available))
-					}
-					if curState.Connected && service.Build != nil {
-						managed := "独立运行"
-						if service.Build.Managed {
-							managed = "由系统托管"
-						}
-						deviceMeta("当前进程", managed)
-					}
-					if curState.Connected && service.Background != nil && (service.Background.State == "unavailable" || service.Background.State == "unsupported") {
-						deviceMeta("后台服务", "不可用")
-						if service.Background.Message != "" {
-							n.Text(service.Background.Message).Style(s.Width(s.Fill), s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
-						}
-					}
-				}
-			})
-		})
 	})
 	readMessage := func() string {
 		v.signals().devicesRev.Get()

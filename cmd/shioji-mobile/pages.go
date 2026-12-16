@@ -266,7 +266,7 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 							}
 							if allArchived {
 								secondaryAction("查看已归档", func() {
-									a.archivePage(parent, mobileclient.WorkspaceLocation{}, "已归档", "工作区", false)
+									a.archivePage(parent, mobileclient.WorkspaceLocation{}, "已归档", "工作区")
 									a.refreshSessionCatalogs()
 								})
 							}

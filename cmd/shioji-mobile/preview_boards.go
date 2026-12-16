@@ -681,7 +681,13 @@ func (a *mobileApp) openPreviewBoard(board string) {
 		a.openHostVerification(a.home, mobileclient.Endpoint{Address: "mac-mini.local:22", User: "shinya", WorkerPath: mobileclient.DefaultWorkerPath})
 	case "device-detail", "device-scroll", "device-profile":
 		a.seedArtboardDevices()
+		a.model.Snapshot.ArchivePolicy = &domain.ArchivePolicy{DeviceID: a.endpoint.DeviceID, Days: 30, Revision: 1}
 		if board == "device-profile" {
+			a.model.WorkerService = &app.WorkerService{
+				Phase:      app.WorkerCurrent,
+				Build:      &domain.WorkerBuild{BuildID: "7aa1f8bd", BuiltAt: 1797386100},
+				Background: &domain.BackgroundService{State: "enabled"},
+			}
 			a.model.WorkerMinor = protocol.Minor
 			a.model.Readiness.Harnesses = []domain.HarnessInfo{{
 				ID: "codex", Name: "Codex", Icon: "openai", State: domain.RuntimeReady,

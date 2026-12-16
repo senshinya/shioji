@@ -15,7 +15,10 @@ func TestRelaySwitchAndSelection(t *testing.T) {
 	defer ui.Close()
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "share.png")
-	if err := ui.Click("允许其他设备通过本机访问"); err != nil {
+	if !ui.HasText("常规") || !ui.HasText("设备 ID") {
+		t.Fatal("connection settings not visible", ui.Texts())
+	}
+	if err := ui.Click("允许通过这台 Mac 中转"); err != nil {
 		t.Fatal(err, ui.Texts())
 	}
 	ui.Frame()
@@ -23,7 +26,10 @@ func TestRelaySwitchAndSelection(t *testing.T) {
 		t.Fatal("switch did not bind local identity", v.Model.Connections)
 	}
 	ui.Advance(time.Second)
-	if err := ui.Click("允许其他设备通过本机访问"); err != nil {
+	if !ui.HasText("关闭将断开现有中转连接。") {
+		t.Fatal("missing revocation notice", ui.Texts())
+	}
+	if err := ui.Click("允许通过这台 Mac 中转"); err != nil {
 		t.Fatal(err)
 	}
 	if v.Model.Connections[0].RelayOwner != "" {
@@ -62,7 +68,7 @@ func TestRelayDeviceShowsPath(t *testing.T) {
 	if !ui.HasText("经 MBP at Work") || !ui.HasText("MBP at Work") || !ui.HasText("Tailnet") {
 		t.Fatal(ui.Texts())
 	}
-	if ui.HasText("允许其他设备通过本机访问") || ui.HasText("登录后启动服务") || ui.HasText("检查更新") {
+	if ui.HasText("允许通过这台 Mac 中转") || ui.HasText("登录后启动服务") || ui.HasText("检查更新") {
 		t.Fatal("nested relay offered")
 	}
 }

@@ -161,53 +161,76 @@ func (a *mobileApp) restoreArchiveSession(w *mygo.Window, req *mobileRequest, ro
 	}))
 }
 
-func (a *mobileApp) archiveRetention(w *mygo.Window, req *mobileRequest, busy bool, catalogs []mobileclient.DeviceCatalog) bool {
-	showHeading := true
-	daysName := func(days int) string {
-		if days == 0 {
-			return "永不"
-		}
-		return fmt.Sprintf("%d 天", days)
-	}
-	for _, catalog := range catalogs {
-		policy := catalog.Snapshot.ArchivePolicy
-		if policy == nil || policy.DeviceID == "" || policy.DeviceID != catalog.Snapshot.DeviceID {
-			continue
-		}
-		if showHeading {
-			mobileGroupHeading("归档保留期")
-			showHeading = false
-		}
-		device := catalog.ArchiveDevice()
-		formChoice(mobileDeviceName(device.Name, device.Address), daysName(policy.Days), func(menu *ui.Menu) {
-			for _, days := range []int{30, 7, 14, 0} {
-				days := days
-				menuChoice(menu, daysName(days), days == policy.Days, func() {
-					if busy || req.busy || days == policy.Days || !a.canUseArchiveDevice(device, 40) {
-						return
-					}
-					if a.preview {
-						a.model.Snapshot.ArchivePolicy = &domain.ArchivePolicy{DeviceID: device.ID, Days: days, Revision: policy.Revision + 1}
-						a.refresh()
-						return
-					}
-					input := protocol.ArchivePolicyInput{Days: days, Revision: policy.Revision}
-					a.archiveChange(w, req, device, "archive.configure", input, decodePage(func(next domain.ArchivePolicy) error {
-						if next.DeviceID != device.ID || next.Days != days || next.Revision <= policy.Revision {
-							return errors.New("归档设置回执与设备不一致")
-						}
-						a.updateArchiveCatalog(device, func(snapshot *domain.Snapshot) {
-							if snapshot.ArchivePolicy == nil || snapshot.ArchivePolicy.Revision <= next.Revision {
-								snapshot.ArchivePolicy = &next
-							}
-						})
-						return nil
-					}))
-				})
+func (a *mobileApp) deviceArchiveRetention(w *mygo.Window, req *mobileRequest) {
+	const title = "归档保留期"
+	ui.Dynamic(func() {
+		a.signals().devicesRev.Get()
+		req.signal().Get()
+		m := a.model
+		id, epoch := a.endpoint.DeviceID, m.ConnectionEpoch
+		policy := m.Snapshot.ArchivePolicy
+		value, hint := "待确认", "连接设备后可设置"
+		valid := policy != nil && id != "" && id == m.Snapshot.DeviceID && policy.DeviceID == id
+		if valid {
+			value = app.ArchiveRetentionLabel(policy.Days)
+			if !m.Connected {
+				value = "上次确认 " + value
 			}
-		}).Key("retention:" + device.ID)
+		}
+		supported := a.preview || m.WorkerMinor >= 40
+		if m.Connected && !supported {
+			hint = "当前执行服务版本不支持设置归档保留期"
+		} else if m.Connected && !valid {
+			hint = "尚未获取这台设备的归档保留期。"
+		} else if m.Connected {
+			hint = app.ArchiveRetentionHint(policy.Days)
+		}
+		if !valid || !m.Connected || !supported || req.busy {
+			plainFormRow(title, func() { label(value, bodyTextSize, mobilePalette.secondary) })
+		} else {
+			current := *policy
+			plainFormRow(title, func() {
+				formChoiceControl(title, value, func(menu *ui.Menu) {
+					for _, days := range app.ArchiveRetentionChoices() {
+						menuChoice(menu, app.ArchiveRetentionLabel(days), days == current.Days, func() {
+							a.setDeviceArchiveRetention(w, req, epoch, current, days)
+						})
+					}
+				})
+			}).Key("retention:" + id)
+		}
+		label(hint, captionTextSize, mobilePalette.secondary).Style(style.Width(style.Fill), style.Padding(8, 0, 0))
+	})
+	req.status()
+}
+
+func (a *mobileApp) setDeviceArchiveRetention(w *mygo.Window, req *mobileRequest, epoch string, policy domain.ArchivePolicy, days int) {
+	m, id := a.model, policy.DeviceID
+	if req.busy || days == policy.Days || a.endpoint.DeviceID != id || m.ConnectionEpoch != epoch || m.Snapshot.DeviceID != id || !m.Connected {
+		return
 	}
-	return !showHeading
+	if m.Snapshot.ArchivePolicy == nil || *m.Snapshot.ArchivePolicy != policy {
+		req.err = "归档保留期已更改，请重新选择"
+		req.bump()
+		return
+	}
+	if a.preview {
+		req.err = ""
+		m.Snapshot.ArchivePolicy = &domain.ArchivePolicy{DeviceID: id, Days: days, Revision: policy.Revision + 1}
+		req.bump()
+		a.refresh()
+		return
+	}
+	input := protocol.ArchivePolicyInput{Days: days, Revision: policy.Revision}
+	a.pageJob(w, req, "archive.configure", input, decodePage(func(next domain.ArchivePolicy) error {
+		if next.DeviceID != id || next.Days != days || next.Revision <= policy.Revision || m.Snapshot.DeviceID != id || m.ConnectionEpoch != epoch {
+			return errors.New("归档设置回执与设备不一致")
+		}
+		if current := m.Snapshot.ArchivePolicy; current == nil || current.Revision <= next.Revision {
+			m.Snapshot.ArchivePolicy = &next
+		}
+		return nil
+	}))
 }
 
 func (a *mobileApp) confirmArchiveDeletion(w *mygo.Window, targets []mobileArchiveTarget, all bool, scope string) {

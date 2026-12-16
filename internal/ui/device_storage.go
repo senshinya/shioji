@@ -76,7 +76,7 @@ func (v *View) deviceStorage(t *n.Theme, key string, device *app.DeviceState) {
 	if s.phase == storageUnloaded && available {
 		v.readDeviceStorage(key, s, false)
 	}
-	v.storageGroup(t, "存储", s, available, reason, func(clean bool) { v.readDeviceStorage(key, s, clean, true) })
+	v.storageGroup(t, "存储用量", s, available, reason, func(clean bool) { v.readDeviceStorage(key, s, clean, true) })
 	if key != "local" {
 		return
 	}
@@ -304,13 +304,11 @@ func storageValue(t *n.Theme, value string) n.Element {
 }
 
 func (v *View) storageUsageRow(t *n.Theme, label string, s *deviceStorageState, read func(domain.StorageUsage) int64) {
-	n.Row().Key(label).Style(style.Width(style.Fill), style.Height(configurationRowHeight), style.Gap(20), style.Align(style.Center), style.BorderColor(style.Palette.Border), style.BorderWidth(0, 0, .5, 0)).Children(func() {
-		n.Row().Style(style.Grow(1), style.Gap(8), style.Align(style.Baseline)).Children(func() {
-			n.Text(label).Style(style.FontSize(configurationLabelSize), style.FixedLineHeight(configurationTextLine))
-			if label == "会话与附件" {
-				n.Text("原件保留").Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted))
-			}
-		})
+	note := ""
+	if label == "会话与附件" {
+		note = "原件保留"
+	}
+	deviceInfoRow(label, note, func() {
 		value := "—"
 		if s.report != nil {
 			value = storageCapacity(read(s.report.Usage))
@@ -374,5 +372,71 @@ func (v *View) storageFailures(t *n.Theme, s *deviceStorageState, available bool
 				}
 			})
 		})
+	})
+}
+
+func (v *View) deviceArchiveRetention(t *n.Theme, key string) {
+	m := v.Model
+	n.Dynamic(func() {
+		v.signals().devicesRev.Get()
+		for _, device := range m.ArchiveRetentionDevices() {
+			if device.ConnectionID != key {
+				continue
+			}
+			v.archiveRetentionRow(t, device)
+			return
+		}
+	})
+}
+
+func (v *View) archiveRetentionRow(t *n.Theme, device app.ArchiveRetentionDevice) {
+	m := v.Model
+	key := device.ConnectionID
+	value, hint, status := "待确认", "", ""
+	if device.Policy != nil {
+		value = app.ArchiveRetentionLabel(device.Policy.Days)
+		hint = app.ArchiveRetentionHint(device.Policy.Days)
+		if !device.Connected {
+			value = "上次确认 " + value
+		}
+	}
+	change, pending := m.ArchivePolicyChanges[device.DeviceID]
+	switch {
+	case device.DeviceID == "":
+		status = "连接设备后可设置"
+	case device.Connected && !device.Supported:
+		status = "当前执行服务版本不支持设置归档保留期"
+	case pending && (device.Policy == nil || device.Policy.Days != change.Days):
+		target := app.ArchiveRetentionLabel(change.Days)
+		if change.Days != 0 {
+			target = " " + target
+		}
+		switch {
+		case change.Error != "":
+			status = "同步失败。" + change.Error
+		case !device.Connected:
+			status = "重连后同步为" + target
+		default:
+			status = "待同步为" + target
+		}
+	case !device.Connected:
+		status = "离线"
+	}
+	var choices []menuChoice
+	for _, days := range app.ArchiveRetentionChoices() {
+		choices = append(choices, menuChoice{id: fmt.Sprint(days), name: app.ArchiveRetentionLabel(days), checked: device.Policy != nil && device.Policy.Days == days, choose: func() {
+			if err := m.SetDeviceArchiveRetention(device.DeviceID, days); err != nil {
+				m.Error = err.Error()
+			} else {
+				root := v.splitRoot()
+				root.queueState()
+				root.syncArchivePolicies()
+			}
+			v.bump(v.signals().devicesRev)
+		}})
+	}
+	deviceSettingRow("归档保留期", hint, status, func() {
+		button := configurationInlinePicker("设置归档保留期 · "+device.Name, func() string { return value }, func() bool { return !device.CanSet() }).Style(style.NoShrink(true))
+		v.choiceMenu(t, "retention:"+key, button, choices)
 	})
 }

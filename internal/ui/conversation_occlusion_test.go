@@ -136,7 +136,7 @@ func TestMainWindowPageHeaderInsets(t *testing.T) {
 			checkTop("home", "当前设备", 8)
 
 			v.openArchive()
-			checkTop("archive", "归档保留设置", 24)
+			checkTop("archive", "归档页标题", 24)
 
 			v.openSchedulePage()
 			checkTop("schedule-list", "新建任务", 24)

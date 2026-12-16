@@ -4,9 +4,9 @@ package ui
 // Compact setup tabs retain their own 12-DIP gap above form content.
 const (
 	deviceScenePortY              = 131 - 25 // Hardware connector minus SVG viewBox origin.
-	deviceSceneMaxWidth           = 820
+	deviceSceneMaxWidth           = 760
 	deviceSceneDetailsWidth       = 480
-	deviceSceneContentGap         = 12
+	deviceInfoRowHeight           = 32
 	deviceTabContentInset         = 4
 	configurationDialogInset      = 16
 	configurationFieldRadius      = 5

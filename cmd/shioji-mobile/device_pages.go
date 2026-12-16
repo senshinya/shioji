@@ -41,12 +41,13 @@ func (a *mobileApp) openDevice(parent *mygo.Window) {
 }
 
 func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
+	var retention, background mobileRequest
 	type detailState struct {
-		connection                         mobileConnectionPresentation
-		endpoint                           mobileclient.Endpoint
-		problem, readiness, worker, paused string
-		minor                              int
-		connected, pending                 bool
+		connection                                mobileConnectionPresentation
+		endpoint                                  mobileclient.Endpoint
+		problem, readiness, worker, build, paused string
+		minor                                     int
+		connected, pending                        bool
 	}
 	c := ui.Current()
 	ui.DynamicOn(func() detailState {
@@ -63,8 +64,13 @@ func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
 		if state.connection.tailnet == deviceTailnetPaused {
 			state.paused = a.tailnetPausedRowLabel()
 		}
-		if service := a.model.WorkerService; service != nil && service.Phase != app.WorkerCurrent {
-			state.worker = service.Label()
+		if service := a.model.WorkerService; service != nil {
+			if service.Phase != app.WorkerCurrent {
+				state.worker = service.Label()
+			}
+			if service.Build != nil {
+				state.build = app.WorkerBuildLabel(service.Build)
+			}
 		}
 		return state
 	}, func(state detailState) {
@@ -94,6 +100,9 @@ func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
 		}
 		if state.endpoint.RelayID != "" && !state.connected && state.problem != "" && connection.tailnet != deviceTailnetPaused && connection.tailnet != deviceTailnetStarting {
 			diagnostic = app.RelayMessage(state.problem)
+		}
+		if id := a.endpoint.DeviceID; id != "" && diagnostic == "" {
+			diagnostic = "设备 ID  " + id
 		}
 		mobileDetailRow("连接状态", diagnostic, "连接状态", infoSymbol, nil, func() {
 			oneLine(status, 13, statusInk)
@@ -135,11 +144,9 @@ func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
 				mobileRow(latencyLabel, "", latency, clockSymbol, nil)
 			}
 		})
+		host := ""
 		if endpoint.RelayID == "" {
-			host := deviceHost(endpoint)
-			mobileDetailRow("主机", "", "主机", deviceSymbol, nil, func() {
-				oneLine(host, 11.5, mobilePalette.secondary).Style(s.Font("monospace"), s.MaxWidth(s.Percent(64)))
-			})
+			host = deviceHost(endpoint)
 		} else {
 			mobileRow("中转设备", "", endpoint.RelayName, deviceSymbol, func() {
 				if via := a.poolDevice(endpoint.RelayID); via != nil {
@@ -149,18 +156,19 @@ func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
 				}
 			})
 		}
-		mobileRow("管理连接", "", "", linkSymbol, func() { a.openDevicePaths(parent) })
-		mobileRow("设备诊断", "", "", infoSymbol, func() { a.openDeviceHealth(parent) })
-		mobileGroupHeading("运行环境")
-		if endpoint.RelayID == "" {
-			terminalRouteLabel := "直连"
-			if endpoint.TailnetPeerID != "" {
-				terminalRouteLabel = "Tailnet"
+		mobileDetailRow("管理连接", "", "管理连接", linkSymbol, func() { a.openDevicePaths(parent) }, func() {
+			if host != "" {
+				oneLine(host, 13, mobilePalette.secondary).Style(s.MaxWidth(s.Percent(58))).PassThrough(true)
 			}
-			mobileRow("远程终端", "", terminalRouteLabel, terminalSymbol, func() {
-				a.openRemoteTerminal(parent)
-			})
+		})
+
+		mobileGroupHeading("常规")
+		if endpoint.RelayID == "" {
+			a.workerBackgroundControls(parent, &background, endpoint)
 		}
+		a.deviceArchiveRetention(parent, &retention)
+
+		mobileGroupHeading("执行服务")
 		workerStatus := status
 		if phase == app.ConnectionWorkerUnavailable {
 			workerStatus = "未运行"
@@ -168,11 +176,11 @@ func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
 		if state.worker != "" {
 			workerStatus = state.worker
 		}
-		if endpoint.RelayID != "" {
-			mobileRow("Shioji Worker", "", workerStatus, terminalSymbol, nil)
-		} else {
-			mobileRow("Shioji Worker", "", workerStatus, terminalSymbol, func() { a.openWorker(parent) })
+		var manageWorker func()
+		if endpoint.RelayID == "" {
+			manageWorker = func() { a.openWorker(parent) }
 		}
+		mobileRow("Shioji Worker", state.build, workerStatus, serverSymbol, manageWorker)
 		if a.model.WorkerMinor >= protocol.AgentProfileMinor {
 			mobileRow("Profile", "", "", mobileHarnessSymbol("profile-sliders"), func() {
 				a.openRemoteAgents(parent)
@@ -204,21 +212,34 @@ func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
 				a.openDeviceArtideck(parent)
 			})
 		}
-		mobileGroupHeading("工作区")
-		ui.For(func() []domain.Workspace {
-			a.signals().devicesRev.Get()
-			a.signals().sessionsRev.Get()
-			return a.model.Snapshot.Workspaces
-		}, func(ws domain.Workspace) string { return ws.ID }, func(ws domain.Workspace) {
-			if ws.Archived {
-				return
+		mobileGroupHeading("设备工具")
+		if endpoint.RelayID == "" {
+			terminalRouteLabel := "直连"
+			if endpoint.TailnetPeerID != "" {
+				terminalRouteLabel = "Tailnet"
 			}
-			mobileRow(ws.Name, "", "", folderSymbol, func() { a.openWorkspace(parent, ws) }).Key("ws-" + ws.ID)
-		})
-		mobileRow("新建工作区", "", "", folderSymbol, func() { a.openWorkspace(parent, domain.Workspace{}) })
-		mobileGroupHeading("自动化")
-		mobileRow("定时任务", "", "", clockSymbol, func() { a.openSchedules(parent, a.endpoint.DeviceID) })
+			mobileRow("远程终端", "", terminalRouteLabel, terminalSymbol, func() {
+				a.openRemoteTerminal(parent)
+			})
+		}
+		mobileRow("设备诊断", "", "", infoSymbol, func() { a.openDeviceHealth(parent) })
 	})
+	a.deviceStorageView(parent)
+
+	mobileGroupHeading("工作区")
+	ui.For(func() []domain.Workspace {
+		a.signals().devicesRev.Get()
+		a.signals().sessionsRev.Get()
+		return a.model.Snapshot.Workspaces
+	}, func(ws domain.Workspace) string { return ws.ID }, func(ws domain.Workspace) {
+		if ws.Archived {
+			return
+		}
+		mobileRow(ws.Name, "", "", folderSymbol, func() { a.openWorkspace(parent, ws) }).Key("ws-" + ws.ID)
+	})
+	mobileRow("新建工作区", "", "", folderSymbol, func() { a.openWorkspace(parent, domain.Workspace{}) })
+	mobileGroupHeading("自动化")
+	mobileRow("定时任务", "", "", clockSymbol, func() { a.openSchedules(parent, a.endpoint.DeviceID) })
 }
 
 func (a *mobileApp) openDevicePaths(parent *mygo.Window) {
@@ -407,7 +428,7 @@ func (a *mobileApp) agentSetupNeedsPreparation() bool {
 func (a *mobileApp) openWorker(parent *mygo.Window) {
 	var w *mygo.Window
 	var stop context.CancelFunc
-	req, background := mobileRequest{}, mobileRequest{}
+	req := mobileRequest{}
 	w = a.page("执行服务", func() {
 		a.capturePost()
 		ui.Dynamic(func() {
@@ -478,7 +499,6 @@ func (a *mobileApp) openWorker(parent *mygo.Window) {
 						}
 					}
 				}
-				a.workerBackgroundControls(w, &background, req.busy)
 			}, func() {
 				if a.model.Connected && !requiresPreparation {
 					primaryAction("配置远程 Agent", func() { a.openRemoteAgents(w) })
@@ -536,7 +556,6 @@ func (a *mobileApp) openDeviceHealth(parent *mygo.Window) {
 	revSig := ui.NewSignal(uint64(0))
 	bump := func() { revSig.Update(func(v uint64) uint64 { return v + 1 }) }
 	var checkAfter time.Time
-	storage := a.deviceStorage()
 	var w *mygo.Window
 	accept := decodePage(func(in domain.DeviceHealth) error {
 		if in.DeviceID != device || in.DeviceID != a.model.Snapshot.DeviceID {
@@ -641,7 +660,6 @@ func (a *mobileApp) openDeviceHealth(parent *mygo.Window) {
 					}
 				}
 			})
-			a.deviceStorageView(w, storage)
 			ui.Dynamic(func() {
 				_ = a.signals().devicesRev.Get()
 				_ = revSig.Get()

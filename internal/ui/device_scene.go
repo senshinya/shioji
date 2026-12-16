@@ -33,7 +33,6 @@ type deviceSceneProjection struct {
 type deviceSceneUI struct {
 	open         map[string]bool
 	openSigs     map[string]*n.Signal[bool]
-	identity     bool
 	pending      bool
 	epoch, error string
 	request      uint64
@@ -287,8 +286,13 @@ func (v *View) deviceStatusScene(t *n.Theme, key string, state *app.DeviceState,
 				color = style.Palette.Warning
 			}
 			statusDot(projection.Title, font, color, projection.Busy)
-			n.Text(projection.Title).Style(style.FontSize(14), style.FontWeight(500), style.FixedLineHeight(configurationTextLine), style.Grow(1)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+			n.Text(projection.Title).Style(style.FontSize(14), style.FontWeight(500), style.FixedLineHeight(configurationTextLine), style.NoShrink(true)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 			if key != "local" {
+				if id := projection.Connection.DeviceID; id != "" {
+					n.Text("设备 ID").Style(style.MarginStart(8), style.FontSize(configurationValueSize), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+					n.Text(id).Style(style.FontSize(configurationValueSize), style.TextColor(style.Palette.TextMuted), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Selectable().TooltipTruncated()
+				}
+				n.Spacer().Style(style.Grow(1))
 				v.deviceAddPath(t, projection.Connection)
 			}
 		})
@@ -421,9 +425,6 @@ func (v *View) deviceStatusScene(t *n.Theme, key string, state *app.DeviceState,
 					break
 				}
 			}
-		}
-		if projection.Connection.DeviceID != "" {
-			deviceDisclosure("设备身份", &ui.identity, func() { deviceMeta("设备 ID", projection.Connection.DeviceID) })
 		}
 		if ui.error != "" {
 			n.Column().Key("scene-error").Style(style.Width(style.Fill), style.Padding(8, 0, 0, 0)).Children(func() {

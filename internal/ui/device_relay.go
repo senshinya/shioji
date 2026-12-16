@@ -164,48 +164,35 @@ func (v *View) relayDialog(t *n.Theme) {
 		})
 	})
 }
-func (v *View) relayAccess(key string) {
-	n.DynamicOn(func() string {
-		v.signals().devicesRev.Get()
-		for _, d := range v.Model.Connections {
-			if d.ID == key {
-				if _, ok := d.DirectSSH(); ok {
-					if d.RelayOwner != "" && d.RelayOwner == v.Model.LocalDeviceID {
-						return "on"
+
+func (v *View) relayAccess(connection app.DeviceConnection) {
+	enabled := connection.RelayOwner != "" && connection.RelayOwner == v.Model.LocalDeviceID
+	hint := "以同一系统账户通过 SSH 登录本机的客户端可访问 " + connection.Name + "。"
+	if enabled {
+		hint += "关闭将断开现有中转连接。"
+	}
+	const title = "允许通过这台 Mac 中转"
+	deviceSettingRow(title, hint, "", func() {
+		on := n.NewSignal(enabled)
+		configurationSwitch(on).Label(title).Disabled(v.Controller == nil || v.Model.LocalDeviceID == "").OnChange(func() {
+			if v.deviceConnectionSave == nil {
+				for _, d := range v.Model.Connections {
+					if d.ID != connection.ID || d.DeviceID != connection.DeviceID {
+						continue
 					}
-					return "off"
+					if _, ok := d.DirectSSH(); !ok {
+						break
+					}
+					d.RelayOwner = ""
+					if on.Peek() {
+						d.RelayOwner = v.Model.LocalDeviceID
+					}
+					v.saveDeviceConnection(d, true)
+					v.bump(v.signals().devicesRev)
+					return
 				}
 			}
-		}
-		return ""
-	}, func(status string) {
-		if status == "" {
-			return
-		}
-		n.Column().Style(s.Width(s.Fill)).Children(func() {
-			deviceHeading("中转访问", nil)
-			n.Row().Style(s.Width(s.Fill), s.Height(configurationRowHeight), s.Align(s.Center)).Children(func() {
-				const title = "允许其他设备通过本机访问"
-				n.Text(title).Style(s.FontSize(13), s.Grow(1))
-				on := n.NewSignal(status == "on")
-				configurationSwitch(on).Label(title).Tooltip("仅限本机已验证的设备").Disabled(v.Controller == nil || v.Model.LocalDeviceID == "").OnChange(func() {
-					if v.deviceConnectionSave != nil {
-						on.Set(status == "on")
-						return
-					}
-					for _, d := range v.Model.Connections {
-						if d.ID == key {
-							d.RelayOwner = ""
-							if on.Peek() {
-								d.RelayOwner = v.Model.LocalDeviceID
-							}
-							v.saveDeviceConnection(d, true)
-							v.bump(v.signals().devicesRev)
-							return
-						}
-					}
-				})
-			})
+			on.Set(enabled)
 		})
 	})
 }

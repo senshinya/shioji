@@ -35,7 +35,14 @@ func (v *View) backgroundSwitch(t *n.Theme, key string, state *app.DeviceState, 
 	if state != nil && state.WorkerService != nil && state.WorkerService.Build != nil && state.WorkerService.Build.OS == "linux" {
 		title = "开机后保持运行"
 	}
-	row := deviceConfigRow
+	row := func(label string, control func()) {
+		deviceSettingRow(label, "", "", func() {
+			size := n.Current().Size()
+			n.Column().Style(s.Width(func() s.Length {
+				return s.Px(configurationControlWidthFor(configurationDeviceForm, size.Get().Width))
+			})).Children(control)
+		})
+	}
 	if len(setup) > 0 && setup[0] {
 		row = setupRow
 	}

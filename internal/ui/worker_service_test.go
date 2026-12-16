@@ -22,10 +22,9 @@ func TestLocalWorkerUpdateActionKeepsDeviceScopeAndAnimatesStatus(t *testing.T) 
 		ui.SetDark(dark)
 		v.Sync()
 		ui.Advance(time.Second)
-		if err := ui.Click("服务详情"); err != nil {
-			t.Fatal(err)
+		if _, folded := ui.Find("服务详情"); folded || !ui.HasText("当前构建") || !ui.HasText("可用构建") || !ui.HasText("new-buil") || !ui.HasText("独立运行") {
+			t.Fatal("service details should be visible immediately", ui.Texts())
 		}
-		ui.Advance(250 * time.Millisecond)
 		if !ui.HasText("old-buil") || !ui.HasText("有更新") {
 			t.Fatal("actual worker version unavailable", ui.Texts())
 		}
@@ -67,14 +66,14 @@ func TestWorkerVersionDetailsAnimateTheirActualHeight(t *testing.T) {
 	ui := n.NewTester(v.View, 1240, 900)
 	v.Sync()
 	ui.Advance(time.Second)
-	before, _ := ui.Find("存储区域")
+	before, _ := ui.Find("存储用量区域")
 	state.WorkerService = &app.WorkerService{Build: build, Available: &domain.WorkerBuild{BuildID: "new-worker"}, Phase: app.WorkerWaiting, Message: "有任务正在运行，空闲后更新"}
 	v.Sync()
 	ui.Frame()
 	ui.Advance(70 * time.Millisecond)
-	moving, _ := ui.Find("存储区域")
+	moving, _ := ui.Find("存储用量区域")
 	ui.Advance(500 * time.Millisecond)
-	open, _ := ui.Find("存储区域")
+	open, _ := ui.Find("存储用量区域")
 	if moving.Y <= before.Y+1 || moving.Y >= open.Y-1 {
 		t.Fatal("version/message/action area jumped height", before, moving, open)
 	}
@@ -82,7 +81,7 @@ func TestWorkerVersionDetailsAnimateTheirActualHeight(t *testing.T) {
 	v.Sync()
 	ui.Frame()
 	ui.Advance(70 * time.Millisecond)
-	closing, _ := ui.Find("存储区域")
+	closing, _ := ui.Find("存储用量区域")
 	if closing.Y <= before.Y+1 || closing.Y >= open.Y-1 {
 		t.Fatal("update details disappeared before height transition", before, closing, open)
 	}

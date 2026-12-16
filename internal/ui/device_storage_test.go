@@ -55,7 +55,7 @@ func TestDeviceStorageTrailingTextSharesCapacityEdge(t *testing.T) {
 					n.Column().Style(style.Width(style.Fill), style.Padding(0, 32, 0, 32)).Children(func() {
 						n.Dynamic(func() {
 							rev.Get()
-							v.storageGroup(c.Theme(), "存储", s, true, "", func(bool) {})
+							v.storageGroup(c.Theme(), "存储用量", s, true, "", func(bool) {})
 						})
 					})
 				}, float32(width+64), 480)
@@ -74,7 +74,7 @@ func TestDeviceStorageTrailingTextSharesCapacityEdge(t *testing.T) {
 					rev.Set(rev.Peek() + 1)
 					ui.Frame()
 					ui.Advance(time.Second)
-					caption, ok := ui.Find("存储清理状态")
+					caption, ok := ui.Find("存储用量清理状态")
 					if !ok {
 						t.Fatal("caption missing")
 					}
@@ -153,21 +153,21 @@ func TestStorageSuccessReplacesRunningCaptionWithoutChangingGroupHeight(t *testi
 		c := n.Current()
 		n.Dynamic(func() {
 			rev.Get()
-			v.storageGroup(c.Theme(), "存储", s, true, "", func(bool) {})
+			v.storageGroup(c.Theme(), "存储用量", s, true, "", func(bool) {})
 		})
 	}, 700, 360)
 	ui.Advance(time.Second)
-	before, ok := ui.Find("存储清理状态")
+	before, ok := ui.Find("存储用量清理状态")
 	if !ok {
 		t.Fatal("missing inline running label")
 	}
-	groupBefore, _ := ui.Find("存储区域")
+	groupBefore, _ := ui.Find("存储用量区域")
 	s.finish(domain.StorageReport{FreedBytes: 448 << 20}, nil, true)
 	rev.Set(rev.Peek() + 1)
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
-	after, _ := ui.Find("存储清理状态")
-	groupAfter, _ := ui.Find("存储区域")
+	after, _ := ui.Find("存储用量清理状态")
+	groupAfter, _ := ui.Find("存储用量区域")
 	if !ui.HasText("已释放 448 MB") || ui.HasText("清理中…") {
 		t.Fatal("result did not replace running label")
 	}
@@ -185,7 +185,7 @@ func TestStorageBusyBlocksRepeatedCleanupAndUnknownIsNotZero(t *testing.T) {
 		c := n.Current()
 		n.Dynamic(func() {
 			rev.Get()
-			v.storageGroup(c.Theme(), "存储", s, true, "", func(clean bool) {
+			v.storageGroup(c.Theme(), "存储用量", s, true, "", func(clean bool) {
 				if clean {
 					calls++
 					s.phase = storageCleaning

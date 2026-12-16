@@ -53,14 +53,14 @@ func TestBackgroundDetailsResizeContinuouslyWhenManagementStateChanges(t *testin
 	ui := n.NewTester(v.View, 1240, 900)
 	v.Sync()
 	ui.Advance(time.Second)
-	before, _ := ui.Find("服务详情")
+	before, _ := ui.Find("归档保留期")
 	state.WorkerService.Background = &domain.BackgroundService{Format: 1, State: "enabled", Message: "保留原 worker，空闲后由系统服务接管"}
 	v.Sync()
 	ui.Frame()
 	ui.Advance(70 * time.Millisecond)
-	moving, _ := ui.Find("服务详情")
+	moving, _ := ui.Find("归档保留期")
 	ui.Advance(300 * time.Millisecond)
-	end, _ := ui.Find("服务详情")
+	end, _ := ui.Find("归档保留期")
 	if moving.Y <= before.Y+.5 || moving.Y >= end.Y-.5 {
 		t.Fatal("background service detail height jumped", before, moving, end)
 	}

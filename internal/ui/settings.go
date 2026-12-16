@@ -30,8 +30,6 @@ type settingsCategory struct {
 
 var settingsCategories = []settingsCategory{{"appearance", "外观", settingsSun}, {"conversation", "对话", settingsConversation}, {"notifications", "通知", settingsBell}, {"shortcuts", "快捷键", settingsKeyboard}, {"about", "关于", settingsInfo}}
 
-const archiveRetentionTitle = "归档保留期"
-
 type settingsPreviewKey struct {
 	appearance string
 	dark       bool
@@ -198,7 +196,6 @@ func (s *Settings) changed() {
 	if source := mygo.ThemeSource(root.Model.Preferences.Appearance); s.window != nil && mygo.Theme.Source() != source {
 		mygo.Theme.SetSource(source)
 	}
-	root.syncArchivePolicies()
 	root.postSync()
 	s.Sync()
 }
@@ -225,12 +222,6 @@ func (s *Settings) selectPage(id string) {
 			sig.Set(false)
 		}
 	}
-	s.Sync()
-}
-
-func (s *Settings) selectArchiveRetention() {
-	s.selectPage("conversation")
-	s.settingToReveal = archiveRetentionTitle
 	s.Sync()
 }
 
@@ -517,11 +508,7 @@ func (s *Settings) revealSetting(label string, target n.Element) {
 		if s.settingToReveal == "" || s.settingToReveal != label {
 			return
 		}
-		align := style.Center
-		if label == archiveRetentionTitle {
-			align = style.Start
-		}
-		target.ScrollIntoView(n.ScrollIntoViewOptions{Align: align})
+		target.ScrollIntoView(n.ScrollIntoViewOptions{Align: style.Center})
 		s.settingToReveal = ""
 		s.highlightedSetting = label
 		s.highlightUntil = c.Now().Add(1200 * time.Millisecond)
@@ -550,116 +537,8 @@ func (s *Settings) revealSetting(label string, target n.Element) {
 }
 
 func (s *Settings) pickerDyn(t *n.Theme, label string, value func() string, choices func() []menuChoice) {
-	s.choicePickerDyn(t, label, "设置"+label, value, nil, choices)
-}
-
-func (s *Settings) choicePickerDyn(t *n.Theme, id, label string, value func() string, disabled func() bool, choices func() []menuChoice) {
-	button := configurationChoiceFieldDyn(label, value, disabled).Key("settings-picker:"+id).Style(style.Width(160), style.Background(colorCodeSurface), style.BorderWidth(0), style.BorderColor(style.Transparent))
-	s.menus.choiceMenuDyn(t, "settings:"+id, button, choices)
-}
-
-func archiveRetentionLabel(days int) string {
-	if days == 0 {
-		return "永久保留"
-	}
-	return fmt.Sprintf("%d 天", days)
-}
-
-func (s *Settings) archiveRetentionKey() string {
-	m := s.owner.Model
-	var b strings.Builder
-	for _, device := range m.ArchiveRetentionDevices() {
-		b.WriteString(device.ConnectionID)
-		b.WriteByte('|')
-		b.WriteString(device.DeviceID)
-		b.WriteByte('|')
-		b.WriteString(device.Name)
-		b.WriteByte('|')
-		if device.Connected {
-			b.WriteByte('1')
-		} else {
-			b.WriteByte('0')
-		}
-		if device.Supported {
-			b.WriteByte('1')
-		} else {
-			b.WriteByte('0')
-		}
-		if device.Policy != nil {
-			fmt.Fprintf(&b, "|%d", device.Policy.Days)
-		} else {
-			b.WriteString("|nil")
-		}
-		if change, pending := m.ArchivePolicyChanges[device.DeviceID]; pending {
-			fmt.Fprintf(&b, "|p:%d:%s", change.Days, change.Error)
-		}
-		b.WriteByte('\n')
-	}
-	return b.String()
-}
-
-func (s *Settings) archiveRetention(t *n.Theme) {
-	m := s.owner.Model
-	settingsHeading(t, archiveRetentionTitle)
-	n.DynamicOn(func() string {
-		s.rev.Get()
-		return s.archiveRetentionKey()
-	}, func(_ string) {
-		for _, device := range m.ArchiveRetentionDevices() {
-			device := device
-			n.Column().Key("archive-retention:" + device.ConnectionID).Style(style.Width(style.Fill)).Children(func() {
-				value := "待确认"
-				if device.Policy != nil {
-					value = archiveRetentionLabel(device.Policy.Days)
-					if !device.Connected {
-						value = "上次确认 " + value
-					}
-				}
-				s.row(device.Name, func() {
-					var choices []menuChoice
-					for _, days := range []int{7, 14, 30, 0} {
-						days := days
-						choices = append(choices, menuChoice{id: fmt.Sprint(days), name: archiveRetentionLabel(days), checked: device.Policy != nil && device.Policy.Days == days, choose: func() {
-							if err := m.SetDeviceArchiveRetention(device.DeviceID, days); err != nil {
-								s.error = err.Error()
-								s.Sync()
-								return
-							}
-							s.changed()
-						}})
-					}
-					s.choicePickerDyn(t, "retention:"+device.ConnectionID, "设置"+archiveRetentionTitle+" · "+device.Name, func() string { return value }, func() bool { return !device.CanSet() }, func() []menuChoice { return choices })
-				})
-				change, pending := m.ArchivePolicyChanges[device.DeviceID]
-				var status string
-				switch {
-				case device.DeviceID == "":
-					status = "连接设备后可设置"
-				case device.Connected && !device.Supported:
-					status = "当前执行服务版本不支持设置归档保留期"
-				case pending && (device.Policy == nil || device.Policy.Days != change.Days):
-					target := archiveRetentionLabel(change.Days)
-					if change.Days != 0 {
-						target = " " + target
-					}
-					switch {
-					case change.Error != "":
-						status = "同步失败。" + change.Error
-					case !device.Connected:
-						status = "重连后同步为" + target
-					default:
-						status = "待同步为" + target
-					}
-				case !device.Connected:
-					status = "离线"
-				}
-				if status != "" {
-					n.Text(status).Style(style.Width(style.Fill), style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.Margin(4, 0, 0, 0))
-				}
-			})
-		}
-	})
-	n.Text("各设备按自己的保留期清理归档。从归档时起计时，到期永久删除会话和工作区，保留原项目文件。").Style(style.Width(style.Fill), style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.Margin(8, 0, 0, 0))
+	button := configurationInlinePicker("设置"+label, value, nil).Key("settings-picker:" + label)
+	s.menus.choiceMenuDyn(t, "settings:"+label, button, choices)
 }
 
 func (s *Settings) appearance(t *n.Theme) {
@@ -879,11 +758,6 @@ func (s *Settings) conversation(t *n.Theme) {
 				})
 			})
 		})
-	})
-	retention := n.Column().Key("archive-retention-settings").Style(style.Width(style.Fill), style.Margin(configurationSectionGap, 0, 0, 0))
-	s.revealSetting(archiveRetentionTitle, retention)
-	retention.Children(func() {
-		s.archiveRetention(t)
 	})
 }
 
@@ -1212,7 +1086,6 @@ func (s *Settings) search(t *n.Theme) {
 		{"appearance", "减少动态效果", "motion animation reduce 动画 动效"},
 		{"conversation", "每次加载轮次", "history rounds page 历史 对话 轮次"},
 		{"conversation", "自动展开最新工具调用", "tool expand collapse 工具 调用 展开"},
-		{"conversation", archiveRetentionTitle, "archive retention cleanup delete 归档 保留 清理"},
 		{"shortcuts", "发送或加入队列", "send submit enter keybind shortcut 按键 消息输入"},
 		{"shortcuts", "换行", "newline shift enter keybind shortcut 按键 消息输入"},
 		{"shortcuts", "立即介入当前轮", "steer interrupt cmd enter keybind shortcut 按键 消息输入"},

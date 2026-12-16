@@ -1419,11 +1419,11 @@ final class ShiojiMobileUITests: XCTestCase {
         profile.tap()
         let page = app.navigationBars["Profile"]
         XCTAssertTrue(page.waitForExistence(timeout: 8))
-        XCTAssertTrue(app.buttons["Codex"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Codex"].firstMatch.waitForExistence(timeout: 5))
         capture("Device Profile list", app: app)
         page.buttons["BackButton"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Mac mini"].waitForExistence(timeout: 8))
-        XCTAssertTrue(profile.isHittable)
+        XCTAssertTrue(profile.wait(for: \.isHittable, toEqual: true, timeout: 5))
 
         app.terminate()
         let legacy = launch("--preview-board-device-detail")
@@ -1449,16 +1449,16 @@ final class ShiojiMobileUITests: XCTestCase {
 
     func testDeviceStorageShowsUsageAndKeepsCleanupResultInPlace() {
         if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
-        let app = launch("--preview-board-device-health")
-        XCTAssertTrue(app.navigationBars["设备诊断"].waitForExistence(timeout: 8))
+        let app = launch("--preview-board-device-profile")
+        XCTAssertTrue(app.navigationBars["Mac mini"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["会话与附件"].waitForExistence(timeout: 5),
                       "Retained originals must have a separate capacity")
         XCTAssertTrue(app.staticTexts["过期未完成上传"].exists)
         XCTAssertTrue(app.staticTexts["历史日志"].exists)
         let reclaimable = app.staticTexts["可回收"].firstMatch
         let cleanup = app.buttons["清理缓存"].firstMatch
-        if !cleanup.isHittable { app.swipeUp() }
-        XCTAssertTrue(cleanup.isHittable)
+        for _ in 0..<4 where !cleanup.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(cleanup.wait(for: \.isHittable, toEqual: true, timeout: 5))
         let before = reclaimable.frame
         capture("Device storage before cleanup", app: app)
         cleanup.tap()
@@ -1473,7 +1473,7 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(result.waitForExistence(timeout: 8))
         XCTAssertEqual(reclaimable.frame.midY, before.midY, accuracy: 1)
         XCTAssertTrue(app.staticTexts["会话与附件"].exists)
-        XCTAssertTrue(app.staticTexts["本机显示缓存"].exists)
+        XCTAssertFalse(app.staticTexts["本机显示缓存"].exists)
         capture("Device storage after cleanup", app: app)
     }
 
@@ -1492,6 +1492,7 @@ final class ShiojiMobileUITests: XCTestCase {
         device.tap()
         let diagnostics = app.buttons["设备诊断"].firstMatch
         XCTAssertTrue(diagnostics.waitForExistence(timeout: 8))
+        if !diagnostics.isHittable { app.swipeUp() }
         diagnostics.tap()
         let keepAwake = app.descendants(matching: .any)["保持唤醒"].firstMatch
         let freshHealth = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -1500,10 +1501,11 @@ final class ShiojiMobileUITests: XCTestCase {
                 app.descendants(matching: .any)["内存 负载折线图"].firstMatch.exists
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [freshHealth], timeout: 10), .completed, app.debugDescription)
+        app.navigationBars["设备诊断"].buttons["BackButton"].firstMatch.tap()
         let remote = app.buttons["清理缓存"].firstMatch
         XCTAssertTrue(remote.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.staticTexts["12.0 KB"].firstMatch.exists)
-        if !remote.isHittable { app.swipeUp() }
+        for _ in 0..<4 where !remote.isHittable { app.swipeUp() }
         remote.tap()
         let confirmation = app.alerts.firstMatch
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
@@ -1511,6 +1513,11 @@ final class ShiojiMobileUITests: XCTestCase {
         let remoteResult = app.otherElements["已释放 12.0 KB"].firstMatch
         XCTAssertTrue(remoteResult.waitForExistence(timeout: 8), app.debugDescription)
         capture("Owning device cleanup receipt", app: app)
+        if UIDevice.current.userInterfaceIdiom != .pad {
+            app.navigationBars["127.0.0.1"].buttons["BackButton"].firstMatch.tap()
+        }
+        app.buttons["设置"].firstMatch.tap()
+        app.buttons["本机缓存"].firstMatch.tap()
         let local = app.buttons["清理本机显示缓存"].firstMatch
         if !local.isHittable { app.swipeUp() }
         XCTAssertTrue(local.waitForExistence(timeout: 6) && local.isHittable)
@@ -3677,20 +3684,16 @@ final class ShiojiMobileUITests: XCTestCase {
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 12), .completed, app.debugDescription)
         }
-        func openWorker(_ name: String) {
+        func openDevice(_ name: String) {
             let device = app.buttons[name].firstMatch
             XCTAssertTrue(device.waitForExistence(timeout: 8))
             device.tap()
-            let worker = app.buttons["Shioji Worker"].firstMatch
-            XCTAssertTrue(worker.waitForExistence(timeout: 8), app.debugDescription)
-            worker.tap()
-            XCTAssertTrue(app.navigationBars["执行服务"].firstMatch.waitForExistence(timeout: 8))
         }
         app.launch()
         let devices = app.buttons["设备"].firstMatch
         XCTAssertTrue(devices.waitForExistence(timeout: 10))
         devices.tap()
-        openWorker("构建设备")
+        openDevice("构建设备")
         waitForState(false)
         capture("Remote execution service starts with login item off", app: app)
         toggle.tap()
@@ -3698,9 +3701,10 @@ final class ShiojiMobileUITests: XCTestCase {
         capture("Owning device confirms login item enabled", app: app)
         toggle.tap()
         waitForState(false)
-        app.navigationBars["执行服务"].buttons["BackButton"].firstMatch.tap()
-        app.navigationBars["构建设备"].buttons["BackButton"].firstMatch.tap()
-        openWorker("主设备")
+        if UIDevice.current.userInterfaceIdiom != .pad {
+            app.navigationBars["构建设备"].buttons["BackButton"].firstMatch.tap()
+        }
+        openDevice("主设备")
         waitForState(true)
         capture("Another device keeps its separate login item", app: app)
     }
@@ -4903,7 +4907,9 @@ final class ShiojiMobileUITests: XCTestCase {
         let device = tablet ? app.staticTexts["设备详情"].firstMatch : app.navigationBars["Studio Display Mac"]
         XCTAssertTrue(device.waitForExistence(timeout: 5))
         capture("Native device detail", app: app)
-        app.buttons["Shioji iOS"].firstMatch.tap()
+        let entry = app.buttons["Shioji iOS"].firstMatch
+        for _ in 0..<4 where !entry.isHittable { app.swipeUp(velocity: .slow) }
+        entry.tap()
         let workspace = app.navigationBars["工作区设置"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
         capture("Native workspace settings", app: app)
@@ -5837,36 +5843,65 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertFalse(notify.isEnabled)
     }
 
-    func testSettingsSearchOpensPerDeviceArchiveRetentionAndLicenses() {
+    func testPadDeviceDetailGroups() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires the tablet detail pane")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch("--preview-board-device-profile")
+        let back = app.navigationBars["Mac mini"].buttons["BackButton"].firstMatch
+        if back.waitForExistence(timeout: 5) { back.tap() }
+        let devices = app.buttons["设备"].firstMatch
+        XCTAssertTrue(devices.waitForExistence(timeout: 8))
+        devices.tap()
+        let detail = app.staticTexts["设备详情"].firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        let retention = app.buttons["归档保留期"].firstMatch
+        XCTAssertTrue(retention.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(app.buttons["登录后启动服务"].firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["存储用量"].firstMatch.exists)
+        capture("iPad device groups", app: app)
+        retention.tap()
+        app.descendants(matching: .any)["14 天"].firstMatch.tap()
+        XCTAssertEqual(retention.value as? String, "14 天")
+    }
+
+    func testDeviceGeneralControlsArchiveRetention() {
+        if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
+        let app = launch("--preview-board-device-profile")
+        let policy = app.buttons["归档保留期"].firstMatch
+        XCTAssertTrue(policy.waitForExistence(timeout: 8))
+        let login = app.buttons["登录后启动服务"].firstMatch
+        XCTAssertTrue(login.exists)
+        XCTAssertLessThan(login.frame.midY, policy.frame.midY)
+        XCTAssertLessThan(policy.frame.midY, app.buttons["Shioji Worker"].firstMatch.frame.midY)
+        XCTAssertFalse(app.buttons["允许通过这台 Mac 中转"].exists)
+        if !policy.isHittable { app.swipeUp() }
+        XCTAssertEqual(policy.value as? String, "30 天")
+        policy.tap()
+        app.descendants(matching: .any)["14 天"].firstMatch.tap()
+        XCTAssertEqual(policy.value as? String, "14 天")
+        capture("Device general archive retention", app: app)
+    }
+
+    func testSettingsSearchExcludesDeviceRetentionAndOpensLicenses() {
         if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
         let app = launch("--preview-board-session-archive")
         let archive = app.navigationBars["已归档"].firstMatch
         XCTAssertTrue(archive.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["归档保留期"].firstMatch.exists)
         archive.buttons["BackButton"].firstMatch.tap()
         app.buttons["设置"].firstMatch.tap()
         let search = app.textFields["搜索设置"].firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 6))
         search.tap()
         app.typeText("保留期")
-        let match = app.buttons["归档保留期"].firstMatch
-        XCTAssertTrue(match.waitForExistence(timeout: 6))
-        match.tap()
-        XCTAssertTrue(archive.waitForExistence(timeout: 6))
-        let policy = app.buttons["Mac mini"].firstMatch
-        XCTAssertTrue(policy.isHittable, app.debugDescription)
-        XCTAssertEqual(policy.value as? String, "30 天")
-        capture("Settings search reveals per-device archive retention", app: app)
-        policy.tap()
-        app.descendants(matching: .any)["14 天"].firstMatch.tap()
-        XCTAssertEqual(policy.value as? String, "14 天")
-        archive.buttons["BackButton"].firstMatch.tap()
-        XCTAssertEqual(search.value as? String, "保留期")
+        XCTAssertTrue(app.descendants(matching: .any)["没有匹配的设置"].firstMatch.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["归档保留期"].firstMatch.exists)
         app.buttons["清除设置搜索"].firstMatch.tap()
         search.tap()
         app.typeText("第三方")
         app.buttons["第三方许可"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["第三方许可"].firstMatch.waitForExistence(timeout: 6))
-        XCTAssertTrue(app.buttons["github.com/egoist/mygo"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["github.com/egoist/mygo"].firstMatch.waitForExistence(timeout: 6))
     }
 
     func testSettingsShowsHardwareShortcutsAndLinksToMessageBindings() {

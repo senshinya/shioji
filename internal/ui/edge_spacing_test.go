@@ -121,9 +121,9 @@ func TestConfigurationDisclosureHoverClearsBothContentEdges(t *testing.T) {
 	if hit.X+hit.W-status.X-status.W < 7.5 {
 		t.Fatal("path hover hugs status", hit, status)
 	}
-	service, _ := ui.Find("服务详情")
-	if math.Abs(float64(head.X-service.X-8)) > 1 {
-		t.Fatal("disclosure hover has no left breathing room", head, service)
+	service, ok := ui.Find("执行服务")
+	if !ok || math.Abs(float64(head.X-service.X)) > 1 {
+		t.Fatal("execution service must align with the connection section", head, service)
 	}
 }
 

@@ -38,7 +38,7 @@ B 安装客户端后复用同一 OS 用户下已有的 worker、DeviceID 和数�
 
 例如，MacBook Air 和手机均可连接 MBP at Work，只有 MBP at Work 能用企业 SSH 环境连接 Devbox。
 
-1. 在 MBP at Work 上更新 Shioji 及其配套的 shioji-worker，确认能直接打开 Devbox。进入「设备 → Devbox → 设备设置」，开启「允许其他设备通过本机访问」。
+1. 在 MBP at Work 上更新 Shioji 及其配套的 shioji-worker，确认能直接打开 Devbox。进入「设备 → Devbox → 设备设置 → 常规」，开启「允许通过这台 Mac 中转」。
 2. 在控制端先连接 MBP at Work，再选择「设备 → 添加设备 → 通过已有设备」。手机和平板从添加页的「连接方式」进入。
 3. 选择 MBP at Work 和 Devbox，点击「添加」。如果控制端已保存同一台 Devbox，新路径归入原设备，沿用同一组工作区和会话。
 

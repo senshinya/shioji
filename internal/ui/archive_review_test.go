@@ -124,7 +124,7 @@ func TestArchivePendingDeleteEscapeDoesNotCancelBackgroundWork(t *testing.T) {
 	nextArchiveDelete(t, v)
 }
 
-func TestArchiveLongWorkspaceHeadingKeepsRetentionInsideWindow(t *testing.T) {
+func TestArchiveLongWorkspaceHeadingStaysInsideWindow(t *testing.T) {
 	v, _ := archiveViewFixture()
 	v.Model.Snapshot.Workspaces[0].Archived = true
 	v.Model.Snapshot.Workspaces[0].Name = strings.Repeat("很长的工作区名", 25)
@@ -132,9 +132,9 @@ func TestArchiveLongWorkspaceHeadingKeepsRetentionInsideWindow(t *testing.T) {
 	ui := n.NewTester(v.View, 820, 600)
 	v.Sync()
 	ui.Advance(time.Second)
-	r, ok := ui.Find("归档保留设置")
+	r, ok := ui.Find("归档页标题")
 	if !ok || r.X < 224 || r.X+r.W > 820 || r.W < 70 {
-		t.Fatal("long title displaced retention control", r)
+		t.Fatal("long title exceeds window", r)
 	}
 }
 
@@ -165,21 +165,28 @@ func TestArchiveWorkspaceHeadingUsesOneTextBaseline(t *testing.T) {
 	}
 }
 
-func TestArchiveSettingsEntryRevealsRetentionWhenScrolled(t *testing.T) {
-	v, _ := archiveViewFixture()
-	s := NewSettings(v)
-	v.OpenSettings = func() {}
-	ui := n.NewTester(s.View, 760, 600)
-	v.Sync()
+func TestArchiveRetentionRemovedFromGlobalSettingsAndArchive(t *testing.T) {
+	v, main := archiveViewFixture()
+	defer main.Close()
+	if _, ok := main.Find("归档保留设置"); ok {
+		t.Fatal("obsolete archive settings link")
+	}
+	settings := NewSettings(v)
+	ui := n.NewTester(settings.View, 760, 600)
+	defer ui.Close()
+	if err := ui.Click("对话"); err != nil {
+		t.Fatal(err)
+	}
 	ui.Advance(time.Second)
-	ui.Scroll(n.Point{X: 650, Y: 400}, 0, -1800)
+	if ui.HasText("归档保留期") {
+		t.Fatal("device policy shown in global settings")
+	}
+	if err := ui.Click("搜索设置"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Type("保留期")
 	ui.Advance(time.Second)
-	v.archiveSettings()
-	s.Sync()
-	ui.Frame()
-	ui.Advance(time.Second)
-	r, ok := ui.Find("设置归档保留期 · 这台 Mac")
-	if !ok || r.Y < 0 || r.Y+r.H > 600 {
-		t.Fatal("archive gear opened a setting outside the visible area", r)
+	if !ui.HasText("没有匹配的设置") {
+		t.Fatal("obsolete policy in search", ui.Texts())
 	}
 }

@@ -17,18 +17,14 @@ import (
 const archivedSessionSearch = "搜索标题或工作区"
 
 func (a *mobileApp) openArchive(parent *mygo.Window) {
-	a.openArchivePage(parent, false)
-}
-
-func (a *mobileApp) openArchivePage(parent *mygo.Window, revealRetention bool) {
 	if a.wide && parent == a.home && a.detail != nil {
 		parent = a.detail
 	}
-	a.archivePage(parent, mobileclient.WorkspaceLocation{}, "已归档", "会话", revealRetention)
+	a.archivePage(parent, mobileclient.WorkspaceLocation{}, "已归档", "会话")
 	a.refreshSessionCatalogs()
 }
 
-func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.WorkspaceLocation, title, tab string, revealRetention bool) {
+func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.WorkspaceLocation, title, tab string) {
 	queries := map[string]*ui.Signal[string]{
 		"会话":  ui.NewSignal(""),
 		"工作区": ui.NewSignal(""),
@@ -39,7 +35,6 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 	var menu mobileContextMenu
 	var opening *mobileclient.ArchivedConversation
 	var deadline time.Time
-	var retentionRevealed bool
 	localRev := ui.NewSignal(uint64(0))
 	bumpLocal := func() { localRev.Set(localRev.Peek() + 1) }
 	open := func(row mobileclient.ArchivedConversation) {
@@ -211,7 +206,7 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 						}
 						a.archiveRow(&frame, key, row.Name, fmt.Sprintf("%s · %d 个会话", mobileDeviceName(row.Device.Name, row.Device.Address), row.Count),
 							"恢复工作区", folderSymbol, contextMenuTarget{}, func() {
-								a.archivePage(w, mobileclient.WorkspaceLocation{DeviceID: row.Device.ID, WorkspaceID: row.ID}, row.Name, "会话", false)
+								a.archivePage(w, mobileclient.WorkspaceLocation{DeviceID: row.Device.ID, WorkspaceID: row.ID}, row.Name, "会话")
 							}, restore, remove)
 					}
 				} else {
@@ -243,21 +238,6 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 						message = "没有匹配的归档内容"
 					}
 					mobileMessage(message)
-				}
-				if scope.WorkspaceID == "" {
-					var found bool
-					policy := ui.Column().Key("archive-retention").Style(style.Width(style.Fill)).Children(func() {
-						found = a.archiveRetention(w, &req, busy, catalogs)
-						if revealRetention && !found {
-							mobileGroupHeading("归档保留期")
-							mobileMessage("连接支持归档管理的执行设备后可设置保留期。")
-						}
-					})
-					if revealRetention && (!retentionRevealed || found) {
-						policy.ScrollIntoView(ui.ScrollIntoViewOptions{Align: style.Start})
-						retentionRevealed = true
-						revealRetention = !found
-					}
 				}
 				req.status()
 			})

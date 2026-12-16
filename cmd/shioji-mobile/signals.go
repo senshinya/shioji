@@ -1090,6 +1090,25 @@ func (a *mobileApp) hashMobileDevices() mobileDeviceHashes {
 		mWriteStr(h, dev.endpoint.DeviceID)
 		mWriteStr(h, m.ConnectionEpoch)
 		mWriteInt(h, m.WorkerMinor)
+		mWriteStr(h, m.Snapshot.DeviceID)
+		if service := m.WorkerService; service != nil {
+			mWriteStr(h, string(service.Phase))
+			mWriteStr(h, string(service.UploadPhase))
+			mWriteStr(h, service.Message)
+			if build := service.Build; build != nil {
+				mWriteStr(h, build.BuildID)
+				mWriteInt64(h, build.BuiltAt)
+			}
+			if bg := service.Background; bg != nil {
+				mWriteStr(h, bg.State)
+				mWriteStr(h, bg.Message)
+			}
+		}
+		if policy := m.Snapshot.ArchivePolicy; policy != nil {
+			mWriteStr(h, policy.DeviceID)
+			mWriteInt(h, policy.Days)
+			mWriteInt64(h, policy.Revision)
+		}
 		for _, path := range m.DevicePaths {
 			mWriteStr(h, path.ID)
 			mWriteStr(h, string(path.Phase))

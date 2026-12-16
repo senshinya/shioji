@@ -198,16 +198,23 @@ func TestArchivedWorkspaceDrilldownAndSearchKeepAllRows(t *testing.T) {
 	}
 }
 
+func archivePreferencesTester(v *View, key string, w, h float32) *n.Tester {
+	return n.NewTester(func() {
+		n.Column().Style(style.Width(style.Fill), style.Padding(24)).Children(func() {
+			v.deviceGeneral(n.Current().Theme(), key, v.deviceState(key), func() uint64 { return v.deviceDetailRevision(key) })
+		})
+	}, w, h)
+}
+
 func TestArchiveSettingUsesFourChoicesAndPersistsNever(t *testing.T) {
-	v, _ := archiveViewFixture()
+	v, main := archiveViewFixture()
+	main.Close()
 	m := v.Model
 	m.Snapshot.DeviceID = "local-mac"
 	m.Snapshot.ArchivePolicy = &domain.ArchivePolicy{DeviceID: "local-mac", Days: 30, Revision: 1}
-	s := NewSettings(v)
-	ui := n.NewTester(s.View, 968, 756)
-	if err := ui.Click("对话"); err != nil {
-		t.Fatal(err)
-	}
+	v.Controller = nil
+	ui := archivePreferencesTester(v, "local", 968, 756)
+	defer ui.Close()
 	v.Sync()
 	ui.Advance(200 * time.Millisecond)
 	if err := ui.Click("设置归档保留期 · 这台 Mac"); err != nil {
@@ -230,7 +237,6 @@ func TestArchiveSettingUsesFourChoicesAndPersistsNever(t *testing.T) {
 	if err := m.ApplyEvent(domain.Event{Sequence: 1, Type: "archive.policy", ArchivePolicy: policy}); err != nil {
 		t.Fatal(err)
 	}
-	s.Sync()
 	v.Sync()
 	ui.Frame()
 	ui.Advance(time.Second)
@@ -259,17 +265,12 @@ func TestArchiveRetentionChangesOnlySelectedDevice(t *testing.T) {
 					DeviceID: id, ArchivePolicy: &domain.ArchivePolicy{DeviceID: id, Days: 7, Revision: 2},
 				}}
 			}
-			s := NewSettings(v)
-			ui := n.NewTester(s.View, float32(size.width), float32(size.height))
+			main.Close()
+			v.Controller = nil
+			ui := archivePreferencesTester(v, "work", float32(size.width), float32(size.height))
+			defer ui.Close()
 			ui.SetDark(size.dark)
-			v.OpenSettings = func() {}
 			v.Sync()
-			main.Frame()
-			main.Advance(time.Second)
-			if err := main.Click("归档保留设置"); err != nil {
-				t.Fatal(err)
-			}
-			s.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("archive-retention-%d.png", size.width))
@@ -292,18 +293,19 @@ func TestArchiveRetentionChangesOnlySelectedDevice(t *testing.T) {
 			}
 			body, _ := json.Marshal(domain.ArchivePolicy{DeviceID: "work-mac", Days: 14, Revision: 3})
 			m.ApplyDeviceUpdate("work", func(p *app.Model) { jobs[0].Apply(p, body, nil) })
-			s.Sync()
 			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
 			if size.width == 760 {
 				saveNativeSkillImage(t, ui, "archive-retention-mixed-760.png")
 			}
-			if !ui.HasText("14 天") || !ui.HasText("7 天") || ui.HasText("待同步") {
+			if !ui.HasText("14 天") || ui.HasText("7 天") || ui.HasText("待同步") {
 				t.Fatalf("mixed policies lack device-specific values: %v", ui.Texts())
 			}
 			m.DeviceStates["mini"].Connected = false
-			s.Sync()
+			ui = archivePreferencesTester(v, "mini", float32(size.width), float32(size.height))
+			defer ui.Close()
+			v.Sync()
 			ui.Frame()
 			if err := ui.Click("设置归档保留期 · MacMini at Home"); err != nil {
 				t.Fatal(err)

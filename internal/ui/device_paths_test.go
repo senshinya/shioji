@@ -38,10 +38,9 @@ func TestDevicePathDetailsBelongToEachRoute(t *testing.T) {
 	if ui.HasText("连接详情") {
 		t.Fatal("ambiguous device-wide connection details retained")
 	}
-	if err := ui.Click("设备身份"); err != nil {
-		t.Fatal(err)
+	if ui.HasText("设备身份") || !ui.HasText("设备 ID") {
+		t.Fatal("device ID should be visible without a disclosure", ui.Texts())
 	}
-	ui.Advance(300 * time.Millisecond)
 	count := 0
 	for _, text := range ui.Texts() {
 		if text == "B" {
@@ -297,8 +296,8 @@ func TestDeviceSceneShowsPersistentIdentityExplicitRemoveAndLocalOnlyDisplayCach
 	v := readyDeviceSceneView()
 	ui := n.NewTester(v.View, 1240, 1100)
 	ui.Advance(time.Second)
-	if _, ok := ui.Find("设备身份"); !ok {
-		t.Fatal("device identity disclosure should be visible without expanding a route")
+	if _, ok := ui.Find("设备 ID"); !ok || !ui.HasText("B") {
+		t.Fatal("device ID should be visible without expanding a route")
 	}
 	if ui.HasText("本机显示缓存") {
 		t.Fatal("remote device settings should not display local display cache")

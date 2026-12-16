@@ -414,7 +414,7 @@ func TestDeviceSceneSectionsShareEdgesAndVerticalRhythm(t *testing.T) {
 		if !ok {
 			t.Fatal("scene missing")
 		}
-		for _, label := range []string{"设备执行服务区域", "存储区域"} {
+		for _, label := range []string{"设备常规区域", "设备执行服务区域", "存储用量区域"} {
 			rect, ok := ui.Find(label)
 			if !ok {
 				t.Fatal(label)
@@ -423,9 +423,6 @@ func TestDeviceSceneSectionsShareEdgesAndVerticalRhythm(t *testing.T) {
 				t.Fatal("section edges drift", label, previous, rect)
 			}
 			gap := float32(configurationSectionGap)
-			if label == "设备执行服务区域" {
-				gap = deviceSceneContentGap
-			}
 			if math.Abs(float64(rect.Y-previous.Y-previous.H-gap)) > 1 {
 				t.Fatal("section vertical rhythm drifts", label, previous, rect)
 			}
