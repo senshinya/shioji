@@ -306,3 +306,92 @@ func TestMobileLiveReplyKeepsVisiblePrefixAcrossTurnCompletion(t *testing.T) {
 		t.Fatal("completed reply did not drain")
 	}
 }
+
+func TestMobileBurstKeepsLiveIndicatorAboveComposer(t *testing.T) {
+	for _, source := range []string{"reply", "tools", "folded", "expanded", "reasoning", "compaction"} {
+		t.Run(source, func(t *testing.T) {
+			const sid = "burst"
+			d := makeFilledAuditDetail(sid, 10, true)
+			d.HistoryLoaded = true
+			last := &d.Items[len(d.Items)-1]
+			last.Status = "running"
+			switch source {
+			case "reasoning", "compaction":
+				last.Kind, last.Presentation, last.Text = "activity", source, ""
+			case "folded", "expanded":
+				last.Kind, last.Presentation, last.Name, last.Text = "tool", "command", "go test ./...", ""
+			}
+			a, draft := newAuditMobileApp(sid, d)
+			a.model.Preferences.CollapseLatestTools = source == "folded"
+			tt := ui.NewTester(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas)).Children(func() {
+					a.conversationBody(nil, a.session(), a.model.Details[sid], nil, draft, false, firstSubmissionView{})
+				})
+			}, 402, 742)
+			defer tt.Close()
+			tt.Advance(time.Second)
+			list := a.history[sid]
+			start, _ := list.ScrollEdges()
+			if start <= 0 || !list.FollowingEnd() {
+				t.Fatal("expected a full transcript following the latest output")
+			}
+			gap := func(frame int) float32 {
+				t.Helper()
+				top := draft.sendScroll.composerBounds.Y
+				img := tt.Image()
+				dots := detectMobileGreenDots2D(img, 0, 50, 0, top, 1)
+				if len(dots) != 1 {
+					t.Fatalf("frame %d: expected one live dot above composer at %.1f, got %v", frame, top, dots)
+				}
+				// The first line of prose extends past the short status and timer.
+				// No ink from that line may enter the status band.
+				if frame >= 0 && source != "tools" {
+					y := int(dots[0].yCenter)
+					for py := y - 8; py < y+8; py++ {
+						for x := 190; x < 260; x++ {
+							if img.RGBAAt(x, py).R < 150 {
+								t.Fatalf("frame %d: prose overlaps the live indicator at (%d,%d)", frame, x, py)
+							}
+						}
+					}
+				}
+				return top - dots[0].yCenter
+			}
+			want := gap(-1)
+			for f := range 60 {
+				tool := source == "tools"
+				if f < 32 && (!tool || f%8 == 0) {
+					d.Items = slices.Clone(d.Items)
+					i := len(d.Items) - 1
+					if tool || f == 0 && source != "reply" {
+						d.Items[i].Final, d.Items[i].Status = true, "completed"
+						next := domain.Item{ID: fmt.Sprintf("next-%d", f), TurnID: d.Items[i].TurnID, Order: d.Items[i].Order + 1, Kind: "assistant", Status: "running"}
+						if tool {
+							next.Kind, next.Presentation, next.Name = "tool", "command", "go test ./..."
+						}
+						d.Items = append(d.Items, next)
+						d.History.Last++
+						i++
+					}
+					if !tool {
+						d.Items[i].Text += fmt.Sprintf("\n\n第 %d 段。核对快速输出时的滚动位置。", f+1)
+						// Changing the row structure remounts the still growing Markdown.
+						if source == "reply" && f == 31 {
+							d.Items[i].Truncated, d.Items[i].Final = true, true
+						}
+					}
+					d.Sequence++
+					a.model.Details[sid] = d
+					a.Sync()
+				}
+				tt.Frame()
+				if got := gap(f); math.Abs(float64(got-want)) > 1 {
+					t.Fatalf("frame %d: gap to composer changed from %.1f to %.1f", f, want, got)
+				}
+			}
+			if end, _ := list.ScrollEdges(); end <= start || !list.AtEnd() {
+				t.Fatalf("output did not advance the transcript: %.1f -> %.1f", start, end)
+			}
+		})
+	}
+}

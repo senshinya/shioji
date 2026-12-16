@@ -1204,6 +1204,11 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			}
 		}
 		timeline.indicatorState.PrevOwner = currentOwner
+		pinnedFooter := func() bool {
+			return currentOwner.Kind == conversationui.IndicatorOwnerTurnFooter && followEnd && wasFollowingEnd &&
+				conversationui.TranscriptScrollable(state.ScrollState())
+		}
+		timeline.pinnedProse = timeline.handoff != nil && lastIsAssistant && pinnedFooter()
 		clear(timeline.foldedHandoff)
 		// A batch may include both the first prose and the next live activity.
 		// Transfer directly from the last owner, without an intermediate footer.
@@ -1233,7 +1238,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 				}
 				vanished := prevOwner.Kind == conversationui.IndicatorOwnerEmptyReasoning && !lastIsAssistant &&
 					!slices.ContainsFunc(items, func(it domain.Item) bool { return it.ID == prevOwner.Key && !domain.HistorySpacer(it) })
-				if vanished && currentOwner.Kind != conversationui.IndicatorOwnerExpandedTool {
+				// A full transcript transfers the entire line to the footer.
+				// Opening a second slot lets arriving prose overlap the status.
+				if pinnedFooter() || (vanished && currentOwner.Kind != conversationui.IndicatorOwnerExpandedTool) {
 					h = conversationui.NewInPlaceHandoff(label, workStart, phase, c.Now(), mobileIndicatorHandoffDuration)
 				} else {
 					h = conversationui.RowHandoff(prevOwner, timeline.rowBounds[prevOwner.Key].Y, timeline.scrollY, label, workStart, phase, c.Now())
@@ -1688,7 +1695,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 					}
 				}
 			}
-			reveals = append(reveals, ui.ListReveal{First: i, End: i + 1, Progress: 1 - remaining, LayoutOnly: true})
+			if !timeline.pinnedProse {
+				reveals = append(reveals, ui.ListReveal{First: i, End: i + 1, Progress: 1 - remaining, LayoutOnly: true})
+			}
 		}
 		foldedHandoffRemaining := float32(0)
 		_ = foldedHandoffFooter
@@ -1696,7 +1705,10 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		timeline.observeLiveArrivals(transcript, items, groups, canAnimate && (tail.continuous || !interactive && preview == nil), target != "", func(key string) bool {
 			return !tail.arrivals[key].IsZero()
 		})
-		if len(reveals) != 0 {
+		// A live tail already animates its rows. A second glide can leave
+		// the indicator behind the dock when a burst remounts a reply or
+		// updates another tool before the previous one finishes opening.
+		if len(reveals) != 0 || (followEnd && canAnimate && currentOwner.Kind != conversationui.IndicatorOwnerNone) {
 			followAnim = nil
 		}
 		if historyVisual != nil {
@@ -2407,7 +2419,16 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 									fadeStyle = mobileFeedbackFade(mobileReplyFade)
 								}
 							}
-							footer := mobileContent(contentMaxWidth).Key(footerKey).Style(style.Padding(transcriptItemGap/2, pageInset, bottom), fadeStyle)
+							top := float32(transcriptItemGap / 2)
+							if baseIdx == progressRow && timeline.pinnedProse {
+								// The expanded group status has no top padding. Introduce
+								// the footer gap along with the first line of prose.
+								if closing := timeline.closingProseGroup(); closing != nil {
+									remaining, _ := closing.sample(c.Now())
+									top *= 1 - remaining
+								}
+							}
+							footer := mobileContent(contentMaxWidth).Key(footerKey).Style(style.Padding(top, pageInset, bottom), fadeStyle)
 							if previewTail {
 								preview.fitTail(footer)
 							}

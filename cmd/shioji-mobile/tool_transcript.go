@@ -466,6 +466,7 @@ type mobileToolTimeline struct {
 	showingProgressRow bool
 	prevFooterCaption  string
 	proseOffset        *float32
+	pinnedProse        bool
 	prepSweepStart     time.Time
 	liveSweepStart     time.Time
 	indicatorState     conversationui.IndicatorTurnState
@@ -1311,15 +1312,20 @@ func (t *mobileToolTimeline) buildDisplayRows(projection *mobileTranscriptProjec
 		} else if !live && t.handoff != nil && t.handoff.Group == group.Key {
 			if slot := t.handoff.SlotExtent(now); slot > 0 {
 				hasOutgoing = true
-				// The prose footer glides the single live green dot downward from
-				// frame 0; vacate the outgoing tool row's dot immediately while
-				// keeping its layout slot collapsing smoothly.
+				// The footer owns the live dot from the first frame.
 				outgoingFade = 0
 				outgoingSlot = slot
-				// With a prose footer the list reveal already collapses the
-				// expanded status. A second collapse pulls it past its target.
-				if t.indicatorState.PrevOwner.Kind == conversationui.IndicatorOwnerTurnFooter &&
+				if t.pinnedProse {
+					// Keep the full footer below the prose. The expanded status
+					// vacates its slot, or the folded heading opens above it.
+					outgoingSlot = 0
+					if t.handoff.FromFold {
+						i := len(display) + offset
+						reveals = append(reveals, ui.ListReveal{First: i, End: i + 1, Progress: 1 - slot})
+					}
+				} else if t.indicatorState.PrevOwner.Kind == conversationui.IndicatorOwnerTurnFooter &&
 					t.handoff.FromKind == conversationui.IndicatorOwnerExpandedTool && !group.Open && progress > 0 {
+					// The list reveal already collapses the expanded status.
 					outgoingSlot = 1
 				}
 				outgoingPhase, outgoingStarted = t.handoff.Label, t.handoff.Started

@@ -179,6 +179,9 @@ func mobileIndicatorGlideTransformFunc(list *mobileTranscriptList, timeline *mob
 		// The destination already moves with the outgoing group. Remove
 		// the first measured offset at the same rate as that group closes.
 		if capture {
+			if timeline.pinnedProse {
+				return s.Transform{X: xOff * remaining}
+			}
 			if timeline.proseOffset == nil {
 				_, dy, ok := conversationui.IndicatorGlideOffset(originY, originScrollY, scrollY, 0, r.Y, vp.Y, vp.Y+vp.H, 0)
 				if !ok {
