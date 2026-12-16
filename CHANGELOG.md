@@ -5,6 +5,22 @@
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-12-16
+
+[源码](https://github.com/senshinya/shioji/tree/v0.27.1) · [与上一正式版 v0.27.0 比较](https://github.com/senshinya/shioji/compare/v0.27.0...v0.27.1)
+
+### Fixed
+
+- 修复 Mac 升级执行服务后，其他 Mac、iPhone、iPad 和 Android 仍调用旧版程序，导致设备在线却无法中转或重连的问题。已有连接自动迁移，无需删除设备或重新授权 SSH。
+- 中转程序版本过旧或中转服务未启动时，连接页面会给出对应的处理建议。
+- 修复移动端快速输出时「进行中」提示被输入框遮挡或与回复正文重叠的问题。
+
+### 安装与更新
+
+Mac 和 Android 用户可在应用内检查更新，也可下载 Apple Silicon DMG 或 Android 11 及以上版本的 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 105。本版同时提供可选 Chromium 组件和 Linux x86_64、ARM64 执行服务，沿用协议 2.76 和 schema 19。
+
+已在中转 Mac 上启用访问的用户，更新发起连接的客户端后可直接重试。首次使用中转时，请确认中转 Mac 上的 Shioji 和执行服务均已更新，并在目标设备设置中开启「允许其他设备通过本机访问」。
+
 ## [0.27.0] - 2026-12-16
 
 [源码](https://github.com/senshinya/shioji/tree/v0.27.0) · [与上一正式版 v0.26.0 比较](https://github.com/senshinya/shioji/compare/v0.26.0...v0.27.0)
