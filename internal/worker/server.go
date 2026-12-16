@@ -20,6 +20,7 @@ import (
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 	"shioji/internal/managedexec"
+	"shioji/internal/portforward"
 	"shioji/internal/protocol"
 	"shioji/internal/runtimebuild"
 	"shioji/internal/store"
@@ -70,7 +71,8 @@ type Server struct {
 	artideckInstallMu              sync.Mutex
 	artideckHubMu                  sync.Mutex
 	artideckHubPID                 int
-	artideckHubPort                int
+	artideckHubTarget              portforward.Target
+	artideckForward                *portforward.Manager
 	artideckRegisteredDirs         map[string]bool
 	artideckThumbMu                sync.Mutex
 	artideckThumbCache             map[string]artideckCachedThumb

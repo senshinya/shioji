@@ -365,6 +365,110 @@ esac
 	}
 }
 
+func TestArtideckHubSpecificListener(t *testing.T) {
+	// A listener on a single interface need not be reachable on 127.0.0.1.
+	// Use IPv6 loopback so this also runs on hosts without a LAN connection.
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	hub := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/thumbnail/artboard/ABC123.svg":
+			if r.URL.Query().Get("key") != "test-key" {
+				http.Error(w, "missing key", http.StatusForbidden)
+				return
+			}
+			fmt.Fprint(w, "<svg/>")
+		case "/artboard/ABC123":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	hub.Listener.Close()
+	hub.Listener = ln
+	hub.Start()
+	defer hub.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	home := t.TempDir()
+	serverDir := filepath.Join(home, "server")
+	if err := os.Mkdir(serverDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	info := artideckServerInfo{PID: os.Getpid(), Host: "::1", Port: port, URLHost: "192.0.2.1", URL: hub.URL + "/?key=test-key"}
+	writeInfo := func() {
+		t.Helper()
+		raw, err := json.Marshal(info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(serverDir, "server-info"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeInfo()
+	t.Setenv("SHIOJI_ARTIDECK_HOME", home)
+	cli := filepath.Join(t.TempDir(), "adeck")
+	if err := os.WriteFile(cli, []byte(`#!/bin/sh
+case " $* " in *" --host "*) exit 1 ;; esac
+echo 'Open: http://[::1]/artboard/ABC123'
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHIOJI_ARTIDECK_BIN", cli)
+	s, ws := newArtideckTestServer(t, t.TempDir())
+	if _, _, alive := readArtideckServerInfo(); !alive {
+		t.Fatal("specific listener incorrectly reported offline")
+	}
+	if svg := fetchArtideckHubSVG(t.Context(), "artboard", "ABC123", time.Second); svg != "<svg/>" {
+		t.Fatalf("specific listener thumbnail: %q", svg)
+	}
+	var firstPort int
+	for range 2 {
+		res, err := s.artideckEnsureHub(protocol.ArtideckHubInput{WorkspaceID: ws.ID, Artifact: "artboard/example"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.ListenerPort != port {
+			t.Fatalf("lost original Hub port: %d", res.ListenerPort)
+		}
+		if firstPort != 0 && firstPort != res.Port {
+			t.Fatal("second open did not reuse the loopback listener")
+		}
+		firstPort = res.Port
+		resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d%s", res.Port, res.Path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("board status: %d", resp.StatusCode)
+		}
+	}
+
+	// A stale nonlocal binding must never redirect a key to another machine,
+	// or cause an unrelated loopback listener on the same port to look alive.
+	info.Host = "192.0.2.1"
+	info.Port = firstPort
+	writeInfo()
+	if _, _, alive := readArtideckServerInfo(); alive {
+		t.Fatal("accepted a foreign listener")
+	}
+
+	info.Host = "127.0.0.1"
+	info.Port = startFakeArtideckListener(t)
+	writeInfo()
+	res, err := s.artideckEnsureHub(protocol.ArtideckHubInput{WorkspaceID: ws.ID})
+	if err != nil || res.Port != info.Port {
+		t.Fatalf("return to loopback: port=%d err=%v", res.Port, err)
+	}
+	if conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", firstPort), time.Second); err == nil {
+		conn.Close()
+		t.Fatal("old relay is still accepting connections")
+	}
+}
+
 func TestArtideckHubEnsureReturnsCLIErrorDetails(t *testing.T) {
 	cli := filepath.Join(t.TempDir(), "adeck")
 	script := `#!/bin/sh

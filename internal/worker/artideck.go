@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"golang.org/x/image/draw"
+	"shioji/internal/portforward"
 	"shioji/internal/protocol"
 	"shioji/internal/systemexec"
 )
@@ -372,16 +373,76 @@ func parseNodeVersionOK(raw string) (string, bool) {
 	return "v" + v, ok
 }
 
-func isArtideckPortReachable(port int) bool {
-	if port <= 0 || port > 65535 {
-		return false
+// Use only the Hub's bind address. URLHost is for display and can point
+// outside the device. Wildcard listeners are reachable over loopback.
+func (info artideckServerInfo) target() portforward.Target {
+	host := strings.TrimSpace(info.Host)
+	switch host {
+	case "", "localhost", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
 	}
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 250*time.Millisecond)
+	return portforward.Target{Host: host, Port: info.Port}
+}
+
+func (info artideckServerInfo) dial(ctx context.Context, target portforward.Target) (net.Conn, error) {
+	if info.PID <= 0 {
+		return nil, errors.New("Artideck Hub 进程无效")
+	}
+	if err := syscall.Kill(info.PID, 0); err != nil && !errors.Is(err, syscall.EPERM) {
+		return nil, err
+	}
+	ip := net.ParseIP(target.Host)
+	if ip == nil || ip.IsUnspecified() || ip.IsMulticast() {
+		return nil, errors.New("Artideck Hub 监听地址无效")
+	}
+	// Bind the source to the same address on every connection. If the
+	// interface disappears, never send authenticated traffic to a LAN peer.
+	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: ip}}
+	return d.DialContext(ctx, "tcp", target.Address())
+}
+
+func (info artideckServerInfo) reachable() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	conn, err := info.dial(ctx, info.target())
 	if err != nil {
 		return false
 	}
 	_ = conn.Close()
 	return true
+}
+
+// Existing desktop and mobile clients dial 127.0.0.1 on the owning device.
+// Keep a single worker-scoped loopback forward for a specific LAN/IPv6 bind.
+// Called under artideckHubMu.
+func (s *Server) artideckLoopbackPort(ctx context.Context, info artideckServerInfo) (int, error) {
+	target := info.target()
+	if target.Host == "127.0.0.1" {
+		return info.Port, nil
+	}
+	if s.artideckForward == nil {
+		s.artideckForward = portforward.New(s.ctx, nil)
+	}
+	// Leave the original port free for a Hub restart on loopback or a wildcard.
+	mapping, err := s.artideckForward.Create(ctx, portforward.Request{
+		DeviceID: s.store.DeviceID(), Target: target, AutoPort: true,
+	}, info.dial)
+	if err != nil {
+		return 0, fmt.Errorf("连接 Artideck Hub 失败：%w", err)
+	}
+	return mapping.LocalPort, nil
+}
+
+func (s *Server) resetArtideckHub() {
+	if s.artideckForward != nil {
+		s.artideckForward.Close()
+		s.artideckForward = nil
+	}
+	s.artideckRegisteredDirs = nil
+	s.artideckHubPID = 0
+	s.artideckHubTarget = portforward.Target{}
 }
 
 func readArtideckServerInfo() (artideckServerInfo, string, bool) {
@@ -397,13 +458,7 @@ func readArtideckServerInfo() (artideckServerInfo, string, bool) {
 	if err := json.Unmarshal(raw, &info); err != nil || info.Port <= 0 || info.Port > 65535 {
 		return artideckServerInfo{}, "", false
 	}
-	pidAlive := false
-	if info.PID > 0 {
-		if err := syscall.Kill(info.PID, 0); err == nil || errors.Is(err, syscall.EPERM) {
-			pidAlive = true
-		}
-	}
-	alive := pidAlive && isArtideckPortReachable(info.Port)
+	alive := info.reachable()
 	key := ""
 	if keyRaw, err := os.ReadFile(filepath.Join(root, "server", "key")); err == nil {
 		key = strings.TrimSpace(string(keyRaw))
@@ -738,26 +793,26 @@ func (s *Server) artideckEnsureHub(in protocol.ArtideckHubInput) (protocol.Artid
 
 	info, key, alive := readArtideckServerInfo()
 	prevInfo, prevAlive := info, alive
+	if in.Restart || !alive || info.PID != s.artideckHubPID || info.target() != s.artideckHubTarget {
+		s.resetArtideckHub()
+	}
 	if in.Restart {
 		stopOut, stopErr := runArtideckCmd(ctx, env, projectDir, cli, "stop")
-		s.artideckRegisteredDirs = nil
-		s.artideckHubPID = 0
-		s.artideckHubPort = 0
 		if prevAlive {
 			deadline := time.Now().Add(2 * time.Second)
 			for time.Now().Before(deadline) {
-				if !isArtideckPortReachable(prevInfo.Port) {
+				if !prevInfo.reachable() {
 					break
 				}
 				time.Sleep(50 * time.Millisecond)
 			}
-			if stopErr != nil && isArtideckPortReachable(prevInfo.Port) {
+			if stopErr != nil && prevInfo.reachable() {
 				return protocol.ArtideckHubResult{}, fmt.Errorf("停止 Artideck Hub 失败：%s", firstNonEmptyLine(stopOut, stopErr.Error()))
 			}
 		}
 		info, key, alive = readArtideckServerInfo()
 	}
-	alreadyRegistered := projectDir == "" || (alive && info.PID == s.artideckHubPID && info.Port == s.artideckHubPort && s.artideckRegisteredDirs[projectDir])
+	alreadyRegistered := projectDir == "" || s.artideckRegisteredDirs[projectDir]
 	needStart := !alive || info.Port <= 0 || in.Restart || artifactRef != "" || !alreadyRegistered
 	var openURL string
 	if needStart {
@@ -807,12 +862,17 @@ func (s *Server) artideckEnsureHub(in protocol.ArtideckHubInput) (protocol.Artid
 	}
 
 	if !alive || info.Port <= 0 {
+		s.resetArtideckHub()
 		return protocol.ArtideckHubResult{}, errors.New("Artideck Hub 未能进入运行状态")
 	}
-	if s.artideckHubPID != info.PID || s.artideckHubPort != info.Port {
+	if s.artideckHubPID != info.PID || s.artideckHubTarget != info.target() {
+		s.resetArtideckHub()
 		s.artideckHubPID = info.PID
-		s.artideckHubPort = info.Port
-		s.artideckRegisteredDirs = map[string]bool{}
+		s.artideckHubTarget = info.target()
+	}
+	port, err := s.artideckLoopbackPort(ctx, info)
+	if err != nil {
+		return protocol.ArtideckHubResult{}, err
 	}
 	if projectDir != "" {
 		if s.artideckRegisteredDirs == nil {
@@ -822,12 +882,13 @@ func (s *Server) artideckEnsureHub(in protocol.ArtideckHubInput) (protocol.Artid
 	}
 
 	res := protocol.ArtideckHubResult{
-		Port:        info.Port,
-		Key:         key,
-		Version:     info.Version,
-		HubHost:     info.Host,
-		HubURLHost:  info.URLHost,
-		CloudOrigin: info.CloudOrigin,
+		Port:         port,
+		ListenerPort: info.Port,
+		Key:          key,
+		Version:      info.Version,
+		HubHost:      info.Host,
+		HubURLHost:   info.URLHost,
+		CloudOrigin:  info.CloudOrigin,
 	}
 	if openURL != "" {
 		if u, err := url.Parse(openURL); err == nil {
@@ -1417,11 +1478,12 @@ func (s *Server) artideckPreviewOpen(in protocol.ArtideckPreviewInput) (protocol
 		return protocol.ArtideckPreviewResult{}, fmt.Errorf("启动 Live Preview 失败：%s", firstNonEmptyLine(out, err.Error()))
 	}
 	return protocol.ArtideckPreviewResult{
-		ID:   previewID,
-		Port: hub.Port,
-		Key:  hub.Key,
-		Path: "/preview/" + url.PathEscape(previewID),
-		URL:  rawURL,
+		ID:           previewID,
+		Port:         hub.Port,
+		ListenerPort: hub.ListenerPort,
+		Key:          hub.Key,
+		Path:         "/preview/" + url.PathEscape(previewID),
+		URL:          rawURL,
 	}, nil
 }
 
@@ -1604,7 +1666,7 @@ func fetchArtideckHubSVG(ctx context.Context, typ, id string, httpTimeout time.D
 	}
 	u := &url.URL{
 		Scheme: "http",
-		Host:   fmt.Sprintf("127.0.0.1:%d", info.Port),
+		Host:   info.target().Address(),
 		Path:   "/api/thumbnail/" + typ + "/" + id + ".svg",
 	}
 	if key != "" {
@@ -1618,6 +1680,12 @@ func fetchArtideckHubSVG(ctx context.Context, typ, id string, httpTimeout time.D
 	}
 	client := &http.Client{
 		Timeout: httpTimeout,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return info.dial(ctx, info.target())
+			},
+		},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -1793,40 +1861,11 @@ func (s *Server) artideckThumbnail(q protocol.ArtideckThumbQuery) (protocol.Arti
 	res := protocol.ArtideckThumbResult{Path: canonicalPath}
 
 	// Tier 1: Fetch real live SVG thumbnail directly from Artideck Local Hub (/api/thumbnail/<type>/<id>.svg).
-	if info, key, alive := readArtideckServerInfo(); alive && info.Port > 0 {
-		ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
-		defer cancel()
-		u := &url.URL{
-			Scheme: "http",
-			Host:   fmt.Sprintf("127.0.0.1:%d", info.Port),
-			Path:   "/api/thumbnail/" + typ + "/" + id + ".svg",
-		}
-		if key != "" {
-			qv := url.Values{}
-			qv.Set("key", key)
-			u.RawQuery = qv.Encode()
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-		if err == nil {
-			client := &http.Client{
-				Timeout: 6 * time.Second,
-				CheckRedirect: func(*http.Request, []*http.Request) error {
-					return http.ErrUseLastResponse
-				},
-			}
-			resp, err := client.Do(req)
-			if err == nil {
-				defer resp.Body.Close()
-				if resp.StatusCode == http.StatusOK {
-					raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-					if readErr == nil && strings.Contains(string(raw), "<svg") {
-						svgStr := string(raw)
-						res.LightJPEG = rasterizeSVGToJPEG(ctx, resolveArtideckThumbnailSVG(svgStr, false), 560)
-						res.DarkJPEG = rasterizeSVGToJPEG(ctx, resolveArtideckThumbnailSVG(svgStr, true), 560)
-					}
-				}
-			}
-		}
+	ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
+	defer cancel()
+	if svgStr := fetchArtideckHubSVG(ctx, typ, id, 6*time.Second); svgStr != "" {
+		res.LightJPEG = rasterizeSVGToJPEG(ctx, resolveArtideckThumbnailSVG(svgStr, false), 560)
+		res.DarkJPEG = rasterizeSVGToJPEG(ctx, resolveArtideckThumbnailSVG(svgStr, true), 560)
 	}
 
 	// Tier 2: Fall back to real on-disk raster inside the validated workspace artifact root if Hub wasn't reachable.

@@ -155,14 +155,15 @@ type ArtideckHubInput struct {
 }
 
 type ArtideckHubResult struct {
-	Port        int    `json:"port"`
-	Key         string `json:"key"`
-	Version     string `json:"version,omitempty"`
-	Path        string `json:"path,omitempty"`
-	ArtifactID  string `json:"artifactId,omitempty"`
-	HubHost     string `json:"hubHost,omitempty"`
-	HubURLHost  string `json:"hubUrlHost,omitempty"`
-	CloudOrigin string `json:"cloudOrigin,omitempty"`
+	Port         int    `json:"port"`                   // Worker loopback port for clients, including older clients.
+	ListenerPort int    `json:"listenerPort,omitempty"` // Original Hub port for links and status.
+	Key          string `json:"key"`
+	Version      string `json:"version,omitempty"`
+	Path         string `json:"path,omitempty"`
+	ArtifactID   string `json:"artifactId,omitempty"`
+	HubHost      string `json:"hubHost,omitempty"`
+	HubURLHost   string `json:"hubUrlHost,omitempty"`
+	CloudOrigin  string `json:"cloudOrigin,omitempty"`
 }
 
 type ArtideckListQuery struct {
@@ -240,11 +241,12 @@ type ArtideckPreviewInput struct {
 }
 
 type ArtideckPreviewResult struct {
-	ID   string `json:"id"`
-	Port int    `json:"port"`
-	Key  string `json:"key"`
-	Path string `json:"path"`
-	URL  string `json:"url,omitempty"`
+	ID           string `json:"id"`
+	Port         int    `json:"port"`                   // Worker loopback port for clients, including older clients.
+	ListenerPort int    `json:"listenerPort,omitempty"` // Original Hub port for links and status.
+	Key          string `json:"key"`
+	Path         string `json:"path"`
+	URL          string `json:"url,omitempty"`
 }
 
 type ArtideckThumbQuery struct {

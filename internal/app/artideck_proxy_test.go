@@ -329,10 +329,11 @@ func TestArtideckOpenUsesRemoteTCPStreamOnStandaloneNonFleetController(t *testin
 					result(codec, f, protocol.EventPage{Generation: "gen"})
 				case "artideck.hub.ensure":
 					result(codec, f, protocol.ArtideckHubResult{
-						Port:    remoteHubAddr.Port,
-						Key:     "remote-hub-key",
-						Path:    "/artboard/REM1",
-						Version: "1.139.1",
+						Port:         remoteHubAddr.Port,
+						ListenerPort: 27319,
+						Key:          "remote-hub-key",
+						Path:         "/artboard/REM1",
+						Version:      "1.139.1",
 					})
 				case protocol.TCPStreamMethod:
 					tcpOpenCalls.Add(1)
@@ -406,6 +407,9 @@ func TestArtideckOpenUsesRemoteTCPStreamOnStandaloneNonFleetController(t *testin
 	}
 
 verify:
+	if res.HubPort != 27319 {
+		t.Fatalf("expected original Hub port for link matching, got %d", res.HubPort)
+	}
 	jar, _ := cookiejar.New(nil)
 	resp, err := (&http.Client{Jar: jar}).Get(res.ProxyURL)
 	if err != nil {
@@ -553,4 +557,3 @@ func TestArtideckProxyAllowsSandboxedBoardSubresources(t *testing.T) {
 		t.Fatalf("expected 403 for POST on sandboxed cap path, got %d", resp.StatusCode)
 	}
 }
-

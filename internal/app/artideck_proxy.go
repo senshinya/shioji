@@ -893,7 +893,7 @@ func (c *Controller) runArtideckJob(ctx context.Context, job Job) {
 		rpcCtx, cancel := context.WithTimeout(callCtx, 55*time.Second)
 		defer cancel()
 
-		var hubPort int
+		var hubPort, listenerPort int
 		var hubKey, hubPath, artifactID, version string
 
 		if strings.TrimSpace(in.PreviewURL) != "" {
@@ -908,6 +908,7 @@ func (c *Controller) runArtideckJob(ctx context.Context, job Job) {
 				c.finishArtideckJob(ctx, job, nil, err)
 				return
 			}
+			listenerPort = prevRes.ListenerPort
 			hubPort, hubKey, hubPath = prevRes.Port, prevRes.Key, prevRes.Path
 		} else {
 			hubRes, err := callOwnerRPC[protocol.ArtideckHubResult](rpcCtx, owner, connKey, "artideck.hub.ensure", protocol.ArtideckHubInput{
@@ -921,9 +922,13 @@ func (c *Controller) runArtideckJob(ctx context.Context, job Job) {
 				c.finishArtideckJob(ctx, job, nil, err)
 				return
 			}
+			listenerPort = hubRes.ListenerPort
 			hubPort, hubKey, hubPath, artifactID, version = hubRes.Port, hubRes.Key, hubRes.Path, hubRes.ArtifactID, hubRes.Version
 		}
 
+		if listenerPort == 0 {
+			listenerPort = hubPort // Older workers expose only the Hub port.
+		}
 		if in.Path != "" {
 			hubPath = in.Path
 		}
@@ -957,7 +962,7 @@ func (c *Controller) runArtideckJob(ctx context.Context, job Job) {
 			ConnectionID: connKey,
 			ProxyURL:     proxyURL,
 			ProxyPort:    proxyPort,
-			HubPort:      hubPort,
+			HubPort:      listenerPort,
 			Artifact:     in.Artifact,
 			ArtifactID:   artifactID,
 			Path:         hubPath,
