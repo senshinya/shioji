@@ -457,6 +457,14 @@ const dockHeightPercent = 92
 
 func (a *mobileApp) conversationBody(parent *mygo.Window, session domain.Session, detail domain.SessionDetail,
 	find *mobileConversationFind, draft *mobileDraftEditor, right bool, initial firstSubmissionView) {
+	// The transcript and queue share the ordinary draft's motion even when
+	// reopening a conversation in the middle of a saved edit. Don't sync the
+	// queued text into that document.
+	if draft != nil && draft.target.queueEdit != "" {
+		target := draft.target
+		target.queueEdit = ""
+		draft = a.draftEditorSlot(target)
+	}
 	a.prefetchMobileSessionArtideckMeta(session, detail.Items)
 	ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 		// When the IME or a growing draft leaves too little space for all
@@ -501,13 +509,11 @@ func (a *mobileApp) conversationBody(parent *mygo.Window, session domain.Session
 				mode      conversationDockMode
 				sessionID string
 				draftKey  string
-				queueEdit string
 			}
 			dockKeyFn := func() conversationDockKey {
 				sig.detailRev.Get()
 				sig.devicesRev.Get()
 				sig.sessionsRev.Get()
-				sig.queueRev.Get()
 				a.transcriptRev(session.ID).Get()
 				curSession, curDetail := liveSession()
 				if initial.caption != "" && draft == nil {
@@ -525,15 +531,10 @@ func (a *mobileApp) conversationBody(parent *mygo.Window, session domain.Session
 				if find != nil || draft == nil {
 					return conversationDockKey{mode: conversationDockNone}
 				}
-				queueEdit := ""
-				if curSession.ID != "" && a.model != nil {
-					queueEdit = a.model.ActiveQueueEdit(curSession.ID).Token
-				}
 				return conversationDockKey{
 					mode:      conversationDockComposer,
 					sessionID: curSession.ID,
 					draftKey:  draft.target.key,
-					queueEdit: queueEdit,
 				}
 			}
 			ui.DynamicOn(dockKeyFn, func(k conversationDockKey) {
@@ -569,18 +570,7 @@ func (a *mobileApp) conversationBody(parent *mygo.Window, session domain.Session
 						a.importedHistoryFooter(parent, s, d)
 					})
 				case conversationDockComposer:
-					activeDraft := draft
-					if activeDraft != nil && curSession.ID != "" && a.model != nil && k.queueEdit != activeDraft.target.queueEdit {
-						target := activeDraft.target
-						target.queueEdit = k.queueEdit
-						activeDraft = a.bindDraftEditor(target)
-					}
-					if !right {
-						a.conversationEditor = activeDraft
-					} else if a.isParallelPane() {
-						a.parallelEditor = activeDraft
-					}
-					a.drawComposer(parent, curSession, activeDraft, false, right)
+					a.drawComposer(parent, curSession, draft, false, right)
 				}
 			})
 		})
@@ -2991,16 +2981,50 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 	key, sid := targetRef.key, targetRef.session
 	rt := a.transcriptRuntimeFor(key)
 	waitingForSession := !home && sid == ""
+	// Only the document and its reference controls change identity. Keep
+	// the queue, banner and composer animations mounted across both edges.
+	active := ui.NewSignal(editor)
+	queueMotion := &editor.queueMotion
+	if !home && sid != "" {
+		ui.Watch(func() string {
+			sig.queueRev.Get()
+			sig.composerRev.Get()
+			return a.model.ActiveQueueEdit(sid).Token
+		}, func(token, _ string) {
+			prev := active.Peek()
+			next := prev
+			if token != prev.target.queueEdit {
+				target := targetRef
+				target.queueEdit = token
+				next = a.bindDraftEditor(target)
+				next.inputBounds = prev.inputBounds
+				next.focused, next.keyboardVisible = prev.focused, prev.keyboardVisible
+				prev.focused, prev.keyboardVisible = false, false
+				queueMotion.composerHeightUntil = c.Now().Add(mobileQueueArrivalDuration)
+				active.Set(next)
+			}
+			if !right {
+				a.conversationEditor = next
+			} else if a.isParallelPane() {
+				a.parallelEditor = next
+			}
+		})
+	}
 	if runtime.GOOS == "android" && !home && parent != nil && parent == a.chat {
 		// A popped SurfaceView can go away without sending a blur. Keep
 		// the draft, but don't reopen its empty composer in the expanded state.
 		ui.OnCleanup(func() {
+			editor := active.Peek()
 			editor.focused, editor.keyboardVisible = false, false
 		})
 	}
 	send := &editor.sendScroll
 	sendTick := send.ensureTick()
-	queueMotionRev := editor.queueMotion.rev()
+	queueMotionRev := queueMotion.rev()
+	queueResize := func() bool {
+		queueMotionRev.Get()
+		return active.Get().target.queueEdit != "" || c.Now().Before(queueMotion.composerHeightUntil)
+	}
 	var parentHandle uintptr
 	if parent != nil {
 		parentHandle = parent.NativeHandle()
@@ -3041,6 +3065,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 	}
 
 	readState := func() composerLiveState {
+		editor := active.Get()
 		m := a.model
 		curSession := currentSession()
 		draftText := editor.VisibleText(m, key)
@@ -3071,7 +3096,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 		compact := a.compaction(curSession)
 		work := compact.action(curSession)
 		manualCompaction := work != nil && work.State.Active()
-		attachmentsReady := a.preview || a.draftAttachmentsReady(targetRef)
+		attachmentsReady := a.preview || a.draftAttachmentsReady(editor.target)
 		return composerLiveState{
 			m:                m,
 			session:          curSession,
@@ -3099,6 +3124,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 	}
 
 	canComposeFor := func(st composerLiveState) bool {
+		editor := active.Get()
 		return !waitingForSession && st.connected && st.readyPhase && !st.session.ContextChanged && !a.draftSaveFailed() && st.attachmentsReady && !st.firstPending && !st.m.HasPendingInputForSession(sid) && !st.m.PermissionChangePending(sid) && st.queueEdit.ID == "" && !editor.pending() && !editor.attachmentMenuOpen && st.m.HasDraftContent(key)
 	}
 	canSubmitFor := func(st composerLiveState) bool {
@@ -3122,7 +3148,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 		return st.ready.State == domain.RuntimeReady && !st.modelUnavailable
 	}
 	canSaveQueueFor := func(st composerLiveState) bool {
-		return st.connected && !a.draftSaveFailed() && st.attachmentsReady && !st.queue.busy && !editor.pending() &&
+		return st.connected && !a.draftSaveFailed() && st.attachmentsReady && !st.queue.busy && !active.Get().pending() &&
 			st.m.HasDraftContent(key) && editableQueueItem(st.m.Details[sid].Queue, st.queueEdit.ID)
 	}
 	stopTurn := func() {
@@ -3141,6 +3167,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 		}
 	}
 	saveQueue := func() {
+		editor := active.Get()
 		st := readState()
 		if editor.current(a, parent) && canSaveQueueFor(st) {
 			a.saveQueueEdit(parent, st.session, editor, st.queue)
@@ -3153,6 +3180,10 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 		return [3]uint64{sig.composerRev.Get(), sig.detailRev.Get(), sig.queueRev.Get()}
 	}, func(_, _ [3]uint64) {
 		if a.model == nil {
+			return
+		}
+		editor := active.Peek()
+		if editor.target.queueEdit != a.model.ActiveQueueEdit(sid).Token {
 			return
 		}
 		editor.chipColors = ui.Untrack(palette)
@@ -3171,15 +3202,10 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 		expanded      bool
 		kbProgressVal float32
 		hasKBProgress bool
-		queueResize   bool
 	}
 	// Keyboard insets change every frame. Only recheck session configuration
 	// and attachments when the underlying composer state changes.
-	type composerSpace struct {
-		needsSpace bool
-		editID     string
-	}
-	spaceMemo := ui.NewMemo(func() composerSpace {
+	spaceMemo := ui.NewMemo(func() bool {
 		sig.composerRev.Get()
 		sig.queueRev.Get()
 		sig.detailRev.Get()
@@ -3187,10 +3213,8 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 		sig.appearanceSig.Get()
 		sendTick.Get()
 		st := readState()
-		return composerSpace{
-			needsSpace: editor.Doc.Text().Len() != 0 || len(editor.VisibleAttachments(st.m, key)) != 0 || st.queueEdit.ID != "" || st.modelUnavailable,
-			editID:     st.queueEdit.ID,
-		}
+		editor := active.Get()
+		return editor.Doc.Text().Len() != 0 || len(editor.VisibleAttachments(st.m, key)) != 0 || st.queueEdit.ID != "" || st.modelUnavailable
 	})
 	// UIKit changes focus before it starts moving the keyboard. Keep the
 	// empty composer at its current size until that motion takes over. A
@@ -3198,14 +3222,15 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 	// to drive the animation after a short wait.
 	waitingForKeyboard := ui.NewSignal(false)
 	if runtime.GOOS == "ios" && !home {
-		wasFocused := editor.focused
+		wasFocused := active.Peek().focused
 		ui.Watch(sig.keyboardRev.Get, func(_, _ uint64) {
 			// The next UIKit notification cancels the fallback, even when
 			// it only announces the hardware keyboard's shortcut bar.
+			editor := active.Get()
 			changed := editor.focused != wasFocused
 			wasFocused = editor.focused
 			visible := mobileclient.ComposerKeyboardVisible(c.SafeArea().Get().Bottom * c.Zoom())
-			wait := changed && editor.focused != visible && !a.splitRoot().keyboardMotion.Moving && !spaceMemo.Get().needsSpace
+			wait := changed && editor.focused != visible && !a.splitRoot().keyboardMotion.Moving && !spaceMemo.Get()
 			waitingForKeyboard.Set(wait)
 			if wait {
 				// A cold iPad keyboard can take over 300 ms to report its first frame.
@@ -3215,9 +3240,8 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 	}
 	kbMemo := ui.NewMemo(func() composerKBState {
 		sig.keyboardRev.Get()
-		queueMotionRev.Get()
-		space := spaceMemo.Get()
-		needsSpace := space.needsSpace
+		editor := active.Get()
+		needsSpace := spaceMemo.Get()
 		covered := c.SafeArea().Get().Bottom
 		zoom := c.Zoom()
 		visibleCover := covered * zoom
@@ -3275,11 +3299,6 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 			hasKBProgress = true
 			kbProgressVal = send.composerProgress
 		}
-		if editor.queueMotion.editID != space.editID {
-			editor.queueMotion.editID = space.editID
-			editor.queueMotion.composerHeightUntil = c.Now().Add(mobileQueueArrivalDuration)
-		}
-		queueResize := c.Now().Before(editor.queueMotion.composerHeightUntil) || space.editID != ""
 		return composerKBState{
 			keyboard:      keyboard,
 			dismissed:     dismissed,
@@ -3287,7 +3306,6 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 			expanded:      expanded,
 			kbProgressVal: kbProgressVal,
 			hasKBProgress: hasKBProgress,
-			queueResize:   queueResize,
 		}
 	})
 
@@ -3312,6 +3330,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 				sig.overlayRev.Get()
 				a.transcriptRev(sid).Get()
 				st := readState()
+				editor := active.Get()
 				a.recoveryControls(parent, st.session, editor)
 				if st.session.ContextChanged {
 					a.branchContextNotice(parent, st.session, editor, right, st.connected)
@@ -3324,7 +3343,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 				sig.composerRev.Get()
 				sig.detailRev.Get()
 				kb := kbMemo.Get()
-				return !kb.keyboard || editor.focused || a.model.HistoryEdits[sid].ItemID == ""
+				return !kb.keyboard || active.Get().focused || a.model.HistoryEdits[sid].ItemID == ""
 			}
 			ui.Show(showQueue, func() {
 				a.queueReactive(parent, currentSession(), editor, a.queueRequest(sid), func() bool {
@@ -3333,6 +3352,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 					if !kb.keyboard {
 						return false
 					}
+					editor := active.Get()
 					if !isTablet() && editor.query.Marker != 0 && editor.query != editor.dismissed {
 						return true
 					}
@@ -3397,7 +3417,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 				a.operationReceipt(parent, submission)
 			}
 			if len(st.uncertain) == 0 {
-				a.composerOperationError(parent, editor, !right || a.isParallelPane())
+				a.composerOperationError(parent, active.Get(), !right || a.isParallelPane())
 			}
 		})
 		stopFrame := ui.Column().Key("stop-feedback-presence:"+sid).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
@@ -3451,13 +3471,14 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 		prepFrame := ui.Column().Key("preparing-attachment-presence:"+key).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
 		mobileDockPanelPresence(prepFrame, func() bool {
 			sig.composerRev.Get()
-			return editor.preparingAttachment
+			return active.Get().preparingAttachment
 		}, mobileReplyFade, func() {
 			mobileProgressRow("正在处理附件…", nil, true, nil)
 		})
 		attachErrFrame := ui.Column().Key("attachment-error-presence:"+key).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
 		attachErrVisible := func() bool {
 			sig.composerRev.Get()
+			editor := active.Get()
 			if editor.attachmentError != "" {
 				rt.attachErrSnap = editor.attachmentError
 				return true
@@ -3467,6 +3488,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 		mobileDockPanelPresence(attachErrFrame, attachErrVisible, mobileReplyFade, func() {
 			ui.Dynamic(func() {
 				sig.composerRev.Get()
+				editor := active.Get()
 				if editor.attachmentError != "" {
 					rt.attachErrSnap = editor.attachmentError
 				}
@@ -3503,6 +3525,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 			sig.detailRev.Get()
 			sig.devicesRev.Get()
 			st := readState()
+			editor := active.Get()
 			if st.saveFailed {
 				a.draftSaveRecovery(parent, editor)
 			}
@@ -3566,7 +3589,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 					m := a.model
 					curSession := currentSession()
 					var suggestion string
-					if !curSession.Status.Active() && editor.VisibleText(m, key) == "" && m.PromptSuggestions != nil &&
+					if !curSession.Status.Active() && active.Get().VisibleText(m, key) == "" && m.PromptSuggestions != nil &&
 						m.HistoryEdits[sid].ItemID == "" && a.activeHistoryVisual(sid) == nil {
 						suggestion = strings.TrimSpace(m.PromptSuggestions[sid])
 					}
@@ -3582,6 +3605,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 						sig.detailRev.Get()
 						sig.composerRev.Get()
 						_ = suggestVisible()
+						editor := active.Get()
 						text := rt.suggestionSnap
 						if text == "" {
 							return
@@ -3611,10 +3635,12 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 		if !home {
 			a.mobileSideChatPanel(sid)
 		}
-		a.mobileQuoteTray(parent, editor)
-		a.pathAttachmentPanel(parent, editor)
-		a.draftReferences(parent, editor)
-		editor.referencePanel(a, parent)
+		ui.DynamicOn(active.Get, func(editor *mobileDraftEditor) {
+			a.mobileQuoteTray(parent, editor)
+			a.pathAttachmentPanel(parent, editor)
+			a.draftReferences(parent, editor)
+			editor.referencePanel(a, parent)
+		})
 
 		surface, geometryMemo := mobileComposerSurface(
 			key, home,
@@ -3624,16 +3650,25 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 				kb := kbMemo.Get()
 				return kb.kbProgressVal, kb.hasKBProgress
 			},
-			func() bool { return kbMemo.Get().queueResize },
+			queueResize,
 		)
-		layoutMemo := ui.NewMemo(func() mobileclient.ComposerMetrics {
+		// Resolve wrapping once at the expanded width. Measuring the animated
+		// width would retarget the height on each frame of an edit.
+		size := surface.Size()
+		surfaceWidth := ui.NewMemo(func() float32 { return size.Get().Width })
+		growthFor := mobileComposerGrowth(send, queueResize, func() float32 {
 			sig.composerRev.Get()
 			sig.appearanceSig.Get()
 			send.frames.Get()
+			editor := active.Get()
+			full := mobileclient.ComposerGeometry(1, home, composerLineHeight(), mobileTapSize())
+			// The surface has a one-point border and the field four points of horizontal padding.
+			width := surfaceWidth.Get() - full.TextInset - full.TextRight - 2*(1+4)
+			return mobileComposerExtraHeight(width, editor, editor.VisibleText(a.model, key), full.EditorHeight)
+		})
+		layoutMemo := ui.NewMemo(func() mobileclient.ComposerMetrics {
 			g := geometryMemo.Get()
-			kb := kbMemo.Get()
-			growth := mobileComposerExtraHeight(surface, editor, editor.VisibleText(a.model, key), g.EditorHeight,
-				g.ControlsProgress, kb.queueResize)
+			growth := growthFor(g.ControlsProgress)
 			g.Height += growth
 			g.EditorHeight += growth
 			g.ControlsY += growth
@@ -3669,7 +3704,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 				}
 			})
 		}
-		surface.DrawOver(func(_ *ui.Painter, r ui.Rect) { editor.sendScroll.composerBounds = r })
+		surface.DrawOver(func(_ *ui.Painter, r ui.Rect) { active.Peek().sendScroll.composerBounds = r })
 		if editor.sendScroll.workspace != "" && editor.sendScroll.started && editor.sendScroll.composerSource.W > 0 && !ui.Untrack(c.Preferences).ReduceMotion {
 			surface.Style(ui.Animate(&ui.Transition{
 				From:      &editor.sendScroll.composerSource,
@@ -3679,7 +3714,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 			}))
 		}
 		ui.Watch(func() bool {
-			return kbMemo.Get().dismissed && editor.focused
+			return kbMemo.Get().dismissed && active.Get().focused
 		}, func(shouldBlur, _ bool) {
 			if shouldBlur {
 				surface.FocusRing(false)
@@ -3698,7 +3733,6 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 				}
 				placeholder = "与 " + harness + " 一起工作…"
 			}
-			var editorEl ui.Element
 			ui.Column().Style(
 				style.Padding(mobileclient.ComposerEditorPadding, 4),
 				style.Dynamic(func() style.Attr {
@@ -3711,6 +3745,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 				style.Opacity(func() float32 {
 					send.frames.Get()
 					sig.composerRev.Get()
+					editor := active.Get()
 					if send.hidingPlaceholder() && editor.Doc.Text().Len() == 0 && !editor.Doc.Composing() {
 						return 0
 					}
@@ -3721,19 +3756,21 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 				if right {
 					title = "右侧会话草稿"
 				}
-				editorEl = editor.field(a, parent, title, placeholder, waitingForSession, 0, func(steer bool) {
-					if a.model.ActiveQueueEdit(sid).ID != "" && !steer {
-						saveQueue()
-					} else {
-						submit(steer)
-					}
+				ui.DynamicOn(active.Get, func(editor *mobileDraftEditor) {
+					editorEl := editor.field(a, parent, title, placeholder, waitingForSession, 0, func(steer bool) {
+						if a.model.ActiveQueueEdit(sid).ID != "" && !steer {
+							saveQueue()
+						} else {
+							submit(steer)
+						}
+					})
+					ui.Watch(sig.composerRev.Get, func(_, _ uint64) {
+						if editor.focusRequested && !waitingForSession && editorEl != (ui.Element{}) {
+							editorEl.Focus(ui.FocusOptions{PreventScroll: true})
+							editor.focusRequested = false
+						}
+					})
 				})
-			})
-			ui.Watch(sig.composerRev.Get, func(_, _ uint64) {
-				if editor.focusRequested && !waitingForSession && editorEl != (ui.Element{}) {
-					editorEl.Focus(ui.FocusOptions{PreventScroll: true})
-					editor.focusRequested = false
-				}
 			})
 			ui.Row().Style(
 				style.Position(style.Absolute),
@@ -3758,6 +3795,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 					st := readState()
 					m := st.m
 					curSession := st.session
+					editor := active.Get()
 					attachmentSize := float32(17)
 					if home {
 						attachmentSize = 12
@@ -3780,7 +3818,11 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 					canSaveQueue := canSaveQueueFor(st)
 					switch {
 					case st.queueEdit.ID != "":
-						action("取消", func() { m.CancelQueueEdit(sid); a.save() }).KeepFocus().Disabled(st.queue.busy)
+						action("取消", func() {
+							m.CancelQueueEdit(sid)
+							a.save()
+							a.bump(sig.queueRev, sig.composerRev)
+						}).KeepFocus().Disabled(st.queue.busy)
 						sendButton("保存待发消息", checkSymbol, home, !canSaveQueue, saveQueue).Key("composer-action").KeepFocus()
 					case !st.active && mobileCompactCommand(m.Drafts[key]):
 						title := "执行压缩命令"

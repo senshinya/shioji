@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -370,6 +371,7 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 				})
 				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(mobilePalette.line)).PassThrough(true)
 				list := ui.ScrollView().Key("queue-items").Style(s.Width(s.Percent(100)), s.Height(viewport(len(shown.Items))), s.NoShrink(true)).Label("待发消息列表")
+				menus := mountQueueMenu(panel, list)
 				list.Children(func() {
 					for index, entry := range shown.Items {
 						index := index
@@ -398,13 +400,13 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 								if index > 0 {
 									ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Left(12), s.Right(12), s.Height(1), s.Background(mobilePalette.line)).PassThrough(true)
 								}
-								item := ui.ButtonBase().Style(s.Grow(1), s.MinWidth(0), s.Height(rowHeight), s.Padding(0, 4, 0, 12), s.Align(s.Center)).KeepFocus().Label(title).Role(ui.RoleButton).
-									Description("长按预览完整消息和操作")
-								if present && !local {
-									key := fmt.Sprintf("queue:%q:%q:%q:%q:%d", a.model.Snapshot.DeviceID, sid, entry.ID, a.model.ConnectionEpoch, q.Revision)
-									menu := a.queueContextTarget(parent, curSession, editor, req, q, index, input)
-									queueContextMenuFrame().add(item, key, menu, panel, list, slot)
+								trailing := float32(12)
+								if runtime.GOOS == "android" {
+									trailing = 4
 								}
+								item := ui.ButtonBase().Style(s.Grow(1), s.MinWidth(0), s.Height(rowHeight), s.Padding(0, trailing, 0, 12), s.Align(s.Center)).KeepFocus().Label(title).Role(ui.RoleButton).
+									Description("长按预览完整消息和操作")
+								var editBtn, delBtn ui.Element
 								item.Children(func() {
 									preview := ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).PassThrough(true)
 									if newRow && arr.source.W > 0 && !reduceMotion {
@@ -444,14 +446,19 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 											a.moveQueuedMessage(parent, curSession, req, from, target)
 										})
 									}
-									editBtn := iconButton("编辑待发消息", pencilSymbol, 14, func() {
-										a.beginQueueEdit(parent, curSession, editor, req, entry.ID)
-									}).KeepFocus()
-									delBtn := iconButton("删除待发消息", trashSymbol, 14, func() {
-										a.mutateQueue(parent, curSession, req, "queue.remove", protocol.QueueInput{SessionID: sid, Revision: q.Revision, ID: entry.ID})
-									}).KeepFocus()
-									queueContextMenuFrame().exclude(editBtn)
-									queueContextMenuFrame().exclude(delBtn)
+									if runtime.GOOS == "android" {
+										editBtn = iconButton("编辑待发消息", pencilSymbol, 14, func() {
+											a.beginQueueEdit(parent, curSession, editor, req, entry.ID)
+										}).KeepFocus()
+										delBtn = iconButton("删除待发消息", trashSymbol, 14, func() {
+											a.mutateQueue(parent, curSession, req, "queue.remove", protocol.QueueInput{SessionID: sid, Revision: q.Revision, ID: entry.ID})
+										}).KeepFocus()
+									}
+								}
+								if present && !local {
+									key := fmt.Sprintf("queue:%q:%q:%q:%q:%d", a.model.Snapshot.DeviceID, sid, entry.ID, a.model.ConnectionEpoch, q.Revision)
+									menu := a.queueContextTarget(parent, curSession, editor, req, q, index, input)
+									menus.rows = append(menus.rows, queueMenuRow{item: item, slot: slot, edit: editBtn, remove: delBtn, key: key, target: menu})
 								}
 							})
 						})

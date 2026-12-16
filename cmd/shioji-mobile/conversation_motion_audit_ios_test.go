@@ -927,11 +927,10 @@ func TestMobileQueueContextPreviewAndCompactHeader(t *testing.T) {
 	}
 	a, editor := newAuditMobileApp(sid, detail)
 
-	var frame *contextMenuFrame
+	var menu mobileContextMenu
+	defer menu.cancelPending()
 	tester := ui.NewTester(func() {
-		c := ui.Current()
-		frame = queueContextMenuFrame()
-		*frame = contextMenuFrame{zoom: c.Zoom()}
+		menu.drawQueues(a, nil)
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
 			s := a.session()
 			req := a.queueRequest(sid)
@@ -953,10 +952,10 @@ func TestMobileQueueContextPreviewAndCompactHeader(t *testing.T) {
 		t.Fatalf("queue header is taller than expected compact band: header=%v list=%v band=%g", headerRect, listRect, headerBand)
 	}
 
-	if frame == nil || len(frame.rows) != 1 {
-		t.Fatalf("expected 1 context menu row for queued item, got %v", frame)
+	if len(menu.lastRows) != 1 {
+		t.Fatalf("expected 1 context menu row for queued item, got %v", menu.lastRows)
 	}
-	row := frame.rows[0]
+	row := menu.lastRows[0]
 	if row.Message == nil || row.Message.Text != fullText {
 		t.Fatalf("context preview message text = %+v, want full text %q", row.Message, fullText)
 	}

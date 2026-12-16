@@ -6472,6 +6472,40 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, "\u{fffc} next")
     }
 
+    func testScrolledQueuePreviewsFullMessageAfterEditing() {
+        let app = launch("--preview-board-queue-manager")
+        let list = app.descendants(matching: .any)["待发消息列表"].firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["编辑待发消息"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["删除待发消息"].firstMatch.exists)
+        let first = app.buttons["补上连接超时测试"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 4))
+        let grip = app.buttons["拖动待发消息排序"].firstMatch
+        XCTAssertEqual(first.frame.maxX, grip.exists ? grip.frame.minX : list.frame.maxX, accuracy: 1)
+        capture("Queued messages without inline actions", app: app)
+        first.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).press(forDuration: 0.65)
+        let edit = app.buttons["编辑"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["删除"].firstMatch.exists)
+        edit.tap()
+        XCTAssertTrue(app.buttons["保存待发消息"].waitForExistence(timeout: 4))
+        app.buttons["取消"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["保存待发消息"].waitForNonExistence(timeout: 4))
+
+        let text = "也验证一下移动端重新进入原会话时，草稿和已经接纳的操作是否保持原样。"
+        let last = app.buttons[text].firstMatch
+        list.swipeUp(velocity: .slow)
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            last.isHittable && list.frame.contains(CGPoint(x: last.frame.midX, y: last.frame.midY))
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 4), .completed)
+        last.press(forDuration: 0.65)
+        let preview = app.scrollViews["queuedMessagePreview"]
+        XCTAssertTrue(preview.staticTexts[text].firstMatch.waitForExistence(timeout: 4), app.debugDescription)
+        XCTAssertTrue(app.buttons["编辑"].firstMatch.exists)
+        capture("Full text of the last queued message", app: app)
+    }
+
     func testQueuedReferencesReopenInTheEditorWithoutReplacingTheOrdinaryDraft() {
         let app = launch("--preview-board-draft-references")
         let queue = app.buttons["按 review-check 检查 connection.go 的边界"].firstMatch

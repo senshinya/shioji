@@ -3,6 +3,7 @@
 package main
 
 import (
+	"runtime"
 	"testing"
 	"time"
 
@@ -196,5 +197,136 @@ func TestMobileLastQueueAutoDispatchClosesPanel(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMobileQueueEditDockMotion(t *testing.T) {
+	for _, mode := range []string{"cancel", "save", "reduced", "reverse", "reopen"} {
+		t.Run(mode, func(t *testing.T) {
+			a, sid, _ := newMobileIndicatorTestApp(false)
+			m := a.model
+			m.WorkspaceID = "w1"
+			key := m.DraftKey()
+			if mode == "save" || mode == "reopen" {
+				m.Drafts[key] = "保留普通草稿"
+			}
+			original := m.Drafts[key]
+			item := domain.QueueItem{ID: "queued", Input: domain.Submission{Text: "一\n二\n三\n四\n五\n六", OperationID: "op"}}
+			m.SetQueue(domain.QueueState{SessionID: sid, Revision: 1, Items: []domain.QueueItem{item}})
+			begin := func() {
+				if err := m.EditQueued(item.ID); err != nil {
+					t.Fatal(err)
+				}
+				a.Sync()
+			}
+			if mode == "reopen" {
+				begin()
+			}
+			a.Sync()
+			tt := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					a.conversationBody(nil, a.session(), m.Details[sid], nil, a.bindDraftEditor(a.draftTarget()), false, firstSubmissionView{})
+				})
+			}, 390, 740)
+			defer tt.Close()
+			tt.SetPreferences(ui.Preferences{TextScale: 1, ReduceMotion: mode == "reduced"})
+			tt.Advance(time.Second)
+			measure := func() [2]float32 {
+				queue, ok := tt.Find("待发消息列表")
+				if !ok {
+					t.Fatal(tt.Texts())
+				}
+				return [2]float32{queue.Y, a.conversationEditor.sendScroll.composerBounds.H}
+			}
+			if mode == "reopen" {
+				if a.conversationEditor.Doc.Text().String() != item.Input.Text {
+					t.Fatal("missing restored queue draft")
+				}
+				m.CancelQueueEdit(sid)
+				a.Sync()
+				tt.Advance(time.Second)
+				if a.conversationEditor.Doc.Text().String() != original {
+					t.Fatal("editing on page entry lost the ordinary draft")
+				}
+				return
+			}
+			before := measure()
+			begin()
+			tt.Frame()
+			start := measure()
+			tt.Advance(100 * time.Millisecond)
+			mid := measure()
+			if mode == "reverse" {
+				m.CancelQueueEdit(sid)
+				a.Sync()
+				tt.Frame()
+				reversed := measure()
+				if reversed[1] <= before[1] || reversed[1] > mid[1]+1 {
+					t.Fatalf("cancel jumped to an endpoint: %v -> %v -> %v", before, mid, reversed)
+				}
+				begin()
+			}
+			tt.Advance(time.Second)
+			open := measure()
+			if !tt.HasText("正在编辑待发消息") || a.conversationEditor.Doc.Text().String() != item.Input.Text {
+				t.Fatalf("missing edit: %v", tt.Texts())
+			}
+			if mode == "save" {
+				m.SuspendQueueEdit(sid)
+			} else {
+				m.CancelQueueEdit(sid)
+			}
+			a.Sync()
+			tt.Frame()
+			closing := measure()
+			tt.Advance(100 * time.Millisecond)
+			back := measure()
+			tt.Advance(time.Second)
+			end := measure()
+			if end != before || a.conversationEditor.Doc.Text().String() != original || tt.HasText("正在编辑待发消息") {
+				t.Fatalf("draft did not recover: %v -> %v, %v", before, end, tt.Texts())
+			}
+			if mode == "reduced" {
+				if start != open || closing != end {
+					t.Fatalf("reduced motion delayed: %v %v %v %v", start, open, closing, end)
+				}
+				return
+			}
+			between := func(low, sample, high [2]float32) bool {
+				return low[0] > sample[0] && sample[0] > high[0] && low[1] < sample[1] && sample[1] < high[1]
+			}
+			if !between(start, mid, open) || !between(end, back, closing) {
+				t.Fatalf("queue top and composer height jumped: %v -> %v -> %v -> %v -> %v -> %v -> %v", before, start, mid, open, closing, back, end)
+			}
+		})
+	}
+}
+
+func TestMobileQueuePreviewSurvivesTranscriptRepaint(t *testing.T) {
+	a, sid, _ := newMobileIndicatorTestApp(false)
+	item := domain.QueueItem{ID: "q", Input: domain.Submission{Text: "第一行\n第二行完整内容", OperationID: "op"}}
+	a.model.SetQueue(domain.QueueState{SessionID: sid, Revision: 1, Items: []domain.QueueItem{item}})
+	a.Sync()
+	var menu mobileContextMenu
+	defer menu.cancelPending()
+	var sibling ui.Element
+	tt := ui.NewTester(func() {
+		menu.drawQueues(a, nil)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			sibling = ui.Text("stream")
+			a.conversationBody(nil, a.session(), a.model.Details[sid], nil, a.bindDraftEditor(a.draftTarget()), false, firstSubmissionView{})
+		})
+	}, 390, 740)
+	defer tt.Close()
+	wantExcluded := 0
+	if runtime.GOOS == "android" {
+		wantExcluded = 2
+	}
+	for i := 0; i < 5; i++ {
+		sibling.Repaint()
+		tt.Frame()
+		if len(menu.lastRows) != 1 || menu.lastRows[0].Message == nil || menu.lastRows[0].Message.Text != item.Input.Text || len(menu.lastExcluded) != wantExcluded {
+			t.Fatalf("frame %d: lost queue preview: %+v, exclusions %v, sequence %d", i, menu.lastRows, menu.lastExcluded, menu.sequence)
+		}
 	}
 }

@@ -111,9 +111,25 @@ type mobileDraftHeight struct {
 	height      float32
 }
 
-func mobileComposerExtraHeight(_ ui.Element, draft *mobileDraftEditor, text string,
-	baseHeight, progress float32, queued bool) float32 {
-	if draft == nil || draft.inputBounds.W <= 0 {
+// Only changes to the measured multiline space start a new animation.
+// Keyboard and send progress already have their own frame clocks.
+func mobileComposerGrowth(send *mobileSendScroll, queued func() bool, measure func() float32) func(float32) float32 {
+	extra := ui.NewAnimated(0, ui.Animation{Duration: mobileQueueArrivalDuration, Ease: mobileComposerMotionEase})
+	ui.Watch(measure, func(height, _ float32) {
+		if queued() {
+			extra.Set(height)
+		} else {
+			extra.Jump(height)
+		}
+	})
+	return func(progress float32) float32 {
+		send.extraHeight = extra.Get()
+		return send.extraHeight * progress
+	}
+}
+
+func mobileComposerExtraHeight(width float32, draft *mobileDraftEditor, text string, baseHeight float32) float32 {
+	if width <= 0 {
 		return 0
 	}
 	c := ui.TryCurrent()
@@ -130,7 +146,6 @@ func mobileComposerExtraHeight(_ ui.Element, draft *mobileDraftEditor, text stri
 	if len(text) > 2048 {
 		text = text[:2048]
 	}
-	width := draft.inputBounds.W
 	send := &draft.sendScroll
 	metric := &send.draftMetric
 	// An empty editor changes width on every keyboard frame. It never
@@ -140,7 +155,7 @@ func mobileComposerExtraHeight(_ ui.Element, draft *mobileDraftEditor, text stri
 		metric.text = ""
 	} else if metric.text != text || metric.width != width || metric.size != font.Size {
 		if c == nil {
-			return send.extraHeight * progress
+			return send.extraHeight
 		}
 		metric.text, metric.width, metric.size = text, width, font.Size
 		lines := min(6, len(ui.ShapeText(text, fontStyleAttr(font), width).Lines))
@@ -156,7 +171,5 @@ func mobileComposerExtraHeight(_ ui.Element, draft *mobileDraftEditor, text stri
 		}
 		shown = target
 	}
-	_ = queued
-	send.extraHeight = shown
-	return shown * progress
+	return shown
 }

@@ -56,10 +56,10 @@ func TestMobileComposerExtraHeightTracksProgressWithoutLag(t *testing.T) {
 	var extra float32
 
 	tester := ui.NewTester(func() {
-		surface := ui.Column().Key("surface").Style(s.Width(s.Fill))
-		ui.Dynamic(func() {
-			extra = mobileComposerExtraHeight(surface, draft, multiline, 40, progress.Get(), false)
+		growthFor := mobileComposerGrowth(&draft.sendScroll, func() bool { return true }, func() float32 {
+			return mobileComposerExtraHeight(draft.inputBounds.W, draft, multiline, 40)
 		})
+		ui.Dynamic(func() { extra = growthFor(progress.Get()) })
 	}, 360, 200)
 	tester.Advance(time.Second)
 	if extra != 0 {

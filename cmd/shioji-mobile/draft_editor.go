@@ -102,8 +102,7 @@ func (r mobileReferenceChoice) detail() string {
 	return filepath.ToSlash(filepath.Join(filepath.Base(r.file.Root), filepath.Dir(r.file.Path)))
 }
 
-func (a *mobileApp) bindDraftEditor(target mobileDraftTarget) *mobileDraftEditor {
-	c := ui.Current()
+func (a *mobileApp) draftEditorSlot(target mobileDraftTarget) *mobileDraftEditor {
 	bindingKey := "draft-editor:" + target.device + ":" + target.key
 	if target.queueEdit != "" {
 		bindingKey += ":queue"
@@ -124,6 +123,12 @@ func (a *mobileApp) bindDraftEditor(target mobileDraftTarget) *mobileDraftEditor
 		b.search = nil
 		b.choices = nil
 	}
+	return b
+}
+
+func (a *mobileApp) bindDraftEditor(target mobileDraftTarget) *mobileDraftEditor {
+	c := ui.Current()
+	b := a.draftEditorSlot(target)
 	b.chipColors = ui.Untrack(palette)
 	b.chipColors.canvas = b.chipColors.inset
 	scale := float32(1)

@@ -249,37 +249,62 @@ func (m *mobileContextMenu) publish(a *mobileApp, w *mygo.Window, f contextMenuF
 	m.sendToUIKit(a, w, visible, excluded)
 }
 
-var queueContextMenuFrames sync.Map
+// A retained row need not paint again when another part of the conversation
+// changes. Read all mounted queue hit areas together at the window's draw,
+// including both panes on iPad. Disposing a queue drops its action closures.
+type queueMenuPanel struct {
+	panel, list ui.Element
+	rows        []queueMenuRow
+}
 
-func queueContextMenuFrame() *contextMenuFrame {
-	c := ui.TryCurrent()
-	if c == nil {
-		return &contextMenuFrame{}
-	}
-	if v, ok := queueContextMenuFrames.Load(c); ok {
-		return v.(*contextMenuFrame)
-	}
-	frame := &contextMenuFrame{}
-	actual, loaded := queueContextMenuFrames.LoadOrStore(c, frame)
-	if !loaded {
+type queueMenuRow struct {
+	item, slot, edit, remove ui.Element
+	key                      string
+	target                   contextMenuTarget
+}
+
+var queueMenus sync.Map // *ui.Context -> *[]*queueMenuPanel
+
+func mountQueueMenu(panel, list ui.Element) *queueMenuPanel {
+	q := &queueMenuPanel{panel: panel, list: list}
+	if v, ok := queueMenus.Load(ui.Current()); ok {
+		panels := v.(*[]*queueMenuPanel)
+		*panels = append(*panels, q)
 		ui.OnCleanup(func() {
-			queueContextMenuFrames.Delete(c)
+			*panels = slices.DeleteFunc(*panels, func(p *queueMenuPanel) bool { return p == q })
 		})
 	}
-	return actual.(*contextMenuFrame)
+	return q
 }
 
 func (m *mobileContextMenu) drawQueues(a *mobileApp, w *mygo.Window) {
 	c := ui.Current()
-	frame := queueContextMenuFrame()
-	*frame = contextMenuFrame{zoom: ui.Untrack(c.Zoom)}
+	var panels []*queueMenuPanel
+	queueMenus.Store(c, &panels)
+	ui.OnCleanup(func() { queueMenus.CompareAndDelete(c, &panels) })
 	c.Root().DrawOver(func(_ *ui.Painter, viewport ui.Rect) {
-		frame.zoom = ui.Untrack(c.Zoom)
-		if w != nil {
-			m.publish(a, w, *frame, viewport)
+		frame := contextMenuFrame{zoom: ui.Untrack(c.Zoom)}
+		for _, panel := range panels {
+			clip := intersectMenuRect(panel.panel.Bounds(), panel.list.Bounds())
+			for _, row := range panel.rows {
+				r := intersectMenuRect(row.item.Bounds(), intersectMenuRect(clip, row.slot.Bounds()))
+				if r.W <= 0 || r.H <= 0 {
+					continue
+				}
+				if frame.targets == nil {
+					frame.targets = make(map[string]contextMenuTarget)
+				}
+				frame.targets[row.key] = row.target
+				frame.rows = append(frame.rows, contextMenuRow{
+					Node: strconv.FormatUint(row.item.ID(), 10), Key: row.key,
+					Rect:    [4]float32{r.X, r.Y, r.W, r.H},
+					Message: row.target.message, Commands: row.target.commands,
+				})
+				frame.excludeRect(intersectMenuRect(clip, row.edit.Bounds()))
+				frame.excludeRect(intersectMenuRect(clip, row.remove.Bounds()))
+			}
 		}
-		frame.rows = frame.rows[:0]
-		frame.excluded = frame.excluded[:0]
+		m.publish(a, w, frame, viewport)
 	})
 }
 

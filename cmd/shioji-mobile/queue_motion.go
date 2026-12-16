@@ -38,7 +38,6 @@ type mobileQueueMotion struct {
 	consumedRevision    int64
 	following           bool
 	composerHeightUntil time.Time
-	editID              string
 	manual              *mobileQueuedSend
 	revSig              *ui.Signal[uint64]
 	ctx                 *ui.Context
