@@ -71,10 +71,18 @@ final class NewConversationUITests: XCTestCase {
         send.tap()
 
         let composer = app.textFields["消息"].firstMatch
+        var firstMessageY: CGFloat?
+        let message = app.staticTexts["核对新会话的准备状态"].firstMatch
         for statuses in [["正在发送"], ["正在准备环境", "正在准备会话"]] {
             let progress = app.staticTexts.matching(NSPredicate(format: "label IN %@", statuses)).firstMatch
             XCTAssertTrue(progress.waitForExistence(timeout: 10))
             capture(progress.label + " composer")
+            XCTAssertTrue(message.exists)
+            if let firstMessageY {
+                XCTAssertEqual(message.frame.minY, firstMessageY, accuracy: 1, "Changing progress must not move the first message")
+            } else {
+                firstMessageY = message.frame.minY
+            }
             XCTAssertTrue(composer.exists, "Keep the real composer visible during \(progress.label)")
             XCTAssertNotEqual(composer.value as? String, "核对新会话的准备状态")
             XCTAssertLessThan(progress.frame.maxY, composer.frame.minY)

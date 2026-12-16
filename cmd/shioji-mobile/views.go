@@ -1478,7 +1478,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 							if i < len(baseToDisplay) {
 								di = baseToDisplay[i]
 							}
-							state.AnchorRow(offset+di, 100, sendMotion.animation())
+							sendMotion.anchorFirstRow(state, offset+di)
 							break
 						}
 					}

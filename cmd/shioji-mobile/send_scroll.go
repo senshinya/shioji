@@ -3,6 +3,7 @@
 package main
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -70,6 +71,14 @@ type mobileSendScroll struct {
 type mobileProvisionalInput struct {
 	item       *domain.Item
 	generation string
+}
+
+// On iOS the first bubble flies to the row's natural position. An extra
+// scroll offset would be lost when the submission status remounts the list.
+func (s *mobileSendScroll) anchorFirstRow(list *mobileTranscriptList, index int) {
+	if runtime.GOOS == "android" {
+		list.AnchorRow(index, 100, s.animation())
+	}
 }
 
 func (s *mobileSendScroll) animation() ui.Animation {
@@ -371,7 +380,7 @@ func (s *mobileSendScroll) reveal(reveals *[]ui.ListReveal, frame ui.Element, li
 			case s.steer:
 				list.ScrollToEnd(anim)
 			case s.workspace != "":
-				list.AnchorRow(offset+di, 100, anim)
+				s.anchorFirstRow(list, offset+di)
 			case !s.queued || list.AtEnd():
 				// Automatic queue dispatch only follows an existing bottom reader.
 				list.ScrollToEnd(anim)
