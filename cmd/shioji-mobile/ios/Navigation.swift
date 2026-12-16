@@ -813,6 +813,9 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
             let nav = index == 0 ? split?.primaryPage?.navigationController : tabs.selectedViewController as? UINavigationController
             nav?.popToRootViewController(animated: false)
         } else {
+            if index == 1, let devices = tabs.viewControllers?[index] as? UINavigationController {
+                devices.popToRootViewController(animated: false)
+            }
             selectTab(index)
         }
     }

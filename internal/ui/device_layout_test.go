@@ -142,7 +142,10 @@ func TestDeviceManagementUsesContextualSidebarAndIndependentTabs(t *testing.T) {
 }
 
 func TestDeviceSidebarDestinationReopensSettings(t *testing.T) {
-	v := New(deviceUIModel(), nil, "")
+	m := deviceUIModel()
+	m.ActiveConnection, m.WorkspaceID = "air", "wb"
+	m.RefreshDevices()
+	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.Advance(time.Second)
 	for i := 0; i < 2; i++ {
@@ -158,6 +161,16 @@ func TestDeviceSidebarDestinationReopensSettings(t *testing.T) {
 		if v.deviceTab != "settings" || !ui.HasText("执行服务") {
 			t.Fatal("main sidebar device destination did not open settings", ui.Texts())
 		}
+		if v.deviceSelected != "local" || m.ConnectionID() != "air" {
+			t.Fatalf("opening devices selected %q with conversation on %q", v.deviceSelected, m.ConnectionID())
+		}
+		if err := ui.Click("选择设备：MacBook Air"); err != nil {
+			t.Fatal(err)
+		}
+		ui.Advance(time.Second)
+		if v.deviceSelected != "air" {
+			t.Fatal("lost manual selection while browsing devices")
+		}
 		if err := ui.Click("Agent"); err != nil {
 			t.Fatal(err)
 		}
@@ -169,6 +182,9 @@ func TestDeviceSidebarDestinationReopensSettings(t *testing.T) {
 			t.Fatal(err)
 		}
 		ui.Advance(time.Second)
+	}
+	if !v.navigateHistory(-1) || !v.devices || v.deviceSelected != "local" {
+		t.Fatal("navigation history restored the last viewed device")
 	}
 }
 

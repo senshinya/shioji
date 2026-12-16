@@ -80,12 +80,21 @@ func (v *View) deviceState(key string) *app.DeviceState {
 	}
 	return &app.DeviceState{}
 }
+func (v *View) openDeviceList() {
+	v.skillReturn = nil
+	v.deviceSearch = ""
+	v.deviceSelected = "local"
+	v.deviceTab = "settings"
+	v.deviceList = true
+	v.devices = true
+}
+
 func (v *View) deviceView(t *n.Theme) {
 	c := n.Current()
 	size := c.Size()
 	m := v.Model
 	if v.deviceSelected == "" {
-		v.deviceSelected = m.ConnectionID()
+		v.deviceSelected = "local"
 	}
 	searchSig := v.stringSignal("device-search", &v.deviceSearch)
 	listOpenSig := v.boolSignal("device-list", &v.deviceList)
@@ -293,7 +302,7 @@ func (v *View) deviceView(t *n.Theme) {
 					v.signals().devicesRev.Get()
 					sel := selectedSig.Get()
 					if sel == "" {
-						sel = m.ConnectionID()
+						sel = "local"
 					}
 					return sel
 				}, func(sel string) {

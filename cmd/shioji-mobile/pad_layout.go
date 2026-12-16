@@ -72,7 +72,7 @@ func (a *mobileApp) selectRailTab(index int) {
 	case 0:
 		a.padRoute = padRouteSessions
 	case 1:
-		a.padRoute = padRouteDevices
+		a.enterPadDevices("")
 	case 2:
 		if a.padSettingsSection == "" {
 			a.padSettingsSection = padSettingsAppearance
@@ -255,11 +255,21 @@ func (a *mobileApp) revealPadDetail() {
 
 func (a *mobileApp) showPadDevice() {
 	root := a.splitRoot()
-	root.padSelectedDeviceID = a.endpoint.DeviceID
-	if root.padSelectedDeviceID == "" {
-		root.padSelectedDeviceID = padDeviceFocus
+	id := a.endpoint.DeviceID
+	if id == "" {
+		id = padDeviceFocus
 	}
-	root.selectPadTab(1)
+	root.revealPadDetail()
+	root.enterPadDevices(id)
+	root.syncPadSidebarForDetail()
+	root.refresh()
+}
+
+func (root *mobileApp) enterPadDevices(id string) {
+	root.padRoute = padRouteDevices
+	root.padDeviceQuery = ""
+	root.padSelectedDeviceID = id
+	root.ensurePadDeviceSelection()
 }
 
 func (a *mobileApp) selectPadTab(index int) {
@@ -273,11 +283,8 @@ func (a *mobileApp) selectPadTab(index int) {
 		a.padRoute = padRouteSessions
 		a.syncPadSidebarForDetail()
 	case 1:
-		a.padRoute = padRouteDevices
-		if a.landscapePad() {
-			a.ensurePadDeviceSelection()
-			a.syncPadSidebarForDetail()
-		}
+		a.enterPadDevices("")
+		a.syncPadSidebarForDetail()
 	case 3:
 		a.openDraft(a.home)
 		return
@@ -652,13 +659,7 @@ func (a *mobileApp) padInlineHomeView() {
 						_, glyph := mobileDeviceIcon(root.savedDevice(owner.endpoint.DeviceID).Icon)
 						ui.ButtonBase().Key("pad-home-device").Style(s.MinHeight(mobileTapSize()), s.Padding(0, 8, 0, 8), s.Radius(8), s.Align(s.Center), s.Gap(5)).Role(ui.RoleButton).Label("查看设备").Value(name).
 							OnClick(func() {
-								if root.landscapePad() {
-									owner.showPadDevice()
-									return
-								}
-								root.padSelectedDeviceID = owner.endpoint.DeviceID
-								root.padRoute = padRouteDevices
-								root.refresh()
+								owner.showPadDevice()
 							}).Children(func() {
 							ui.Icon(glyph).Style(s.Width(14), s.Height(14), s.TextColor(p.secondary)).PassThrough(true)
 							oneLine(name, captionTextSize, p.secondary).PassThrough(true)

@@ -79,7 +79,7 @@ func (a *mobileApp) devicesView() {
 				focus := a.focusDevice()
 				devices = append([]savedMobileDevice{{Endpoint: focus.endpoint, Name: focus.deviceName()}}, devices...)
 			}
-			for _, saved := range devices {
+			for i, saved := range devices {
 				saved := saved
 				ep := saved.Endpoint
 				name, subtitle, status, statusInk := a.deviceRowPresentation(saved, p, c.Now())
@@ -92,7 +92,7 @@ func (a *mobileApp) devicesView() {
 					}
 				}
 				_, glyph := mobileDeviceIcon(saved.Icon)
-				mobileDetailRow(name, subtitle, name, glyph, func() {
+				row := mobileDetailRow(name, subtitle, name, glyph, func() {
 					dev, err := a.acquireDevice(saved.Endpoint.DeviceID, acquirePage)
 					if err != nil {
 						a.setupError = err.Error()
@@ -104,7 +104,11 @@ func (a *mobileApp) devicesView() {
 					dev.openDevice(a.devices)
 				}, func() {
 					oneLine(status, 13, statusInk).PassThrough(true)
-				}).Key("device:" + ep.DeviceID).Value(status + "，" + subtitle)
+				}).Key("device:" + ep.DeviceID).Value(status + "，" + subtitle).
+					Style(style.Margin(0, -8), style.Padding(8))
+				if i == 0 && isTablet() {
+					row.AccessSelected(true).Style(style.Background(p.selected))
+				}
 			}
 			mobileGroupHeading("自动化")
 			mobileRow("定时任务", "", "", clockSymbol, func() {

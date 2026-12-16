@@ -430,10 +430,7 @@ func (v *View) quickHeading(t *n.Theme, kind string) {
 				v.closeSchedulePage()
 				s.selected = ""
 				s.selectedSig.Set("")
-				v.skillReturn = nil
-				v.deviceTab = "settings"
-				v.deviceList = true
-				v.devices = true
+				v.openDeviceList()
 				if kind == "tailnet" {
 					v.deviceSelected = "tailnet"
 					v.deviceList = false

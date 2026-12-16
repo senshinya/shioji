@@ -506,7 +506,7 @@ class ShiojiShell : MyGoPlugin {
                     else if (i == 0 && canDrawList()) setDrawer(!drawer)
                     else if (medium && i == 2) showSettings()
                     else {
-                        if (tabs.selected == i) Navigation.reveal(tabs.stacks[i].pages.first().window)
+                        if (tabs.selected == i || i == 1) Navigation.reveal(tabs.stacks[i].pages.first().window)
                         selectDestination(i)
                         Go.send(Event.tabSelected(tabs.id,i.toLong()))
                     }
@@ -530,6 +530,8 @@ class ShiojiShell : MyGoPlugin {
             finishEditing(tabs.stacks[previous].pages.last())
         } else if (reselect) {
             closeSearch()
+        }
+        if (reselect && (previous == index || index == 1) && !compose) {
             Navigation.reveal(tabs.stacks[index].pages.first().window)
         }
         tabs.select(index)

@@ -98,7 +98,7 @@ func (v *View) navigateHistory(delta int) bool {
 		if root.archive != nil {
 			root.archive.open = false
 		}
-		root.devices = true
+		root.openDeviceList()
 	case "schedules":
 		root.devices = false
 		if root.archive != nil {
