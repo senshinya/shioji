@@ -53,7 +53,15 @@ func TestLinkCopyWithoutSelectionAfterLeavingHome(t *testing.T) {
 }
 
 func TestMediaLinkAfterSwitchingSession(t *testing.T) {
-	for _, name := range []string{"clip.mp4", "pic.png"} {
+	for _, tc := range []struct {
+		name        string
+		lateHistory bool
+	}{
+		{"clip.mp4", false},
+		{"pic.png", false},
+		{"queue-comparison.mp4", true},
+	} {
+		name := tc.name
 		t.Run(name, func(t *testing.T) {
 			v, ui, root := markdownWorkerPreview(t, "# 文档")
 			if err := ui.Click("关闭附件预览"); err != nil {
@@ -76,7 +84,11 @@ func TestMediaLinkAfterSwitchingSession(t *testing.T) {
 			sid := v.Model.SessionID
 			d := v.Model.Details[sid]
 			d.Items = []domain.Item{{ID: "media", Kind: "assistant", Text: "[查看媒体](" + name + ")", Final: true}}
-			v.Model.Details[sid] = d
+			if tc.lateHistory {
+				delete(v.Model.Details, sid)
+			} else {
+				v.Model.Details[sid] = d
+			}
 			// Mount a new window on Home, then navigate to the existing session.
 			v.Model.SessionID = ""
 			v = New(v.Model, v.Controller, v.StatePath)
@@ -87,6 +99,12 @@ func TestMediaLinkAfterSwitchingSession(t *testing.T) {
 			v.Model.SessionID = sid
 			v.Sync()
 			ui.Advance(time.Second)
+			if tc.lateHistory {
+				// The sidebar selected the session before its first history page arrived.
+				v.Model.Details[sid] = d
+				v.Sync()
+				ui.Advance(time.Second)
+			}
 			r, ok := ui.Find("查看媒体")
 			if !ok {
 				t.Fatal("missing media link", ui.Texts())

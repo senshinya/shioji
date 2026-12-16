@@ -72,6 +72,9 @@ func (v *View) bindMarkdownLinks(options *markdown.Options) {
 	sig := v.signals()
 	n.Watch(func() string {
 		sid := sig.activeSessionID.Get()
+		// A first history page can supply the owning session after selection
+		// without changing the composer. Refresh before replies copy the options.
+		_ = v.transcriptRev(sid).Get()
 		_ = sig.composerRev.Get()
 		s := v.Model.Details[sid].Session
 		return sid + "\x00" + s.WorkspaceID + "\x00" + v.Model.ConnectionEpoch + "\x00" + s.Context.CWD + "\x00" + strings.Join(s.Context.AdditionalDirectories, "\x00")
