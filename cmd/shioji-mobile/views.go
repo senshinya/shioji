@@ -2739,15 +2739,15 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 							case "assistant":
 								turn, hasTurn := turns[item.TurnID]
 								if item.PlanProposal != nil {
-									a.mobileProposedPlanCard(parent, session, item, interactive && preview == nil)
+									a.mobileProposedPlanCard(parent, session, item, interactive && preview == nil, state)
 								} else if len(item.Questions) != 0 {
 									if preamble := mobileAssistantQuestionPreamble(item); preamble != "" {
 										reply := item
 										reply.Text = preamble
-										var embedDelta float32
+										var layout mobileEmbedLayout
 										a.drawTranscriptMarkdown(parent, session, float32(a.model.Preferences.ReplySize), mark, func(options *markdown.Options) {
-											tail.draw(reply, options, state, &embedDelta)
-										}, &embedDelta)
+											tail.draw(reply, options, state, &layout)
+										}, &layout)
 									}
 									entering := false
 									if entry := tail.streams[item.ID]; entry != nil {
@@ -2765,7 +2765,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 											reply.Text, _, _ = conversationui.SplitAntigravityQuotaWarning(a.model.Readiness.HarnessKind(session.HarnessID), item)
 										}
 									}
-									var embedDelta float32
+									var layout mobileEmbedLayout
 									var streamSig *mobileStreamItemSignals
 									blocks, trailingArtideck, hasInPlace := a.splitMobileArtideckBlocks(reply.Text, item.Final)
 									if !hasInPlace && reply.Text == item.Text {
@@ -2785,29 +2785,29 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 													seg := reply
 													seg.Text = blk.Markdown
 													a.drawTranscriptMarkdown(parent, session, float32(a.model.Preferences.ReplySize), mark, func(options *markdown.Options) {
-														tail.draw(seg, options, state, &embedDelta)
-													}, &embedDelta)
+														tail.draw(seg, options, state, &layout)
+													}, &layout)
 												} else {
-													a.transcriptMarkdown(parent, session, blk.Markdown, float32(a.model.Preferences.ReplySize), mark)
+													a.transcriptMarkdown(parent, session, blk.Markdown, float32(a.model.Preferences.ReplySize), mark, state)
 												}
 											}
 											return
 										}
 										a.drawTranscriptMarkdown(parent, session, float32(a.model.Preferences.ReplySize), mark, func(options *markdown.Options) {
-											tail.draw(reply, options, state, &embedDelta, streamSig)
-										}, &embedDelta)
+											tail.draw(reply, options, state, &layout, streamSig)
+										}, &layout)
 									})
 									if len(trailingArtideck) > 0 {
 										a.mobileArtideckTrailingCards(parent, session, item.ID, trailingArtideck)
 									}
 								}
-								a.contentParts(parent, session, item.Parts)
+								a.contentParts(parent, session, item.Parts, state)
 								for _, attachment := range item.Attachments {
 									if parent == nil || attachment.InlineReference() {
 										continue
 									}
 									if imageAttachment(attachment) {
-										a.transcriptImageAttachment(parent, session, attachment, false)
+										a.transcriptImageAttachment(parent, session, attachment, false, state)
 										continue
 									}
 									att := attachment
@@ -2838,7 +2838,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 									a.requestSource(parent, sid, item, detail.Requests, historyActions, tail.receiptProgress(item.ID), nil, state)
 								}
 							case "request_result":
-								a.requestResult(parent, session, item, tail.receiptProgress(item.ID))
+								a.requestResult(parent, session, item, tail.receiptProgress(item.ID), state)
 							case "system":
 								if item.SystemNotice != nil {
 									a.mobileSystemNoticeItem(item)
@@ -2855,7 +2855,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 									break
 								}
 								if item.PlanProposal != nil {
-									a.mobileProposedPlanCard(parent, session, item, interactive && preview == nil)
+									a.mobileProposedPlanCard(parent, session, item, interactive && preview == nil, state)
 									break
 								}
 								if item.McpApp != nil {
@@ -2904,14 +2904,14 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 								} else if item.AutoApprovalReview != nil {
 									a.mobileAutoApprovalReviewCard(item)
 								} else if item.PlanProposal != nil {
-									a.mobileProposedPlanCard(parent, session, item, interactive && preview == nil)
+									a.mobileProposedPlanCard(parent, session, item, interactive && preview == nil, state)
 								} else if item.McpApp != nil {
 									a.mobileMcpAppSurfaceCard(item)
 								} else {
 									if item.Text != "" {
 										label(item.Text, 13, p.secondary).Selectable()
 									}
-									a.contentParts(parent, session, item.Parts)
+									a.contentParts(parent, session, item.Parts, state)
 								}
 							}
 						})

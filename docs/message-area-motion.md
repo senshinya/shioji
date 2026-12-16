@@ -22,6 +22,8 @@
 
 `internal/ui/message_motion_test.go` 检查新内容的中间帧、后文高度同步、既有文字不重新渐显、重复资源、搜索高亮、重连基线和 Reduce Motion。动态效果只影响展示，不改变 worker 的执行和请求状态。
 
+进入会话时，历史缩略图展开只改变一次实际布局。跟随末尾时，图片下方的最后一条回复保持原位。用户已上滑时，保留当前阅读锚点。macOS 的 `TestSessionEntryOverlappingImagesKeepReadingPosition` 与 iOS、Android 共用的 `TestMobileSessionEntryImageLoadKeepsReadingPosition` 会让 Markdown 图片在首帧后加载，再在第 5 帧完成附件并刷新模型。两张图都必须达到目标高度，连续 45 帧内锚点偏移不得超过 1 DIP。移动端用例需分别在 iOS 和 Android 上运行，宿主机的 `go test ./...` 不包含移动端包。
+
 用户录屏 `录屏2026-11-16 23.34.33.mov` 中，历史图片先从 80 DIP 占位展开，会话列表又为同一增长叠加末尾跟随，导致后文先下移再回弹。相同原生夹具在旧代码下测得图片约 54 DIP、Mermaid 约 101 DIP，工具文本、文件卡片与命令输出也可复现。会话正文、工具结果、命令输出与回复底栏现在统一使用 `transcriptContentHeight`：内容已缓动的实际高度直接交给列表；Markdown 图片与 Mermaid 的本帧高度增量同时传给回复及工具外框，避免外层再缓动或短暂裁切。`internal/ui/image_entry_scroll_test.go` 覆盖亮暗模式、减少动态效果、末尾跟随、向上阅读、工具内 Markdown 的裁切边界、草稿与焦点；所有新增行为回归均已对照旧代码确认失败。
 
 提交前复核补上共享工具渲染的归属边界：子 Agent 详情沿用其独立滚动容器的原有高度动画，不修改主会话的末尾跟随动画。`TestChildToolGrowthDoesNotChangeParentFollowAnimation` 在缺少此边界时于增长的第 1 帧失败，加入边界后通过，并确认子工具结果确实完成了高度增长。

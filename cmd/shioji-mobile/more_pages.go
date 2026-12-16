@@ -759,7 +759,7 @@ func (a *mobileApp) openWork(parent *mygo.Window, sid string, work domain.WorkAc
 								return
 							}
 							if item.PlanProposal != nil {
-								a.mobileProposedPlanCard(w, session, item, false)
+								a.mobileProposedPlanCard(w, session, item, false, list)
 								return
 							}
 							if item.McpApp != nil && item.Kind != "tool" {
@@ -778,7 +778,7 @@ func (a *mobileApp) openWork(parent *mygo.Window, sid string, work domain.WorkAc
 									}
 								})
 							case "request_result":
-								a.requestResult(w, session, item, tail.receiptProgress(item.ID))
+								a.requestResult(w, session, item, tail.receiptProgress(item.ID), list)
 							case "user", "command":
 								runs := mobileclient.SentMessageRuns(item)
 								message := sentMessageText(runs)
@@ -799,20 +799,20 @@ func (a *mobileApp) openWork(parent *mygo.Window, sid string, work domain.WorkAc
 							case "assistant":
 								if len(item.Questions) != 0 {
 									if preamble := mobileAssistantQuestionPreamble(item); preamble != "" {
-										a.transcriptMarkdown(w, session, preamble, float32(a.model.Preferences.ReplySize), nil)
+										a.transcriptMarkdown(w, session, preamble, float32(a.model.Preferences.ReplySize), nil, list)
 									}
 									a.asyncQuestionMessage(w, session, item, nil, false, list)
 								} else if item.Text != "" {
-									var embedDelta float32
+									var layout mobileEmbedLayout
 									a.drawTranscriptMarkdown(w, session, float32(a.model.Preferences.ReplySize), nil, func(options *markdown.Options) {
-										tail.draw(item, options, list, &embedDelta)
-									}, &embedDelta)
+										tail.draw(item, options, list, &layout)
+									}, &layout)
 								}
-								a.contentParts(w, session, item.Parts)
+								a.contentParts(w, session, item.Parts, list)
 								for _, att := range item.Attachments {
 									att := att
 									if imageAttachment(att) {
-										a.transcriptImageAttachment(w, session, att, false)
+										a.transcriptImageAttachment(w, session, att, false, list)
 									} else {
 										action(att.Name, func() {
 											a.openAttachment(w, session, att)
@@ -827,9 +827,9 @@ func (a *mobileApp) openWork(parent *mygo.Window, sid string, work domain.WorkAc
 								}
 							default:
 								if item.Text != "" {
-									a.transcriptMarkdown(w, session, item.Text, float32(a.model.Preferences.ReplySize), nil)
+									a.transcriptMarkdown(w, session, item.Text, float32(a.model.Preferences.ReplySize), nil, list)
 								}
-								a.contentParts(w, session, item.Parts)
+								a.contentParts(w, session, item.Parts, list)
 							}
 						}
 						if conversation {
@@ -842,7 +842,7 @@ func (a *mobileApp) openWork(parent *mygo.Window, sid string, work domain.WorkAc
 								mobilePageContent(88).Children(func() {
 									header()
 									if !read.busy && current.Latest != "" {
-										a.transcriptMarkdown(w, session, current.Latest, float32(a.model.Preferences.ReplySize), nil)
+										a.transcriptMarkdown(w, session, current.Latest, float32(a.model.Preferences.ReplySize), nil, list)
 									}
 								})
 							})

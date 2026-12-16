@@ -19,6 +19,7 @@ import (
 
 	"shioji/internal/app"
 	"shioji/internal/attachments"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
@@ -256,13 +257,13 @@ func imageAttachment(item domain.Attachment) bool {
 	return item.Size > 0 && strings.HasPrefix(item.MIME, "image/")
 }
 
-func (a *mobileApp) transcriptImageAttachment(parent *mygo.Window, session domain.Session, item domain.Attachment, compact bool) {
+func (a *mobileApp) transcriptImageAttachment(parent *mygo.Window, session domain.Session, item domain.Attachment, compact bool, list *mobileTranscriptList) {
 	view, cache, key := a.loadTranscriptImage(session, item)
 	name := item.Name
 	if name == "" {
 		name = "图片"
 	}
-	mobileImageCard(name, view, compact, func() {
+	mobileImageCard(name, view, compact, &mobileEmbedLayout{owner: conversationui.CurrentContentHeight(), list: list}, func() {
 		entry := view.Peek().entry
 		if entry != nil && entry.image == nil && entry.cancel == nil && cache == a.transcriptImages && cache.entries[key] == entry {
 			delete(cache.entries, key)
@@ -275,7 +276,27 @@ func (a *mobileApp) transcriptImageAttachment(parent *mygo.Window, session domai
 	})
 }
 
-func mobileImageCard(name string, view ui.Reader[mobileImageView], compact bool, open func()) float32 {
+// A thumbnail can finish loading long after its row was built. Forward the
+// actual movement to the enclosing reply/tool, or directly to the list for
+// standalone attachments. Never start a second glide for the same growth.
+type mobileEmbedLayout struct {
+	owner        *conversationui.ContentHeight
+	list         *mobileTranscriptList
+	diagramDelta float32
+}
+
+func (l *mobileEmbedLayout) imageHeightChanged(height, previous float32) {
+	if previous == 0 || height == previous {
+		return
+	}
+	if l.owner != nil {
+		l.owner.AddChildDelta(height - previous)
+	} else if l.list != nil && l.list.el != nil {
+		l.list.el.ResetFollowBaseline()
+	}
+}
+
+func mobileImageCard(name string, view ui.Reader[mobileImageView], compact bool, layout *mobileEmbedLayout, open func()) {
 	image := func() *ui.Bitmap { return view.Get().image }
 	state := func() string { return view.Get().state }
 	button := mobileButton("预览 "+name, open).Style(s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.MinWidth(0)).Value(state).Disabled(open == nil)
@@ -287,9 +308,8 @@ func mobileImageCard(name string, view ui.Reader[mobileImageView], compact bool,
 			})
 			oneLine(name, captionTextSize, mobilePalette.ink).Style(s.MinWidth(0), s.Shrink(1))
 		})
-		return 0
+		return
 	}
-	var delta float32
 	button.Style(s.Width(224)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(5)).Children(func() {
 			target := func() float32 {
@@ -310,8 +330,8 @@ func mobileImageCard(name string, view ui.Reader[mobileImageView], compact bool,
 				s.Radius(8),
 				s.Background(mobilePalette.inset),
 			)
-			if bounds := box.LayoutBounds(); bounds.W > 0 {
-				delta = ui.Untrack(target) - bounds.H
+			if layout != nil {
+				ui.Watch(height.Get, layout.imageHeightChanged)
 			}
 			box.Children(func() {
 				transcriptPictureReactive(image)
@@ -327,7 +347,6 @@ func mobileImageCard(name string, view ui.Reader[mobileImageView], compact bool,
 			oneLine(name, captionTextSize, mobilePalette.secondary).Style(s.MinWidth(0), s.MaxWidth(s.Percent(100)))
 		})
 	})
-	return delta
 }
 
 func transcriptPictureReactive(image func() *ui.Bitmap) {

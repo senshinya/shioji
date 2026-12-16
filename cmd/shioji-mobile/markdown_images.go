@@ -51,7 +51,7 @@ func (a *mobileApp) resetMarkdownImageFetches() {
 	}
 }
 
-func (a *mobileApp) bindMobileMarkdownImages(parent *mygo.Window, source domain.Session, sourcePath string, options *markdown.Options, owners ...*float32) {
+func (a *mobileApp) bindMobileMarkdownImages(parent *mygo.Window, source domain.Session, sourcePath string, options *markdown.Options, layout *mobileEmbedLayout) {
 	options.Image = func(dest, name string) {
 		c := ui.Current()
 		target, _, err := mobileFileLinkTarget(sourcePath, dest)
@@ -70,21 +70,18 @@ func (a *mobileApp) bindMobileMarkdownImages(parent *mygo.Window, source domain.
 		if source.ID != "" && source.WorkspaceID != "" && a.transcriptImages != nil && a.transcriptImages.directory == a.directory {
 			if cached := a.transcriptImages.entries[key]; cached != nil && cached.image != nil {
 				cached.used = c.Now()
-				delta := mobileImageCard(name, ui.NewSignal(mobileImageView{image: cached.image, state: "图片已加载"}), false, func() {
+				mobileImageCard(name, ui.NewSignal(mobileImageView{image: cached.image, state: "图片已加载"}), false, layout, func() {
 					if a.transcriptImages == nil || a.transcriptImages.entries[key] != cached {
 						return
 					}
 					a.openLinkedFile(parent, source, sourcePath, &mobileLinkedPreview{target: target, file: cached.file})
 				})
-				if len(owners) > 0 && owners[0] != nil {
-					*owners[0] += delta
-				}
 				return
 			}
 		}
 		dial := a.transcriptAssetDial()
 		if dial == nil || a.directory == "" || source.ID == "" || source.WorkspaceID == "" {
-			mobileImageCard(name, ui.NewSignal(mobileImageView{state: "连接设备后读取图片"}), false, nil)
+			mobileImageCard(name, ui.NewSignal(mobileImageView{state: "连接设备后读取图片"}), false, layout, nil)
 			return
 		}
 		cache := a.imageCache()
@@ -110,7 +107,7 @@ func (a *mobileApp) bindMobileMarkdownImages(parent *mygo.Window, source domain.
 			}
 			return image, file, nil
 		})
-		delta := mobileImageCard(name, view, false, func() {
+		mobileImageCard(name, view, false, layout, func() {
 			entry := view.Peek().entry
 			if entry == nil || cache != a.transcriptImages || cache.entries[key] != entry {
 				return
@@ -122,8 +119,5 @@ func (a *mobileApp) bindMobileMarkdownImages(parent *mygo.Window, source domain.
 				entry.changed.Notify()
 			}
 		})
-		if len(owners) > 0 && owners[0] != nil {
-			*owners[0] += delta
-		}
 	}
 }

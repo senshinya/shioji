@@ -89,6 +89,87 @@ func TestSessionEntryImageLoadKeepsFollowingMessagesInPlace(t *testing.T) {
 	}
 }
 
+// The first image finishes on entry. The attachment then completes during
+// the Markdown animation and refreshes the model through a different signal.
+func TestSessionEntryOverlappingImagesKeepReadingPosition(t *testing.T) {
+	for _, source := range []string{"part", "attachment"} {
+		for _, mode := range []string{"opening", "dark", "reduced", "reading"} {
+			t.Run(source+"/"+mode, func(t *testing.T) {
+				const tail = "最后一条回复。"
+				const earlier = "图表生成完毕。"
+				m := layoutModel()
+				d := m.Details["s"]
+				att := domain.Attachment{ID: "chart", Name: "采样记录", MIME: "image/png", Size: 100}
+				reply := domain.Item{ID: "images", Kind: "assistant", Text: "![延迟对比](docs/chart.png)", Final: true}
+				if source == "part" {
+					reply.Parts = []domain.ContentPart{{Kind: "image", Attachment: &att}}
+				} else {
+					reply.Attachments = []domain.Attachment{att}
+				}
+				d.Items = []domain.Item{
+					{ID: "older", Kind: "assistant", Text: strings.Repeat("较早内容。\n\n", 25) + earlier, Final: true},
+					reply,
+					{ID: "question", Kind: "user", Text: "重连后稳定了吗？", Final: true},
+					{ID: "tail", Kind: "assistant", Text: tail, Final: true},
+				}
+				m.Details["s"] = d
+				v := New(m, nil, "")
+				v.bindMarkdownImages(&v.md, d.Session)
+				defer v.closeMarkdownImages()
+				md := &markdownImageEntry{id: "chart-md", rev: n.NewSignal(uint64(0)), thumbnail: attachmentImage{phase: attachmentImageLoading}}
+				v.markdownImages.entries["docs/chart.png"] = md
+				attachment := &attachmentImage{phase: attachmentImageLoading}
+				v.attachmentImages = map[string]*attachmentImage{att.ID: attachment}
+				ui := n.NewTesterWith(v.View, 1200, 880, n.TesterOptions{Dark: mode == "dark", ReduceMotion: mode == "reduced"})
+				defer ui.Close()
+				v.Sync()
+				ui.Frame()
+				anchor := tail
+				if mode == "reading" {
+					ui.Scroll(n.Point{X: 800, Y: 350}, 0, -90)
+					ui.Frame()
+					anchor = earlier
+				}
+				list := v.lists["s"]
+				before, ok := ui.Find(anchor)
+				if !ok || before.Y < 0 || list.FollowingEnd() == (mode == "reading") {
+					t.Fatal("missing reading anchor", before, ui.Texts())
+				}
+				checkImages := func(height float32) {
+					t.Helper()
+					for _, name := range []string{"延迟对比", "采样记录"} {
+						r, ok := ui.Find("预览图片：" + name)
+						if !ok || math.Abs(float64(r.H-height)) > .5 {
+							t.Fatalf("%s: expected height %g, got %v", name, height, r)
+						}
+					}
+				}
+				checkImages(80)
+				md.thumbnail.phase, md.thumbnail.Image = attachmentImageReady, deferredImageBitmap()
+				md.rev.Set(md.rev.Peek() + 1)
+				var worst float64
+				for frame := range 45 {
+					if frame == 4 {
+						attachment.phase, attachment.Image = attachmentImageReady, deferredImageBitmap()
+						v.Sync()
+					}
+					ui.Frame()
+					current, ok := ui.Find(anchor)
+					if !ok || list.FollowingEnd() == (mode == "reading") {
+						t.Fatal("lost reading anchor", frame)
+					}
+					worst = max(worst, math.Abs(float64(current.Y-before.Y)))
+				}
+				checkImages(170)
+				t.Logf("peak displacement %.3f DIP", worst)
+				if worst > 1 || (mode != "reading" && !list.AtEnd()) {
+					t.Fatalf("image load moved the reader by %.3f DIP", worst)
+				}
+			})
+		}
+	}
+}
+
 func deferredImageBitmap() n.ImageSource {
 	im := image.NewRGBA(image.Rect(0, 0, 224, 170))
 	for y := range 170 {

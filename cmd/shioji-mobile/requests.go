@@ -218,7 +218,7 @@ func (a *mobileApp) inlineRequestReceipt(parent *mygo.Window, sid string, item d
 		transcriptDisclosure(button)
 		mobileDisclosureBody(expandedSig.Get, func() {
 			ui.Column().Style(style.Gap(6), style.Padding(0, 0, 5, transcriptGlyphSlot+6)).Children(func() {
-				a.contentParts(parent, a.sessionByID(sid), parts)
+				a.contentParts(parent, a.sessionByID(sid), parts, list...)
 			})
 		}, list...)
 	})

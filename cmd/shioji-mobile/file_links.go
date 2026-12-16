@@ -359,7 +359,7 @@ func (a *mobileApp) linkedFileView(r *reviewState, close func()) {
 						p.options.Theme = mobileMarkdownTheme(markdown.Theme{FontSize: bodyTextSize * prefs.TextScale, CodeFont: a.codeFont()})
 						if p.file.Resource.Path != "" {
 							a.bindMobileFileLinks(r.parent, r.session, p.file.Resource.Path, &p.options)
-							a.bindMobileMarkdownImages(r.parent, r.session, p.file.Resource.Path, &p.options)
+							a.bindMobileMarkdownImages(r.parent, r.session, p.file.Resource.Path, &p.options, nil)
 						}
 						a.bindMobileDiagrams(root, p.target, &p.options)
 						markdown.View(p.text, &p.options).Selectable()

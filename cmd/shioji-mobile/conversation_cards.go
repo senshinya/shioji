@@ -527,7 +527,7 @@ func (a *mobileApp) mobileSendPlanReply(session domain.Session, message string) 
 	a.deliverInput(in, method, input, "计划指令未发送")
 }
 
-func (a *mobileApp) mobileProposedPlanCard(parent *mygo.Window, session domain.Session, item domain.Item, interactive bool) {
+func (a *mobileApp) mobileProposedPlanCard(parent *mygo.Window, session domain.Session, item domain.Item, interactive bool, list *mobileTranscriptList) {
 	plan := item.PlanProposal
 	if plan == nil {
 		return
@@ -586,7 +586,7 @@ func (a *mobileApp) mobileProposedPlanCard(parent *mygo.Window, session domain.S
 			})
 		}
 		if text := strings.TrimSpace(item.Text); text != "" && text != title {
-			a.transcriptMarkdown(parent, session, text, captionTextSize, nil)
+			a.transcriptMarkdown(parent, session, text, captionTextSize, nil, list)
 		}
 		canAct := interactive && item.Final && (plan.Status == "" || plan.Status == "pending") &&
 			session.Status.CanSubmit() && !session.Archived && !session.ReadOnlyHistory()

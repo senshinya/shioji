@@ -365,7 +365,7 @@ func mobileAppendListReveals(list *mobileTranscriptList, more ...ui.ListReveal) 
 	list.SetReveals(append(cur, more...))
 }
 
-func (s *replyTail) draw(item domain.Item, options *markdown.Options, list *mobileTranscriptList, embedDelta *float32, streamSig ...*mobileStreamItemSignals) {
+func (s *replyTail) draw(item domain.Item, options *markdown.Options, list *mobileTranscriptList, layout *mobileEmbedLayout, streamSig ...*mobileStreamItemSignals) {
 	c := ui.Current()
 	var stream replyStream
 	catchupOpacity := float32(1)
@@ -449,13 +449,14 @@ func (s *replyTail) draw(item domain.Item, options *markdown.Options, list *mobi
 	if len(streamSig) > 0 {
 		sig = streamSig[0]
 	}
-	var childDelta float32
 	// Unfinished rows mounted from history can receive deltas through sig
 	// without rebuilding the row or updating the captured stream.
 	live := stream.live || (s.motion.stream && sig != nil && !item.Final)
 	ch := conversationui.StreamingReplyHeight(frame, func() bool { return live }, func() {
-		if embedDelta != nil {
-			*embedDelta = 0
+		if layout != nil {
+			// Markdown mounts its image blocks later, outside this builder.
+			layout.owner = conversationui.CurrentContentHeight()
+			layout.diagramDelta = 0
 		}
 		md := stream.draw(item, options, s.motion.stream && !ui.Untrack(c.Preferences).ReduceMotion, sig)
 		if md != nil {
@@ -463,16 +464,13 @@ func (s *replyTail) draw(item domain.Item, options *markdown.Options, list *mobi
 		} else if entry != nil && item.Text == "" {
 			entry.revealing = false
 		}
-		if embedDelta != nil {
-			childDelta = *embedDelta
-		}
 	})
 	ch.OnDelta(func(delta float32) {
 		if list != nil && list.el != nil && delta != 0 {
 			list.el.ResetFollowBaseline()
 		}
 	})
-	if list != nil && childDelta != 0 {
+	if list != nil && layout != nil && layout.diagramDelta != 0 {
 		list.ClearFollowAnimation()
 	}
 }

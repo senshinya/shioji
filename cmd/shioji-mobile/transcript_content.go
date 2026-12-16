@@ -19,16 +19,16 @@ import (
 	"shioji/internal/mobileclient"
 )
 
-func (a *mobileApp) transcriptMarkdown(parent *mygo.Window, source domain.Session, text string, size float32, mark *markdown.RangeDecoration) {
+func (a *mobileApp) transcriptMarkdown(parent *mygo.Window, source domain.Session, text string, size float32, mark *markdown.RangeDecoration, list *mobileTranscriptList) {
 	if text == "" {
 		return
 	}
 	a.drawTranscriptMarkdown(parent, source, size, mark, func(options *markdown.Options) {
 		markdown.View(text, options).Selectable()
-	})
+	}, &mobileEmbedLayout{list: list})
 }
 
-func (a *mobileApp) drawTranscriptMarkdown(parent *mygo.Window, source domain.Session, size float32, mark *markdown.RangeDecoration, draw func(*markdown.Options), heightOwner ...*float32) {
+func (a *mobileApp) drawTranscriptMarkdown(parent *mygo.Window, source domain.Session, size float32, mark *markdown.RangeDecoration, draw func(*markdown.Options), heightOwner ...*mobileEmbedLayout) {
 	c := ui.Current()
 	frame := ui.Column().Key("transcript-markdown").Style(s.Width(s.Fill))
 	options := &markdown.Options{
@@ -47,17 +47,22 @@ func (a *mobileApp) drawTranscriptMarkdown(parent *mygo.Window, source domain.Se
 			ItemSpacing:  .15,
 		}),
 	}
-	var delta *float32
+	layout := &mobileEmbedLayout{}
 	if len(heightOwner) > 0 {
-		delta = heightOwner[0]
+		layout = heightOwner[0]
 	}
+	layout.owner = conversationui.CurrentContentHeight()
 	a.bindMobileFileLinks(parent, source, "", options)
-	a.bindMobileMarkdownImages(parent, source, "", options, delta)
-	a.bindMobileDiagrams(frame, "", options, delta)
+	a.bindMobileMarkdownImages(parent, source, "", options, layout)
+	a.bindMobileDiagrams(frame, "", options, &layout.diagramDelta)
 	frame.Children(func() { draw(options) })
 }
 
-func (a *mobileApp) contentParts(parent *mygo.Window, session domain.Session, parts []domain.ContentPart) {
+func (a *mobileApp) contentParts(parent *mygo.Window, session domain.Session, parts []domain.ContentPart, lists ...*mobileTranscriptList) {
+	var list *mobileTranscriptList
+	if len(lists) > 0 {
+		list = lists[0]
+	}
 	c := ui.Current()
 	scale := ui.Untrack(c.Preferences).TextScale
 	errBg := s.LightDark(lightColors.danger.Alpha(0.08), darkColors.danger.Alpha(0.08))
@@ -84,7 +89,7 @@ func (a *mobileApp) contentParts(parent *mygo.Window, session domain.Session, pa
 			if part.Attachment != nil {
 				item := *part.Attachment
 				if imageAttachment(item) {
-					a.transcriptImageAttachment(parent, session, item, false)
+					a.transcriptImageAttachment(parent, session, item, false, list)
 					return
 				}
 				name := item.Name
@@ -117,7 +122,7 @@ func (a *mobileApp) contentParts(parent *mygo.Window, session domain.Session, pa
 				if part.Text != "" {
 					a.drawTranscriptMarkdown(parent, session, captionTextSize, nil, func(options *markdown.Options) {
 						markdown.View(part.Text, options).Selectable()
-					})
+					}, &mobileEmbedLayout{list: list})
 				}
 			case "code":
 				if part.Text != "" {
@@ -254,7 +259,7 @@ func (a *mobileApp) transcriptUserBubble(parent *mygo.Window, session domain.Ses
 				continue
 			}
 			if imageAttachment(attachment) {
-				a.transcriptImageAttachment(parent, session, attachment, true)
+				a.transcriptImageAttachment(parent, session, attachment, true, nil)
 				continue
 			}
 			att := attachment
@@ -272,7 +277,7 @@ func (a *mobileApp) codeResult(text string) {
 	a.codeViewportView("", text, structuredCodeHeight, nil, nil, nil)
 }
 
-func (a *mobileApp) requestResult(parent *mygo.Window, session domain.Session, item domain.Item, progress float32) {
+func (a *mobileApp) requestResult(parent *mygo.Window, session domain.Session, item domain.Item, progress float32, list *mobileTranscriptList) {
 	ui.Column().Style(
 		s.Gap(6),
 		s.Padding(4, 0, 4, 10),
@@ -284,7 +289,7 @@ func (a *mobileApp) requestResult(parent *mygo.Window, session domain.Session, i
 		if len(item.Parts) == 0 && item.Text != "" {
 			label(item.Text, captionTextSize, mobilePalette.secondary).Selectable()
 		}
-		a.contentParts(parent, session, item.Parts)
+		a.contentParts(parent, session, item.Parts, list)
 	})
 }
 
@@ -469,7 +474,7 @@ func (a *mobileApp) reasoningMarkdown(parent *mygo.Window, session domain.Sessio
 		Theme: a.reasoningMarkdownTheme(color, font, lineHeight),
 	}
 	a.bindMobileFileLinks(parent, session, "", options)
-	a.bindMobileMarkdownImages(parent, session, "", options, nil)
+	a.bindMobileMarkdownImages(parent, session, "", options, &mobileEmbedLayout{owner: conversationui.CurrentContentHeight()})
 	a.bindMobileDiagrams(frame, "", options, nil)
 
 	reduceMotion := ui.Untrack(c.Preferences).ReduceMotion
@@ -988,7 +993,7 @@ func (a *mobileApp) toolItemWithTitle(parent *mygo.Window, session domain.Sessio
 	}
 	if item.PlanProposal != nil {
 		row := ui.Column().Style(s.Width(s.Fill))
-		row.Children(func() { a.mobileProposedPlanCard(parent, session, item, parent != nil) })
+		row.Children(func() { a.mobileProposedPlanCard(parent, session, item, parent != nil, list) })
 		return row
 	}
 	if item.McpApp != nil && item.Kind != "tool" {
