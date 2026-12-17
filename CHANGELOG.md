@@ -5,6 +5,24 @@
 
 ## [Unreleased]
 
+## [0.27.4] - 2026-12-17
+
+[源码](https://github.com/senshinya/shioji/tree/v0.27.4) · [与上一正式版 v0.27.3 比较](https://github.com/senshinya/shioji/compare/v0.27.3...v0.27.4)
+
+### Changed
+
+- 统一 Mac、iPhone、iPad 和 Android 会话中工具调用、子会话回报和请求等状态行的字号、行高与图标间距。
+- 回复完成时，运行指示器在原处淡出，用时和操作按钮同步淡入。开启「减少动态效果」后直接显示完成信息。
+
+### Fixed
+
+- 修复手机和平板上长回复结束时，状态文字改变大小、最后一行正文向上跳动的问题。大字号下操作按钮单独成行，保留原有触控范围。
+- 修复 Mac 子会话中带链接或文件引用的消息与普通消息字号、行距不一致的问题。
+
+### 安装与更新
+
+Mac 和 Android 用户可在应用内检查更新，也可下载 Apple Silicon DMG 或 Android 11 及以上版本的 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 110。本版提供可选 Chromium 组件和 Linux x86_64、ARM64 执行服务。无需更新执行服务，沿用协议 2.76 和 schema 19。
+
 ## [0.27.3] - 2026-12-17
 
 [源码](https://github.com/senshinya/shioji/tree/v0.27.3) · [与上一正式版 v0.27.2 比较](https://github.com/senshinya/shioji/compare/v0.27.2...v0.27.3)
