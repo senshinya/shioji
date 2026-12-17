@@ -180,6 +180,61 @@ func TestSidebarCompletionMovesContinuouslyIntoToday(t *testing.T) {
 	}
 }
 
+func TestSidebarCompletionWithShortFinalMessage(t *testing.T) {
+	for _, mode := range []string{"cached", "arriving", "previous-turn", "reduced"} {
+		t.Run(mode, func(t *testing.T) {
+			m := navigationFixture()
+			m.WorkerMinor = 39
+			now := time.Date(2026, 12, 17, 15, 0, 0, 0, time.Local)
+			s := m.Snapshot.Sessions[1]
+			s.Completion = &domain.ReplyCompletion{ID: "done", TurnID: "t", Order: 2, CompletedAt: now, Unread: true}
+			m.Snapshot.Sessions[1] = s
+			m.ApplySnapshot(m.Snapshot)
+			const end = "代码已生成"
+			code := domain.Item{ID: "code", TurnID: "t", Kind: "assistant", Final: true,
+				Text: "```go\n" + strings.Repeat("fmt.Println(42)\n", 80) + "```"}
+			prompt := domain.Item{ID: "prompt", TurnID: "t", Kind: "user", Text: "生成代码", Final: true}
+			items := []domain.Item{prompt, code, {ID: "final", TurnID: "t", Kind: "assistant", Final: true, Text: end}}
+			if mode == "previous-turn" {
+				code.TurnID = "previous"
+				items[0], items[1] = code, prompt
+			}
+			detail := domain.SessionDetail{Session: s, HistoryLoaded: true, Items: items}
+			if mode != "arriving" {
+				m.Details[s.ID] = detail
+			}
+			v := New(m, app.NewController(""), "")
+			ui := n.NewTesterWith(v.View, 1280, 800, n.TesterOptions{Now: now})
+			t.Cleanup(ui.Close)
+			ui.SetPreferences(n.Preferences{ReduceMotion: mode == "reduced"})
+			v.Sync()
+			ui.Advance(time.Second)
+			if err := ui.Click(s.Title); err != nil {
+				t.Fatal(err)
+			}
+			if m.SessionID != s.ID || m.SessionHasUnreadCompletion(s) {
+				t.Fatal("selection or acknowledgement waited for layout")
+			}
+			if mode == "arriving" {
+				ui.Frame()
+				ui.Frame()
+				m.Details[s.ID] = detail
+				v.Sync()
+				ui.Frame()
+			}
+			if mode == "cached" || mode == "arriving" {
+				if _, ok := ui.Find("会话正文加载骨架"); !ok || ui.HasText(end) {
+					t.Fatal("short final message exposed the preceding code during the reorder")
+				}
+				ui.Advance(navigationMoveDuration + 50*time.Millisecond)
+			}
+			if !ui.HasText(end) || !v.lists[s.ID].AtEnd() {
+				t.Fatal("latest reply did not appear on time at the end of the transcript")
+			}
+		})
+	}
+}
+
 func TestSidebarCompletionHistoryDoesNotWaitForOtherReorders(t *testing.T) {
 	for _, mode := range []string{"short", "reduced", "retargeted"} {
 		t.Run(mode, func(t *testing.T) {

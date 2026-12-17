@@ -294,11 +294,14 @@ func (v *View) waitingForSidebar(id string) bool {
 		return false
 	}
 	items := v.Model.Details[id].Items
+	// A short closing message can follow a large code block in the same
+	// reply. Earlier prompts should not delay opening a short reply.
 	for i := len(items) - 1; i >= 0; i-- {
-		if items[i].Kind == "assistant" {
-			// Keep short replies on the normal immediate path. Only the
-			// pane mounting a large reply needs to observe the handoff.
-			return len(items[i].Text) >= 1024 && g.opening.Get() == id
+		if items[i].Kind == "user" {
+			break
+		}
+		if items[i].Kind == "assistant" && len(items[i].Text) >= 1024 {
+			return g.opening.Get() == id
 		}
 	}
 	return false
