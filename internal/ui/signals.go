@@ -150,7 +150,7 @@ type viewSignals struct {
 	initialized          bool
 	inSync               bool
 	lastSidebarHash      uint64
-	lastTranscriptHash   map[string]uint64
+	lastTranscript       map[string]transcriptFingerprint
 	lastComposerHash     uint64
 	lastMentionHash      uint64
 	lastQueueHash        uint64
@@ -250,7 +250,7 @@ func newViewSignals() *viewSignals {
 		disclosureOpenSigs: map[string]*n.Signal[bool]{},
 		stringFieldSigs:    map[string]*boundStringField{},
 		boolFieldSigs:      map[string]*boundBoolField{},
-		lastTranscriptHash: map[string]uint64{},
+		lastTranscript:     map[string]transcriptFingerprint{},
 	}
 }
 
@@ -1312,14 +1312,14 @@ func (v *View) syncTranscriptsLocked(s *viewSignals) {
 
 		// Cached history still owns its text signals. Only compute layout
 		// fingerprints for visible sessions and other registered readers.
-		unobserved := sid != m.SessionID && sid != m.SecondarySessionID && s.transcriptRevs[sid] == nil && m.HistoryReads[sid] == nil
-		if _, seeded := s.lastTranscriptHash[sid]; unobserved && seeded {
+		if sid != m.SessionID && sid != m.SecondarySessionID && s.transcriptRevs[sid] == nil && m.HistoryReads[sid] == nil {
+			delete(s.lastTranscript, sid)
 			return
 		}
-		h := v.hashTranscriptStructure(sid, detail)
-		prev, existed := s.lastTranscriptHash[sid]
-		s.lastTranscriptHash[sid] = h
-		if !unobserved && s.initialized && (!existed || prev != h) {
+		next := v.transcriptFingerprint(sid, detail)
+		prev, existed := s.lastTranscript[sid]
+		s.lastTranscript[sid] = next
+		if s.initialized && (!existed || prev.structure != next.structure || !slices.Equal(prev.text, next.text)) {
 			rev := v.transcriptRev(sid)
 			rev.Set(rev.Peek() + 1)
 		}
@@ -1346,14 +1346,23 @@ func (v *View) syncTranscriptsLocked(s *viewSignals) {
 			delete(s.streamItems, key)
 		}
 	}
-	for sid := range s.lastTranscriptHash {
+	for sid := range s.lastTranscript {
 		if !seenSIDs[sid] {
-			delete(s.lastTranscriptHash, sid)
+			delete(s.lastTranscript, sid)
 		}
 	}
 }
 
-func (v *View) hashTranscriptStructure(sid string, d *domain.SessionDetail) uint64 {
+// Keep immutable string values in item/part order, independent of the
+// mutable history slices. Unchanged tool output shares its backing storage,
+// so equality skips the bytes while still detecting same-length edits.
+type transcriptFingerprint struct {
+	structure uint64
+	text      []string
+}
+
+func (v *View) transcriptFingerprint(sid string, d *domain.SessionDetail) transcriptFingerprint {
+	var text []string
 	h := fnv.New64a()
 	if v.Model != nil {
 		writeStr(h, v.Model.ConnectionEpoch)
@@ -1410,15 +1419,14 @@ func (v *View) hashTranscriptStructure(sid string, d *domain.SessionDetail) uint
 			if it.AutoApprovalReview != nil {
 				writeStr(h, it.AutoApprovalReview.Status)
 			}
-			// Non-streaming items hash their text & parts so edits/reasoning/tool outputs refresh.
+			// Non-streaming items compare their text & parts so edits/reasoning/tool outputs refresh.
 			// Streaming assistant items exclude plain prose growth (handled by streamItemSignals),
 			// but still detect empty->non-empty transition and in-place Artideck card promotion.
 			if !isStreamingTextKind(it.Kind) {
-				writeStr(h, it.Text)
+				text = append(text, it.Text)
 				for _, p := range it.Parts {
 					writeStr(h, p.Kind)
-					writeStr(h, p.Label)
-					writeStr(h, p.Text)
+					text = append(text, p.Label, p.Text)
 				}
 			} else {
 				writeBool(h, domain.HistorySpacer(*it))
@@ -1552,7 +1560,7 @@ func (v *View) hashTranscriptStructure(sid string, d *domain.SessionDetail) uint
 		writeStr(h, st.toolGroup)
 	}
 	writeBool(h, v.quoteHighlight != nil)
-	return h.Sum64()
+	return transcriptFingerprint{structure: h.Sum64(), text: text}
 }
 
 func (v *View) hashSidebar() uint64 {

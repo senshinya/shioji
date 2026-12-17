@@ -339,6 +339,72 @@ func TestMyGo1SyncIsO1InCollapsedHistorySize(t *testing.T) {
 	}
 }
 
+func TestBackgroundStatusSyncSkipsUnchangedToolOutput(t *testing.T) {
+	m := mygo1BudgetModel(100)
+	d := m.Details["s"]
+	d.Items = nil
+	for i := range 512 {
+		d.Items = append(d.Items, domain.Item{
+			ID: fmt.Sprint(i), Kind: "command", Final: true,
+			Text:  strings.Repeat("output\n ", 2048),
+			Parts: []domain.ContentPart{{Kind: "text", Text: strings.Repeat("details ", 2048)}},
+		})
+	}
+	m.Details["s"] = d
+	v := New(m, nil, "")
+	rev := v.transcriptRev("s")
+	v.Sync()
+	before := rev.Peek()
+	// Take the best of several updates so an unrelated scheduling pause
+	// cannot fail the budget for a background status change.
+	best := time.Second
+	for i := range 6 {
+		status := domain.ExecutionRunning
+		if i%2 != 0 {
+			status = domain.ExecutionCompleted
+		}
+		m.Snapshot.Sessions[12].Status = status
+		start := time.Now()
+		v.Sync()
+		best = min(best, time.Since(start))
+	}
+	t.Logf("best status sync with 16 MiB of unchanged tool output: %v", best)
+	if best > 5*time.Millisecond {
+		t.Errorf("background status sync exceeded 5 ms: %v", best)
+	}
+	if rev.Peek() != before {
+		t.Fatal("background status invalidated the current transcript")
+	}
+}
+
+func TestTranscriptDetectsToolOutputEdits(t *testing.T) {
+	m := mygo1BudgetModel(2)
+	d := m.Details["s"]
+	d.Items = []domain.Item{{ID: "cmd", Kind: "command", Text: "abc",
+		Parts: []domain.ContentPart{{Kind: "text", Text: "old"}}}}
+	m.Details["s"] = d
+	v := New(m, nil, "")
+	rev := v.transcriptRev("s")
+	v.Sync()
+	check := func() {
+		t.Helper()
+		before := rev.Peek()
+		m.Details["s"] = d
+		v.Sync()
+		if rev.Peek() == before {
+			t.Fatal("tool output change did not refresh the transcript")
+		}
+	}
+	d.Items[0].Text = "abd"
+	check()
+	d.Items[0].Parts[0].Text = "new"
+	check()
+	d.Items[0].Text += " more"
+	check()
+	d.Items = nil
+	check()
+}
+
 func TestMyGo1FloatingInspectorRailHideShowAnimatesAndExpandKeepsToolbarStable(t *testing.T) {
 	m := mygo1BudgetModel(3)
 	m.Snapshot.Sessions[0].Title = "这是一个很长的测试会话标题用来验证右边栏展开时标题不会闪烁"
