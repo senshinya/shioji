@@ -1,12 +1,14 @@
 # Shioji 发布
 
-当前正式版为 `v0.27.4`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.27.5`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
 完整变更见 [CHANGELOG.md](../CHANGELOG.md)。每次发布前比较上一正式标签与待发布代码的实际差异，核对面向用户的行为、兼容性和升级要求；不能只根据 commit message 生成说明。
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
+
+v0.27.5 恢复 iPhone、iPad 和 Android 会话指示器与正文、消息栏之间的原有间距，保留回复完成时的原位过渡。无需更新执行服务，沿用协议 2.76 和 schema 19。GitHub Release 提供 Apple Silicon DMG、可选 Chromium 组件、Android arm64-v8a APK 和两种 Linux 执行服务。iPhone 和 iPad 使用 TestFlight 内部构建 111。
 
 v0.27.4 统一各端会话状态行的字号和间距，新增运行指示器与完成信息的原位过渡，修复移动端长回复结束时正文上跳及 Mac 子会话消息排版不一致的问题。无需更新执行服务，沿用协议 2.76 和 schema 19。GitHub Release 提供 Apple Silicon DMG、可选 Chromium 组件、Android arm64-v8a APK 和两种 Linux 执行服务。iPhone 和 iPad 使用 TestFlight 内部构建 110。
 

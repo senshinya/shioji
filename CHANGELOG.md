@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+## [0.27.5] - 2026-12-17
+
+[源码](https://github.com/senshinya/shioji/tree/v0.27.5) · [与上一正式版 v0.27.4 比较](https://github.com/senshinya/shioji/compare/v0.27.4...v0.27.5)
+
+### Fixed
+
+- 修复 iPhone、iPad 和 Android 会话中运行指示器与上方正文、下方消息栏之间留白过大的问题。指示器转为工具调用或完成信息时沿用原有间距，保留交接动画和操作按钮的触控范围。
+
+### 安装与更新
+
+Mac 和 Android 用户可在应用内检查更新，也可下载 Apple Silicon DMG 或 Android 11 及以上版本的 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 111。本版提供可选 Chromium 组件和 Linux x86_64、ARM64 执行服务。无需更新执行服务，沿用协议 2.76 和 schema 19。
+
 ## [0.27.4] - 2026-12-17
 
 [源码](https://github.com/senshinya/shioji/tree/v0.27.4) · [与上一正式版 v0.27.3 比较](https://github.com/senshinya/shioji/compare/v0.27.3...v0.27.4)
