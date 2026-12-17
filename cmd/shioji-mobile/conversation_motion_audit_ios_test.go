@@ -1006,7 +1006,7 @@ func TestAuditMobileToolDisclosureLiveFollowAndClampedReveal(t *testing.T) {
 			latest := a.renderTranscript(nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
 			latestShown = latest != nil
 		})
-	}, 390, 260)
+	}, 390, 272) // Include the 12 pt reserved below the live indicator to keep the previous heading tappable.
 	tester.Advance(200 * time.Millisecond)
 
 	key := a.model.WorkKey(sid, "")

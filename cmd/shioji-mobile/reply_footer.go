@@ -14,6 +14,33 @@ import (
 	"shioji/internal/mobileclient"
 )
 
+const (
+	receiptStackScale = 1.35
+	receiptStackGap   = 4
+)
+
+// A completed reply has a full touch target beside the caption, or below it
+// for large text. Reserve the same space before the actions appear.
+func liveReceiptInsets(textScale float32) (above, below float32) {
+	target := mobileTapSize()
+	if textScale >= receiptStackScale {
+		return 0, target + receiptStackGap
+	}
+	line := mobileStatusLineHeight(mobileStatusFont(mobileToolTextSize))
+	extra := max(0, target-line) / 2
+	return extra, extra
+}
+
+func drawOutgoingReplyStatus(caption, elapsed string, dotAlpha float32) {
+	font := mobileStatusFont(mobileToolTextSize)
+	transcriptStatusDot(caption, font, mobileIndicatorGreen.Alpha(dotAlpha), false)
+	line := s.FixedLineHeight(mobileStatusLineHeight(font))
+	oneLine(caption, mobileToolTextSize, mobilePalette.secondary).Style(line)
+	if elapsed != "" {
+		oneLine(elapsed, mobileToolTextSize, mobileIndicatorTime).Style(line, s.FontFeatures("tnum"))
+	}
+}
+
 func (a *mobileApp) replyFooter(parent *mygo.Window, sid string, turn domain.Turn,
 	receipt mobileclient.ReplyReceipt, historyActions bool, status string, previewTail bool) {
 	c := ui.Current()
@@ -32,12 +59,12 @@ func (a *mobileApp) replyFooter(parent *mygo.Window, sid string, turn domain.Tur
 		elapsed = strings.ReplaceAll(mobileElapsed(*turn.DurationMS), " ", "")
 	}
 
-	ui.DynamicOn(func() bool {
-		return c.Preferences().TextScale >= 1.35
-	}, func(largeText bool) {
+	ui.DynamicOn(func() float32 {
+		return c.Preferences().TextScale
+	}, func(scale float32) {
 		var row ui.Element
-		if largeText {
-			row = ui.Column().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(4))
+		if scale >= receiptStackScale {
+			row = ui.Column().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(receiptStackGap))
 		} else {
 			row = ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.GapX(8), s.Align(s.Center))
 		}
@@ -50,12 +77,17 @@ func (a *mobileApp) replyFooter(parent *mygo.Window, sid string, turn domain.Tur
 			case domain.ExecutionUnknown, domain.ExecutionAbandoned:
 				ink = mobilePalette.warning
 			}
-			ui.Row().Key("metadata").Style(s.Grow(1), s.Gap(6), s.Wrap(true), s.Align(s.Baseline)).Children(func() {
+			font := mobileStatusFont(mobileToolTextSize)
+			line := s.Of(s.Font(font.Family), s.FixedLineHeight(mobileStatusLineHeight(font)))
+			ui.Row().Key("metadata").Style(s.Grow(1), s.Gap(mobileToolSummaryGap), s.Wrap(true), s.Align(s.Baseline)).Children(func() {
 				if status != "" {
-					label(status, captionTextSize, ink).Key("status").PassThrough(true)
-					oneLine("·", captionTextSize, mobilePalette.secondary).Key("dot").AccessHidden(true).PassThrough(true)
+					if !intermediate && turn.Status == domain.ExecutionCompleted {
+						mobileToolGlyph(toolCheckSymbol, status, font)
+					}
+					label(status, mobileToolTextSize, ink).Style(line).Key("status").PassThrough(true)
+					oneLine("·", mobileToolTextSize, mobilePalette.secondary).Style(line).Key("dot").AccessHidden(true).PassThrough(true)
 				}
-				oneLine(elapsed, captionTextSize, mobilePalette.secondary).Key("elapsed").Style(s.NoShrink(true), s.FontFeatures("tnum")).
+				oneLine(elapsed, mobileToolTextSize, mobilePalette.secondary).Style(line).Key("elapsed").Style(s.NoShrink(true), s.FontFeatures("tnum")).
 					Label("用时 " + elapsed).PassThrough(true)
 			})
 			if previewTail {

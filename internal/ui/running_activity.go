@@ -582,11 +582,21 @@ func (v *View) isLiveOrdinaryFooter(entry transcriptRow, turns map[string]domain
 	return !delegated && !waiting
 }
 
+func outgoingReplyStatus(t *n.Theme, caption, elapsed string, dotAlpha float32) {
+	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
+	transcriptStatusDot(caption, font, runningDotColor(true).Alpha(dotAlpha), false)
+	line := s.Of(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(conversationui.ActivityLineHeight), s.TextColor(s.Palette.TextMuted))
+	n.Text(caption).Style(line)
+	if elapsed != "" {
+		n.Text(elapsed).Style(line, s.FontFeatures("tnum"))
+	}
+}
+
 // liveReplyFooter mounts the reply-footer status subtree once and updates its
 // caption, dot, and elapsed clock reactively via IndicatorAnimatedLabelSlot and
 // ContentTransition so preparation-to-running and activity-phase handoffs never
 // remount or flash.
-func (v *View) liveReplyFooter(t *n.Theme, readRow func() (domain.Turn, string)) {
+func (v *View) liveReplyFooter(t *n.Theme, completion *conversationui.ReplyHandoff, readRow func() (domain.Turn, string)) {
 	c := n.Current()
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 
@@ -662,6 +672,12 @@ func (v *View) liveReplyFooter(t *n.Theme, readRow func() (domain.Turn, string))
 							label string
 							width float32
 						}{label: lbl, width: v.singleLineTextWidth(lbl, font)}
+					})
+					metadata.DrawOver(func(_ *n.Painter, r n.Rect) {
+						turn, _ := readRow()
+						if turn.ID != "" && r.H > 0 && turn.Status.Active() {
+							completion.Observe(c.Now(), turn.ID, curTarget.Peek().label, initSnap.started, nil, initSnap.phase)
+						}
 					})
 					initTarget := curTarget.Peek()
 					anim := motionAnimation(animDuration)

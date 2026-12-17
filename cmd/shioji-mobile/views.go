@@ -639,6 +639,7 @@ type mobileTranscriptSnap struct {
 	lastReply           domain.Item
 	startGap            float32
 	endGap              float32
+	receiptSpacer       string
 	userEditSource      domain.Session
 	userEditBase        bool
 	listItems           []mobileTranscriptItem
@@ -704,6 +705,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 	timelineTick := initTimeline.ensureTick()
 	rowBounds := make(map[any]ui.Rect, 16)
 	var frameSeq uint64
+	var completion conversationui.ReplyHandoff
 
 	computeSnap := func() *mobileTranscriptSnap {
 		frameSeq++
@@ -1284,6 +1286,10 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 				}
 			}
 		}
+		if toolsShowProgress || liveEmptyReasoning || standaloneLiveCompaction || recoveringDelegated {
+			// Once the dot moves, its new owner handles the exit.
+			completion = conversationui.ReplyHandoff{}
+		}
 		if (toolsShowProgress || liveEmptyReasoning || standaloneLiveCompaction) && !stop.pending() && len(transcript) > 0 {
 			last := transcript[len(transcript)-1]
 			if last.Footer == workTurn.ID && last.Receipt.BeforeInput == "" {
@@ -1781,6 +1787,21 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		if draft != nil || initial.key != "" {
 			endGap = 8
 		}
+		// Keep every live indicator owner the same distance from the composer.
+		// The space above the caption opens with the prose, so its first
+		// frame and any subsequent transfer to a tool keep their anchors.
+		var receiptSpacer string
+		if preview == nil && !newer && len(transcript) > 0 {
+			last := transcript[len(transcript)-1]
+			holding := last.Footer != "" && turns[last.Footer].Status == domain.ExecutionCompleted && tail.holdReceipt(last.Footer, "")
+			if progressRow >= 0 || toolsShowProgress || liveEmptyReasoning || standaloneLiveCompaction || recoveringDelegated || holding {
+				_, below := liveReceiptInsets(textScale)
+				endGap += below
+				if (workTurn.ID != "" && lastReply.TurnID == workTurn.ID) || (holding && lastReply.TurnID == last.Footer) {
+					receiptSpacer = lastReply.ID
+				}
+			}
+		}
 		var userEditSource domain.Session
 		userEditBase := false
 		if historyActions {
@@ -2035,6 +2056,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			lastReply:           lastReply,
 			startGap:            startGap,
 			endGap:              endGap,
+			receiptSpacer:       receiptSpacer,
 			userEditSource:      userEditSource,
 			userEditBase:        userEditBase,
 			listItems:           listItems,
@@ -2052,6 +2074,8 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 	}
 
 	snapMemo := ui.NewMemoFunc(computeSnap, func(a, b *mobileTranscriptSnap) bool { return false })
+	receiptSpacer := ui.NewMemo(func() string { return snapMemo.Get().receiptSpacer })
+	endGap := ui.NewMemo(func() float32 { return snapMemo.Get().endGap })
 	historyNeedsFrameMemo := ui.NewMemo(func() bool {
 		return snapMemo.Get().historyNeedsFrame
 	})
@@ -2380,7 +2404,11 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 								return
 							}
 							fadeStyle := style.Of()
-							if settled && canAnimate {
+							if settled && canAnimate && !intermediate && atEnd && turn.Status == domain.ExecutionCompleted {
+								above, _ := liveReceiptInsets(c.Preferences().TextScale)
+								left := pageInset + max(0, listBounds().W-contentMaxWidth)/2
+								fadeStyle = completion.Crossfade(turn.ID, left, transcriptItemGap/2+above, drawOutgoingReplyStatus)
+							} else if settled && canAnimate {
 								if delay := sendMotion.replyFooterDelay(receipt.BeforeInput); delay > 0 {
 									// Give the expanding row room to paint its full status line.
 									fadeStyle = style.Of(
@@ -2413,6 +2441,13 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 								historyVisual.paint(footer, entry.Footer, historyPose)
 							}
 
+							if hold && atEnd {
+								// The remaining streamed text can outlast the live turn.
+								// Keep sampling the visible row with its clock stopped.
+								footer.DrawOver(func(_ *ui.Painter, _ ui.Rect) {
+									completion.Observe(c.Now(), turn.ID, "正在回复", turn.StartedAt, turn.CompletedAt, liveSweepStart)
+								})
+							}
 							if !intermediate && canReadReply && !hold {
 								a.observeReadCompletion(footer, state, session, turn, readVisit)
 							}
@@ -2445,6 +2480,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 										}
 										if current.animateArrivals {
 											steer.observeRunning(current.transcript[current.progressRow])
+										}
+										if current.footerStatus.live && current.workTurn.ID != "" {
+											completion.Observe(c.Now(), current.workTurn.ID, current.footerStatus.caption, current.footerStatus.started, nil, current.liveSweepStart)
 										}
 										current.timeline.prevFooterCaption = current.footerStatus.caption
 										if initial.caption != "" {
@@ -2537,6 +2575,15 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 							bottom = transcriptTurnGap - transcriptItemGap/2
 						}
 						content := mobileContent(contentMaxWidth).Key(rowKey).Style(style.Padding(transcriptItemGap/2, pageInset, bottom))
+						if item.Kind == "assistant" && item.Text != "" {
+							content.Style(style.Dynamic(func() style.Attr {
+								extra := float32(0)
+								if receiptSpacer.Get() == item.ID {
+									extra, _ = liveReceiptInsets(c.Preferences().TextScale)
+								}
+								return style.Padding(transcriptItemGap/2, pageInset, bottom+extra)
+							}))
+						}
 						if item.Presentation == "compaction" || domain.ReasoningSummary(item) {
 							boundKey := any(item.ID)
 							if item.Presentation == "compaction" {
@@ -2900,7 +2947,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 				}
 				state.attach(listEl)
 				state.SetEndOverlay(dock)
-				list := listEl.Key(viewKey).Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0), style.Padding(initSnap.startGap, 0, initSnap.endGap))
+				list := listEl.Key(viewKey).Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0), style.Dynamic(func() style.Attr {
+					return style.Padding(initSnap.startGap, 0, endGap.Get())
+				}))
 				list.DrawOver(func(_ *ui.Painter, r ui.Rect) {
 					snap := snapMemo.Peek()
 					if snap != nil && snap.timeline != nil {

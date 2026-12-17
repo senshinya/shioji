@@ -355,3 +355,56 @@ func TestSecondaryReplyReleasesSidebarCompletion(t *testing.T) {
 		t.Fatal(ui.Texts())
 	}
 }
+
+func TestFullTranscriptCompletionHandoff(t *testing.T) {
+	for _, reduced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reduce=%t", reduced), func(t *testing.T) {
+			v := liveCompletionModel()
+			m := v.Model
+			d := m.Details["s"]
+			d.Items[1].Text = strings.Repeat("核对正文和底部操作。\n\n", 32) + "最后一行。"
+			start := time.Now().Add(-3 * time.Second)
+			d.Turns[0].StartedAt = &start
+			m.Details["s"] = d
+			tt := n.NewTester(v.View, 1100, 780)
+			defer tt.Close()
+			tt.SetPreferences(n.Preferences{ReduceMotion: reduced, TextScale: 1})
+			tt.SetScale(2)
+			v.Sync()
+			tt.Advance(2 * time.Second)
+			r, ok := tt.Find("正在回复")
+			if !ok {
+				t.Fatal("missing live caption")
+			}
+			green := func() int { return len(detectRenderedGreenDots(tt.Image(), r.X-22, r.X, r.Y, r.Y+r.H, 2)) }
+			if green() != 1 {
+				t.Fatal("missing live indicator")
+			}
+			d.Items = append([]domain.Item(nil), d.Items...)
+			d.Turns = append([]domain.Turn(nil), d.Turns...)
+			d.Items[1].Final = true
+			d.Items[1].Status = "completed"
+			now, ms := tt.Now(), int64(5000)
+			d.Turns[0].Status = domain.ExecutionCompleted
+			d.Turns[0].CompletedAt = &now
+			d.Turns[0].DurationMS = &ms
+			d.Session.Status = domain.ExecutionCompleted
+			m.Details["s"] = d
+			m.Snapshot.Sessions[0] = d.Session
+			v.Sync()
+			for f := range 18 {
+				tt.Frame()
+				copy, ok := tt.Find("复制回复")
+				if !ok || copy.Y < r.Y-1 || copy.Y > r.Y+1 {
+					t.Fatalf("frame %d: caption %+v, copy %+v", f, r, copy)
+				}
+				if f == 0 && !reduced && green() != 1 {
+					t.Fatal("indicator disappeared before the receipt faded in")
+				}
+				if (reduced || f == 17) && green() != 0 {
+					t.Fatalf("frame %d: live dot after completion", f)
+				}
+			}
+		})
+	}
+}

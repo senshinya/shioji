@@ -3137,6 +3137,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			})
 		}
 
+		var completion conversationui.ReplyHandoff
 		snapMemo := n.NewMemoFunc(computeSnap, func(a, b transcriptSnapshot) bool { return false })
 
 		listItemsFn := func() []transcriptListItem {
@@ -3481,7 +3482,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 								motion.visualPhase = c.Now()
 							}
 						}
-						v.liveReplyFooter(th, func() (domain.Turn, string) {
+						v.liveReplyFooter(th, &completion, func() (domain.Turn, string) {
 							curSnap := snapMemo.Get()
 							if rIdx, ok := curSnap.rowByKey[rk]; ok && rIdx > 0 && rIdx-1 < len(curSnap.rows) {
 								curEntry := curSnap.rows[rIdx-1]
@@ -3516,7 +3517,19 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 					} else if entry.replyBefore != nil {
 						v.replyBeforeInputFooter(th, turns[entry.footer], entry.replyBefore)
 					} else if entry.footer != "" {
-						v.turnFooter(th, turns[entry.footer])
+						turn := turns[entry.footer]
+						if turn.Status == domain.ExecutionCompleted && !v.reduceMotion {
+							fade := completion.Crossfade(turn.ID, 0, 0, func(caption, elapsed string, dotAlpha float32) {
+								outgoingReplyStatus(th, caption, elapsed, dotAlpha)
+							})
+							n.Column().Style(style.Width(style.Fill), fade).Children(func() { v.turnFooter(th, turn) })
+						} else {
+							if turn.Status.Active() {
+								// A delegated indicator owns its own exit.
+								completion = conversationui.ReplyHandoff{}
+							}
+							v.turnFooter(th, turn)
+						}
 					} else if entry.toolTitle {
 						v.toolGroupTitle(th, entry, row)
 					} else if entry.toolStatus {
