@@ -381,7 +381,7 @@ func (s *mobileSendScroll) reveal(reveals *[]ui.ListReveal, frame ui.Element, li
 				list.ScrollToEnd(anim)
 			case s.workspace != "":
 				s.anchorFirstRow(list, offset+di)
-			case !s.queued || list.AtEnd():
+			case !s.queued || list.FollowingEnd():
 				// Automatic queue dispatch only follows an existing bottom reader.
 				list.ScrollToEnd(anim)
 			}

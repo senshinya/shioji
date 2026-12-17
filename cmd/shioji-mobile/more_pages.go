@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 	"shioji/internal/protocol"
@@ -884,7 +885,7 @@ func (a *mobileApp) openWork(parent *mygo.Window, sid string, work domain.WorkAc
 					current := currentWork()
 					items := mobileclient.WorkConversationItems(d, a.model.Details[sid].Requests)
 					conversation := current.Kind == "agent" && len(items) != 0
-					return conversation && !list.AtEnd() && !list.FollowingEnd()
+					return conversation && conversationui.ShowLatest(list.ScrollState(), list.FollowingEnd(), false)
 				}, func() {
 					ui.Dynamic(func() {
 						a.transcriptRev(sid).Get()

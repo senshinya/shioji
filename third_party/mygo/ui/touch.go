@@ -487,6 +487,11 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 				f.cancelPress()
 			}
 			t.target, t.axes = f.panTarget(t.x0, t.y0, axis)
+			if xe := e.ext[t.target]; xe != nil {
+				if g, ok := xe.virt.(followGesture); ok {
+					g.followDelta(0, false)
+				}
+			}
 			// From where it went down, past the slop: the content does
 			// not jump.
 			t.lx, t.ly = x, y
@@ -1054,6 +1059,11 @@ func (f *fingers) pan(target nodeID, axes panAxes, x, y, dx, dy float32, momentu
 		moved, hitEdge = f.panAxis(target, 0, dx, momentum)
 		if hitEdge {
 			edges |= panX
+		}
+	}
+	if dy != 0 {
+		if g, ok := e.x(target).virt.(followGesture); ok {
+			dy = g.followDelta(dy, false)
 		}
 	}
 	if dy != 0 {

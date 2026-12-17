@@ -735,7 +735,7 @@ func TestMobileResumeUpdatesTranscriptWithoutFading(t *testing.T) {
 	assertSteady(replaced)
 }
 
-func TestMobileReconnectHistoryRefreshKeepsVisibleTailPosition(t *testing.T) {
+func TestMobileReconnectHistoryRefreshFollowsNewTail(t *testing.T) {
 	const marker = "Last reply before suspension"
 	session := domain.Session{ID: "s1", ThreadID: "th1", Status: domain.ExecutionCompleted}
 	var items []domain.Item
@@ -763,7 +763,7 @@ func TestMobileReconnectHistoryRefreshKeepsVisibleTailPosition(t *testing.T) {
 		})
 	}, 390, 420)
 	tester.Advance(time.Second)
-	before, ok := tester.Find(marker)
+	_, ok := tester.Find(marker)
 	if !ok || !a.history[session.ID].FollowingEnd() {
 		t.Fatalf("expected to start at the cached tail: %v", tester.Texts())
 	}
@@ -790,20 +790,12 @@ func TestMobileReconnectHistoryRefreshKeepsVisibleTailPosition(t *testing.T) {
 	}
 	a.Sync()
 	tester.Frame()
-	for _, step := range []time.Duration{0, 16 * time.Millisecond, 80 * time.Millisecond, time.Second} {
-		tester.Advance(step)
-		got, ok := tester.Find(marker)
-		if !ok || math.Abs(float64(got.Y-before.Y)) > 1 {
-			t.Fatalf("reading position shifted on reconnect: before=%v after=%v rows=%v", before, got, tester.Texts())
-		}
+	tester.Advance(time.Second)
+	if list := a.history[session.ID]; !list.FollowingEnd() || !list.AtEnd() || !tester.HasText("Reply 24") {
+		t.Fatalf("reconnected follower did not reach appended history: %v", tester.Texts())
 	}
 	if tester.HasText("连接不可用") {
 		t.Fatal("old connection notice remained after recovery")
-	}
-	a.history[session.ID].ScrollToEnd()
-	tester.Frame()
-	if !tester.HasText("Reply 24") {
-		t.Fatalf("caught-up history is unreachable: %v", tester.Texts())
 	}
 }
 

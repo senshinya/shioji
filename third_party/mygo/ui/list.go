@@ -3,6 +3,7 @@ package ui
 import (
 	"math"
 	"slices"
+	"time"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/reactive"
@@ -799,6 +800,13 @@ func (l *ListElement[T, K]) FollowEnd() *ListElement[T, K] {
 	return l
 }
 
+// FollowEndThreshold buffers upward wheel and pan input while following.
+// The default of zero allows any displacement to interrupt following.
+func (l *ListElement[T, K]) FollowEndThreshold(dips float32) *ListElement[T, K] {
+	l.v.followThreshold = dips
+	return l
+}
+
 // FollowAnimation makes a list following its end (FollowEnd) glide to it
 // as rows are added or grow, as a says (Smooth, a spring or a curve),
 // rather than show it at once: what is added comes up from below, as chat
@@ -899,6 +907,41 @@ func (l *ListElement[T, K]) KeepRowWithinContent(row int, y float32) {
 		return
 	}
 	l.v.keepRowWithinContent(row, y)
+}
+
+type disclosureAnchor struct {
+	key     string
+	opening bool
+	settled bool
+}
+
+// KeepDisclosure keeps a disclosure heading visible during its transition.
+// A short reveal at the end returns to following. A long one waits for its
+// matching collapse. Scrolling or another positioning request cancels it.
+func (l *ListElement[T, K]) KeepDisclosure(key string, row int, y float32, opening bool, duration time.Duration) {
+	if !l.Valid() {
+		return
+	}
+	v := l.v
+	resume := v.isFollowingEnd() || !opening && v.anchored() && v.disclosure != nil && v.disclosure.key == key
+	v.keepRowWithinContent(row, y)
+	if !resume {
+		return
+	}
+	token := &disclosureAnchor{key: key, opening: opening}
+	v.disclosure = token
+	v.syncFollowingEndNow()
+	// Use the disclosure's own duration. Reduced-motion views can still
+	// animate the height over a shorter interval.
+	v.e.schedule(duration, func() {
+		if !l.Valid() || v.disclosure != token || !v.anchored() {
+			return
+		}
+		// Read the new end in layout, even for an instantaneous disclosure:
+		// the old frame can still show the end before the rows change.
+		token.settled = true
+		v.e.mark(v.id, dirtyWindow)
+	})
 }
 
 // KeepRowRevealWithinContent keeps row at y DIPs below the list's top and,

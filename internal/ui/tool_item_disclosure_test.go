@@ -66,11 +66,11 @@ func TestIndividualToolCollapseKeepsConversationWithinScrollRange(t *testing.T) 
 				clickTool()
 				collapsed := position()
 				saveNativeSkillImage(t, ui, name+"-collapsed.png")
-				ui.Scroll(n.Point{X: 1300, Y: 390}, 0, -6)
+				ui.Scroll(n.Point{X: 1300, Y: 390}, 0, -8)
 				after := position()
 				saveNativeSkillImage(t, ui, name+"-after-wheel.png")
-				if math.Abs(float64(collapsed-end)) > 1 || math.Abs(float64(after-collapsed-6)) > 1 {
-					t.Fatalf("collapsed output moved the reply outside the scroll range: end %.1f, collapsed %.1f, after scrolling up 6 DIP %.1f", end, collapsed, after)
+				if math.Abs(float64(collapsed-end)) > 1 || math.Abs(float64(after-collapsed-8)) > 1 {
+					t.Fatalf("collapsed output moved the reply outside the scroll range: end %.1f, collapsed %.1f, after scrolling up 8 DIP %.1f", end, collapsed, after)
 				}
 			})
 		}

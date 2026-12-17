@@ -1447,7 +1447,7 @@ func (v *View) sessionWorkDetail(t *n.Theme, kind string, p *workPanelUI, w doma
 			n.Show(func() bool {
 				following := listHandle.FollowingEnd()
 				u.following = following
-				return !following && !listHandle.AtEnd()
+				return conversationui.ShowLatest(listHandle.ScrollState(), following, false)
 			}, func() {
 				v.childReturnToLatest(t, w, u, n.Untrack(snapMemo.Get).liveWork, animation)
 			})

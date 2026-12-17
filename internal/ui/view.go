@@ -3830,7 +3830,7 @@ func (v *View) itemWithTitle(t *n.Theme, item domain.Item, titleInfo *conversati
 					return
 				}
 				if list := v.lists[v.Model.SessionID]; len(item.Parts)+len(item.Files) > 0 && list != nil && list.el != nil {
-					list.KeepRowWithinContent(listRow.Index(), heading.Bounds().Y-list.el.Bounds().Y)
+					list.el.KeepDisclosure(key, listRow.Index(), heading.Bounds().Y-list.el.Bounds().Y, !openSig.Peek(), 180*time.Millisecond)
 				}
 				v.Model.Collapsed[key] = !v.Model.Collapsed[key]
 				v.setDisclosureOpen(key, hasBody && !v.Model.Collapsed[key])

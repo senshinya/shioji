@@ -26,6 +26,15 @@ func StreamingReplyHeight(frame n.Element, live func() bool, build func()) *Cont
 	}, build)
 }
 
+// TranscriptFollowThreshold is the distance of a deliberate upward gesture in DIPs.
+const TranscriptFollowThreshold = 8
+
+// ShowLatest uses follow intent, not the distance from the last rendered row.
+// An older history window has more content beyond its local scroll range.
+func ShowLatest(scroll *n.ScrollState, following, newer bool) bool {
+	return newer || !following && scroll != nil && scroll.ContentMaxY() > .5
+}
+
 // TranscriptScrollable reports whether the transcript currently overflows its viewport.
 func TranscriptScrollable(scroll *n.ScrollState) bool {
 	if scroll == nil {

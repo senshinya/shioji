@@ -355,12 +355,8 @@ func (v *View) childToolGroupTitle(t *n.Theme, w domain.WorkActivity, u *workDet
 			to = 1
 		}
 		list := u.ensureList()
-		if !(row.liveGroup && list.FollowingEnd()) {
-			var listY float32
-			if list.el != nil {
-				listY = list.el.Bounds().Y
-			}
-			list.KeepRowWithinContent(listRow, button.Bounds().Y-listY)
+		if list.el != nil && !(row.liveGroup && list.FollowingEnd() && (opened || float32(row.count+2)*(20+toolTimelineGap) <= list.el.Bounds().H)) {
+			list.el.KeepDisclosure(row.group, listRow, button.Bounds().Y-list.el.Bounds().Y, !opened, toolDisclosureDuration)
 		}
 		v.animateChildToolGroup(u, row.group, to, c.Now())
 		v.Model.SetToolDisclosure(row.group, v.Model.ToolDisclosure(row.group).Toggle())

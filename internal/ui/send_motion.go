@@ -139,7 +139,7 @@ func (v *View) anchorSentMessage(state *transcriptList, rows []transcriptRow) {
 				// Start the measured end reveal at the previous reading position.
 				// The bubble uses the same curve as the room it is entering.
 				state.ScrollToEnd(scrollAnim)
-			} else if !sm.queued || state.AtEnd() {
+			} else if !sm.queued || state.FollowingEnd() {
 				// Automatic queue dispatch only follows an existing bottom reader.
 				if sm.origin != "" {
 					// Existing conversations settle at their measured end. Only a

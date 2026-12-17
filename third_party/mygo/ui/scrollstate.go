@@ -48,7 +48,7 @@ type rowPlacer interface {
 }
 
 // scrollPlace is where a container scrolls, as ScrollState reads it.
-type scrollPlace struct{ x, y, maxX, maxY float32 }
+type scrollPlace struct{ x, y, maxX, maxY, extraBottom float32 }
 
 // NewScrollState returns the state of a container scrolled to its start.
 func NewScrollState() *ScrollState {
@@ -70,6 +70,12 @@ func (s *ScrollState) MaxX() float32 { return s.place.Get().maxX }
 
 // MaxY returns as far as Y goes.
 func (s *ScrollState) MaxY() float32 { return s.place.Get().maxY }
+
+// ContentMaxY excludes temporary space reserved under a held list row.
+func (s *ScrollState) ContentMaxY() float32 {
+	p := s.place.Get()
+	return max(0, p.maxY-p.extraBottom)
+}
 
 // Scrolling reports whether a ScrollTo with an Animation is on its way.
 func (s *ScrollState) Scrolling() bool { return s.scrolling.Get() }
@@ -222,10 +228,14 @@ func (s *ScrollState) write(e *engine, id nodeID) {
 	} else {
 		s.row = rowPlace{}
 	}
+	var extraBottom float32
+	if v, ok := e.ext[id].virt.(interface{ readingSpace() float32 }); ok {
+		extraBottom = v.readingSpace()
+	}
 	m := e.ext[id].motion
 	moving := e.n(id).flags&flagMoving != 0 && m != nil && m.tracks[propScroll] != nil
 	reactive.Batch(func() {
-		s.place.Set(scrollPlace{x, y, maxX, maxY})
+		s.place.Set(scrollPlace{x, y, maxX, maxY, extraBottom})
 		s.scrolling.Set(moving)
 	})
 }

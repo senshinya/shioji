@@ -7,6 +7,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"shioji/internal/conversationui"
 )
 
 // mobileTranscriptItem is the stable keyed entry passed to data-driven ui.List
@@ -52,6 +53,7 @@ func (l *mobileTranscriptList) attach(el *ui.ListElement[mobileTranscriptItem, s
 	if l.reveals == nil {
 		l.reveals = ui.NewSignalFunc([]ui.ListReveal(nil), slices.Equal).OwnedWrite()
 	}
+	el.FollowEndThreshold(conversationui.TranscriptFollowThreshold)
 	el.TrackScroll(l.scroll)
 	el.EndOverlayRelease(l.endOverlayRelease)
 	el.Reveals(l.reveals)
@@ -146,6 +148,12 @@ func (l *mobileTranscriptList) Visible() (int, int) {
 
 func (l *mobileTranscriptList) KeepRow(row int, y float32) {
 	l.runOrQueue(func(el *ui.ListElement[mobileTranscriptItem, string]) { el.KeepRow(row, y) })
+}
+
+func (l *mobileTranscriptList) keepDisclosure(key string, row int, y float32, opening bool) {
+	l.runOrQueue(func(el *ui.ListElement[mobileTranscriptItem, string]) {
+		el.KeepDisclosure(key, row, y, opening, mobileToolDisclosureDuration)
+	})
 }
 
 func (l *mobileTranscriptList) KeepRowWithinContent(row int, y float32) {

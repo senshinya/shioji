@@ -186,7 +186,15 @@ func (a *mobileApp) workHistoryList(parent *mygo.Window, session domain.Session,
 			})
 		}
 	})
+	// This pane is rebuilt as the worker delivers entries. Preserve a manual
+	// reading position across mounts without disabling future end following.
+	following := ui.Untrack(list.FollowingEnd)
+	listEl.FollowEnd()
+	if !following {
+		listEl.HoldPlace()
+	}
 	list.attach(listEl)
+	timeline.applyPendingToolReveal(list, displayRows, first, startGap, false)
 	listEl.SkipAnchor(skipAnchor)
 	list.SetEndOverlay(dock)
 	list.SetReveals(toolReveals)

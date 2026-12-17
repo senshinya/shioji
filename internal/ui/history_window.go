@@ -245,6 +245,9 @@ func (v *View) requestHistory(q domain.HistoryQuery, replace bool) {
 	q.SessionID, q.ThreadID, q.Rounds = p.session, p.source, v.Model.Preferences.Normalized().HistoryPageRounds
 	q.Limit = 0
 	q.Generation = v.Model.Snapshot.Generation
+	// Refreshing the current page must preserve a manual reading position.
+	window := v.Model.Details[p.session].History
+	returnToLatest := window != nil && window.Newer && !window.Invalidated
 	findQuery, fromFind := v.findState().query, q.AroundID != "" && v.findState().placement == findAwaitingHistory
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
@@ -296,7 +299,7 @@ func (v *View) requestHistory(q domain.HistoryQuery, replace bool) {
 				if !fromFind {
 					v.historyTarget = q.AroundID
 				}
-			} else if state := v.lists[p.session]; state != nil && !pendingForkGlide {
+			} else if state := v.lists[p.session]; state != nil && !pendingForkGlide && (state.FollowingEnd() || returnToLatest) {
 				state.ScrollToEnd()
 				p.scrollEndPending = true
 			}

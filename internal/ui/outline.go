@@ -8,6 +8,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
@@ -505,25 +506,13 @@ func (v *View) returnToLatest(t *n.Theme, state *transcriptList, dock n.Element)
 	c := n.Current()
 	sig := v.signals()
 
-	scrollPoll := n.NewSignal(uint64(0))
-	if scroll := state.ScrollState(); scroll != nil {
-		// Re-check scroll position whenever transcript or scroll state changes.
-		n.Watch(func() float32 { return scroll.Y() }, func(_, _ float32) {
-			scrollPoll.Set(scrollPoll.Peek() + 1)
-		})
-		n.Watch(func() float32 { return scroll.MaxY() }, func(_, _ float32) {
-			scrollPoll.Set(scrollPoll.Peek() + 1)
-		})
-	}
-
 	shouldShow := func() bool {
-		scrollPoll.Get()
 		sig.activeSessionID.Get()
 		sig.composerRev.Get()
 		v.transcriptRev(v.Model.SessionID).Get()
 		window := v.Model.Details[v.Model.SessionID].History
 		newer := window != nil && window.Newer
-		if !newer && (state.AtEnd() || state.FollowingEnd()) || v.Model.HistoryEdits[v.Model.SessionID].ItemID != "" {
+		if !conversationui.ShowLatest(state.ScrollState(), state.FollowingEnd(), newer) {
 			v.splitRoot().returnToLatestVisible = false
 			return false
 		}

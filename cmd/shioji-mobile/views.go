@@ -39,7 +39,6 @@ type mobileTranscriptRuntime struct {
 	submission         mobileSubmissionProgress
 	firstSweepStart    time.Time
 	firstStatus        mobileProgressStatus
-	refreshPosition    transcriptRefreshPosition
 	steer              steerFooterHandoff
 	tail               replyTail
 	readVisit          [3]string
@@ -633,7 +632,6 @@ type mobileTranscriptSnap struct {
 	rowArrival          map[any]float32
 	foldedHandoffFooter int
 	foldedHandoffRem    float32
-	followEnd           bool
 	wasFollowingEnd     bool
 	animateArrivals     bool
 	canAnimate          bool
@@ -648,7 +646,6 @@ type mobileTranscriptSnap struct {
 	rowIndex            map[string]int
 	listBounds          func() ui.Rect
 	current             func() bool
-	latestShow          bool
 	latestCaption       string
 	latestStart         *time.Time
 	latestLive          bool
@@ -961,14 +958,8 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		// UIKit keeps a pushed page mounted while another view is in front.
 		winActive := c.WindowActive().Get()
 		front := parent == nil || parent != a.chat || winActive
-		refreshPosition := &rt.refreshPosition
-		// The catalog and refreshed page can arrive in the same frame. Remember
-		// the cached window during reconnect even if no invalidated frame is drawn.
 		reconnecting := !a.model.Connected || a.connectionPhase() == app.ConnectionSyncing
-		// Pause end following for the layout that installs a refreshed page with
-		// appended history. The list keeps its keyed reading anchor and can follow
-		// the end again once the reader scrolls to the new messages.
-		followEnd := !refreshPosition.preserve(c.Now(), detail, reconnecting, a.model.Snapshot.Sequence) && !newer
+		// Refreshing a window must not change the reader's follow intent.
 		wasFollowingEnd := state.FollowingEnd()
 		reading := a.model.HistoryReads[sid]
 		motionAllowed := !reopening && find == nil && !session.Archived && !session.ReadOnlyHistory() &&
@@ -1195,7 +1186,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		}
 		timeline.indicatorState.PrevOwner = currentOwner
 		pinnedFooter := func() bool {
-			return currentOwner.Kind == conversationui.IndicatorOwnerTurnFooter && followEnd && wasFollowingEnd &&
+			return currentOwner.Kind == conversationui.IndicatorOwnerTurnFooter && !newer && wasFollowingEnd &&
 				conversationui.TranscriptScrollable(state.ScrollState())
 		}
 		timeline.pinnedProse = timeline.handoff != nil && lastIsAssistant && pinnedFooter()
@@ -1698,7 +1689,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		// A live tail already animates its rows. A second glide can leave
 		// the indicator behind the dock when a burst remounts a reply or
 		// updates another tool before the previous one finishes opening.
-		if len(reveals) != 0 || (followEnd && canAnimate && currentOwner.Kind != conversationui.IndicatorOwnerNone) {
+		if len(reveals) != 0 || (!newer && canAnimate && currentOwner.Kind != conversationui.IndicatorOwnerNone) {
 			followAnim = nil
 		}
 		if historyVisual != nil {
@@ -1987,8 +1978,6 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		}
 		state.SetRowKey(rowKeyAt)
 
-		latestShow := interactive && find == nil && (newer || !state.AtEnd() && !wasFollowingEnd) &&
-			a.model.HistoryEdits[sid].ItemID == "" && historyVisual == nil
 		latestCaption := workCaption
 		if !workLive {
 			latestCaption = "最新消息"
@@ -2039,7 +2028,6 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			rowArrival:          rowArrival,
 			foldedHandoffFooter: foldedHandoffFooter,
 			foldedHandoffRem:    foldedHandoffRemaining,
-			followEnd:           followEnd,
 			wasFollowingEnd:     wasFollowingEnd,
 			animateArrivals:     animateArrivals,
 			canAnimate:          canAnimate,
@@ -2054,7 +2042,6 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			rowIndex:            rowIndex,
 			listBounds:          listBounds,
 			current:             current,
-			latestShow:          latestShow,
 			latestCaption:       latestCaption,
 			latestStart:         workStart,
 			latestLive:          workLive,
@@ -2907,13 +2894,11 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 						})
 					})
 				})
-				state.attach(listEl)
-				if initSnap.followEnd {
-					listEl.FollowEnd()
-					if !initSnap.wasFollowingEnd {
-						listEl.HoldPlace()
-					}
+				listEl.FollowEnd()
+				if initSnap.newer || !initSnap.wasFollowingEnd {
+					listEl.HoldPlace()
 				}
+				state.attach(listEl)
 				state.SetEndOverlay(dock)
 				list := listEl.Key(viewKey).Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0), style.Padding(initSnap.startGap, 0, initSnap.endGap))
 				list.DrawOver(func(_ *ui.Painter, r ui.Rect) {
@@ -2924,7 +2909,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 						snap.timeline.viewport = r
 					}
 				})
-				prevFollowEnd := initSnap.followEnd
+				wasNewer := initSnap.newer
 				// The mounted list owns the read. Effect reruns on scroll and
 				// pending-state updates must keep the direction and request.
 				ui.OnCleanup(prefetch.stop)
@@ -2933,10 +2918,10 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 					if snap.mode != mobileTranscriptReady {
 						return
 					}
-					if prevFollowEnd && !snap.followEnd {
+					if !wasNewer && snap.newer {
 						listEl.HoldPlace()
 					}
-					prevFollowEnd = snap.followEnd
+					wasNewer = snap.newer
 					listEl.SkipAnchor(snap.skipAnchor)
 					a.prefetchTranscript(list, state, prefetch, parent, snap.detail, snap.current, parent != nil && preview == nil && historyActions && find == nil && !snap.reveal)
 				})
@@ -2950,7 +2935,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 	return func() {
 		ui.Show(func() bool {
 			snap := snapMemo.Get()
-			return snap.mode == mobileTranscriptReady && snap.latestShow
+			return snap.mode == mobileTranscriptReady && conversationui.ShowLatest(state.ScrollState(), state.FollowingEnd(), snap.newer)
 		}, func() {
 			snap := snapMemo.Peek()
 			a.transcriptLatestReactive(

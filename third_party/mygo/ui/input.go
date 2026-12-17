@@ -1614,6 +1614,12 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 	for id := hit; id != 0; id = e.n(id).parent {
 		if x := e.ext[id]; x != nil && x.onScroll != nil && x.virt != nil {
 			// A list, which scrolls its rows itself.
+			if g, ok := x.virt.(followGesture); ok && hdy != 0 {
+				hdy = g.followDelta(hdy, true)
+				if hdy == 0 && hdx == 0 {
+					return true, false
+				}
+			}
 			if x.snap != nil && !precise && e.snap.notch(id, 0, hdy) {
 				// One that snaps, to the next place it rests at.
 				return true, false

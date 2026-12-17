@@ -1670,7 +1670,7 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 		})
 	})
 	button.OnClick(func() {
-		v.toggleToolGroup(row.group, index, button, live)
+		v.toggleToolGroup(row.group, index, button, live, row.count)
 	})
 }
 
@@ -1981,7 +1981,7 @@ func (v *View) toolRevealBudget(list *transcriptList, heading n.Rect, clampedRev
 	return min(bounds.H, max(120, room))
 }
 
-func (v *View) toggleToolGroup(key string, index int, button n.Element, live bool) {
+func (v *View) toggleToolGroup(key string, index int, button n.Element, live bool, count int) {
 	c := n.Current()
 	if v.toolArrivals != nil {
 		delete(v.toolArrivals.footerHandoffs, key)
@@ -1998,22 +1998,21 @@ func (v *View) toggleToolGroup(key string, index int, button n.Element, live boo
 	var fromEnd, scrolling bool
 	var clampedReveal bool
 	var headingY float32
-	if list := v.lists[v.Model.SessionID]; list != nil {
-		if live && list.FollowingEnd() {
+	if list := v.lists[v.Model.SessionID]; list != nil && list.el != nil {
+		// Only short live groups fit with both the heading and status visible.
+		budget = v.toolRevealBudget(list, n.Rect{}, false)
+		if live && list.FollowingEnd() && (!opening || float32(count+2)*(20+toolTimelineGap) <= budget) {
 			// Live running groups keep bottom-follow active while expanding or
 			// collapsing, keeping the reader pinned to live output above the composer.
 			// Use FromEnd only when the transcript already overflows so short
 			// conversations expand naturally downward from the stationary heading.
-			budget = v.toolRevealBudget(list, n.Rect{}, false)
 			fromEnd = conversationui.TranscriptScrollable(list.ScrollState())
 		} else {
-			if list.el != nil {
-				headingY = button.Bounds().Y - list.el.Bounds().Y
-			}
+			headingY = button.Bounds().Y - list.el.Bounds().Y
 			// Hold the clicked heading steady on the click frame (and strictly
 			// on collapse). When opening, applyPendingToolReveal upgrades this
 			// anchor to a clamped reveal once the child rows enter layout.
-			list.KeepRowWithinContent(index, headingY)
+			list.el.KeepDisclosure(key, index, headingY, opening, baseDuration)
 			scrolling = conversationui.TranscriptScrollable(list.ScrollState())
 			clampedReveal = opening
 			budget = v.toolRevealBudget(list, button.Bounds(), clampedReveal)

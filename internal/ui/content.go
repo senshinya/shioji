@@ -255,7 +255,7 @@ func (v *View) activityItemWithTitle(t *n.Theme, item domain.Item, titleInfo *co
 		sid := v.Model.SessionID
 		button.OnClick(func() {
 			if list := v.lists[sid]; list != nil && list.el != nil && anchor {
-				list.KeepRowWithinContent(listRow.Index(), button.Bounds().Y-list.el.Bounds().Y)
+				list.el.KeepDisclosure(key, listRow.Index(), button.Bounds().Y-list.el.Bounds().Y, !openSig.Peek(), 180*time.Millisecond)
 			}
 			v.Model.Collapsed[key] = !v.activityCollapsed(key)
 			v.setDisclosureOpen(key, !v.activityCollapsed(key))
@@ -810,7 +810,7 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 		sid := v.Model.SessionID
 		button.OnClick(func() {
 			if list := v.lists[sid]; list != nil && list.el != nil && anchor {
-				list.KeepRowWithinContent(listRow.Index(), button.Bounds().Y-list.el.Bounds().Y)
+				list.el.KeepDisclosure(key, listRow.Index(), button.Bounds().Y-list.el.Bounds().Y, !openSig.Peek(), 180*time.Millisecond)
 			}
 			if streaming {
 				entry.collapsedByUser = !entry.collapsedByUser

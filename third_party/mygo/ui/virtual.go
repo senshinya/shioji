@@ -210,6 +210,9 @@ type virtual[T any, K comparable] struct {
 	// frame laid out.
 	follow, following, userMoved bool
 	followPaused                 bool
+	followThreshold, followPull  float32
+	followPullAt                 time.Time
+	disclosure                   *disclosureAnchor
 	gliding, atEndDue            bool
 	glide                        *Animation
 	followLag                    track
@@ -343,7 +346,8 @@ func (v *virtual[T, K]) beginAnchor() {
 	}
 }
 func (v *virtual[T, K]) isFollowingEnd() bool {
-	return v.follow && (!v.laid || v.following || v.sentAnchor() || v.endAnchor())
+	return v.follow && (!v.laid || v.following || v.sentAnchor() || v.endAnchor() ||
+		v.disclosure != nil && v.anchored() && v.atEnd)
 }
 func (v *virtual[T, K]) syncFollowingEndNow() {
 	if v.followingEndSig != nil {
@@ -445,6 +449,8 @@ func (v *virtual[T, K]) naturalTotal() float64 {
 func (v *virtual[T, K]) total() float64 {
 	return v.naturalTotal() + float64(v.endOverlayH) + v.extraBottom
 }
+
+func (v *virtual[T, K]) readingSpace() float32 { return float32(v.extraBottom) }
 
 // top returns where row i starts in the content (accounting for reveals).
 func (v *virtual[T, K]) top(i int) float64 {
@@ -548,6 +554,38 @@ func (v *virtual[T, K]) syncBeforeScroll() {
 	}
 }
 
+// A wheel has no portable gesture boundary. Touch pans supply an explicit
+// start. Count input once, before wheel interpolation and elastic overscroll.
+type followGesture interface {
+	followDelta(dy float32, wheel bool) float32
+}
+
+func (v *virtual[T, K]) followDelta(dy float32, wheel bool) float32 {
+	if v.followThreshold <= 0 {
+		return dy
+	}
+	now := v.e.clock()
+	if wheel && now.Sub(v.followPullAt) > 170*time.Millisecond {
+		v.followPull = 0
+	}
+	if dy >= 0 || v.userMoved || !v.isFollowingEnd() {
+		v.followPull = 0
+		return dy
+	}
+	// Reading space under a newly sent row isn't scrollable history.
+	if v.total()-v.extraBottom <= float64(v.h)+.5 || v.top(v.anchor)+v.off <= 0 {
+		v.followPull = 0
+		return 0
+	}
+	v.followPullAt = now
+	v.followPull += dy
+	if -v.followPull < v.followThreshold {
+		return 0
+	}
+	dy, v.followPull = v.followPull, 0
+	return dy
+}
+
 // scrollBy moves the view by dy, as far as the content goes as known.
 func (v *virtual[T, K]) scrollBy(dy float64) bool {
 	if dy != 0 && v.anchorMode == listAnchorEnd && !v.pinWithinContent {
@@ -610,6 +648,7 @@ func (v *virtual[T, K]) scrollBy(dy float64) bool {
 		return false
 	}
 	if v.anchored() {
+		v.disclosure = nil
 		if v.sentAnchor() {
 			v.followPaused = true
 		}
@@ -862,6 +901,8 @@ func (v *virtual[T, K]) show(i int, align style.Alignment) {
 }
 
 func (v *virtual[T, K]) keepRow(row int, y float32) {
+	v.disclosure = nil
+	v.followPull = 0
 	v.anchorMode = listAnchorFixed
 	v.pinRow, v.pinY = row, float64(y)
 	v.pinKeyed = false
@@ -887,7 +928,11 @@ func (v *virtual[T, K]) keepRowWithinContent(row int, y float32) {
 }
 
 func (v *virtual[T, K]) keepRowRevealWithinContent(row int, y float32, first, end int, topInset, bottomInset float32, anim Animation) {
+	// The reveal replaces the temporary click anchor for the same heading.
+	disclosure := v.disclosure
 	v.keepRowWithinContent(row, y)
+	v.disclosure = disclosure
+	v.syncFollowingEndNow()
 	if first >= end {
 		return
 	}
@@ -932,6 +977,8 @@ func (v *virtual[T, K]) releaseRow() {
 }
 
 func (v *virtual[T, K]) scrollToEnd(anim []Animation) {
+	v.followPull = 0
+	v.disclosure = nil
 	if len(anim) > 0 {
 		v.keepRow(max(0, v.n-1), 0)
 		v.pinKeyed = false
@@ -2089,6 +2136,21 @@ func (v *virtual[T, K]) layout(full bool) {
 	v.wroteY = max(0, v.top(v.anchor)+v.off-lead)
 	v.content = v.total()
 	v.laid = true
+	if d := v.disclosure; d != nil && d.settled && v.anchored() {
+		if v.atEnd {
+			v.anchorMode = listAnchorNone
+			v.disclosure = nil
+		} else if !d.opening {
+			// Output arrived while the disclosure was open. Finish the collapse
+			// in place before gliding to the newly measured tail.
+			d.settled = false
+			e.beforeLayout = append(e.beforeLayout, func() {
+				if v.disclosure == d && v.anchored() {
+					v.scrollToEnd([]Animation{Smooth})
+				}
+			})
+		}
+	}
 	if v.follow && (v.userMoved || !v.followLagActive()) {
 		// Scrolled away from the end, it stops following it; back to it,
 		// it follows again.

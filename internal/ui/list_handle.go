@@ -3,6 +3,7 @@ package ui
 import (
 	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/conversationui"
 )
 
 // transcriptListItem is the stable keyed entry passed to data-driven ui.List
@@ -77,6 +78,7 @@ func (l *transcriptList) attach(el *n.ListElement[transcriptListItem, string]) {
 	if l.reveals == nil {
 		l.reveals = &transcriptReveals{}
 	}
+	el.FollowEndThreshold(conversationui.TranscriptFollowThreshold)
 	el.TrackScroll(l.scroll)
 	el.EndOverlayRelease(l.endOverlayRelease)
 	el.Reveals(l.reveals.Peek())

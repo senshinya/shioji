@@ -11,7 +11,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"shioji/internal/app"
 	"shioji/internal/domain"
 )
 
@@ -110,30 +109,6 @@ func TestMobileMarkdownStreamingIsIndependentOfEndFollowing(t *testing.T) {
 			}
 		})
 	}
-}
-
-func cachedMobileTranscript(t *testing.T) (*mobileApp, *ui.Tester, domain.SessionDetail) {
-	t.Helper()
-	m := app.NewModel()
-	session := domain.Session{ID: "cached", WorkspaceID: "work", ThreadID: "thread", Status: domain.ExecutionCompleted}
-	m.Snapshot = domain.Snapshot{DeviceID: "device", Sessions: []domain.Session{session,
-		{ID: "other", WorkspaceID: "work", ThreadID: "other-thread"}}}
-	m.SessionID = session.ID
-	cached := domain.SessionDetail{Session: session, Sequence: 40, History: &domain.HistoryWindow{First: 1, Last: 40}}
-	for i := 1; i <= 40; i++ {
-		cached.Items = append(cached.Items, domain.Item{ID: fmt.Sprint("cached-", i), Order: int64(i),
-			Kind: "assistant", Text: fmt.Sprintf("缓存消息 %02d", i)})
-	}
-	m.Details[session.ID] = cached
-	// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
-	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*mobileTranscriptList)}
-	tester := ui.NewTester(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			session := a.session()
-			a.renderTranscript(nil, session, m.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
-		})
-	}, 393, 700)
-	return a, tester, cached
 }
 
 func TestMobileReopenPositionsCompletedCachedSessionAtLatest(t *testing.T) {

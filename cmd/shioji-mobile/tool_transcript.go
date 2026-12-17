@@ -1825,10 +1825,10 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 		var clampedReveal bool
 		var headingY float32
 		if list != nil {
-			if live && list.FollowingEnd() {
+			budget = mobileToolRevealBudget(list, dock, ui.Rect{}, false, startInset)
+			if live && list.FollowingEnd() && (!opening || float32(group.Count+2)*(lineHeight+mobileToolRowGap) <= budget) {
 				// Live running groups keep bottom-follow active while expanding or
 				// collapsing, keeping the reader pinned to live output above the composer.
-				budget = mobileToolRevealBudget(list, dock, ui.Rect{}, false, startInset)
 				fromEnd = conversationui.TranscriptScrollable(list.ScrollState())
 			} else {
 				headingBounds := button.Bounds()
@@ -1836,7 +1836,7 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 				// Hold the clicked heading steady on the tap frame (and strictly
 				// on collapse). When opening, applyPendingToolReveal upgrades this
 				// anchor to a clamped reveal once the child rows enter layout.
-				list.KeepRowWithinContent(rowIndex, headingY)
+				list.keepDisclosure(group.Key, rowIndex, headingY, opening)
 				clampedReveal = opening
 				budget = mobileToolRevealBudget(list, dock, headingBounds, clampedReveal, startInset)
 			}
@@ -2213,9 +2213,6 @@ func (a *mobileApp) toolGroupItem(parent *mygo.Window, session domain.Session, t
 				}
 			})
 		}
-		keepItemPosition := func() {
-			list.KeepRowWithinContent(rowIndex, call.Bounds().Y-mobileTranscriptListBounds(list).Y-topPad)
-		}
 		call.Children(func() {
 			if domain.ReasoningSummary(tool) {
 				fresh := freshReasoning != nil && freshReasoning(tool.ID)
@@ -2231,7 +2228,9 @@ func (a *mobileApp) toolGroupItem(parent *mygo.Window, session domain.Session, t
 				body = new(bool)
 				timeline.bodies[tool.ID] = body
 			}
-			a.toolItemWithTitle(parent, session, tool, d.titleInfo, body, mark, true, list, keepItemPosition)
+			a.toolItemWithTitle(parent, session, tool, d.titleInfo, body, mark, true, list, func() {
+				list.keepDisclosure(tool.ID, rowIndex, call.Bounds().Y-mobileTranscriptListBounds(list).Y-topPad, !*body)
+			})
 		})
 	})
 }
