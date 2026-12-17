@@ -215,6 +215,7 @@ func (a *mobileApp) beginTranscriptHistory(sid string, detail domain.SessionDeta
 	epoch := m.ConnectionEpoch
 	latest := query.Before == 0 && query.After == 0 && query.AroundID == ""
 	read := m.BeginHistoryRead(sid)
+	read.ReturningToLatest = latest && detail.History != nil && detail.History.Newer
 	ctx := context.Background()
 	cleanup := func() {}
 	abort := func() {}
@@ -251,7 +252,7 @@ func (a *mobileApp) beginTranscriptHistory(sid string, detail domain.SessionDeta
 				err = errTranscriptItemHidden
 			} else {
 				err = m.MergeHistoryPage(page, read, latest || query.AroundID != "", query)
-				if err == nil && latest && detail.History != nil && detail.History.Newer && a.history[sid] != nil {
+				if err == nil && read.ReturningToLatest && a.history[sid] != nil {
 					a.history[sid].ScrollToEnd()
 				}
 			}

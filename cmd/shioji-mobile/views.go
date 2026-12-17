@@ -2935,6 +2935,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 	return func() {
 		ui.Show(func() bool {
 			snap := snapMemo.Get()
+			if read := a.model.HistoryReads[sid]; read != nil && read.Pending && read.ReturningToLatest {
+				return false
+			}
 			return snap.mode == mobileTranscriptReady && conversationui.ShowLatest(state.ScrollState(), state.FollowingEnd(), snap.newer)
 		}, func() {
 			snap := snapMemo.Peek()

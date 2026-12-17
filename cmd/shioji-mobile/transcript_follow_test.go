@@ -30,7 +30,9 @@ func cachedMobileTranscript(t *testing.T) (*mobileApp, *ui.Tester, domain.Sessio
 	tester := ui.NewTester(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			session := a.session()
-			a.renderTranscript(nil, session, m.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			dock := ui.Row().Style(s.Position(s.Absolute), s.Bottom(0), s.Width(s.Fill), s.Height(40))
+			latest := a.renderTranscript(nil, session, m.Details[session.ID], true, nil, nil, nil, dock, firstSubmissionView{})
+			latest()
 		})
 	}, 393, 700)
 	return a, tester, cached
@@ -119,5 +121,35 @@ func TestMobileHistoryFollowIntent(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMobileLatestButtonWhileReturningToMissingPage(t *testing.T) {
+	a, tt, d := cachedMobileTranscript(t)
+	defer tt.Close()
+	sid := d.Session.ID
+	a.model.Connected = true
+	a.controller = app.NewController("")
+	d.History.Newer = true
+	a.model.Details[sid] = d
+	a.Sync()
+	tt.Advance(time.Second)
+	if err := tt.Click("回到最新消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	read := a.model.HistoryReads[sid]
+	if read == nil || !read.Pending || !read.ReturningToLatest {
+		t.Fatal("latest page was not requested")
+	}
+	if tt.HasText("回到最新消息") {
+		t.Fatal("latest button stayed visible while returning")
+	}
+	read.Pending = false
+	read.Error = "offline"
+	a.Sync()
+	tt.Advance(time.Second)
+	if !tt.HasText("回到最新消息") {
+		t.Fatal("latest button did not return after a failed read")
 	}
 }

@@ -2458,6 +2458,10 @@ func (a *mobileApp) transcriptLatestReactive(dock ui.Element, sid string, detail
 		panel.Style(style.ZIndex(2), mobileLiftFadeStyle(160*time.Millisecond, 6))
 		button := mobileButton("回到最新消息", func() {
 			prefetch.stop()
+			if current, ok := a.model.Details[sid]; ok && list == a.history[sid] {
+				detail = current
+				load = detail.History != nil && detail.History.Newer
+			}
 			if load {
 				a.readTranscriptHistory(sid, detail, domain.HistoryQuery{})
 			} else if ui.Untrack(c.Preferences).ReduceMotion {

@@ -168,6 +168,10 @@ func TestPagedHistoryOutlineJumpsDirectlyAndReturnsToLatest(t *testing.T) {
 	if e := ui.Click("回到最新"); e != nil {
 		t.Fatal(e)
 	}
+	ui.Frame()
+	if v.returnToLatestVisible {
+		t.Fatal("latest button stayed active while loading the requested tail")
+	}
 	j = historyJob(t, v, "session.history")
 	q = j.Input.(domain.HistoryQuery)
 	if q.AroundID != "" || q.Before != 0 || q.After != 0 {

@@ -247,7 +247,7 @@ func (v *View) requestHistory(q domain.HistoryQuery, replace bool) {
 	q.Generation = v.Model.Snapshot.Generation
 	// Refreshing the current page must preserve a manual reading position.
 	window := v.Model.Details[p.session].History
-	returnToLatest := window != nil && window.Newer && !window.Invalidated
+	returnToLatest := replace && q.AroundID == "" && window != nil && window.Newer && !window.Invalidated
 	findQuery, fromFind := v.findState().query, q.AroundID != "" && v.findState().placement == findAwaitingHistory
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
@@ -255,6 +255,7 @@ func (v *View) requestHistory(q domain.HistoryQuery, replace bool) {
 	p.readNewer = q.After > 0
 	p.direction = 0
 	r := v.Model.BeginHistoryRead(p.session)
+	r.ReturningToLatest = returnToLatest
 	p.read = r
 	finish := func() {
 		cancel()

@@ -16,11 +16,13 @@ import (
 // Events observed during a page read bridge its snapshot to the current UI.
 // The buffer lives only for the outstanding read, never in persisted state.
 type HistoryRead struct {
-	Pending  bool
-	Error    string
-	Events   []domain.Event
-	items    map[string]int
-	Overflow bool
+	// ReturningToLatest records the destination while the latest page is in flight.
+	ReturningToLatest bool
+	Pending           bool
+	Error             string
+	Events            []domain.Event
+	items             map[string]int
+	Overflow          bool
 }
 
 func historyReadMethod(method string) bool {

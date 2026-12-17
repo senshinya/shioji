@@ -512,7 +512,8 @@ func (v *View) returnToLatest(t *n.Theme, state *transcriptList, dock n.Element)
 		v.transcriptRev(v.Model.SessionID).Get()
 		window := v.Model.Details[v.Model.SessionID].History
 		newer := window != nil && window.Newer
-		if !conversationui.ShowLatest(state.ScrollState(), state.FollowingEnd(), newer) {
+		read := v.Model.HistoryReads[v.Model.SessionID]
+		if read != nil && read.Pending && read.ReturningToLatest || !conversationui.ShowLatest(state.ScrollState(), state.FollowingEnd(), newer) {
 			v.splitRoot().returnToLatestVisible = false
 			return false
 		}
