@@ -36,10 +36,6 @@ func (a *mobileApp) drawTranscriptMarkdown(parent *mygo.Window, source domain.Se
 		DecorateRange: func() *markdown.RangeDecoration {
 			return mark
 		},
-		TableExportCSV: func(csvText string) {
-			c.WriteClipboard(csvText)
-			c.AddToast(ui.Toast{ID: "csv-export", Title: "已复制 CSV 表格数据", Timeout: 1600 * time.Millisecond})
-		},
 		Theme: mobileMarkdownTheme(markdown.Theme{
 			FontSize:     size * ui.Untrack(c.Preferences).TextScale,
 			CodeFont:     a.codeFont(),

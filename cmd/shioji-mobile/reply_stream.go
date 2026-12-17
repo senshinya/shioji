@@ -739,7 +739,6 @@ func cloneMobileMarkdownOptions(src *markdown.Options) markdown.Options {
 		CodeBlock:          src.CodeBlock,
 		Code:               src.Code,
 		WrapCode:           src.WrapCode,
-		TableExportCSV:     src.TableExportCSV,
 		Math:               src.Math,
 		InlineMath:         src.InlineMath,
 		HTML:               src.HTML,

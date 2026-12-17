@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -696,7 +694,6 @@ func (v *View) View() {
 		v.reduceMotion = next.reduce || prefs.ReduceMotion
 		v.applyAppearance(prefs)
 		v.md.Theme = replyTheme(prefs)
-		v.md.TableExportCSV = v.exportMarkdownTableCSV
 		v.bindMarkdownLinks(&v.md)
 	})
 
@@ -1277,26 +1274,6 @@ func ghost(label string, radius ...float32) n.Element {
 		style.BorderColor(style.Transparent),
 		style.Height(28),
 	)
-}
-
-func (v *View) exportMarkdownTableCSV(csv string) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		v.reportFeedback(app.Feedback{ID: "export-csv", Title: "无法确定下载目录", Kind: app.FeedbackFailure, AutoDismiss: true})
-		v.Sync()
-		return
-	}
-	dir := filepath.Join(home, "Downloads")
-	_ = os.MkdirAll(dir, 0o755)
-	name := "shioji-table-" + time.Now().Format("20060102-150405") + ".csv"
-	target := filepath.Join(dir, name)
-	if err := os.WriteFile(target, []byte(csv), 0o644); err != nil {
-		v.reportFeedback(app.Feedback{ID: "export-csv", Title: "导出 CSV 失败", Body: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
-		v.Sync()
-		return
-	}
-	v.reportFeedback(app.Feedback{ID: "export-csv", Title: "已导出 " + name, Body: target, Kind: app.FeedbackInformation})
-	v.Sync()
 }
 
 func (v *View) toolbar(t *n.Theme, switchPane func() bool) {

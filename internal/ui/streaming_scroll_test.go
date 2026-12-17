@@ -302,7 +302,7 @@ func TestStreamingTableCloseKeepsTranscriptAtSameOffset(t *testing.T) {
 			t.Fatalf("closing the table moved the transcript from %.2f to %.2f", before, y)
 		}
 	}
-	if !ui.HasText("导出 CSV") {
-		t.Fatal("expected table actions after the blank line")
+	if !ui.HasText("MBP") || ui.HasText("复制表格") || ui.HasText("导出 CSV") {
+		t.Fatal("expected table without a toolbar after the blank line")
 	}
 }

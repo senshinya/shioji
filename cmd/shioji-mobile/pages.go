@@ -983,7 +983,7 @@ func (a *mobileApp) seedPreviewBatch2() {
 	tFailed := now.Add(-1 * time.Hour)
 	tYesterday := now.Add(-26 * time.Hour)
 	m.Snapshot.Sessions = []domain.Session{
-		{ID: "b2-chat", WorkspaceID: "shioji", Title: "多设备延迟与表格导出", GitBranch: "desktop-native-mygo", Status: domain.ExecutionCompleted, HarnessID: "claude"},
+		{ID: "b2-chat", WorkspaceID: "shioji", Title: "多设备连接延迟", GitBranch: "desktop-native-mygo", Status: domain.ExecutionCompleted, HarnessID: "claude"},
 		{ID: "b2-work-claude", WorkspaceID: "shioji", Title: "MyGo 列表虚拟化回归", GitBranch: "perf/virtual-list", Status: domain.ExecutionRunning, HarnessID: "claude"},
 		{ID: "b2-work-codex", WorkspaceID: "shioji", Title: "Codex app-server 升级", GitBranch: "chore/codex", Status: domain.ExecutionRunning, HarnessID: "codex"},
 		{ID: "b2-needs-ds", WorkspaceID: "shioji", Title: "DeepSeek 成本压测", GitBranch: "feat/deepseek", Status: domain.ExecutionRunning, HarnessID: "deepseek"},

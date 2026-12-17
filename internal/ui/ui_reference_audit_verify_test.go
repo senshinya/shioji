@@ -224,7 +224,7 @@ func TestUIReferenceAuditFeaturesAndVerifyScreenshots(t *testing.T) {
 
 	// 1. Dark & Light full workspace: flush left sidebar, 4 native-colored harnesses,
 	//    pinned Needs/Working + N more, borderless top bar, single branch picker,
-	//    inline 97k context meter, icon-only Markdown table/code buttons, and collapsed floating capsule rail.
+	//    inline 97k context meter, Markdown tables without a toolbar, icon-only code buttons, and collapsed floating capsule rail.
 	for _, dark := range []bool{true, false} {
 		m, v := buildReferenceAuditFixture(now)
 		if dark {
@@ -249,8 +249,8 @@ func TestUIReferenceAuditFeaturesAndVerifyScreenshots(t *testing.T) {
 		if !tester.HasText("展开其余 2 项") {
 			t.Fatalf("dark=%v: expected Needs You >3 N more fold button", dark)
 		}
-		if !tester.HasText("复制表格") || !tester.HasText("导出 CSV") {
-			t.Fatalf("dark=%v: expected icon-only Markdown table actions", dark)
+		if !tester.HasText("端到端 RTT") || tester.HasText("复制表格") || tester.HasText("导出 CSV") {
+			t.Fatalf("dark=%v: expected Markdown table without a toolbar", dark)
 		}
 		// Verify descending last-active order inside 进行中 (00:48 above 02:27) and 今天 (open completed above failed).
 		assertAbove := func(higher, lower string) {

@@ -7,7 +7,6 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
 func findAccessNode(tt *ui.Tester, role ui.AccessRole, label string) (platform.AccessNode, bool) {
@@ -27,216 +26,57 @@ func findAccessNode(tt *ui.Tester, role ui.AccessRole, label string) (platform.A
 	return platform.AccessNode{}, false
 }
 
-func TestTableActionsAlignToTableTopRightUnclipped(t *testing.T) {
-	t.Run("narrow table", func(t *testing.T) {
-		src := "如果生态目标确实是优质，到期后还有这几种情况会卡住：\n\n" +
-			"| 情况 | 到期后的结果 |\n" +
-			"| --- | --- |\n" +
-			"| 异动审批中 | 保留原截止时间，扫描跳过。审批撤回或终止后，继续处理。 |\n"
+func TestTableParagraphSpacing(t *testing.T) {
+	const before, after = "表格前的正文。", "表格后的正文。"
+	const src = before + "\n\n| 设备 | 连接 |\n| --- | --- |\n| MBP | SSH |\n\n" + after
+	for _, width := range []int{96, 600} {
+		tt := ui.NewTester(func() {
+			View(src, &Options{Theme: &Theme{FontSize: 14, BlockSpacing: 8.0 / 14}})
+		}, float32(width), 400)
+		tt.Frame()
+		top, ok1 := tt.Find(before)
+		bottom, ok2 := tt.Find(after)
+		table, ok3 := findAccessNode(tt, ui.RoleTable, "")
+		if !ok1 || !ok2 || !ok3 {
+			t.Fatalf("missing prose or table at width %d: %v", width, tt.Texts())
+		}
+		above := table.Bounds.Y - float64(top.Y+top.H)
+		below := float64(bottom.Y) - (table.Bounds.Y + table.Bounds.H)
+		if math.Abs(above-8) > 0.5 || math.Abs(below-8) > 0.5 {
+			t.Errorf("width %d: gaps above and below table = %.2f, %.2f, want 8 DIP each", width, above, below)
+		}
+		if tt.HasText("复制表格") || tt.HasText("导出 CSV") {
+			t.Error("unexpected table toolbar")
+		}
+		assertCleanReactive(t, tt)
+		tt.Close()
+	}
+}
 
-		var content ui.Element
-		tester := ui.NewTester(func() {
-			ui.Column().Style(style.Width(style.Percent(100)), style.Padding(0, 18), style.Align(style.Center)).Children(func() {
-				content = ui.Column().Style(style.Width(style.Percent(100)), style.MinWidth(0), style.MaxWidth(768), style.Overflow(style.Clip))
-				content.Children(func() {
-					View(src, nil)
-				})
-			})
-		}, 900, 500)
-		defer tester.Close()
-		tester.Frame()
-		contentRect := content.Bounds()
-
-		tableInfo, ok := findAccessNode(tester, ui.RoleTable, "")
-		if !ok {
-			t.Fatal("expected table accessibility node")
-		}
-		copyInfo, ok := findAccessNode(tester, 0, "复制表格")
-		if !ok {
-			t.Fatal("expected copy table button")
-		}
-		exportInfo, ok := findAccessNode(tester, 0, "导出 CSV")
-		if !ok {
-			t.Fatal("expected export CSV button")
-		}
-
-		tableRight := tableInfo.Bounds.X + tableInfo.Bounds.W
-		exportRight := exportInfo.Bounds.X + exportInfo.Bounds.W
-		contentRight := float64(contentRect.X + contentRect.W)
-
-		if tableRight >= contentRight-40 {
-			t.Fatalf("expected narrow table (< content width): tableRight=%.1f contentRight=%.1f", tableRight, contentRight)
-		}
-		if math.Abs(float64(exportRight-tableRight)) > 1 {
-			t.Fatalf("expected export button right (%.1f) flush with table right (%.1f), not content right (%.1f)",
-				exportRight, tableRight, contentRight)
-		}
-		if math.Abs(float64(exportInfo.Bounds.W-28)) > 0.5 || math.Abs(float64(exportInfo.Bounds.H-28)) > 0.5 {
-			t.Fatalf("expected unclipped 28x28 export button, got %+v", exportInfo.Bounds)
-		}
-		if math.Abs(float64(copyInfo.Bounds.W-28)) > 0.5 || math.Abs(float64(copyInfo.Bounds.H-28)) > 0.5 {
-			t.Fatalf("expected unclipped 28x28 copy button, got %+v", copyInfo.Bounds)
-		}
-		if math.Abs(float64((copyInfo.Bounds.X+copyInfo.Bounds.W+2)-exportInfo.Bounds.X)) > 0.5 {
-			t.Fatalf("expected copy button 2 DIP left of export button: copy=%+v export=%+v", copyInfo.Bounds, exportInfo.Bounds)
-		}
-		if exportInfo.Bounds.Y+exportInfo.Bounds.H > tableInfo.Bounds.Y+0.5 {
-			t.Fatalf("expected action row above table: export=%+v table=%+v", exportInfo.Bounds, tableInfo.Bounds)
-		}
-		assertCleanReactive(t, tester)
-	})
-
-	t.Run("wide scrolling table", func(t *testing.T) {
-		src := "| Column One | Column Two | Column Three | Column Four | Column Five | Column Six | Column Seven | Column Eight |\n" +
-			"| --- | --- | --- | --- | --- | --- | --- | --- |\n" +
-			"| alpha value long text | beta value long text | gamma value long text | delta value long text | epsilon value long text | zeta value long text | eta value long text | theta value long text |\n"
-
-		var content ui.Element
-		var md *ViewElement
-		tester := ui.NewTester(func() {
-			ui.Column().Style(style.Width(style.Percent(100)), style.Padding(0, 18), style.Align(style.Center)).Children(func() {
-				content = ui.Column().Style(style.Width(style.Percent(100)), style.MinWidth(0), style.MaxWidth(768), style.Overflow(style.Clip))
-				content.Children(func() {
-					md = View(src, nil)
-				})
-			})
-		}, 900, 500)
-		defer tester.Close()
-		tester.Frame()
-		contentRect := content.Bounds()
-
-		tableInfo, ok := findAccessNode(tester, ui.RoleTable, "")
-		if !ok {
-			t.Fatal("expected table accessibility node")
-		}
-		exportInfo, ok := findAccessNode(tester, 0, "导出 CSV")
-		if !ok {
-			t.Fatal("expected export CSV button")
-		}
-
-		contentRight := float64(contentRect.X + contentRect.W)
-		tableRight := tableInfo.Bounds.X + tableInfo.Bounds.W
-		clippedTableRight := min(tableRight, contentRight)
-		exportRight := exportInfo.Bounds.X + exportInfo.Bounds.W
-
-		if tableRight <= contentRight+10 {
-			t.Fatalf("expected wide table to overflow container: tableRight=%.1f contentRight=%.1f", tableRight, contentRight)
-		}
-		if math.Abs(float64(exportRight-contentRight)) > 1 {
-			t.Fatalf("expected wide table export button right (%.1f) flush with visible right edge (%.1f)",
-				exportRight, contentRight)
-		}
-		if math.Abs(float64(exportRight-clippedTableRight)) > 1 {
-			t.Fatalf("expected export button right (%.1f) flush with clipped table right (%.1f)",
-				exportRight, clippedTableRight)
-		}
-		if math.Abs(float64(exportInfo.Bounds.W-28)) > 0.5 || math.Abs(float64(exportInfo.Bounds.H-28)) > 0.5 {
-			t.Fatalf("expected unclipped 28x28 export button at container right edge, got %+v", exportInfo.Bounds)
-		}
-		var maxX float32
-		if md != nil && md.st != nil {
-			for _, row := range md.st.root.kids.Peek() {
-				if row.key.kind == parser.Table && row.tab != nil && row.tab.scroll != nil {
-					maxX = max(maxX, row.tab.scroll.MaxX())
-				}
-			}
-		}
-		if maxX <= 0 {
-			t.Fatalf("expected wide table to remain horizontally scrollable, got MaxX=%.1f", maxX)
-		}
-		assertCleanReactive(t, tester)
-	})
-
-	t.Run("streaming table enables actions without moving the table or scroll limit", func(t *testing.T) {
-		src := "| 情况 | 结果 |\n| --- | --- |\n| A | B |\n| C | D |\n| E | F |"
-		done := ui.NewSignal(false)
-		scroll := ui.NewScrollState()
-		tester := ui.NewTester(func() {
-			ui.Column().Style(style.Height(100), style.Overflow(style.Scroll)).TrackScroll(scroll).Children(func() {
-				Stream(src, done, &Options{Reveal: &Reveal{Unit: AtOnce}})
-			})
-		}, 360, 300)
-		defer tester.Close()
-		checkActions := func(disabled bool) {
-			t.Helper()
-			for _, label := range []string{"复制表格", "导出 CSV"} {
-				btn, ok := findAccessNode(tester, ui.RoleButton, label)
-				if !ok || (btn.States&platform.AccessDisabled != 0) != disabled {
-					t.Errorf("%s visible=%v states=%v, want visible and disabled=%v", label, ok, btn.States, disabled)
-				}
-			}
-		}
-		tester.Frame()
-		before, ok := findAccessNode(tester, ui.RoleTable, "")
-		limit := scroll.MaxY()
-		if !ok || limit <= 0 {
-			t.Fatal("expected a streaming table taller than the viewport")
-		}
-		checkActions(true)
-		done.Set(true)
-		tester.Frame()
-		checkActions(false)
-		after, ok := findAccessNode(tester, ui.RoleTable, "")
-		if !ok || before.Bounds != after.Bounds || scroll.MaxY() != limit {
-			t.Fatalf("finishing table changed bounds %v -> %v, scroll limit %.2f -> %.2f", before.Bounds, after.Bounds, limit, scroll.MaxY())
-		}
-		assertCleanReactive(t, tester)
-	})
-
-	t.Run("tiny single column table", func(t *testing.T) {
-		src := "| A |\n| - |\n| 1 |\n"
-
-		var content ui.Element
-		tester := ui.NewTester(func() {
-			ui.Column().Style(style.Width(style.Percent(100)), style.Padding(0, 18), style.Align(style.Center)).Children(func() {
-				content = ui.Column().Style(style.Width(style.Percent(100)), style.MinWidth(0), style.MaxWidth(768), style.Overflow(style.Clip))
-				content.Children(func() {
-					View(src, nil)
-				})
-			})
-		}, 900, 500)
-		defer tester.Close()
-		tester.Frame()
-		contentRect := content.Bounds()
-
-		copyInfo, ok := findAccessNode(tester, 0, "复制表格")
-		if !ok {
-			t.Fatal("expected copy table button")
-		}
-		exportInfo, ok := findAccessNode(tester, 0, "导出 CSV")
-		if !ok {
-			t.Fatal("expected export CSV button")
-		}
-		if copyInfo.Bounds.X < float64(contentRect.X)-0.5 {
-			t.Fatalf("expected copy button inside left edge: copy=%+v content=%+v", copyInfo.Bounds, contentRect)
-		}
-		if math.Abs(float64(copyInfo.Bounds.W-28)) > 0.5 || math.Abs(float64(exportInfo.Bounds.W-28)) > 0.5 {
-			t.Fatalf("expected unclipped 28x28 buttons for tiny table: copy=%+v export=%+v", copyInfo.Bounds, exportInfo.Bounds)
-		}
-		assertCleanReactive(t, tester)
-	})
-
-	t.Run("copy TSV and export CSV callbacks", func(t *testing.T) {
-		src := "| Name | Note |\n| --- | --- |\n| Alpha | \"hello, world\" |\n"
-		var exportedCSV string
-		tester := ui.NewTester(func() {
-			View(src, &Options{
-				TableExportCSV: func(csv string) { exportedCSV = csv },
-			})
-		}, 600, 300)
-		defer tester.Close()
-		tester.Frame()
-
-		if err := tester.Click("导出 CSV"); err != nil {
-			t.Fatalf("click export CSV: %v", err)
-		}
-		wantCSV := "Name,Note\nAlpha,\"\"\"hello, world\"\"\""
-		if exportedCSV != wantCSV {
-			t.Fatalf("exported CSV = %q, want %q", exportedCSV, wantCSV)
-		}
-		if err := tester.Click("复制表格"); err != nil {
-			t.Fatalf("click copy table: %v", err)
-		}
-		assertCleanReactive(t, tester)
-	})
+func TestStreamingTableKeepsBoundsAndScrollLimit(t *testing.T) {
+	const src = "| 情况 | 结果 |\n| --- | --- |\n| A | B |\n| C | D |\n| E | F |"
+	done := ui.NewSignal(false)
+	scroll := ui.NewScrollState()
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Height(100), style.Overflow(style.Scroll)).TrackScroll(scroll).Children(func() {
+			Stream(src, done, &Options{Reveal: &Reveal{Unit: AtOnce}})
+		})
+	}, 360, 300)
+	defer tt.Close()
+	tt.Frame()
+	before, ok := findAccessNode(tt, ui.RoleTable, "")
+	limit := scroll.MaxY()
+	if !ok || limit <= 0 {
+		t.Fatal("expected a streaming table taller than the viewport")
+	}
+	if _, ok := findAccessNode(tt, ui.RoleButton, ""); ok {
+		t.Error("unexpected button above streaming table")
+	}
+	done.Set(true)
+	tt.Frame()
+	after, ok := findAccessNode(tt, ui.RoleTable, "")
+	if !ok || before.Bounds != after.Bounds || scroll.MaxY() != limit {
+		t.Fatalf("finishing table changed bounds %v -> %v, scroll limit %.2f -> %.2f", before.Bounds, after.Bounds, limit, scroll.MaxY())
+	}
+	assertCleanReactive(t, tt)
 }

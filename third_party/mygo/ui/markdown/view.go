@@ -133,9 +133,6 @@ type Options struct {
 	// WrapCode wraps the lines of code blocks rather than scrolling them
 	// sideways.
 	WrapCode bool
-	// TableExportCSV, when set, handles exporting a rendered table as CSV.
-	// When nil, the export action writes the CSV text to the clipboard.
-	TableExportCSV func(csv string)
 	// Math, when set, makes blocks of display math from their TeX, which
 	// show as their TeX without it, and again as the TeX changes; math
 	// within text shows as its TeX, unless InlineMath makes it.
