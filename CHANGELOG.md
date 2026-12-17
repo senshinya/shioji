@@ -5,6 +5,26 @@
 
 ## [Unreleased]
 
+## [0.27.3] - 2026-12-17
+
+[源码](https://github.com/senshinya/shioji/tree/v0.27.3) · [与上一正式版 v0.27.2 比较](https://github.com/senshinya/shioji/compare/v0.27.2...v0.27.3)
+
+### Changed
+
+- Mac、iPhone、iPad 和 Android 的主会话与子代理会话统一跟随最新消息的规则。同一次手势向上滚动累计 8 DIP 才暂停跟随。正文超过一屏时，暂停跟随就显示「回到最新」，点击后立即隐藏。远端加载失败时可再次点击。
+- 展开较长的工具详情时保留标题位置，方便阅读。期间没有手动滚动，收起详情后会恢复原来的跟随状态。
+- 优化 Mac 上长回复和大量工具输出的显示，减少侧栏切换与执行状态刷新时的卡顿。
+
+### Fixed
+
+- 修复重连、刷新历史或子代理连续输出时意外停止跟随的问题。正在翻阅历史时，后台刷新和队列自动发送会保留阅读位置。
+- 修复表格输出完成时复制和下载按钮挤动正文，以及 Mac 上回复与进度提示同时出现时的间距跳动。
+- 修复 Mac 上拖动窗口、焦点移走或选区滚出视野后，文字操作浮层仍然停留的问题。引用只包含选中的文字。
+
+### 安装与更新
+
+Mac 和 Android 用户可在应用内检查更新，也可下载 Apple Silicon DMG 或 Android 11 及以上版本的 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 109。本版提供可选 Chromium 组件和 Linux x86_64、ARM64 执行服务。无需更新执行服务，沿用协议 2.76 和 schema 19。
+
 ## [0.27.2] - 2026-12-16
 
 [源码](https://github.com/senshinya/shioji/tree/v0.27.2) · [与上一正式版 v0.27.1 比较](https://github.com/senshinya/shioji/compare/v0.27.1...v0.27.2)
