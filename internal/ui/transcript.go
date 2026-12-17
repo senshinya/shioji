@@ -1194,8 +1194,8 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 const (
 	toolGlyphSlot          = transcriptGlyphSlot
 	toolTimelineInset      = toolGlyphSlot
-	toolTimelineGap        = 8
-	toolSummaryGap         = 6
+	toolTimelineGap        = conversationui.ActivityDetailGap
+	toolSummaryGap         = conversationui.ActivityGap
 	toolDisclosureDuration = 160 * time.Millisecond
 )
 
@@ -1419,7 +1419,7 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 	}
 	iconColor := s.Palette.TextMuted
 	button.Children(func() {
-		line := n.Row().Key("heading-line").Style(s.Height(20), s.Align(s.Baseline))
+		line := n.Row().Key("heading-line").Style(s.Height(conversationui.ActivityLineHeight), s.Align(s.Baseline))
 		shimmerWeight := dotWeight
 		if statusHandoff {
 			shimmerWeight = max(shimmerWeight, max(0, min(1, (14-morph.closingY(v.frameTime))/14)))
@@ -1503,7 +1503,7 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 					n.Text(phase).Key("phase").Style(s.MarginStart(toolSummaryGap), s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
 				})
 				runningElapsed(elapsed, true)
-				inlineSymbolWithAnimation(transcriptChevron, label, font, 14, iconColor, n.Animation{}, -90).Style(
+				inlineSymbolWithAnimation(transcriptChevron, label, font, conversationui.ActivityChevronSize, iconColor, n.Animation{}, -90).Style(
 					s.MarginStart(toolSummaryGap),
 					s.Opacity(func() float32 { return n.EaseOut(max(0, min(1, (uSig.Get()-0.25)/0.75))) }),
 				)
@@ -1658,14 +1658,14 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 				clockW := v.singleLineTextWidth(elapsedActivityLabel(*morph.origin.started, c.Now()), clockFont)
 				trailing := n.Row().Key("trailing-slot").Style(s.Height(20), s.NoShrink(true), s.Align(s.Baseline), s.MinWidth(clockW+toolSummaryGap))
 				trailing.Children(func() {
-					inlineSymbolWithAnimation(transcriptChevron, label, font, 14, iconColor, n.Animation{}, angle).Style(s.MarginStart(toolSummaryGap), s.Opacity(chevronOpacityFn))
+					inlineSymbolWithAnimation(transcriptChevron, label, font, conversationui.ActivityChevronSize, iconColor, n.Animation{}, angle).Style(s.MarginStart(toolSummaryGap), s.Opacity(chevronOpacityFn))
 					clockSlot := n.Row().Key("elapsed-slot").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Height(20), s.Align(s.Baseline), s.Opacity(clockOpacity))
 					clockSlot.Children(func() {
 						runningElapsed(morph.origin.started, true)
 					})
 				})
 			} else {
-				inlineSymbolWithAnimation(transcriptChevron, label, font, 14, iconColor, n.Animation{}, angle).Style(s.MarginStart(toolSummaryGap+discloseTailSpacer), s.Opacity(chevronOpacityFn))
+				inlineSymbolWithAnimation(transcriptChevron, label, font, conversationui.ActivityChevronSize, iconColor, n.Animation{}, angle).Style(s.MarginStart(toolSummaryGap+discloseTailSpacer), s.Opacity(chevronOpacityFn))
 			}
 		})
 	})

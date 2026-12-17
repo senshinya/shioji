@@ -239,6 +239,13 @@ func (a *mobileApp) openOrchestrationPreviewBoard(board string) bool {
 	}
 	ws, parent, children := a.seedOrchestrationPreview()
 	switch board {
+	case "orch-transcript":
+		d := a.model.Details[parent.ID]
+		d.Items = activityMetricsItems()
+		d.Turns = []domain.Turn{{ID: "t", Status: domain.ExecutionCompleted}}
+		a.model.Details[parent.ID] = d
+		a.model.Preferences.CollapseLatestTools = true
+		a.openSession(parent.ID)
 	case "orch-activity":
 		a.openActivity(a.home, parent.ID)
 	case "orch-agents":
@@ -339,4 +346,25 @@ func (a *mobileApp) conversationHost() *mygo.Window {
 		return a.chat
 	}
 	return a.home
+}
+
+// activityMetricsItems places same-level headings next to each other in the
+// native transcript so the list's own spacing participates in visual checks.
+func activityMetricsItems() []domain.Item {
+	items := []domain.Item{
+		{ID: "u", Kind: "user", Text: "审查体服转派修复与状态机兼容性。", Status: "sent"},
+		{ID: "a", Kind: "tool", Presentation: "command", Name: "git status", Text: "working tree clean", Status: "completed"},
+		{ID: "b", Kind: "tool", Presentation: "command", Name: "go test ./...", Text: "FAIL", Status: "failed"},
+		{ID: "report", Kind: "delegation_batch_report", DelegationReport: &domain.DelegationBatchReport{Events: []domain.DelegationReportEntry{{ChildSessionID: "ses-orch-c1", Title: "审查体服转派修复与状态机兼容性", State: domain.DelegatedStateCompleted}}}},
+		{ID: "c", Kind: "tool", Presentation: "command", Name: "git diff", Status: "completed"},
+		{ID: "req", Kind: "request", Presentation: "approval", Name: "执行命令", Text: "执行命令", Status: "resolved"},
+		{ID: "failed", Kind: "delegation_batch_report", DelegationReport: &domain.DelegationBatchReport{Events: []domain.DelegationReportEntry{{ChildSessionID: "ses-orch-c2", Title: "检查 HTTP 重试", State: domain.DelegatedStateFailed}}}},
+		{ID: "reply", Kind: "assistant", Text: "状态机兼容性检查通过。HTTP 重试测试失败，需检查超时配置。"},
+	}
+	for i := range items {
+		items[i].TurnID = "t"
+		items[i].Order = int64(i + 1)
+		items[i].Final = true
+	}
+	return items
 }

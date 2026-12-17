@@ -198,7 +198,7 @@ func (v *View) activityItemWithTitle(t *n.Theme, item domain.Item, titleInfo *co
 			}
 		}
 		font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-		n.Row().Style(s.Gap(5), s.Align(s.Baseline)).Children(func() {
+		n.Row().Style(s.Gap(toolSummaryGap), s.Align(s.Baseline)).Children(func() {
 			transcriptSymbol(icon, label, font, t.TextMuted)
 			n.Text(label).Style(s.FontSize(font.Size), s.FixedLineHeight(20), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
 		})
@@ -231,7 +231,7 @@ func (v *View) activityItemWithTitle(t *n.Theme, item domain.Item, titleInfo *co
 	if item.Kind == "activity" && item.Presentation == "agents" {
 		label := strings.TrimSpace(item.Name + " " + strings.TrimPrefix(item.Text, "代理"))
 		font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-		n.Row().Key("agent-event").Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Baseline)).Children(func() {
+		n.Row().Key("agent-event").Style(s.Width(s.Fill), s.Gap(toolSummaryGap), s.Align(s.Baseline)).Children(func() {
 			transcriptSymbol(transcriptAgentIcon, label, font, t.TextMuted)
 			n.Text(label).Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted)).Selectable().
 				ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
@@ -329,7 +329,7 @@ func (v *View) activityHeadingReactive(t *n.Theme, item domain.Item, openSig *n.
 		button.Tooltip(info.Tooltip)
 	}
 	button.Children(func() {
-		n.Row().Style(s.Gap(6), s.Align(s.Baseline)).Children(func() {
+		n.Row().Style(s.Gap(toolSummaryGap), s.Align(s.Baseline)).Children(func() {
 			font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 			if item.Kind == "activity" {
 				transcriptSymbol(activityIcon(item.Presentation), label, font, verbColor)
@@ -719,7 +719,7 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 								s.FixedLineHeight(20),
 								s.SingleLine(true),
 								s.NoShrink(true),
-								s.MinWidth(r.NaturalWidth + 1),
+								s.MinWidth(r.NaturalWidth+1),
 								s.TextColor(color),
 								r.Transition,
 							)
@@ -897,7 +897,7 @@ func (v *View) activityResultContents(t *n.Theme, item domain.Item, key string, 
 	text, parts, raw := conversationui.ToolResult(item)
 	stack := n.Column().Key("result-stack").Style(s.Width(s.Fill), s.Gap(8))
 	if reasoning {
-		stack.Style(s.Padding(8, 0, 0, transcriptGlyphSlot+6)).Draw(func(p *n.Painter, r n.Rect) {
+		stack.Style(s.Padding(8, 0, 0, transcriptGlyphSlot+toolSummaryGap)).Draw(func(p *n.Painter, r n.Rect) {
 			if h := r.H - 10; h > 0 {
 				p.Fill(n.Rect{X: r.X + transcriptGlyphSlot/2 - .5, Y: r.Y + 8, W: 1, H: h}, c.Theme().Border, 0)
 			}
@@ -1316,7 +1316,7 @@ func (v *View) activityItemLive(t *n.Theme, itemFn func() domain.Item, transcrip
 		v.setDisclosureOpen(key, !next)
 	})
 	button.Children(func() {
-		n.Row().Style(s.Gap(6), s.Align(s.Baseline)).Children(func() {
+		n.Row().Style(s.Gap(toolSummaryGap), s.Align(s.Baseline)).Children(func() {
 			font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 			if initItem.Kind == "activity" {
 				transcriptSymbol(activityIcon(initItem.Presentation), n.Untrack(labelFn), font, verbColor)

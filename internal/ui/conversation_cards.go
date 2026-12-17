@@ -143,7 +143,6 @@ func (v *View) systemNoticeItem(t *n.Theme, item domain.Item) {
 	root := n.Column().Key("system-notice:"+item.ID).Style(
 		style.Width(style.Fill),
 		style.Gap(4),
-		style.Padding(2, 0, 2, 0),
 		fadeStyle(160*time.Millisecond),
 	).Label(title)
 	detail := strings.TrimSpace(notice.Detail)
@@ -155,17 +154,17 @@ func (v *View) systemNoticeItem(t *n.Theme, item domain.Item) {
 	actionURL := notice.ActionURL
 	if !isBoundarySystemNotice(notice.Category) {
 		root.Children(func() {
-			n.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Start)).Children(func() {
+			n.Row().Style(style.Width(style.Fill), style.Gap(toolSummaryGap), style.Align(style.Baseline)).Children(func() {
 				transcriptSymbol(icon, title, font, tone)
-				n.Text(title).Style(style.MinWidth(0), style.Grow(1), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(tone)).Selectable()
+				n.Text(title).Style(style.MinWidth(0), style.Grow(1), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(conversationui.ActivityLineHeight), style.TextColor(tone)).Selectable()
 			})
 			if detail != "" && detail != title {
-				n.Row().Style(style.Width(style.Fill), style.Padding(0, 0, 0, 22)).Children(func() {
-					n.Text(detail).Style(style.MinWidth(0), style.Grow(1), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted)).Selectable()
+				n.Row().Style(style.Width(style.Fill), style.Padding(0, 0, 0, transcriptGlyphSlot+toolSummaryGap)).Children(func() {
+					n.Text(detail).Style(style.MinWidth(0), style.Grow(1), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(conversationui.ActivityLineHeight), style.TextColor(style.Palette.TextMuted)).Selectable()
 				})
 			}
 			if hasAction {
-				n.Row().Style(style.Width(style.Fill), style.Padding(0, 0, 0, 22)).Children(func() {
+				n.Row().Style(style.Width(style.Fill), style.Padding(0, 0, 0, transcriptGlyphSlot+toolSummaryGap)).Children(func() {
 					ghost(actionLabel, 6).Style(style.Height(24)).OnClick(func() {
 						if err := mygo.Shell.OpenExternal(actionURL); err != nil {
 							v.Model.Error = err.Error()
@@ -182,9 +181,9 @@ func (v *View) systemNoticeItem(t *n.Theme, item domain.Item) {
 			n.Column().Style(style.Grow(1), style.MinWidth(16), style.Height(1), style.Background(style.Palette.Border))
 			n.Row().Style(style.MinWidth(0), style.Shrink(1), style.Gap(6), style.Align(style.Baseline)).Children(func() {
 				transcriptSymbol(icon, title, font, tone)
-				n.Text(title).Style(style.MinWidth(0), style.Shrink(1), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(tone), style.SingleLine(true), style.Ellipsis("…")).TooltipTruncated()
+				n.Text(title).Style(style.MinWidth(0), style.Shrink(1), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(conversationui.ActivityLineHeight), style.TextColor(tone), style.SingleLine(true), style.Ellipsis("…")).TooltipTruncated()
 				if delta := formatTokenDelta(notice.BeforeTokens, notice.AfterTokens); delta != "" {
-					n.Text("· "+delta).Style(style.NoShrink(true), style.FontFeatures("tnum"), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(subtle(t)), style.SingleLine(true))
+					n.Text("· "+delta).Style(style.NoShrink(true), style.FontFeatures("tnum"), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(conversationui.ActivityLineHeight), style.TextColor(subtle(t)), style.SingleLine(true))
 				}
 				if notice.Trigger != "" {
 					trigLabel := notice.Trigger
@@ -194,14 +193,14 @@ func (v *View) systemNoticeItem(t *n.Theme, item domain.Item) {
 					case "manual":
 						trigLabel = "手动"
 					}
-					n.Text("("+trigLabel+")").Style(style.NoShrink(true), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(subtle(t)), style.SingleLine(true))
+					n.Text("("+trigLabel+")").Style(style.NoShrink(true), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(conversationui.ActivityLineHeight), style.TextColor(subtle(t)), style.SingleLine(true))
 				}
 			})
 			n.Column().Style(style.Grow(1), style.MinWidth(16), style.Height(1), style.Background(style.Palette.Border))
 		})
 		if detail != "" && detail != title {
 			n.Row().Style(style.Width(style.Fill), style.Justify(style.Center)).Children(func() {
-				n.Text(detail).Style(style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.MaxWidth(600)).Selectable()
+				n.Text(detail).Style(style.FontSize(transcriptCaptionSize), style.FixedLineHeight(conversationui.ActivityLineHeight), style.TextColor(style.Palette.TextMuted), style.MaxWidth(600)).Selectable()
 			})
 		}
 		if hasAction {

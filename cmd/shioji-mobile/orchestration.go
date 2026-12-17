@@ -56,7 +56,7 @@ func (a *mobileApp) mobileDelegationReportRow(parent *mygo.Window, sid string, i
 	expandedSig := ui.NewSignal(!collapsed)
 	summary := conversationui.FormatDelegationReportSummary(rep, wakesParent, item.Name)
 	fullText := summary.FullText()
-	font := mobileStatusFont(captionTextSize)
+	font := mobileStatusFont(mobileToolTextSize)
 	lineHeight := mobileStatusLineHeight(font)
 	issueInk := mobilePalette.secondary
 	switch summary.IssueTone {
@@ -68,14 +68,14 @@ func (a *mobileApp) mobileDelegationReportRow(parent *mygo.Window, sid string, i
 
 	ui.Column().Key("delegation-report:"+item.ID).Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
 		var toggle ui.Element
-		toggle = mobileButton(fullText, func() {
+		toggle = transcriptDisclosure(mobileButton(fullText, func() {
 			nextExpanded := !expandedSig.Peek()
 			if list != nil && !list.FollowingEnd() && toggle.Valid() {
 				list.KeepRowWithinContent(rowIndex, toggle.Bounds().Y-mobileTranscriptListBounds(list).Y)
 			}
 			a.model.Collapsed[key] = !nextExpanded
 			expandedSig.Set(nextExpanded)
-		}).Style(s.Width(s.Fill), s.MinHeight(transcriptMetadataHeight), s.Justify(s.Start), s.Align(s.Baseline), s.Gap(6))
+		})).Style(s.MinHeight(lineHeight), s.Align(s.Baseline), s.Gap(mobileToolSummaryGap)).Expanded(expandedSig.Get)
 		inkFn := func() s.Color {
 			if expandedSig.Get() {
 				return mobilePalette.ink
@@ -85,9 +85,9 @@ func (a *mobileApp) mobileDelegationReportRow(parent *mygo.Window, sid string, i
 		toggle.Children(func() {
 			ui.Dynamic(func() {
 				ink := inkFn()
-				transcriptSymbol(toolAgentsSymbol, fullText, font, 14, ink)
+				transcriptSymbol(toolAgentsSymbol, fullText, font, mobileToolIconSlot, ink)
 				if summary.Issue == "" {
-					oneLine(summary.Prefix, captionTextSize, ink).Style(s.Font(font.Family), s.FixedLineHeight(lineHeight), s.Shrink(1)).PassThrough(true)
+					oneLine(summary.Prefix, mobileToolTextSize, ink).Style(s.Font(font.Family), s.FixedLineHeight(lineHeight), s.Shrink(1)).PassThrough(true)
 				} else {
 					ui.RichText(func() {
 						ui.Text(summary.Prefix).Style(s.TextColor(ink))
@@ -96,24 +96,23 @@ func (a *mobileApp) mobileDelegationReportRow(parent *mygo.Window, sid string, i
 					}).Style(s.Font(font.Family), s.FontSize(font.Size), s.FixedLineHeight(lineHeight), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0)).PassThrough(true)
 				}
 			})
-			transcriptSymbol(downSymbol, fullText, font, 12, mobilePalette.secondary).Style(
-				s.Rotate(func() float32 {
-					if expandedSig.Get() {
-						return 0
-					}
-					return -90
-				}),
-				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: mobileToolDisclosureDuration, Ease: ui.EaseOut}, Pose: true}),
-			)
+			angle := ui.AnimateTo(func() float32 {
+				if expandedSig.Get() {
+					return 0
+				}
+				return -90
+			}, ui.Animation{Duration: mobileToolDisclosureDuration, Ease: ui.EaseOut})
+			ui.Dynamic(func() { paintMobileToolChevron(fullText, font, angle.Get(), nil) })
 		})
 
 		bodyFrame := ui.Column().Key("body").Style(s.Width(s.Fill), s.Overflow(s.Clip))
 		conversationui.AnimatedContentHeight(bodyFrame, expandedSig.Get, !collapsed, mobilePanelDuration, func() {
-			rowFont := mobileStatusFont(controlTextSize)
+			rowFont := mobileStatusFont(captionTextSize)
+			rowFont.Weight = 500
 			rowLineHeight := mobileStatusLineHeight(rowFont)
-			ui.Column().Key("rail").Style(s.Width(s.Fill), s.Padding(4, 0, 2, 22), s.Gap(2)).Draw(func(painter *ui.Painter, r ui.Rect) {
+			ui.Column().Key("rail").Style(s.Width(s.Fill), s.Padding(4, 0, 2, transcriptGlyphSlot+mobileToolSummaryGap), s.Gap(2)).Draw(func(painter *ui.Painter, r ui.Rect) {
 				if r.H > 6 {
-					painter.Fill(ui.Rect{X: r.X + 7, Y: r.Y + 4, W: 1, H: r.H - 6}, mobilePalette.line, 0)
+					painter.Fill(ui.Rect{X: r.X + transcriptGlyphSlot/2 - 0.5, Y: r.Y + 4, W: 1, H: r.H - 6}, mobilePalette.line, 0)
 				}
 			}).Children(func() {
 				for i, ev := range rep.Events {
@@ -125,7 +124,7 @@ func (a *mobileApp) mobileDelegationReportRow(parent *mygo.Window, sid string, i
 						} else {
 							a.openActivity(parent, sid)
 						}
-					}).Key(i).Style(s.Width(s.Fill), s.MinHeight(36), s.Padding(4, 6), s.Radius(7), s.Align(s.Baseline), s.Gap(7)).Children(func() {
+					}).Key(i).Style(s.Width(s.Fill), s.MinHeight(36), s.Padding(8, mobileToolSummaryGap), s.Radius(7), s.Align(s.Baseline), s.Gap(mobileToolSummaryGap)).Children(func() {
 						m := inlineGlyphReference(ev.Title, rowFont)
 						conversationui.IndicatorDot(
 							rowFont,
@@ -139,8 +138,8 @@ func (a *mobileApp) mobileDelegationReportRow(parent *mygo.Window, sid string, i
 							nil,
 							nil,
 						).PassThrough(true)
-						oneLine(ev.Title, controlTextSize, mobilePalette.ink).Style(s.FontWeight(500), s.FixedLineHeight(rowLineHeight), s.Grow(1), s.MinWidth(0)).PassThrough(true)
-						oneLine(mobileDelegatedStateText(ev.State), captionTextSize, stateColor).Style(s.FixedLineHeight(rowLineHeight), s.NoShrink(true)).PassThrough(true)
+						oneLine(ev.Title, captionTextSize, mobilePalette.ink).Style(s.FontWeight(500), s.FixedLineHeight(rowLineHeight), s.Grow(1), s.MinWidth(0)).PassThrough(true)
+						oneLine(mobileDelegatedStateText(ev.State), mobileToolTextSize, stateColor).Style(s.FixedLineHeight(rowLineHeight), s.NoShrink(true)).PassThrough(true)
 						transcriptSymbol(rightSymbol, ev.Title, rowFont, 11, mobilePalette.secondary)
 					})
 				}

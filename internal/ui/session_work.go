@@ -897,10 +897,10 @@ func (v *View) sessionWorkDetail(t *n.Theme, kind string, p *workPanelUI, w doma
 		items = filtered
 	}
 	u.markdownTheme = *v.md.Theme
-	u.markdownTheme.FontSize = 12
-	u.markdownTheme.LineHeight = 20.0 / 12
-	u.markdownTheme.CodeSize = 11.0 / 12
-	u.markdownTheme.BlockSpacing = 8.0 / 12
+	u.markdownTheme.FontSize = childMessageFontSize
+	u.markdownTheme.LineHeight = childMessageLeading / childMessageFontSize
+	u.markdownTheme.CodeSize = transcriptCaptionSize / childMessageFontSize
+	u.markdownTheme.BlockSpacing = toolTimelineGap / childMessageFontSize
 	u.markdown.Theme = &u.markdownTheme
 	v.bindMarkdownLinks(&u.markdown)
 	u.markdown.WrapCode = true

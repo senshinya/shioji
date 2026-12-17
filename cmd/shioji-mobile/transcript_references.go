@@ -24,7 +24,7 @@ func (a *mobileApp) sentMessageBody(parent *mygo.Window, session domain.Session,
 	size := float32(a.model.Preferences.ReplySize)
 	if len(runs) == 1 && !runs[0].Inline() && !mobileMessageURL.MatchString(runs[0].Text) {
 		if runs[0].Text != "" {
-			el := label(runs[0].Text, size, mobilePalette.ink).Style(s.LineHeight(transcriptLeading)).Selectable()
+			el := label(runs[0].Text, size, mobilePalette.ink).Style(s.FixedLineHeight(mobileScaledSize(transcriptLeading * size))).Selectable()
 			decorateTranscriptText(el, text, mark, nil)
 		}
 		return
@@ -192,12 +192,12 @@ func queueMessagePreview(input domain.Submission) {
 	})
 	readable := strings.Join(strings.Fields(sentMessageText(runs)), " ")
 	if len(runs) == 1 && runs[0].Attachment == nil && runs[0].Skill == nil {
-		oneLine(readable, 14, mobilePalette.ink)
+		oneLine(readable, controlTextSize, mobilePalette.ink)
 		return
 	}
 	scale := ui.Untrack(c.Preferences).TextScale
 	family := ui.Untrack(c.Theme).Font
-	font, tagFont := ui.Font{Family: family, Size: 14 * scale}, ui.Font{Family: family, Size: 12 * scale}
+	font, tagFont := ui.Font{Family: family, Size: controlTextSize * scale}, ui.Font{Family: family, Size: captionTextSize * scale}
 	ui.RichText(func() {
 		for i, run := range runs {
 			if run.Attachment == nil && run.Skill == nil {

@@ -111,24 +111,14 @@ func goalContinuation(name string) {
 	if name == "" {
 		name = "目标自动续跑"
 	}
-	p := mobilePalette
-	font := mobileStatusFont(captionTextSize)
-	ui.Row().Style(style.Align(style.Baseline), style.MinHeight(24), style.Gap(6)).Children(func() {
-		transcriptSymbol(goalSymbol, name, font, 14, p.secondary)
-		label(name, captionTextSize, p.secondary).Style(style.Font(font.Family), style.FixedLineHeight(mobileStatusLineHeight(font))).Selectable()
-	})
+	mobileActivityLabel(toolGoalSymbol, name).Selectable()
 }
 
 func workContinuation(name string) {
 	if name == "" {
 		name = "后台任务已完成，自动继续"
 	}
-	p := mobilePalette
-	font := mobileStatusFont(captionTextSize)
-	ui.Row().Style(style.Align(style.Baseline), style.MinHeight(24), style.Gap(6)).Children(func() {
-		transcriptSymbol(toolAgentsSymbol, name, font, 14, p.secondary)
-		label(name, captionTextSize, p.secondary).Style(style.Font(font.Family), style.FixedLineHeight(mobileStatusLineHeight(font))).Selectable()
-	})
+	mobileActivityLabel(toolAgentsSymbol, name).Selectable()
 }
 
 func (a *mobileApp) canControlGoal(parent *mygo.Window, s domain.Session) bool {

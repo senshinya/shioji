@@ -276,9 +276,9 @@ func (v *View) historyUserMessage(t *n.Theme, item domain.Item) {
 			bubble := n.Column().Key("user-surface:"+item.ID).Style(s.MaxWidth(676), s.Padding(userMessagePaddingY, userMessagePaddingX), s.Gap(8), s.Background(colorUserBubble), s.Radius(14)).Label("用户消息气泡").Children(func() {
 				v.sentQuoteCards(t, item)
 				if item.Kind == "command" {
-					v.commandTagBody(item)
+					v.commandTagBody(item, userMessageFontSize, userMessageLeading)
 				} else if goal || len(item.Skills) > 0 || hasInlineFiles(item.Attachments) {
-					v.messageReferenceBody(t, item)
+					v.messageReferenceBody(t, item, userMessageFontSize, userMessageLeading)
 				} else if item.Text != "" {
 					text := n.RichText(func() {}).Style(s.FontSize(userMessageFontSize), s.FixedLineHeight(userMessageLeading))
 					text.Children(func() { v.userMessageLinks(item.Text) })

@@ -533,24 +533,24 @@ func (v *View) delegationReportDisclosure(t *n.Theme, item domain.Item, wakesPar
 	n.Column().Key("delegation-report:"+elemID).Style(style.Width(style.Fill), style.Gap(0)).Children(func() {
 		var heading n.Element
 		heading = n.ButtonBase().Ref(&heading).Key("toggle").
-			Style(style.Width(style.Fill), style.Justify(style.Start), style.Cursor(style.CursorPointer)).
+			Style(style.Width(style.Fill), style.MinHeight(conversationui.ActivityLineHeight), style.Justify(style.Start), style.Cursor(style.CursorPointer)).
 			Label(fullText).
 			OnHover(func(in bool) { hoveredSig.Set(in) })
 		heading.Children(func() {
-			n.Row().Style(style.Gap(5), style.Align(style.Baseline)).Children(func() {
+			n.Row().Style(style.MinWidth(0), style.Shrink(1), style.Gap(toolSummaryGap), style.Align(style.Baseline)).Children(func() {
 				transcriptSymbol(transcriptAgentIcon, fullText, font, t.TextMuted)
 				if summary.Issue == "" {
-					n.Text(summary.Prefix).Style(style.FontSize(font.Size), style.FixedLineHeight(20), style.SingleLine(true), style.Ellipsis("…"), style.TextColor(inkOf)).
+					n.Text(summary.Prefix).Style(style.FontSize(font.Size), style.FixedLineHeight(conversationui.ActivityLineHeight), style.MinWidth(0), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"), style.TextColor(inkOf)).
 						ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
 				} else {
 					n.RichText(func() {
 						n.Text(summary.Prefix).Style(style.TextColor(inkOf))
 						n.Text(summary.Issue).Style(style.TextColor(issueInkOf))
 						n.Text(summary.Suffix).Style(style.TextColor(inkOf))
-					}).Style(style.Font(font.Family), style.FontSize(font.Size), style.FixedLineHeight(20), style.SingleLine(true), style.Ellipsis("…")).
+					}).Style(style.Font(font.Family), style.FontSize(font.Size), style.FixedLineHeight(conversationui.ActivityLineHeight), style.MinWidth(0), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…")).
 						ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
 				}
-				inlineSymbolRotated(transcriptChevron, fullText, font, 12, subtle(t), motionAnimation(180*time.Millisecond), func() float32 {
+				inlineSymbolRotated(transcriptChevron, fullText, font, conversationui.ActivityChevronSize, subtle(t), motionAnimation(180*time.Millisecond), func() float32 {
 					if collapsedSig.Get() {
 						return -90
 					}
@@ -571,7 +571,7 @@ func (v *View) delegationReportDisclosure(t *n.Theme, item domain.Item, wakesPar
 		bodyFrame := n.Column().Key("body").Style(style.Width(style.Fill), style.Overflow(style.Clip))
 		v.transcriptContentHeight(bodyFrame, func() bool { return !collapsedSig.Get() }, !collapsedSig.Peek(), 180*time.Millisecond, func() {
 			railX := float32(transcriptGlyphSlot)/2 - 0.5
-			n.Column().Key("rail").Style(style.Width(style.Fill), style.Padding(4, 0, 2, transcriptGlyphSlot+6), style.Gap(2)).Draw(func(p *n.Painter, r n.Rect) {
+			n.Column().Key("rail").Style(style.Width(style.Fill), style.Padding(4, 0, 2, transcriptGlyphSlot+toolSummaryGap), style.Gap(2)).Draw(func(p *n.Painter, r n.Rect) {
 				if r.H > 6 {
 					p.Fill(n.Rect{X: r.X + railX, Y: r.Y + 4, W: 1, H: r.H - 6}, p.Theme().Border, 0)
 				}

@@ -21,12 +21,12 @@ import (
 )
 
 const (
-	mobileToolTextSize          = 11
+	mobileToolTextSize          = conversationui.ActivityTextSize
 	mobileToolGlyphSlot         = transcriptGlyphSlot
 	mobileToolTimelineInset     = 10
-	mobileToolTextColumn        = mobileToolTimelineInset + mobileToolGlyphSlot + 8
-	mobileToolRowGap            = 8
-	mobileToolSummaryGap        = 6
+	mobileToolTextColumn        = mobileToolTimelineInset + mobileToolGlyphSlot + mobileToolRowGap
+	mobileToolRowGap            = conversationui.ActivityDetailGap
+	mobileToolSummaryGap        = conversationui.ActivityGap
 	mobileToolRevealBottomInset = 8
 )
 
@@ -61,6 +61,7 @@ var (
 	toolCompactSymbol  = mobileToolTimelineSymbol(conversationui.CompactIconPath)
 	toolGoalSymbol     = mobileToolTimelineSymbol(conversationui.GoalIconPath)
 	toolShieldSymbol   = mobileToolTimelineSymbol(conversationui.ShieldIconPath)
+	toolQuestionSymbol = mobileToolTimelineSymbol(conversationui.QuestionIconPath)
 	toolCheckSymbol    = mobileToolTimelineSymbol(conversationui.CheckIconPath)
 	toolChevronSymbol  = toolTranscriptSymbol("M6 8l4 4 4-4")
 	latestMobileSymbol = toolTranscriptSymbol("M5 7.5l5 5 5-5")
@@ -1756,7 +1757,7 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 			clockFont.Features = "tnum"
 			clockW = mobileSingleLineTextWidth(mobileElapsed(c.Now().Sub(*started).Milliseconds()), clockFont) + mobileToolSummaryGap
 		}
-		avail := timeline.viewport.W - 2*pageInset - mobileToolGlyphSlot - mobileSingleLineTextWidth(title, font) - clockW - 14 - 4*mobileToolSummaryGap
+		avail := timeline.viewport.W - 2*pageInset - mobileToolGlyphSlot - mobileSingleLineTextWidth(title, font) - clockW - conversationui.ActivityChevronSize - 4*mobileToolSummaryGap
 		if avail > 0 {
 			displayPhase = mobileFitPhaseLabel(displayPhase, font, avail)
 		}
@@ -2369,12 +2370,12 @@ func (a *mobileApp) mobileToolReasoning(parent *mygo.Window, session domain.Sess
 	if closing {
 		// Match standalone reasoning's 22pt left indent so line wrapping stays
 		// pixel-identical on the merge frame with zero layout reflow.
-		marginStart = mobileToolGlyphSlot + 6
+		marginStart = mobileToolGlyphSlot + mobileToolSummaryGap
 	}
 	text := a.reasoningMarkdown(parent, session, &rs.presented, body, !item.Final, fresh, palette().secondary, font, mobileStatusLineHeight(font), mark).
 		Style(style.AlignSelf(style.Stretch), style.MinWidth(0), style.MarginStart(marginStart))
 	if p > 0 && !closing {
-		const indentDelta = mobileToolTextColumn - (mobileToolGlyphSlot + 6)
+		const indentDelta = mobileToolTextColumn - (mobileToolGlyphSlot + mobileToolSummaryGap)
 		text.Style(style.X(-indentDelta * p))
 	}
 	if body != "" && !closing {
@@ -2417,7 +2418,7 @@ func mobileToolStatusDot(title string, font ui.Font, sweep *mobileToolSweep) ui.
 }
 
 func paintMobileToolChevron(title string, font ui.Font, angle float32, sweep *mobileToolSweep) {
-	const size = 14
+	const size = conversationui.ActivityChevronSize
 	ink := palette().secondary
 	transcriptGlyph(title, font, size, size, func(p *ui.Painter, r ui.Rect) {
 		p.Transform(ui.Rotation(angle).Around(r.X+size/2, r.Y+size/2), func() {

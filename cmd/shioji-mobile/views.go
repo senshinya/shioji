@@ -2820,7 +2820,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 								if item.SystemNotice != nil {
 									a.mobileSystemNoticeItem(item)
 								} else if item.Text != "" {
-									label(item.Text, captionTextSize, p.secondary).Selectable()
+									label(item.Text, mobileToolTextSize, p.secondary).Style(style.FixedLineHeight(mobileStatusLineHeight(mobileStatusFont(mobileToolTextSize)))).Selectable()
 								}
 							case "activity", "reasoning":
 								if item.SystemNotice != nil {

@@ -43,7 +43,8 @@ func (a *mobileApp) drawTranscriptMarkdown(parent *mygo.Window, source domain.Se
 		Theme: mobileMarkdownTheme(markdown.Theme{
 			FontSize:     size * ui.Untrack(c.Preferences).TextScale,
 			CodeFont:     a.codeFont(),
-			BlockSpacing: transcriptItemGap / float32(bodyTextSize),
+			LineHeight:   transcriptLeading,
+			BlockSpacing: transcriptItemGap / size,
 			ItemSpacing:  .15,
 		}),
 	}
@@ -244,8 +245,9 @@ func (a *mobileApp) transcriptUserBubble(parent *mygo.Window, session domain.Ses
 			if text == "" {
 				text = sentMessageText(runs)
 			}
-			label(text, float32(a.model.Preferences.ReplySize), mobilePalette.ink).Style(
-				s.LineHeight(transcriptLeading),
+			size := float32(a.model.Preferences.ReplySize)
+			label(text, size, mobilePalette.ink).Style(
+				s.FixedLineHeight(mobileScaledSize(transcriptLeading*size)),
 				s.Font(func() string {
 					_ = a.signals().appearanceSig.Get()
 					return a.codeFont()
@@ -834,9 +836,9 @@ func (a *mobileApp) reasoningItem(parent *mygo.Window, session domain.Session, i
 		ui.Column().Key("stack").Style(
 			s.AlignSelf(s.Stretch),
 			s.MinWidth(0),
-			s.Gap(7),
+			s.Gap(mobileToolRowGap),
 			s.Margin(0, 0, 0, mobileToolGlyphSlot/2),
-			s.Padding(mobileToolRowGap, 0, 0, mobileToolGlyphSlot/2+6),
+			s.Padding(mobileToolRowGap, 0, 0, mobileToolGlyphSlot/2+mobileToolSummaryGap),
 			s.BorderWidth(s.Pad(0, 0, 0, 1).Logical()),
 			s.BorderColor(mobilePalette.line),
 		).Children(func() {
@@ -1025,10 +1027,7 @@ func (a *mobileApp) toolItemWithTitle(parent *mygo.Window, session domain.Sessio
 	isCommand := commandTool(item)
 	cmd := conversationui.ToolCommand(item)
 	symbol := mobileToolItemIconWithTitle(item, info)
-	size := float32(captionTextSize)
-	if grouped {
-		size = mobileToolTextSize
-	}
+	const size = float32(mobileToolTextSize)
 	font := mobileStatusFont(size)
 	lineHeight := mobileStatusLineHeight(font)
 	inlineWait := isMobileInlineWait(item)
@@ -1114,7 +1113,7 @@ func (a *mobileApp) toolItemWithTitle(parent *mygo.Window, session domain.Sessio
 		}
 		var title ui.Element
 		fontSizeFn := func() float32 { return size * c.Preferences().TextScale }
-		lineHeightFn := func() float32 { return max(20, 20*(size*c.Preferences().TextScale)/captionTextSize) }
+		lineHeightFn := func() float32 { return mobileStatusLineHeight(ui.Font{Size: fontSizeFn()}) }
 		if len(spans) == 1 && !hasCodeFont {
 			title = label(spans[0].Text, size, singleColor).Style(s.Font(font.Family), s.FixedLineHeight(lineHeightFn), s.MinWidth(0), s.Shrink(1))
 		} else {
@@ -1157,11 +1156,7 @@ func (a *mobileApp) toolItemWithTitle(parent *mygo.Window, session domain.Sessio
 			}
 		}
 		if hasBody {
-			if grouped {
-				paintMobileToolChevron(name, font, -90*(1-disclosureProgress), nil)
-			} else {
-				transcriptSymbol(downSymbol, name, font, 12, mobilePalette.secondary).Style(s.Rotate(-90 * (1 - disclosureProgress)))
-			}
+			paintMobileToolChevron(name, font, -90*(1-disclosureProgress), nil)
 		}
 	}
 	openSig := ui.NewSignal(*open)
@@ -1177,7 +1172,7 @@ func (a *mobileApp) toolItemWithTitle(parent *mygo.Window, session domain.Sessio
 			}
 			return status + " · " + disclosure
 		}
-		heading = ui.ButtonBase().Style(s.MinHeight(mobileTapSize()), s.AlignSelf(s.Start), s.Gap(6), s.Align(s.Baseline)).
+		heading = ui.ButtonBase().Style(s.MinHeight(lineHeight), s.AlignSelf(s.Start), s.Gap(mobileToolSummaryGap), s.Align(s.Baseline)).
 			Role(ui.RoleButton).Label(name).Value(valueFn).OnClick(func() {
 			if len(anchors) > 0 {
 				anchors[0]()
@@ -1189,14 +1184,13 @@ func (a *mobileApp) toolItemWithTitle(parent *mygo.Window, session domain.Sessio
 			}
 		})
 	} else {
-		heading = ui.Row().Style(s.MinHeight(28), s.Gap(6), s.Align(s.Baseline))
+		heading = ui.Row().Style(s.MinHeight(lineHeight), s.Gap(mobileToolSummaryGap), s.Align(s.Baseline))
 	}
 	if hasBody {
 		disclosureProgress = mobileToolReveal(heading, *open, mark != nil)
 	}
 	if grouped {
 		heading.Style(
-			s.MinHeight(lineHeight),
 			s.AlignSelf(s.Stretch),
 			s.MarginStart(mobileToolTextColumn),
 			s.Align(s.Baseline),
@@ -1293,10 +1287,7 @@ func (a *mobileApp) toolItemWithTitle(parent *mygo.Window, session domain.Sessio
 					const title = "查看原始结果"
 					button := transcriptDisclosure(mobileButton(title, func() {
 						expandedSig.Set(!expandedSig.Peek())
-					})).Style(s.Align(s.Baseline), s.Gap(6)).Expanded(expandedSig.Get)
-					if grouped {
-						button.Style(s.MinHeight(lineHeight))
-					}
+					})).Style(s.Align(s.Baseline), s.Gap(mobileToolSummaryGap), s.MinHeight(lineHeight)).Expanded(expandedSig.Get)
 					button.Children(func() {
 						label(title, size, mobilePalette.secondary).Style(s.FixedLineHeight(lineHeight))
 						ui.Dynamic(func() {

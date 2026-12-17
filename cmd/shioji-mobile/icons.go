@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"shioji/internal/conversationui"
 	"shioji/internal/ui/assets"
 
 	s "github.com/egoist/mygo/style"
@@ -442,7 +443,7 @@ func inlineIconText(icon *ui.SVG, labelText string, font ui.Font, size, gap floa
 	).Label(labelText)
 }
 
-const transcriptGlyphSlot = 16
+const transcriptGlyphSlot = conversationui.ActivityGlyphSlot
 
 func transcriptGlyph(label string, font ui.Font, slot, size float32, draw func(*ui.Painter, ui.Rect)) ui.Element {
 	m := inlineGlyphReference(label, font)
@@ -470,6 +471,23 @@ func transcriptGlyph(label string, font ui.Font, slot, size float32, draw func(*
 func transcriptSymbol(icon *ui.SVG, label string, font ui.Font, size float32, ink s.Color) ui.Element {
 	return transcriptGlyph(label, font, transcriptGlyphSlot, size, func(p *ui.Painter, r ui.Rect) {
 		paintCenteredSymbol(p, icon, r, ink)
+	})
+}
+
+func mobileActivityLabel(icon *ui.SVG, text string, attrs ...s.Attr) ui.Element {
+	font := mobileStatusFont(mobileToolTextSize)
+	var caption ui.Element
+	ui.Row().Style(s.Align(s.Baseline), s.Gap(mobileToolSummaryGap)).Style(attrs...).Children(func() {
+		mobileToolGlyph(icon, text, font)
+		caption = label(text, mobileToolTextSize, mobilePalette.secondary).Style(s.Font(font.Family), s.FixedLineHeight(mobileStatusLineHeight(font)), s.MinWidth(0), s.Shrink(1))
+	})
+	return caption
+}
+
+func mobileDisclosureChevron(title string, font ui.Font, icon *ui.SVG) ui.Element {
+	const size = conversationui.ActivityChevronSize
+	return transcriptGlyph(title, font, size, size, func(p *ui.Painter, r ui.Rect) {
+		paintCenteredSymbol(p, icon, r, mobilePalette.secondary)
 	})
 }
 

@@ -716,8 +716,10 @@ func TestMobileLongToolGroupFastPathCachesDisplayRowsDuringDisclosure(t *testing
 		t.Fatalf("expected motionDisplayValid fast path active during 60-tool disclosure")
 	}
 	firstSlicePtr := &tl.motionDisplay[0]
+	// Frame steps one 16 ms refresh. Advance also adds a refresh, which
+	// would sample after the 60-row group has pushed the status offscreen.
 	for f := 1; f <= 6; f++ {
-		tester.Advance(time.Second / 60)
+		tester.Frame()
 		if tl.motionDisplayValid && &tl.motionDisplay[0] != firstSlicePtr {
 			t.Fatalf("frame %d: motionDisplay was reallocated instead of updated in place", f)
 		}

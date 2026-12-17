@@ -36,7 +36,7 @@ func (v *View) messageCopyText(item domain.Item) string {
 	return referencePlainText(referenceDocumentText(v.messageReferenceContent(item)))
 }
 
-func (v *View) commandTagBody(item domain.Item) {
+func (v *View) commandTagBody(item domain.Item, size, leading float32) {
 	a := inlineTagAttachment(item.Name, inlineTagCompactIcon, 14)
 	n.Column().Selectable().CopyData(func([]n.SelectedText) transfer.Data { return transfer.TextData(item.Name) }).Children(func() {
 		n.RichText(func() {
@@ -45,11 +45,11 @@ func (v *View) commandTagBody(item domain.Item) {
 				s.Height(a.Height),
 				s.BaselineShift(-a.Descent),
 			).Draw(func(p *n.Painter, r n.Rect) { a.Draw(p, r) })
-		}).Style(s.FontSize(14), s.FixedLineHeight(24)).Selectable().Label("操作：" + item.Name)
+		}).Style(s.FontSize(size), s.FixedLineHeight(leading)).Selectable().Label("操作：" + item.Name)
 	})
 }
 
-func (v *View) messageReferenceBody(t *n.Theme, item domain.Item) n.Element {
+func (v *View) messageReferenceBody(t *n.Theme, item domain.Item, size, leading float32) n.Element {
 	text := v.referenceText(v.messageReferenceContent(item))
 	var body n.Element
 	type diffHover struct {
@@ -102,7 +102,7 @@ func (v *View) messageReferenceBody(t *n.Theme, item domain.Item) n.Element {
 					})
 				}
 			}
-		}).Style(s.FontSize(14), s.FixedLineHeight(24)).Label("用户消息正文")
+		}).Style(s.FontSize(size), s.FixedLineHeight(leading)).Label("用户消息正文")
 		for _, dh := range diffHovers {
 			dh := dh
 			n.Show(dh.hov.Get, func() {

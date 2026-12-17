@@ -123,12 +123,16 @@ func (a *mobileApp) requestSource(parent *mygo.Window, sid string, item domain.I
 	statusChanged := hadPrev && prevStatus != status
 	mobileReqSourceStatuses[sKey] = status
 
+	glyph := toolShieldSymbol
+	if item.Presentation == "questions" {
+		glyph = toolQuestionSymbol
+	}
 	if interactive {
 		for _, request := range requests {
 			if request.SessionID == sid && request.WorkID == item.WorkID && item.ID == "request:"+request.ID && pendingRequest(request) {
 				request := request
 				title := requestName(request)
-				button := transcriptRequestAction(title, "查看请求来源", permissionSymbol, rightSymbol, func() {
+				button := transcriptRequestAction(title, "查看请求来源", glyph, rightSymbol, func() {
 					a.focusRequest(request)
 					if reveal != nil {
 						reveal()
@@ -151,7 +155,7 @@ func (a *mobileApp) requestSource(parent *mygo.Window, sid string, item domain.I
 				style.Opacity(progress),
 				style.Y(6*(1-progress)),
 			).Children(func() {
-				a.inlineRequestReceipt(parent, sid, item, title, list...)
+				a.inlineRequestReceipt(parent, sid, item, title, glyph, list...)
 			})
 			return
 		}
@@ -163,13 +167,14 @@ func (a *mobileApp) requestSource(parent *mygo.Window, sid string, item domain.I
 	case domain.RequestSubmitting:
 		title += " · 提交中"
 	}
-	el := label(title, captionTextSize, mobilePalette.secondary).Style(style.Padding(transcriptItemGap, 0))
 	if statusChanged {
-		el.Style(mobileLiftFadeStyle(mobileReceiptEntrance, 4))
+		mobileActivityLabel(glyph, title, mobileLiftFadeStyle(mobileReceiptEntrance, 4))
+	} else {
+		mobileActivityLabel(glyph, title)
 	}
 }
 
-func (a *mobileApp) inlineRequestReceipt(parent *mygo.Window, sid string, item domain.Item, title string, list ...*mobileTranscriptList) {
+func (a *mobileApp) inlineRequestReceipt(parent *mygo.Window, sid string, item domain.Item, title string, glyph *ui.SVG, list ...*mobileTranscriptList) {
 	scope := a.model.WorkKey(sid, item.WorkID)
 	rKey := mobileReceiptKey{receipt: scope, item: item.ID}
 	expandedSig := mobileReceiptExpanded[rKey]
@@ -177,9 +182,8 @@ func (a *mobileApp) inlineRequestReceipt(parent *mygo.Window, sid string, item d
 		expandedSig = ui.NewSignal(false)
 		mobileReceiptExpanded[rKey] = expandedSig
 	}
-	parts, glyph := item.Parts, permissionSymbol
+	parts := item.Parts
 	if item.Presentation == "questions" {
-		glyph = infoSymbol
 		title = "已回答"
 		if len(parts) > 1 {
 			title = fmt.Sprintf("已回答 %d 个问题", len(parts))
@@ -197,11 +201,7 @@ func (a *mobileApp) inlineRequestReceipt(parent *mygo.Window, sid string, item d
 		parts = parts[1:]
 	}
 	if len(parts) == 0 {
-		font := mobileStatusFont(captionTextSize)
-		ui.Row().Style(style.Align(style.Baseline), style.Gap(6), style.Padding(transcriptItemGap, 0)).Children(func() {
-			transcriptSymbol(glyph, title, font, 14, mobilePalette.secondary)
-			label(title, captionTextSize, mobilePalette.secondary).Style(style.Font(font.Family), style.FixedLineHeight(mobileStatusLineHeight(font)), style.MinWidth(0))
-		})
+		mobileActivityLabel(glyph, title)
 		return
 	}
 	ui.Column().Key("request-receipt").Children(func() {
@@ -217,7 +217,7 @@ func (a *mobileApp) inlineRequestReceipt(parent *mygo.Window, sid string, item d
 		}, expandedSig.Get).Expanded(expandedSig.Get)
 		transcriptDisclosure(button)
 		mobileDisclosureBody(expandedSig.Get, func() {
-			ui.Column().Style(style.Gap(6), style.Padding(0, 0, 5, transcriptGlyphSlot+6)).Children(func() {
+			ui.Column().Style(style.Gap(6), style.Padding(0, 0, 5, transcriptGlyphSlot+mobileToolSummaryGap)).Children(func() {
 				a.contentParts(parent, a.sessionByID(sid), parts, list...)
 			})
 		}, list...)
@@ -234,13 +234,13 @@ func transcriptRequestAction(title, accessible string, glyph, arrow *ui.SVG, cli
 }
 
 func transcriptRequestActionDyn(titleFn func() string, accessible string, glyph, arrow *ui.SVG, click func(), rotated func() bool) ui.Element {
-	font := mobileStatusFont(captionTextSize)
+	font := mobileStatusFont(mobileToolTextSize)
 	initialTitle := ui.Untrack(titleFn)
 	return mobileButton(accessible, click).Style(style.Align(style.Center)).Children(func() {
-		ui.Row().Style(style.MinWidth(0), style.Gap(6), style.Align(style.Baseline)).PassThrough(true).Children(func() {
-			transcriptSymbol(glyph, initialTitle, font, 14, mobilePalette.secondary)
-			oneLineDyn(titleFn, captionTextSize, mobilePalette.ink).Style(style.Font(font.Family), style.FixedLineHeight(mobileStatusLineHeight(font)), style.Shrink(1))
-			arrowEl := transcriptSymbol(arrow, initialTitle, font, 12, mobilePalette.secondary).Style(
+		ui.Row().Style(style.MinWidth(0), style.Gap(mobileToolSummaryGap), style.Align(style.Baseline)).PassThrough(true).Children(func() {
+			mobileToolGlyph(glyph, initialTitle, font)
+			oneLineDyn(titleFn, mobileToolTextSize, mobilePalette.ink).Style(style.Font(font.Family), style.FixedLineHeight(mobileStatusLineHeight(font)), style.Shrink(1))
+			arrowEl := mobileDisclosureChevron(initialTitle, font, arrow).Style(
 				style.Enter(style.Opacity(0)),
 				style.Exit(style.Opacity(0)),
 				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}}),
@@ -677,7 +677,7 @@ func (a *mobileApp) renderRequestPanel(parent *mygo.Window, sid, workID string, 
 										})
 								}
 								if len(request.Questions) != 0 || len(request.Fields) != 0 {
-									ui.Column().Key("fields").Style(style.Gap(8)).Children(func() {
+									ui.Column().Key("fields").Style(style.Gap(panelContentGap)).Children(func() {
 										requestFields(request, state)
 									})
 								}
@@ -917,13 +917,13 @@ func requestFields(request domain.PendingRequest, state *requestPanelState) {
 	for i, question := range request.Questions {
 		question := question
 		if i != 0 && question.Header != "" {
-			label(question.Header, 13, mobilePalette.ink).Style(style.FontWeight(600), style.Padding(10, 0, 0)).Role(ui.RoleHeading)
+			label(question.Header, captionTextSize, mobilePalette.secondary).Style(style.FontWeight(600), style.Padding(10, 0, 0)).Role(ui.RoleHeading)
 		}
 		if question.Text != "" {
-			label(question.Text, 12, mobilePalette.secondary)
+			label(question.Text, bodyTextSize, mobilePalette.ink)
 		}
 		if question.MultiSelect {
-			label("可多选", 11, mobilePalette.secondary)
+			label("可多选", mobileToolTextSize, mobilePalette.secondary)
 		}
 		for _, option := range question.Options {
 			option := option
@@ -1017,7 +1017,7 @@ func requestFields(request domain.PendingRequest, state *requestPanelState) {
 				}
 				ui.Column().Style(style.Width(style.Fill), style.Gap(4), style.Padding(topPad, 0, 0)).Children(func() {
 					textSig := state.textSignal(question.ID)
-					label("答案", 12, mobilePalette.secondary).Style(style.Padding(0, 1))
+					label("答案", captionTextSize, mobilePalette.secondary).Style(style.Padding(0, 1))
 					change := func() {
 						state.text[question.ID] = textSig.Peek()
 						if !question.MultiSelect {
@@ -1091,7 +1091,7 @@ func requestFields(request domain.PendingRequest, state *requestPanelState) {
 		}
 		if len(field.Options) == 0 {
 			textSig := state.textSignal(field.ID)
-			ui.Column().Key("field-col:" + field.ID).Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+			ui.Column().Key("field-col:"+field.ID).Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
 				label(field.Title, 13, mobilePalette.ink).Key("title:" + field.ID).Style(style.FontWeight(600))
 				input := formInputBase(field.Title, "输入答案", textSig).Key("field:" + field.ID)
 				input.Style(style.Width(style.Fill), style.Background(mobilePalette.canvas))
@@ -1112,7 +1112,7 @@ func requestFields(request domain.PendingRequest, state *requestPanelState) {
 		}
 		label(field.Title, 13, mobilePalette.ink).Style(style.FontWeight(600))
 		if field.Type == "array" {
-			label("可多选", 11, mobilePalette.secondary)
+			label("可多选", mobileToolTextSize, mobilePalette.secondary)
 		}
 		for _, option := range field.Options {
 			option := option

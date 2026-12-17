@@ -197,17 +197,17 @@ func (a *mobileApp) mobileSystemNoticeItem(item domain.Item) {
 	prefs := ui.Untrack(c.Preferences)
 	font := ui.Font{Family: ui.Untrack(c.Theme).Font, Size: mobileToolTextSize * prefs.TextScale, Weight: 500}
 
-	col := ui.Column().Key("system-notice:"+item.ID).Style(s.Width(s.Fill), s.Gap(4), s.Padding(6, 0)).Label(title)
+	col := ui.Column().Key("system-notice:"+item.ID).Style(s.Width(s.Fill), s.Gap(transcriptItemGap)).Label(title)
 	if !prefs.ReduceMotion {
 		col.Style(mobileFeedbackFade(160 * time.Millisecond))
 	}
 	col.Children(func() {
+		lineHeight := mobileStatusLineHeight(font)
 		if boundary {
-			lineHeight := mobileStatusLineHeight(font)
 			ui.Row().Key("header").Style(s.Width(s.Fill), s.MinHeight(lineHeight), s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Column().Key("rule-left").Style(s.Grow(1), s.MinWidth(16), s.Height(1), s.Background(mobilePalette.line))
 				ui.Row().Key("content").Style(s.MinWidth(0), s.Shrink(1), s.Gap(6), s.Align(s.Baseline)).Children(func() {
-					transcriptSymbol(symbol, title, font, 12, tone)
+					transcriptSymbol(symbol, title, font, mobileToolIconSlot, tone)
 					oneLine(title, mobileToolTextSize, tone).Style(s.FontWeight(500), s.FixedLineHeight(lineHeight), s.MinWidth(0), s.Shrink(1))
 					if delta != "" {
 						oneLine(delta, mobileToolTextSize, mobilePalette.secondary).Style(s.FontFeatures("tnum"), s.FixedLineHeight(lineHeight), s.NoShrink(true))
@@ -219,9 +219,9 @@ func (a *mobileApp) mobileSystemNoticeItem(item domain.Item) {
 				ui.Column().Key("rule-right").Style(s.Grow(1), s.MinWidth(16), s.Height(1), s.Background(mobilePalette.line))
 			})
 		} else {
-			ui.Row().Key("header").Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Start)).Children(func() {
-				alignedSymbol(symbol, title, font, 14, tone)
-				label(title, mobileToolTextSize, tone).Style(s.FontWeight(500), s.MinWidth(0), s.Grow(1)).Selectable()
+			ui.Row().Key("header").Style(s.Width(s.Fill), s.Gap(mobileToolSummaryGap), s.Align(s.Baseline)).Children(func() {
+				transcriptSymbol(symbol, title, font, mobileToolIconSlot, tone)
+				label(title, mobileToolTextSize, tone).Style(s.FontWeight(500), s.FixedLineHeight(lineHeight), s.MinWidth(0), s.Grow(1)).Selectable()
 			})
 		}
 		detail := strings.TrimSpace(notice.Detail)
@@ -231,10 +231,10 @@ func (a *mobileApp) mobileSystemNoticeItem(item domain.Item) {
 		if detail != "" {
 			if boundary {
 				ui.Row().Key("detail-row").Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
-					label(detail, captionTextSize, mobilePalette.secondary).Style(s.TextAlign(s.Center)).Selectable()
+					label(detail, mobileToolTextSize, mobilePalette.secondary).Style(s.FixedLineHeight(lineHeight), s.TextAlign(s.Center)).Selectable()
 				})
 			} else {
-				label(detail, captionTextSize, mobilePalette.secondary).Style(s.Padding(0, 0, 0, 22)).Selectable()
+				label(detail, mobileToolTextSize, mobilePalette.secondary).Style(s.FixedLineHeight(lineHeight), s.Padding(0, 0, 0, transcriptGlyphSlot+mobileToolSummaryGap)).Selectable()
 			}
 		}
 		if actionURL != "" {
@@ -242,7 +242,7 @@ func (a *mobileApp) mobileSystemNoticeItem(item domain.Item) {
 			if boundary {
 				actionRow.Style(s.Padding(2, 0, 0, 0), s.Justify(s.Center))
 			} else {
-				actionRow.Style(s.Padding(2, 0, 0, 22))
+				actionRow.Style(s.Padding(2, 0, 0, transcriptGlyphSlot+mobileToolSummaryGap))
 			}
 			actionRow.Children(func() {
 				action(actionLabel, func() { mobileOpenExternalURL(actionURL) }).
@@ -384,7 +384,7 @@ func mobileTurnFailureCard(failure *domain.TurnFailure) {
 	).Children(func() {
 		ui.Row().Key("header").Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
 			ui.Icon(infoSymbol).Key("icon").Style(s.Width(14), s.Height(14), s.TextColor(tone), s.NoShrink(true)).PassThrough(true)
-			oneLine(mobileFailureClassLabel(failure.Class), controlTextSize-1, tone).Style(s.FontWeight(600), s.Shrink(1))
+			oneLine(mobileFailureClassLabel(failure.Class), captionTextSize, tone).Style(s.FontWeight(500), s.Shrink(1))
 			if code := strings.TrimSpace(failure.Code); code != "" {
 				ui.Row().Key("code").Style(s.Padding(2, 6), s.Radius(6), s.Background(mobilePalette.inset)).Children(func() {
 					oneLine(code, mobileToolTextSize, mobilePalette.secondary).Style(s.Font("Menlo"))
@@ -567,7 +567,7 @@ func (a *mobileApp) mobileProposedPlanCard(parent *mygo.Window, session domain.S
 			}
 		})
 		if len(plan.Steps) > 0 {
-			ui.Column().Key("steps").Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+			ui.Column().Key("steps").Style(s.Width(s.Fill), s.Gap(transcriptItemGap)).Children(func() {
 				for i, step := range plan.Steps {
 					ui.Row().Key(fmt.Sprintf("step:%d", i)).Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Baseline)).Children(func() {
 						oneLine(fmt.Sprintf("%d.", i+1), captionTextSize, mobilePalette.secondary).Style(s.FontFeatures("tnum"), s.NoShrink(true))
@@ -577,7 +577,7 @@ func (a *mobileApp) mobileProposedPlanCard(parent *mygo.Window, session domain.S
 			})
 		}
 		if len(plan.Files) > 0 {
-			ui.Row().Key("files").Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
+			ui.Row().Key("files").Style(s.Width(s.Fill), s.Wrap(true), s.Gap(panelContentGap)).Children(func() {
 				for i, file := range plan.Files {
 					ui.Row().Key(fmt.Sprintf("file:%d", i)).Style(s.Padding(3, 7), s.Radius(6), s.Background(mobilePalette.inset)).Children(func() {
 						oneLine(filepath.Base(file), mobileToolTextSize, mobilePalette.secondary).Style(s.Font(a.codeFont()))
@@ -637,7 +637,7 @@ func (a *mobileApp) mobileMcpAppSurfaceCard(item domain.Item) {
 	).Children(func() {
 		ui.Row().Key("header").Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Icon(layersSymbol).Key("icon").Style(s.Width(14), s.Height(14), s.TextColor(mobilePalette.secondary), s.NoShrink(true)).PassThrough(true)
-			oneLine(title, captionTextSize, mobilePalette.ink).Style(s.FontWeight(600), s.Grow(1), s.MinWidth(0))
+			oneLine(title, captionTextSize, mobilePalette.ink).Style(s.FontWeight(500), s.Grow(1), s.MinWidth(0))
 			if server := strings.TrimSpace(appSurface.Server); server != "" {
 				ui.Row().Key("server").Style(s.Padding(2, 6), s.Radius(6), s.Background(mobilePalette.inset)).Children(func() {
 					oneLine(server, mobileToolTextSize, mobilePalette.secondary)
@@ -671,7 +671,7 @@ func (a *mobileApp) mobileToolMetadata(item domain.Item) {
 		})
 	}
 	if len(item.Locations) > 0 {
-		ui.Row().Key("tool-locations").Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
+		ui.Row().Key("tool-locations").Style(s.Width(s.Fill), s.Wrap(true), s.Gap(panelContentGap)).Children(func() {
 			for i, loc := range item.Locations {
 				locLabel := filepath.Base(loc.Path)
 				if locLabel == "" || locLabel == "." {
@@ -687,7 +687,7 @@ func (a *mobileApp) mobileToolMetadata(item domain.Item) {
 		})
 	}
 	if len(item.SearchResults) > 0 {
-		ui.Column().Key("tool-search-results").Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+		ui.Column().Key("tool-search-results").Style(s.Width(s.Fill), s.Gap(panelContentGap)).Children(func() {
 			for i, res := range item.SearchResults {
 				extURL := mobileSafeExternalURL(res.URL)
 				title := strings.TrimSpace(res.Title)

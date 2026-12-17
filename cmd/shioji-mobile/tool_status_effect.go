@@ -181,7 +181,8 @@ func mobileStatusFont(size float32) ui.Font {
 }
 
 func mobileStatusLineHeight(font ui.Font) float32 {
-	return max(20, 20*font.Size/captionTextSize)
+	const line = conversationui.ActivityLineHeight
+	return max(line, line*font.Size/captionTextSize)
 }
 
 // Place measured ink on the row's actual text baseline, including CJK fallback

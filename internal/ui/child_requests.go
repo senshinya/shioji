@@ -259,7 +259,7 @@ func (v *View) requestSource(t *n.Theme, item domain.Item, child bool, stream *r
 			source = n.Row().Key("source-record").Style(style.Width(style.Fill), style.MinHeight(20)).Label(name)
 		}
 		source.Children(func() {
-			n.Row().Style(style.Gap(7), style.Align(style.Baseline)).Children(func() {
+			n.Row().Style(style.Gap(toolSummaryGap), style.Align(style.Baseline)).Children(func() {
 				font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 				transcriptSymbol(icon, label, font, subtle(t))
 				n.Row().Key("source-title").Style(style.MinWidth(0), style.Gap(3), style.Align(style.Baseline)).Children(func() {

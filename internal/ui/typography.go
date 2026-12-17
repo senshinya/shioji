@@ -12,8 +12,8 @@ import (
 
 const messageFooterGap = 8
 const messageFooterActionWidth = 16
-const transcriptGlyphSlot = 16
-const transcriptCaptionSize = 11
+const transcriptGlyphSlot = conversationui.ActivityGlyphSlot
+const transcriptCaptionSize = conversationui.ActivityTextSize
 
 var (
 	transcriptCheckIcon     = newTranscriptIcon(conversationui.CheckIconPath)
@@ -285,7 +285,7 @@ func inlineSymbolRotated(icon *n.SVG, label string, font n.Font, size float32, c
 }
 
 func transcriptMarkerSlot() n.Element {
-	return n.Row().Style(s.Width(transcriptGlyphSlot), s.Height(20), s.NoShrink(true), s.Align(s.Baseline), s.Justify(s.Center))
+	return n.Row().Style(s.Width(transcriptGlyphSlot), s.Height(conversationui.ActivityLineHeight), s.NoShrink(true), s.Align(s.Baseline), s.Justify(s.Center))
 }
 
 func transcriptStatusDot(label string, font n.Font, ink s.Color, pulse bool, phase ...time.Time) n.Element {
@@ -308,7 +308,7 @@ func transcriptSymbol(icon *n.SVG, label string, font n.Font, ink s.Color) n.Ele
 		})
 	}).Style(
 		fontStyleAttr(font),
-		s.FixedLineHeight(20),
+		s.FixedLineHeight(conversationui.ActivityLineHeight),
 		s.SingleLine(true),
 		s.NoShrink(true),
 	).Role(n.RoleNone)

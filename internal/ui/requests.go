@@ -1095,7 +1095,7 @@ func (v *View) answeredQuestion(t *n.Theme, item domain.Item, child bool, progre
 		).Label(labelOf).Expanded(expandedSig.Get)
 		button.Children(func() {
 			font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-			n.Row().Style(style.MinWidth(0), style.Gap(7), style.Align(style.Baseline)).Children(func() {
+			n.Row().Style(style.MinWidth(0), style.Gap(toolSummaryGap), style.Align(style.Baseline)).Children(func() {
 				transcriptSymbol(transcriptQuestionIcon, initLabel, font, subtle(t))
 				text := n.Text(labelOf).Key("answer-summary").Style(
 					style.SingleLine(true),
@@ -1133,7 +1133,7 @@ func (v *View) answeredQuestion(t *n.Theme, item domain.Item, child bool, progre
 func requestReceiptDetails(t *n.Theme, parts []domain.ContentPart) {
 	n.Column().Key("details").Style(
 		style.Width(style.Fill),
-		style.Padding(4, 0, 0, transcriptGlyphSlot+7),
+		style.Padding(4, 0, 0, transcriptGlyphSlot+toolSummaryGap),
 		style.Gap(8),
 		style.Overflow(style.Clip),
 		disclosureStyle(180*time.Millisecond),

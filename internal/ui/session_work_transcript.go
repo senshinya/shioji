@@ -346,7 +346,7 @@ func (v *View) childToolGroupTitle(t *n.Theme, w domain.WorkActivity, u *workDet
 					angle = 0
 				}
 			}
-			inlineSymbolWithAnimation(transcriptChevron, label, font, 14, iconColor, n.Animation{}, angle).Style(s.MarginStart(toolSummaryGap + discloseTailSpacer))
+			inlineSymbolWithAnimation(transcriptChevron, label, font, conversationui.ActivityChevronSize, iconColor, n.Animation{}, angle).Style(s.MarginStart(toolSummaryGap + discloseTailSpacer))
 		})
 	})
 	button.OnClick(func() {
@@ -485,9 +485,9 @@ func (v *View) childWorkEntry(t *n.Theme, w domain.WorkActivity, u *workDetailUI
 			if text != "" || (text == item.Text && len(item.Parts) == 0 && len(item.Attachments) == 0 && len(item.Questions) == 0) {
 				if useStream {
 					sig := u.streamSig(item.ID, text, item.Final)
-					markdown.Stream(sig.text, sig.done, &opts).Key("body").Style(s.Width(s.Fill), s.FontSize(12))
+					markdown.Stream(sig.text, sig.done, &opts).Key("body").Style(s.Width(s.Fill), s.FontSize(childMessageFontSize))
 				} else {
-					markdown.View(text, &opts).Key("body").Style(s.Width(s.Fill), s.FontSize(12))
+					markdown.View(text, &opts).Key("body").Style(s.Width(s.Fill), s.FontSize(childMessageFontSize))
 				}
 			}
 			if len(item.Parts) > 0 {
@@ -545,6 +545,13 @@ func (v *View) childWorkEntry(t *n.Theme, w domain.WorkActivity, u *workDetailUI
 	})
 }
 
+// The narrow inspector uses compact body text for both sides of a message,
+// including messages containing links, commands and inline references.
+const (
+	childMessageFontSize = 12.0
+	childMessageLeading  = 20.0
+)
+
 func (v *View) childUserMessage(t *n.Theme, item domain.Item, width float32, u *workDetailUI, showFooter bool) {
 	maxBubbleWidth := max(float32(120), width-24)
 	row := n.Column().Key("child-user:"+item.ID).Style(s.Width(s.Fill), s.Align(s.End), s.Gap(4))
@@ -553,16 +560,16 @@ func (v *View) childUserMessage(t *n.Theme, item domain.Item, width float32, u *
 		rich := item.Kind == "command" || goal || len(item.Skills) > 0 || len(item.Attachments) > 0 || strings.Contains(item.Text, "http://") || strings.Contains(item.Text, "https://")
 		var bubble n.Element
 		if !rich {
-			bubble = n.Text(item.Text).Key("user-surface:"+item.ID).Style(s.AlignSelf(s.End), s.MaxWidth(maxBubbleWidth), s.FontSize(12), s.FixedLineHeight(20), s.Padding(8, 12), s.Radius(14), s.Background(userBubble(t))).Selectable()
+			bubble = n.Text(item.Text).Key("user-surface:"+item.ID).Style(s.AlignSelf(s.End), s.MaxWidth(maxBubbleWidth), s.FontSize(childMessageFontSize), s.FixedLineHeight(childMessageLeading), s.Padding(8, 12), s.Radius(14), s.Background(userBubble(t))).Selectable()
 		} else {
 			bubble = n.Column().Key("user-surface:"+item.ID).Style(s.AlignSelf(s.End), s.MaxWidth(maxBubbleWidth), s.Padding(8, 12), s.Gap(6), s.Background(userBubble(t)), s.Radius(14)).Children(func() {
 				v.sentQuoteCards(t, item)
 				if item.Kind == "command" {
-					v.commandTagBody(item)
+					v.commandTagBody(item, childMessageFontSize, childMessageLeading)
 				} else if goal || len(item.Skills) > 0 || hasInlineFiles(item.Attachments) {
-					v.messageReferenceBody(t, item)
+					v.messageReferenceBody(t, item, childMessageFontSize, childMessageLeading)
 				} else if item.Text != "" {
-					text := n.RichText(func() {}).Style(s.FontSize(12), s.FixedLineHeight(20)).Selectable()
+					text := n.RichText(func() {}).Style(s.FontSize(childMessageFontSize), s.FixedLineHeight(childMessageLeading)).Selectable()
 					text.Children(func() { v.userMessageLinks(item.Text) })
 				}
 				v.historyAttachments(t, item)
@@ -678,7 +685,7 @@ func (v *View) childReplyFooter(t *n.Theme, w domain.WorkActivity, itemID, copyT
 			})
 		})
 		if finalReply && !w.Active() && (w.State == "completed" || w.State == "stopped" || w.State == "failed") {
-			n.Row().Key("outcome").Style(s.Gap(5), s.Align(s.Baseline)).Children(func() {
+			n.Row().Key("outcome").Style(s.Gap(toolSummaryGap), s.Align(s.Baseline)).Children(func() {
 				statusLabel := workStateLabel(w)
 				if w.State == "completed" {
 					transcriptSymbol(transcriptCheckIcon, statusLabel, font, s.Palette.Success)
