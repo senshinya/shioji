@@ -214,6 +214,18 @@ static cef_client_t client = {.base = BASE(cef_client_t),
                               .get_load_handler = loadHandler,
                               .get_download_handler = downloadHandler};
 
+// OSCrypt otherwise requests Chromium Safe Storage even before the first
+// navigation. This switch is only suitable for disposable, in-memory profiles.
+static void configureBrowser(cef_app_t *self, const cef_string_t *type, cef_command_line_t *line) {
+    if (!type || !type->length) {
+        cef_string_t name = stringValue(@"use-mock-keychain");
+        line->append_switch(line, &name);
+        clearString(&name);
+    }
+    drop(line);
+}
+static cef_app_t app = {.base = BASE(cef_app_t), .on_before_command_line_processing = configureBrowser};
+
 static void command(NSArray *m) {
     NSString *op = m.firstObject;
     if (!m || [op isEqual:@"quit"]) {
@@ -313,7 +325,7 @@ int main(int argc, char **argv) {
         settings.framework_dir_path = stringValue(dir);
         settings.browser_subprocess_path = stringValue([NSBundle.mainBundle.privateFrameworksPath
             stringByAppendingPathComponent:@"Shioji Helper.app/Contents/MacOS/Shioji Helper"]);
-        int running = CEF(cef_initialize)(&args, &settings, NULL, NULL);
+        int running = CEF(cef_initialize)(&args, &settings, &app, NULL);
         clearString(&settings.root_cache_path);
         clearString(&settings.framework_dir_path);
         clearString(&settings.browser_subprocess_path);
