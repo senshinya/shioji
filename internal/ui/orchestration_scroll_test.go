@@ -88,11 +88,16 @@ func assertAnchorNeverMovesDown(t *testing.T, v *View, tester *n.Tester, anchorK
 
 func TestOrchestrationReportAndWakeupScrollMonotonically(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		gapFrames int // frames between report, wakeup, and turn start (mid-reveal vs settled)
+		name                                    string
+		reportFrames, wakeupFrames, replyFrames int
 	}{
-		{name: "settled_between_events", gapFrames: 16},
-		{name: "overlapping_mid_reveal", gapFrames: 4},
+		{name: "settled_between_events", reportFrames: 16, wakeupFrames: 16, replyFrames: 16},
+		{name: "overlapping_mid_reveal", reportFrames: 4, wakeupFrames: 4, replyFrames: 4},
+		// The status finishes revealing before the reply. Cover both sides
+		// of the frame where its remaining clearance used to disappear.
+		{name: "early_reply", reportFrames: 8, wakeupFrames: 1, replyFrames: 3},
+		{name: "mid_reply", reportFrames: 8, wakeupFrames: 1, replyFrames: 4},
+		{name: "late_reply", reportFrames: 8, wakeupFrames: 1, replyFrames: 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, v, tester, order := makeOverflowingOrchestrationTranscript(domain.ExecutionCompleted)
@@ -126,7 +131,7 @@ func TestOrchestrationReportAndWakeupScrollMonotonically(t *testing.T) {
 			d.History.Last = order
 			m.Sequence++
 			m.Details["ses-parent"] = d
-			assertAnchorNeverMovesDown(t, v, tester, anchorKey, &prevY, "report-1", tc.gapFrames)
+			assertAnchorNeverMovesDown(t, v, tester, anchorKey, &prevY, "report-1", tc.reportFrames)
 
 			// 2. Second batch report arrives (consecutive report cards).
 			d = m.Details["ses-parent"]
@@ -148,7 +153,7 @@ func TestOrchestrationReportAndWakeupScrollMonotonically(t *testing.T) {
 			d.History.Last = order
 			m.Sequence++
 			m.Details["ses-parent"] = d
-			assertAnchorNeverMovesDown(t, v, tester, anchorKey, &prevY, "report-2", tc.gapFrames)
+			assertAnchorNeverMovesDown(t, v, tester, anchorKey, &prevY, "report-2", tc.reportFrames)
 
 			// 3. Auto-continue wakeup marker arrives with session starting.
 			d = m.Details["ses-parent"]
@@ -168,7 +173,7 @@ func TestOrchestrationReportAndWakeupScrollMonotonically(t *testing.T) {
 			d.History.Last = order
 			m.Sequence++
 			m.Details["ses-parent"] = d
-			assertAnchorNeverMovesDown(t, v, tester, anchorKey, &prevY, "wakeup", tc.gapFrames)
+			assertAnchorNeverMovesDown(t, v, tester, anchorKey, &prevY, "wakeup", tc.wakeupFrames)
 
 			// 4. Turn starts and CompleteInput links TurnID onto the wakeup marker.
 			d = m.Details["ses-parent"]
@@ -178,7 +183,7 @@ func TestOrchestrationReportAndWakeupScrollMonotonically(t *testing.T) {
 			d.Turns = append(d.Turns, domain.Turn{ID: "turn-13", Order: 13, Status: domain.ExecutionRunning, StartedAt: &now})
 			m.Sequence++
 			m.Details["ses-parent"] = d
-			assertAnchorNeverMovesDown(t, v, tester, anchorKey, &prevY, "turn-start", tc.gapFrames)
+			assertAnchorNeverMovesDown(t, v, tester, anchorKey, &prevY, "turn-start", tc.replyFrames)
 
 			// 5. Continuation reply streams in.
 			d = m.Details["ses-parent"]

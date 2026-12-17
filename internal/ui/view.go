@@ -2822,6 +2822,24 @@ func settingRow(name, value string) n.Element {
 	})
 }
 
+// The last reply and its status can reveal on different clocks. Release
+// the turn gap as the furthest row advances, so it is already gone when
+// the first of them finishes.
+func (v *View) tailRevealGap(tail []transcriptRow) float32 {
+	const gap = 8
+	if v.reduceMotion {
+		return gap
+	}
+	var progress float32
+	for _, r := range tail {
+		if r.opacity >= 1 || r.restarting || v.historySuffixRow(r) {
+			return gap
+		}
+		progress = max(progress, r.opacity)
+	}
+	return gap + (transcriptTurnGap-gap)*(1-progress)
+}
+
 func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 	c := n.Current()
 	m := v.Model
@@ -3191,18 +3209,6 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				return
 			}
 
-			tailRevealing := func(from int) bool {
-				if v.reduceMotion || from < 0 || from >= len(rows) {
-					return false
-				}
-				for k := from; k < len(rows); k++ {
-					if rows[k].opacity >= 1 || rows[k].restarting || v.historySuffixRow(rows[k]) {
-						return false
-					}
-				}
-				return true
-			}
-
 			entry := rows[row-1]
 			if entry.toolGap {
 				if row >= 2 {
@@ -3259,18 +3265,18 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			}
 			if entry.footer != "" && row < len(rows) && (domain.ContinuationPresentation(rows[row].item.Presentation) || rows[row].item.DelegationReport != nil) {
 				bottom = 8
-				if tailRevealing(row) && entry.opacity > rows[row].opacity {
-					bottom = 8 + 24*(1-rows[row].opacity)
+				if entry.opacity > rows[row].opacity {
+					bottom = v.tailRevealGap(rows[row:])
 				}
 			}
 			if row == len(rows) && item.Presentation == "compaction" && entry.toolParent == "" && !entry.toolTitle {
 				bottom = 32
 			}
 			if bottom == 8 && row < len(rows) && entry.toolParent == "" && !hasToolBody && entry.footer == "" && !entry.restarting && entry.preparing == "" &&
-				item.Kind != "user" && item.Kind != "command" && tailRevealing(row) && entry.opacity > rows[row].opacity {
+				item.Kind != "user" && item.Kind != "command" && entry.opacity > rows[row].opacity {
 				_, hasTurn := turns[item.TurnID]
 				if (i >= 0 && !hasTurn) || domain.ContinuationMarker(item) || (item.Presentation == "compaction" && !entry.toolTitle) {
-					bottom = 8 + 24*(1-rows[row].opacity)
+					bottom = v.tailRevealGap(rows[row:])
 				}
 			}
 			if entry.toolStatus {

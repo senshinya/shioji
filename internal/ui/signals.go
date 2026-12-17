@@ -526,6 +526,9 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 		writeBool(h, next.restarting)
 		writeStr(h, next.preparing)
 		writeFloat32(h, next.opacity)
+		if row+1 < len(rows) && entry.opacity > next.opacity {
+			writeFloat32(h, v.tailRevealGap(rows[row:]))
+		}
 	}
 	writeStr(h, item.TurnID)
 	writeInt(h, len(item.Parts))
