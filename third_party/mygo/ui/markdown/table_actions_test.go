@@ -147,25 +147,38 @@ func TestTableActionsAlignToTableTopRightUnclipped(t *testing.T) {
 		assertCleanReactive(t, tester)
 	})
 
-	t.Run("streaming table hides actions until finished", func(t *testing.T) {
-		src := "| 情况 | 结果 |\n| --- | --- |\n| A | B |"
+	t.Run("streaming table enables actions without moving the table or scroll limit", func(t *testing.T) {
+		src := "| 情况 | 结果 |\n| --- | --- |\n| A | B |\n| C | D |\n| E | F |"
 		done := ui.NewSignal(false)
+		scroll := ui.NewScrollState()
 		tester := ui.NewTester(func() {
-			ui.Column().Style(style.Width(style.Percent(100)), style.Padding(0, 18), style.Align(style.Center)).Children(func() {
-				ui.Column().Style(style.Width(style.Percent(100)), style.MinWidth(0), style.MaxWidth(768), style.Overflow(style.Clip)).Children(func() {
-					Stream(src, done, &Options{Reveal: &Reveal{Unit: AtOnce}})
-				})
+			ui.Column().Style(style.Height(100), style.Overflow(style.Scroll)).TrackScroll(scroll).Children(func() {
+				Stream(src, done, &Options{Reveal: &Reveal{Unit: AtOnce}})
 			})
-		}, 900, 300)
+		}, 360, 300)
 		defer tester.Close()
-		tester.Frame()
-		if _, ok := findAccessNode(tester, 0, "导出 CSV"); ok {
-			t.Fatal("expected table actions hidden while table is still streaming open")
+		checkActions := func(disabled bool) {
+			t.Helper()
+			for _, label := range []string{"复制表格", "导出 CSV"} {
+				btn, ok := findAccessNode(tester, ui.RoleButton, label)
+				if !ok || (btn.States&platform.AccessDisabled != 0) != disabled {
+					t.Errorf("%s visible=%v states=%v, want visible and disabled=%v", label, ok, btn.States, disabled)
+				}
+			}
 		}
+		tester.Frame()
+		before, ok := findAccessNode(tester, ui.RoleTable, "")
+		limit := scroll.MaxY()
+		if !ok || limit <= 0 {
+			t.Fatal("expected a streaming table taller than the viewport")
+		}
+		checkActions(true)
 		done.Set(true)
 		tester.Frame()
-		if _, ok := findAccessNode(tester, 0, "导出 CSV"); !ok {
-			t.Fatal("expected table actions visible once streaming ends even at EOF")
+		checkActions(false)
+		after, ok := findAccessNode(tester, ui.RoleTable, "")
+		if !ok || before.Bounds != after.Bounds || scroll.MaxY() != limit {
+			t.Fatalf("finishing table changed bounds %v -> %v, scroll limit %.2f -> %.2f", before.Bounds, after.Bounds, limit, scroll.MaxY())
 		}
 		assertCleanReactive(t, tester)
 	})

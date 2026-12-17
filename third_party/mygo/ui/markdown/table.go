@@ -24,7 +24,7 @@ type tableState struct {
 	// chromeAlpha fades the table chrome (borders, header background, actions)
 	// when a paragraph turns into a table without dipping already-visible text.
 	chromeAlpha *ui.Signal[float32]
-	// open hides the action toolbar while the table is still streaming open.
+	// open disables actions while the table is still streaming.
 	open     *ui.Signal[bool]
 	copied   *ui.Signal[bool]
 	exported *ui.Signal[bool]
@@ -201,7 +201,7 @@ func (st *viewState) measure(p *para, s spanStyle) float32 {
 	return l.Width
 }
 
-// table makes a table: action toolbar above completed tables, rows of cells as
+// table makes a table: action toolbar above the grid, rows of cells as
 // wide as their columns, scrolling sideways when wider than the view.
 func (st *viewState) table(r *blockRow) {
 	c := st.c
@@ -222,67 +222,64 @@ func (st *viewState) table(r *blockRow) {
 
 	wrapper := ui.Column().Style(style.AlignSelf(style.Start), style.MaxWidth(style.Percent(100)), style.Gap(3))
 	wrapper.Children(func() {
-		ui.Show(func() bool { return !ts.open.Get() }, func() {
-			ui.Row().Style(style.Dynamic(func() style.Attr {
-				s := style.Of(style.Justify(style.End), style.Align(style.Center), style.Gap(2))
-				if a := ts.chromeAlpha.Get(); a < 1 {
-					s = style.Of(s, style.Opacity(a))
+		// Keep the toolbar in the layout so finishing a table cannot shift the transcript.
+		ui.Row().Style(style.Dynamic(func() style.Attr {
+			s := style.Of(style.Justify(style.End), style.Align(style.Center), style.Gap(2))
+			if a := ts.chromeAlpha.Get(); a < 1 {
+				s = style.Of(s, style.Opacity(a))
+			}
+			return s
+		})).Children(func() {
+			buttonStyle := style.Of(style.Width(28), style.Height(28), style.Align(style.Center), style.Justify(style.Center),
+				style.Radius(6), style.Cursor(style.CursorPointer),
+				style.Hover(style.Background(th.Text.Alpha(0.08))),
+				style.Disabled(style.Opacity(0.5), style.Background(style.Transparent)))
+			copyBtn := ui.Row().Style(buttonStyle).Disabled(ts.open).Role(ui.RoleButton).Label("复制表格").Tooltip(func() string {
+				if ts.copied.Get() {
+					return "已复制表格"
 				}
-				return s
-			})).Children(func() {
-				copyBtn := ui.Row().Style(style.Width(28), style.Height(28), style.Align(style.Center), style.Justify(style.Center),
-					style.Radius(6), style.Cursor(style.CursorPointer),
-					style.Hover(style.Background(th.Text.Alpha(0.08)))).
-					Role(ui.RoleButton).Label("复制表格").Tooltip(func() string {
-					if ts.copied.Get() {
-						return "已复制表格"
-					}
-					return "复制表格"
-				}).Focusable()
-				copyBtn.OnClick(func() {
-					c.WriteClipboard(formatTableTSV(tableMatrix(r)))
-					ts.copied.Set(true)
-					if cancelCopy != nil {
-						cancelCopy()
-					}
-					cancelCopy = c.After(1500*time.Millisecond, func() { ts.copied.Set(false) })
+				return "复制表格"
+			}).Focusable()
+			copyBtn.OnClick(func() {
+				c.WriteClipboard(formatTableTSV(tableMatrix(r)))
+				ts.copied.Set(true)
+				if cancelCopy != nil {
+					cancelCopy()
+				}
+				cancelCopy = c.After(1500*time.Millisecond, func() { ts.copied.Set(false) })
+			})
+			copyBtn.Children(func() {
+				ui.Show(ts.copied, func() {
+					ui.Icon(checkIcon).Style(style.Width(15), style.Height(15), style.TextColor(style.Palette.Success))
+				}, func() {
+					ui.Icon(copyIcon).Style(style.Width(15), style.Height(15), style.TextColor(th.Muted))
 				})
-				copyBtn.Children(func() {
-					ui.Show(ts.copied, func() {
-						ui.Icon(checkIcon).Style(style.Width(15), style.Height(15), style.TextColor(style.Palette.Success))
-					}, func() {
-						ui.Icon(copyIcon).Style(style.Width(15), style.Height(15), style.TextColor(th.Muted))
-					})
-				})
+			})
 
-				exportBtn := ui.Row().Style(style.Width(28), style.Height(28), style.Align(style.Center), style.Justify(style.Center),
-					style.Radius(6), style.Cursor(style.CursorPointer),
-					style.Hover(style.Background(th.Text.Alpha(0.08)))).
-					Role(ui.RoleButton).Label("导出 CSV").Tooltip(func() string {
-					if ts.exported.Get() {
-						return "已导出 CSV"
-					}
-					return "导出 CSV"
-				}).Focusable()
-				exportBtn.OnClick(func() {
-					csvText := formatTableCSV(tableMatrix(r))
-					if st.o.TableExportCSV != nil {
-						st.o.TableExportCSV(csvText)
-					} else {
-						c.WriteClipboard(csvText)
-					}
-					ts.exported.Set(true)
-					if cancelExport != nil {
-						cancelExport()
-					}
-					cancelExport = c.After(1500*time.Millisecond, func() { ts.exported.Set(false) })
-				})
-				exportBtn.Children(func() {
-					ui.Show(ts.exported, func() {
-						ui.Icon(checkIcon).Style(style.Width(15), style.Height(15), style.TextColor(style.Palette.Success))
-					}, func() {
-						ui.Icon(exportCSVIcon).Style(style.Width(15), style.Height(15), style.TextColor(th.Muted))
-					})
+			exportBtn := ui.Row().Style(buttonStyle).Disabled(ts.open).Role(ui.RoleButton).Label("导出 CSV").Tooltip(func() string {
+				if ts.exported.Get() {
+					return "已导出 CSV"
+				}
+				return "导出 CSV"
+			}).Focusable()
+			exportBtn.OnClick(func() {
+				csvText := formatTableCSV(tableMatrix(r))
+				if st.o.TableExportCSV != nil {
+					st.o.TableExportCSV(csvText)
+				} else {
+					c.WriteClipboard(csvText)
+				}
+				ts.exported.Set(true)
+				if cancelExport != nil {
+					cancelExport()
+				}
+				cancelExport = c.After(1500*time.Millisecond, func() { ts.exported.Set(false) })
+			})
+			exportBtn.Children(func() {
+				ui.Show(ts.exported, func() {
+					ui.Icon(checkIcon).Style(style.Width(15), style.Height(15), style.TextColor(style.Palette.Success))
+				}, func() {
+					ui.Icon(exportCSVIcon).Style(style.Width(15), style.Height(15), style.TextColor(th.Muted))
 				})
 			})
 		})

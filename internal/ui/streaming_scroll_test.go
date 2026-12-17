@@ -275,3 +275,34 @@ func TestOverflowingStreamingReasoningKeepsListFollowAnimation(t *testing.T) {
 		t.Fatal("streaming reasoning lost end follow")
 	}
 }
+
+func TestStreamingTableCloseKeepsTranscriptAtSameOffset(t *testing.T) {
+	v := liveCompletionModel()
+	d := v.Model.Details["s"]
+	d.Items[1].Text = "各设备版本如下。\n\n| 设备 | 版本 |\n| --- | --- |\n| MBA | 1 |\n| Mini | 2 |\n| MBP | 3 |"
+	v.Model.Details["s"] = d
+	ui := n.NewTester(v.View, 900, 440)
+	defer ui.Close()
+	v.Sync()
+	ui.Advance(time.Second)
+	list := v.lists["s"]
+	before, _ := list.ScrollEdges()
+	if before <= 0 || !list.FollowingEnd() {
+		t.Fatal("expected a scrolling transcript following the reply")
+	}
+
+	// A blank line closes the table before the next paragraph arrives.
+	d = v.Model.Details["s"]
+	d.Items[1].Text += "\n\n"
+	v.Model.Details["s"] = d
+	v.Sync()
+	for range 45 {
+		ui.Advance(time.Second / 60)
+		if y, _ := list.ScrollEdges(); y < before-0.5 || y > before+0.5 {
+			t.Fatalf("closing the table moved the transcript from %.2f to %.2f", before, y)
+		}
+	}
+	if !ui.HasText("导出 CSV") {
+		t.Fatal("expected table actions after the blank line")
+	}
+}
