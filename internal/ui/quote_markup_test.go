@@ -209,6 +209,8 @@ func TestSelectionQuoteOverlayAlignsWithActualSelectedTextAndTracksScroll(t *tes
 	}
 
 	// Clicking "引用" inside the floating bar must stage the selected excerpt into the composer.
+	tester.Key(n.Cmd, n.KeyC)
+	selected := strings.TrimSpace(tester.Clipboard())
 	if err := tester.Click("引用选中内容到输入框"); err != nil {
 		t.Fatalf("click quote button failed: %v", err)
 	}
@@ -216,6 +218,49 @@ func TestSelectionQuoteOverlayAlignsWithActualSelectedTextAndTracksScroll(t *tes
 	drafts := v.Model.Attachments[v.Model.DraftKey()]
 	if len(drafts) != 1 || drafts[0].Attachment.Kind != domain.QuotedExcerptResource {
 		t.Fatalf("expected 1 staged quoted excerpt after clicking quote button, got %+v", drafts)
+	}
+	if got := v.quoteExcerptText(drafts[0].Attachment, m.WorkspaceID); selected == "" || got != selected {
+		t.Fatalf("quoted %q, want the selected text %q", got, selected)
+	}
+}
+
+func TestSelectionQuoteDismissedOnFocusLeave(t *testing.T) {
+	for _, action := range []string{"drag window", "focus composer", "blur window"} {
+		t.Run(action, func(t *testing.T) {
+			v := New(layoutModel(), nil, "")
+			ui := n.NewTester(v.View, 1240, 820)
+			defer ui.Close()
+			ui.Advance(time.Second)
+			r, ok := ui.Find("Aligned reply")
+			if !ok {
+				t.Fatal("missing reply")
+			}
+			y := r.Y + r.H/2
+			ui.Drag(n.Point{X: r.X + 2, Y: y}, n.Point{X: r.X + 64, Y: y})
+			ui.Advance(200 * time.Millisecond)
+			if _, ok := ui.Find("选区操作"); !ok || v.quoteSelection == nil {
+				t.Fatal("missing selection toolbar")
+			}
+			switch action {
+			case "drag window":
+				start := n.Point{X: 750, Y: 30}
+				ui.Press(start, 0)
+				if ui.WindowDrags() != 1 {
+					t.Fatal("title bar press did not start window drag")
+				}
+				// The system can take over the drag without sending a release.
+			case "focus composer":
+				if err := ui.Click("消息输入"); err != nil {
+					t.Fatal(err)
+				}
+			case "blur window":
+				ui.SetFocused(false)
+			}
+			ui.Advance(200 * time.Millisecond)
+			if _, ok := ui.Find("选区操作"); ok || v.quoteSelection != nil {
+				t.Fatalf("selection toolbar survived focus loss: visible=%v, selection=%v", ok, v.quoteSelection != nil)
+			}
+		})
 	}
 }
 

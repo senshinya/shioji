@@ -12,7 +12,9 @@ import (
 	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	n "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/app"
 	"shioji/internal/domain"
 )
@@ -89,25 +91,32 @@ func (v *View) observeQuoteSelection(el n.Element, item domain.Item, source stri
 		return
 	}
 	sessID := v.Model.SessionID
+	dismiss := func() {
+		if sel := v.quoteSelection; sel != nil && sel.Scope == el && !sel.Pinned {
+			v.quoteSelection = nil
+			v.bump(v.signals().overlayRev)
+		}
+	}
+	// A title-bar drag hides the highlight without changing SelectedTexts.
+	el.OnFocusLeave(dismiss)
 	n.Effect(func() {
 		if !el.Valid() || v.Model.SessionID != sessID {
 			return
 		}
 		parts := el.SelectedTexts()
-		if el.Selecting() {
-			if v.quoteSelection != nil && v.quoteSelection.ItemID == item.ID && v.quoteSelection.SessionID == sessID && !v.quoteSelection.Pinned {
-				v.quoteSelection = nil
-				v.bump(v.signals().overlayRev)
-			}
+		if el.Selecting() || len(parts) == 0 {
+			dismiss()
 			return
 		}
-		selected := joinSelectedTexts(parts)
-		if utf8.RuneCountInString(selected) >= 2 {
+		// Use the same ranges and Markdown separators as keyboard Copy.
+		raw, err := markdown.CopyData(parts).Read(transfer.Text)
+		selected := string(raw)
+		if err == nil && utf8.RuneCountInString(strings.TrimSpace(selected)) >= 2 {
 			bounds, topLine, bottomLine, ok := selectionGeometry(parts, el)
 			if !ok {
 				return
 			}
-			if cur := v.quoteSelection; cur != nil && cur.ItemID == item.ID && cur.SessionID == sessID &&
+			if cur := v.quoteSelection; cur != nil && cur.Scope == el &&
 				cur.Text == selected && cur.Anchor == bounds && cur.TopLine == topLine && cur.BottomLine == bottomLine {
 				return
 			}
@@ -123,9 +132,8 @@ func (v *View) observeQuoteSelection(el n.Element, item domain.Item, source stri
 				List:       v.lists[sessID],
 			}
 			v.bump(v.signals().overlayRev)
-		} else if v.quoteSelection != nil && v.quoteSelection.ItemID == item.ID && v.quoteSelection.SessionID == sessID && !v.quoteSelection.Pinned {
-			v.quoteSelection = nil
-			v.bump(v.signals().overlayRev)
+		} else {
+			dismiss()
 		}
 	})
 }
@@ -242,21 +250,6 @@ func placeSelectionQuoteBar(bounds, topLine, bottomLine, viewport n.Rect, winW, 
 	x = min(max(minX, x), max(minX, maxX-barW))
 	y = min(max(minY, y), max(minY, maxY-barH))
 	return x, y, true
-}
-
-func joinSelectedTexts(parts []n.SelectedText) string {
-	var b strings.Builder
-	for _, part := range parts {
-		text := strings.TrimSpace(part.Text)
-		if text == "" {
-			continue
-		}
-		if b.Len() > 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString(text)
-	}
-	return strings.TrimSpace(b.String())
 }
 
 func compactQuoteLabel(text string) string {
