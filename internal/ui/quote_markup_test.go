@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -221,6 +223,132 @@ func TestSelectionQuoteOverlayAlignsWithActualSelectedTextAndTracksScroll(t *tes
 	}
 	if got := v.quoteExcerptText(drafts[0].Attachment, m.WorkspaceID); selected == "" || got != selected {
 		t.Fatalf("quoted %q, want the selected text %q", got, selected)
+	}
+}
+
+func TestSelectionQuoteSingleCharacterAndReselection(t *testing.T) {
+	m := layoutModel()
+	const text = "这是选区测试"
+	m.Details["s"].Items[0].Text = text
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1100, 720)
+	defer ui.Close()
+	ui.Advance(time.Second)
+	r, ok := ui.Find(text)
+	if !ok {
+		t.Fatal("missing reply")
+	}
+	point := func(x float32) n.Point { return n.Point{X: r.X + x, Y: r.Center().Y} }
+	ui.Drag(point(1), point(15))
+	ui.Advance(200 * time.Millisecond)
+	if err := ui.Click("复制选中内容"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(200 * time.Millisecond)
+	if ui.Clipboard() != "这" || ui.HasText("选区操作") {
+		t.Fatal("expected only the selected character and a dismissed toolbar", ui.Clipboard())
+	}
+	ui.Drag(point(1), point(60))
+	ui.Advance(200 * time.Millisecond)
+	if !ui.HasText("选区操作") {
+		t.Fatal("missing toolbar on new selection")
+	}
+	ui.Press(point(15), 0)
+	ui.MoveTo(point(60))
+	ui.Advance(200 * time.Millisecond)
+	if ui.HasText("选区操作") {
+		t.Fatal("toolbar visible during selection")
+	}
+	ui.Release(point(60))
+	ui.Advance(200 * time.Millisecond)
+	if !ui.HasText("选区操作") {
+		t.Fatal("toolbar missing after release")
+	}
+	ui.ClickAt(point(1))
+	ui.Advance(200 * time.Millisecond)
+	if ui.HasText("选区操作") {
+		t.Fatal("toolbar survived clearing the selection")
+	}
+}
+
+func TestSelectionQuoteFollowsVisibleTextUntilUnmount(t *testing.T) {
+	m := layoutModel()
+	d := m.Details["s"]
+	d.Items = nil
+	for i := range 100 {
+		d.Items = append(d.Items, domain.Item{ID: fmt.Sprint(i), Kind: "assistant", Text: fmt.Sprintf("这是第 %03d 段会话文字。", i), Final: true})
+	}
+	m.Details["s"] = d
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1080, 660)
+	defer ui.Close()
+	settle := func() { ui.Advance(250 * time.Millisecond); ui.Frame() }
+	settle()
+	list := v.lists["s"]
+	list.ScrollTo(51, style.Center)
+	settle()
+	target := d.Items[50].Text
+	selectText := func() {
+		r, ok := ui.Find(target)
+		if !ok {
+			t.Fatal("missing target reply")
+		}
+		ui.Drag(n.Point{X: r.X + 1, Y: r.Center().Y}, n.Point{X: r.X + 110, Y: r.Center().Y})
+		settle()
+		if !ui.HasText("选区操作") || v.quoteSelection == nil {
+			t.Fatal("expected toolbar after selection")
+		}
+	}
+	selectText()
+	dock, ok := ui.Find("会话底部面板")
+	if !ok {
+		t.Fatal("missing composer dock")
+	}
+	for _, y := range []float32{12, dock.Y + 28} {
+		r, _ := ui.Find(target)
+		start := list.scroll.Y()
+		list.scroll.ScrollTo(0, start+r.Y-y)
+		settle()
+		if ui.HasText("选区操作") {
+			t.Errorf("toolbar visible with text covered at Y=%.1f", y)
+		}
+		list.scroll.ScrollTo(0, start)
+		settle()
+		if !ui.HasText("选区操作") {
+			t.Fatal("toolbar did not follow the still-mounted selection back")
+		}
+	}
+	for _, action := range []string{"scroll", "escape", "focus composer"} {
+		selectText()
+		want := v.quoteSelection.Text
+		if action == "escape" {
+			ui.Key(0, n.KeyEscape)
+			settle()
+		}
+		list.JumpToTop()
+		settle()
+		if ui.HasText(target) {
+			t.Fatal("target row still mounted")
+		}
+		if ui.HasText("选区操作") || v.quoteSelection != nil {
+			t.Errorf("%s: stale actions after row unmounted", action)
+		}
+		if action == "focus composer" {
+			if err := ui.Click("消息输入"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		list.ScrollTo(51, style.Center)
+		settle()
+		if !ui.HasText(target) || ui.HasText("选区操作") || v.quoteSelection != nil {
+			t.Errorf("%s: expected remounted text without stale actions", action)
+		}
+		if action == "scroll" {
+			ui.Key(n.Cmd, n.KeyC)
+			if ui.Clipboard() != want {
+				t.Fatalf("lost native selection after remount: got %q, want %q", ui.Clipboard(), want)
+			}
+		}
 	}
 }
 

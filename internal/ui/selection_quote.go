@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
@@ -99,42 +98,47 @@ func (v *View) observeQuoteSelection(el n.Element, item domain.Item, source stri
 	}
 	// A title-bar drag hides the highlight without changing SelectedTexts.
 	el.OnFocusLeave(dismiss)
+	// Virtualization can recycle the row without sending a focus-leave event.
+	n.OnCleanup(dismiss)
 	n.Effect(func() {
 		if !el.Valid() || v.Model.SessionID != sessID {
 			return
 		}
 		parts := el.SelectedTexts()
-		if el.Selecting() || len(parts) == 0 {
+		// Sample focus only when the selection changes. Restoring keyboard
+		// focus to a remounted row must not reopen a dismissed toolbar.
+		if el.Selecting() || len(parts) == 0 || !n.Untrack(el.FocusWithin) {
 			dismiss()
 			return
 		}
 		// Use the same ranges and Markdown separators as keyboard Copy.
 		raw, err := markdown.CopyData(parts).Read(transfer.Text)
 		selected := string(raw)
-		if err == nil && utf8.RuneCountInString(strings.TrimSpace(selected)) >= 2 {
-			bounds, topLine, bottomLine, ok := selectionGeometry(parts, el)
-			if !ok {
-				return
-			}
-			if cur := v.quoteSelection; cur != nil && cur.Scope == el &&
-				cur.Text == selected && cur.Anchor == bounds && cur.TopLine == topLine && cur.BottomLine == bottomLine {
-				return
-			}
-			v.quoteSelection = &quoteSelectionState{
-				SessionID:  sessID,
-				ItemID:     item.ID,
-				Source:     source,
-				Text:       selected,
-				Anchor:     bounds,
-				TopLine:    topLine,
-				BottomLine: bottomLine,
-				Scope:      el,
-				List:       v.lists[sessID],
-			}
-			v.bump(v.signals().overlayRev)
-		} else {
+		if err != nil || strings.TrimSpace(selected) == "" {
 			dismiss()
+			return
 		}
+		bounds, topLine, bottomLine, ok := selectionGeometry(parts, n.Rect{})
+		if !ok {
+			dismiss()
+			return
+		}
+		if cur := v.quoteSelection; cur != nil && cur.Scope == el &&
+			cur.Text == selected && cur.Anchor == bounds && cur.TopLine == topLine && cur.BottomLine == bottomLine {
+			return
+		}
+		v.quoteSelection = &quoteSelectionState{
+			SessionID:  sessID,
+			ItemID:     item.ID,
+			Source:     source,
+			Text:       selected,
+			Anchor:     bounds,
+			TopLine:    topLine,
+			BottomLine: bottomLine,
+			Scope:      el,
+			List:       v.lists[sessID],
+		}
+		v.bump(v.signals().overlayRev)
 	})
 }
 
@@ -153,39 +157,27 @@ func unionRects(a, b n.Rect) n.Rect {
 }
 
 // selectionGeometry computes the actual window-space DIP bounding boxes of the
-// selected text runes across one or more Text/RichText elements.
-func selectionGeometry(parts []n.SelectedText, fallback n.Element) (bounds, topLine, bottomLine n.Rect, ok bool) {
+// selected text runes, clipped to the reading area when supplied.
+func selectionGeometry(parts []n.SelectedText, viewport n.Rect) (bounds, topLine, bottomLine n.Rect, ok bool) {
 	var boxes []n.Rect
 	for _, part := range parts {
 		if strings.TrimSpace(part.Text) == "" || !part.Element.Valid() {
 			continue
 		}
 		rects := part.Element.TextRangeRects(part.Start, part.End)
-		if len(rects) > 0 {
-			var dx, dy float32
-			if b, lb := part.Element.Bounds(), part.Element.LayoutBounds(); b.W > 0 && lb.W > 0 {
-				dx, dy = b.X-lb.X, b.Y-lb.Y
+		b, lb := part.Element.Bounds(), part.Element.LayoutBounds()
+		for _, r := range rects {
+			r.X += b.X - lb.X
+			r.Y += b.Y - lb.Y
+			if !viewport.Empty() {
+				r = r.Intersect(viewport)
 			}
-			for _, r := range rects {
-				if r.W <= 0 || r.H <= 0 {
-					continue
-				}
-				r.X += dx
-				r.Y += dy
+			if !r.Empty() {
 				boxes = append(boxes, r)
 			}
-			continue
-		}
-		if r := part.Element.Bounds(); r.W > 0 && r.H > 0 {
-			boxes = append(boxes, r)
 		}
 	}
 	if len(boxes) == 0 {
-		if fallback.Valid() {
-			if r := fallback.Bounds(); r.W > 0 && r.H > 0 {
-				return r, r, r, true
-			}
-		}
 		return n.Rect{}, n.Rect{}, n.Rect{}, false
 	}
 	for _, r := range boxes {
@@ -211,7 +203,7 @@ func selectionGeometry(parts []n.SelectedText, fallback n.Element) (bounds, topL
 }
 
 func placeSelectionQuoteBar(bounds, topLine, bottomLine, viewport n.Rect, winW, winH, barW, barH float32) (x, y float32, visible bool) {
-	if bounds.W <= 0 && bounds.H <= 0 {
+	if bounds.Empty() {
 		return 0, 0, false
 	}
 	if topLine.W <= 0 {
@@ -222,18 +214,17 @@ func placeSelectionQuoteBar(bounds, topLine, bottomLine, viewport n.Rect, winW, 
 	}
 	minX, maxX := float32(12), max(float32(12), winW-12)
 	minY, maxY := float32(56), max(float32(56), winH-12)
-	if viewport.W > 0 && viewport.H > 0 {
-		if bounds.Y+bounds.H < viewport.Y || bounds.Y > viewport.Y+viewport.H {
+	const gap = float32(8)
+	if !viewport.Empty() {
+		if bounds.Intersect(viewport).Empty() {
 			return 0, 0, false
 		}
-		if vMinX, vMaxX := max(minX, viewport.X+8), min(maxX, viewport.X+viewport.W-8); vMaxX-vMinX >= barW {
-			minX, maxX = vMinX, vMaxX
-		}
-		if vMinY, vMaxY := max(minY, viewport.Y+8), min(maxY, viewport.Y+viewport.H-8); vMaxY-vMinY >= barH {
-			minY, maxY = vMinY, vMaxY
-		}
+		minX, maxX = max(minX, viewport.X+gap), min(maxX, viewport.X+viewport.W-gap)
+		minY, maxY = max(minY, viewport.Y+gap), min(maxY, viewport.Y+viewport.H-gap)
 	}
-	const gap = float32(8)
+	if maxX-minX < barW || maxY-minY < barH {
+		return 0, 0, false
+	}
 	aboveY := topLine.Y - barH - gap
 	belowY := bottomLine.Y + bottomLine.H + gap
 	switch {
@@ -664,20 +655,26 @@ func (v *View) selectionQuoteOverlay(_ *n.Theme) {
 			}
 			posMemo := n.NewMemo(func() quoteBarPose {
 				sz := size.Get()
-				if sel.List != nil && sel.List.scroll != nil {
-					_ = sel.List.scroll.Y()
-				}
 				bounds, topLine, bottomLine := sel.Anchor, sel.TopLine, sel.BottomLine
-				if !sel.Pinned && sel.Scope.Valid() {
-					if parts := sel.Scope.SelectedTexts(); len(parts) > 0 {
-						if b, tl, bl, ok := selectionGeometry(parts, sel.Scope); ok {
-							bounds, topLine, bottomLine = b, tl, bl
-						}
-					}
-				}
 				var viewport n.Rect
-				if !sel.Pinned && sel.List != nil && sel.List.el != nil && sel.List.el.Valid() {
+				if !sel.Pinned {
+					if !sel.Scope.FocusWithin() || sel.List == nil || sel.List.el == nil || !sel.List.el.Valid() {
+						return quoteBarPose{}
+					}
+					_ = sel.List.scroll.Y()
+					_ = sel.List.el.Size().Get()
+					// Both fixed surfaces paint over the scrolling transcript.
 					viewport = sel.List.el.Bounds()
+					viewport.Y += mainToolbarHeight
+					viewport.H -= mainToolbarHeight + v.dockHeight + 8
+					if viewport.Empty() {
+						return quoteBarPose{}
+					}
+					var ok bool
+					bounds, topLine, bottomLine, ok = selectionGeometry(sel.Scope.SelectedTexts(), viewport)
+					if !ok {
+						return quoteBarPose{}
+					}
 				}
 				x, y, visible := placeSelectionQuoteBar(bounds, topLine, bottomLine, viewport, sz.Width, sz.Height, barW, barH)
 				return quoteBarPose{x: x, y: y, visible: visible}

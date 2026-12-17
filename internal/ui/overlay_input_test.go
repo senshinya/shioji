@@ -29,7 +29,7 @@ func TestOverlaySurfacesBlockUnderlyingClicks(t *testing.T) {
 			v.unifiedInspector(th, true, panel, panel, full, func() float32 { return 1 })
 		}},
 		{"选区操作", func(v *View, th *n.Theme) {
-			v.quoteSelection = &quoteSelectionState{SessionID: v.Model.SessionID, Text: "正文", Anchor: n.Rect{X: 200, Y: 200, W: 40, H: 20}}
+			v.quoteSelection = &quoteSelectionState{SessionID: v.Model.SessionID, Text: "正文", Anchor: n.Rect{X: 200, Y: 200, W: 40, H: 20}, Pinned: true}
 			v.selectionQuoteOverlay(th)
 		}},
 		{"设备连接提示", func(v *View, th *n.Theme) {
