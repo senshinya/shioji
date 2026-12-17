@@ -51,6 +51,13 @@ func TestFullTranscriptCompletion(t *testing.T) {
 				return r
 			}
 			live, body := find("正在回复"), find("最后一行。")
+			if gap := live.Y - body.Y - body.H; math.Abs(float64(gap-transcriptItemGap)) > 1 {
+				t.Fatalf("gap from prose to indicator = %.1f, want %d", gap, transcriptItemGap)
+			}
+			// Leave just the original footer padding, list inset and dock gap.
+			if gap := editor.sendScroll.composerBounds.Y - live.Y - live.H; math.Abs(float64(gap-14)) > 1 {
+				t.Fatalf("gap from indicator to composer = %.1f, want 14", gap)
+			}
 			dots := func() int {
 				return len(detectMobileGreenDots2D(tt.Image(), live.X-22, live.X, live.Y, live.Y+live.H, 2))
 			}

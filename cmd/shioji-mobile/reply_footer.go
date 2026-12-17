@@ -14,23 +14,6 @@ import (
 	"shioji/internal/mobileclient"
 )
 
-const (
-	receiptStackScale = 1.35
-	receiptStackGap   = 4
-)
-
-// A completed reply has a full touch target beside the caption, or below it
-// for large text. Reserve the same space before the actions appear.
-func liveReceiptInsets(textScale float32) (above, below float32) {
-	target := mobileTapSize()
-	if textScale >= receiptStackScale {
-		return 0, target + receiptStackGap
-	}
-	line := mobileStatusLineHeight(mobileStatusFont(mobileToolTextSize))
-	extra := max(0, target-line) / 2
-	return extra, extra
-}
-
 func drawOutgoingReplyStatus(caption, elapsed string, dotAlpha float32) {
 	font := mobileStatusFont(mobileToolTextSize)
 	transcriptStatusDot(caption, font, mobileIndicatorGreen.Alpha(dotAlpha), false)
@@ -62,11 +45,12 @@ func (a *mobileApp) replyFooter(parent *mygo.Window, sid string, turn domain.Tur
 	ui.DynamicOn(func() float32 {
 		return c.Preferences().TextScale
 	}, func(scale float32) {
+		completed := !intermediate && turn.Status == domain.ExecutionCompleted
 		var row ui.Element
-		if scale >= receiptStackScale {
-			row = ui.Column().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(receiptStackGap))
+		if !completed && scale >= 1.35 {
+			row = ui.Column().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(4))
 		} else {
-			row = ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.GapX(8), s.Align(s.Center))
+			row = ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.GapX(8), s.GapY(transcriptItemGap), s.Align(s.Center))
 		}
 		var anchor ui.Rect
 		row.DrawOver(func(_ *ui.Painter, r ui.Rect) { anchor = r }).Children(func() {
@@ -81,7 +65,7 @@ func (a *mobileApp) replyFooter(parent *mygo.Window, sid string, turn domain.Tur
 			line := s.Of(s.Font(font.Family), s.FixedLineHeight(mobileStatusLineHeight(font)))
 			ui.Row().Key("metadata").Style(s.Grow(1), s.Gap(mobileToolSummaryGap), s.Wrap(true), s.Align(s.Baseline)).Children(func() {
 				if status != "" {
-					if !intermediate && turn.Status == domain.ExecutionCompleted {
+					if completed {
 						mobileToolGlyph(toolCheckSymbol, status, font)
 					}
 					label(status, mobileToolTextSize, ink).Style(line).Key("status").PassThrough(true)
@@ -123,7 +107,14 @@ func (a *mobileApp) replyFooter(parent *mygo.Window, sid string, turn domain.Tur
 				fork.title = "轮次中途无法分叉"
 			}
 			target := mobileTapSize()
-			ui.Row().Key("actions").Style(s.NoShrink(true)).Children(func() {
+			actions := ui.Row().Key("actions").Style(s.NoShrink(true))
+			if completed {
+				// Match the live line height without changing the transcript insets.
+				// As with user actions, only the touch targets extend beyond the line.
+				overhang := max(0, target-mobileStatusLineHeight(font)) / 2
+				actions.Style(s.Margin(-overhang, 0))
+			}
+			actions.Children(func() {
 				footerActionButton(target, target, copyAct).Key("copy")
 				footerActionButton(target, target, fork).Key("fork")
 				footerActionButton(target, target,

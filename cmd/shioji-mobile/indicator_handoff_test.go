@@ -155,6 +155,25 @@ func TestMobileInPlaceIndicatorHandoffsKeepStationarySingleGreenDot(t *testing.T
 			},
 		},
 		{
+			name: "prose_to_folded_tool",
+			setup: func(a *mobileApp, sid string) {
+				d := a.model.Details[sid]
+				d.Sequence++
+				d.Items = append(d.Items, domain.Item{ID: "body", TurnID: "t1", Order: 2, Kind: "assistant", Text: "正在检查工作区。", Status: "running"})
+				d.History.Last = 2
+				a.model.Details[sid] = d
+			},
+			trigger: func(a *mobileApp, sid string) {
+				d := a.model.Details[sid]
+				d.Sequence++
+				d.Items[1].Final = true
+				d.Items[1].Status = "completed"
+				d.Items = append(d.Items, domain.Item{ID: "tool1", TurnID: "t1", Order: 3, ActivityOrder: 3, Kind: "tool", Presentation: "files", Name: "读取 view.go", Status: "running"})
+				d.History.Last = 3
+				a.model.Details[sid] = d
+			},
+		},
+		{
 			name: "running_to_empty_reasoning",
 			trigger: func(a *mobileApp, sid string) {
 				d := a.model.Details[sid]
