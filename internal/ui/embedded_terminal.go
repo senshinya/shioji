@@ -449,7 +449,7 @@ func (v *View) embeddedTerminalBody(t *n.Theme, sessionID string) {
 							n.Text(title).Style(style.FontSize(11), style.FixedLineHeight(16), style.SingleLine(true), style.MaxWidth(120), style.Ellipsis("…"), style.TextColor(textColor))
 							if len(tabs) > 1 {
 								closeBtn := control(4).Key("etab-close:"+tab.id).Style(style.Width(16), style.Height(16), style.Radius(4)).Label("关闭终端标签").Children(func() {
-									n.Icon(closeIcon).Style(style.Width(10), style.Height(10), style.TextColor(style.Palette.TextMuted)).Role(n.RoleNone)
+									n.Icon(closeIcon).Style(style.Width(cornerIconSize), style.Height(cornerIconSize), style.TextColor(style.Palette.TextMuted)).Role(n.RoleNone)
 								})
 								closeBtn.OnClick(func() {
 									v.closeEmbeddedTerminalTab(panel, tab.id)

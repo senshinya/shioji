@@ -1323,7 +1323,7 @@ func (v *View) renderMessageOverlay(t *n.Theme, state *conversationFeedback, win
 						}
 						n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline)).Children(func() {
 							font := n.Font{Family: t.Font, Size: 11, Weight: 400}
-							inlineSymbol(icon, sourceLabel, font, 14, style.Palette.TextMuted).Label("消息来源图标")
+							inlineSymbol(icon, sourceLabel, font, statusIconSize, style.Palette.TextMuted).Label("消息来源图标")
 							n.Text(sourceLabel).Style(style.FontSize(11), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted), style.Width(style.Fill))
 						})
 						heading := n.Text(title).Style(style.PaddingStart(0), style.FontSize(13), style.FixedLineHeight(20), style.FontWeight(500), style.Width(style.Fill))

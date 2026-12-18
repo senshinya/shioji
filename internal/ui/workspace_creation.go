@@ -278,7 +278,7 @@ func (v *View) homeWorkspaceMenu(t *n.Theme, trigger n.Element, choices []menuCh
 				if pageKey == "devices" {
 					n.Row().Style(s.Width(s.Fill), s.Height(compactMenuRowHeight), s.Padding(0, compactMenuRowInset, 0, compactMenuRowInset), s.Gap(4), s.Align(s.Center)).Children(func() {
 						back := control(compactMenuRowRadius).Key("back").Style(s.Width(22), s.Height(22), s.MarginStart(-4)).Label("返回工作区列表").Children(func() {
-							n.Icon(chevron).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted), s.Rotate(90)).Role(n.RoleNone)
+							n.Icon(chevron).Style(s.Width(toolbarIconSize), s.Height(toolbarIconSize), s.TextColor(s.Palette.TextMuted), s.Rotate(90)).Role(n.RoleNone)
 						})
 						back.OnClick(func() {
 							f.subview, f.open, f.waiting, f.error = false, false, "", ""

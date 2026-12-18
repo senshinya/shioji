@@ -616,7 +616,7 @@ func (v *View) draftAttachmentStripForReactive(t *n.Theme, key string, gap float
 							origin = attachmentPreviewOrigin{Surface: codeSurface(t), Radius: 8, BorderWidth: 1, Content: func() {
 								n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(7)).Children(func() { v.draftAttachmentContents(&theme, attachment, workspace, curLabel) })
 								n.Column().Style(s.Position(s.Absolute), s.Right(1), s.Top(1), s.Width(18), s.Height(18), s.Radius(9), s.Background(colorRaised), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-									n.Icon(queueRemoveIcon).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted))
+									n.Icon(queueRemoveIcon).Style(s.Width(cornerIconSize), s.Height(cornerIconSize), s.TextColor(s.Palette.TextMuted))
 								})
 							}}
 						}
@@ -625,7 +625,7 @@ func (v *View) draftAttachmentStripForReactive(t *n.Theme, key string, gap float
 					control(9).Style(s.Position(s.Absolute), s.Right(1), s.Top(1), s.Width(18), s.Height(18), s.Radius(9), s.Background(colorRaised), s.TextColor(s.Palette.TextMuted)).
 						Label("移除附件：" + initDraft.Attachment.Name).
 						Tooltip("移除附件：" + initDraft.Attachment.Name).
-						Children(func() { n.Icon(queueRemoveIcon).Style(s.Width(11), s.Height(11)) }).
+						Children(func() { n.Icon(queueRemoveIcon).Style(s.Width(cornerIconSize), s.Height(cornerIconSize)) }).
 						OnClick(func() {
 							var kept []app.DraftAttachment
 							for _, a := range v.Model.Attachments[key] {
@@ -648,7 +648,7 @@ func (v *View) draftAttachmentStripForReactive(t *n.Theme, key string, gap float
 						control(9).Style(s.Position(s.Absolute), s.Right(21), s.Top(1), s.Width(18), s.Height(18), s.Radius(9), s.Background(colorRaised), s.TextColor(s.Palette.TextMuted)).
 							Label(annotateLabel).
 							Tooltip(annotateLabel).
-							Children(func() { n.Icon(markupAnnotateIcon).Style(s.Width(11), s.Height(11)) }).
+							Children(func() { n.Icon(markupAnnotateIcon).Style(s.Width(cornerIconSize), s.Height(cornerIconSize)) }).
 							OnClick(func() {
 								a, _ := draftOf()
 								v.openImageMarkupEditor(key, a.Attachment)

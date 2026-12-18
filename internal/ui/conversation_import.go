@@ -665,7 +665,7 @@ func (v *View) conversationImportList(t *n.Theme, u *conversationImportUI) {
 				if loading {
 					serviceSpinner("重新扫描", n.Font{Family: t.Font, Size: 12}, style.Palette.TextMuted)
 				} else {
-					n.Icon(refreshIcon).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.TextMuted))
+					n.Icon(refreshIcon).Style(style.Width(toolbarIconSize), style.Height(toolbarIconSize), style.TextColor(style.Palette.TextMuted))
 				}
 			})
 		})
@@ -922,7 +922,7 @@ func (v *View) conversationImportRow(t *n.Theme, u *conversationImportUI, initia
 			}
 			n.Row().Key("source-status").Style(style.Gap(5), style.Align(style.Baseline), fadeStyle(160*time.Millisecond)).Children(func() {
 				if st.imported {
-					inlineSymbol(check, st.text, n.Font{Family: t.Font, Size: 11}, 12, style.Palette.TextMuted)
+					inlineSymbol(check, st.text, n.Font{Family: t.Font, Size: 11}, statusIconSize, style.Palette.TextMuted)
 				}
 				n.Text(st.text).Style(style.FontSize(11), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).Tooltip(st.failure).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 			})

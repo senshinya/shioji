@@ -136,19 +136,29 @@ func configurationFormControlBlock(formStyle configurationFormStyle, build func(
 	})
 }
 
+func configurationErrorIcon(label string, weight int) {
+	font := n.Font{Family: n.Untrack(n.Current().Theme).Font, Size: 12, Weight: weight}
+	inlineSymbol(attentionIcon, label, font, statusIconSize, s.Palette.Danger).Style(s.FixedLineHeight(18), s.AlignSelf(s.Start)).IgnoreInput(true)
+}
+
 func configurationInlineError(title, detail, hint string, trailing func()) n.Element {
 	ct := n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)}
 	return n.Row().Style(configurationInlineErrorStyle).Role(n.RoleStatus).Children(func() {
-		n.Icon(attention).Style(s.Width(14), s.Height(14), s.Margin(2, 0, 0, 0), s.TextColor(s.Palette.Danger), s.NoShrink(true)).IgnoreInput(true).Role(n.RoleNone)
+		message := title
+		if message == "" {
+			message = detail
+		}
+		hasDetail := title != "" && detail != "" && detail != title
+		weight := 400
+		if hasDetail {
+			weight = 500
+		}
+		configurationErrorIcon(message, weight)
 		n.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-			if title != "" && detail != "" && detail != title {
+			if hasDetail {
 				n.Text(title).Style(s.Width(s.Fill), s.FontSize(12), s.FontWeight(500), s.FixedLineHeight(18), s.TextColor(s.Palette.Danger)).ContentTransition(ct)
 				n.Text(detail).Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.Danger)).Selectable().ContentTransition(ct)
 			} else {
-				message := title
-				if message == "" {
-					message = detail
-				}
 				n.Text(message).Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.Danger)).Selectable().ContentTransition(ct)
 			}
 			if hint != "" {
@@ -163,7 +173,7 @@ func configurationInlineError(title, detail, hint string, trailing func()) n.Ele
 
 func configurationFieldError(message string) n.Element {
 	return n.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Start), s.Padding(5, 0, 0)).Role(n.RoleStatus).Children(func() {
-		n.Icon(attention).Style(s.Width(12), s.Height(12), s.Margin(3, 0, 0, 0), s.TextColor(s.Palette.Danger), s.NoShrink(true)).IgnoreInput(true).Role(n.RoleNone)
+		configurationErrorIcon(message, 400)
 		n.Text(message).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.Danger)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 	})
 }

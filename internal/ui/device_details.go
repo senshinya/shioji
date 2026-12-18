@@ -346,7 +346,7 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 								curName, _, _, _ := resolveDevice()
 								return curName
 							}).Style(s.SingleLine(true), s.Shrink(1), s.FontSize(configurationTitleSize), s.FontWeight(400), s.FixedLineHeight(configurationTitleLine)).TooltipTruncated().ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
-							iconButton(queueEditIcon, "修改设备名称").Style(s.AlignSelf(s.Center)).OnClick(func() {
+							iconButton(editIcon, "修改设备名称").Style(s.AlignSelf(s.Center)).OnClick(func() {
 								curName, _, _, _ := resolveDevice()
 								rename.open = true
 								rename.name = curName
@@ -629,8 +629,9 @@ func (v *View) deviceWorkspaces(t *n.Theme, key, deviceID string) {
 				s.Align(s.Center),
 				s.Margin(0, 0, 8, 0),
 			).Children(func() {
-				inlineSymbol(check, v.createdWorkspaceName, n.Font{Family: t.Font, Size: 12, Weight: 400}, 13, s.Palette.Success)
-				n.Text("已创建工作区「"+v.createdWorkspaceName+"」").Style(s.FontSize(12), s.FixedLineHeight(20), s.Grow(1), s.SingleLine(true)).TooltipTruncated()
+				label := "已创建工作区「" + v.createdWorkspaceName + "」"
+				inlineSymbol(check, label, n.Font{Family: t.Font, Size: 12, Weight: 400}, statusIconSize, s.Palette.Success)
+				n.Text(label).Style(s.FontSize(12), s.FixedLineHeight(20), s.Grow(1), s.SingleLine(true)).TooltipTruncated()
 				configurationAction("打开会话").Label("打开新建工作区").OnClick(func() {
 					m.WorkspaceID = v.createdWorkspaceID
 					m.SessionID = ""

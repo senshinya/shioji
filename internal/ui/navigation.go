@@ -1170,14 +1170,14 @@ func (v *View) navigationRow(t *n.Theme, r navigationRow) {
 					return v.collapsedGroups[groupKey]
 				}
 				btn := control(4).Style(style.Height(20), style.Padding(0, 2, 0, 2), style.MarginStart(-2)).Label("分区：" + r.title).Expanded(func() bool { return !isCollapsed() }).Children(func() {
-					n.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+					n.Row().Style(style.Gap(4), style.Align(style.Baseline)).Children(func() {
 						n.Text(r.title).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted))
-						n.Icon(disclosureDown).Style(style.Width(9), style.Height(9), style.TextColor(style.Palette.TextMuted.Alpha(.7)), style.Rotate(func() float32 {
+						inlineSymbolRotated(disclosureDown, r.title, n.Font{Family: n.Untrack(c.Theme).Font, Size: 11, Weight: 400}, 10, style.Palette.TextMuted.Alpha(.7), n.Animation{}, func() float32 {
 							if isCollapsed() {
 								return -90
 							}
 							return 0
-						})).Role(n.RoleNone)
+						}).Style(style.FixedLineHeight(16)).Role(n.RoleNone)
 					})
 				})
 				btn.OnClick(func() {

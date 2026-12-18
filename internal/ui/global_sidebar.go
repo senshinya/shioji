@@ -16,11 +16,13 @@ import (
 // and the common 1.5 stroke.
 var quickDeviceIcon = svg("M2 2h16v12H2zM6 18h8M10 14v4")
 var quickForwardIcon = svg("M2 6h16m-4-4 4 4-4 4M18 14H2m4-4-4 4 4 4")
-var quickExternalIcon = svg("M3 17 17 3M3 3h14v14")
+var quickExternalIcon = svg("M5 15 14 6M7 6h7v7")
+var quickPlus = svg("M10 5v10M5 10h10")
+var quickRefresh = svg("M14.2 7.25a5.2 5.2 0 1 0 1 4M14.2 4.25v3h-3")
 
 const (
 	quickFooterHeight       float32 = 34
-	quickHeadingControlSize float32 = 28
+	quickHeadingControlSize float32 = toolbarActionSize
 	quickHeadingInset       float32 = 2
 	quickHeadingHeight              = quickHeadingControlSize + 2*quickHeadingInset
 	quickPanelBorderWidth   float32 = 1
@@ -418,7 +420,7 @@ func (v *View) quickHeading(t *n.Theme, kind string) {
 		title = "额度"
 	}
 
-	n.Row().Style(style.Height(quickHeadingHeight), style.NoShrink(true), style.Width(style.Fill), style.Padding(quickHeadingInset, 10, quickHeadingInset, 12), style.Gap(2), style.Align(style.Baseline)).Children(func() {
+	n.Row().Style(style.Height(quickHeadingHeight), style.NoShrink(true), style.Width(style.Fill), style.Padding(quickHeadingInset, sidebarTrailingInset, quickHeadingInset, 12), style.Gap(2), style.Align(style.Baseline)).Children(func() {
 		font := n.Font{Family: n.Untrack(c.Theme).Font, Size: 13, Weight: 500}
 		n.Text(title).Style(style.FontSize(13), style.FontWeight(500), style.FixedLineHeight(quickHeadingControlSize)).Label(title + " 概览标题")
 		if kind == "devices" || kind == "tailnet" {
@@ -440,7 +442,7 @@ func (v *View) quickHeading(t *n.Theme, kind string) {
 		}
 		n.Spacer().Style(style.Grow(1))
 		if kind == "ports" {
-			quickHeadingAction(t, plus, "创建端口转发", title, font).OnClick(func() {
+			quickHeadingAction(t, quickPlus, "创建端口转发", title, font).OnClick(func() {
 				v.beginPortForward()
 				v.Sync()
 			})
@@ -483,7 +485,7 @@ func (v *View) quickHeading(t *n.Theme, kind string) {
 				s.quotaPickerSig.Set(s.quotaPickerOpen)
 				v.Sync()
 			})
-			quickHeadingAction(t, refreshIcon, "刷新额度", title, font).
+			quickHeadingAction(t, quickRefresh, "刷新额度", title, font).
 				Disabled(func() bool {
 					sig.quotaRev.Get()
 					return len(v.quotaRefreshableTargets()) == 0
@@ -508,10 +510,9 @@ func (v *View) quickHeading(t *n.Theme, kind string) {
 }
 
 func quickHeadingAction(_ *n.Theme, icon *n.SVG, label, title string, font n.Font) n.Element {
-	// A quiet 10 DIP glyph sits inside the standard 16 DIP slot and 28 DIP
-	// hit target. Every action uses the title's actual text baseline.
+	// Keep the compact paths on the title's baseline within a full hit target.
 	return control().Style(style.Width(quickHeadingControlSize), style.Height(quickHeadingControlSize)).Label(label).Tooltip(label).Children(func() {
-		inlineSymbol(icon, title, font, 10, style.Palette.TextMuted).Style(style.Padding(0, 3), style.FixedLineHeight(quickHeadingControlSize))
+		inlineSymbol(icon, title, font, toolbarIconSize, style.Palette.TextMuted).Style(style.FixedLineHeight(quickHeadingControlSize))
 	})
 }
 
@@ -544,18 +545,23 @@ func quickRowWithAction(_ *n.Theme, label, name, secondary, value string, availa
 		color = style.Palette.Warning
 		state = "仅 SSH"
 	}
-	n.Column().Style(style.Height(44), style.Width(style.Fill), style.Padding(4, 12)).Label(label + "，" + state).Tooltip(state).Children(func() {
-		n.Row().Style(style.Height(18), style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-			n.Row().Style(style.Height(18), style.MinWidth(0), style.Grow(1), style.Gap(8), style.Align(style.Baseline)).Children(func() {
+	endInset := float32(12)
+	if trailing != nil {
+		endInset = sidebarTrailingInset
+	}
+	n.Row().Style(style.Height(44), style.Width(style.Fill), style.Padding(4, endInset, 4, 12), style.Gap(6), style.Align(style.Start)).Label(label + "，" + state).Tooltip(state).Children(func() {
+		n.Column().Style(style.MinWidth(0), style.Grow(1)).Children(func() {
+			n.Row().Style(style.Height(18), style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline)).Children(func() {
 				statusDotSize(name, font, color, 4, false).Style(style.FixedLineHeight(18)).Label("连接状态点").Role(n.RoleNone)
 				n.Text(name).Style(style.FontSize(12), style.FixedLineHeight(18), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Grow(1)).TooltipTruncated()
 				n.Text(value).Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 			})
-			if trailing != nil {
-				trailing()
-			}
+			n.Text(secondary).Style(style.FontSize(11), style.FixedLineHeight(16), style.PaddingStart(12), style.Width(style.Fill), style.SingleLine(true), style.Ellipsis("…"), style.TextColor(style.Palette.TextMuted)).TooltipTruncated()
 		})
-		n.Text(secondary).Style(style.FontSize(11), style.FixedLineHeight(16), style.PaddingStart(12), style.Width(style.Fill), style.SingleLine(true), style.Ellipsis("…"), style.TextColor(style.Palette.TextMuted)).TooltipTruncated()
+		if trailing != nil {
+			// Keep the whole target clear of the secondary line's tooltip.
+			n.Row().Style(style.Height(18), style.NoShrink(true), style.Align(style.Center)).Children(trailing)
+		}
 	})
 }
 
@@ -644,11 +650,11 @@ func (v *View) quickDevices(t *n.Theme) {
 			deviceName := it.name
 			trailing = func() {
 				btn := control().Key("ssh-term:"+connID).
-					Style(style.Width(18), style.Height(18), style.Radius(4), style.TextColor(style.Palette.TextMuted)).
+					Style(style.Width(toolbarActionSize), style.Height(toolbarActionSize), style.Radius(6), style.NoShrink(true), style.TextColor(style.Palette.TextMuted)).
 					Label("打开 SSH 终端：" + deviceName).
 					Tooltip("打开 SSH 终端")
 				btn.Children(func() {
-					n.Icon(terminalIcon).Style(style.Width(12), style.Height(12)).Role(n.RoleNone)
+					n.Icon(terminalIcon).Style(style.Width(toolbarIconSize), style.Height(toolbarIconSize)).Role(n.RoleNone)
 				})
 				btn.OnClick(func() {
 					v.openRemoteTerminal(connID, "")

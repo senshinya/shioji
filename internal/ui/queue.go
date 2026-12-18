@@ -14,7 +14,6 @@ import (
 	"time"
 )
 
-var queueEditIcon = svg("M13 3l4 4M4 13l-1 5 5-1L18 6l-4-4L4 13z")
 var queueRemoveIcon = svg("M5 5l10 10M15 5L5 15")
 
 // Window-space text positions survive worker confirmation and queue removal.
@@ -747,7 +746,7 @@ func (v *View) queueDisclosure(t *n.Theme) {
 										return 0
 									}
 									return -90
-								}).Style(s.Width(16))
+								}).Style(s.Width(toolbarIconSize), s.TextAlign(s.Center))
 								n.Text("待发送").Style(s.FontSize(12), s.FontWeight(500), s.FixedLineHeight(18))
 								n.Text(func() string { return fmt.Sprint(len(snap.Get().q.Items)) }).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
 							})
@@ -1063,7 +1062,7 @@ func (v *View) queueDisclosure(t *n.Theme) {
 													}).Key("queue-status").Style(s.FontSize(11), s.TextColor(colorSubtle))
 												})
 
-												const actionsWidth = float32(3*25 + 2)
+												const actionsWidth = float32(3*toolbarActionSize + 2)
 												alwaysShow := func() bool { return c.Size().Get().Width < 720 }
 												n.Column().Key("queue-action-space").Style(
 													s.NoShrink(true),
@@ -1080,9 +1079,9 @@ func (v *View) queueDisclosure(t *n.Theme) {
 												)
 												n.Row().Key("queue-actions-group").Style(
 													s.Position(s.Absolute),
-													s.Right(10), s.Top(3),
+													s.Right(10), s.Top((32-toolbarActionSize)/2),
 													s.Width(actionsWidth),
-													s.Height(26),
+													s.Height(toolbarActionSize),
 													s.Gap(1),
 													s.Opacity(func() float32 {
 														if alwaysShow() {
@@ -1094,7 +1093,7 @@ func (v *View) queueDisclosure(t *n.Theme) {
 													s.GroupFocusWithin(s.Opacity(1)),
 													n.Animate(&n.Transition{Animation: motionAnimation(120 * time.Millisecond), Opacity: true}),
 												).Children(func() {
-													control(5).Style(s.Width(25), s.Height(26)).
+													control(5).Style(s.Width(toolbarActionSize), s.Height(toolbarActionSize)).
 														Label(func() string { return fmt.Sprintf("立即发送待发消息 %d", idx()+1) }).
 														Tooltip(func() string { return fmt.Sprintf("立即发送待发消息 %d", idx()+1) }).
 														Disabled(func() bool {
@@ -1110,9 +1109,9 @@ func (v *View) queueDisclosure(t *n.Theme) {
 																v.bump(sig.queueRev)
 															}
 														}).
-														Children(func() { n.Icon(arrow).Style(s.Width(12), s.Height(12)) })
+														Children(func() { n.Icon(arrow).Style(s.Width(toolbarIconSize), s.Height(toolbarIconSize)) })
 
-													control(5).Style(s.Width(25), s.Height(26)).
+													control(5).Style(s.Width(toolbarActionSize), s.Height(toolbarActionSize)).
 														Label(func() string { return fmt.Sprintf("编辑待发消息 %d", idx()+1) }).
 														Tooltip(func() string { return fmt.Sprintf("编辑待发消息 %d", idx()+1) }).
 														Disabled(func() bool {
@@ -1126,9 +1125,9 @@ func (v *View) queueDisclosure(t *n.Theme) {
 																v.editQueued(itemID)
 															}
 														}).
-														Children(func() { n.Icon(queueEditIcon).Style(s.Width(12), s.Height(12)) })
+														Children(func() { n.Icon(editIcon).Style(s.Width(toolbarIconSize), s.Height(toolbarIconSize)) })
 
-													control(5).Style(s.Width(25), s.Height(26)).
+													control(5).Style(s.Width(toolbarActionSize), s.Height(toolbarActionSize)).
 														Label(func() string { return fmt.Sprintf("移除待发消息 %d", idx()+1) }).
 														Tooltip(func() string { return fmt.Sprintf("移除待发消息 %d", idx()+1) }).
 														Disabled(func() bool {
@@ -1143,7 +1142,7 @@ func (v *View) queueDisclosure(t *n.Theme) {
 																v.bump(sig.queueRev)
 															}
 														}).
-														Children(func() { n.Icon(queueRemoveIcon).Style(s.Width(12), s.Height(12)) })
+														Children(func() { n.Icon(queueRemoveIcon).Style(s.Width(toolbarIconSize), s.Height(toolbarIconSize)) })
 												})
 											})
 										})
@@ -1176,7 +1175,7 @@ func (v *View) queueEditBar(t *n.Theme) {
 			s.Align(s.Center),
 			fadeStyle(motionAnimation(180*time.Millisecond).Duration),
 		).Children(func() {
-			n.Icon(queueEditIcon).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
+			n.Icon(editIcon).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
 			n.Text("编辑待发消息").Style(s.FontSize(11), s.FixedLineHeight(22), s.TextColor(s.Palette.TextMuted))
 			n.Spacer().Style(s.Grow(1))
 			ghost("取消编辑").Style(s.Padding(0, 4), s.Height(22), s.FontSize(11)).

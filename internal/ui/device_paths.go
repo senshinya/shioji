@@ -260,7 +260,7 @@ func (v *View) devicePathFeedback(t *n.Theme) {
 				fadeStyle(180*time.Millisecond),
 			).Children(func() {
 				font := n.Font{Family: theme.Font, Size: 12, Weight: 400}
-				inlineSymbol(check, notice.text, font, 14, style.Palette.TextMuted)
+				inlineSymbol(check, notice.text, font, statusIconSize, style.Palette.TextMuted)
 				n.Text(notice.text).Style(style.FontSize(12), style.FixedLineHeight(20), style.Shrink(1)).Label("设备连接提示")
 			})
 		})

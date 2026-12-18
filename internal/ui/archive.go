@@ -609,7 +609,7 @@ func (v *View) archiveTable(t *n.Theme, a *archiveUI, scope domain.Workspace, ke
 			input.Key("archive-search").Style(style.Grow(1), style.MinWidth(0), style.Height(26), style.FontSize(12), style.FixedLineHeight(20)).Label(placeholder)
 			n.Show(func() bool { return querySig.Get() != "" }, func() {
 				control(4).Style(style.Width(20), style.Height(20), style.TextColor(style.Palette.TextMuted)).Label("清除归档搜索").Tooltip("清除归档搜索").Children(func() {
-					n.Icon(closeIcon).Style(style.Width(12), style.Height(12))
+					n.Icon(closeIcon).Style(style.Width(toolbarIconSize), style.Height(toolbarIconSize))
 				}).OnClick(func() {
 					a.query = ""
 					querySig.Set("")

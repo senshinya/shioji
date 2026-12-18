@@ -19,7 +19,7 @@ const (
 var (
 	// Aligned to Shioji's 16px slot / 20x20 viewBox / 1.5 stroke weight.
 	inspectorWidenIcon = svg("M12.5 4H16v3.5M7.5 16H4v-3.5M16 4l-4.5 4.5M4 16l4.5-4.5")
-	railCollapseIcon   = svg("M15.5 4v12M4.5 10h7.5M9 6.5 12.5 10 9 13.5")
+	railCollapseIcon   = svg("M14.75 4v12M3.75 10h7.5M8.25 6.5 11.75 10 8.25 13.5")
 	railExpandEdgeIcon = svg("M12.5 5 7.5 10l5 5")
 )
 
@@ -314,7 +314,7 @@ func (v *View) floatingInspectorRail(openProgressFn, panelWidthFn, conversationW
 			return shellVisFn()*hideProgress.Get() < 0.5
 		}).Label("显示检查器悬浮轨").Tooltip("显示检查器悬浮轨")
 		edge.Children(func() {
-			n.Icon(railExpandEdgeIcon).Style(s.Width(12), s.Height(12)).Role(n.RoleNone)
+			n.Icon(railExpandEdgeIcon).Style(s.Width(toolbarIconSize), s.Height(toolbarIconSize)).Role(n.RoleNone)
 		})
 		edge.OnClick(func() {
 			v.Model.InspectorRailHidden = false

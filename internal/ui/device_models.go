@@ -12,9 +12,11 @@ import (
 	"time"
 )
 
-var modelStar = svg("m10 2 2.4 4.9 5.4.8-3.9 3.8.9 5.4L10 14.3l-4.8 2.6.9-5.4L2.2 7.7l5.4-.8z")
-var modelStarFilled = n.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path fill="currentColor" d="m10 2 2.4 4.9 5.4.8-3.9 3.8.9 5.4L10 14.3l-4.8 2.6.9-5.4L2.2 7.7l5.4-.8z"/></svg>`))
-var modelGrip = svg("M7 5h.1M13 5h.1M7 10h.1M13 10h.1M7 15h.1M13 15h.1")
+const modelStarPath = "m10 2 2.4 4.9 5.4.8-3.9 3.8.9 5.4L10 14.3l-4.8 2.6.9-5.4L2.2 7.7l5.4-.8z"
+
+var modelStar = svg(modelStarPath)
+var modelStarFilled = n.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" d="` + modelStarPath + `"/></svg>`))
+var modelGrip = dotIcon("M7 4h.1M13 4h.1M7 10h.1M13 10h.1M7 16h.1M13 16h.1")
 
 type deviceModelDrag struct{ device, harness, id string }
 

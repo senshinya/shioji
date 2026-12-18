@@ -42,8 +42,8 @@ type directoryPicker struct {
 }
 
 var openWorkspaceDirectoryDialog = mygo.Dialog.Open
-var directoryUpIcon = svg("M10 17V3M4 9l6-6 6 6")
-var directoryHomeIcon = svg("M2 9l8-7 8 7M4 8v10h12V8M8 18v-6h4v6")
+var directoryUpIcon = svg("M10 18V4M4 10l6-6 6 6")
+var directoryHomeIcon = svg("M2 8.25l8-7 8 7M4 7.25v10h12V7.25M8 17.25v-6h4v6")
 var directoryHiddenIcon = svg("M2 10s3-5 8-5 8 5 8 5-3 5-8 5-8-5-8-5zM12.5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0M3 3l14 14")
 var directoryVisibleIcon = svg("M2 10s3-5 8-5 8 5 8 5-3 5-8 5-8-5-8-5zM12.5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0")
 

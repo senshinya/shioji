@@ -12,8 +12,6 @@ import (
 	"shioji/internal/protocol"
 )
 
-var scheduleEditIcon = designIcon("m4 13 9-9 3 3-9 9-4 1 1-4Zm8-8 3 3")
-
 const scheduleActionInset = 6
 const schedulePlayGlyphInset = 2.5     // Left ink edge in the 14 DIP slot.
 const scheduleTrailingIconOverhang = 5 // Match the history arrow's visible right edge.
@@ -89,7 +87,7 @@ func (v *View) scheduleInspector(t *n.Theme, g *schedulePageState, inset float32
 						v.saveSchedule(g, source, input, false)
 					})
 					n.Spacer().Style(style.Grow(1))
-					iconButton(scheduleEditIcon, "编辑任务").Disabled(!change || !loaded).OnClick(func() {
+					iconButton(editIcon, "编辑任务").Disabled(!change || !loaded).OnClick(func() {
 						v.editSchedule(g, g.detail.Schedule)
 					})
 					iconButton(archiveDeleteIcon, "删除任务").Style(style.MarginEnd(-scheduleTrailingIconOverhang)).Disabled(!source.online || g.busy).OnClick(func() {

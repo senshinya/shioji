@@ -22,7 +22,7 @@ import (
 const remoteTerminalScrollbackBytes = 4 << 20
 
 var (
-	terminalClearIcon = svg("M11 16h6M4.8 11.8l6.4-6.4a2 2 0 0 1 2.8 0l2.6 2.6a2 2 0 0 1 0 2.8L11.4 16H7.2l-2.4-2.4a1.3 1.3 0 0 1 0-1.8ZM8.5 8.1l4.4 4.4")
+	terminalClearIcon = svg("M10 15.25h6M3.8 11.05l6.4-6.4a2 2 0 0 1 2.8 0l2.6 2.6a2 2 0 0 1 0 2.8L10.4 15.25H6.2l-2.4-2.4a1.3 1.3 0 0 1 0-1.8ZM7.5 7.35l4.4 4.4")
 	terminalPrevIcon  = svg("M6 12l4-4 4 4")
 	terminalNextIcon  = svg("M6 8l4 4 4-4")
 )
@@ -891,17 +891,17 @@ var (
 	colorTermFailedBorder    = style.LightDark(style.RGBA(211, 47, 47, 0.24), style.RGBA(248, 81, 73, 0.24))
 )
 
-func remoteTerminalBarButton(icon *n.SVG, iconSize float32, label, tooltip string) n.Element {
+func remoteTerminalBarButton(icon *n.SVG, label, tooltip string) n.Element {
 	if tooltip == "" {
 		tooltip = label
 	}
 	return control(6).Style(
-		style.Width(26), style.Height(26),
+		style.Width(toolbarActionSize), style.Height(toolbarActionSize),
 		style.TextColor(style.Palette.TextMuted),
 		style.Hover(style.TextColor(style.Palette.Text)),
 		style.Pressed(style.TextColor(style.Palette.Text)),
 	).Label(label).Tooltip(tooltip).Children(func() {
-		n.Icon(icon).Style(style.Width(iconSize), style.Height(iconSize)).Role(n.RoleNone)
+		n.Icon(icon).Style(style.Width(toolbarIconSize), style.Height(toolbarIconSize)).Role(n.RoleNone)
 	})
 }
 
@@ -1054,7 +1054,7 @@ func (w *RemoteTerminalWindow) View() {
 								style.GroupHover(style.TextColor(t.TextMuted.Alpha(0.92))),
 								style.Hover(style.TextColor(style.Palette.Text)),
 							).Label("关闭终端标签：" + title).Tooltip("关闭标签").Children(func() {
-								n.Icon(closeIcon).Style(style.Width(9), style.Height(9)).Role(n.RoleNone)
+								n.Icon(closeIcon).Style(style.Width(cornerIconSize), style.Height(cornerIconSize)).Role(n.RoleNone)
 							})
 							closeBtn.OnClick(func() {
 								w.CloseTab(tab.id)
@@ -1065,7 +1065,7 @@ func (w *RemoteTerminalWindow) View() {
 					// New tab launcher: opens directly when 1 remote device is online, or shows picker menu.
 					connected := root.connectedRemoteConnections()
 					if len(connected) == 1 {
-						remoteTerminalBarButton(plus, 13, "新建远程终端标签", "新建标签 (⌘T)").Key("new-tab-single").Style(style.Margin(0, 0, 0, 2)).OnClick(func() {
+						remoteTerminalBarButton(plus, "新建远程终端标签", "新建标签 (⌘T)").Key("new-tab-single").Style(style.Margin(0, 0, 0, 2)).OnClick(func() {
 							workdir := ""
 							if active != nil && active.connectionID == connected[0].ID {
 								workdir = active.workdir
@@ -1073,7 +1073,7 @@ func (w *RemoteTerminalWindow) View() {
 							w.Open(connected[0].ID, workdir)
 						})
 					} else if len(connected) > 1 {
-						addBtn := remoteTerminalBarButton(plus, 13, "新建远程终端标签", "选择远程设备新建标签").Key("new-tab-menu").Style(style.Margin(0, 0, 0, 2))
+						addBtn := remoteTerminalBarButton(plus, "新建远程终端标签", "选择远程设备新建标签").Key("new-tab-menu").Style(style.Margin(0, 0, 0, 2))
 						choices := make([]menuChoice, 0, len(connected))
 						for _, conn := range connected {
 							id := conn.ID
@@ -1115,7 +1115,7 @@ func (w *RemoteTerminalWindow) View() {
 						})
 						n.Box().Style(style.Width(1), style.Height(14), style.Margin(0, 6), style.Background(colorTermHairline), style.NoShrink(true)).Role(n.RoleNone)
 					}
-					findBtn := remoteTerminalBarButton(searchIcon, 14, "查找终端输出", "查找 (⌘F)").Key("term-find-btn")
+					findBtn := remoteTerminalBarButton(searchIcon, "查找终端输出", "查找 (⌘F)").Key("term-find-btn")
 					findBtn.Style(style.Dynamic(func() style.Attr {
 						if findOpenSig.Get() {
 							return style.Of(style.Background(colorTermTabActiveBg), style.TextColor(style.Palette.Text))
@@ -1129,10 +1129,10 @@ func (w *RemoteTerminalWindow) View() {
 							w.openFind()
 						}
 					})
-					remoteTerminalBarButton(refreshIcon, 14, "重新连接终端", "重新连接").Key("term-reconnect").OnClick(func() {
+					remoteTerminalBarButton(refreshIcon, "重新连接终端", "重新连接").Key("term-reconnect").OnClick(func() {
 						w.startTab(active)
 					})
-					remoteTerminalBarButton(terminalClearIcon, 14, "清屏", "清屏 (⌘K)").Key("term-clear").OnClick(func() {
+					remoteTerminalBarButton(terminalClearIcon, "清屏", "清屏 (⌘K)").Key("term-clear").OnClick(func() {
 						if b, _, _, _, _, _, _, _ := active.snapshot(); b != nil {
 							b.ClearScreen()
 						}

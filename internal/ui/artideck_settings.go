@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	artideckTabIcon          = svg("M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z")
+	artideckTabIcon          = svg("M3.5 3.5h5v5h-5zM11.5 3.5h5v5h-5zM3.5 11.5h5v5h-5zM11.5 11.5h5v5h-5z")
 	artideckDocIcon          = svg("M5 3h7l4 4v10H5zM12 3v4h4M8 10h6M8 13.5h4")
 	artideckWhiteboardIcon   = svg("M3 4h14v10H3zM7 18l3-4 3 4M6.5 8.5h3v2.5h-3zM11.5 9.5h2.5")
 	artideckVerifyIcon       = svg("M10 2.5l6 2.5v4.5c0 3.7-2.6 6.8-6 8-3.4-1.2-6-4.3-6-8V5zM7.5 10l1.8 1.8 3.5-3.6")
@@ -668,7 +668,7 @@ func (v *View) welcomeArtideck(t *n.Theme, f *welcomeFlow) {
 				s.Align(s.Center), s.Justify(s.Center),
 			).Label("上一张")
 			prevBtn.Children(func() {
-				n.Icon(deviceBackIcon).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Text)).Role(n.RoleNone)
+				n.Icon(deviceBackIcon).Style(s.Width(toolbarIconSize), s.Height(toolbarIconSize), s.TextColor(s.Palette.Text)).Role(n.RoleNone)
 			})
 			prevBtn.OnClick(func() {
 				idxSig.Set((idxSig.Peek() + len(slides) - 1) % len(slides))
@@ -681,7 +681,7 @@ func (v *View) welcomeArtideck(t *n.Theme, f *welcomeFlow) {
 				s.Align(s.Center), s.Justify(s.Center),
 			).Label("下一张")
 			nextBtn.Children(func() {
-				n.Icon(disclosureRight).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Text)).Role(n.RoleNone)
+				n.Icon(disclosureRight).Style(s.Width(toolbarIconSize), s.Height(toolbarIconSize), s.TextColor(s.Palette.Text)).Role(n.RoleNone)
 			})
 			nextBtn.OnClick(func() {
 				idxSig.Set((idxSig.Peek() + 1) % len(slides))

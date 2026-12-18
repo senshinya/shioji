@@ -791,7 +791,8 @@ func TestEnqueuedRowSlidesInFromQueueBottom(t *testing.T) {
 	button, _ := ui.Find("移除待发消息 3")
 	ui.Advance(500 * time.Millisecond)
 	end, _ := ui.Find("New queued instruction")
-	if !ok || !(middle.Y > end.Y+3 && middle.Y < source.Y) || math.Abs(float64(middle.X-end.X)) > .5 || math.Abs(float64(middle.Y-button.Y-3)) > .5 {
+	centerDelta := (middle.Y + middle.H/2) - (button.Y + button.H/2)
+	if !ok || !(middle.Y > end.Y+3 && middle.Y < source.Y) || math.Abs(float64(middle.X-end.X)) > .5 || math.Abs(float64(centerDelta)) > .5 {
 		t.Fatalf("enqueue does not slide the whole row within queue: source=%+v first=%+v middle=%+v button=%+v end=%+v", source, first, middle, button, end)
 	}
 	if v.Model.Drafts["session:s"] != "" || len(v.Model.Details["s"].Items) != 1 {
@@ -1361,35 +1362,39 @@ func TestRapidEnqueueRowsDoNotOverlapWhileQueueGrows(t *testing.T) {
 	}
 }
 
-func TestCollapsedQueueChevronAlignsToChineseInk(t *testing.T) {
+func TestQueueChevronStaysCenteredAndAlignsToChineseInk(t *testing.T) {
 	for _, dark := range []bool{false, true} {
-		v, _ := nativeQueueFixture()
-		ui := n.NewTester(func() { c := n.Current(); theme := *c.Theme(); theme.Dark = dark; c.SetTheme(&theme); v.View() }, 1200, 820)
-		ui.Advance(time.Second)
-		heading, _ := ui.Find("待发送")
-		trigger, _ := ui.Find("待发送 2")
-		inkCenter := func(r n.Rect) float32 {
-			im := ui.Image()
-			bg := im.RGBAAt(int(r.X+r.W/2), int(r.Y+1))
-			top, bottom := im.Bounds().Max.Y, -1
-			for y := int(r.Y); y < int(r.Y+r.H); y++ {
-				for x := int(r.X); x < int(r.X+r.W); x++ {
-					p := im.RGBAAt(x, y)
-					d := int(p.R) - int(bg.R)
-					if d > 30 || d < -30 {
-						top = min(top, y)
-						bottom = max(bottom, y)
+		for _, scale := range []float32{1, 2} {
+			v, ui := nativeQueueFixture()
+			if dark {
+				v.Model.Preferences.Appearance = "dark"
+			} else {
+				v.Model.Preferences.Appearance = "light"
+			}
+			ui.SetDark(dark)
+			ui.SetScale(scale)
+			v.Sync()
+			for _, expanded := range []bool{false, true} {
+				if expanded {
+					if err := ui.Click("待发送 2"); err != nil {
+						t.Fatal(err)
 					}
 				}
+				ui.Advance(time.Second)
+				heading, _ := ui.Find("待发送")
+				trigger, _ := ui.Find("待发送 2")
+				icon := n.Rect{X: trigger.X, Y: trigger.Y, W: 16, H: trigger.H}
+				im := ui.Image()
+				bg := im.RGBAAt(int((icon.X+1)*scale), int((icon.Y+1)*scale))
+				ink := sidebarInkBounds(t, im, icon, scale, bg)
+				title := sidebarInkBounds(t, im, heading, scale, bg)
+				dx := float32(ink.Min.X+ink.Max.X)/(2*scale) - (icon.X + icon.W/2)
+				dy := float32(ink.Min.Y+ink.Max.Y-title.Min.Y-title.Max.Y) / (2 * scale)
+				if math.Abs(float64(dx)) > .5 || math.Abs(float64(dy)) > .5 || (ink.Dx() > ink.Dy()) != expanded {
+					t.Errorf("dark=%t scale=%g expanded=%t: chevron %v, offset from slot and title (%g, %g) DIP", dark, scale, expanded, ink, dx, dy)
+				}
 			}
-			if bottom < 0 {
-				t.Fatal("missing queue header ink", r)
-			}
-			return float32(top+bottom) / 2
-		}
-		icon := n.Rect{X: trigger.X, Y: trigger.Y, W: 16, H: trigger.H}
-		if delta := inkCenter(icon) - inkCenter(heading); math.Abs(float64(delta)) > .5 {
-			t.Fatal("queue chevron does not align to Chinese ink", dark, delta, icon, heading)
+			ui.Close()
 		}
 	}
 }

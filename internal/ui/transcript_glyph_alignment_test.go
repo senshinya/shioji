@@ -137,8 +137,17 @@ func TestTranscriptStatusGlyphsAlignWithToolHeadingDot(t *testing.T) {
 				}
 				if !s.green && s.name != "child-unknown" {
 					height := float64(lower-upper+1) / scale
-					if math.Abs(height-11) > 1 {
-						t.Errorf("%s: icon ink height %.2f DIP, want 11 DIP", s.name, height)
+					// Inspector status marks share the transcript column and center.
+					// The smaller caption check and speech bubble have their own ink heights.
+					want := 11.0
+					switch s.name {
+					case "child-completed":
+						want = 6.5
+					case "child-question":
+						want = 10
+					}
+					if math.Abs(height-want) > 1 {
+						t.Errorf("%s: icon ink height %.2f DIP, want %g DIP", s.name, height, want)
 					}
 				}
 				x, y := float64(left+right+1)/(2*scale)-origin, float64(upper+lower+1-2*top)/(2*scale)

@@ -227,7 +227,7 @@ func (v *View) diffCommentBubble(t *n.Theme, state *changesState, d *diffComment
 					style.Width(48), style.Height(22), style.Gap(4), style.MarginEnd(-commentReadingActionOutset),
 					style.Opacity(func() float32 { return 1 - min(1, geom().footer/32) }),
 				).Children(func() {
-					iconButton(queueEditIcon, "编辑评论").Style(style.Width(22), style.Height(22)).Disabled(func() bool {
+					iconButton(editIcon, "编辑评论").Style(style.Width(22), style.Height(22)).Disabled(func() bool {
 						d.signal().Get()
 						return d.Open || d.Editing.ID == ""
 					}).OnClick(func() {

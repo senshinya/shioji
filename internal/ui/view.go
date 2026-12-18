@@ -445,18 +445,21 @@ func svg(path string) *n.SVG {
 	return n.MustParseSVG([]byte(`<svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="` + path + `" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
 }
 
+func dotIcon(path string) *n.SVG {
+	return n.MustParseSVG([]byte(`<svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="` + path + `" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>`))
+}
+
+var editIcon = svg("M11.5 5.5l3 3M5 12l-1 4 4-1 8.5-8.5-3-3L5 12z")
 var plus = svg("M10 4v12M4 10h12")
 var chevron = svg("M6 8l4 4 4-4")
+var foldedChevron = svg("M8 6l4 4-4 4")
 var monitor = svg("M3 3h14v10H3zM7 17h6M10 13v4")
 
-const checkPath = "M4 10l4 4 8-9"
-
-var check = svg(checkPath)
-var attention = svg("M10 3l8 14H2zM10 7v4M10 14v.2")
-var arrow = n.MustParseSVG([]byte(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12 21V3M4 11l8-8 8 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
+var check = svg("M3 10l4.5 4.5L17 5")
+var arrow = n.MustParseSVG([]byte(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12 22V4M4 12l8-8 8 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
 var stop = n.MustParseSVG([]byte(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><rect x="6" y="5" width="12" height="14" rx="2" fill="currentColor"/></svg>`))
 
-const terminalIconPath = "M4 6l4 4-4 4M11 14h5"
+const terminalIconPath = "M4 5.5l4 4-4 4M11 13.5h5"
 
 var terminalIcon = svg(terminalIconPath)
 
@@ -1256,7 +1259,7 @@ func iconButton(icon *n.SVG, label string) n.Element {
 		style.Radius(6),
 		style.TextColor(style.Palette.TextMuted),
 	).Label(label).Tooltip(label).Children(func() {
-		n.Icon(icon).Style(style.Width(16), style.Height(16))
+		n.Icon(icon).Style(style.Width(toolbarIconSize), style.Height(toolbarIconSize))
 	})
 }
 
@@ -2224,7 +2227,6 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 
 					type sendButtonSnap struct {
 						icon     *n.SVG
-						iconSize float32
 						iconKey  string
 						label    string
 						disabled bool
@@ -2247,7 +2249,6 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 							empty = true
 						}
 						icon := arrow
-						iconSize := float32(28.0 * 14 / 24)
 						iconKey := "primary-send-icon"
 						label := "发送"
 						editing := m.ActiveQueueEdit(m.SessionID).ID != ""
@@ -2261,7 +2262,6 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 						}
 						if editing {
 							icon = check
-							iconSize = 18
 							iconKey = "primary-edit-icon"
 							label = "保存编辑"
 							disabled = disabled || v.pendingQueueCommand(m.SessionID) != nil
@@ -2273,14 +2273,12 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 						canStop := curActive && !curStopped && empty && !editing && (!v.homeSendPending() || m.ActiveTurn() != "")
 						if canStop {
 							icon = stop
-							iconSize = 18
 							iconKey = "primary-stop-icon"
 							label = "停止当前轮"
 							disabled = !presentationConnected || !m.RunReadiness().Capabilities.Interrupt
 						}
 						return sendButtonSnap{
 							icon:     icon,
-							iconSize: iconSize,
 							iconKey:  iconKey,
 							label:    label,
 							disabled: disabled,
@@ -2317,8 +2315,8 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 								morphScale = 1
 							}
 							attrs := []style.Attr{
-								style.Width(snap.iconSize),
-								style.Height(snap.iconSize),
+								style.Width(toolbarIconSize),
+								style.Height(toolbarIconSize),
 								n.Animate(&n.Transition{
 									Animation: nonMotionAnimation(120 * time.Millisecond),
 									Opacity:   true,

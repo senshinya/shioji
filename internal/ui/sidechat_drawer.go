@@ -350,11 +350,11 @@ func (v *View) sideChatDocked(t *n.Theme) {
 						}
 						return "收起旁聊"
 					}
-					foldBtn := control(6).Style(s.Width(24), s.Height(24), s.Align(s.Center), s.Justify(s.Center)).Label(foldLabelFn).Tooltip(foldLabelFn)
+					foldBtn := control(6).Style(s.Width(toolbarActionSize), s.Height(toolbarActionSize), s.Align(s.Center), s.Justify(s.Center)).Label(foldLabelFn).Tooltip(foldLabelFn)
 					foldBtn.Children(func() {
-						n.Icon(latestIcon).Style(
-							s.Width(13),
-							s.Height(13),
+						n.Icon(disclosureDown).Style(
+							s.Width(toolbarIconSize),
+							s.Height(toolbarIconSize),
 							s.TextColor(s.Palette.TextMuted),
 							s.Rotate(func() float32 {
 								sig.sideChatRev.Get()
@@ -373,7 +373,7 @@ func (v *View) sideChatDocked(t *n.Theme) {
 						}
 						v.bump(v.signals().sideChatRev)
 					})
-					iconButton(closeIcon, "关闭并丢弃").Style(s.Width(24), s.Height(24)).Tooltip("关闭并丢弃").OnClick(func() {
+					iconButton(closeIcon, "关闭并丢弃").Tooltip("关闭并丢弃").OnClick(func() {
 						st.Open = false
 						st.Collapsed = false
 						v.bump(v.signals().sideChatRev)
@@ -526,11 +526,11 @@ func (v *View) sideChatDocked(t *n.Theme) {
 							sig.sideChatRev.Get()
 							return !st.Busy && strings.TrimSpace(st.draftSig.Get()) != ""
 						}
-						sendBtn := controlFeedback(n.ButtonBase().Key("sc-send"), 13, true).
+						sendBtn := controlFeedback(n.ButtonBase().Key("sc-send"), 14, true).
 							Style(
-								s.Width(26),
-								s.Height(26),
-								s.Radius(13),
+								s.Width(toolbarActionSize),
+								s.Height(toolbarActionSize),
+								s.Radius(14),
 								s.Background(func() s.Color {
 									if canSendFn() {
 										return s.Palette.Accent
@@ -543,7 +543,7 @@ func (v *View) sideChatDocked(t *n.Theme) {
 								n.Animate(&n.Transition{Animation: nonMotionAnimation(140 * time.Millisecond), Colors: true}),
 							).Disabled(func() bool { return !canSendFn() }).Label("发送旁聊")
 						sendBtn.Children(func() {
-							n.Icon(arrow).Style(s.Width(13), s.Height(13))
+							n.Icon(arrow).Style(s.Width(toolbarIconSize), s.Height(toolbarIconSize))
 						})
 						sendBtn.OnClick(func() {
 							v.askSideChat(sid, st.Draft)

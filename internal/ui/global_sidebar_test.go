@@ -285,7 +285,8 @@ func TestQuickHeadingActionsStayCompactAndAlignToTitleInk(t *testing.T) {
 						t.Errorf("heading insets are not 2 DIP: top=%g bottom=%g", top, bottom)
 					}
 					a, b := nativeQuickInkY(t, ui, caption, scale)
-					for _, label := range actions {
+					minCenter, maxCenter := math.Inf(1), math.Inf(-1)
+					for i, label := range actions {
 						box, ok := ui.Find(label)
 						if !ok {
 							t.Fatal("missing heading action", label)
@@ -294,18 +295,68 @@ func TestQuickHeadingActionsStayCompactAndAlignToTitleInk(t *testing.T) {
 							t.Error("compact glyph lost its click target", label, box)
 						}
 						lo, hi := nativeQuickInkY(t, ui, box, scale)
-						if float32(hi-lo+1)/scale > 9 {
-							t.Error("heading glyph is oversized", label, float32(hi-lo+1)/scale)
+						height := float32(hi-lo+1) / scale
+						minH, maxH := float32(7), float32(9)
+						switch label {
+						case "创建端口转发", "管理展示的 Profile":
+							minH, maxH = 8, 10
+						case "刷新额度":
+							minH, maxH = 9, 11
 						}
+						if i == len(actions)-1 {
+							minH, maxH = 4, 6
+							if box.X+box.W != 260-sidebarTrailingInset {
+								t.Error("collapse button misses the sidebar trailing inset", label, box)
+							}
+						}
+						if height < minH || height > maxH {
+							t.Errorf("%s ink height %g, want %g–%g DIP", label, height, minH, maxH)
+						}
+						center := float64(lo+hi) / (2 * float64(scale))
+						minCenter, maxCenter = math.Min(minCenter, center), math.Max(maxCenter, center)
 						if math.Abs(float64(lo+hi-a-b)/(2*float64(scale))) > 1 {
 							t.Error("heading action is off the title ink center", label, lo, hi, a, b)
 						}
+					}
+					if maxCenter-minCenter > 1 {
+						t.Errorf("heading action centers differ by %g DIP", maxCenter-minCenter)
 					}
 				})
 			}
 		}
 	}
 }
+
+func TestQuickDeviceTerminalSharesSidebarActionColumn(t *testing.T) {
+	v, harness := remoteTerminalTestView()
+	defer v.CloseTransient()
+	v.Model.SessionID = ""
+	ui := n.NewTester(v.View, 1280, 800)
+	defer ui.Close()
+	ui.SetScale(2)
+	v.Sync()
+	ui.Advance(time.Second)
+	if err := ui.Click("设备"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
+	settings, ok := ui.Find("设置")
+	if !ok {
+		t.Fatal("missing settings")
+	}
+	for _, label := range []string{"收起设备面板", "打开 SSH 终端：MacBook Air"} {
+		box, ok := ui.Find(label)
+		if !ok || box.W != 28 || box.H != 28 || box.X+box.W/2 != settings.X+settings.W/2 {
+			t.Errorf("%s target %+v should share the settings column %+v", label, box, settings)
+		}
+	}
+	terminal, _ := ui.Find("打开 SSH 终端：MacBook Air")
+	for i, y := range []float32{terminal.Y + 1, terminal.Y + terminal.H - 2} {
+		ui.ClickAt(n.Point{X: terminal.X + terminal.W/2, Y: y})
+		waitForCondition(t, time.Second, func() bool { return harness.count() == i+1 })
+	}
+}
+
 func TestQuickStatusDotsAlignToFirstLineChineseAndLatinInk(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, name := range []string{"HHH", "国国国", "国 H 国"} {

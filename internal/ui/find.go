@@ -769,20 +769,20 @@ func (v *View) conversationFindBar(t *n.Theme, widthFn func() float32) {
 			if dir == 1 {
 				label, angle = "下一个匹配", 0
 			}
-			button := controlFeedback(n.ButtonBase().Style(style.Width(24), style.Height(24), style.Radius(5)).Label(label).Tooltip(label).Disabled(func() bool {
+			button := controlFeedback(n.ButtonBase().Style(style.Width(toolbarActionSize), style.Height(toolbarActionSize), style.Radius(5)).Label(label).Tooltip(label).Disabled(func() bool {
 				sig.findRev.Get()
 				return s.total == 0
 			}), 5)
 			button.Children(func() {
-				n.Icon(chevron).Style(style.Width(14), style.Height(14), textHoverStyle(style.Palette.TextMuted), style.Rotate(angle))
+				n.Icon(chevron).Style(style.Width(toolbarIconSize), style.Height(toolbarIconSize), textHoverStyle(style.Palette.TextMuted), style.Rotate(angle))
 			})
 			button.OnClick(func() {
 				v.stepConversationFind(dir)
 			})
 		}
-		button := controlFeedback(n.ButtonBase().Style(style.Width(24), style.Height(24), style.Radius(5)).Label("关闭会话查找").Tooltip("关闭"), 5)
+		button := controlFeedback(n.ButtonBase().Style(style.Width(toolbarActionSize), style.Height(toolbarActionSize), style.Radius(5)).Label("关闭会话查找").Tooltip("关闭"), 5)
 		button.Children(func() {
-			n.Icon(closeIcon).Style(style.Width(14), style.Height(14), textHoverStyle(style.Palette.TextMuted))
+			n.Icon(closeIcon).Style(style.Width(toolbarIconSize), style.Height(toolbarIconSize), textHoverStyle(style.Palette.TextMuted))
 		})
 		button.OnClick(func() {
 			v.closeConversationFind()

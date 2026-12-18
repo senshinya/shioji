@@ -399,7 +399,7 @@ func (v *View) loadingComposerSkeleton(t *n.Theme) {
 			return v.loadingBlocksComposer() && v.Model.ActiveTurn() != "" && v.Model.Active() && !v.stoppingTurn(v.Model.ActiveTurn())
 		}, func() {
 			n.Column().Key("opening-stop").Style(style.Position(style.Absolute), style.Right(14), style.Bottom(8)).Children(func() {
-				control(14).Style(style.Width(28), style.Height(28), style.Radius(14), style.Background(style.Palette.Accent), style.TextColor(style.Palette.AccentText)).Label("停止当前轮").Disabled(!v.Model.Connected || !v.Model.RunReadiness().Capabilities.Interrupt).Children(func() { n.Icon(stop).Style(style.Width(18), style.Height(18)) }).OnClick(func() {
+				control(14).Style(style.Width(toolbarActionSize), style.Height(toolbarActionSize), style.Radius(14), style.Background(style.Palette.Accent), style.TextColor(style.Palette.AccentText)).Label("停止当前轮").Disabled(!v.Model.Connected || !v.Model.RunReadiness().Capabilities.Interrupt).Children(func() { n.Icon(stop).Style(style.Width(toolbarIconSize), style.Height(toolbarIconSize)) }).OnClick(func() {
 					v.interrupt()
 				})
 			})

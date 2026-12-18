@@ -41,27 +41,27 @@ func TestChildDetailStatusIconAlignsToItsCaptionInk(t *testing.T) {
 						t.Fatal("missing status caption", ui.Texts())
 					}
 					icon := n.Rect{X: caption.X - 22, Y: caption.Y, W: 16, H: 20}
-					center := func(box n.Rect) float64 {
-						im := ui.Image()
-						bg := im.RGBAAt(int((caption.X-24)*scale), int((caption.Y+1)*scale))
-						top, bottom := im.Bounds().Max.Y, -1
-						for y := int(math.Floor(float64(box.Y * scale))); y < int(math.Ceil(float64((box.Y+box.H)*scale))); y++ {
-							for x := int(math.Floor(float64(box.X * scale))); x < int(math.Ceil(float64((box.X+box.W)*scale))); x++ {
-								p := im.RGBAAt(x, y)
-								delta := max(absChannel(p.R, bg.R), absChannel(p.G, bg.G), absChannel(p.B, bg.B))
-								if delta > 30 {
-									top = min(top, y)
-									bottom = max(bottom, y)
-								}
-							}
-						}
-						if bottom < 0 {
-							t.Fatal("missing native status ink", box)
-						}
-						return float64(top+bottom) / (2 * float64(scale))
+					im := ui.Image()
+					bg := im.RGBAAt(int((caption.X-24)*scale), int((caption.Y+1)*scale))
+					mark := sidebarInkBounds(t, im, icon, scale, bg)
+					text := sidebarInkBounds(t, im, caption, scale, bg)
+					if delta := float64(mark.Min.Y+mark.Max.Y-text.Min.Y-text.Max.Y) / (2 * float64(scale)); math.Abs(delta) > 1 {
+						t.Fatal("status glyph is offset from its caption", delta, mark, text)
 					}
-					if delta := center(icon) - center(caption); math.Abs(delta) > 1 {
-						t.Fatal("status glyph is offset from its caption", delta, icon, caption)
+					width, height := float32(mark.Dx())/scale, float32(mark.Dy())/scale
+					switch {
+					case tc.state == "completed":
+						if width < 8 || width > 10 || height < 6 || height > 8 {
+							t.Errorf("completion check ink %g × %g DIP", width, height)
+						}
+					case tc.kind != "":
+						if width > 11 || height > 11 {
+							t.Errorf("request marker too large: %g × %g DIP", width, height)
+						}
+					default:
+						if width > 7 || height > 7 {
+							t.Errorf("status dot too large: %g × %g DIP", width, height)
+						}
 					}
 				})
 			}
@@ -150,5 +150,51 @@ func TestChildWorkStatusKeepsOneColumnAcrossStates(t *testing.T) {
 		} else if text.X != expected {
 			t.Fatal("status shape changes move the adjacent text column", state, expected, text.X)
 		}
+	}
+}
+
+func TestInspectorCompletedMarksMatchAcrossLists(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		v, ui := sessionWorkFixture(t)
+		ui.SetDark(dark)
+		const scale = 2
+		ui.SetScale(scale)
+		if dark {
+			v.Model.Preferences.Appearance = "dark"
+		} else {
+			v.Model.Preferences.Appearance = "light"
+		}
+		d := v.Model.Details["s"]
+		d.Works[1].State = "completed"
+		d.Works[1].Revision++
+		d.Plan.Steps = []domain.PlanStep{{Text: "检查 SSH 连接", Status: "completed"}}
+		v.Model.Details["s"] = d
+		v.Sync()
+		ui.Advance(time.Second)
+		for _, tc := range []struct {
+			tab, label string
+			inset      float32
+		}{{"后台任务", "查看后台任务：运行回归测试", 6}, {"Todo", "已完成：检查 SSH 连接", 12}} {
+			if err := ui.Click(tc.tab); err != nil {
+				t.Fatal(err)
+			}
+			ui.MoveTo(n.Point{X: 600, Y: 350})
+			ui.Advance(time.Second)
+			row, ok := ui.Find(tc.label)
+			if !ok {
+				t.Fatal("missing", tc.label)
+			}
+			im := ui.Image()
+			bg := im.RGBAAt(int((row.X+1)*scale), int((row.Y+1)*scale))
+			slot := n.Rect{X: row.X + tc.inset, Y: row.Y + 8, W: 16, H: 20}
+			mark := sidebarInkBounds(t, im, slot, scale, bg)
+			title := sidebarInkBounds(t, im, n.Rect{X: slot.X + 24, Y: slot.Y, W: 55, H: 20}, scale, bg)
+			dx := float32(mark.Min.X+mark.Max.X)/(2*scale) - (slot.X + slot.W/2)
+			dy := float32(mark.Min.Y+mark.Max.Y-title.Min.Y-title.Max.Y) / (2 * scale)
+			if mark.Dx() > 10*scale || mark.Dy() > 8*scale || math.Abs(float64(dx)) > 1 || math.Abs(float64(dy)) > 1 {
+				t.Errorf("%s dark=%t: check %v, offset (%g,%g) DIP", tc.tab, dark, mark, dx, dy)
+			}
+		}
+		ui.Close()
 	}
 }

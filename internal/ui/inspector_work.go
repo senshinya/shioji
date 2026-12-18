@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-var backgroundWorkIcon = svg("M3 4l5 6-5 6M11 16h6")
+var backgroundWorkIcon = svg("M4 3 9.5 9.5 4 16M11 15.5h6.5")
 
 func inspectorWorkName(kind string) string {
 	switch kind {

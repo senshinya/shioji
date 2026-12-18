@@ -445,8 +445,8 @@ func (v *View) workspaceFilesView(t *n.Theme, state *changesState, width float32
 			viewer.Children(func() {
 				// Viewer header: Back + filename + Open-In picker + Read-only badge.
 				n.Row().Style(style.Width(style.Fill), style.Height(36), style.NoShrink(true), style.Padding(0, 10, 0, 8), style.Gap(6), style.Align(style.Center)).Children(func() {
-					back := control(5).Style(style.Width(24), style.Height(26)).Label("返回文件列表").Tooltip("返回文件列表").Children(func() {
-						n.Icon(disclosureRight).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.TextMuted), style.Rotate(180))
+					back := control(5).Style(style.Width(toolbarActionSize), style.Height(toolbarActionSize)).Label("返回文件列表").Tooltip("返回文件列表").Children(func() {
+						n.Icon(disclosureRight).Style(style.Width(toolbarIconSize), style.Height(toolbarIconSize), style.TextColor(style.Palette.TextMuted), style.Rotate(180))
 					})
 					back.OnClick(func() {
 						fb.SelectedPath = ""

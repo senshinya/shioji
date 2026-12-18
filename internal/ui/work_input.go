@@ -331,7 +331,7 @@ func (v *View) workInput(t *n.Theme, w domain.WorkActivity, u *workDetailUI) {
 					trigger := n.ButtonBase().Key("open-child-input").Style(style.Width(style.Fill), style.Height(26), style.Padding(0, 12, 0, 12), style.Radius(13), style.Justify(style.Start)).Label(labelText)
 					trigger.Children(func() {
 						n.Spacer().Style(style.Grow(1))
-						n.Icon(arrow).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.TextMuted))
+						n.Icon(arrow).Style(style.Width(toolbarIconSize), style.Height(toolbarIconSize), style.TextColor(style.Palette.TextMuted))
 					})
 					trigger.OnClick(func() {
 						s.open = true
@@ -433,7 +433,7 @@ func (v *View) workInput(t *n.Theme, w domain.WorkActivity, u *workDetailUI) {
 								style.Background(sendFill.Get),
 							).Disabled(isSendDisabled).Label("发送给子 Agent")
 							send.Children(func() {
-								n.Icon(arrow).Style(style.Width(28.0*14/24), style.Height(28.0*14/24))
+								n.Icon(arrow).Style(style.Width(toolbarIconSize), style.Height(toolbarIconSize))
 							})
 							send.OnClick(func() {
 								v.sendChildInput(currentWork(), u, false)

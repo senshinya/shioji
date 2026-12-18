@@ -32,8 +32,8 @@ func designIcon(path string) *n.SVG {
 const shieldIconPath = "M12 2 3 6v6c0 6 9 10 9 10s9-4 9-10V6ZM8 12l3 3 5-6"
 
 var shieldIcon = designIcon(shieldIconPath)
-var disclosureDown = designIcon("m6 9 6 6 6-6")
-var disclosureRight = designIcon("m9 5 7 7-7 7")
+var disclosureDown = svg("M5 7.5l5 5 5-5")
+var disclosureRight = svg("M7.5 5 12.5 10l-5 5")
 var attentionIcon = svg("M10 3l8 14H2zM10 7v4M10 14v.2")
 var sidebarIcon = svg("M2 3h16v14H2zM12 3v14")
 var leftSidebarIcon = svg("M2 3h16v14H2zM7.5 3v14")
@@ -44,7 +44,7 @@ var bellOffIcon = svg("M3 3l14 14M8 4.2A4.5 4.5 0 0 1 14.5 8.5v2.6l1.3 2M6.2 7.2
 var copyReplyIcon = svg("M7 3h9a1 1 0 0 1 1 1v10M4 6h9a1 1 0 0 1 1 1v10H3V7a1 1 0 0 1 1-1z")
 var sessionStopMarker = svg("M5 10h10")
 var closeIcon = svg("M5 5l10 10M15 5L5 15")
-var branchIcon = designIcon("M6 3v12a4 4 0 0 0 8 0V8M6 5a2 2 0 1 0 0 .01M14 5a2 2 0 1 0 0 .01M6 18a2 2 0 1 0 0 .01")
+var branchIcon = svg("M6 6v8M6 13c0-4 8-2 8-7M6 2a2 2 0 1 0 .01 0M14 2a2 2 0 1 0 .01 0M6 14a2 2 0 1 0 .01 0")
 
 var colorAttentionWarning = s.LightDark(s.Hex("#8f4c00"), s.Hex("#c4a30a"))
 
@@ -62,6 +62,8 @@ const (
 	transcriptStartInset     = mainToolbarHeight + mainWindowTopInset
 	mainWindowTopInset       = 8
 	toolbarActionSize        = 28
+	toolbarIconSize          = 16
+	cornerIconSize           = 12
 	mainToolbarBottomInset   = mainToolbarHeight - mainWindowTopInset - toolbarActionSize
 	mainPageTopInset         = 24
 	mainPageHeaderHeight     = mainPageTopInset + toolbarActionSize + mainToolbarBottomInset

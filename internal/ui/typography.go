@@ -15,6 +15,9 @@ const messageFooterActionWidth = 16
 const transcriptGlyphSlot = conversationui.ActivityGlyphSlot
 const transcriptCaptionSize = conversationui.ActivityTextSize
 
+// Small status captions use a lighter mark than toolbar actions or activity icons.
+const statusIconSize = 12
+
 var (
 	transcriptCheckIcon     = newTranscriptIcon(conversationui.CheckIconPath)
 	transcriptQuestionIcon  = newTranscriptIcon(conversationui.QuestionIconPath)
@@ -211,6 +214,24 @@ func inlineSymbolWithAnimation(icon *n.SVG, label string, font n.Font, size floa
 	return inlineSymbolStatic(icon, label, font, size, color, angle)
 }
 
+// Rasterize the final right-facing paths directly. Rotating the small glyph
+// after rasterization can shift its ink at fractional baseline positions.
+func drawInlineSymbol(p *n.Painter, icon *n.SVG, r n.Rect, color s.Color, angle float32) {
+	if angle == -90 {
+		switch icon {
+		case disclosureDown:
+			icon, angle = disclosureRight, 0
+		case chevron:
+			icon, angle = foldedChevron, 0
+		}
+	}
+	if angle == 0 {
+		p.Icon(icon, r, color)
+		return
+	}
+	p.Transform(n.Rotation(angle).Around(r.X+r.W/2, r.Y+r.H/2), func() { p.Icon(icon, r, color) })
+}
+
 func inlineSymbolStatic(icon *n.SVG, label string, font n.Font, size float32, color s.Color, angle float32) n.Element {
 	m := inlineFontMetrics(label, font)
 	return n.RichText(func() {
@@ -221,11 +242,7 @@ func inlineSymbolStatic(icon *n.SVG, label string, font n.Font, size float32, co
 		).Draw(func(p *n.Painter, r n.Rect) {
 			r.Y += m.ascent - (size/2 + m.center)
 			r.H = size
-			if angle != 0 {
-				p.Transform(n.Rotation(angle).Around(r.X+r.W/2, r.Y+r.H/2), func() { p.Icon(icon, r, color) })
-			} else {
-				p.Icon(icon, r, color)
-			}
+			drawInlineSymbol(p, icon, r, color, angle)
 		})
 	}).Style(
 		fontStyleAttr(font),
@@ -258,11 +275,7 @@ func inlineSymbolRotated(icon *n.SVG, label string, font n.Font, size float32, c
 			} else if angleFn != nil {
 				angle = n.Untrack(angleFn)
 			}
-			if angle != 0 {
-				p.Transform(n.Rotation(angle).Around(r.X+r.W/2, r.Y+r.H/2), func() { p.Icon(icon, r, color) })
-			} else {
-				p.Icon(icon, r, color)
-			}
+			drawInlineSymbol(p, icon, r, color, angle)
 		})
 	}).Style(
 		fontStyleAttr(font),
@@ -282,6 +295,11 @@ func inlineSymbolRotated(icon *n.SVG, label string, font n.Font, size float32, c
 		})
 	}
 	return el
+}
+
+// Keep task labels in the same column when a dot changes to a status symbol.
+func taskStatusSymbol(icon *n.SVG, label string, font n.Font, ink s.Color) n.Element {
+	return inlineSymbol(icon, label, font, statusIconSize, ink).Style(s.Width(transcriptGlyphSlot), s.TextAlign(s.Center))
 }
 
 func transcriptMarkerSlot() n.Element {

@@ -15,10 +15,9 @@ import (
 	"shioji/internal/protocol"
 )
 
-// quickQuotaIcon shares the 2…18 ink extent, 1.5 stroke, and optical center of
-// the left-sidebar dock icons in a 20-unit viewBox.
-var quickQuotaIcon = svg("M2 18h16M4 14V8M10 14V2M16 14V6")
-var quickQuotaPickIcon = svg("M3 6h14M3 14h14M6 4v4M14 12v4")
+// Balance the weight of the bottom stroke against the three bars.
+var quickQuotaIcon = svg("M3 17h14M4 13V6M10 13V1.5M16 13V5")
+var quickQuotaPickIcon = svg("M4.5 6.5h11M4.5 13.5h11M7 5v3M13 12v3")
 
 const (
 	quickQuotaMaxHeight   float32 = 310

@@ -23,12 +23,12 @@ import (
 
 var (
 	markupAnnotateIcon = svg("M4 16l3.5-1 8-8-2.5-2.5-8 8L4 16Zm8-10.5 2.5 2.5")
-	markupArrowIcon    = svg("M5 15L15 5M8.5 5H15v6.5")
+	markupArrowIcon    = svg("M3.25 16.75L15.25 4.75M9.25 4.75H15.25v6")
 	markupRectIcon     = svg("M4 5.5A1.5 1.5 0 0 1 5.5 4h9A1.5 1.5 0 0 1 16 5.5v9A1.5 1.5 0 0 1 14.5 16h-9A1.5 1.5 0 0 1 4 14.5v-9Z")
-	markupBrushIcon    = svg("M4 14c2-4 4-4 6 0s4 4 6-2")
-	markupTextIcon     = svg("M5 5h10M10 5v10")
+	markupBrushIcon    = svg("M4 10.5c2-6 4-6 6 0s4 4 6-3.5")
+	markupTextIcon     = svg("M4 7V5h12v2M10 5v12M7.5 17h5")
 	markupStepIcon     = svg("M10 3.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13ZM10 7v6")
-	markupUndoIcon     = svg("M6.5 8.5H13a3.5 3.5 0 1 1 0 7H9M8.5 6L5.5 8.5 8.5 11")
+	markupUndoIcon     = svg("M5.5 7.75H12a3.5 3.5 0 1 1 0 7H8M7.5 5.25L4.5 7.75 7.5 10.25")
 )
 
 // imageMarkupSidecar keeps the untouched original base image bytes alongside

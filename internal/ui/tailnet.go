@@ -273,7 +273,7 @@ func (v *View) tailnetPeerPage(t *n.Theme) {
 			if refreshing {
 				serviceSpinner("刷新", n.Font{Family: t.Font, Size: 12, Weight: 400}, style.Palette.TextMuted)
 			} else {
-				n.Icon(refreshIcon).Style(style.Width(15), style.Height(15), style.TextColor(style.Palette.TextMuted))
+				n.Icon(refreshIcon).Style(style.Width(toolbarIconSize), style.Height(toolbarIconSize), style.TextColor(style.Palette.TextMuted))
 			}
 		})
 		refreshBtn.OnClick(func() {

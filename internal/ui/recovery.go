@@ -267,7 +267,7 @@ func (v *View) recovery(t *n.Theme, d domain.SessionDetail) {
 								}
 								return "正在核对上次回复…"
 							}
-							inlineSymbol(recoveryIcon, "正在核对上次回复…", n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 400}, 12, style.Palette.TextMuted)
+							inlineSymbol(recoveryIcon, "正在核对上次回复…", n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 400}, statusIconSize, style.Palette.TextMuted)
 							status := n.Text(textFn).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted), style.Grow(1))
 							n.Dynamic(func() {
 								sig.feedbackRev.Get()
@@ -291,7 +291,7 @@ func (v *View) recovery(t *n.Theme, d domain.SessionDetail) {
 								return "上次回复未完成"
 							}
 							n.Row().Style(style.Gap(7), style.Align(style.Baseline), style.Grow(1)).Children(func() {
-								inlineSymbol(recoveryIcon, "上次回复未完成", n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 400}, 14, style.Palette.TextMuted)
+								inlineSymbol(recoveryIcon, "上次回复未完成", n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 400}, statusIconSize, style.Palette.TextMuted)
 								n.Text(labelFn).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
 								n.Dynamic(func() {
 									sig.feedbackRev.Get()

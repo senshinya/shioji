@@ -69,7 +69,7 @@ func (s sshCheckPhase) close() sshCheckPhase {
 
 var deviceBackIcon = svg("M12 5l-5 5 5 5")
 
-var workspaceIcon = svg("M2 5h6l2 2h8v10H2z")
+var workspaceIcon = svg("M2 4h6l2 2h8v10H2z")
 
 func (v *View) deviceState(key string) *app.DeviceState {
 	if state := v.Model.DeviceStates[key]; state != nil {

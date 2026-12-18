@@ -260,15 +260,15 @@ func (v *View) displayedWork(w domain.WorkActivity) domain.WorkActivity {
 }
 func (v *View) workStatus(t *n.Theme, w domain.WorkActivity, label string, font n.Font) {
 	if r := v.pendingWorkRequest(w); r != nil {
-		icon := transcriptQuestionIcon
+		icon := questionIcon
 		if r.Kind == "approval" || r.Kind == "permissions" {
-			icon = transcriptShieldIcon
+			icon = shieldIcon
 		}
-		transcriptSymbol(icon, label, font, style.Palette.TextMuted).Key("work-status")
+		taskStatusSymbol(icon, label, font, style.Palette.TextMuted).Key("work-status")
 	} else if w.Active() {
 		transcriptStatusDot(label, font, style.Palette.Success, true).Key("work-status")
 	} else if w.State == "completed" || w.State == "stopped" {
-		transcriptSymbol(transcriptCheckIcon, label, font, style.Palette.TextMuted).Key("work-status")
+		taskStatusSymbol(check, label, font, style.Palette.TextMuted).Key("work-status")
 	} else {
 		transcriptStatusDot(label, font, style.Palette.TextMuted, false).Key("work-status")
 	}

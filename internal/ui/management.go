@@ -45,7 +45,7 @@ type titleRegenState struct {
 	submitted       bool
 }
 
-var moreActionsIcon = svg("M4 10h.1M10 10h.1M16 10h.1")
+var moreActionsIcon = dotIcon("M4 10h.1M10 10h.1M16 10h.1")
 
 type navVisibility struct {
 	From, To float32

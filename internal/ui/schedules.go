@@ -16,9 +16,9 @@ import (
 )
 
 var scheduleClockIcon = designIcon("M12 6v6l4 2M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16Z")
-var schedulePlayIcon = designIcon("M5 3l12 7-12 7Z")
-var schedulePauseIcon = designIcon("M7 4v12m6-12v12")
-var scheduleMinusIcon = designIcon("M6 10h8")
+var schedulePlayIcon = svg("M5 4l11 6-11 6Z")
+var schedulePauseIcon = svg("M7 4v12m6-12v12")
+var scheduleMinusIcon = svg("M6 10h8")
 
 const scheduleInspectorWidth = 328
 
@@ -763,7 +763,7 @@ func scheduleStatus(t *n.Theme, state domain.ScheduleRunState) {
 	case domain.ScheduleUnknown:
 		label, glyph = "待核对", attentionIcon
 	}
-	inlineIconText(glyph, label, n.Font{Family: t.Font, Size: 12, Weight: 400}, 12, 5, color)
+	inlineIconText(glyph, label, n.Font{Family: t.Font, Size: 12, Weight: 400}, statusIconSize, 5, color)
 }
 
 func (v *View) scheduleDeleteDialog(t *n.Theme, g *schedulePageState) {

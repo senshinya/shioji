@@ -13,7 +13,7 @@ import (
 	"shioji/internal/domain"
 )
 
-var saveAttachmentIcon = svg("M10 3v9M6 8l4 4 4-4M4 13v4h12v-4")
+var saveAttachmentIcon = svg("M10 2v9M6 7l4 4 4-4M4 12v4h12v-4")
 
 func (v *View) outputFile(t *n.Theme, a domain.Attachment) {
 	label := "预览文件：" + a.Name

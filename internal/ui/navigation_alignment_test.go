@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -105,5 +106,61 @@ func TestSessionNavigationInkAlignment(t *testing.T) {
 			}
 			_ = app.SessionLocation{}
 		})
+	}
+}
+
+func TestNavigationDisclosureInkStaysCenteredWhenFolded(t *testing.T) {
+	const scale = 2
+	for _, dark := range []bool{false, true} {
+		m := layoutModel()
+		if dark {
+			m.Preferences.Appearance = "dark"
+		} else {
+			m.Preferences.Appearance = "light"
+		}
+		v := New(m, nil, "")
+		w := m.Snapshot.Workspaces[0]
+		w.Name = "Shioji 工作区"
+		var open [3]image.Rectangle
+		for _, folded := range []bool{false, true} {
+			v.collapsedWorkspaces[w.ID] = folded
+			v.collapsedGroups["project"] = folded
+			v.collapsedGroups[navigationGroupToday] = folded
+			ui := n.NewTester(func() {
+				theme := applyAppearance(m.Preferences)
+				n.Column().Style(s.Width(254), s.Height(100), s.Padding(6, 8), s.Background(s.Palette.Background)).Children(func() {
+					v.navigationRow(theme, navigationRow{kind: navigationLiveHeading, title: "今天", groupKey: navigationGroupToday, presence: 1})
+					v.navigationRow(theme, navigationRow{kind: navigationGroup, title: "Development", groupKey: "project", presence: 1})
+					v.navigationRow(theme, navigationRow{kind: navigationWorkspace, workspace: w, presence: 1})
+				})
+			}, 254, 100)
+			ui.SetDark(dark)
+			ui.SetScale(scale)
+			ui.Advance(time.Second)
+			frame := ui.Image()
+			for i, label := range []string{"分区：今天", "分组：Development", w.Name} {
+				row, ok := ui.Find(label)
+				if !ok {
+					t.Fatal("missing row", label)
+				}
+				// The date follows its caption. Group and workspace arrows lead the title.
+				slot := n.Rect{X: row.X + 2, Y: row.Y, W: sidebarIconColumnWidth, H: row.H}
+				if i == 0 {
+					slot.X, slot.W = row.X+row.W-12, 12
+				}
+				ink := sidebarInkBounds(t, frame, slot, scale, frame.RGBAAt(0, 0))
+				if !folded {
+					open[i] = ink
+					continue
+				}
+				prev := open[i]
+				dx := float64(ink.Min.X+ink.Max.X-prev.Min.X-prev.Max.X) / (2 * scale)
+				dy := float64(ink.Min.Y+ink.Max.Y-prev.Min.Y-prev.Max.Y) / (2 * scale)
+				if prev.Dx() <= prev.Dy() || ink.Dx() >= ink.Dy() || math.Abs(dx) > .25 || math.Abs(dy) > .25 {
+					t.Errorf("%s dark=%t: open %v folded %v, shift (%g, %g) DIP", label, dark, prev, ink, dx, dy)
+				}
+			}
+			ui.Close()
+		}
 	}
 }

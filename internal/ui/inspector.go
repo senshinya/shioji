@@ -738,8 +738,8 @@ func (v *View) inspectorPane(t *n.Theme, state *changesState, plan *domain.Plan,
 				style.Gap(6), style.Align(style.Center),
 			).Children(func() {
 				if file {
-					back := control(5).Style(style.Width(24), style.Height(26)).Label("返回更改列表").Tooltip("返回更改列表").Children(func() {
-						n.Icon(disclosureRight).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.TextMuted), style.Rotate(180))
+					back := control(5).Style(style.Width(toolbarActionSize), style.Height(toolbarActionSize)).Label("返回更改列表").Tooltip("返回更改列表").Children(func() {
+						n.Icon(disclosureRight).Style(style.Width(toolbarIconSize), style.Height(toolbarIconSize), style.TextColor(style.Palette.TextMuted), style.Rotate(180))
 					})
 					back.OnClick(func() {
 						state.closeFile()
@@ -976,7 +976,7 @@ func (v *View) inspectorTaskList(t *n.Theme, state *changesState, plan *domain.P
 			case "running", "in_progress":
 				transcriptStatusDot(step.Text, font, style.Palette.Success, true)
 			case "completed":
-				transcriptSymbol(transcriptCheckIcon, step.Text, font, color)
+				taskStatusSymbol(check, step.Text, font, color)
 			default:
 				transcriptStatusDot(step.Text, font, style.Palette.TextMuted, false)
 			}
