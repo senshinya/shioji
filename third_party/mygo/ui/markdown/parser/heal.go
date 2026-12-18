@@ -16,8 +16,7 @@ import (
 func (ip *inlineParser) heal(s string) (string, int, bool) {
 	s = trimTrailingMarkers(s)
 	from := len(s)
-	// A link whose destination is being written: [text](http…
-	s += pendingLink(s)
+	ip.healEnd = from
 	// A code span not closed.
 	if ticks := openCodeSpan(s); ticks > 0 {
 		run := 0
@@ -75,6 +74,12 @@ func (ip *inlineParser) heal(s string) (string, int, bool) {
 	return b.String(), from, false
 }
 
+// The inline parser trims trailing whitespace. A space or newline in the
+// source still terminates a bare URL and rules out an immediately following (.
+func (ip *inlineParser) atStreamEnd(end int) bool {
+	return end == ip.healEnd && end > 0 && !isUnicodeSpaceByte(ip.d.src[ip.d.cut-1])
+}
+
 // wordInside reports whether a run of n delimiters at i has letters or
 // digits of ASCII on both sides, as 2*3, which is not emphasis being
 // written.
@@ -123,44 +128,6 @@ func trimTrailingMarkers(s string) string {
 // closesSpan reports whether a run of n backticks after s closes a code
 // span s opens.
 func closesSpan(s string, n int) bool { return openCodeSpan(s) == n }
-
-// pendingLink returns what closes the destination of a link being
-// written at the end of s, after ](, or nothing: the parentheses it
-// opened, and the link's, or > and ) for one in angle brackets.
-func pendingLink(s string) string {
-	k := strings.LastIndex(s, "](")
-	if k < 0 || !strings.Contains(s[:k], "[") {
-		return ""
-	}
-	// Not inside a code span.
-	if strings.Count(s[:k], "`")%2 == 1 {
-		return ""
-	}
-	rest := s[k+2:]
-	if strings.HasPrefix(rest, "<") {
-		if strings.ContainsAny(rest, ">\n") {
-			return ""
-		}
-		return ">)"
-	}
-	depth := 0
-	for i := 0; i < len(rest); i++ {
-		switch rest[i] {
-		case '\\':
-			i++
-		case '(':
-			depth++
-		case ')':
-			if depth == 0 {
-				return "" // the link is closed
-			}
-			depth--
-		case ' ', '\t', '\n':
-			return ""
-		}
-	}
-	return strings.Repeat(")", depth+1)
-}
 
 // openCodeSpan returns the length of the run of backticks opening a code
 // span that s leaves open, or 0.

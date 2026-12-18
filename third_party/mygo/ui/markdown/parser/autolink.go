@@ -118,11 +118,12 @@ func (ip *inlineParser) wwwLink() bool {
 	}
 	end = autolinkEnd(data, end)
 	ip.d.steps += end
+	pending := ip.atStreamEnd(end + pos)
 	end = autolinkDelim(data, end)
 	if end == 0 {
 		return false
 	}
-	ip.addAutolink(pos, pos+end, "http://"+data[:end])
+	ip.addAutolink(pos, pos+end, "http://"+data[:end], pending)
 	ip.pos = pos + end
 	return true
 }
@@ -185,6 +186,13 @@ func (ip *inlineParser) urlLink() bool {
 	if scheme != "http" && scheme != "https" && scheme != "ftp" {
 		return false
 	}
+	if ip.atStreamEnd(pos + 3) {
+		// Show the link style as soon as the scheme is unambiguous.
+		ln.end, ln.text = start, s[ln.start:start]
+		ip.pos += 3
+		ip.addAutolink(start, ip.pos, "", true)
+		return true
+	}
 	if len(s) <= pos+3 || !isHostChar(s[pos+3:]) {
 		return false
 	}
@@ -196,6 +204,7 @@ func (ip *inlineParser) urlLink() bool {
 	end := 3 + n
 	end = autolinkEnd(data, end)
 	ip.d.steps += end
+	pending := ip.atStreamEnd(end + pos)
 	end = autolinkDelim(data, end)
 	if end == 0 {
 		return false
@@ -203,14 +212,19 @@ func (ip *inlineParser) urlLink() bool {
 	// Take the scheme off the text.
 	ln.end = start
 	ln.text = s[ln.start:start]
-	ip.addAutolink(start, pos+end, s[start:pos+end])
+	ip.addAutolink(start, pos+end, s[start:pos+end], pending)
 	ip.pos = pos + end
 	return true
 }
 
-func (ip *inlineParser) addAutolink(a, b int, dest string) {
+func (ip *inlineParser) addAutolink(a, b int, dest string, pending bool) {
 	l := ip.newNode(Link, "", a, b)
-	ip.nodes[l].dest = dest
+	// The text is its own label. Do not open a partial address.
+	if pending {
+		ip.nodes[l].pending = true
+	} else {
+		ip.nodes[l].dest = dest
+	}
 	ip.nodes[l].auto = true
 	ip.appendChild(0, l)
 	t := ip.newNode(Text, ip.s[a:b], a, b)

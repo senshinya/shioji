@@ -117,6 +117,7 @@ type inode struct {
 	first, last int32
 	prev, next  int32
 	auto        bool
+	pending     bool
 	display     bool
 	plain       bool // a text node others may merge into
 }
@@ -171,6 +172,7 @@ type inlineParser struct {
 	// refBytes are which bytes that may start a mention or a reference
 	// the text holds (referenceBytes).
 	refBytes uint8
+	healEnd  int // real end of a streaming inline, before synthetic closers
 	// leftover are the openers no closer matched, for healing.
 	leftover []delim
 	probe    bool
@@ -203,6 +205,7 @@ func (ip *inlineParser) parse(d *Document, i int, heal bool) ([]Inline, []string
 	if !built {
 		ip.run(s)
 	}
+	ip.healEnd = 0
 	out := ip.flatten(d, i, a, healFrom)
 	labels := ip.labels
 	ip.labels = nil
@@ -648,14 +651,21 @@ func (ip *inlineParser) parseDollar() bool {
 // parseAngle reads an autolink or raw HTML at <.
 func (ip *inlineParser) parseAngle() {
 	s := ip.s
-	if n, dest, email := scanAutolink(s, ip.pos); n > 0 {
-		inner := s[ip.pos+1 : ip.pos+n-1]
+	if ip.healEnd > 0 {
+		s = s[:ip.healEnd]
+	}
+	if n, dest, pending := scanAutolink(s, ip.pos, ip.atStreamEnd(len(s))); n > 0 {
+		end := ip.pos + n - 1
+		if pending {
+			end++ // No closing > yet.
+		}
+		inner := s[ip.pos+1 : end]
 		l := ip.newNode(Link, "", ip.pos, ip.pos+n)
 		ip.nodes[l].dest = dest
 		ip.nodes[l].auto = true
-		_ = email
+		ip.nodes[l].pending = pending
 		ip.appendChild(0, l)
-		t := ip.newNode(Text, inner, ip.pos+1, ip.pos+n-1)
+		t := ip.newNode(Text, inner, ip.pos+1, end)
 		ip.appendChild(l, t)
 		ip.pos += n
 		return
@@ -671,8 +681,8 @@ func (ip *inlineParser) parseAngle() {
 }
 
 // scanAutolink reads <scheme:…> or <email> at i: its length, and its
-// destination.
-func scanAutolink(s string, i int) (int, string, bool) {
+// destination, and whether it still lacks its closing >.
+func scanAutolink(s string, i int, partial bool) (int, string, bool) {
 	j := i + 1
 	// A URI: a scheme of 2 to 32 characters, a colon, no spaces or <>.
 	k := j
@@ -686,6 +696,9 @@ func scanAutolink(s string, i int) (int, string, bool) {
 		}
 		if e < len(s) && s[e] == '>' {
 			return e + 1 - i, s[j:e], false
+		}
+		if partial && e == len(s) && strings.HasPrefix(s[k:], "://") {
+			return e - i, "", true
 		}
 	}
 	// An email address.
@@ -713,7 +726,7 @@ func scanAutolink(s string, i int) (int, string, bool) {
 		break
 	}
 	if e < len(s) && s[e] == '>' {
-		return e + 1 - i, "mailto:" + s[j:e], true
+		return e + 1 - i, "mailto:" + s[j:e], false
 	}
 	return 0, "", false
 }
@@ -1000,19 +1013,23 @@ func (ip *inlineParser) parseCloseBracket() {
 		return
 	}
 	var dest, title string
-	matched := false
+	matched, pending := false, false
 	// An inline link.
 	if ip.pos < len(s) && s[ip.pos] == '(' {
 		save := ip.pos
+		// Synthetic emphasis closers belong outside a partial link.
+		partial := ip.healEnd > 0
+		if partial {
+			ip.s = s[:ip.healEnd]
+		}
 		ip.pos++
 		ip.spnl()
-		if d, ok := ip.parseLinkDestination(); ok {
+		if d, ok := ip.parseLinkDestination(partial); ok {
 			dest = d
 			before := ip.pos
 			ip.spnl()
-			ok := true
 			if ip.pos > before {
-				if t, tok := ip.parseLinkTitle(); tok {
+				if t, tok := ip.parseLinkTitle(partial); tok {
 					title = t
 				} else {
 					ip.pos = before
@@ -1020,11 +1037,17 @@ func (ip *inlineParser) parseCloseBracket() {
 				}
 			}
 			ip.spnl()
-			if ok && ip.pos < len(s) && s[ip.pos] == ')' {
+			if ip.pos < len(ip.s) && ip.s[ip.pos] == ')' {
 				ip.pos++
 				matched = true
+			} else if partial && ip.pos == ip.healEnd {
+				// The label is complete. Keep its link styling, but do not
+				// expose a destination until the real closing parenthesis.
+				matched, pending = true, true
+				dest, title = "", ""
 			}
 		}
+		ip.s = s
 		if !matched {
 			ip.pos = save
 		}
@@ -1061,7 +1084,7 @@ func (ip *inlineParser) parseCloseBracket() {
 		}
 		openStart := ip.nodes[op.node].start
 		l := ip.newNode(kind, "", openStart, ip.pos)
-		ip.nodes[l].dest, ip.nodes[l].title = dest, title
+		ip.nodes[l].dest, ip.nodes[l].title, ip.nodes[l].pending = dest, title, pending
 		for t := ip.nodes[op.node].next; t >= 0; {
 			ip.d.steps++
 			next := ip.nodes[t].next
@@ -1103,6 +1126,11 @@ func (ip *inlineParser) parseCloseBracket() {
 	}
 	ip.popBracket()
 	ip.pos = start
+	if ip.atStreamEnd(start) && !op.image {
+		// A chunk boundary between ] and ( should not flash the brackets.
+		ip.unlink(op.node)
+		return
+	}
 	ip.addText(start-1, start)
 }
 
@@ -1158,7 +1186,7 @@ func (ip *inlineParser) parseLinkLabel() int {
 
 // parseLinkDestination reads a link destination at pos, <…> or bare
 // with balanced parentheses.
-func (ip *inlineParser) parseLinkDestination() (string, bool) {
+func (ip *inlineParser) parseLinkDestination(partial bool) (string, bool) {
 	s := ip.s
 	i := ip.pos
 	if i < len(s) && s[i] == '<' {
@@ -1178,7 +1206,10 @@ func (ip *inlineParser) parseLinkDestination() (string, bool) {
 			}
 		}
 		ip.d.steps += len(s) - i
-		return "", false
+		if partial {
+			ip.pos = len(s)
+		}
+		return "", partial
 	}
 	parens := 0
 	j := i
@@ -1208,6 +1239,10 @@ loop:
 		}
 	}
 	ip.d.steps += j - i
+	if partial && j == len(s) {
+		ip.pos = j
+		return "", true
+	}
 	if j == i && (j >= len(s) || s[j] != ')') {
 		return "", false
 	}
@@ -1219,7 +1254,7 @@ loop:
 }
 
 // parseLinkTitle reads a link title at pos: "…", '…' or (…).
-func (ip *inlineParser) parseLinkTitle() (string, bool) {
+func (ip *inlineParser) parseLinkTitle(partial bool) (string, bool) {
 	s := ip.s
 	i := ip.pos
 	if i >= len(s) {
@@ -1247,7 +1282,10 @@ func (ip *inlineParser) parseLinkTitle() (string, bool) {
 		}
 	}
 	ip.d.steps += len(s) - i
-	return "", false
+	if partial {
+		ip.pos = len(s)
+	}
+	return "", partial
 }
 
 // NormalizeLabel normalizes a label as CommonMark matches link
@@ -1296,7 +1334,7 @@ func (ip *inlineParser) parseReference(d *Document, s string, at int) int {
 	}
 	ip.pos++
 	ip.spnl()
-	dest, ok := ip.parseLinkDestination()
+	dest, ok := ip.parseLinkDestination(false)
 	if !ok {
 		return 0
 	}
@@ -1304,7 +1342,7 @@ func (ip *inlineParser) parseReference(d *Document, s string, at int) int {
 	ip.spnl()
 	title, hasTitle := "", false
 	if ip.pos != beforeTitle {
-		title, hasTitle = ip.parseLinkTitle()
+		title, hasTitle = ip.parseLinkTitle(false)
 	}
 	if !hasTitle {
 		ip.pos = beforeTitle
@@ -1363,7 +1401,7 @@ func (ip *inlineParser) flatten(d *Document, block, base, healFrom int) []Inline
 			d.steps++
 			i := len(out)
 			out = append(out, Inline{Kind: nd.kind, Text: nd.text, Dest: nd.dest, Title: nd.title, Start: srcOf(nd.start), End: srcOf(nd.end), Auto: nd.auto, Display: nd.display})
-			if nd.end > healFrom && (nd.kind == Link || nd.kind == Image) {
+			if nd.pending || nd.end > healFrom && (nd.kind == Link || nd.kind == Image) {
 				out[i].Pending = true
 			}
 			walk(c)

@@ -8,7 +8,7 @@
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
 
-v0.27.6 为 Mac 画板增加 Chromium 渲染预热和退出后的恢复操作，调整图标和运行中追加消息的过渡，统一各端表格上下间距并移除表格操作栏。已安装可选引擎的用户需将其更新到 158.0.8127.108。无需更新执行服务，沿用协议 2.76 和 schema 19。GitHub Release 提供 Apple Silicon DMG、可选 Chromium 组件、Android arm64-v8a APK 和两种 Linux 执行服务。iPhone 和 iPad 使用 TestFlight 内部构建 112。
+v0.27.6 为 Mac 画板增加 Chromium 渲染预热和退出后的恢复操作，调整图标和运行中追加消息的过渡，统一各端表格上下间距并移除表格操作栏。修复流式回复中的链接短暂露出网址、撑宽表格的问题。已安装可选引擎的用户需将其更新到 158.0.8127.108。无需更新执行服务，沿用协议 2.76 和 schema 19。GitHub Release 提供 Apple Silicon DMG、可选 Chromium 组件、Android arm64-v8a APK 和两种 Linux 执行服务。iPhone 和 iPad 使用 TestFlight 内部构建 112。
 
 v0.27.5 恢复 iPhone、iPad 和 Android 会话指示器与正文、消息栏之间的原有间距，保留回复完成时的原位过渡。无需更新执行服务，沿用协议 2.76 和 schema 19。GitHub Release 提供 Apple Silicon DMG、可选 Chromium 组件、Android arm64-v8a APK 和两种 Linux 执行服务。iPhone 和 iPad 使用 TestFlight 内部构建 111。
 

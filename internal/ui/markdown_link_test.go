@@ -107,3 +107,60 @@ func nativeUnderline(ui *n.Tester, box n.Rect, dark bool) bool {
 	}
 	return false
 }
+
+func TestStreamingLinkKeepsLabelAndOpensOnlyCompleteDestination(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dark=%v", dark), func(t *testing.T) {
+			prefs := (app.ClientPreferences{}).Normalized()
+			source := n.NewSignal("[查看报告]")
+			done := n.NewSignal(false)
+			var glyphs n.Rect
+			decoration := &markdown.RangeDecoration{Start: 1, End: 1 + len("查看报告"), Draw: func(_ *n.Painter, r n.Rect) { glyphs = r }}
+			options := markdown.Options{
+				Theme:         replyTheme(prefs),
+				Reveal:        &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1},
+				DecorateRange: func() *markdown.RangeDecoration { return decoration },
+			}
+			ui := n.NewTester(func() {
+				applyAppearance(prefs)
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Background(s.Palette.Background)).Children(func() {
+					markdown.Stream(source, done, &options).Style(s.Width(s.Fill))
+				})
+			}, 360, 120)
+			defer ui.Close()
+			ui.SetDark(dark)
+			ui.Advance(time.Second)
+			box := glyphs
+			if box.W == 0 {
+				t.Fatal(ui.Texts())
+			}
+			hit := n.Point{X: box.X + box.W/2, Y: box.Y + box.H/2}
+			const dest = "https://example.com/report?q=1"
+			for _, chunk := range []string{"(", " https://", "example.com/report", "?q=1", " \"打", "开\""} {
+				source.Set(source.Peek() + chunk)
+				ui.Frame()
+				if glyphs != box || !slices.Equal(ui.Texts(), []string{"查看报告"}) {
+					t.Fatalf("prefix %q changed the label: %v %v, want %v", source.Peek(), ui.Texts(), glyphs, box)
+				}
+				if !nativeUnderline(ui, box, dark) {
+					t.Fatalf("prefix %q has no underline: %v", source.Peek(), box)
+				}
+				ui.ClickAt(hit)
+				if len(ui.OpenedURLs()) != 0 {
+					t.Fatal("opened partial link", ui.OpenedURLs())
+				}
+			}
+			source.Set(source.Peek() + ")")
+			ui.Frame()
+			ui.ClickAt(hit)
+			if !slices.Equal(ui.OpenedURLs(), []string{dest}) {
+				t.Fatal("complete link not active during streaming", ui.OpenedURLs())
+			}
+			done.Set(true)
+			ui.Frame()
+			if glyphs != box {
+				t.Fatal("label moved on completion", glyphs, box)
+			}
+		})
+	}
+}

@@ -2,6 +2,10 @@
 
 Upstream: `github.com/egoist/mygo` v1.0.0-beta.12 (`72c2188ea9563fe1d226d68a096395be4a1d74c9`). The upstream LICENSE is retained.
 
+During Markdown streaming, the inline parser recognizes unfinished links
+in the current paragraph or table cell. It styles labels and URL prefixes
+immediately but withholds incomplete destinations until they close.
+
 Markdown's optional `RevealContinuation` carries the visible prefix, timing and
 pending per-character fades between mounts of one native conversation row.
 The caller scopes it to the lifetime of the source message.

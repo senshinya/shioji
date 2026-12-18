@@ -428,6 +428,11 @@ func (d *Document) displayCut() int {
 	}
 	ls := lineStartOf(d.src, n)
 	line := strings.Trim(d.src[ls:n], " \t")
+	// Indentation on the next line can still continue the paragraph,
+	// including a link destination or title after a line break.
+	if ls < n && line == "" {
+		return ls
+	}
 	if line != "" && len(line) <= 3 && strings.Trim(line, "-=*+#>|_~`:.)0123456789") == "" {
 		return ls
 	}
@@ -536,8 +541,17 @@ func (d *Document) parse(off, end int, resync func(line int) bool) bool {
 		case Paragraph, Heading:
 			d.tail = last
 		case Table, TableRow:
-			if n := len(d.blocks) - 1; d.blocks[n].Kind == TableCell {
-				d.tail = n
+			// addCells pads a short row with empty cells. Only the cell
+			// still receiving input can have incomplete inline syntax.
+			for n := len(d.blocks) - 1; n > last && d.blocks[n].Kind == TableCell; n-- {
+				cell := &d.blocks[n]
+				if cell.segA == cell.segB {
+					continue
+				}
+				if strings.Trim(src[cell.End:], " \t") == "" {
+					d.tail = n
+				}
+				break
 			}
 		}
 	}

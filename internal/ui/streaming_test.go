@@ -88,6 +88,42 @@ func TestLiveReplyAbsorbsRegularInputBatches(t *testing.T) {
 	}
 }
 
+func TestLiveReplyNeverRevealsLinkDestinationDuringFinalBurst(t *testing.T) {
+	m := layoutModel()
+	d := m.Details["s"]
+	d.Session.Status = "running"
+	d.Items = nil
+	m.Details["s"] = d
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1200, 820)
+	defer ui.Close()
+	d.Items = []domain.Item{{ID: "live", Kind: "assistant", Text: "查看[报告]("}}
+	m.Details["s"] = d
+	v.Sync()
+	ui.Advance(500 * time.Millisecond)
+	if !ui.HasText("查看报告") {
+		t.Fatal("missing streaming label", ui.Texts())
+	}
+	// The final packet can arrive before the reveal cursor reaches the URL.
+	d.Items[0].Text += " https://example.test/long/path?key=value \"详情\")。"
+	d.Items[0].Final = true
+	m.Details["s"] = d
+	v.Sync()
+	for frame := 0; frame < 60; frame++ {
+		ui.Frame()
+		for _, text := range ui.Texts() {
+			if strings.Contains(text, "查看报告") || strings.HasPrefix(text, "查看[") {
+				if text != "查看报告" && text != "查看报告。" {
+					t.Fatalf("frame %d exposed link markup: %q", frame, text)
+				}
+			}
+		}
+	}
+	if !ui.HasText("查看报告。") {
+		t.Fatal("missing completed link", ui.Texts())
+	}
+}
+
 func TestLiveReplyRevealsBurstAndDrainsAfterCompletion(t *testing.T) {
 	m := layoutModel()
 	d := m.Details["s"]
