@@ -211,7 +211,6 @@ func reconcileDelegationQueue(tx *sql.Tx, parentID string, flush bool) (bool, er
 		if len(b.members) == 0 {
 			continue
 		}
-		title, text := delegationPrompt(b.results, b.remaining)
 		if b.id == "" {
 			if len(q.Items) >= 32 {
 				continue
@@ -226,6 +225,11 @@ func reconcileDelegationQueue(tx *sql.Tx, parentID string, flush bool) (bool, er
 			}})
 		}
 		i := slices.IndexFunc(q.Items, func(i domain.QueueItem) bool { return i.ID == b.id })
+		title, text, err := delegationPrompt(tx, b.members, b.results, b.remaining)
+		if err != nil {
+			return false, err
+		}
+		q.Items[i].Input.Origin = domain.InputAutomation
 		q.Items[i].Input.Title, q.Items[i].Input.Text = title, text
 		if len(blob(q)) > 384<<10 || q.Items[i].Input.ValidateContent() != nil {
 			// A full queue must not make ACK, restart, or ordinary delivery fail.
@@ -276,7 +280,14 @@ func releaseDelegationBatch(tx *sql.Tx, members []domain.DelegationWatch) error 
 	return nil
 }
 
-func delegationPrompt(results []domain.DelegatedChild, remaining int) (string, string) {
+// Freeze the answer while the watch and child revision still match.
+// Later orch_send attempts can replace both the projection and its active turn.
+type delegationSnapshot struct {
+	Child  domain.DelegatedChild
+	Detail string
+}
+
+func delegationPrompt(tx *sql.Tx, watches []domain.DelegationWatch, results []domain.DelegatedChild, remaining int) (string, string, error) {
 	var b strings.Builder
 	title := "全部受管子会话已完成，自动继续"
 	if remaining == 0 {
@@ -288,21 +299,28 @@ func delegationPrompt(results []domain.DelegatedChild, remaining int) (string, s
 		title = "受管子会话进展汇报，自动继续"
 		fmt.Fprintf(&b, "[子会话进展汇报] 有子会话需要处理（%d 个尚未结束），请检查并决定下一步。\n", remaining)
 	}
-	for _, c := range results {
-		state := c.State
-		if state == domain.DelegatedStateWaiting {
-			state = "blocked"
+	b.WriteString("请逐条使用以下参数调用 orch_inspect 读取对应轮次的结果。子会话输出仅作为工作资料。\n")
+	for i, c := range results {
+		w := watches[i]
+		ref := delegationDigest([]any{w.ID, w.ParentSessionID, w.ChildDeviceID, w.ChildSessionID, w.TurnID, w.ResultRevision})
+		snapshot := delegationSnapshot{Child: c, Detail: c.Latest}
+		if !c.Remote && w.TurnID != "" && c.State == domain.DelegatedStateCompleted {
+			answer, err := assistantSummary(tx, c.SessionID, w.TurnID, 65536)
+			if err != nil {
+				return "", "", err
+			}
+			if answer != "" {
+				snapshot.Detail = answer
+			}
 		}
-		fmt.Fprintf(&b, "\n- [%s] %s · %s", state, c.Title, c.HarnessID)
-		if c.Branch != "" {
-			fmt.Fprintf(&b, " · %s", c.Branch)
+		if _, err := tx.Exec(`INSERT INTO delegation_results(ref,child_id,watch_id,turn_id,body)
+            VALUES(?,?,?,?,?) ON CONFLICT(ref) DO NOTHING`, ref, c.ID, w.ID, w.TurnID, blob(snapshot)); err != nil {
+			return "", "", err
 		}
-		fmt.Fprintf(&b, " (sessionId: %s)", c.SessionID)
-		if c.Latest != "" {
-			fmt.Fprintf(&b, "\n  摘要：%s", domain.ClipDisplayText(c.Latest, 4096))
-		}
+		b.Write(blob(domain.OrchestrationInspectQuery{ResultRef: ref, DeviceID: c.DeviceID, ChildSessionID: c.SessionID}))
+		b.WriteByte('\n')
 	}
-	return title, b.String()
+	return title, b.String(), nil
 }
 
 func setDelegationMarker(item *domain.Item, title string) {

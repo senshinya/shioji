@@ -123,6 +123,8 @@ func Open(path string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS delegated_children (id TEXT PRIMARY KEY, parent_session_id TEXT NOT NULL, child_session_id TEXT NOT NULL, child_device_id TEXT NOT NULL, body BLOB NOT NULL);
  CREATE INDEX IF NOT EXISTS delegated_children_parent ON delegated_children(parent_session_id);
  CREATE INDEX IF NOT EXISTS delegated_children_child ON delegated_children(child_device_id, child_session_id);
+ CREATE TABLE IF NOT EXISTS delegation_results (ref TEXT PRIMARY KEY, child_id TEXT NOT NULL, watch_id TEXT NOT NULL, turn_id TEXT NOT NULL, body BLOB NOT NULL);
+ CREATE INDEX IF NOT EXISTS delegation_results_child ON delegation_results(child_id);
  CREATE TABLE IF NOT EXISTS delegation_watches (id TEXT PRIMARY KEY, parent_session_id TEXT NOT NULL, child_session_id TEXT NOT NULL, child_device_id TEXT NOT NULL, state TEXT NOT NULL, body BLOB NOT NULL);
  CREATE INDEX IF NOT EXISTS delegation_watches_parent ON delegation_watches(parent_session_id, state);
  CREATE INDEX IF NOT EXISTS delegation_watches_child ON delegation_watches(child_device_id, child_session_id, state);

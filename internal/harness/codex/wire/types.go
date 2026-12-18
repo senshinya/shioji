@@ -117,6 +117,7 @@ type Model struct {
 	} `json:"serviceTiers"`
 }
 type ThreadParams struct {
+	ThreadSource          string                 `json:"threadSource,omitempty"`
 	ServiceTier           string                 `json:"serviceTier,omitempty"`
 	Environments          []ExecutionEnvironment `json:"environments,omitempty"`
 	RuntimeWorkspaceRoots []string               `json:"runtimeWorkspaceRoots,omitempty"`
@@ -138,6 +139,7 @@ type SandboxPolicy struct {
 	NetworkAccess bool     `json:"networkAccess,omitempty"`
 }
 type TurnParams struct {
+	TurnTrigger         string                 `json:"turnTrigger,omitempty"`
 	Environments        []ExecutionEnvironment `json:"environments,omitempty"`
 	ThreadID            string                 `json:"threadId"`
 	Input               []Input                `json:"input"`

@@ -83,7 +83,11 @@ func (r *Runtime) SendWork(ctx context.Context, s domain.Session, in domain.Work
 	// Omit model, permission, environment and collaboration overrides: this is the
 	// existing child's execution, whose configuration need not match its parent.
 	var out struct{ Turn wire.Turn }
-	if err = r.workCall(ctx, target, "turn/start", map[string]any{"threadId": child, "clientUserMessageId": "input:" + in.OperationID, "input": input}, &out); err != nil {
+	params := map[string]any{"threadId": child, "clientUserMessageId": "input:" + in.OperationID, "input": input}
+	if trigger := r.turnTrigger(""); trigger != "" {
+		params["turnTrigger"] = trigger
+	}
+	if err = r.workCall(ctx, target, "turn/start", params, &out); err != nil {
 		return err
 	}
 	if out.Turn.ID == "" {

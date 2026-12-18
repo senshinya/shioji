@@ -174,6 +174,10 @@ func settleManagedGoal(session *domain.Session, turn *domain.Turn, progress *dom
 		goal.State = domain.GoalPaused
 	}
 	if turn.Status == domain.ExecutionCompleted {
+		if progress.Ended {
+			session.Goal = nil
+			return
+		}
 		switch progress.Outcome {
 		case domain.GoalComplete, domain.GoalBlocked:
 			goal.State = progress.Outcome

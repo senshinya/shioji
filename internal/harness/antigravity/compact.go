@@ -2,7 +2,6 @@ package antigravity
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"shioji/internal/domain"
@@ -11,54 +10,8 @@ import (
 
 const compactCommand = "/compact"
 
-// The command advertisement can arrive before the new/resumed session reply.
-func (r *runtime) observeCommands(id string, commands []struct{ Name string }) {
-	if id == "" || r.session.ThreadID != "" && r.session.ThreadID != id {
-		return
-	}
-	if r.commandOffers == nil {
-		r.commandOffers = make(map[string]bool)
-	}
-	compact := false
-	for _, command := range commands {
-		if strings.TrimPrefix(command.Name, "/") == "compact" {
-			compact = true
-			break
-		}
-	}
-	r.commandOffers[id] = compact
-	if r.commandChanged != nil {
-		close(r.commandChanged)
-		r.commandChanged = nil
-	}
-}
-
-func (r *runtime) waitForCompactCommand(ctx context.Context, id string) bool {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	for {
-		r.mu.Lock()
-		compact, advertised := r.commandOffers[id]
-		if r.commandChanged == nil {
-			r.commandChanged = make(chan struct{})
-		}
-		changed := r.commandChanged
-		r.mu.Unlock()
-		if advertised {
-			return compact
-		}
-		select {
-		case <-changed:
-		case <-r.Done():
-			return false
-		case <-ctx.Done():
-			return false
-		}
-	}
-}
-
 func (r *runtime) PrepareCompaction(ctx context.Context, s domain.Session) error {
-	if !r.Observes(s) || !r.waitForCompactCommand(ctx, s.ThreadID) {
+	if !r.Observes(s) || !r.waitForCommands(ctx, s.ThreadID).compact {
 		return harness.Unsupported("context-compaction")
 	}
 	return ctx.Err()

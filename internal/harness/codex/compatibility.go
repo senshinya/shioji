@@ -21,6 +21,8 @@ import (
 )
 
 type protocolSupport struct {
+	turnTrigger            bool
+	threadSource           bool
 	scopedToolStatus       bool
 	scopedHooks            bool
 	indexedThreadList      bool
@@ -168,9 +170,11 @@ func protocolFromSchema(data []byte) (*protocolSupport, error) {
 			support.indexedThreadList = json.Unmarshal(params.Properties["useStateDbOnly"], &field) == nil && field.Type == "boolean"
 		}
 		if method.Enum[0] == "thread/start" {
+			_, support.threadSource = params.Properties["threadSource"]
 			_, support.threadStartServiceTier = params.Properties["serviceTier"]
 		}
 		if method.Enum[0] == "turn/start" {
+			_, support.turnTrigger = params.Properties["turnTrigger"]
 			_, support.collaborationMode = params.Properties["collaborationMode"]
 			_, support.serviceTier = params.Properties["serviceTier"]
 			_, support.serviceTierForTurn = params.Properties["serviceTierForTurn"]

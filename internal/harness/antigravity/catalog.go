@@ -13,9 +13,10 @@ import (
 )
 
 type cachedCatalog struct {
-	Version string           `json:"version"`
-	Profile string           `json:"profile"`
-	Models  domain.Readiness `json:"catalog"`
+	Version     string           `json:"version"`
+	GoalCommand bool             `json:"goalCommand,omitempty"`
+	Profile     string           `json:"profile"`
+	Models      domain.Readiness `json:"catalog"`
 }
 
 func (r *runtime) discover(ctx context.Context) error {
@@ -33,9 +34,9 @@ func (r *runtime) discover(ctx context.Context) error {
 		if saved.Version == r.version {
 			r.ready = saved.Models
 			addYOLOPermission(&r.ready)
-			r.ready.Capabilities = r.capabilities()
-			r.ready.Capabilities.Compact = saved.Models.Capabilities.Compact
-			r.ready.Capabilities.CompactNeedsCheck = !r.ready.Capabilities.Compact && r.ready.Capabilities.CompactNeedsCheck
+			r.ready.Capabilities = r.catalogCapabilities(sessionCommands{
+				goal: saved.GoalCommand, compact: saved.Models.Capabilities.Compact,
+			})
 			return nil
 		}
 		// Revalidate an already confirmed profile when agy was replaced. An
@@ -59,16 +60,13 @@ func (r *runtime) discover(ctx context.Context) error {
 		}
 		return err
 	}
-	compact := r.waitForCompactCommand(ctx, found.SessionID)
+	commands := r.waitForCommands(ctx, found.SessionID)
 	if r.native.AgentCapabilities.SessionCapabilities.Close != nil {
 		if err := r.process.call(ctx, "session/close", sessionID(found.SessionID), nil); err != nil {
 			return setupError(err)
 		}
 	}
-	caps := r.capabilities()
-	caps.Compact = compact
-	caps.CompactNeedsCheck = !compact && caps.CompactNeedsCheck
-	r.ready = makeReadiness(r.ready.HarnessID, found, caps)
+	r.ready = makeReadiness(r.ready.HarnessID, found, r.catalogCapabilities(commands))
 	if r.ready.State != domain.RuntimeReady {
 		return errors.New(r.ready.Error)
 	}
@@ -81,7 +79,16 @@ func (r *runtime) discover(ctx context.Context) error {
 	if dir == "" {
 		return nil
 	}
-	return saveCatalog(dir, path, cachedCatalog{Version: r.version, Profile: r.profile, Models: r.ready})
+	return saveCatalog(dir, path, cachedCatalog{Version: r.version, Profile: r.profile, GoalCommand: commands.goal, Models: r.ready})
+}
+
+func (r *runtime) catalogCapabilities(commands sessionCommands) domain.HarnessCapabilities {
+	caps := r.capabilities()
+	caps.Goals = caps.Goals || commands.goal
+	caps.WorkerGoals = caps.Goals
+	caps.Compact = commands.compact
+	caps.CompactNeedsCheck = !commands.compact && caps.CompactNeedsCheck
+	return caps
 }
 
 func normalizeCachedAccount(ready *domain.Readiness) {

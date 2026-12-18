@@ -523,8 +523,9 @@ func TestACPFixtureProcess(t *testing.T) {
 			if history.Root != "" {
 				sessionCaps["list"] = map[string]any{}
 			}
+			_, mcpErr := os.Stat(log.Name() + ".mcp")
 			reply(msg.ID, map[string]any{"protocolVersion": 1, "agentInfo": map[string]string{"name": "Antigravity ACP Server", "version": "1.5.15"},
-				"agentCapabilities": map[string]any{"loadSession": history.Root != "", "sessionCapabilities": sessionCaps, "promptCapabilities": map[string]bool{"image": true}}})
+				"agentCapabilities": map[string]any{"loadSession": history.Root != "", "sessionCapabilities": sessionCaps, "mcpCapabilities": map[string]bool{"http": mcpErr == nil}, "promptCapabilities": map[string]bool{"image": true}}})
 		case "session/new", "session/resume":
 			if _, err := os.Stat(os.Getenv("SHIOJI_ACP_FIXTURE_LOG") + ".auth-required"); err == nil {
 				_ = out.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32000, "message": "auth required"}})
@@ -533,13 +534,17 @@ func TestACPFixtureProcess(t *testing.T) {
 			if !filepath.IsAbs(msg.Params.CWD) || msg.Params.MCPServers == nil {
 				os.Exit(4)
 			}
+			commands := []map[string]string{{"name": "compact"}}
+			if _, err := os.Stat(log.Name() + ".goal"); err == nil {
+				commands = append(commands, map[string]string{"name": "goal"})
+			}
 			advertisedSession := "native-session"
 			if _, err := os.Stat(os.Getenv("SHIOJI_ACP_FIXTURE_LOG") + ".foreign-compact"); err == nil {
 				advertisedSession = "foreign-session"
 			}
 			_ = out.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
 				"sessionId": advertisedSession, "update": map[string]any{
-					"sessionUpdate": "available_commands_update", "availableCommands": []map[string]string{{"name": "compact"}},
+					"sessionUpdate": "available_commands_update", "availableCommands": commands,
 				},
 			}})
 			reply(msg.ID, map[string]any{
@@ -570,6 +575,27 @@ func TestACPFixtureProcess(t *testing.T) {
 				first = nil
 			}
 		case "session/prompt":
+			if msg.Params.SessionID == "native-session" && mode == "default" && len(msg.Params.Prompt) == 1 {
+				text := msg.Params.Prompt[0].Text
+				if strings.HasPrefix(text, "Advance this Shioji goal: legacy\n") && strings.Contains(text, "report_goal with key ") {
+					_, _ = log.WriteString("legacy report prompt\n")
+					reply(msg.ID, map[string]string{"stopReason": "end_turn"})
+					continue
+				}
+				if strings.HasPrefix(text, "/goal ") {
+					_, _ = log.WriteString(text + "\n")
+					switch text {
+					case "/goal hold":
+						first = msg.ID
+						update("agent_message_chunk", "working")
+					case "/goal fail":
+						reply(msg.ID, map[string]string{"stopReason": "refusal"})
+					default:
+						reply(msg.ID, map[string]string{"stopReason": "end_turn"})
+					}
+					continue
+				}
+			}
 			if msg.Params.SessionID != "native-session" || effort != "high" || mode != "plan" || len(msg.Params.Prompt) == 0 {
 				os.Exit(5)
 			}

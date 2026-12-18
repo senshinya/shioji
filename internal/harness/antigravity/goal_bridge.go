@@ -118,7 +118,7 @@ func (r *runtime) recordGoalReport(key, outcome string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	t := r.active
-	if t == nil || t.goal == nil || t.interrupted || subtle.ConstantTimeCompare([]byte(key), []byte(t.goalKey)) != 1 {
+	if t == nil || t.goal == nil || t.goalKey == "" || t.interrupted || subtle.ConstantTimeCompare([]byte(key), []byte(t.goalKey)) != 1 {
 		return errors.New("Goal report is no longer eligible in this turn.")
 	}
 	result := map[string]domain.GoalState{"continue": domain.GoalActive, "complete": domain.GoalComplete, "blocked": domain.GoalBlocked}[outcome]

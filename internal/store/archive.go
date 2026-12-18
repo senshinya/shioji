@@ -219,6 +219,11 @@ func deleteSessionRows(tx *sql.Tx, session domain.Session) error {
 	if _, err := tx.Exec("DELETE FROM history_operations WHERE "+historyWhere, session.ID, session.ID); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM delegation_results WHERE child_id IN
+        (SELECT id FROM delegated_children WHERE parent_session_id=? OR
+         (child_session_id=? AND coalesce(json_extract(body,'$.remote'),0)=0))`, session.ID, session.ID); err != nil {
+		return err
+	}
 	// The tombstone takes over runtime cleanup, including a retirement already
 	// selected by a collector. Deleted sessions must never poison that queue.
 	for _, table := range []string{"runtime_retirements", "work_inputs", "works", "title_jobs", "plans", "queues", "requests", "turns", "items", "operations"} {

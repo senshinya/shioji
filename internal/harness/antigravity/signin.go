@@ -60,7 +60,7 @@ func (a Adapter) BeginSignIn(ctx context.Context, method domain.SignInMethod) (h
 	cmd := exec.Command(path, args...)
 	cmd.Dir = dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Env = append(env, "AGY_CLI_DISABLE_AUTO_UPDATE=1", "SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0",
+	cmd.Env = append(env, "SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0",
 		"BROWSER=/usr/bin/true", "TERM=dumb")
 	output, writer, err := os.Pipe()
 	if err != nil {

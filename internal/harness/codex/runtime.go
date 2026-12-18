@@ -777,6 +777,12 @@ func (r *Runtime) create(ctx context.Context, s domain.Session, goal bool) (stri
 		} `json:"sandbox"`
 	}
 	params := wire.ThreadParams{CWD: s.Context.CWD, Model: s.Config.Model, ApprovalPolicy: approval, Sandbox: sandbox, RuntimeWorkspaceRoots: append([]string{s.Context.CWD}, s.Context.AdditionalDirectories...)}
+	if r.protocol != nil && r.protocol.threadSource {
+		params.ThreadSource = "user"
+		if s.Lineage.IsDelegated() {
+			params.ThreadSource = "subagent"
+		}
+	}
 	configuration, ctxWindow, err := r.executionConfig(ctx, s)
 	if err != nil {
 		return "", err
@@ -848,9 +854,24 @@ func (r *Runtime) bindThread(thread, session string, fresh bool, name *string) e
 	return r.emit([]domain.Event{{SessionID: session, Type: "session.title", Text: boundedTo(strings.TrimSpace(*name), 4<<10)}})
 }
 func (r *Runtime) Submit(ctx context.Context, s domain.Session, operationID, text string, attachments ...AttachmentInput) (string, error) {
-	return r.submit(ctx, s, operationID, "", text, attachments, nil, nil)
+	return r.submit(ctx, s, operationID, "", "", text, attachments, nil, nil)
 }
-func (r *Runtime) submit(ctx context.Context, s domain.Session, operationID, handoffText, text string, attachments []AttachmentInput, skills []domain.SkillReference, beforeWrite func() error) (string, error) {
+func (r *Runtime) turnTrigger(origin domain.InputOrigin) string {
+	if r.protocol == nil || !r.protocol.turnTrigger {
+		return ""
+	}
+	switch origin {
+	case "":
+		return "user"
+	case domain.InputAgent:
+		return "agent"
+	case domain.InputAutomation:
+		return "automation"
+	default:
+		return ""
+	}
+}
+func (r *Runtime) submit(ctx context.Context, s domain.Session, operationID string, origin domain.InputOrigin, handoffText, text string, attachments []AttachmentInput, skills []domain.SkillReference, beforeWrite func() error) (string, error) {
 	if err := r.Validate(s.Config); err != nil {
 		return "", err
 	}
@@ -873,7 +894,7 @@ func (r *Runtime) submit(ctx context.Context, s domain.Session, operationID, han
 	if strings.TrimSpace(handoffText) != "" {
 		input = append([]wire.Input{{Type: "text", Text: handoffText}}, input...)
 	}
-	params := wire.TurnParams{ThreadID: s.ThreadID, Input: input, ClientUserMessageID: "input:" + operationID, Model: s.Config.Model, Effort: s.Config.Effort, ApprovalPolicy: approval, SandboxPolicy: policy}
+	params := wire.TurnParams{TurnTrigger: r.turnTrigger(origin), ThreadID: s.ThreadID, Input: input, ClientUserMessageID: "input:" + operationID, Model: s.Config.Model, Effort: s.Config.Effort, ApprovalPolicy: approval, SandboxPolicy: policy}
 	params.Environments = r.executionEnvironment(s)
 	tier := "default"
 	if s.Config.Fast {

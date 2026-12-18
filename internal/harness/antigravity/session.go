@@ -152,7 +152,7 @@ type runtime struct {
 	lateTools      map[string]lateTool
 	lateToolIDs    []string
 	nativeTitle    string
-	commandOffers  map[string]bool
+	commandOffers  map[string]sessionCommands
 	commandChanged chan struct{}
 	requests       map[string]nativeRequest
 	done           chan struct{} // Catalog lifetime only.
@@ -201,7 +201,6 @@ func (a Adapter) Start(ctx context.Context, options harness.StartOptions) (harne
 	if profile := systemexec.EnvironmentValue(env, "GEMINI_HOME"); filepath.IsAbs(profile) {
 		argv = append(argv, "--gemini-dir", profile)
 	}
-	env = append(env, "AGY_CLI_DISABLE_AUTO_UPDATE=1")
 	if !options.CatalogOnly && options.OnMessage != nil {
 		r.callback, err = r.startCallbackBridge()
 		if err != nil {
@@ -286,7 +285,9 @@ func (r *runtime) capabilities() domain.HarnessCapabilities {
 	portable := r.native.AgentCapabilities.PromptCapabilities.EmbeddedContext
 	goals := r.native.AgentCapabilities.MCPMethods.HTTP && (r.bridge != nil || r.options.CatalogOnly)
 	return domain.HarnessCapabilities{
-		Goals: goals, WorkerGoals: goals, ExclusivePlan: true, PathAttachments: true, Skills: true, SkillManagement: true,
+		// Even native /goal is a prompt, not a separately addressable goal.
+		// The worker owns pause/resume and binds the session before dispatch.
+		Goals: goals, WorkerGoals: goals || !r.options.CatalogOnly, ExclusivePlan: true, PathAttachments: true, Skills: true, SkillManagement: true,
 		Interrupt: true, Steer: verifiedConcurrentPrompt(r.native.AgentInfo.Version),
 		Resume: resume, CompactNeedsCheck: resume, Reload: resume && r.native.AgentCapabilities.SessionCapabilities.Close != nil,
 		Fork: portable, PortableFork: portable, ConversationImport: r.historyAvailable(),
@@ -468,8 +469,9 @@ func (r *runtime) Readiness() domain.Readiness {
 	defer r.mu.Unlock()
 	ready := r.ready
 	if r.session.ThreadID != "" {
-		compact, advertised := r.commandOffers[r.session.ThreadID]
-		ready.Capabilities.Compact = compact
+		offer, advertised := r.commandOffers[r.session.ThreadID]
+		ready.Capabilities.Goals = ready.Capabilities.Goals || offer.goal
+		ready.Capabilities.Compact = offer.compact
 		ready.Capabilities.CompactNeedsCheck = !advertised && ready.Capabilities.CompactNeedsCheck
 	}
 	d := r.descriptor
@@ -572,6 +574,7 @@ func (r *runtime) Done() <-chan struct{} {
 
 func (r *runtime) Close(ctx context.Context) error {
 	r.mu.Lock()
+	r.active.stopProbe()
 	if r.active != nil && r.active.streamTimer != nil {
 		r.active.streamTimer.Stop()
 		r.active.streamTimer = nil
@@ -644,6 +647,7 @@ func (r *runtime) transportLost() error {
 	bridgeErr := errors.Join(r.callback.close(), r.bridge.close(ctx))
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.active.stopProbe()
 	for key, permission := range r.requests {
 		permission.Request.State = domain.RequestInvalidated
 		permission.Request.Revision++

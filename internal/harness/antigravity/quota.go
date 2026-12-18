@@ -35,7 +35,7 @@ func (a Adapter) Quota(ctx context.Context, _ *managedexec.Scope) (domain.QuotaS
 		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: err.Error()}
 	}
 	cmd := exec.Command(path, "--print", "/usage", "--output-format", "json")
-	cmd.Env = append(env, "AGY_CLI_DISABLE_AUTO_UPDATE=1")
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

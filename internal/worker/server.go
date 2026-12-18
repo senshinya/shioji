@@ -1479,6 +1479,9 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 	}
 }
 func validateSubmission(in domain.Submission) error {
+	if in.Origin != "" {
+		return errors.New("消息来源由执行设备指定")
+	}
 	if strings.HasPrefix(in.OperationID, domain.GoalContinuationPrefix) || strings.HasPrefix(in.OperationID, domain.OrchestrationWakeupOperationPrefix) {
 		return errors.New("无效的输入标识")
 	}
@@ -1906,7 +1909,11 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 						turnText = strings.TrimSpace(prof.SystemPrompt) + "\n\n" + turnText
 					}
 				}
-				input := harness.TurnInput{Text: turnText, Attachments: inputs, Skills: turnSkills, QuestionReply: in.QuestionReply}
+				origin := in.Origin
+				if in.Continue {
+					origin = domain.InputContinuation
+				}
+				input := harness.TurnInput{Origin: origin, Text: turnText, Attachments: inputs, Skills: turnSkills, QuestionReply: in.QuestionReply}
 				if hasSwitch {
 					var handoff domain.ContextHandoff
 					handoff, err = s.store.ContextHandoff(session.ID, op.ID, fallbackFull, true)

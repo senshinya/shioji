@@ -12,6 +12,8 @@ import (
 )
 
 func TestAntigravityProfileUsesTheSameFileAuthScopeForACPAndSignIn(t *testing.T) {
+	t.Setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "0")
+	t.Setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "false")
 	t.Setenv("GEMINI_API_KEY", "synthetic-other-account")
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/another-account")
 	provider, ok := any(Adapter{}).(harness.AgentProfileProvider)
@@ -29,11 +31,35 @@ func TestAntigravityProfileUsesTheSameFileAuthScopeForACPAndSignIn(t *testing.T)
 		t.Fatal(err)
 	}
 	for key, want := range map[string]string{
+		"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1", "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
 		"GEMINI_HOME": dir, "AGY_ACP_FORCE_FILE_STORAGE": "1", "SSH_CONNECTION": "127.0.0.1 0 127.0.0.1 0",
 		"GEMINI_API_KEY": "", "GOOGLE_APPLICATION_CREDENTIALS": "",
 	} {
 		if got := systemexec.EnvironmentValue(env, key); got != want {
 			t.Errorf("%s got %q, want %q", key, got, want)
+		}
+	}
+	other := Adapter{profileID: "other", profileDirectory: t.TempDir()}
+	if err := os.MkdirAll(filepath.Dir(a.profileTokenPath()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a.profileTokenPath(), []byte("isolated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !a.profileAuthReady() || other.profileAuthReady() || other.accountAlreadyBound() {
+		t.Fatal("profile credentials crossed accounts")
+	}
+	for _, profile := range []Adapter{other, a, {}} {
+		env, err := profile.environment(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if profile.profileID == "" {
+			if systemexec.EnvironmentValue(env, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE") != "0" {
+				t.Fatal("terminal storage changed")
+			}
+		} else if systemexec.EnvironmentValue(env, "GEMINI_HOME") != profile.profileDirectory || systemexec.EnvironmentValue(env, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE") != "1" {
+			t.Fatal("profile environment leaked")
 		}
 	}
 	if a.Descriptor().ID != "example" {

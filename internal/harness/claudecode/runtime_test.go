@@ -882,3 +882,82 @@ export function query({ prompt, options }) {
 		t.Fatalf("isolated title result %q: %v", title, err)
 	}
 }
+
+func TestClaudeBridgeRestoresModelAfterSessionFallback(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("requires node")
+	}
+	sdk := filepath.Join(t.TempDir(), "sdk.mjs")
+	fixture := `export function query({prompt}) {
+ let restored = 0;
+ return {
+  async initializationResult(){return {}},
+  async setModel(model) {
+   if (model !== 'chosen' || ++restored > 1) throw new Error('unavailable');
+  },
+  async *[Symbol.asyncIterator]() {
+   for await (const msg of prompt) {
+    const notice = {type:'system',subtype:'model_refusal_fallback',session_id:'thread',original_model:'chosen',fallback_model:'fallback',uuid:'notice-'+msg.uuid};
+    if(msg.uuid==='local'){
+      yield {...notice, isReplay:true};
+      yield {...notice, session_id:'foreign'};
+      yield {...notice, original_model:'stale'};
+      yield {...notice, scope:'local'};
+    } else yield notice;
+    yield {type:'result',subtype:'success',result:String(restored)};
+   }
+  },
+  close(){}
+ }
+}`
+	if err := os.WriteFile(sdk, []byte(fixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, "agent-sdk.mjs", sdk)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { in.Close(); cmd.Wait() }()
+	read := json.NewDecoder(out)
+	send := json.NewEncoder(in)
+	next := func(kind string) frame {
+		t.Helper()
+		var f frame
+		if err := read.Decode(&f); err != nil || f.Type != kind {
+			t.Fatalf("expected %s, got %s %s %v", kind, f.Type, f.Reason, err)
+		}
+		return f
+	}
+	if err := send.Encode(map[string]any{"type": "start", "thread": "thread", "model": "chosen", "settings": map[string]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	next("ready")
+	for _, id := range []string{"local", "session", "restore", "refused"} {
+		if err := send.Encode(map[string]any{"type": "prompt", "thread": "thread", "uuid": id, "configuration": map[string]string{"model": "chosen"}}); err != nil {
+			t.Fatal(err)
+		}
+		if id == "refused" {
+			if f := next("input_refused"); f.Reason != "model_restore_failed" {
+				t.Fatal(f.Reason)
+			}
+			continue
+		}
+		if f := next("system"); f.UUID != "notice-"+id {
+			t.Fatal(f.UUID)
+		}
+		if f := next("result"); (f.ResultText == "1") != (id == "restore") {
+			t.Fatal(id, f.ResultText)
+		}
+	}
+}

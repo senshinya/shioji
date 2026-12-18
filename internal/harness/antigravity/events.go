@@ -59,6 +59,9 @@ func (r *runtime) handle(msg packet) error {
 
 func (r *runtime) update(event sessionUpdate, raw json.RawMessage) error {
 	t, u := r.active, event.Update
+	if t != nil {
+		r.armProbe(t, u.Kind == "usage_update" && u.Used != nil)
+	}
 	if u.Kind == "session_info_update" && u.Title != nil {
 		title := clip(strings.TrimSpace(*u.Title), 4096)
 		if title != "" && title != r.nativeTitle {
@@ -717,6 +720,7 @@ func (r *runtime) resolveRequest(ctx context.Context, key string, p nativeReques
 
 func (r *runtime) closeRequest(key string, p nativeRequest, invalidated, automatic bool) error {
 	delete(r.requests, key)
+	r.armProbe(r.active, false)
 	p.Request.Revision++
 	p.Request.State = domain.RequestResolved
 	if invalidated {

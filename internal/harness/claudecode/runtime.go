@@ -176,6 +176,11 @@ type taskPatch struct {
 }
 
 type frame struct {
+	OriginalModel                string `json:"original_model"`
+	FallbackModel                string `json:"fallback_model"`
+	RefusedUserMessageUUID       string `json:"refused_user_message_uuid"`
+	PreventContinuation          bool   `json:"prevent_continuation"`
+	Scope, Direction, Level      string
 	Type, Subtype, UUID          string
 	OK                           bool
 	SessionID                    string   `json:"session_id"`
@@ -1386,7 +1391,7 @@ func (r *runtime) processFrame(in frame) error {
 		if in.UUID == t.uuid {
 			t.operation = ""
 			switch in.Reason {
-			case "skill_not_loaded", "goal_tool_unavailable":
+			case "skill_not_loaded", "goal_tool_unavailable", "model_restore_failed":
 				t.errorCode = in.Reason
 			default:
 				t.errorCode = "skill_not_loaded"
@@ -1399,6 +1404,8 @@ func (r *runtime) processFrame(in frame) error {
 		}
 	case "system":
 		switch in.Subtype {
+		case "model_refusal_fallback", "informational":
+			return r.systemNotice(t, in)
 		case "permission_denied":
 			if in.ToolUseID != "" {
 				if t.denials == nil {
@@ -1684,6 +1691,8 @@ func claudeFailure(code string) string {
 		return "Claude Code 回复达到了模型的输出长度限制"
 	case "skill_not_loaded":
 		return "Claude Code 未加载所选 Skill"
+	case "model_restore_failed":
+		return "Claude Code 无法切换到所选模型，消息未发送"
 	case "goal_tool_unavailable":
 		return "Claude Code 未加载目标进度工具"
 	default:

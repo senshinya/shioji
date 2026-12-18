@@ -115,4 +115,5 @@ type GoalProgress struct {
 	GoalID  string
 	RunID   string
 	Outcome GoalState
+	Ended   bool // The goal ended with this input, without a separate success verdict.
 }

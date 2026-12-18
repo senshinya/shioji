@@ -113,7 +113,18 @@ type ReplyCompletion struct {
 	Unread      bool           `json:"unread"`
 }
 
+// InputOrigin is assigned by the owning worker. The zero value is an
+// ordinary interactive submission, including queues saved before this field.
+type InputOrigin string
+
+const (
+	InputAutomation   InputOrigin = "automation"
+	InputAgent        InputOrigin = "agent"
+	InputContinuation InputOrigin = "continuation"
+)
+
 type Submission struct {
+	Origin             InputOrigin         `json:"origin,omitempty"`
 	QuestionReply      *QuestionReply      `json:"questionReply,omitempty"`
 	GoalObjective      string              `json:"goalObjective,omitempty"`
 	ReferencePositions []ReferencePosition `json:"referencePositions,omitempty"`

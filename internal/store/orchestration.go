@@ -494,6 +494,31 @@ func (s *Store) InspectDelegatedChild(q domain.OrchestrationInspectQuery) (domai
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out domain.OrchestrationInspectResult
+	if q.ResultRef != "" {
+		// A later dispatch may replace the live projection. Only the original
+		// parent may read this snapshot, and only while its link still exists.
+		snapshot, err := load[delegationSnapshot](s.db.QueryRow(`SELECT r.body FROM delegation_results r
+            JOIN delegated_children c ON c.id=r.child_id
+            WHERE r.ref=? AND c.parent_session_id=? AND c.child_session_id=? AND c.child_device_id=?
+            AND coalesce(json_extract(c.body,'$.detached'),0)=0`, q.ResultRef, q.ParentSessionID, q.ChildSessionID, q.DeviceID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return out, errors.New("子会话结果引用无效或已失效")
+		}
+		if err != nil {
+			return out, err
+		}
+		child := snapshot.Child
+		if child.ParentSessionID != q.ParentSessionID || child.DeviceID != q.DeviceID || child.SessionID != q.ChildSessionID {
+			return out, errors.New("子会话结果引用不属于当前委派")
+		}
+		out.Children = []domain.DelegatedChild{child}
+		limit := q.MaxBytes
+		if limit <= 0 {
+			limit = 8192
+		}
+		out.Detail = domain.ClipDisplayText(snapshot.Detail, min(limit, 65536))
+		return out, nil
+	}
 	child, err := load[domain.DelegatedChild](s.db.QueryRow(`SELECT body FROM delegated_children
 		WHERE parent_session_id=? AND child_session_id=? AND (?='' OR child_device_id=?) ORDER BY rowid DESC LIMIT 1`,
 		q.ParentSessionID, q.ChildSessionID, q.DeviceID, q.DeviceID))
@@ -790,6 +815,9 @@ func (s *Store) RemoveDelegatedChild(id string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM delegation_results WHERE child_id=?", id); err != nil {
+		return err
+	}
 	if _, err := tx.Exec("DELETE FROM delegated_children WHERE id=?", id); err != nil {
 		return err
 	}

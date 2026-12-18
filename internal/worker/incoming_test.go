@@ -30,7 +30,7 @@ func TestHarnessCallbackUsesDurableQueueWithoutResumingPausedInput(t *testing.T)
 		t.Fatal("same callback receipt cannot be retried", err)
 	}
 	q, _ := s.store.Queue(op.SessionID)
-	if len(q.Items) != 1 || q.Items[0].Input.Text != "review changed" || q.Items[0].Input.Config != in.Config {
+	if len(q.Items) != 1 || q.Items[0].Input.Origin != domain.InputAgent || q.Items[0].Input.Text != "review changed" || q.Items[0].Input.Config != in.Config {
 		t.Fatal("callback did not enter the session's durable queue", q)
 	}
 	original, _ := s.store.Operation(msg.OperationID)

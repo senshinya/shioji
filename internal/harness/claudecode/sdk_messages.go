@@ -20,7 +20,7 @@ func (f *frame) UnmarshalJSON(data []byte) error {
 	case "system":
 		switch kind.Subtype {
 		case "compact_boundary", "local_command_output", "permission_denied", "status",
-			"api_retry",
+			"api_retry", "model_refusal_fallback", "informational",
 			"task_started", "task_updated", "task_progress", "task_notification":
 		default:
 			return nil
@@ -51,7 +51,10 @@ func (f *frame) UnmarshalJSON(data []byte) error {
 			return json.Unmarshal(wire.Message, &f.DenialMessage)
 		}
 	}
-	if f.Type == "system" && f.Subtype == "local_command_output" && len(wire.Content) != 0 {
+	if f.Type == "system" && f.Subtype == "model_refusal_fallback" && f.UserMessageUUID == "" {
+		f.UserMessageUUID = f.RefusedUserMessageUUID
+	}
+	if f.Type == "system" && (f.Subtype == "local_command_output" || f.Subtype == "model_refusal_fallback" || f.Subtype == "informational") && len(wire.Content) != 0 {
 		return json.Unmarshal(wire.Content, &f.CommandOutput)
 	}
 	return nil
@@ -207,4 +210,42 @@ func terminalFailure(in frame, assistantCode string) string {
 	default:
 		return ""
 	}
+}
+
+func (r *runtime) systemNotice(t *activeTurn, in frame) error {
+	if r.title || in.IsReplay || in.SessionID == "" || in.UUID == "" {
+		return nil
+	}
+	id := t.turn.ID + ":notice:" + in.UUID
+	if _, exists := t.items[id]; exists {
+		return nil
+	}
+	text := boundedText(r.redact(strings.TrimSpace(in.CommandOutput)), 4096)
+	notice := &domain.SystemNotice{Category: "informational", Level: "info", Title: text}
+	switch in.Subtype {
+	case "model_refusal_fallback":
+		from, to := strings.TrimSpace(in.OriginalModel), strings.TrimSpace(in.FallbackModel)
+		if from == "" || to == "" || from == to || len(from) > 128 || len(to) > 128 || strings.ContainsAny(from+to, "\r\n\x00") || in.Direction == "revert" {
+			return nil
+		}
+		label := "本次回复切换模型"
+		if in.Scope != "local" {
+			if in.Scope != "" && in.Scope != "session" || in.ParentToolUseID != "" || in.AgentID != "" {
+				return nil
+			}
+			label = "会话模型已切换"
+			t.model = r.redact(to)
+		}
+		notice.Category, notice.Level = "model_rerouted", "info"
+		notice.Title = r.redact(label + " · " + from + " → " + to)
+		notice.Detail = text
+	case "informational":
+		if text == "" || in.Level == "info" && !in.PreventContinuation || in.Level == "notice" && strings.HasPrefix(text, "Stop says: ") && !in.PreventContinuation {
+			return nil
+		}
+		if in.PreventContinuation || in.Level == "warning" {
+			notice.Level = "warning"
+		}
+	}
+	return r.item(t, domain.Item{ID: id, TurnID: t.turn.ID, Kind: "activity", Presentation: "context", Name: notice.Title, Status: "completed", Final: true, SystemNotice: notice}, false)
 }

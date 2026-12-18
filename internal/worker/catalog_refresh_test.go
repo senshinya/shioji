@@ -358,11 +358,24 @@ func TestCatalogRecoveryDoesNotReacquireMaintenanceBehindDispatch(t *testing.T) 
 	s, _ := memoryWorker(t, memoryHarness{id: "other"})
 	s.dispatchMu.Lock()
 	s.maintenance.Lock()
-	s.catalogRuntime("other").Close(context.Background())
+	previous := s.catalogRuntime("other")
+	previous.Close(context.Background())
 	done := make(chan error, 1)
 	go func() {
 		_, err := s.recoveryRuntime(context.Background(), false, "other")
 		s.dispatchMu.Unlock()
+		if errors.Is(err, errCatalogRefreshing) {
+			// Closing the catalog also wakes recoveryLoop. If it won the
+			// write gate, require its replacement under the same deadline
+			// while maintenance is still locked.
+			gate := s.catalogGate("other")
+			gate.RLock()
+			next := s.catalogRuntime("other")
+			if next != nil && next.Done() != previous.Done() && !next.Stopped() {
+				err = nil
+			}
+			gate.RUnlock()
+		}
 		done <- err
 	}()
 	blocked := false

@@ -111,3 +111,32 @@ func TestMissingHistoryQueriesStillAllowReopeningIdleSessions(t *testing.T) {
 		})
 	}
 }
+
+func TestInputOriginsRequireAdvertisedProtocolFields(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		schema := compatibilityFixture(t)
+		for method, field := range map[string]string{"turn/start": "turnTrigger", "thread/start": "threadSource"} {
+			changeRequest(t, &schema, method, func(params *requestShape) {
+				if enabled {
+					params.Properties[field] = json.RawMessage(`{"type":"string"}`)
+				} else {
+					delete(params.Properties, field)
+				}
+			})
+		}
+		data, _ := json.Marshal(schema)
+		support, err := protocolFromSchema(data)
+		if err != nil || support.threadSource != enabled || support.turnTrigger != enabled {
+			t.Fatal(support, err)
+		}
+		r := Runtime{protocol: support}
+		for origin, want := range map[domain.InputOrigin]string{"": "user", domain.InputAgent: "agent", domain.InputAutomation: "automation", domain.InputContinuation: ""} {
+			if !enabled {
+				want = ""
+			}
+			if got := r.turnTrigger(origin); got != want {
+				t.Fatalf("origin %q: got %q want %q", origin, got, want)
+			}
+		}
+	}
+}

@@ -91,3 +91,53 @@ func TestManagedGoalRecoveryDoesNotReplayAnUnconfirmedStep(t *testing.T) {
 		t.Fatalf("goal remained active after losing the execution owner: %+v, %v", d.Session.Goal, err)
 	}
 }
+
+func TestGoalEndingWithInputClearsOnlyMatchingActiveRun(t *testing.T) {
+	for _, pause := range []bool{false, true} {
+		s := open(t)
+		w := workspace(t, s)
+		op, err := s.Accept(domain.Submission{OperationID: "start", WorkspaceID: w.ID, Text: "/goal verify", GoalObjective: "verify"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := s.Session(op.SessionID, 0, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.Session.ThreadID = "thread"
+		if _, err := s.Apply(op.SessionID, domain.Event{Type: "session", Session: &d.Session}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.BeginGoalInputHandoff(op.ID, "thread", "verify", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetOperation(op.ID, domain.OperationConfirmed, ""); err != nil {
+			t.Fatal(err)
+		}
+		end := func(run string) *domain.Goal {
+			t.Helper()
+			e, err := s.Apply(op.SessionID, domain.Event{Type: "turn", Turn: &domain.Turn{ID: run, Status: domain.ExecutionCompleted},
+				GoalProgress: &domain.GoalProgress{GoalID: op.ID, RunID: run, Ended: true}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return e.Session.Goal
+		}
+		active := end("stale")
+		if !active.Active() {
+			t.Fatal("stale end cleared current goal")
+		}
+		if pause {
+			if _, err := s.ChangeManagedGoal(domain.GoalRequest{OperationID: "pause", SessionID: op.SessionID, Action: domain.PauseGoal, Target: *active}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		goal := end(op.ID)
+		if pause && (goal == nil || goal.State != domain.GoalPaused) || !pause && goal != nil {
+			t.Fatalf("pause=%v, settled goal=%+v", pause, goal)
+		}
+		if ready, err := s.ManagedGoalsReady(); err != nil || len(ready) != 0 {
+			t.Fatalf("unexpected continuation: %v %v", ready, err)
+		}
+	}
+}

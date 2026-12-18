@@ -31,25 +31,34 @@ type textResource struct {
 }
 
 type logicalTurn struct {
-	goal        *domain.GoalProgress
-	goalKey     string
-	turn        domain.Turn
-	primary     chan error
-	confirmed   bool
-	prompts     []*nativePrompt
-	outcome     domain.ExecutionState
-	message     string
-	stream      *domain.Item
-	streamBuf   strings.Builder
-	streamDirty bool
-	streamTimer *time.Timer
-	tools       map[string]domain.Item
-	planCalls   map[string]bool
-	interrupted bool
-	sawUsage    bool
+	goal           *domain.GoalProgress
+	goalKey        string
+	turn           domain.Turn
+	primary        chan error
+	confirmed      bool
+	prompts        []*nativePrompt
+	outcome        domain.ExecutionState
+	message        string
+	stream         *domain.Item
+	streamBuf      strings.Builder
+	streamDirty    bool
+	streamTimer    *time.Timer
+	tools          map[string]domain.Item
+	planCalls      map[string]bool
+	interrupted    bool
+	sawUsage       bool
+	log            *promptLog
+	probe          *time.Timer
+	steered        bool
+	latestPromptID uint64
+}
+
+func (t *logicalTurn) nativeGoal() bool {
+	return t.goal != nil && t.goalKey == ""
 }
 
 type nativePrompt struct {
+	id        uint64
 	receipt   chan<- error // nil for the primary prompt
 	confirmed bool
 }
@@ -80,15 +89,23 @@ func (r *runtime) SubmitWithHandoff(ctx context.Context, session domain.Session,
 	}
 }
 
-func (r *runtime) SubmitDeferred(ctx context.Context, session domain.Session, _ string, input harness.TurnInput, claim func() error) (string, <-chan error, error) {
+func (r *runtime) SubmitDeferred(ctx context.Context, session domain.Session, id string, input harness.TurnInput, claim func() error) (string, <-chan error, error) {
 	var goalKey string
-	if input.Goal != nil {
-		if r.bridge == nil {
-			return "", nil, harness.Unsupported("worker-goal")
+	goal := input.Goal
+	if goal != nil {
+		if goal.GoalID == "" || goal.RunID != id || input.Text != "" || session.Config.Plan ||
+			strings.TrimSpace(input.Objective) == "" || !r.Observes(session) {
+			return "", nil, harness.Unsupported("goal")
 		}
-		goalKey = domain.NewID()
-		input.Text = "Advance this Shioji goal: " + input.Objective + "\nBefore ending this step, call the Shioji Goal tool report_goal with key " + goalKey +
-			" and outcome complete only if verified, blocked if user input is required, or continue if there is more work."
+		if !r.waitForCommands(ctx, session.ThreadID).goal {
+			if r.bridge == nil {
+				return "", nil, harness.Unsupported("goal")
+			}
+			input.Goal = nil // Older sessions use the report tool and a regular prompt.
+			goalKey = domain.NewID()
+			input.Text = "Advance this Shioji goal: " + input.Objective + "\nBefore ending this step, call the Shioji Goal tool report_goal with key " + goalKey +
+				" and outcome complete only if verified, blocked if user input is required, or continue if there is more work."
+		}
 	}
 	blocks, err := r.promptContent(ctx, input)
 	if err != nil {
@@ -107,7 +124,8 @@ func (r *runtime) SubmitDeferred(ctx context.Context, session domain.Session, _ 
 	now := time.Now().UTC()
 	turn := &logicalTurn{
 		turn: domain.Turn{ID: "agy:" + domain.NewID(), StartedAt: &now, Status: domain.ExecutionRunning},
-		goal: input.Goal, goalKey: goalKey, primary: make(chan error, 1), tools: make(map[string]domain.Item),
+		goal: goal, goalKey: goalKey,
+		primary: make(chan error, 1), tools: make(map[string]domain.Item),
 	}
 	err = r.beginPrompt(ctx, session, turn, blocks, nil, claim)
 	r.direct.Unlock()
@@ -133,7 +151,7 @@ func (r *runtime) SteerWithHandoff(ctx context.Context, session domain.Session, 
 }
 
 func (r *runtime) SteerDeferred(ctx context.Context, session domain.Session, turn, _ string, input harness.TurnInput, claim func() error) (<-chan error, error) {
-	if !r.capabilities().Steer {
+	if input.Goal != nil || !r.capabilities().Steer {
 		return nil, harness.Unsupported("steer")
 	}
 	fields := strings.Fields(input.Text)
@@ -180,7 +198,11 @@ func (r *runtime) beginPrompt(ctx context.Context, session domain.Session, turn 
 	if steer && (r.active != turn || turn.interrupted || len(turn.prompts) == 0) || !steer && (r.active != nil || len(r.requests) != 0) {
 		return &harness.DeliveryError{Message: "目标回复已变化，消息未发送"}
 	}
-	if turn.turn.Presentation == "compaction" && !r.commandOffers[session.ThreadID] {
+	offer := r.commandOffers[session.ThreadID]
+	if !steer && turn.goal != nil && turn.nativeGoal() != offer.goal {
+		return harness.Unsupported("goal")
+	}
+	if turn.turn.Presentation == "compaction" && !offer.compact {
 		return harness.Unsupported("context-compaction")
 	}
 	args := struct {
@@ -188,7 +210,8 @@ func (r *runtime) beginPrompt(ctx context.Context, session domain.Session, turn 
 		Prompt    []contentBlock `json:"prompt"`
 	}{session.ThreadID, blocks}
 	prompt := &nativePrompt{receipt: receipt}
-	_, err := r.process.request(ctx, "session/prompt", args, func(p packet) error {
+	mark := r.markPrompt(blocks)
+	id, err := r.process.request(ctx, "session/prompt", args, func(p packet) error {
 		return r.promptComplete(turn, prompt, p)
 	})
 	if err != nil {
@@ -198,7 +221,11 @@ func (r *runtime) beginPrompt(ctx context.Context, session domain.Session, turn 
 		}
 		return &harness.DeliveryError{Message: "未能向 Antigravity 发送消息"}
 	}
+	prompt.id = id
+	turn.latestPromptID = id
+	turn.log, turn.steered = mark, steer
 	turn.prompts = append(turn.prompts, prompt)
+	r.armProbe(turn, false)
 	if steer {
 		return nil
 	}
@@ -221,6 +248,11 @@ func (r *runtime) promptContent(ctx context.Context, input harness.TurnInput) ([
 		return nil, harness.Unsupported("nonblocking-question")
 	}
 	var blocks []contentBlock
+	// Only the worker-authorized goal path can issue a slash command. Put it
+	// before portable history so ACP interprets the first text as the command.
+	if input.Goal != nil {
+		blocks = append(blocks, contentBlock{Type: "text", Text: "/goal " + input.Objective})
+	}
 	if input.Handoff != nil && !input.Handoff.Empty() {
 		handoffText := input.Handoff.FormatText()
 		if r.native.AgentCapabilities.PromptCapabilities.EmbeddedContext {
@@ -329,6 +361,11 @@ func (r *runtime) promptComplete(t *logicalTurn, prompt *nativePrompt, p packet)
 		}
 		usage = result.Usage
 	}
+	if status == domain.ExecutionCompleted && !t.interrupted && prompt.id == t.latestPromptID && t.turn.Presentation != "compaction" {
+		if state, detail := t.log.outcome(""); state == domain.ExecutionFailed {
+			status, message = state, detail
+		}
+	}
 	if prompt.receipt == nil {
 		r.confirm(t, delivery)
 	} else {
@@ -387,6 +424,7 @@ func (r *runtime) finishIfSettled(t *logicalTurn) error {
 	if t == nil || len(t.prompts) != 0 || len(r.requests) != 0 {
 		return nil
 	}
+	t.stopProbe()
 	for id, tool := range t.tools {
 		if tool.Final {
 			continue
@@ -414,6 +452,11 @@ func (r *runtime) finishIfSettled(t *logicalTurn) error {
 		if err := r.compactionActivity(t, terminal.Status); err != nil {
 			return err
 		}
+	}
+	// ACP closes the goal with its prompt. It does not distinguish a verified
+	// success from a cancellation requested in conversation.
+	if t.nativeGoal() && terminal.Status == domain.ExecutionCompleted {
+		t.goal.Ended = true
 	}
 	r.rememberTools(t)
 	r.active = nil
@@ -489,6 +532,7 @@ func (r *runtime) Interrupt(ctx context.Context, s domain.Session, turn string) 
 		return err
 	}
 	t.interrupted = true
+	t.stopProbe()
 	for key, p := range r.requests {
 		var outcome any = permissionOutcome("")
 		if p.Request.Kind == "form" {

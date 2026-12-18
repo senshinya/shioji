@@ -68,7 +68,7 @@ async function run() {
 
   function open(thread, resume, config, mcp, revision) {
     const prompts = new Readable({ objectMode: true, read() {} });
-    const connection = { thread, config, prompts, mcp, revision, skillCommands: new Set(),
+    const connection = { thread, config, liveModel: config?.model || start.model, prompts, mcp, revision, skillCommands: new Set(),
       inputIDs: new Set(), pendingSteers: new Set(), workTasks: new Map(), workRunIDs: new Map(),
       foregroundTasks: new Map(), pendingWork: false, running: false, interrupting: false,
       observingContext: false, heldGoalKey: undefined, heldWorkContinuation: false, heldResultUUID: undefined };
@@ -234,11 +234,31 @@ async function run() {
     });
   }
 
+  function modelMatches(current, reported) {
+    const normalize = (id) => id?.trim().toLowerCase().replace(/\[1m\]$/, "");
+    const expected = normalize(current);
+    const original = normalize(reported);
+    return expected === original ||
+      (["opus", "sonnet", "haiku"].includes(expected) && original?.startsWith(`claude-${expected}-`));
+  }
+
   async function stream(connection) {
     const { session } = connection;
     try {
       for await (const message of session) {
         if (closed || active !== connection) return;
+        if (message.type === "system" && (message.subtype === "model_refusal_fallback" || message.subtype === "informational")) {
+          if (!hasActiveTurn(connection) || message.isReplay || message.session_id !== connection.thread ||
+              !ownsResult(connection, message) || (message.refused_user_message_uuid &&
+              !connection.inputIDs.has(message.refused_user_message_uuid))) continue;
+          if (message.subtype === "model_refusal_fallback" && message.scope !== "local") {
+            if ((message.scope && message.scope !== "session") || isChildWorkFrame(message) || message.agent_id ||
+                message.direction === "revert" || !message.original_model || !message.fallback_model ||
+                !modelMatches(connection.liveModel, message.original_model)) continue;
+            // A CLI refusal may swap the session model without changing our selected configuration.
+            connection.liveModel = message.fallback_model;
+          }
+        }
         observeWorkTasks(connection, message);
         observeWorkContinuation(connection, message);
         const settledResultUUID = observeSteers(connection, message);
@@ -497,8 +517,15 @@ async function run() {
             break;
           }
           const config = message.configuration ?? active.config;
-          if (config.model && config.model !== active.config.model && typeof active.session.setModel === "function") {
-            await active.session.setModel(config.model);
+          const requestedModel = config.model || start.model;
+          if (requestedModel && requestedModel !== active.liveModel) {
+            try {
+              await active.session.setModel(requestedModel);
+              active.liveModel = requestedModel;
+            } catch {
+              await emit({ type: "input_refused", session_id: active.thread, uuid: message.uuid, reason: "model_restore_failed" });
+              break;
+            }
           }
           if (permissionModeFor(config) !== permissionModeFor(active.config)) {
             await active.session.setPermissionMode(permissionModeFor(config));

@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -10,6 +11,36 @@ import (
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 )
+
+func inspectWake(t *testing.T, s *Server, in domain.Submission) string {
+	t.Helper()
+	if in.Origin != domain.InputAutomation {
+		t.Fatal("wake lost automation origin")
+	}
+	var results []string
+	for _, line := range strings.Split(in.Text, "\n") {
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var q domain.OrchestrationInspectQuery
+		if json.Unmarshal([]byte(line), &q) != nil || q.ResultRef == "" {
+			t.Fatal(line)
+		}
+		q.ParentSessionID = in.SessionID
+		got, err := s.orchestrationInspect(q)
+		if err != nil || len(got.Children) != 1 {
+			t.Fatal(got, err)
+		}
+		if got.Detail != "" && strings.Contains(in.Text, got.Detail) {
+			t.Fatal("child output in wake-up prompt")
+		}
+		results = append(results, got.Detail)
+	}
+	if len(results) == 0 {
+		t.Fatal("no result reference", in)
+	}
+	return strings.Join(results, "\n")
+}
 
 type orchHoldHarness struct{ memoryHarness }
 
@@ -177,7 +208,7 @@ func TestWorkerOrchestrationInterimBackgroundWorkDoesNotSpamWakeupAndSyncsRunnin
 	if !strings.HasPrefix(q.Items[0].ID, "orch-wakeup-") || !strings.HasPrefix(q.Items[0].Input.OperationID, "orch-wakeup-") {
 		t.Fatalf("expected coalesced orch-wakeup prefix preserved, got id=%q op=%q", q.Items[0].ID, q.Items[0].Input.OperationID)
 	}
-	if !strings.Contains(q.Items[0].Input.Text, "仍需确认配置") {
+	if !strings.Contains(inspectWake(t, s, q.Items[0].Input), "仍需确认配置") {
 		t.Fatalf("expected latest blocked summary in coalesced wakeup, got %q", q.Items[0].Input.Text)
 	}
 
@@ -280,12 +311,12 @@ func TestDelegationResultAcknowledgement(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := queue(2)
-	if text := before.Items[1].Input.Text; !strings.Contains(text, "FIRST") || !strings.Contains(text, "SECOND") {
+	if text := inspectWake(t, s, before.Items[1].Input); !strings.Contains(text, "FIRST") || !strings.Contains(text, "SECOND") {
 		t.Fatal(text)
 	}
 	inspect(a)
 	partial := queue(2)
-	if text := partial.Items[1].Input.Text; strings.Contains(text, "FIRST") || !strings.Contains(text, "SECOND") {
+	if text := inspectWake(t, s, partial.Items[1].Input); strings.Contains(text, "FIRST") || !strings.Contains(text, "SECOND") {
 		t.Fatalf("partial ACK did not rewrite wake: %s", text)
 	}
 	inspect(a)
@@ -308,7 +339,7 @@ func TestDelegationResultAcknowledgement(t *testing.T) {
 	d := delegate("four")
 	report(d, "FOURTH")
 	flush()
-	if text := queue(2).Items[1].Input.Text; strings.Contains(text, "FIRST") || strings.Contains(text, "THIRD") || !strings.Contains(text, "FOURTH") {
+	if text := inspectWake(t, s, queue(2).Items[1].Input); strings.Contains(text, "FIRST") || strings.Contains(text, "THIRD") || !strings.Contains(text, "FOURTH") {
 		t.Fatal(text)
 	}
 	if _, err := s.orchestrationStop(context.Background(), domain.OrchestrationStopInput{ParentSessionID: parent, Cascade: true}); err != nil {
@@ -363,6 +394,9 @@ func TestDelegationQueuedFollowupIgnoresPreviousTurn(t *testing.T) {
 	if pq, err := s.store.Queue(parent); err != nil || len(pq.Items) != 0 {
 		t.Fatal("previous turn consumed follow-up", pq, err)
 	}
+	if q.Items[0].Input.Origin != domain.InputAgent {
+		t.Fatal("follow-up lost agent origin")
+	}
 	second := q.Items[0].Input.OperationID
 	awaitReceipt(t, s, second)
 	if detail, err := s.orchestrationInspect(domain.OrchestrationInspectQuery{ParentSessionID: parent, ChildSessionID: child}); err != nil || detail.Detail != "" {
@@ -370,7 +404,7 @@ func TestDelegationQueuedFollowupIgnoresPreviousTurn(t *testing.T) {
 	}
 	complete(second, "new result")
 	pq, err := s.store.Queue(parent)
-	if err != nil || len(pq.Items) != 1 || !strings.Contains(pq.Items[0].Input.Text, "new result") || strings.Contains(pq.Items[0].Input.Text, "old result") {
+	if err != nil || len(pq.Items) != 1 || !strings.Contains(inspectWake(t, s, pq.Items[0].Input), "new result") || strings.Contains(inspectWake(t, s, pq.Items[0].Input), "old result") {
 		t.Fatal(pq, err)
 	}
 }
@@ -422,7 +456,7 @@ func TestDelegationInspectedBatchesDoNotResumeParent(t *testing.T) {
 		if round.name == "current" {
 			s.orchCoalescer.flush(parent, 200, s.flushDelegationBatch)
 			q, err := s.store.Queue(parent)
-			if err != nil || len(q.Items) != 1 || strings.Contains(q.Items[0].Input.Text, "old-") || strings.Count(q.Items[0].Input.Text, "answer new-") != 4 {
+			if err != nil || len(q.Items) != 1 || strings.Contains(inspectWake(t, s, q.Items[0].Input), "old-") || strings.Count(inspectWake(t, s, q.Items[0].Input), "answer new-") != 4 {
 				t.Fatal(q, err)
 			}
 		}

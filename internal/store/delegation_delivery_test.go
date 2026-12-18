@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -41,6 +42,42 @@ func reviewQueue(t *testing.T, s *Store, p domain.Session, n int) domain.QueueSt
 		t.Fatalf("want %d queue entries, got %+v err=%v", n, q, err)
 	}
 	return q
+}
+
+func wakeResults(t *testing.T, s *Store, in domain.Submission) string {
+	t.Helper()
+	if in.Origin != domain.InputAutomation {
+		t.Fatal("wrong wake origin", in.Origin)
+	}
+	var results []string
+	for _, line := range strings.Split(in.Text, "\n") {
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var q domain.OrchestrationInspectQuery
+		if json.Unmarshal([]byte(line), &q) != nil || q.ResultRef == "" || q.DeviceID == "" || q.ChildSessionID == "" {
+			t.Fatal("bad result reference", line)
+		}
+		q.ParentSessionID = in.SessionID
+		got, err := s.InspectDelegatedChild(q)
+		if err != nil || len(got.Children) != 1 {
+			t.Fatal(got, err)
+		}
+		results = append(results, got.Detail)
+		q.ParentSessionID = "another parent"
+		if _, err := s.InspectDelegatedChild(q); err == nil {
+			t.Fatal("cross-parent read")
+		}
+		q.ParentSessionID = in.SessionID
+		q.DeviceID = "another device"
+		if _, err := s.InspectDelegatedChild(q); err == nil {
+			t.Fatal("cross-device read")
+		}
+	}
+	if len(results) == 0 {
+		t.Fatal("missing wake references", in)
+	}
+	return strings.Join(results, "\n")
 }
 
 func TestDelegationRecoveryAndDispatch(t *testing.T) {
@@ -120,7 +157,7 @@ func TestDelegationRevisionAndScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := reviewQueue(t, s, p, 1)
-	if strings.Contains(q.Items[0].Input.Text, "stale result") || !strings.Contains(q.Items[0].Input.Text, "current result") {
+	if wakeResults(t, s, stale.Items[0].Input) != "stale result" || wakeResults(t, s, q.Items[0].Input) != "current result" || strings.Contains(q.Items[0].Input.Text, "current result") {
 		t.Fatal(q)
 	}
 	if _, err := s.AcceptQueued(stale.Items[0].Input, stale.Revision); err == nil {
@@ -131,7 +168,7 @@ func TestDelegationRevisionAndScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	q = reviewQueue(t, s, p, 2)
-	if strings.Contains(q.Items[0].Input.Text, "separate") || strings.Contains(q.Items[1].Input.Text, "current result") {
+	if wakeResults(t, s, q.Items[0].Input) != "current result" || wakeResults(t, s, q.Items[1].Input) != "separate" {
 		t.Fatal(q)
 	}
 	if err := s.AcknowledgeDelegationResult(second); err != nil {
@@ -443,7 +480,7 @@ func TestDelegationReceiptAndTerminalOrdering(t *testing.T) {
 				t.Fatal(err)
 			}
 			q := reviewQueue(t, s, p, 1)
-			if q.Paused || !strings.Contains(q.Items[0].Input.Text, item.Text) {
+			if q.Paused || wakeResults(t, s, q.Items[0].Input) != item.Text || strings.Contains(q.Items[0].Input.Text, item.Text) {
 				t.Fatal(q)
 			}
 			if err := s.AcknowledgeDelegationResult(child); err != nil {
@@ -500,7 +537,7 @@ func TestDelegationTwoFollowupsBeforeFirstTurn(t *testing.T) {
 		}
 	}
 	q := reviewQueue(t, s, p, 1)
-	if !strings.Contains(q.Items[0].Input.Text, "result-C") || strings.Contains(q.Items[0].Input.Text, "result-A") || strings.Contains(q.Items[0].Input.Text, "result-B") {
+	if wakeResults(t, s, q.Items[0].Input) != "result-C" {
 		t.Fatal(q)
 	}
 }
@@ -520,7 +557,77 @@ func TestDelegationRejectedBeforeTurnDoesNotBlockSiblings(t *testing.T) {
 		t.Fatal(child, err)
 	}
 	q := reviewQueue(t, s, p, 1)
-	if !strings.Contains(q.Items[0].Input.Text, "sibling result") || !strings.Contains(q.Items[0].Input.Text, "rejected") {
+	if results := wakeResults(t, s, q.Items[0].Input); !strings.Contains(results, "sibling result") || !strings.Contains(results, "rejected") {
 		t.Fatal(q)
+	}
+}
+
+func TestDelegationSnapshotSurvivesLateOutputAndExpiresWithLink(t *testing.T) {
+	s, p := reviewParent(t)
+	op := delegatedInput(t, s, p)
+	turn := domain.Turn{ID: "result-turn", Status: domain.ExecutionCompleted}
+	answer := strings.Repeat("test ", 200) + "end of answer"
+	item := domain.Item{ID: "item", TurnID: turn.ID, Kind: "assistant", Text: answer, Final: true}
+	if _, err := s.Apply(op.SessionID, domain.Event{Type: "item.upsert", Item: &item}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(op.SessionID, domain.Event{Type: "turn", Turn: &turn}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CompleteInput(op.ID, domain.DeliveryOutcome(false, false), "", turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FlushDelegationResults(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	in := reviewQueue(t, s, p, 1).Items[0].Input
+	item.ID, item.Text = "late", "replacement"
+	if _, err := s.Apply(op.SessionID, domain.Event{Type: "item.upsert", Item: &item}); err != nil {
+		t.Fatal(err)
+	}
+	if got := wakeResults(t, s, in); got != answer || strings.Contains(in.Text, "test ") {
+		t.Fatal("late update changed snapshot or answer leaked into prompt")
+	}
+	var q domain.OrchestrationInspectQuery
+	if err := json.Unmarshal([]byte(in.Text[strings.Index(in.Text, "{"):]), &q); err != nil {
+		t.Fatal(err)
+	}
+	q.ParentSessionID = p.ID
+	child, err := s.DelegatedChildBySession("", op.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RemoveDelegatedChild(child.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.InspectDelegatedChild(q); err == nil {
+		t.Fatal("removed result still accessible")
+	}
+}
+
+func TestDeletingParentRemovesDelegationSnapshots(t *testing.T) {
+	s, p := reviewParent(t)
+	reviewResult(t, s, p, "child", "round", "private answer")
+	if _, err := s.FlushDelegationResults(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	in := reviewQueue(t, s, p, 1).Items[0].Input
+	if wakeResults(t, s, in) != "private answer" {
+		t.Fatal("missing snapshot")
+	}
+	current, err := s.SessionRecord(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archived, err := s.SetSessionArchived(p.ID, current.Revision, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.DeleteArchivedSession(p.ID, archived.Revision); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err = s.db.QueryRow("SELECT count(*) FROM delegation_results").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("%d snapshots after deletion: %v", count, err)
 	}
 }

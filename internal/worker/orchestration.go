@@ -408,6 +408,7 @@ func (s *Server) orchestrationDelegate(ctx context.Context, in domain.Orchestrat
 	if err := validateSubmission(sub); err != nil {
 		return zero, err
 	}
+	sub.Origin = domain.InputAgent
 	defer s.beginInputReceipt(sub.OperationID)()
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
@@ -515,6 +516,7 @@ func (s *Server) orchestrationSend(_ context.Context, in domain.OrchestrationSen
 	if err := validateSubmission(sub); err != nil {
 		return err
 	}
+	sub.Origin = domain.InputAgent
 	defer s.beginInputReceipt(sub.OperationID)()
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
@@ -536,6 +538,9 @@ func (s *Server) orchestrationSend(_ context.Context, in domain.OrchestrationSen
 }
 
 func (s *Server) orchestrationInspect(q domain.OrchestrationInspectQuery) (domain.OrchestrationInspectResult, error) {
+	if q.ResultRef != "" && (q.ChildSessionID == "" || q.DeviceID == "") {
+		return domain.OrchestrationInspectResult{}, errors.New("请指定结果对应的设备和子会话")
+	}
 	if q.ChildSessionID != "" {
 		return s.store.InspectDelegatedChild(q)
 	}

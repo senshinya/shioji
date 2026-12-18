@@ -148,6 +148,7 @@ func (s *Server) processSchedules(now time.Time, recovering bool, active map[str
 			defer s.dispatchMu.Unlock()
 			defer func() { delete(active, run.ID) }()
 			run.State, run.StartedAt = domain.ScheduleStarting, now.UTC()
+			input.Origin = domain.InputAutomation
 			op, launchErr := s.submitLocked(input, 0, false)
 			run.SessionID = op.SessionID
 			if launchErr != nil {

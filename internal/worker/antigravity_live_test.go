@@ -23,7 +23,7 @@ func TestAntigravityWorkerWithIsolatedCLI(t *testing.T) {
 		t.Fatalf("background catalog created discovery state: %+v", got)
 	}
 	ready, err := s.recheckRuntime(a.Descriptor().ID)
-	if err != nil || ready.State != domain.RuntimeReady || !ready.Capabilities.WorkerGoals {
+	if err != nil || ready.State != domain.RuntimeReady || !ready.Capabilities.Goals || !ready.Capabilities.WorkerGoals {
 		t.Fatalf("explicit ACP discovery: %+v, %v", ready, err)
 	}
 	var cfg domain.RunConfig
@@ -95,10 +95,14 @@ func TestAntigravityWorkerWithIsolatedCLI(t *testing.T) {
 				}
 			}
 		}
-		return d.Session.Goal != nil && d.Session.Goal.State == domain.GoalComplete
+		return completed(d) && (d.Session.Goal == nil || d.Session.Goal.State == domain.GoalComplete)
 	}
 	finished := waitDetail(goal.SessionID, finishGoal)
-	if len(finished.Turns) != 2 || !finished.Session.Goal.Managed() {
+	if finished.Session.Goal == nil {
+		if len(finished.Turns) != 1 {
+			t.Fatalf("native goal started extra worker turns: %+v", finished.Turns)
+		}
+	} else if len(finished.Turns) != 2 || !finished.Session.Goal.Managed() {
 		t.Fatalf("goal continuation: %+v", finished)
 	}
 	changeGoal := func(id string, d domain.SessionDetail, action domain.GoalAction) {
@@ -108,8 +112,10 @@ func TestAntigravityWorkerWithIsolatedCLI(t *testing.T) {
 			t.Fatalf("%s goal = %+v, %v", action, op, err)
 		}
 	}
-	changeGoal("clear", finished, domain.ClearGoal)
-	waitDetail(goal.SessionID, func(d domain.SessionDetail) bool { return d.Session.Goal == nil })
+	if finished.Session.Goal != nil {
+		changeGoal("clear", finished, domain.ClearGoal)
+		waitDetail(goal.SessionID, func(d domain.SessionDetail) bool { return d.Session.Goal == nil })
+	}
 	pausedInput := send("second-objective", "", "/goal pause during a pending tool", "pause during a pending tool")
 	running := waitDetail(pausedInput.SessionID, func(d domain.SessionDetail) bool {
 		for _, request := range d.Requests {

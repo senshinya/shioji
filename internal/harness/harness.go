@@ -33,6 +33,7 @@ type HistoryBoundary struct {
 }
 
 type TurnInput struct {
+	Origin        domain.InputOrigin
 	ForkContext   *domain.ForkContext
 	Handoff       *domain.ContextHandoff
 	Goal          *domain.GoalProgress

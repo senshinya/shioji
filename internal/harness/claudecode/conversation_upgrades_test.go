@@ -68,3 +68,36 @@ func TestClaudeSystemNoticesRetryAndPromptSuggestion(t *testing.T) {
 		t.Fatalf("unexpected final turn usage metadata: %+v", gotFinalTurn)
 	}
 }
+
+func TestClaudeFallbackAndWarningsBelongToCurrentTurn(t *testing.T) {
+	var notices []domain.SystemNotice
+	var actual string
+	r := runtime{session: domain.Session{ThreadID: "live", Config: domain.RunConfig{Model: "chosen"}}, turn: sdkTestTurn("now"),
+		opts: harness.StartOptions{OnEvent: func(e domain.Event) error {
+			if e.Item != nil && e.Item.SystemNotice != nil {
+				notices = append(notices, *e.Item.SystemNotice)
+			}
+			if e.Turn != nil {
+				actual = e.Turn.Model
+			}
+			return nil
+		}}}
+	feedSDK(t, &r,
+		`{"type":"system","subtype":"model_refusal_fallback","session_id":"live","uuid":"old","isReplay":true,"original_model":"chosen","fallback_model":"old"}`,
+		`{"type":"system","subtype":"model_refusal_fallback","session_id":"other","uuid":"foreign","original_model":"chosen","fallback_model":"foreign"}`,
+		`{"type":"system","subtype":"model_refusal_fallback","session_id":"live","uuid":"late","refused_user_message_uuid":"previous","original_model":"chosen","fallback_model":"late"}`,
+		`{"type":"system","subtype":"model_refusal_fallback","session_id":"live","uuid":"local","scope":"local","original_model":"chosen","fallback_model":"side"}`,
+		`{"type":"system","subtype":"informational","session_id":"live","uuid":"passive","level":"notice","content":"Stop says: ok"}`,
+		`{"type":"system","subtype":"informational","session_id":"live","uuid":"quiet","level":"info","content":"ok"}`)
+	if len(notices) != 1 || r.turn.model != "" {
+		t.Fatal("unexpected session change", notices, r.turn.model)
+	}
+	feedSDK(t, &r,
+		`{"type":"system","subtype":"model_refusal_fallback","session_id":"live","uuid":"fallback","original_model":"chosen","fallback_model":"actual","content":"Retry"}`,
+		`{"type":"system","subtype":"informational","session_id":"live","uuid":"blocked","level":"notice","content":"Stop says: blocked","prevent_continuation":true}`,
+		`{"type":"system","subtype":"informational","session_id":"live","uuid":"blocked","level":"warning","content":"duplicate"}`,
+		`{"type":"result","subtype":"success"}`)
+	if actual != "actual" || r.session.Config.Model != "chosen" || len(notices) != 3 || notices[1].Detail != "Retry" || notices[2].Level != "warning" {
+		t.Fatalf("actual=%q selection=%q notices=%+v", actual, r.session.Config.Model, notices)
+	}
+}
