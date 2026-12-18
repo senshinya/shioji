@@ -241,6 +241,8 @@ DMG 和 Shioji 自动更新包使用系统 WebView。正式版在「设备 → A
 - 只更新 Chromium 时，更新 `scripts/bundle-chromium.py` 的 SDK 版本和摘要，保持仓库根目录的 `VERSION` 与当前正式标签一致。在正式签名环境运行 `bash packaging/build-chromium-release.sh <空输出目录>`。核对 Apple 签名、公证票据、归档摘要、清单大小与组件签名。先向当前正式 Release 添加新摘要归档，再替换 `update-chromium-darwin-arm64.json`，保留旧归档、应用清单和 DMG。后续正式版需携带该版本或更高版本的引擎归档。
 - 本地验证执行 `python3 scripts/bundle-chromium.py "out/Shioji Engine.app" -`。运行开发包时用 `SHIOJI_CHROMIUM_DEV_BUNDLE` 指定该包绝对路径。正式版忽略此变量。检查画板首屏、中键平移、⌘＋滚轮缩放、主题、刷新和预览，区分画板空白区域与播放中的交互内容。
 - 钥匙串回归：CEF 预热时会初始化 OSCrypt。仅一次性画板引擎使用 `use-mock-keychain`，全局和画板请求上下文均保持空 `cache_path`，每个进程独占临时根目录。若引入持久化登录或浏览器资料，必须重新评估密钥保护。升级 CEF 时，在未授权引擎访问 `Chromium Safe Storage` 的测试账户中连续启动两次，再关闭常驻、按需打开画板，确认没有密码授权弹窗、没有新建引擎钥匙串项且画板正常显示。不要修改已有项目或权限。
+- 常驻预热与手动恢复需要同时更新 Mac 客户端和独立引擎。旧版 v1 引擎没有 `ShiojiCEFPrepare` 时只常驻主进程。签名后运行 `python3 scripts/verify-chromium-renderer.py "<引擎路径>/Shioji Engine.app"`，确认首次导航前已有 Renderer、预热页没有传出画面，打开本机测试页后能绘制 JavaScript 指定的颜色。
+- 用独立测试实例验证渲染进程退出后的恢复界面。重试应打开原目标，切换系统 WebView 只影响当前画板，打开下一张画板应恢复 Chromium。关闭常驻后确认按需加载仍可用。
 - 已安装的引擎只接受更高的四段 Chromium 版本。同版本重打包不会触发更新，首次分发此修复需选用高于 `156.0.8078.149` 的 Chromium 版本。
 
 ## 首次配置 GitHub：只需在这台 Mac 的终端执行

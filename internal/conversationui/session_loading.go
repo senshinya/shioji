@@ -81,3 +81,31 @@ func paintLoadingCurve(p *n.Painter, box n.Rect, ink s.Color, elapsed time.Durat
 		}
 	})
 }
+
+// PaintArtideckInterruptedCurve freezes the loader with a break in its trace.
+func PaintArtideckInterruptedCurve(p *n.Painter, box n.Rect, ink s.Color) {
+	scale := box.W / 100
+	point := func(t float64) (float32, float32) {
+		x, y := lissajousPoint(t, 5.0/6)
+		return box.X + x*scale, box.Y + y*scale
+	}
+	var track n.Path
+	track.MoveTo(point(.764))
+	for i := 1; i <= 240; i++ {
+		track.LineTo(point(.764 + .941*float64(i)/240))
+	}
+	p.StrokePath(&track, 3.6*scale, ink.Alpha(.16))
+	dot := func(t float64, r, opacity float32) {
+		x, y := point(t)
+		r *= scale
+		p.Fill(n.Rect{X: x - r, Y: y - r, W: 2 * r, H: 2 * r}, ink.Alpha(opacity), r)
+	}
+	for i := 0; i <= 168; i++ {
+		f := float32(i) / 168
+		dot(.541+.164*float64(f), 1.1+1.15*f, .012+f*f*.6)
+	}
+	dot(.705, 2.55, 1)
+	dot(.718, 1.85, .79)
+	dot(.73, 1.4, .51)
+	dot(.742, 1.1, .31)
+}

@@ -15,9 +15,8 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// The installed v1 bridge's ShiojiCEFCreate always navigates, even for
-// an empty URL. Use its launch-only step so the first real Load pins the
-// origin. Bridges without this entry point still use normal creation.
+// Older v1 bridges have no Prepare export. Keep their launch-only standby
+// without sending a synthetic URL that would pin the wrong origin.
 func prepareCanvas() uintptr {
 	class := objc.ID(objc.GetClass("ShiojiCanvas"))
 	launch := objc.RegisterName("launch")
@@ -141,6 +140,9 @@ func Start(team string) func() {
 		return noop
 	}
 	api.prepare = prepareCanvas
+	if prepare, err := purego.Dlsym(lib, "ShiojiCEFPrepare"); err == nil {
+		purego.RegisterFunc(&api.prepare, prepare)
+	}
 	running = true
 	return func() {
 		discardPrepared()

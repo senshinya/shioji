@@ -60,7 +60,7 @@ int main(int argc, char **argv) {
 #include "channel.h"
 static NSFileHandle *connection;
 static void *pixels;
-static BOOL busy, skipped, dark, closing, hidden;
+static BOOL busy, skipped, dark, closing, hidden, pageCommitted;
 static cef_browser_t *browser;
 static cef_browser_host_t *bh;
 static NSURL *origin;
@@ -95,6 +95,8 @@ static int beforeBrowse(cef_request_handler_t *handler, cef_browser_t *b, cef_fr
         return 1;
     NSString *s = [[NSString alloc] initWithCharacters:(unichar *)raw->str length:raw->length];
     CEF(cef_string_userfree_free)(raw);
+    if (main && !origin && [s isEqualToString:@"about:blank"])
+        return 0;
     if (!main && ([s hasPrefix:@"about:"] || [s hasPrefix:@"data:"]))
         return 0;
     NSURL *url = [NSURL URLWithString:s];
@@ -161,10 +163,39 @@ static void beforeClose(cef_life_span_handler_t *self, cef_browser_t *b) {
       CEF(cef_quit_message_loop)();
     });
 }
+// Keep standby paints out of the host's first-frame check even if a resize
+// or theme message arrives while the real navigation is still in flight.
+static void started(cef_load_handler_t *self, cef_browser_t *b, cef_frame_t *frame,
+                    cef_transition_type_t transition) {
+    if (!pageCommitted && origin && frame->is_main(frame)) {
+        cef_string_userfree_t raw = frame->get_url(frame);
+        if (raw) {
+            NSString *url = [[NSString alloc] initWithCharacters:(unichar *)raw->str length:raw->length];
+            CEF(cef_string_userfree_free)(raw);
+            pageCommitted = [url hasPrefix:@"http://"] || [url hasPrefix:@"https://"];
+        }
+    }
+    drop(frame);
+    drop(b);
+}
 static void loaded(cef_load_handler_t *self, cef_browser_t *b, cef_frame_t *frame, int code) {
     if (frame->is_main(frame))
         applyTheme(frame);
     drop(frame);
+    drop(b);
+}
+// Each engine owns exactly one board. End this engine so the existing task
+// termination handler also reports a renderer lost after the first frame.
+static void rendererGone(cef_request_handler_t *self, cef_browser_t *b, cef_termination_status_t status,
+                         int code, const cef_string_t *reason) {
+    if (!closing) {
+        closing = YES;
+        // CEF still holds the dying renderer's request context in this callback.
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (bh)
+              bh->close_browser(bh, 1);
+        });
+    }
     drop(b);
 }
 static void viewRect(cef_render_handler_t *h, cef_browser_t *b, cef_rect_t *r) {
@@ -180,7 +211,7 @@ static int screenInfo(cef_render_handler_t *h, cef_browser_t *b, cef_screen_info
 static void paint(cef_render_handler_t *h, cef_browser_t *b, cef_paint_element_type_t type, size_t count,
                   const cef_rect_t *rects, const void *data, int w, int hgt) {
     drop(b);
-    if (closing || type != PET_VIEW || !frameFits(w, hgt))
+    if (closing || !pageCommitted || type != PET_VIEW || !frameFits(w, hgt))
         return;
     if (busy) {
         skipped = YES;
@@ -202,10 +233,11 @@ static int liveStatic(cef_base_ref_counted_t *p) { return 1; }
     }
 HANDLER(renderHandler, cef_render_handler_t, .get_view_rect = viewRect, .get_screen_info = screenInfo,
         .on_paint = paint)
-HANDLER(requestHandler, cef_request_handler_t, .on_before_browse = beforeBrowse)
+HANDLER(requestHandler, cef_request_handler_t, .on_before_browse = beforeBrowse,
+        .on_render_process_terminated = rendererGone)
 HANDLER(lifeHandler, cef_life_span_handler_t, .on_before_popup = noPopup, .on_after_created = created,
         .on_before_close = beforeClose)
-HANDLER(loadHandler, cef_load_handler_t, .on_load_end = loaded)
+HANDLER(loadHandler, cef_load_handler_t, .on_load_start = started, .on_load_end = loaded)
 HANDLER(downloadHandler, cef_download_handler_t, .can_download = noDownload)
 static cef_client_t client = {.base = BASE(cef_client_t),
                               .get_request_handler = requestHandler,
@@ -279,6 +311,11 @@ static void command(NSArray *m) {
             bh->notify_screen_info_changed(bh);
             bh->was_resized(bh);
         }
+    } else if ([op isEqual:@"prepare"] && !origin) {
+        // Force renderer creation and run applyTheme on a network-free page.
+        // Only the first real load is allowed to bind the board's origin.
+        pending = @"about:blank";
+        loadPage();
     } else if ([op isEqual:@"load"]) {
         pending = m[1];
         if (!origin)

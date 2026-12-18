@@ -248,10 +248,21 @@ int ShiojiCEFStart(const char *root, const char *exe, void (*failure)(void *)) {
     return [[NSFileManager defaultManager] isExecutableFileAtPath:executable];
 }
 void ShiojiCEFStop(void) {}
-void *ShiojiCEFCreate(const char *url, int dark) {
+static ShiojiCanvas *launchCanvas(void) {
     ShiojiCanvas *view = [[ShiojiCanvas alloc] initWithFrame:NSMakeRect(0, 0, 640, 480)];
     view.wantsLayer = YES;
-    if (![view launch])
+    return [view launch] ? view : nil;
+}
+void *ShiojiCEFPrepare(void) {
+    ShiojiCanvas *view = launchCanvas();
+    if (!view)
+        return NULL;
+    transmit(view.connection, @[ @"prepare" ]);
+    return (__bridge_retained void *)view;
+}
+void *ShiojiCEFCreate(const char *url, int dark) {
+    ShiojiCanvas *view = launchCanvas();
+    if (!view)
         return NULL;
     transmit(view.connection, @[ @"theme", @(dark) ]);
     transmit(view.connection, @[ @"load", [NSString stringWithUTF8String:url] ]);

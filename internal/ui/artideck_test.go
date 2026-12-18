@@ -2162,3 +2162,56 @@ func TestArtideckRendererLifetimeFollowsStage(t *testing.T) {
 		}
 	}
 }
+
+func TestArtideckRendererFailureNeedsExplicitChoice(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		v := New(layoutModel(), nil, "")
+		stage := v.artideckStageFor()
+		stage.proxyURL = "http://127.0.0.1:1234/artboard/test"
+		stage.title = "工作区设置"
+		stage.showingList = false
+		board := &chromium.Board{}
+		stage.chromium = board
+		ui := n.NewTester(func() { v.artideckStageContent(applyAppearance(v.Model.Preferences), stage) }, 508, 442)
+		ui.SetDark(dark)
+		ui.SetScale(2)
+		ui.Frame()
+		v.artideckChromiumFailed(board, false)
+		ui.Advance(20 * time.Second)
+		if !ui.HasText("Chromium 意外退出") || !ui.HasText("切换到系统 WebView") || v.engineState().fallback || stage.chromium != nil || stage.webView != nil {
+			t.Fatalf("expected manual recovery after crash: %v", ui.Texts())
+		}
+		if dir := os.Getenv("SHIOJI_CAPTURE_VERIFY_DIR"); dir != "" {
+			saveVerifyPNG(t, dir, fmt.Sprintf("renderer-crash-dark-%t.png", dark), ui)
+		}
+		if err := ui.Click("重试 Chromium"); err != nil {
+			t.Fatal(err)
+		}
+		ui.Frame()
+		if ui.HasText("Chromium 意外退出") || !ui.HasText("工作区设置") {
+			t.Fatalf("retry lost target: %v", ui.Texts())
+		}
+		next := &chromium.Board{}
+		stage.chromium = next
+		v.artideckChromiumFailed(board, false)
+		if stage.chromium != next {
+			t.Fatal("stale crash closed new renderer")
+		}
+		v.artideckChromiumFailed(next, false)
+		ui.Frame()
+		if !ui.HasText("Chromium 再次退出") {
+			t.Fatalf("retry failure: %v", ui.Texts())
+		}
+		if err := ui.Click("切换到系统 WebView"); err != nil {
+			t.Fatal(err)
+		}
+		ui.Frame()
+		if !ui.HasText("工作区设置") || !stage.useSystemWebView || v.engineState().fallback || v.Model.Preferences.ChromiumOnDemand {
+			t.Fatal("switch changed global settings or lost target")
+		}
+		v.openArtideckCloudTarget("", app.ArtideckLinkMatch{ArtifactID: "second", DisplayURL: "https://example.test/artboard/second"}, "第二张画板")
+		if stage.useSystemWebView || stage.rendererError != "" || stage.retriedChromium {
+			t.Fatal("manual renderer choice leaked into the next board")
+		}
+	}
+}

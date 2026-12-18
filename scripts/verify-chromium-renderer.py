@@ -3,6 +3,7 @@
 import http.server
 import json
 import pathlib
+import select
 import socket
 import subprocess
 import sys
@@ -22,9 +23,22 @@ class Page(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def check_frame(host, pixels, url):
+def renderer_pids(proc):
+    children = subprocess.check_output(["ps", "-axo", "pid=,ppid=,comm="], text=True)
+    return {int(pid) for pid, parent, exe in (line.split(None, 2) for line in children.splitlines())
+            if parent == str(proc.pid) and exe.endswith("/Shioji Helper (Renderer)")}
+
+
+def check_frame(proc, host, pixels, url):
+    host.sendall(b'["prepare"]\n')
+    deadline = time.monotonic() + 15
+    while not (warm := renderer_pids(proc)):
+        if proc.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError("no standby renderer before first navigation")
+        time.sleep(0.1)
+    if select.select([host], [], [], 0.5)[0]:
+        raise RuntimeError("standby exposed a frame or exited before navigation")
     with host.makefile("rb") as frames:
-        time.sleep(1)  # Leave the engine idle before its first navigation.
         host.sendall(b'["theme",false]\n["size",480,320,1]\n')
         start = time.monotonic()
         host.sendall((json.dumps(["load", url]) + "\n").encode())
@@ -44,6 +58,8 @@ def check_frame(host, pixels, url):
             color = pixels.read(4)
             host.sendall(b'["frame"]\n')
             if color == b"\x00\xff\x00\xff":
+                if not warm.intersection(renderer_pids(proc)):
+                    raise RuntimeError("no prewarmed renderer survived navigation")
                 print(f"JavaScript frame {width}x{height} in {time.monotonic() - start:.3f}s")
                 break
 
@@ -59,7 +75,7 @@ def verify(bundle):
             proc = subprocess.Popen([engine, root], stdin=child, stdout=pixels)
             child.close()
             try:
-                check_frame(host, pixels, url)
+                check_frame(proc, host, pixels, url)
             finally:
                 host.close()
                 server.shutdown()

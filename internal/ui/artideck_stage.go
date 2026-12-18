@@ -45,21 +45,26 @@ const (
 )
 
 type artideckStageUI struct {
-	connKey        string
-	workspaceID    string
-	sessionID      string
-	artifact       string
-	kind           string
-	title          string
-	path           string
-	page           string
-	proxyURL       string
-	proxyPort      int
-	hubPort        int
-	loading        bool
-	error          string
-	showingList    bool
-	openSeq        uint64
+	connKey     string
+	workspaceID string
+	sessionID   string
+	artifact    string
+	kind        string
+	title       string
+	path        string
+	page        string
+	proxyURL    string
+	proxyPort   int
+	hubPort     int
+	loading     bool
+	error       string
+	showingList bool
+	openSeq     uint64
+
+	rendererError    string
+	retriedChromium  bool
+	useSystemWebView bool
+
 	chromium       *chromium.Board
 	webView        *mygo.WebView
 	webViewScope   string
@@ -1030,11 +1035,24 @@ func artideckStageMinWidth(available, limit float32) float32 {
 	return min(max(available*0.66, 680), limit)
 }
 
-func (v *View) openArtideckCloudTarget(sessionID string, match app.ArtideckLinkMatch, title string) {
-	key := v.sessionConnectionKey(sessionID)
+// A manual switch lives for this open only. Library round trips and
+// inspector remounts retain it, even when another board shares this origin.
+func (v *View) beginArtideckOpen() *artideckStageUI {
 	stage := v.artideckStageFor()
 	stage.cancelPendingSnapshot()
 	stage.openSeq++
+	if stage.useSystemWebView {
+		v.splitRoot().closeArtideckWebView()
+	}
+	stage.useSystemWebView = false
+	stage.retriedChromium = false
+	stage.rendererError = ""
+	return stage
+}
+
+func (v *View) openArtideckCloudTarget(sessionID string, match app.ArtideckLinkMatch, title string) {
+	key := v.sessionConnectionKey(sessionID)
+	stage := v.beginArtideckOpen()
 	stage.connKey = key
 	stage.workspaceID = v.sessionWorkspaceID(sessionID)
 	stage.sessionID = sessionID
@@ -1064,9 +1082,7 @@ func (v *View) openArtideckCloudTarget(sessionID string, match app.ArtideckLinkM
 func (v *View) openArtideckTarget(sessionID, artifact, kind, title, path, page string, _ bool) {
 	key := v.sessionConnectionKey(sessionID)
 	wsID := v.sessionWorkspaceID(sessionID)
-	stage := v.artideckStageFor()
-	stage.cancelPendingSnapshot()
-	stage.openSeq++
+	stage := v.beginArtideckOpen()
 	reqSeq := stage.openSeq
 	stage.connKey = key
 	stage.workspaceID = wsID
@@ -1237,9 +1253,7 @@ func (v *View) openArtideckPreviewForPort(item portforward.Mapping) {
 		key = v.sessionConnectionKey(sessionID)
 	}
 	wsID := v.sessionWorkspaceID(sessionID)
-	stage := v.artideckStageFor()
-	stage.cancelPendingSnapshot()
-	stage.openSeq++
+	stage := v.beginArtideckOpen()
 	reqSeq := stage.openSeq
 	stage.connKey = key
 	stage.workspaceID = wsID
@@ -1339,19 +1353,41 @@ func applyArtideckWebViewTheme(wv *mygo.WebView, dark bool) {
 	wv.Page().Eval(fmt.Sprintf(`try{document.documentElement.dataset.theme=%q;document.documentElement.dataset.appearance=%q;}catch(_){}`, mode, mode))
 }
 
-func (v *View) artideckChromiumFailed(board *chromium.Board) {
-	if v.artideckStage == nil || v.artideckStage.chromium != board {
+func (v *View) artideckChromiumFailed(board *chromium.Board, timeout bool) {
+	stage := v.artideckStage
+	if stage == nil || stage.chromium != board || board == nil {
 		return
 	}
 	v.closeArtideckWebView()
-	st := v.engineState()
-	st.fallback = true
-	st.bump()
+	if stage.loading || stage.proxyURL == "" {
+		// The old renderer died while the next board's proxy was opening.
+		return
+	}
+	stage.rendererError = "Chromium 意外退出"
+	if timeout {
+		stage.rendererError = "Chromium 加载超时"
+	} else if stage.retriedChromium {
+		stage.rendererError = "Chromium 再次退出"
+	}
+	v.bumpArtideck()
+}
+
+func (v *View) recoverArtideckRenderer(system bool) {
+	stage := v.artideckStage
+	if stage == nil || stage.rendererError == "" {
+		return
+	}
+	if stage.webView != nil {
+		v.closeArtideckWebView()
+	}
+	stage.rendererError = ""
+	stage.retriedChromium = !system
+	stage.useSystemWebView = system
 	v.bumpArtideck()
 }
 
 func (v *View) syncArtideckWebView(t *n.Theme, stage *artideckStageUI) {
-	if stage.proxyURL == "" || stage.showingList {
+	if stage.proxyURL == "" || stage.showingList || stage.rendererError != "" {
 		return
 	}
 	win := v.splitRoot().nativeWindow
@@ -1370,20 +1406,20 @@ func (v *View) syncArtideckWebView(t *n.Theme, stage *artideckStageUI) {
 		v.splitRoot().closeArtideckWebView()
 	}
 
-	if stage.webView == nil && chromium.Available() && !v.engineState().fallback {
+	if !stage.useSystemWebView && stage.webView == nil && chromium.Available() && !v.engineState().fallback {
 		changed := stage.chromium == nil || stage.loadedURL != stage.proxyURL || stage.appliedDark != t.Dark
 		if stage.chromium == nil {
 			stage.chromium = chromium.New(stage.proxyURL, t.Dark)
 			root := v.splitRoot()
 			if board := stage.chromium; board != nil {
-				board.OnFailure(func() { root.artideckChromiumFailed(board) })
+				board.OnFailure(func() { root.artideckChromiumFailed(board, false) })
 				stage.webViewScope = desiredScope
 				stage.loadedURL = stage.proxyURL
 				stage.appliedDark = t.Dark
 			} else {
-				st := root.engineState()
-				st.fallback = true
-				st.bump()
+				stage.rendererError = "Chromium 启动失败"
+				root.bumpArtideck()
+				return
 			}
 		} else if stage.loadedURL != stage.proxyURL {
 			stage.chromium.Load(stage.proxyURL)
@@ -1413,7 +1449,12 @@ func (v *View) syncArtideckWebView(t *n.Theme, stage *artideckStageUI) {
 			},
 		})
 		if err != nil {
-			stage.error = "无法创建内嵌视图：" + err.Error()
+			if stage.useSystemWebView {
+				stage.rendererError = "系统 WebView 启动失败"
+			} else {
+				stage.error = "无法创建内嵌视图：" + err.Error()
+			}
+			v.bumpArtideck()
 			return
 		}
 		allowedOrigin := origin
@@ -1433,6 +1474,14 @@ func (v *View) syncArtideckWebView(t *n.Theme, stage *artideckStageUI) {
 		}
 		wv.Page().OnDOMReady(applyLoadedTheme)
 		wv.Page().OnDidFinishLoad(applyLoadedTheme)
+		if stage.useSystemWebView {
+			wv.Page().OnDidFailLoad(func(_ *mygo.LoadError) {
+				if stage.webView == capturedWV && !stage.pageLoaded {
+					stage.rendererError = "系统 WebView 加载失败"
+					v.bumpArtideck()
+				}
+			})
+		}
 
 		stage.webView = wv
 		stage.webViewScope = desiredScope
@@ -1554,6 +1603,10 @@ func (v *View) artideckInspectorBody(t *n.Theme, sessionID string) {
 						n.Text(stage.title).Style(s.FontSize(12), s.FontWeight(500), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1)).TooltipTruncated()
 						if stage.proxyURL != "" {
 							iconButton(refreshIcon, "刷新当前视图").Key("artideck-reload").OnClick(func() {
+								if stage.rendererError != "" {
+									root.recoverArtideckRenderer(false)
+									return
+								}
 								if stage.chromium != nil {
 									stage.chromium.Reload()
 									v.scheduleArtideckSnapshot(stage, t.Dark)
@@ -1609,11 +1662,12 @@ func (v *View) openDeviceArtideckSettings(key string) {
 }
 
 type artideckStageContentKey struct {
-	fallback bool
-	errText  string
-	loading  bool
-	proxyURL string
-	title    string
+	rendererError    string
+	useSystemWebView bool
+	errText          string
+	loading          bool
+	proxyURL         string
+	title            string
 }
 
 func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
@@ -1631,11 +1685,12 @@ func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
 	n.DynamicOn(func() artideckStageContentKey {
 		root.signals().artideckRev.Get()
 		return artideckStageContentKey{
-			fallback: root.engineState().fallback,
-			errText:  stage.error,
-			loading:  stage.loading,
-			proxyURL: stage.proxyURL,
-			title:    stage.title,
+			rendererError:    stage.rendererError,
+			useSystemWebView: stage.useSystemWebView,
+			errText:          stage.error,
+			loading:          stage.loading,
+			proxyURL:         stage.proxyURL,
+			title:            stage.title,
 		}
 	}, func(key artideckStageContentKey) {
 		if key.errText != "" {
@@ -1645,6 +1700,10 @@ func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
 					v.openArtideckTarget(v.Model.SessionID, stage.artifact, stage.kind, stage.title, stage.path, stage.page, false)
 				})
 			})
+			return
+		}
+		if key.rendererError != "" {
+			root.artideckRecovery(t, key.rendererError)
 			return
 		}
 		if key.loading {
@@ -1669,13 +1728,22 @@ func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
 			if board := stage.chromium; board != nil {
 				n.NativeView(board).Key("artideck-chromium").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 					if !board.HasFrame() {
-						artideckFirstFrameCover(started, board.HasFrame, func() { root.artideckChromiumFailed(board) })
+						artideckFirstFrameCover(started, board.HasFrame, func() { root.artideckChromiumFailed(board, true) })
 					}
 				})
 				return
 			}
-			if stage.webView != nil {
-				n.WebView(stage.webView).Key("artideck-webview").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0))
+			if wv := stage.webView; wv != nil {
+				n.WebView(wv).Key("artideck-webview").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+					if key.useSystemWebView && !stage.pageLoaded {
+						artideckFirstFrameCover(started, func() bool { return stage.pageLoaded }, func() {
+							if stage.webView == wv {
+								stage.rendererError = "系统 WebView 加载超时"
+								root.bumpArtideck()
+							}
+						})
+					}
+				})
 				return
 			}
 			// Headless / non-native-window fallback (used by ui.Tester unit tests).
@@ -1715,6 +1783,30 @@ func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
 				stage.stageActive = false
 				v.setArtideckScrollOwner(nil)
 			}
+		})
+	})
+}
+
+func (v *View) artideckRecovery(t *n.Theme, title string) {
+	n.Column().Key("artideck-renderer-recovery").Style(
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Background(s.Palette.Background),
+		s.Align(s.Center), s.Justify(s.Center), s.PaddingBottom(18),
+	).Children(func() {
+		n.Column().Style(s.Width(112), s.Height(112)).Role(n.RoleNone).Label("Artideck 中断曲线").Draw(func(p *n.Painter, box n.Rect) {
+			conversationui.PaintArtideckInterruptedCurve(p, box, p.Theme().Text)
+		})
+		n.Text(title).Style(s.MarginTop(6), s.FontSize(15), s.FontWeight(600), s.FixedLineHeight(22))
+		n.Text("切换引擎仅影响当前画板。").Style(s.MarginTop(5), s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
+		n.Row().Style(s.MarginTop(18), s.Gap(8), s.Align(s.Center)).Children(func() {
+			button := s.Of(s.Height(30), s.Radius(7), s.Padding(0, 12), s.FontSize(12), s.FontWeight(500))
+			n.PrimaryButton("").Style(button).Label("重试 Chromium").Key("artideck-retry-chromium").Children(func() {
+				inlineIconText(refreshIcon, "重试", n.Font{Family: t.Font, Size: 12, Weight: 500}, 14, 5, s.Palette.AccentText)
+			}).OnClick(func() { v.recoverArtideckRenderer(false) })
+			switchLabel := "切换到系统 WebView"
+			if v.artideckStage.useSystemWebView {
+				switchLabel = "重试系统 WebView"
+			}
+			n.Button(switchLabel).Key("artideck-switch-webview").Style(button, s.Background(s.Palette.Background)).OnClick(func() { v.recoverArtideckRenderer(true) })
 		})
 	})
 }
