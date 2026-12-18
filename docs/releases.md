@@ -1,12 +1,14 @@
 # Shioji 发布
 
-当前正式版为 `v0.27.6`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.28.0`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
 完整变更见 [CHANGELOG.md](../CHANGELOG.md)。每次发布前比较上一正式标签与待发布代码的实际差异，核对面向用户的行为、兼容性和升级要求；不能只根据 commit message 生成说明。
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
+
+v0.28.0 新增可撤销的会话授权、「拒绝并停止」、AGY 原生目标、历史编辑与子 Agent 控制，以及按会话启用的空闲压缩。更新受管运行环境，修复委派结果重复唤醒、子会话状态不同步和画板跨会话显示问题。使用新增能力需更新所属设备的执行服务。协议 2.79，schema 19。GitHub Release 提供 Apple Silicon DMG、可选 Chromium 组件、Android arm64-v8a APK 和两种 Linux 执行服务。iPhone 和 iPad 使用 TestFlight 内部构建 113。
 
 v0.27.6 为 Mac 画板增加 Chromium 渲染预热和退出后的恢复操作，调整图标和运行中追加消息的过渡，统一各端表格上下间距并移除表格操作栏。修复流式回复中的链接短暂露出网址、撑宽表格的问题。已安装可选引擎的用户需将其更新到 158.0.8127.108。无需更新执行服务，沿用协议 2.76 和 schema 19。GitHub Release 提供 Apple Silicon DMG、可选 Chromium 组件、Android arm64-v8a APK 和两种 Linux 执行服务。iPhone 和 iPad 使用 TestFlight 内部构建 112。
 
