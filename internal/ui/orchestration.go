@@ -403,6 +403,21 @@ func delegatedStatusToken(state string) style.Color {
 	}
 }
 
+func delegatedStatusDot(t *n.Theme, titleFont n.Font, child func() domain.DelegatedChild) {
+	n.DynamicOn(func() string { return child().State }, func(state string) {
+		statusDot(child().Title, titleFont, delegatedStatusColor(t, state), delegatedIsRunning(state))
+	})
+}
+
+func delegatedStatusText(child func() domain.DelegatedChild) {
+	n.Text(func() string { return delegatedStateLabel(child().State) }).Style(
+		style.FontSize(11),
+		style.FixedLineHeight(18),
+		style.TextColor(func() style.Color { return delegatedStatusToken(child().State) }),
+		style.NoShrink(true),
+	).ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
+}
+
 // delegationGroupCard renders a compact, monochrome structured delegation group
 // card inside the parent transcript. Uses AlignItems(n.Start) on multi-line
 // rows so statusDot aligns optically with the first line (AGENTS.md).
@@ -411,6 +426,14 @@ func (v *View) delegationGroupCard(t *n.Theme, item domain.Item) {
 	if group == nil || len(group.Children) == 0 {
 		return
 	}
+	// The item fixes membership and order at dispatch. Status changes arrive
+	// separately, even while this transcript row stays mounted.
+	sid := v.Model.SessionID
+	sig := v.signals()
+	live := n.NewMemoFunc(func() []domain.DelegatedChild {
+		sig.orchestrationRev.Get()
+		return v.Model.DelegatedChildren(sid)
+	}, slices.Equal)
 	titleFont := n.Font{Family: t.Font, Size: 12, Weight: 600}
 	n.Column().Key("delegation-group:"+item.ID).Style(
 		style.Width(style.Fill),
@@ -426,7 +449,20 @@ func (v *View) delegationGroupCard(t *n.Theme, item domain.Item) {
 			n.Text("点击在右侧检查器查看").Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted))
 		})
 		for _, ch := range group.Children {
-			ch := ch
+			current := n.NewMemo(func() domain.DelegatedChild {
+				for _, child := range live.Get() {
+					if ch.ID != "" && child.ID == ch.ID ||
+						ch.SessionID != "" && child.DeviceID == ch.DeviceID && child.SessionID == ch.SessionID {
+						return child
+					}
+				}
+				// Cleared children can leave a running snapshot in history.
+				fallback := ch
+				if fallback.Active() && fallback.SessionID != "" {
+					fallback.State, fallback.Phase = domain.DelegatedStateUnknown, ""
+				}
+				return fallback
+			})
 			row := n.Row().Key("child:"+ch.ID).Style(
 				style.Width(style.Fill),
 				style.Radius(6),
@@ -441,7 +477,7 @@ func (v *View) delegationGroupCard(t *n.Theme, item domain.Item) {
 				n.Animate(&n.Transition{Animation: motionAnimation(120 * time.Millisecond), Colors: true}),
 			).Label("查看受管子会话：" + ch.Title)
 			row.Children(func() {
-				statusDot(ch.Title, titleFont, delegatedStatusColor(t, ch.State), delegatedIsRunning(ch.State))
+				delegatedStatusDot(t, titleFont, current.Get)
 				n.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					n.Row().Style(style.Gap(6), style.Align(style.Baseline)).Children(func() {
 						n.Text(ch.Title).Style(style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(18), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("…"))
@@ -452,20 +488,22 @@ func (v *View) delegationGroupCard(t *n.Theme, item domain.Item) {
 							n.Text(ch.DeviceName).Style(style.FontSize(11), style.FixedLineHeight(18), style.FontWeight(500), style.TextColor(style.Palette.Text))
 						}
 					})
-					sub := strings.TrimSpace(ch.Phase)
-					if ch.Branch != "" {
-						if sub != "" {
-							sub += " · " + ch.Branch
-						} else {
-							sub = ch.Branch
+					subtitle := func() string {
+						child := current.Get()
+						phase := strings.TrimSpace(child.Phase)
+						if ch.Branch == "" {
+							return phase
 						}
+						if phase == "" || phase == delegatedStateLabel(child.State) {
+							return ch.Branch
+						}
+						return phase + " · " + ch.Branch
 					}
-					if sub != "" {
-						n.Text(sub).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
-					}
+					n.Show(func() bool { return subtitle() != "" }, func() {
+						n.Text(subtitle).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
+					})
 				})
-				n.Text(delegatedStateLabel(ch.State)).Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(delegatedStatusToken(ch.State)), style.NoShrink(true)).
-					ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
+				delegatedStatusText(current.Get)
 			})
 			row.OnClick(func() {
 				v.focusDelegatedChildInInspector(ch)
@@ -835,17 +873,10 @@ func (v *View) delegatedChildCard(t *n.Theme, childFn func() domain.DelegatedChi
 	card.Children(func() {
 		n.Row().Style(style.Width(style.Fill), style.Align(style.Start), style.Justify(style.SpaceBetween), style.Gap(6)).Children(func() {
 			n.Row().Style(style.Gap(6), style.Align(style.Start), style.Grow(1), style.MinWidth(0)).Children(func() {
-				n.DynamicOn(func() string { return childFn().State }, func(state string) {
-					statusDot(childFn().Title, titleFont, delegatedStatusColor(t, state), delegatedIsRunning(state))
-				})
+				delegatedStatusDot(t, titleFont, childFn)
 				n.Text(func() string { return childFn().Title }).Style(style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(18), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("…"))
 			})
-			n.Text(func() string { return delegatedStateLabel(childFn().State) }).Style(
-				style.FontSize(11),
-				style.FixedLineHeight(18),
-				style.TextColor(func() style.Color { return delegatedStatusToken(childFn().State) }),
-				style.NoShrink(true),
-			).ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
+			delegatedStatusText(childFn)
 		})
 
 		metaOf := func() string {

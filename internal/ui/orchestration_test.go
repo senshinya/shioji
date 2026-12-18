@@ -220,6 +220,79 @@ func TestOrchestrationTranscriptCardsAndInspectorRender(t *testing.T) {
 	}
 }
 
+func TestDelegationGroupTracksInspectorStatus(t *testing.T) {
+	m := app.NewModel()
+	m.Connected, m.ActiveConnection = true, "local"
+	m.Snapshot.DeviceID = "mac"
+	m.WorkspaceID, m.SessionID = "ws", "parent"
+	m.Snapshot.Workspaces = []domain.Workspace{{ID: "ws", DeviceID: "mac", Name: "shioji", Folders: []string{"/tmp/shioji"}}}
+	parent := domain.Session{ID: m.SessionID, WorkspaceID: m.WorkspaceID, Title: "ACK 稳定性评审", HarnessID: "codex", Status: domain.ExecutionRunning}
+	m.Snapshot.Sessions = []domain.Session{parent}
+	m.Inspectors[parent.ID] = true
+	m.InspectorLayout.Groups = []app.InspectorGroup{{Views: []string{"changes", "agents"}, Selected: "agents"}}
+
+	first := domain.DelegatedChild{ID: "a", ParentSessionID: parent.ID, DeviceID: "mac", SessionID: "deepseek",
+		Title: "ACK 稳定性评审 · DeepSeek", HarnessID: "deepseek", Branch: "main", State: domain.DelegatedStateRunning, Phase: "已启动受管子会话"}
+	second := first
+	second.ID, second.SessionID, second.Title, second.HarnessID = "b", "gpt", "ACK 稳定性评审 · GPT", "codex"
+	// Dispatch history and the worker's current projection are independent.
+	group := &domain.DelegationGroup{Children: []domain.DelegatedChild{first, second}}
+	m.Details[parent.ID] = domain.SessionDetail{
+		Session: parent, HistoryLoaded: true, DelegatedChildren: []domain.DelegatedChild{second, first},
+		Items: []domain.Item{{ID: "group", Kind: "delegation_group", Order: 1, Final: true, DelegationGroup: group}},
+	}
+	v := New(m, app.NewController(""), "")
+	ui := n.NewTester(v.View, 1360, 760)
+	defer ui.Close()
+	defer v.CloseTransient()
+	v.Sync()
+	ui.Advance(time.Second)
+	check := func(label string, count int) {
+		t.Helper()
+		got := 0
+		for _, text := range ui.Texts() {
+			if text == label {
+				got++
+			}
+		}
+		if got != count {
+			t.Fatalf("got %d copies of %q, want %d: %v", got, label, count, ui.Texts())
+		}
+	}
+	check("运行中", 4)
+	update := func(state, phase string) {
+		t.Helper()
+		second.State, second.Phase = state, phase
+		second.Revision++
+		if err := m.ApplyEvent(domain.Event{Sequence: m.Sequence + 1, Type: "delegation.child", SessionID: parent.ID, DelegatedChild: &second}); err != nil {
+			t.Fatal(err)
+		}
+		v.Sync()
+		ui.Advance(time.Second)
+	}
+	update(domain.DelegatedStateCompleted, "已完成")
+	check("已完成", 2)
+	check("运行中", 2)
+	check("已启动受管子会话 · main", 1)
+	check("进行中状态", 2)
+	row, ok := ui.Find("查看受管子会话：" + second.Title)
+	status, found := ui.Find("已完成")
+	if !ok || !found || !row.Contains(status.Center()) {
+		t.Fatalf("completed status not on the GPT transcript row: row=%v status=%v", row, status)
+	}
+	update(domain.DelegatedStateRunning, "执行中")
+	check("运行中", 4)
+	check("执行中 · main", 1)
+	update(domain.DelegatedStateCompleted, "已完成")
+	second.Cleared = true
+	update(domain.DelegatedStateCompleted, "已完成")
+	check("未知", 1)
+	check("运行中", 2)
+	if group.Children[1].State != domain.DelegatedStateRunning || group.Children[1].Phase != first.Phase {
+		t.Fatal("live updates rewrote the dispatch history")
+	}
+}
+
 func TestOrderDelegatedChildrenFreezesOnHover(t *testing.T) {
 	items := []domain.DelegatedChild{
 		{ID: "done", State: domain.DelegatedStateCompleted},
