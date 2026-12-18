@@ -1934,7 +1934,7 @@ func (v *View) hashInspector() uint64 {
 func (v *View) hashArtideck() uint64 {
 	h := fnv.New64a()
 	writeInt(h, len(v.artideckDevices))
-	writeBool(h, v.artideckStage != nil)
+	writeInt(h, len(v.artideckStages))
 	writeBool(h, v.artideckLibrary != nil)
 	return h.Sum64()
 }

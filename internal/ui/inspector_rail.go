@@ -756,7 +756,7 @@ func (v *View) unifiedInspector(t *n.Theme, drawer bool, widthFn, limitFn, avail
 			available := n.Untrack(availableFn)
 			if v.artideckStageOpen(id) {
 				stageMinW := artideckStageMinWidth(available, limit)
-				v.artideckStageFor().stageWidth = min(max(newW, stageMinW), limit)
+				v.artideckStageFor(id).stageWidth = min(max(newW, stageMinW), limit)
 				v.bump(v.signals().artideckRev, v.signals().inspectorRev)
 			} else {
 				v.Model.InspectorWidth = min(max(newW, inspectorMinWidth), min(limit, inspectorMaxWidth))

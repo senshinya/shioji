@@ -44,10 +44,15 @@ const (
 	maxArtideckCardRetries     = 3
 )
 
-type artideckStageUI struct {
+type artideckSessionScope struct {
 	connKey     string
 	workspaceID string
 	sessionID   string
+}
+
+type artideckStageUI struct {
+	scope       artideckSessionScope
+	connKey     string // Port previews can target a different connection.
 	artifact    string
 	kind        string
 	title       string
@@ -107,9 +112,7 @@ type artideckCardRequest struct {
 
 type artideckLibraryUI struct {
 	searchSig       *n.Signal[string]
-	connKey         string
-	workspaceID     string
-	sessionID       string
+	scope           artideckSessionScope
 	epoch           string
 	listSeq         uint64
 	loaded          bool
@@ -600,8 +603,8 @@ func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatc
 	if lk.Cloud {
 		return artideckCardResolved{}
 	}
-	key := v.sessionConnectionKey(sessionID)
-	wsID := v.sessionWorkspaceID(sessionID)
+	owner := v.artideckScope(sessionID)
+	key, wsID := owner.connKey, owner.workspaceID
 	lib := v.artideckLibraryFor()
 	ds := v.deviceState(key)
 
@@ -671,7 +674,7 @@ func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatc
 	var meta *protocol.ArtideckArtifact
 	if entry.Meta != nil {
 		meta = entry.Meta
-	} else if lib.connKey == key && lib.workspaceID == wsID && lib.sessionID == sessionID {
+	} else if lib.scope == owner {
 		for i := range lib.result.Items {
 			it := &lib.result.Items[i]
 			if it.ArtifactID == lk.ArtifactID || it.Path == lk.Path {
@@ -792,8 +795,8 @@ func (v *View) scheduleArtideckSnapshot(stage *artideckStageUI, dark bool) {
 		capture = stage.webView.CapturePage
 	}
 	connKey := stage.connKey
-	wsID := stage.workspaceID
-	sessID := stage.sessionID
+	wsID := stage.scope.workspaceID
+	sessID := stage.scope.sessionID
 	artPath := stage.path
 	page := stage.page
 	root := v.splitRoot()
@@ -843,12 +846,26 @@ func (v *View) scheduleArtideckSnapshot(stage *artideckStageUI, dark bool) {
 	}()
 }
 
-func (v *View) artideckStageFor() *artideckStageUI {
-	root := v.splitRoot()
-	if root.artideckStage == nil {
-		root.artideckStage = &artideckStageUI{showingList: true}
+func (v *View) artideckScope(sessionID string) artideckSessionScope {
+	return artideckSessionScope{
+		connKey:     v.sessionConnectionKey(sessionID),
+		workspaceID: v.sessionWorkspaceID(sessionID),
+		sessionID:   sessionID,
 	}
-	return root.artideckStage
+}
+
+func (v *View) artideckStageFor(sessionID string) *artideckStageUI {
+	root := v.splitRoot()
+	scope := v.artideckScope(sessionID)
+	if stage := root.artideckStages[scope]; stage != nil {
+		return stage
+	}
+	if root.artideckStages == nil {
+		root.artideckStages = make(map[artideckSessionScope]*artideckStageUI)
+	}
+	stage := &artideckStageUI{scope: scope, showingList: true}
+	root.artideckStages[scope] = stage
+	return stage
 }
 
 func (v *View) artideckLibraryFor() *artideckLibraryUI {
@@ -915,18 +932,17 @@ func (v *View) hasArtideckCapability(sessionID string) bool {
 }
 
 func (v *View) hasArtideckPendingBadge(sessionID string) (s.Color, bool) {
-	key := v.sessionConnectionKey(sessionID)
-	wsID := v.sessionWorkspaceID(sessionID)
+	scope := v.artideckScope(sessionID)
 	lib := v.artideckLibraryFor()
-	if lib.connKey == key && lib.workspaceID == wsID {
+	if lib.scope == scope {
 		for _, it := range lib.result.Items {
 			if it.UnreadComments > 0 || it.PendingChoices > 0 || it.PendingAsks > 0 || it.PendingVerify > 0 {
 				return s.Hex("#ff9f0a"), true
 			}
 		}
 	}
-	stage := v.artideckStageFor()
-	if stage.connKey == key && stage.proxyURL != "" && !stage.showingList {
+	stage := v.splitRoot().artideckStages[scope]
+	if stage != nil && stage.proxyURL != "" && !stage.showingList {
 		return s.Hex("#32d769"), true
 	}
 	return s.Color{}, false
@@ -934,28 +950,29 @@ func (v *View) hasArtideckPendingBadge(sessionID string) (s.Color, bool) {
 
 func (v *View) refreshArtideckLibrary(sessionID string) {
 	lib := v.artideckLibraryFor()
-	key := v.sessionConnectionKey(sessionID)
-	wsID := v.sessionWorkspaceID(sessionID)
+	scope := v.artideckScope(sessionID)
+	key := scope.connKey
 	ds := v.deviceState(key)
-	if ds == nil || !ds.Connected || ds.WorkerMinor < protocol.ArtideckMinor || v.Controller == nil {
-		return
-	}
 	epoch := ds.ConnectionEpoch
-	scopeChanged := lib.connKey != key || lib.workspaceID != wsID || lib.sessionID != sessionID || lib.epoch != epoch
+	scopeChanged := lib.scope != scope || lib.epoch != epoch
 	if !scopeChanged && lib.loading {
 		return
 	}
 	if scopeChanged {
+		lib.scope = artideckSessionScope{}
 		lib.result = protocol.ArtideckListResult{}
 		lib.loaded = false
+		lib.loading = false
+		lib.error = ""
 		lib.listRetryAt = time.Time{}
 		lib.listRetries = 0
 	}
+	if !ds.Connected || ds.WorkerMinor < protocol.ArtideckMinor || v.Controller == nil {
+		return
+	}
 	lib.listSeq++
 	reqSeq := lib.listSeq
-	lib.connKey = key
-	lib.workspaceID = wsID
-	lib.sessionID = sessionID
+	lib.scope = scope
 	lib.epoch = epoch
 	lib.loading = true
 	lib.error = ""
@@ -964,11 +981,11 @@ func (v *View) refreshArtideckLibrary(sessionID string) {
 		ConnectionID: key,
 		Method:       "artideck.list",
 		Input: protocol.ArtideckListQuery{
-			WorkspaceID: wsID,
+			WorkspaceID: scope.workspaceID,
 			SessionID:   sessionID,
 		},
 		Apply: func(_ *app.Model, body json.RawMessage, err error) {
-			if lib.listSeq != reqSeq || lib.connKey != key || lib.workspaceID != wsID || lib.sessionID != sessionID || v.deviceState(key).ConnectionEpoch != epoch {
+			if lib.listSeq != reqSeq || lib.scope != scope || v.deviceState(key).ConnectionEpoch != epoch {
 				return
 			}
 			lib.loading = false
@@ -1014,16 +1031,8 @@ func (v *View) artideckStageOpen(sessionID string) bool {
 	if _, sel := v.unifiedInspectorViews(sessionID); sel != "artideck" {
 		return false
 	}
-	stage := v.splitRoot().artideckStage
-	if stage == nil || stage.showingList {
-		return false
-	}
-	key := v.sessionConnectionKey(sessionID)
-	wsID := v.sessionWorkspaceID(sessionID)
-	if stage.connKey != "" && (stage.connKey != key || (wsID != "" && stage.workspaceID != "" && stage.workspaceID != wsID)) {
-		return false
-	}
-	return true
+	stage := v.splitRoot().artideckStages[v.artideckScope(sessionID)]
+	return stage != nil && !stage.showingList
 }
 
 // artideckStageMinWidth returns the default minimum width for an opened
@@ -1037,11 +1046,12 @@ func artideckStageMinWidth(available, limit float32) float32 {
 
 // A manual switch lives for this open only. Library round trips and
 // inspector remounts retain it, even when another board shares this origin.
-func (v *View) beginArtideckOpen() *artideckStageUI {
-	stage := v.artideckStageFor()
+func (v *View) beginArtideckOpen(sessionID string) *artideckStageUI {
+	stage := v.artideckStageFor(sessionID)
 	stage.cancelPendingSnapshot()
+	stage.connKey = stage.scope.connKey
 	stage.openSeq++
-	if stage.useSystemWebView {
+	if stage.useSystemWebView && v.splitRoot().artideckRendererStage == stage {
 		v.splitRoot().closeArtideckWebView()
 	}
 	stage.useSystemWebView = false
@@ -1051,11 +1061,7 @@ func (v *View) beginArtideckOpen() *artideckStageUI {
 }
 
 func (v *View) openArtideckCloudTarget(sessionID string, match app.ArtideckLinkMatch, title string) {
-	key := v.sessionConnectionKey(sessionID)
-	stage := v.beginArtideckOpen()
-	stage.connKey = key
-	stage.workspaceID = v.sessionWorkspaceID(sessionID)
-	stage.sessionID = sessionID
+	stage := v.beginArtideckOpen(sessionID)
 	stage.artifact = "cloud/" + match.ArtifactID
 	stage.kind = "cloud"
 	if title != "" {
@@ -1080,13 +1086,10 @@ func (v *View) openArtideckCloudTarget(sessionID string, match app.ArtideckLinkM
 }
 
 func (v *View) openArtideckTarget(sessionID, artifact, kind, title, path, page string, _ bool) {
-	key := v.sessionConnectionKey(sessionID)
-	wsID := v.sessionWorkspaceID(sessionID)
-	stage := v.beginArtideckOpen()
+	stage := v.beginArtideckOpen(sessionID)
+	key := stage.connKey
+	wsID := stage.scope.workspaceID
 	reqSeq := stage.openSeq
-	stage.connKey = key
-	stage.workspaceID = wsID
-	stage.sessionID = sessionID
 	stage.artifact = artifact
 	stage.kind = kind
 	if title != "" {
@@ -1248,17 +1251,15 @@ func (v *View) artideckCardContextMenu(menu *n.Menu, sessionID, artifact, path, 
 
 func (v *View) openArtideckPreviewForPort(item portforward.Mapping) {
 	sessionID := v.Model.SessionID
-	key := item.ConnectionID
-	if key == "" {
-		key = v.sessionConnectionKey(sessionID)
+	stage := v.beginArtideckOpen(sessionID)
+	if item.ConnectionID != "" {
+		stage.connKey = item.ConnectionID
 	}
-	wsID := v.sessionWorkspaceID(sessionID)
-	stage := v.beginArtideckOpen()
+	key := stage.connKey
+	wsID := stage.scope.workspaceID
 	reqSeq := stage.openSeq
-	stage.connKey = key
-	stage.workspaceID = wsID
-	stage.sessionID = sessionID
 	stage.artifact = "preview/dev"
+	stage.path = ""
 	stage.kind = "preview"
 	stage.title = fmt.Sprintf("Live Preview · %s", item.Target.Address())
 	stage.page = ""
@@ -1354,7 +1355,7 @@ func applyArtideckWebViewTheme(wv *mygo.WebView, dark bool) {
 }
 
 func (v *View) artideckChromiumFailed(board *chromium.Board, timeout bool) {
-	stage := v.artideckStage
+	stage := v.artideckRendererStage
 	if stage == nil || stage.chromium != board || board == nil {
 		return
 	}
@@ -1373,7 +1374,7 @@ func (v *View) artideckChromiumFailed(board *chromium.Board, timeout bool) {
 }
 
 func (v *View) recoverArtideckRenderer(system bool) {
-	stage := v.artideckStage
+	stage := v.artideckRendererStage
 	if stage == nil || stage.rendererError == "" {
 		return
 	}
@@ -1387,7 +1388,7 @@ func (v *View) recoverArtideckRenderer(system bool) {
 }
 
 func (v *View) syncArtideckWebView(t *n.Theme, stage *artideckStageUI) {
-	if stage.proxyURL == "" || stage.showingList || stage.rendererError != "" {
+	if v.splitRoot().artideckRendererStage != stage || stage.proxyURL == "" || stage.showingList || stage.rendererError != "" {
 		return
 	}
 	win := v.splitRoot().nativeWindow
@@ -1518,10 +1519,10 @@ func (v *View) artideckOwnsScroll(ev n.ScrollEvent) bool {
 		return false
 	}
 	root := v.splitRoot()
-	if root.artideckStage == nil || !root.artideckStage.stageActive {
+	if root.artideckRendererStage == nil || !root.artideckRendererStage.stageActive {
 		return false
 	}
-	r := root.artideckStage.stageBounds
+	r := root.artideckRendererStage.stageBounds
 	if r.W <= 0 || r.H <= 0 {
 		return false
 	}
@@ -1529,42 +1530,35 @@ func (v *View) artideckOwnsScroll(ev n.ScrollEvent) bool {
 }
 
 func (v *View) closeArtideckWebView() {
-	if v == nil || v.artideckStage == nil {
+	if v == nil || v.artideckRendererStage == nil {
 		return
 	}
-	v.artideckStage.cancelPendingSnapshot()
-	if v.artideckStage.chromium != nil {
-		v.artideckStage.chromium.Close()
-		v.artideckStage.chromium = nil
+	stage := v.artideckRendererStage
+	stage.cancelPendingSnapshot()
+	if stage.chromium != nil {
+		stage.chromium.Close()
+		stage.chromium = nil
 	}
-	if v.artideckStage.webView != nil {
-		v.artideckStage.webView.Destroy()
+	if stage.webView != nil {
+		stage.webView.Destroy()
 	}
-	v.artideckStage.webView = nil
-	v.artideckStage.webViewScope = ""
-	v.artideckStage.webViewSession = nil
-	v.artideckStage.loadedURL = ""
-	v.artideckStage.pageLoaded = false
-	v.artideckStage.themeApplied = false
+	stage.webView = nil
+	stage.webViewScope = ""
+	stage.webViewSession = nil
+	stage.loadedURL = ""
+	stage.pageLoaded = false
+	stage.themeApplied = false
 }
 
 func (v *View) artideckInspectorBody(t *n.Theme, sessionID string) {
 	c := n.Current()
 	root := v.splitRoot()
-	key := v.sessionConnectionKey(sessionID)
-	wsID := v.sessionWorkspaceID(sessionID)
-	stage := v.artideckStageFor()
+	stage := v.artideckStageFor(sessionID)
+	key := stage.scope.connKey
 	lib := v.artideckLibraryFor()
 
-	if lib.connKey != key || lib.workspaceID != wsID || lib.sessionID != sessionID || lib.epoch != v.deviceState(key).ConnectionEpoch {
+	if lib.scope != stage.scope || lib.epoch != v.deviceState(key).ConnectionEpoch {
 		v.refreshArtideckLibrary(sessionID)
-	}
-
-	// If the user switched to another device/workspace, return the stage to the new workspace library
-	// instead of showing an unrelated device's cached stage.
-	if !stage.showingList && stage.connKey != "" && (stage.connKey != key || (wsID != "" && stage.workspaceID != "" && stage.workspaceID != wsID)) {
-		stage.cancelPendingSnapshot()
-		stage.showingList = true
 	}
 
 	n.Column().Key("artideck-inspector-body").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
@@ -1625,7 +1619,7 @@ func (v *View) artideckInspectorBody(t *n.Theme, sessionID string) {
 						}
 					} else {
 						n.Text("工作区产物库").Style(s.FontSize(12), s.FontWeight(500), s.Grow(1))
-						if stage.proxyURL != "" && stage.connKey == key && (wsID == "" || stage.workspaceID == wsID) {
+						if stage.proxyURL != "" {
 							configurationAction("返回画布").Key("artideck-return-stage").OnClick(func() {
 								stage.showingList = false
 								v.bumpArtideck()
@@ -1673,6 +1667,15 @@ type artideckStageContentKey struct {
 func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
 	c := n.Current()
 	root := v.splitRoot()
+	// Each session remembers its target, but only one native renderer is resident.
+	if previous := root.artideckRendererStage; previous != stage {
+		if previous != nil {
+			previous.stageActive = false
+			root.setArtideckScrollOwner(nil)
+			root.closeArtideckWebView()
+		}
+		root.artideckRendererStage = stage
+	}
 	// Keep the trace moving through the handoff from proxy setup to Chromium.
 	started := c.Now()
 	n.OnCleanup(func() {
@@ -1697,7 +1700,7 @@ func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
 			n.Column().Style(s.Width(s.Fill), s.Padding(14), s.Gap(8)).Children(func() {
 				configurationInlineError("", key.errText, "", nil)
 				configurationAction("重试打开").Style(s.AlignSelf(s.Start)).OnClick(func() {
-					v.openArtideckTarget(v.Model.SessionID, stage.artifact, stage.kind, stage.title, stage.path, stage.page, false)
+					v.openArtideckTarget(stage.scope.sessionID, stage.artifact, stage.kind, stage.title, stage.path, stage.page, false)
 				})
 			})
 			return
@@ -1779,7 +1782,7 @@ func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
 			return v.artideckOwnsScroll(ev)
 		})
 		n.OnCleanup(func() {
-			if stage.stageMountSeq == mountSeq {
+			if root.artideckRendererStage == stage && stage.stageMountSeq == mountSeq {
 				stage.stageActive = false
 				v.setArtideckScrollOwner(nil)
 			}
@@ -1803,7 +1806,7 @@ func (v *View) artideckRecovery(t *n.Theme, title string) {
 				inlineIconText(refreshIcon, "重试", n.Font{Family: t.Font, Size: 12, Weight: 500}, 14, 5, s.Palette.AccentText)
 			}).OnClick(func() { v.recoverArtideckRenderer(false) })
 			switchLabel := "切换到系统 WebView"
-			if v.artideckStage.useSystemWebView {
+			if v.artideckRendererStage.useSystemWebView {
 				switchLabel = "重试系统 WebView"
 			}
 			n.Button(switchLabel).Key("artideck-switch-webview").Style(button, s.Background(s.Palette.Background)).OnClick(func() { v.recoverArtideckRenderer(true) })

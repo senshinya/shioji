@@ -45,7 +45,8 @@ type View struct {
 	portForward                      *portForwardDraft
 	devicePower                      map[string]*devicePowerUI
 	artideckDevices                  map[string]*artideckDeviceState
-	artideckStage                    *artideckStageUI
+	artideckStages                   map[artideckSessionScope]*artideckStageUI
+	artideckRendererStage            *artideckStageUI
 	artideckEngine                   *artideckEngineUI
 	artideckLibrary                  *artideckLibraryUI
 	backgroundChanges                map[string]backgroundChange
@@ -1036,13 +1037,25 @@ func (v *View) sessionShell(t *n.Theme, sidebarWidthFn func() float32) {
 		}
 		return limit, inline
 	}
+	type inspectorOwner struct {
+		sid       string
+		secondary bool
+	}
+	inspectorOwnerKeyFn := func() inspectorOwner {
+		if sig.focusSecondary.Get() {
+			return inspectorOwner{sid: sig.secondarySessionID.Get(), secondary: true}
+		}
+		return inspectorOwner{sid: sig.activeSessionID.Get()}
+	}
+
 	targetPanelWFn := func() float32 {
 		sig.inspectorRev.Get()
 		sig.artideckRev.Get()
 		avail := availableFn()
 		limit, _ := limitInlineFn()
 		owner := v.focusedView()
-		stageOpen := owner.artideckStageOpen(owner.Model.SessionID)
+		id := inspectorOwnerKeyFn().sid
+		stageOpen := owner.artideckStageOpen(id)
 		stageMinW := artideckStageMinWidth(avail, limit)
 		basePanelW := m.InspectorWidth
 		if basePanelW <= 0 {
@@ -1053,7 +1066,7 @@ func (v *View) sessionShell(t *n.Theme, sidebarWidthFn func() float32) {
 				return avail
 			}
 			stageW := basePanelW
-			if st := v.artideckStage; st != nil && st.stageWidth > 0 {
+			if st := owner.artideckStageFor(id); st.stageWidth > 0 {
 				stageW = st.stageWidth
 			}
 			return min(max(stageW, stageMinW), limit)
@@ -1106,19 +1119,6 @@ func (v *View) sessionShell(t *n.Theme, sidebarWidthFn func() float32) {
 		return max(0, availableFn()-animatedColumnWFn())
 	}
 
-	inspectorOwnerKeyFn := func() struct {
-		sid       string
-		secondary bool
-	} {
-		return struct {
-			sid       string
-			secondary bool
-		}{
-			sid:       sig.activeSessionID.Get(),
-			secondary: sig.focusSecondary.Get(),
-		}
-	}
-
 	// Conversation pane (isolated from inspector rebuilds!)
 	n.Show(func() bool {
 		_, inline := limitInlineFn()
@@ -1140,10 +1140,7 @@ func (v *View) sessionShell(t *n.Theme, sidebarWidthFn func() float32) {
 		conversation.Children(func() {
 			v.parallelConversation(t, conversationWidthFn)
 			n.Show(canInspectFn, func() {
-				n.DynamicOn(inspectorOwnerKeyFn, func(_ struct {
-					sid       string
-					secondary bool
-				}) {
+				n.DynamicOn(inspectorOwnerKeyFn, func(_ inspectorOwner) {
 					owner := v.focusedView()
 					owner.floatingInspectorRail(openProgressAnim.Get, panelWidthFn, conversationWidthFn)
 				})
@@ -1167,10 +1164,7 @@ func (v *View) sessionShell(t *n.Theme, sidebarWidthFn func() float32) {
 				style.NoShrink(true),
 				style.Overflow(style.Clip),
 			).Children(func() {
-				n.DynamicOn(inspectorOwnerKeyFn, func(_ struct {
-					sid       string
-					secondary bool
-				}) {
+				n.DynamicOn(inspectorOwnerKeyFn, func(_ inspectorOwner) {
 					owner := v.focusedView()
 					owner.unifiedInspector(n.Untrack(c.Theme), false, panelWidthFn, limitOnlyFn, availableFn, openProgressAnim.Get)
 					if owner != v {
@@ -1188,10 +1182,7 @@ func (v *View) sessionShell(t *n.Theme, sidebarWidthFn func() float32) {
 			_, inline := limitInlineFn()
 			return !inline && inspectorOpenFn()
 		}, func() {
-			n.DynamicOn(inspectorOwnerKeyFn, func(_ struct {
-				sid       string
-				secondary bool
-			}) {
+			n.DynamicOn(inspectorOwnerKeyFn, func(_ inspectorOwner) {
 				owner := v.focusedView()
 				owner.unifiedInspector(n.Untrack(c.Theme), true, panelWidthFn, limitOnlyFn, availableFn, func() float32 { return 1 })
 			})
@@ -1202,10 +1193,7 @@ func (v *View) sessionShell(t *n.Theme, sidebarWidthFn func() float32) {
 			p := openProgressAnim.Get()
 			return inline && p > 0 && p < 1
 		}, func() {
-			n.DynamicOn(inspectorOwnerKeyFn, func(_ struct {
-				sid       string
-				secondary bool
-			}) {
+			n.DynamicOn(inspectorOwnerKeyFn, func(_ inspectorOwner) {
 				owner := v.focusedView()
 				owner.inspectorMorphOverlay(n.Untrack(c.Theme), openProgressAnim.Get, func() float32 { return size.Get().Width }, panelWidthFn)
 			})

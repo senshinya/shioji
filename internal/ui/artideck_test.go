@@ -500,7 +500,7 @@ func TestCmdScrollInsideArtideckStageDoesNotZoomApp(t *testing.T) {
 	v.Sync()
 	ui.Advance(time.Second)
 
-	stage := v.artideckStageFor()
+	stage := v.artideckStageFor("s")
 	if !stage.stageActive || stage.stageBounds.W <= 0 || stage.stageBounds.H <= 0 {
 		t.Fatalf("expected active Artideck stage bounds, got active=%v bounds=%+v", stage.stageActive, stage.stageBounds)
 	}
@@ -575,7 +575,7 @@ func TestArtideckEpochReconnectUnlocksInstallAndStaleCallbacksDoNotPollute(t *te
 	open2.Apply(m, body2, nil)
 	body1, _ := json.Marshal(app.ArtideckOpenResult{ConnectionID: "local", ProxyURL: "http://127.0.0.1:41001/_shioji_auth?t=tok1&next=%2Fartboard%2FFIRST", ProxyPort: 41001, HubPort: 27319, Path: "/artboard/FIRST"})
 	open1.Apply(m, body1, nil)
-	stage := v.artideckStageFor()
+	stage := v.artideckStageFor("s")
 	if stage.path != "/document/SECOND" || stage.proxyPort != 41002 {
 		t.Fatalf("stale $artideck.open callback overwrote newer target: path=%q port=%d", stage.path, stage.proxyPort)
 	}
@@ -1099,6 +1099,121 @@ func TestArtideckStatusErrorDoesNotMarkUninstalledOrHideCapability(t *testing.T)
 	ui3.Frame()
 	if ui3.HasText("此设备尚未安装 Artideck") || !v3.hasArtideckCapability("s") {
 		t.Fatalf("failed lazy status check must not hide inspector or claim uninstalled: %v", ui3.Texts())
+	}
+}
+
+func artideckSessionModel() *app.Model {
+	m := layoutModel()
+	for _, id := range []string{"second", "third"} {
+		session := domain.Session{ID: id, WorkspaceID: m.WorkspaceID, Title: id, Status: "completed"}
+		m.Snapshot.Sessions = append(m.Snapshot.Sessions, session)
+		m.Details[id] = domain.SessionDetail{Session: session, HistoryLoaded: true}
+	}
+	m.WorkerMinor = protocol.ArtideckCardMinor
+	m.DeviceStates = map[string]*app.DeviceState{
+		"local": {Connected: true, ConnectionEpoch: "a", WorkerMinor: m.WorkerMinor, Snapshot: m.Snapshot, Readiness: m.Readiness},
+	}
+	return m
+}
+
+func TestArtideckStageFollowsInspectorSession(t *testing.T) {
+	m := artideckSessionModel()
+	v := New(m, nil, "")
+	open := func(id, title string) {
+		v.focusedView().openArtideckCloudTarget(id, app.ArtideckLinkMatch{
+			ArtifactID: id, DisplayURL: "https://artideck.dev/a/" + id,
+		}, title)
+	}
+	open("s", "First board")
+	ui := n.NewTester(v.View, 1440, 860)
+	v.Sync()
+	ui.Advance(time.Second)
+	check := func(want, absent string) {
+		t.Helper()
+		ui.Advance(time.Second)
+		if !ui.HasText(want) || ui.HasText(absent) {
+			t.Fatalf("session %s wants %q without %q, got %v", v.focusedSessionID(), want, absent, ui.Texts())
+		}
+	}
+	check("First board", "工作区产物库")
+	first := v.artideckStageFor("s")
+	first.chromium = &chromium.Board{}
+	v.navigateSession("second", "w")
+	ui.Advance(time.Second)
+	if err := ui.Click("Artideck"); err != nil {
+		t.Fatal(err)
+	}
+	check("工作区产物库", "First board")
+	if _, badge := v.hasArtideckPendingBadge("second"); badge || v.artideckStageOpen("second") || ui.HasText("返回画布") {
+		t.Fatal("fresh session inherited a board action or badge")
+	}
+	open("second", "Second board")
+	check("Second board", "First board")
+	if first.chromium != nil || first.stageActive || v.artideckRendererStage != v.artideckStageFor("second") {
+		t.Fatal("renderer did not transfer to the second session")
+	}
+	v.navigateSession("s", "w")
+	check("First board", "Second board")
+	if err := ui.Click("‹ 产物库"); err != nil {
+		t.Fatal(err)
+	}
+	check("返回画布", "First board")
+	v.openParallel("second")
+	check("Second board", "First board")
+	m.Inspectors["third"] = true
+	v.navigateSession("third", "w")
+	check("工作区产物库", "Second board")
+	v.closeParallel()
+	check("返回画布", "Second board")
+	if err := ui.Click("返回画布"); err != nil {
+		t.Fatal(err)
+	}
+	check("First board", "Second board")
+}
+
+func TestArtideckLibraryClearsPreviousSessionWhileOffline(t *testing.T) {
+	m := artideckSessionModel()
+	c := app.NewController("")
+	v := New(m, c, "")
+	v.refreshArtideckLibrary("s")
+	body, _ := json.Marshal(protocol.ArtideckListResult{
+		Items: []protocol.ArtideckArtifact{{Title: "First board", PendingChoices: 1}},
+	})
+	welcomeJob(t, c, "artideck.list").Apply(m, body, nil)
+	if _, badge := v.hasArtideckPendingBadge("second"); badge {
+		t.Fatal("pending badge belongs to the first session")
+	}
+	v.refreshArtideckLibrary("s")
+	late := welcomeJob(t, c, "artideck.list")
+	m.DeviceStates["local"].Connected = false
+	v.refreshArtideckLibrary("second")
+	late.Apply(m, body, nil)
+	if lib := v.artideckLibraryFor(); lib.loading || len(lib.result.Items) != 0 {
+		t.Fatal("offline library retained the previous session's result")
+	}
+}
+
+func TestArtideckLateOpenStaysInOriginalSession(t *testing.T) {
+	m := artideckSessionModel()
+	c := app.NewController("")
+	v := New(m, c, "")
+	open := func(id string) app.Job {
+		v.openArtideckTarget(id, "artboard/"+id, "artboard", "Board "+id, "/artboard/"+id, "", true)
+		return welcomeJob(t, c, "$artideck.open")
+	}
+	first := open("s")
+	v.navigateSession("second", "w")
+	second := open("second")
+	for _, job := range []app.Job{second, first} {
+		in := job.Input.(app.ArtideckOpenInput)
+		body, _ := json.Marshal(app.ArtideckOpenResult{ProxyURL: "http://127.0.0.1:54312" + in.Path})
+		job.Apply(m, body, nil)
+	}
+	for _, id := range []string{"s", "second"} {
+		stage := v.artideckStageFor(id)
+		if stage.loading || stage.proxyURL != "http://127.0.0.1:54312/artboard/"+id || stage.title != "Board "+id {
+			t.Fatalf("session %s lost its target after out-of-order replies", id)
+		}
 	}
 }
 
@@ -2133,7 +2248,7 @@ func TestArtideckEngineResidencyPreference(t *testing.T) {
 func TestArtideckRendererLifetimeFollowsStage(t *testing.T) {
 	for _, onDemand := range []bool{true, false} {
 		v := New(layoutModel(), nil, "")
-		stage := v.artideckStageFor()
+		stage := v.artideckStageFor("s")
 		stage.showingList = false
 		stage.proxyURL = "http://127.0.0.1:1234/"
 		board := &chromium.Board{}
@@ -2166,7 +2281,7 @@ func TestArtideckRendererLifetimeFollowsStage(t *testing.T) {
 func TestArtideckRendererFailureNeedsExplicitChoice(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		v := New(layoutModel(), nil, "")
-		stage := v.artideckStageFor()
+		stage := v.artideckStageFor("s")
 		stage.proxyURL = "http://127.0.0.1:1234/artboard/test"
 		stage.title = "工作区设置"
 		stage.showingList = false
@@ -2209,7 +2324,7 @@ func TestArtideckRendererFailureNeedsExplicitChoice(t *testing.T) {
 		if !ui.HasText("工作区设置") || !stage.useSystemWebView || v.engineState().fallback || v.Model.Preferences.ChromiumOnDemand {
 			t.Fatal("switch changed global settings or lost target")
 		}
-		v.openArtideckCloudTarget("", app.ArtideckLinkMatch{ArtifactID: "second", DisplayURL: "https://example.test/artboard/second"}, "第二张画板")
+		v.openArtideckCloudTarget(stage.scope.sessionID, app.ArtideckLinkMatch{ArtifactID: "second", DisplayURL: "https://example.test/artboard/second"}, "第二张画板")
 		if stage.useSystemWebView || stage.rendererError != "" || stage.retriedChromium {
 			t.Fatal("manual renderer choice leaked into the next board")
 		}

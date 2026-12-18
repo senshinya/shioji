@@ -41,7 +41,7 @@ func (st *artideckEngineUI) bump() { st.rev.Set(st.rev.Peek() + 1) }
 // prepare a blank one when the Mac has no Chromium board yet.
 func (v *View) syncArtideckResidency() {
 	root := v.splitRoot()
-	stage := root.artideckStage
+	stage := root.artideckRendererStage
 	resident := !root.Model.Preferences.ChromiumOnDemand
 	if stage != nil && stage.chromium != nil {
 		if !resident && !stage.stageActive {
