@@ -45,6 +45,7 @@ func (s *Server) changeHistory(in domain.HistoryChange) (domain.HistoryOperation
 		return domain.HistoryOperation{}, err
 	}
 	defer release()
+	replacement := in.Restart && runtime.Readiness().Capabilities.PortableRestart
 	portable := !in.Restart && runtime.Readiness().Capabilities.PortableFork
 	usePortableFor := func(op domain.HistoryOperation) (bool, error) {
 		if portable {
@@ -75,7 +76,7 @@ func (s *Server) changeHistory(in domain.HistoryChange) (domain.HistoryOperation
 		} else if p {
 			portable = true
 		}
-		if existing.State != "forked" && !(portable && existing.State == "prepared") {
+		if !(existing.State == "forked" && !replacement || existing.State == "prepared" && (portable || replacement)) {
 			return existing, store.HistoryPending(existing)
 		}
 		op = existing
@@ -109,32 +110,33 @@ func (s *Server) changeHistory(in domain.HistoryChange) (domain.HistoryOperation
 		if portable {
 			return s.store.CommitPortableFork(op.ID)
 		}
-		itemIDs, e := s.store.TurnItemIDs(op.Source.ID, op.TurnID)
-		if e != nil {
-			s.store.FailHistory(op.ID, e)
-			return op, e
-		}
-		ctx, cancel := context.WithTimeout(owner.ctx, 20*time.Second)
-		s.dispatchMu.Unlock()
-		thread, e := runtime.PrepareHistory(ctx, op.Source, harness.HistoryBoundary{TurnID: op.TurnID, ItemIDs: itemIDs, Restart: in.Restart})
-		s.dispatchMu.Lock()
-		cancel()
-		if !owner.active() {
-			return op, errSessionTransitionRetired
-		}
-		if thread != "" {
-			if saveErr := s.store.SetHistoryThread(op.ID, thread); saveErr != nil {
-				return op, saveErr
-			}
-			op.ThreadID, op.State = thread, "forked"
-		}
-		if e != nil {
-			if thread == "" {
+		if !replacement {
+			itemIDs, e := s.store.TurnItemIDs(op.Source.ID, op.TurnID)
+			if e != nil {
 				s.store.FailHistory(op.ID, e)
+				return op, e
 			}
-			return op, e
+			ctx, cancel := context.WithTimeout(owner.ctx, 20*time.Second)
+			s.dispatchMu.Unlock()
+			thread, e := runtime.PrepareHistory(ctx, op.Source, harness.HistoryBoundary{TurnID: op.TurnID, ItemIDs: itemIDs, Restart: in.Restart})
+			s.dispatchMu.Lock()
+			cancel()
+			if !owner.active() {
+				return op, errSessionTransitionRetired
+			}
+			if thread != "" {
+				if saveErr := s.store.SetHistoryThread(op.ID, thread); saveErr != nil {
+					return op, saveErr
+				}
+				op.ThreadID, op.State = thread, "forked"
+			}
+			if e != nil {
+				if thread == "" {
+					s.store.FailHistory(op.ID, e)
+				}
+				return op, e
+			}
 		}
-
 	}
 	if err = s.historyPreflight(in); err != nil {
 		return op, err
@@ -147,26 +149,28 @@ func (s *Server) changeHistory(in domain.HistoryChange) (domain.HistoryOperation
 			return op, err
 		}
 	}
-	itemIDs, err := s.store.TurnItemIDs(op.Source.ID, op.TurnID)
-	if err != nil {
-		return op, err
-	}
-	releaseCtx, cancelRelease := context.WithTimeout(owner.ctx, 15*time.Second)
-	s.dispatchMu.Unlock()
-	_, releaseErr := runtime.PrepareHistory(releaseCtx, op.Source, harness.HistoryBoundary{TurnID: op.TurnID, ItemIDs: itemIDs, Restart: in.Restart, PreparedRef: op.ThreadID})
-	s.dispatchMu.Lock()
-	cancelRelease()
-	if !owner.active() {
-		return op, errSessionTransitionRetired
-	}
-	if releaseErr != nil {
-		return op, releaseErr
-	}
-	if err = s.historyPreflight(in); err != nil {
-		return op, err
-	}
-	if !in.Restart {
-		return s.store.CommitHistory(op.ID)
+	if !replacement {
+		itemIDs, err := s.store.TurnItemIDs(op.Source.ID, op.TurnID)
+		if err != nil {
+			return op, err
+		}
+		releaseCtx, cancelRelease := context.WithTimeout(owner.ctx, 15*time.Second)
+		s.dispatchMu.Unlock()
+		_, releaseErr := runtime.PrepareHistory(releaseCtx, op.Source, harness.HistoryBoundary{TurnID: op.TurnID, ItemIDs: itemIDs, Restart: in.Restart, PreparedRef: op.ThreadID})
+		s.dispatchMu.Lock()
+		cancelRelease()
+		if !owner.active() {
+			return op, errSessionTransitionRetired
+		}
+		if releaseErr != nil {
+			return op, releaseErr
+		}
+		if err = s.historyPreflight(in); err != nil {
+			return op, err
+		}
+		if !in.Restart {
+			return s.store.CommitHistory(op.ID)
+		}
 	}
 	if err = s.admitMemoryPressure(in.SessionID); err != nil {
 		return op, err
@@ -194,13 +198,53 @@ func (s *Server) changeHistory(in domain.HistoryChange) (domain.HistoryOperation
 	if err = runtime.Validate(op.Submission.Config); err != nil {
 		return op, err
 	}
+	var prefix *domain.ForkContext
+	if replacement {
+		if !runtime.Readiness().Capabilities.PortableRestart {
+			return op, harness.Unsupported("portable-restart")
+		}
+		source := op.Source
+		source.Config = op.Submission.Config
+		prep, stop := context.WithTimeout(owner.ctx, 20*time.Second)
+		s.dispatchMu.Unlock()
+		thread, e := runtime.PrepareHistory(prep, source, harness.HistoryBoundary{TurnID: op.TurnID, Restart: true})
+		s.dispatchMu.Lock()
+		stop()
+		if !owner.active() {
+			return op, errSessionTransitionRetired
+		}
+		if e != nil {
+			return op, e
+		}
+		if err = s.historyPreflight(in); err != nil {
+			return op, err
+		}
+		if _, err = s.attachmentInputsOutsideDispatch(op.Submission); err != nil {
+			return op, err
+		}
+		if live := s.currentRuntime(op.Source.ID); !owner.active() || live == nil || live.Done() != runtime.Done() {
+			return op, errSessionTransitionRetired
+		}
+		kept, e := s.store.RestartContext(op)
+		if e != nil {
+			return op, e
+		}
+		if len(kept.Entries) > 0 || kept.Omitted {
+			prefix = &kept
+		}
+		op.ThreadID = thread
+	}
 	activationCtx, cancelActivation := context.WithTimeout(owner.ctx, 20*time.Second)
 	err = runtime.ActivateHistory(activationCtx, op.Source, op.ThreadID, func() error {
 		if err := s.updateAdmission(); err != nil {
 			return err
 		}
 		var e error
-		op, e = s.store.CommitHistory(op.ID)
+		if replacement {
+			op, e = s.store.CommitReplacement(op.ID, op.ThreadID)
+		} else {
+			op, e = s.store.CommitHistory(op.ID)
+		}
 		return e
 	})
 	cancelActivation()
@@ -222,7 +266,11 @@ func (s *Server) changeHistory(in domain.HistoryChange) (domain.HistoryOperation
 	// owns all uncertainty handling; retrying this history operation never replays.
 	releaseDispatch := s.reserveDispatch(accepted)
 	s.wg.Add(1)
-	go func() { defer s.wg.Done(); defer releaseDispatch(); s.dispatch(op.Submission, accepted, runtime) }()
+	go func() {
+		defer s.wg.Done()
+		defer releaseDispatch()
+		s.dispatchWithStartup(op.Submission, accepted, runtime, nil, prefix)
+	}()
 	return op, nil
 }
 

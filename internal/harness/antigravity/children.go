@@ -15,6 +15,9 @@ import (
 // the actual child ID, instructions and reports in the session's own brain.
 type childLaunch struct{ turn, item string }
 type childMonitor struct {
+	bound    map[string]sessionResponse
+	runs     map[string]*childRun
+	echoes   map[string]map[[32]byte]int
 	history  map[string][32]byte
 	launches map[string]childLaunch
 	works    map[string]domain.WorkActivity
@@ -49,6 +52,7 @@ type swarmMember struct {
 }
 
 type childObservation struct {
+	idle                                  bool
 	parent, model                         string
 	items                                 []domain.Item
 	id, call, title, brief, state, latest string
@@ -267,6 +271,7 @@ func directChildren(brain *os.Root, thread, parent string, ids []string) []child
 		case !report.Timestamp.Before(obs.instruction):
 			text := report.Content
 			if report.Sender == "system" {
+				obs.idle = strings.HasPrefix(text, "Subagent "+id+" has gone idle.")
 				text = strings.TrimPrefix(text, "Subagent "+id+" has gone idle. This was the subagent's most recent response: ")
 			}
 			obs.state, obs.end, obs.latest = "completed", report.Timestamp, clip(text, 4096)
@@ -394,6 +399,13 @@ func (r *runtime) publishChildren(observations []childObservation) error {
 		seen[obs.id] = true
 		delete(c.missing, obs.id)
 		work, known := c.works[obs.id]
+		if known && (c.runs[obs.id] != nil || work.CompletedAt != nil && !obs.instruction.After(*work.CompletedAt) && (work.State == "stopped" || obs.end.Before(*work.CompletedAt)) && obs.state != "stopped") {
+			if err := r.publishChildItems(work, obs.items); err != nil {
+				return err
+			}
+			continue
+		}
+		canContinue := obs.idle && r.native.AgentCapabilities.SessionCapabilities.Resume != nil && r.native.AgentCapabilities.SessionCapabilities.Close != nil
 		var parent domain.WorkActivity
 		if obs.parent != "" {
 			parent = c.works[obs.parent]
@@ -420,10 +432,7 @@ func (r *runtime) publishChildren(observations []childObservation) error {
 				ID: domain.NewID(), ParentID: parent.ID, Kind: "agent", Reference: obs.id, OriginRef: r.session.ThreadID,
 				TurnID: launch.turn, SourceItemID: launch.item, Title: title, Brief: obs.brief, StartedAt: &obs.start,
 			}
-		} else if work.CompletedAt != nil && !obs.instruction.After(*work.CompletedAt) && (obs.end.IsZero() || obs.end.Before(*work.CompletedAt)) && obs.state != "stopped" {
-			// Losing an old report on disk does not prove the child resumed.
-			continue
-		} else if work.State == obs.state && work.Latest == obs.latest && (obs.model == "" || obs.model == work.Model) && (work.CompletedAt == nil && obs.end.IsZero() || work.CompletedAt != nil && work.CompletedAt.Equal(obs.end)) {
+		} else if work.CanContinue == canContinue && work.State == obs.state && work.Latest == obs.latest && (obs.model == "" || obs.model == work.Model) && (work.CompletedAt == nil && obs.end.IsZero() || work.CompletedAt != nil && work.CompletedAt.Equal(obs.end)) {
 			if err := r.publishChildItems(work, obs.items); err != nil {
 				return err
 			}
@@ -432,6 +441,7 @@ func (r *runtime) publishChildren(observations []childObservation) error {
 		if obs.model != "" {
 			work.Model = obs.model
 		}
+		work.CanContinue, work.CanSteer, work.CanStop = canContinue, false, false
 		work.State, work.Latest = obs.state, obs.latest
 		work.CompletedAt, work.DurationMS = nil, nil
 		if !obs.end.IsZero() {
@@ -453,7 +463,7 @@ func (r *runtime) publishChildren(observations []childObservation) error {
 	// Incomplete writes are common during a scan. Persistent loss of native
 	// evidence must not hold the session busy forever or fabricate success.
 	for id, work := range c.works {
-		if seen[id] || !work.Active() {
+		if seen[id] || c.runs[id] != nil || !work.Active() {
 			continue
 		}
 		if c.missing == nil {

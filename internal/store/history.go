@@ -205,16 +205,25 @@ func (s *Store) FailHistory(id string, cause error) error {
 	return err
 }
 func (s *Store) CommitHistory(id string) (domain.HistoryOperation, error) {
-	return s.commitHistory(id, false)
+	return s.commitHistory(id, false, "")
 }
 
 // CommitPortableFork copies the pinned transcript and issues a receipt without
 // creating a native session. A prepared receipt can be retried without RPCs.
 func (s *Store) CommitPortableFork(id string) (domain.HistoryOperation, error) {
-	return s.commitHistory(id, true)
+	return s.commitHistory(id, true, "")
 }
 
-func (s *Store) commitHistory(id string, portable bool) (domain.HistoryOperation, error) {
+// CommitReplacement binds a fresh, empty runtime and accepts the revised
+// message in one transaction. No input was sent during preparation.
+func (s *Store) CommitReplacement(id, thread string) (domain.HistoryOperation, error) {
+	if thread == "" {
+		return domain.HistoryOperation{}, errors.New("缺少新会话标识")
+	}
+	return s.commitHistory(id, false, thread)
+}
+
+func (s *Store) commitHistory(id string, portable bool, replacement string) (domain.HistoryOperation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	op, err := load[domain.HistoryOperation](s.db.QueryRow("SELECT body FROM history_operations WHERE id=?", id))
@@ -223,6 +232,12 @@ func (s *Store) commitHistory(id string, portable bool) (domain.HistoryOperation
 	}
 	if op.State == "complete" {
 		return op, nil
+	}
+	if replacement != "" {
+		if !op.Input.Restart || op.State != "prepared" || op.ThreadID != "" || op.Source.ThreadID == replacement {
+			return op, errors.New("会话历史替换目标无效")
+		}
+		op.ThreadID, op.State = replacement, "forked"
 	}
 	if portable && (op.State != "prepared" || op.Input.Restart || op.ThreadID != "") || !portable && op.State != "forked" {
 		return op, errors.New("分叉结果尚未确认，原会话保持不变")
@@ -259,6 +274,7 @@ func (s *Store) commitHistory(id string, portable bool) (domain.HistoryOperation
 	// orchestration ownership or DelegationWatches.
 	if !op.Input.Restart {
 		target.Lineage = nil
+		target.BackgroundCompact = false
 	}
 	retitle := false
 	target.ContextUsage = nil
@@ -280,6 +296,9 @@ func (s *Store) commitHistory(id string, portable bool) (domain.HistoryOperation
 			return op, err
 		}
 		target = source
+		if replacement != "" {
+			target.PortableFork = false
+		}
 		target.Completion = nil
 		target.ContextUsage = nil
 		target.ContextUsageAfterTurnOrder = 0

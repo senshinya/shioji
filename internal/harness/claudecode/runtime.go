@@ -264,6 +264,7 @@ type frame struct {
 func (r *runtime) Readiness() domain.Readiness {
 	ready := r.ready
 	ready.Capabilities.Compact = r.canCompact.Load()
+	ready.Capabilities.BackgroundCompact = ready.Capabilities.Compact
 	return harness.ApplyProfileContextWindows(r.home, harness.ApplyProfileEfforts(r.home, ready))
 }
 func (r *runtime) Done() <-chan struct{} { return r.done }

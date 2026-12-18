@@ -27,11 +27,12 @@ type Release struct {
 }
 
 var Codex = Release{
-	name: "codex", version: "0.172.0",
-	url:    "https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-package-aarch64-apple-darwin.tar.zst",
-	digest: "475abc53c349ea802ddd9cb0db1376bef7b0553b6282c82e442e7aa0973cd9a5", size: 129157256,
+	name: "codex", version: "0.177.3",
+	url:    "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-package-aarch64-apple-darwin.tar.zst",
+	digest: "4487666cd310eb27a5897751bd7e93083efd2e6262883eb9b30da43d881bca7f", size: 123495093,
 	executable: "bin/codex",
 }
+var Antigravity = Release{"antigravity", "1.6.0", "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.0-6289397793030144/darwin-arm/cli_mac_arm64.tar.gz", "5830673a80a70354ac4138610536c99994973de7a2f7545a09ad975101bdeab0", "antigravity", 105867640}
 
 var Claude = Release{
 	name: "claude-code", version: "2.1.321",
@@ -213,7 +214,7 @@ func unpackGzipEntry(ctx context.Context, archive, entry, out string) error {
 		if header.Name != entry {
 			continue
 		}
-		if header.Typeflag != tar.TypeReg || header.Size <= 0 || header.Size > 256<<20 {
+		if header.Typeflag != tar.TypeReg || header.Size <= 0 || header.Size > 384<<20 {
 			return errors.New("invalid runtime archive member")
 		}
 		if err := os.MkdirAll(filepath.Dir(out), 0700); err != nil {

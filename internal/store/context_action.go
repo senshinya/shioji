@@ -37,6 +37,30 @@ func (s *Store) contextActionAvailable(q interface{ QueryRow(string, ...any) *sq
 	if session.Revision != revision || session.ContextChanged {
 		return session, errors.New("会话状态已改变，请重试")
 	}
+	if in.Background {
+		if !session.BackgroundCompact || session.Status != domain.ExecutionCompleted || session.ContextUsage == nil || session.ContextAction != nil && (session.ContextAction.State == "unknown" || session.ContextAction.BeforeTurnID == session.ContextUsage.TurnID) {
+			return session, errors.New("当前会话不适合后台压缩")
+		}
+		queue, e := readQueue(q, session.ID)
+		if e != nil {
+			return session, e
+		}
+		if len(queue.Items) > 0 {
+			return session, errors.New("待发消息优先")
+		}
+		if busy, e := hasActiveDelegatedChildren(q, session.ID); e != nil {
+			return session, e
+		} else if busy {
+			return session, errors.New("编排任务尚未结束")
+		}
+		latest, e := load[domain.Turn](q.QueryRow("SELECT body FROM turns WHERE session_id=? ORDER BY json_extract(body,'$.order') DESC LIMIT 1", session.ID))
+		if e != nil {
+			return session, e
+		}
+		if latest.ID != session.ContextUsage.TurnID || latest.Status != domain.ExecutionCompleted || latest.Presentation == "compaction" || latest.CompletedAt == nil || time.Since(*latest.CompletedAt) < 30*time.Second {
+			return session, errors.New("尚未达到后台压缩的空闲条件")
+		}
+	}
 	if err = s.historyAvailable(q, session); err != nil {
 		return session, err
 	}
@@ -89,13 +113,16 @@ func (s *Store) AcceptContextAction(in domain.ContextActionRequest, revision int
 	if _, err = tx.Exec("UPDATE sessions SET body=? WHERE id=?", blob(session), session.ID); err != nil {
 		return none, err
 	}
-	now := time.Now()
-	item := domain.Item{ID: "context-command:" + op.ID, Kind: "command", Presentation: "compact", Name: "压缩上下文", Status: "accepted", Final: true, SentAt: &now}
-	if err = putItem(tx, session.ID, &item); err != nil {
-		return none, err
-	}
-	if _, err = journal(tx, domain.Event{Type: "item.upsert", SessionID: session.ID, Item: &item}); err != nil {
-		return none, err
+	// A background maintenance turn has its own native activity, no user command.
+	if !in.Background {
+		now := time.Now()
+		item := domain.Item{ID: "context-command:" + op.ID, Kind: "command", Presentation: "compact", Name: "压缩上下文", Status: "accepted", Final: true, SentAt: &now}
+		if err = putItem(tx, session.ID, &item); err != nil {
+			return none, err
+		}
+		if _, err = journal(tx, domain.Event{Type: "item.upsert", SessionID: session.ID, Item: &item}); err != nil {
+			return none, err
+		}
 	}
 	if _, err = journal(tx, domain.Event{Type: "operation", SessionID: session.ID, Operation: &op, Session: &session}); err != nil {
 		return none, err
@@ -270,4 +297,33 @@ func (s *Store) ResolveContextAction(id string, expected domain.ContextAction, o
 		return err
 	}
 	return s.commit(tx)
+}
+
+func (s *Store) SetBackgroundCompaction(in domain.BackgroundCompactionChange) (domain.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return domain.Session{}, err
+	}
+	defer tx.Rollback()
+	session, err := load[domain.Session](tx.QueryRow("SELECT body FROM sessions WHERE id=?", in.SessionID))
+	if err != nil {
+		return session, err
+	}
+	if session.Archived || session.Revision != in.Revision {
+		return session, errors.New("会话已改变，请重试")
+	}
+	if session.BackgroundCompact == in.Enabled {
+		return session, nil
+	}
+	session.BackgroundCompact = in.Enabled
+	session.Revision++
+	if _, err = tx.Exec("UPDATE sessions SET body=? WHERE id=?", blob(session), session.ID); err != nil {
+		return session, err
+	}
+	if _, err = journal(tx, domain.Event{Type: "session", SessionID: session.ID, Session: &session}); err != nil {
+		return session, err
+	}
+	return session, s.commit(tx)
 }

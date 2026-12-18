@@ -13,7 +13,7 @@ type sessionCommands struct {
 
 // The command advertisement can arrive before the new/resumed session reply.
 func (r *runtime) observeCommands(id string, commands []struct{ Name string }) {
-	if id == "" || r.session.ThreadID != "" && r.session.ThreadID != id {
+	if id == "" || r.session.ThreadID != "" && r.session.ThreadID != id && !r.stagingHistory && r.replacement.SessionID != id {
 		return
 	}
 	if r.commandOffers == nil {

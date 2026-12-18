@@ -148,3 +148,20 @@ func TestAccountSubscriptionLabelStaysSeparateFromAuthenticationMethod(t *testin
 		}
 	}
 }
+
+func TestManagedRuntimeRepairIsLimitedToManagedProfiles(t *testing.T) {
+	a := NewSystemAdapter("", t.TempDir())
+	a.Executable = t.TempDir() + "/missing"
+	if info := a.Installation(); !info.AutoInstall || info.CanRepair {
+		t.Fatal(info)
+	}
+	a.profileID = "profile"
+	a.profileMode = domain.AgentProfileAccount
+	if info := a.Installation(); !info.AutoInstall || !info.CanRepair || info.Issue != domain.RuntimeMissing {
+		t.Fatal(info)
+	}
+	a.override = a.Executable
+	if _, err := a.RepairAPIRuntime(t.Context(), nil); err == nil {
+		t.Fatal("attempted repair of explicit override")
+	}
+}

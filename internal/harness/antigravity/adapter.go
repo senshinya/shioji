@@ -13,10 +13,14 @@ import (
 
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/harness/managedagent"
 	"shioji/internal/systemexec"
 )
 
+func NewSystemAdapter(state string) Adapter { return Adapter{managedState: state} }
+
 type Adapter struct {
+	managedState                             string
 	Executable                               string
 	profileID, profileName, profileDirectory string
 }
@@ -43,7 +47,9 @@ func (a Adapter) Installation() domain.RuntimeInstallation {
 	ctx, cancel := context.WithTimeout(context.Background(), systemexec.ShellEnvironmentTimeout+time.Second)
 	defer cancel()
 	env, _ := a.environment(ctx)
-	path, _ := a.executable(env)
+	path, lookupErr := a.executable(env)
+	managed := a.Executable == "" && a.managedState != ""
+	missing := managed && lookupErr != nil
 	if path == "" {
 		path = a.Executable
 	}
@@ -51,21 +57,30 @@ func (a Adapter) Installation() domain.RuntimeInstallation {
 		path = "agy"
 	}
 	if a.profileID != "" {
-		installation := domain.RuntimeInstallation{Executable: path, Documentation: "https://antigravity.google/docs/cli"}
+		installation := domain.RuntimeInstallation{AutoInstall: managed, Executable: path, Documentation: "https://antigravity.google/docs/cli"}
+		if missing {
+			installation.Issue = domain.RuntimeMissing
+		}
 		if a.accountAlreadyBound() {
+			installation.CanRepair = missing
 			installation.Guide = "此 Profile 已绑定账号。使用其他账号时请新建 Profile。"
 		} else {
 			installation.SignInMethods = []domain.SignInMethod{domain.SignInBrowser}
 		}
 		return installation
 	}
-	return domain.RuntimeInstallation{
+	installation := domain.RuntimeInstallation{AutoInstall: managed,
 		Executable: path, Override: a.Executable, Configurable: true,
 		Guide:         "在该设备的终端安装并登录 Antigravity CLI，然后重新检测",
 		Documentation: "https://antigravity.google/docs/cli",
 		SignInCommand: []string{path, "acp", "--login"},
 		SignInMethods: []domain.SignInMethod{domain.SignInBrowser},
 	}
+	if missing {
+		installation.Issue = domain.RuntimeMissing
+		installation.Guide = "登录前将下载并校验 Antigravity CLI"
+	}
+	return installation
 }
 
 func (a Adapter) CatalogVersion() (string, error) {
@@ -100,6 +115,11 @@ func (a Adapter) executable(env []string) (string, error) {
 			if path, err := systemexec.LookPath(candidate, env); err == nil {
 				return path, nil
 			}
+		}
+	}
+	if a.Executable == "" && err != exec.ErrDot {
+		if path := managedagent.Antigravity.Find(a.managedState); path != "" {
+			return path, nil
 		}
 	}
 	return "", &harness.SetupError{Issue: domain.RuntimeMissing, Message: "未找到 agy，请配置执行设备上的可执行文件或检查该设备的 Shell PATH"}

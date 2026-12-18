@@ -25,6 +25,8 @@ func (a Adapter) Installation() domain.RuntimeInstallation {
 			OptionsSupported: domain.RuntimeOptionSupport{Instructions: true, TitleModel: true}}
 		if err != nil {
 			out.Issue = domain.RuntimeMissing
+			out.AutoInstall = a.managedState != ""
+			out.CanRepair = out.AutoInstall && a.profileID != ""
 		}
 		return out
 	}
@@ -37,7 +39,7 @@ func (a Adapter) Installation() domain.RuntimeInstallation {
 		if errors.As(err, &setup) && setup.Issue == domain.RuntimeMissing {
 			// These methods belong to the pinned release. After installation we
 			// probe the executable again, including its actual login variants.
-			out := domain.RuntimeInstallation{Issue: domain.RuntimeMissing, AutoInstall: true, Configurable: true,
+			out := domain.RuntimeInstallation{Issue: domain.RuntimeMissing, AutoInstall: true, Configurable: true, CanRepair: a.profileID != "",
 				APISetup: a.profileMode != domain.AgentProfileAccount,
 				Options:  a.runtimeOptions, OptionsSupported: domain.RuntimeOptionSupport{Arguments: a.profileID == "", Directory: a.profileID == "", Environment: a.profileID == "", Instructions: true, TitleModel: true}}
 			if a.profileMode != domain.AgentProfileAPI && (a.profileID == "" || !a.accountAlreadyBound()) {

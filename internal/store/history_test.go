@@ -48,6 +48,13 @@ func TestHistoryRestartAtomicallyReplacesSuffixAndPreservesQueue(t *testing.T) {
 	if _, err = s.PrepareHistory(in); err != nil {
 		t.Fatal("intent is not idempotent", err)
 	}
+	prefix, err := s.RestartContext(op)
+	if err != nil || len(prefix.Entries) != 2 || prefix.Entries[0].Text != "keep" || prefix.Entries[1].Text != "reply keep" {
+		t.Fatal("history edit leaked removed content", prefix, err)
+	}
+	if _, err = s.CommitReplacement(op.ID, "old-thread"); err == nil {
+		t.Fatal("reused source thread")
+	}
 	if err = s.SetHistoryThread(op.ID, "new-thread"); err != nil {
 		t.Fatal(err)
 	}

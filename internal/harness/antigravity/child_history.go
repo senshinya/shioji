@@ -134,7 +134,7 @@ func (o *childObservation) parseHistory(raw []byte) {
 				text, _, _ = strings.Cut(body, "</USER_REQUEST>")
 			}
 			if len(o.items) > 0 || strings.TrimSpace(text) != strings.TrimSpace(o.brief) {
-				add("user", "user", "", "", text)
+				add("input", "user", "", "", text)
 			}
 		case "PLANNER_RESPONSE":
 			pending = nil
@@ -208,7 +208,16 @@ func (r *runtime) publishChildItems(w domain.WorkActivity, items []domain.Item) 
 	if r.children.history == nil {
 		r.children.history = make(map[string][32]byte)
 	}
+	echoes := r.children.echoes[w.Reference]
+	seen := make(map[[32]byte]int)
 	for _, item := range items {
+		if item.Kind == "user" && strings.HasSuffix(item.ID, ":input") {
+			k := sha256.Sum256([]byte(item.Text))
+			if seen[k] < echoes[k] {
+				seen[k]++
+				continue
+			}
+		}
 		item.ID = "agy:" + w.Reference + ":" + item.ID
 		item.TurnID = w.TurnID
 		body, err := json.Marshal(item)

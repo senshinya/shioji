@@ -116,6 +116,20 @@ func (r *runtime) SubmitDeferred(ctx context.Context, session domain.Session, id
 		r.direct.Unlock()
 		return "", nil, harness.Unsupported("start-turn")
 	}
+	// Parent turns can give new instructions to idle children. Drop the
+	// cached bindings so any later continuation reloads that updated history.
+	r.mu.Lock()
+	var idle []string
+	for childID := range r.children.bound {
+		if r.children.runs[childID] == nil {
+			idle = append(idle, childID)
+			delete(r.children.bound, childID)
+		}
+	}
+	r.mu.Unlock()
+	for _, childID := range idle {
+		r.closeChild(childID)
+	}
 	err = r.configure(ctx, session.Config)
 	if err != nil {
 		r.direct.Unlock()
@@ -421,7 +435,12 @@ func (r *runtime) confirm(t *logicalTurn, err error) {
 }
 
 func (r *runtime) finishIfSettled(t *logicalTurn) error {
-	if t == nil || len(t.prompts) != 0 || len(r.requests) != 0 {
+	for _, p := range r.requests {
+		if p.Request.WorkID == "" {
+			return nil
+		}
+	}
+	if t == nil || len(t.prompts) != 0 {
 		return nil
 	}
 	t.stopProbe()
@@ -534,6 +553,9 @@ func (r *runtime) Interrupt(ctx context.Context, s domain.Session, turn string) 
 	t.interrupted = true
 	t.stopProbe()
 	for key, p := range r.requests {
+		if p.Request.WorkID != "" {
+			continue
+		}
 		var outcome any = permissionOutcome("")
 		if p.Request.Kind == "form" {
 			outcome = elicitationResponse{Action: "cancel"}
@@ -549,6 +571,9 @@ func (r *runtime) PendingOperations() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	pending := len(r.requests)
+	for _, run := range r.children.runs {
+		pending += len(run.prompts)
+	}
 	if r.active != nil {
 		pending += len(r.active.prompts)
 	}

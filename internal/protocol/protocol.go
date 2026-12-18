@@ -81,7 +81,8 @@ const Major = 2
 // read-only runtime.profile.probe_system, deleting system Profiles via
 // runtime.profile.delete, and disabling silent background system Profile auto-addition).
 // Minor 76 adds scoped HTML preview resources and bounded file streams.
-const Minor = 76
+// Minor 77 adds opt-in background context compaction per session.
+const Minor = 77
 
 const CatalogMinor = 53
 const SubmissionReceiptMinor = 55

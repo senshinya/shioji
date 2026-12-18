@@ -17,6 +17,7 @@ import (
 
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/harness/managedagent"
 	"shioji/internal/systemexec"
 )
 
@@ -34,6 +35,45 @@ type terminalSignIn struct {
 }
 
 func (a Adapter) BeginSignIn(ctx context.Context, method domain.SignInMethod) (harness.SignIn, domain.SignInChallenge, error) {
+	return a.BeginSignInWithProgress(ctx, method, nil)
+}
+
+func (a Adapter) prepareExecutable(ctx context.Context, env []string, progress func(domain.RuntimeSetupProgress)) (string, error) {
+	path, err := a.executable(env)
+	if err == nil || a.Executable != "" || a.managedState == "" {
+		return path, err
+	}
+	path, err = managedagent.Antigravity.Ensure(ctx, a.managedState, func(done, total int64) {
+		if progress != nil {
+			progress(domain.RuntimeSetupProgress{Phase: "downloading", Downloaded: done, Total: total})
+		}
+	})
+	if err != nil {
+		return "", &harness.SetupError{Issue: domain.RuntimeMissing, Message: err.Error()}
+	}
+	if progress != nil {
+		progress(domain.RuntimeSetupProgress{Phase: "verifying"})
+	}
+	return path, nil
+}
+
+func (a Adapter) RepairAPIRuntime(ctx context.Context, progress func(domain.RuntimeSetupProgress)) (domain.Readiness, error) {
+	if a.profileID == "" || !a.accountAlreadyBound() {
+		return domain.Readiness{}, harness.Unsupported("runtime-repair")
+	}
+	env, _ := a.environment(ctx)
+	if _, err := a.prepareExecutable(ctx, env, progress); err != nil {
+		return domain.Readiness{}, err
+	}
+	rt, err := a.Start(ctx, harness.StartOptions{CatalogOnly: true, RefreshCatalog: true})
+	if err != nil {
+		return domain.Readiness{}, err
+	}
+	defer rt.Close(context.Background())
+	return rt.Readiness(), nil
+}
+
+func (a Adapter) BeginSignInWithProgress(ctx context.Context, method domain.SignInMethod, progress func(domain.RuntimeSetupProgress)) (harness.SignIn, domain.SignInChallenge, error) {
 	var none domain.SignInChallenge
 	if method != domain.SignInBrowser {
 		return nil, none, harness.Unsupported("sign-in-method")
@@ -45,7 +85,7 @@ func (a Adapter) BeginSignIn(ctx context.Context, method domain.SignInMethod) (h
 	if err := ctx.Err(); err != nil {
 		return nil, none, err
 	}
-	path, err := a.executable(env)
+	path, err := a.prepareExecutable(ctx, env, progress)
 	if err != nil {
 		return nil, none, err
 	}

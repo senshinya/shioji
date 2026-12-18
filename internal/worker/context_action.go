@@ -74,7 +74,14 @@ func (s *Server) compactContext(in domain.ContextActionRequest) (domain.Operatio
 	}
 	setup, cancelSetup := context.WithTimeout(transition.ctx, 20*time.Second)
 	defer cancelSetup()
-	r, err := s.sessionRuntime(setup, in.SessionID)
+	r := s.currentRuntime(in.SessionID)
+	if in.Background {
+		if r == nil || r.Stopped() || !r.Observes(d.Session) || !r.Readiness().Capabilities.BackgroundCompact || !backgroundDue(d.Session, time.Now()) {
+			return none, workNotSent(errors.New("后台压缩条件已变化"))
+		}
+	} else {
+		r, err = s.sessionRuntime(setup, in.SessionID)
+	}
 	if !transition.active() {
 		return none, errSessionTransitionRetired
 	}
@@ -90,6 +97,9 @@ func (s *Server) compactContext(in domain.ContextActionRequest) (domain.Operatio
 		return none, workNotSent(harness.Unsupported("context-compaction"))
 	}
 	if !r.Observes(d.Session) {
+		if in.Background {
+			return none, workNotSent(errRuntimeRetired)
+		}
 		s.dispatchMu.Unlock()
 		err = r.Resume(setup, d.Session)
 		s.dispatchMu.Lock()
@@ -123,7 +133,7 @@ func (s *Server) compactContext(in domain.ContextActionRequest) (domain.Operatio
 	if err != nil {
 		return none, workNotSent(err)
 	}
-	if latest.Session.ThreadID != d.Session.ThreadID {
+	if latest.Session.ThreadID != d.Session.ThreadID || in.Background && latest.Session.Revision != in.Revision {
 		return none, workNotSent(errors.New("压缩目标已改变"))
 	}
 	op, err := s.store.AcceptContextAction(in, latest.Session.Revision)

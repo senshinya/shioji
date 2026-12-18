@@ -222,6 +222,10 @@ func (v *View) contextMeter(_ *n.Theme, cfg domain.RunConfig) {
 					}, func() {
 						n.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
 							n.Column().Style(style.Width(style.Fill), style.Height(1), style.Background(style.Palette.Border))
+							n.Show(func() bool {
+								session := readSnap().session
+								return v.Model.WorkerMinor >= 77 && (session.BackgroundCompact || v.Model.RunReadiness().Capabilities.BackgroundCompact)
+							}, func() { v.backgroundCompactionSwitch(func() domain.Session { return readSnap().session }) })
 							actionLabel := func() string {
 								snap := readSnap()
 								state := v.contextInput()

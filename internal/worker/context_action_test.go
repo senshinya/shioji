@@ -10,6 +10,7 @@ import (
 	"shioji/internal/harness"
 	"shioji/internal/protocol"
 	"testing"
+	"time"
 )
 
 type compactRuntime struct {
@@ -34,6 +35,7 @@ func (r *compactRuntime) Resume(_ context.Context, s domain.Session) error {
 func (r *compactRuntime) Readiness() domain.Readiness {
 	ready := r.Runtime.Readiness()
 	ready.Capabilities.Compact = true
+	ready.Capabilities.BackgroundCompact = true
 	ready.Capabilities.Steer = true
 	return ready
 }
@@ -237,5 +239,78 @@ func TestCompactionChecksTargetOfferAfterColdResume(t *testing.T) {
 	op, err := compactCall(s, "session.context.compact", domain.ContextActionRequest{OperationID: "scoped-compact", SessionID: sid, Revision: d.Session.Revision})
 	if err != nil || op.State != domain.OperationConfirmed || !r.prepared || r.calls != 1 {
 		t.Fatalf("cold target was not checked and dispatched: %+v, %v", op, err)
+	}
+}
+
+func TestBackgroundCompactionRequiresIdleLiveSessionAndFreshUsage(t *testing.T) {
+	s, sid, r := compactWorker(t)
+	past := time.Now().Add(-time.Minute)
+	used, limit := int64(85), int64(100)
+	for _, e := range []domain.Event{
+		{Type: "turn", Turn: &domain.Turn{ID: "recent", Status: domain.ExecutionCompleted, CompletedAt: &past}},
+		{Type: "context.usage", ContextUsage: &domain.ContextUsage{TurnID: "recent", UpdatedAt: past, UsedTokens: &used, LimitTokens: &limit}},
+	} {
+		if _, err := s.store.Apply(sid, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, _ := s.store.SessionRecord(sid)
+	if backgroundDue(before, time.Now()) {
+		t.Fatal("enabled by default")
+	}
+	in := domain.BackgroundCompactionChange{SessionID: sid, Revision: before.Revision, Enabled: true}
+	enabled, err := s.setBackgroundCompaction(in)
+	if err != nil || !backgroundDue(enabled, time.Now()) || backgroundDue(enabled, past.Add(29*time.Second)) {
+		t.Fatal("idle guard", enabled, err)
+	}
+	if _, err := s.setBackgroundCompaction(in); err == nil {
+		t.Fatal("accepted stale revision")
+	}
+	req := domain.ContextActionRequest{OperationID: "auto", SessionID: sid, Revision: enabled.Revision, Background: true}
+	r.forceResume = true
+	if _, err := s.compactContext(req); err == nil || r.resumed || r.calls != 0 {
+		t.Fatal("attempted to resume a dormant session", err)
+	}
+	r.forceResume = false
+	for range 2 {
+		s.scanBackgroundCompaction(time.Now())
+	}
+	detail, err := s.store.Session(sid, 0, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range detail.Items {
+		if item.Kind == "command" {
+			t.Fatal("background operation created user command", item)
+		}
+	}
+	after, _ := s.store.SessionRecord(sid)
+	if r.calls != 1 || backgroundDue(after, time.Now()) || !after.BackgroundCompact {
+		t.Fatal("repeated or lost background setting", r.calls, after)
+	}
+}
+
+func TestBackgroundCompactionRespectsQueuedInput(t *testing.T) {
+	s, sid, r := compactWorker(t)
+	session, _ := s.store.SessionRecord(sid)
+	past := time.Now().Add(-time.Minute)
+	used, limit := int64(99), int64(100)
+	if _, err := s.store.Apply(sid, domain.Event{Type: "turn", Turn: &domain.Turn{ID: "last", Status: "completed", CompletedAt: &past}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.Apply(sid, domain.Event{Type: "context.usage", ContextUsage: &domain.ContextUsage{TurnID: "last", UpdatedAt: past, UsedTokens: &used, LimitTokens: &limit}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.Enqueue(domain.Submission{OperationID: "queued", WorkspaceID: session.WorkspaceID, SessionID: sid, Text: "pending", Config: session.Config}); err != nil {
+		t.Fatal(err)
+	}
+	session, _ = s.store.SessionRecord(sid)
+	enabled, err := s.setBackgroundCompaction(domain.BackgroundCompactionChange{SessionID: sid, Revision: session.Revision, Enabled: true})
+	if err != nil || !backgroundDue(enabled, time.Now()) {
+		t.Fatal(err)
+	}
+	s.scanBackgroundCompaction(time.Now())
+	if r.calls != 0 {
+		t.Fatal("maintenance took priority over user message")
 	}
 }

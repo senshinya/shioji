@@ -12,7 +12,14 @@ type ContextAction struct {
 	PreviousStatus  ExecutionState `json:"previousStatus"`
 	Error           string         `json:"error,omitempty"`
 }
+type BackgroundCompactionChange struct {
+	SessionID string `json:"sessionId"`
+	Revision  int64  `json:"revision"`
+	Enabled   bool   `json:"enabled"`
+}
+
 type ContextActionRequest struct {
+	Background  bool   `json:"-"` // Only the owning worker schedules maintenance.
 	OperationID string `json:"operationId"`
 	SessionID   string `json:"sessionId"`
 	Revision    int64  `json:"revision"`

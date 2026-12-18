@@ -76,3 +76,20 @@ func TestManagedInstallPublishesOnlyVerifiedBytes(t *testing.T) {
 		t.Fatal("installed bytes differ", err)
 	}
 }
+
+func TestPinnedAntigravityArchive(t *testing.T) {
+	archive := os.Getenv("SHIOJI_TEST_AGY_ARCHIVE")
+	if archive == "" {
+		t.Skip("requires the pinned archive for this platform")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, archive) }))
+	defer server.Close()
+	release := Antigravity
+	release.url = server.URL + "/cli.tar.gz"
+	state := t.TempDir()
+	var downloaded int64
+	path, err := release.Ensure(t.Context(), state, func(done, total int64) { downloaded = done })
+	if err != nil || path == "" || Antigravity.Find(state) != path || downloaded != release.size {
+		t.Fatal("unverified installation", path, downloaded, err)
+	}
+}

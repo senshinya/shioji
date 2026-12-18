@@ -17,7 +17,7 @@ func SystemAdapters(codexExecutable string, stateDirectory ...string) []harness.
 	}
 	return []harness.Adapter{
 		codex.NewSystemAdapter(codexExecutable, state),
-		antigravity.Adapter{},
+		antigravity.NewSystemAdapter(state),
 		claudecode.NewAccountAdapter(state),
 		codex.NewDeepSeekAdapter(codexExecutable),
 		codex.NewResponsesAdapter(codexExecutable, state),

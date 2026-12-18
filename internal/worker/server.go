@@ -369,6 +369,8 @@ func New(ctx context.Context, config Config) (*Server, error) {
 	go s.catalogLoop()
 	s.wg.Add(1)
 	go s.queueLoop()
+	s.wg.Add(1)
+	go s.backgroundCompactionLoop()
 	if !config.StartPaused {
 		s.wakeQueue()
 	}
@@ -1138,6 +1140,12 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return nil, err
 		}
 		return s.goalControl(in)
+	case "session.context.background":
+		in, err := decode[domain.BackgroundCompactionChange](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.setBackgroundCompaction(in)
 	case "session.context.compact", "session.context.operation":
 		in, err := decode[domain.ContextActionRequest](body)
 		if err != nil {
@@ -1771,16 +1779,16 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 		}
 		s.dispatchMu.Unlock()
 		if startErr == nil {
-			s.dispatchWithStartup(in, op, runtime, startup)
+			s.dispatchWithStartup(in, op, runtime, startup, nil)
 		}
 	}()
 	return op, nil
 }
 func (s *Server) dispatch(in domain.Submission, op domain.Operation, runtime harness.Runtime) {
-	s.dispatchWithStartup(in, op, runtime, nil)
+	s.dispatchWithStartup(in, op, runtime, nil, nil)
 }
 
-func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, runtime harness.Runtime, startup *sessionStartup) {
+func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, runtime harness.Runtime, startup *sessionStartup, restartPrefix *domain.ForkContext) {
 	defer startup.finish()
 	s.dispatchMu.Lock()
 	locked := true
@@ -1924,6 +1932,8 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 					if !handoff.Empty() {
 						input.Handoff = &handoff
 					}
+				} else if restartPrefix != nil {
+					input.ForkContext = restartPrefix
 				} else if session.PortableFork {
 					if !runtime.Readiness().Capabilities.PortableFork && runtime.Readiness().Capabilities.AcceptsHandoff {
 						var handoff domain.ContextHandoff

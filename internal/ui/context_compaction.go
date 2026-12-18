@@ -702,3 +702,46 @@ func (v *View) compactionLiveStateFor(id string, initialLive bool) *compactionLi
 	compactionLiveStates[sk] = st
 	return st
 }
+
+func (v *View) backgroundCompactionSwitch(session func() domain.Session) {
+	current := func() bool { return session().BackgroundCompact }
+	value := n.NewSignal(n.Untrack(current))
+	pending := n.NewSignal(false)
+	n.Watch(current, func(now, _ bool) { value.Set(now) })
+	n.Row().Style(style.Width(style.Fill), style.Height(26), style.Align(style.Center)).Children(func() {
+		n.Text("空闲时自动压缩").Style(style.FontSize(12))
+		n.Spacer().Style(style.Grow(1))
+		confirmedConfigurationSwitch(value, current).Label("空闲时自动压缩").Tooltip("上下文用量达到 85% 且空闲 30 秒后，由执行设备调用原生压缩，可能消耗模型额度").Disabled(func() bool { return pending.Get() || v.Controller == nil || !v.Model.Connected || session().Archived }).OnChange(func() {
+			original := session()
+			in := domain.BackgroundCompactionChange{SessionID: original.ID, Revision: original.Revision, Enabled: value.Get()}
+			pending.Set(true)
+			state := v.contextInput()
+			state.error = ""
+			if !v.do(app.Job{Method: "session.context.background", Input: in, Apply: func(m *app.Model, b json.RawMessage, err error) {
+				pending.Set(false)
+				var saved domain.Session
+				if err != nil || json.Unmarshal(b, &saved) != nil || saved.ID != in.SessionID || saved.ThreadID != original.ThreadID || saved.BackgroundCompact != in.Enabled {
+					value.Set(current())
+					state.error = "未能保存自动压缩设置"
+					if err != nil {
+						state.error = err.Error()
+					}
+					return
+				}
+				for i, old := range m.Snapshot.Sessions {
+					if old.ID == saved.ID && old.ThreadID == saved.ThreadID && old.Revision <= saved.Revision {
+						m.Snapshot.Sessions[i] = saved
+					}
+				}
+				if d, ok := m.Details[saved.ID]; ok && d.Session.ThreadID == saved.ThreadID && d.Session.Revision <= saved.Revision {
+					d.Session = saved
+					m.Details[saved.ID] = d
+				}
+			}}) {
+				pending.Set(false)
+				value.Set(original.BackgroundCompact)
+				state.error = "设备繁忙，请重试"
+			}
+		})
+	})
+}

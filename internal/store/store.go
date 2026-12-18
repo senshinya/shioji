@@ -1058,6 +1058,7 @@ func (s *Store) applyWithDelegation(sid string, e domain.Event, settled *domain.
 		archived, override, sourceTitle, titleRevision := session.Archived, session.TitleOverride, session.SourceTitle, session.TitleRevision
 		archivedAt := session.ArchivedAt
 		lineage := session.Lineage
+		backgroundCompact := session.BackgroundCompact
 		orchestrationEnabled := session.OrchestrationEnabled
 		goal := session.Goal
 		if session.ThreadID != e.Session.ThreadID {
@@ -1071,6 +1072,7 @@ func (s *Store) applyWithDelegation(sid string, e domain.Event, settled *domain.
 		}
 		session = *e.Session
 		session.Lineage = lineage
+		session.BackgroundCompact = backgroundCompact
 		session.OrchestrationEnabled = orchestrationEnabled
 		session.Completion = completion
 		session.Goal = goal

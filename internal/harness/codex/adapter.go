@@ -212,6 +212,7 @@ func (r *adapterRuntime) describeReadiness(ready domain.Readiness) domain.Readin
 	ready.Capabilities.HookInspection = r.protocol != nil && r.protocol.scopedHooks
 	ready.Capabilities.ConversationImport = history && r.supports("thread/list")
 	ready.Capabilities.Compact = history && r.supports("thread/compact/start")
+	ready.Capabilities.BackgroundCompact = ready.Capabilities.Compact
 	ready.Capabilities.AcceptsHandoff = r.supports("turn/start")
 	ready.PermissionChoices = []domain.OptionChoice{{ID: "read-only", Name: "只读", Description: "仅查看"}, {ID: "default", Name: "默认权限", Description: "按需请求批准"}, {ID: "auto-approve", Name: "自动批准", Description: "沙盒内自动批准"}, {ID: "yolo", Name: "YOLO", Description: "不限制沙盒或批准"}}
 	ready.Harnesses = []domain.HarnessInfo{{Account: ready.Account, ID: r.descriptor.ID, Name: r.descriptor.Name, Icon: r.descriptor.Icon, State: ready.State, Error: ready.Error, Models: ready.Models, Permissions: ready.Permissions, PermissionChoices: ready.PermissionChoices, Plan: ready.Plan, Capabilities: ready.Capabilities}}

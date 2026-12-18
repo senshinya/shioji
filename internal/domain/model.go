@@ -63,6 +63,7 @@ type Session struct {
 	ArchivedAt           *time.Time          `json:"archivedAt,omitempty"`
 	Completion     *ReplyCompletion    `json:"completion,omitempty"`
 	Origin         *ConversationOrigin `json:"origin,omitempty"`
+	BackgroundCompact bool             `json:"backgroundCompact,omitempty"`
 	ContextAction  *ContextAction      `json:"contextAction,omitempty"`
 	ContextUsage   *ContextUsage       `json:"contextUsage,omitempty"`
 	PortableFork   bool                `json:"portableFork,omitempty"`

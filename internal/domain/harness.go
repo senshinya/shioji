@@ -9,6 +9,7 @@ type HarnessCapabilities struct {
 	PathAttachments       bool `json:"pathAttachments,omitempty"`
 	Reload                bool `json:"reload,omitempty"`
 	ConversationImport    bool `json:"conversationImport,omitempty"`
+	BackgroundCompact     bool `json:"backgroundCompact,omitempty"`
 	Compact               bool `json:"compact,omitempty"`
 	CompactNeedsCheck     bool `json:"compactNeedsCheck,omitempty"`
 	ToolServiceInspection bool `json:"toolServiceInspection,omitempty"`
@@ -22,6 +23,7 @@ type HarnessCapabilities struct {
 	Recovery              bool `json:"recovery"`
 	Resume                bool `json:"resume,omitempty"`
 	Continue              bool `json:"continue"`
+	PortableRestart            bool `json:"portableRestart,omitempty"`
 	PortableFork               bool `json:"portableFork,omitempty"`
 	AcceptsHandoff             bool `json:"acceptsHandoff,omitempty"`
 	CompactionTruncatesHistory bool `json:"compactionTruncatesHistory,omitempty"`

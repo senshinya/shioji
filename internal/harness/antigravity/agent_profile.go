@@ -24,7 +24,7 @@ func (a Adapter) WithAgentProfile(id, name, directory string, mode domain.AgentP
 	if !slices.Contains(a.ProfileModes(), mode) {
 		return nil, harness.Unsupported("agent-profile")
 	}
-	return Adapter{Executable: a.Executable, profileID: id, profileName: name, profileDirectory: directory}, nil
+	return Adapter{managedState: a.managedState, Executable: a.Executable, profileID: id, profileName: name, profileDirectory: directory}, nil
 }
 
 func (a Adapter) accountAlreadyBound() bool {

@@ -53,7 +53,7 @@ func TestInstallationFindsExecutableFromOwningLoginShell(t *testing.T) {
 
 func TestMissingOverrideDoesNotFallBackToSystemInstallation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing")
-	a, err := (Adapter{}).WithExecutable(path)
+	a, err := NewSystemAdapter(t.TempDir()).WithExecutable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestMissingOverrideDoesNotFallBackToSystemInstallation(t *testing.T) {
 	if !errors.As(err, &setup) || setup.Issue != domain.RuntimeMissing {
 		t.Fatalf("expected missing executable, got %v", err)
 	}
-	if got := a.(harness.InstallationProvider).Installation(); got.Override != path {
+	if got := a.(harness.InstallationProvider).Installation(); got.Override != path || got.AutoInstall || got.CanRepair {
 		t.Fatalf("override = %q, want %q", got.Override, path)
 	}
 }

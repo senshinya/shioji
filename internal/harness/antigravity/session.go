@@ -146,6 +146,8 @@ type runtime struct {
 	mu             sync.Mutex
 	ready          domain.Readiness
 	cfg            sessionResponse
+	replacement    sessionResponse
+	stagingHistory bool
 	session        domain.Session
 	active         *logicalTurn
 	children       childMonitor
@@ -284,6 +286,7 @@ func (r *runtime) capabilities() domain.HarnessCapabilities {
 	// Concurrent prompt and cancellation semantics are verified on modern agy.
 	resume := r.native.AgentCapabilities.SessionCapabilities.Resume != nil
 	portable := r.native.AgentCapabilities.PromptCapabilities.EmbeddedContext
+	restart := portable && r.native.AgentCapabilities.SessionCapabilities.Close != nil
 	goals := r.native.AgentCapabilities.MCPMethods.HTTP && (r.bridge != nil || r.options.CatalogOnly)
 	return domain.HarnessCapabilities{
 		// Even native /goal is a prompt, not a separately addressable goal.
@@ -291,8 +294,9 @@ func (r *runtime) capabilities() domain.HarnessCapabilities {
 		Goals: goals, WorkerGoals: goals || !r.options.CatalogOnly, ExclusivePlan: true, PathAttachments: true, Skills: true, SkillManagement: true,
 		Interrupt: true, Steer: verifiedConcurrentPrompt(r.native.AgentInfo.Version),
 		Resume: resume, CompactNeedsCheck: resume, Reload: resume && r.native.AgentCapabilities.SessionCapabilities.Close != nil,
-		Fork: portable, PortableFork: portable, ConversationImport: r.historyAvailable(),
-		ToolServices: r.skillProfile != "", ToolServiceInspection: r.skillProfile != "",
+		Fork: portable, PortableFork: portable, Restart: restart, PortableRestart: restart,
+		ConversationImport: r.historyAvailable(),
+		ToolServices:       r.skillProfile != "", ToolServiceInspection: r.skillProfile != "",
 		HookManagement: r.skillProfile != "", HookInspection: r.skillProfile != "",
 		AcceptsHandoff: true,
 	}
@@ -636,11 +640,91 @@ func (r *runtime) Observes(s domain.Session) bool {
 func (r *runtime) Inspect(context.Context, domain.Session) (domain.RecoveryHistory, error) {
 	return domain.RecoveryHistory{}, harness.Unsupported("recover-in-flight")
 }
-func (r *runtime) PrepareHistory(context.Context, domain.Session, harness.HistoryBoundary) (string, error) {
-	return "", harness.Unsupported("native-history-edit")
+
+// ACP has no exact rollback. Prepare an independent empty session, keeping
+// the old binding live until the worker durably replaces its transcript.
+func (r *runtime) PrepareHistory(ctx context.Context, s domain.Session, b harness.HistoryBoundary) (string, error) {
+	r.direct.Lock()
+	defer r.direct.Unlock()
+	if !b.Restart || b.PreparedRef != "" || !r.capabilities().PortableRestart || r.hasActiveTurn() || r.PermissionRequiresRestart(s.Config) {
+		return "", harness.Unsupported("portable-restart")
+	}
+	if r.session.ID != "" && !r.Observes(s) {
+		return "", errors.New("原会话已改变")
+	}
+	if old := r.replacement.SessionID; old != "" {
+		if err := r.process.call(ctx, "session/close", sessionID(old), nil); err != nil {
+			return "", setupError(err)
+		}
+	}
+	r.mu.Lock()
+	delete(r.commandOffers, r.replacement.SessionID)
+	r.replacement = sessionResponse{}
+	r.stagingHistory = true
+	r.mu.Unlock()
+	next, err := r.bind(ctx, s, "")
+	r.mu.Lock()
+	r.stagingHistory = false
+	if err == nil && next.SessionID != s.ThreadID {
+		r.replacement = next
+	}
+	r.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	if next.SessionID == s.ThreadID {
+		return "", errors.New("新会话标识与来源冲突")
+	}
+	// Configure only the new native session, without touching the live binding.
+	staged := runtime{process: r.process, session: s, cfg: next, nativeYOLO: r.nativeYOLO, ready: makeReadiness(s.HarnessID, next, r.capabilities())}
+	staged.session.ThreadID = next.SessionID
+	if err = staged.configure(ctx, s.Config); err != nil {
+		return "", err
+	}
+	r.mu.Lock()
+	r.replacement = staged.cfg
+	r.mu.Unlock()
+	return next.SessionID, nil
 }
-func (r *runtime) ActivateHistory(context.Context, domain.Session, string, func() error) error {
-	return harness.Unsupported("native-history-edit")
+func (r *runtime) ActivateHistory(ctx context.Context, s domain.Session, thread string, commit func() error) error {
+	r.direct.Lock()
+	defer r.direct.Unlock()
+	r.mu.Lock()
+	if thread == "" || r.replacement.SessionID != thread || len(r.children.runs) > 0 || r.active != nil || len(r.requests) > 0 || r.Stopped() || (r.session.ID != "" && (r.session.ID != s.ID || r.session.ThreadID != s.ThreadID)) {
+		r.mu.Unlock()
+		return errors.New("原会话已改变")
+	}
+	if err := ctx.Err(); err != nil {
+		r.mu.Unlock()
+		return err
+	}
+	if err := commit(); err != nil {
+		r.mu.Unlock()
+		return err
+	}
+	old := r.session.ThreadID
+	oldChildren := r.children.bound
+	r.children.stop()
+	r.children = childMonitor{}
+	r.settledTurn, r.nativeTitle = "", ""
+	r.lateTools, r.lateToolIDs = nil, nil
+	r.session, r.cfg = s, r.replacement
+	r.session.ThreadID = thread
+	r.replacement = sessionResponse{}
+	r.ready = makeReadiness(s.HarnessID, r.cfg, r.capabilities())
+	for id := range r.commandOffers {
+		if id != thread {
+			delete(r.commandOffers, id)
+		}
+	}
+	r.mu.Unlock()
+	for id := range oldChildren {
+		r.closeChild(id)
+	}
+	if old != "" {
+		_, _ = r.process.request(ctx, "session/close", sessionID(old), func(packet) error { return nil })
+	}
+	return nil
 }
 
 func (r *runtime) transportLost() error {

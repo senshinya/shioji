@@ -165,3 +165,29 @@ func (l *accountSignIn) Cancel(ctx context.Context) error {
 	}
 	return nil
 }
+
+// Repair installs the pinned binary without replacing profile credentials.
+func (a Adapter) RepairAPIRuntime(ctx context.Context, progress func(domain.RuntimeSetupProgress)) (domain.Readiness, error) {
+	if a.profileID == "" || a.managedState == "" || a.override != "" {
+		return domain.Readiness{}, harness.Unsupported("runtime-repair")
+	}
+	if a.responses {
+		path, err := a.responsesExecutable(ctx, true, func(done, total int64) {
+			if progress != nil {
+				progress(domain.RuntimeSetupProgress{Phase: "downloading", Downloaded: done, Total: total})
+			}
+		})
+		if err != nil {
+			return domain.Readiness{}, err
+		}
+		a.Executable = path
+	} else if err := a.prepareExecutable(ctx, true, progress); err != nil {
+		return domain.Readiness{}, err
+	}
+	rt, err := a.Start(ctx, harness.StartOptions{CatalogOnly: true, RefreshCatalog: true})
+	if err != nil {
+		return domain.Readiness{}, err
+	}
+	defer rt.Close(context.Background())
+	return rt.Readiness(), nil
+}

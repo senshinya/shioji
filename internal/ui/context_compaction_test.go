@@ -633,3 +633,37 @@ func TestColdSessionCanRequestCompactionWithWorkerPreflight(t *testing.T) {
 		t.Fatalf("cold session bypassed worker preflight: %+v", jobs)
 	}
 }
+
+func TestNativeContextBackgroundSwitch(t *testing.T) {
+	for _, minor := range []int{76, 77} {
+		v, ui := compactView(t)
+		v.Model.WorkerMinor = minor
+		v.Model.Readiness.Capabilities.BackgroundCompact = true
+		v.Sync()
+		ui.Frame()
+		hoverContextMeter(t, ui)
+		ui.Advance(300 * time.Millisecond)
+		if ui.HasText("空闲时自动压缩") != (minor >= 77) {
+			t.Fatal(minor, ui.Texts())
+		}
+		if minor < 77 {
+			continue
+		}
+		if err := ui.Click("空闲时自动压缩"); err != nil {
+			t.Fatal(err)
+		}
+		ui.Frame()
+		for len(v.Controller.Jobs) > 0 {
+			job := <-v.Controller.Jobs
+			if job.Method != "session.context.background" {
+				continue
+			}
+			input := job.Input.(domain.BackgroundCompactionChange)
+			if input.SessionID != "s" || !input.Enabled || input.Revision != 10 {
+				t.Fatal(input)
+			}
+			return
+		}
+		t.Fatal("did not schedule background compaction change")
+	}
+}

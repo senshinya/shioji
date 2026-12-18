@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	"shioji/internal/domain"
 	"shioji/internal/harness/antigravity"
+	"shioji/internal/protocol"
 )
 
 // The executable must launch the installed agy with an isolated, seeded
@@ -76,6 +78,68 @@ func TestAntigravityWorkerWithIsolatedCLI(t *testing.T) {
 	branch := waitDetail(next.SessionID, completed)
 	if branch.Session.ThreadID == source.Session.ThreadID || len(branch.Turns) != 2 {
 		t.Fatalf("fork bound to the wrong history: %+v", branch)
+	}
+	if ready.Capabilities.PortableRestart {
+		change := domain.HistoryChange{SessionID: branch.Session.ID, Revision: branch.Session.Revision, ItemID: "input:fork-send", OperationID: "edit-agy", Restart: true, Config: cfg, Text: "revised-branch-input"}
+		edit, err := s.changeHistory(change)
+		if err != nil || edit.Session.ID != branch.Session.ID || edit.ThreadID == branch.Session.ThreadID || edit.ThreadID == "" {
+			t.Fatalf("restart %+v %v", edit, err)
+		}
+		if receipt := awaitReceipt(t, s, change.OperationID); receipt.State != domain.OperationConfirmed {
+			t.Fatal(receipt)
+		}
+		edited := waitDetail(branch.Session.ID, completed)
+		if len(edited.Turns) != 2 || edited.Session.ThreadID != edit.ThreadID {
+			t.Fatal("incorrect history boundary", edited.Turns)
+		}
+		for _, item := range edited.Items {
+			if item.ID == "input:fork-send" {
+				t.Fatal("removed item persisted")
+			}
+		}
+		if repeated, err := s.changeHistory(change); err != nil || repeated.ThreadID != edit.ThreadID {
+			t.Fatal("duplicate edit", err)
+		}
+	}
+	if os.Getenv("SHIOJI_TEST_AGY_CHILD") != "" {
+		launch := send("child-fixture", "", "launch-child", "")
+		observed := waitDetail(launch.SessionID, func(d domain.SessionDetail) bool { return completed(d) && len(d.Works) == 1 && d.Works[0].CanContinue })
+		child := observed.Works[0]
+		in := domain.WorkInput{SessionID: launch.SessionID, WorkID: child.ID, OperationID: "child-continue", Mode: "continue", Text: "direct follow-up"}
+		op, e := s.sendWork(in)
+		if e != nil || op.State != domain.OperationConfirmed {
+			t.Fatalf("continue: %+v %v", op, e)
+		}
+		waitDetail(launch.SessionID, func(d domain.SessionDetail) bool {
+			w, err := s.store.Work(launch.SessionID, child.ID)
+			if err != nil || !w.Work.CanContinue {
+				return false
+			}
+			inputs := 0
+			replied := false
+			for _, it := range w.Items {
+				if it.Item.Kind == "user" && it.Item.Text == in.Text {
+					inputs++
+				}
+				if it.Item.Kind == "assistant" && strings.Contains(it.Item.Text, "direct reply") {
+					replied = true
+				}
+			}
+			return replied && inputs == 1
+		})
+		in.OperationID, in.Text = "child-stop", "hold this child"
+		done := make(chan error, 1)
+		go func() { _, e := s.sendWork(in); done <- e }()
+		waitDetail(launch.SessionID, func(d domain.SessionDetail) bool { return len(d.Works) == 1 && d.Works[0].CanStop })
+		time.Sleep(350 * time.Millisecond)
+		stop, _ := json.Marshal(protocol.WorkQuery{SessionID: launch.SessionID, ID: child.ID})
+		if _, e = s.handle("session.work.stop", stop); e != nil {
+			t.Fatal(e)
+		}
+		waitDetail(launch.SessionID, func(d domain.SessionDetail) bool {
+			return completed(d) && len(d.Works) == 1 && d.Works[0].State == "stopped"
+		})
+		<-done
 	}
 	goal := send("objective", "", "/goal test the managed goal", "test the managed goal")
 	finishGoal := func(d domain.SessionDetail) bool {

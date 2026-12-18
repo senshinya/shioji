@@ -1726,6 +1726,7 @@ func (v *View) hashComposer() uint64 {
 						writeStr(h, s.Goal.Objective)
 						writeInt64(h, s.Goal.ElapsedSeconds)
 					}
+					writeBool(h, s.BackgroundCompact)
 					writeBool(h, s.ContextUsage != nil)
 					if s.ContextUsage != nil {
 						writeBool(h, s.ContextUsage.UsedTokens != nil)

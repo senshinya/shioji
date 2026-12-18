@@ -38,6 +38,19 @@ func (r *runtime) handle(msg packet) error {
 		}
 		if update.Update.Kind == "available_commands_update" {
 			r.observeCommands(update.SessionID, update.Update.AvailableCommands)
+		} else if run := r.children.runs[update.SessionID]; run != nil {
+			switch update.Update.Kind {
+			case "agent_message_chunk", "agent_thought_chunk", "tool_call":
+				if len(run.prompts) == 1 && !run.stopping {
+					run.prompts[0].confirm(nil)
+				}
+				if update.Update.Kind == "agent_message_chunk" {
+					var block contentBlock
+					if json.Unmarshal(update.Update.Content, &block) == nil && block.Type == "text" {
+						run.text = clip(run.text+block.Text, 4096)
+					}
+				}
+			}
 		} else if r.session.ThreadID != "" && update.SessionID == r.session.ThreadID {
 			return r.update(update, msg.Params)
 		}
@@ -577,7 +590,7 @@ func (r *runtime) receivePermission(msg packet) error {
 		request.Choices = append(request.Choices, domain.RequestChoice{ID: option.OptionID, Label: clip(option.Name, 256), Restriction: strings.HasPrefix(option.Kind, "reject")})
 	}
 	pending := nativeRequest{WireID: msg.ID, Request: request, AllowOnce: allowOnce, ToolCall: payload.ToolCall}
-	if r.session.Config.Permission == yoloPermission || ((r.historyServer != nil && isHistoryPermission(payload.ToolCall) || r.orchServer != nil && isOrchestrationPermission(payload.ToolCall)) && allowOnce != "") {
+	if r.session.Config.Permission == yoloPermission || (request.WorkID == "" && (r.historyServer != nil && isHistoryPermission(payload.ToolCall) || r.orchServer != nil && isOrchestrationPermission(payload.ToolCall)) && allowOnce != "") {
 		if turn != nil {
 			r.confirm(turn, nil)
 		}
@@ -633,6 +646,13 @@ func isOrchestrationPermission(call toolUpdate) bool {
 }
 
 func (r *runtime) requestSource(sessionID, toolID string) (domain.PendingRequest, *logicalTurn, bool) {
+	if run := r.children.runs[sessionID]; run != nil && !run.stopping {
+		w := r.children.works[sessionID]
+		if len(run.prompts) == 1 {
+			run.prompts[0].confirm(nil)
+		}
+		return domain.PendingRequest{ID: "agy-request:" + domain.NewID(), SessionID: r.session.ID, WorkID: w.ID, TurnID: w.TurnID, Revision: 1, State: domain.RequestPending}, nil, true
+	}
 	if sessionID == "" || sessionID != r.session.ThreadID {
 		return domain.PendingRequest{}, nil, false
 	}
