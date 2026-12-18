@@ -3119,7 +3119,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			return snapMemo.Get().items
 		}
 
-		history := n.List(listItemsFn, func(it transcriptListItem) string { return it.key }, func(it transcriptListItem, listRow n.ListRow) {
+		renderRow := func(it transcriptListItem, listRow n.ListRow) {
 			rk := it.key
 			n.OnCleanup(func() {
 				delete(rowBounds, rk)
@@ -3516,6 +3516,25 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 					}
 				})
 			})
+			})
+		}
+		history := n.List(listItemsFn, func(it transcriptListItem) string { return it.key }, func(it transcriptListItem, listRow n.ListRow) {
+			snap := snapMemo.Peek()
+			row := snap.rowByKey[it.key]
+			if row <= 0 || row > len(snap.rows) || snap.rows[row-1].item.DelegationGroup == nil {
+				renderRow(it, listRow)
+				return
+			}
+			// Later delegations grow an existing card above newer replies. Keep
+			// its measured height across row rebuilds and follow each delta in
+			// the same layout, without a second glide pushing replies down.
+			frame := n.Column().Style(style.Width(style.Fill), style.Overflow(style.Clip))
+			conversationui.AnimatedContentHeight(frame, nil, true, 180*time.Millisecond, func() {
+				renderRow(it, listRow)
+			}).OnDelta(func(delta float32) {
+				if delta != 0 && state.el != nil {
+					state.el.ResetFollowBaseline()
+				}
 			})
 		}).
 			FollowEnd().

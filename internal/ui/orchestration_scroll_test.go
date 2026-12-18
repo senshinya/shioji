@@ -987,3 +987,74 @@ func TestDelegationReportCompactRecording(t *testing.T) {
 		})
 	}
 }
+
+func TestRepeatedDelegationKeepsFollowingReplyInPlace(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		reduced, reading bool
+	}{
+		{name: "following"},
+		{name: "reduced_motion", reduced: true},
+		{name: "reading_history", reading: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, v, tester, order := makeOverflowingOrchestrationTranscript(domain.ExecutionRunning)
+			defer tester.Close()
+			defer v.CloseTransient()
+			tester.SetReduceMotion(tc.reduced)
+			d := m.Details[m.SessionID]
+			const groupID = "delegation-group:ses-parent:turn-12"
+			group := func(count int) domain.Item {
+				children := make([]domain.DelegatedChild, count)
+				for i := range children {
+					children[i] = domain.DelegatedChild{
+						ID: fmt.Sprintf("child-%d", i), Title: fmt.Sprintf("交叉核验任务 %d", i+1),
+						HarnessID: "codex", State: domain.DelegatedStateRunning, Phase: "已启动受管子会话", Branch: "master",
+					}
+				}
+				return domain.Item{ID: groupID, TurnID: "turn-12", Order: order + 1, Kind: "delegation_group",
+					Text: fmt.Sprintf("已委派 %d 个受管子会话", count), Status: "completed", Final: true,
+					DelegationGroup: &domain.DelegationGroup{Children: children}}
+			}
+			idx := len(d.Items)
+			d.Items = append(d.Items, group(2),
+				domain.Item{ID: "later", Order: order + 2, TurnID: "turn-12", Kind: "assistant", Text: "首轮核验已完成。接下来会交叉验证这条路径能否实际触发。", Final: true},
+				domain.Item{ID: "tool-live", Order: order + 3, TurnID: "turn-12", Kind: "tool", Name: "orch_delegate", Status: "running"})
+			d.History.Last = order + 3
+			m.Details[m.SessionID] = d
+			m.Sequence++
+			v.Sync()
+			tester.Advance(time.Second)
+			list := v.lists[m.SessionID]
+			wantFollow := !tc.reading
+			anchorKey := "later"
+			if tc.reading {
+				tester.Wheel(n.Point{X: 800, Y: 350}, 0, -40, true, 0)
+				tester.Frame()
+				anchorKey = "a-12" // Visible reply above the growing card.
+			}
+			anchor := v.historyRowBounds[anchorKey]
+			card := v.historyRowBounds[groupID]
+			if anchor.Y <= 0 || card.Y <= 0 || list.FollowingEnd() != wantFollow {
+				t.Fatalf("expected visible card and reply: card=%+v reply=%+v following=%v", card, anchor, list.FollowingEnd())
+			}
+			// Update the same item again while its previous expansion is in flight.
+			for frame := 0; frame < 30; frame++ {
+				if frame == 0 || frame == 4 {
+					d.Items[idx] = group(len(d.Items[idx].DelegationGroup.Children) + 1)
+					m.Details[m.SessionID] = d
+					m.Sequence++
+					v.Sync()
+				}
+				tester.Frame()
+				b := v.historyRowBounds[anchorKey]
+				if b.H <= 0 || b.Y > anchor.Y+0.5 || b.Y < anchor.Y-0.5 || list.FollowingEnd() != wantFollow {
+					t.Fatalf("frame %d: reply %.2f -> %.2f, following=%v", frame, anchor.Y, b.Y, list.FollowingEnd())
+				}
+			}
+			if v.historyRowBounds[groupID].H <= card.H || !tester.HasText("交叉核验任务 4") {
+				t.Fatal("card failed to show added children")
+			}
+		})
+	}
+}
