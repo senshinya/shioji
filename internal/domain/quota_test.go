@@ -65,13 +65,13 @@ func TestQuotaSupportKind(t *testing.T) {
 			want: QuotaKindAntigravity,
 		},
 		{
-			name: "antigravity custom profile excluded",
+			name: "antigravity custom account supported",
 			info: HarnessInfo{
 				ID:      "agy-custom",
 				Name:    "AGY Custom",
 				Profile: &AgentProfile{ID: "agy-custom", HarnessID: "antigravity", Mode: AgentProfileAccount},
 			},
-			want: "",
+			want: QuotaKindAntigravity,
 		},
 		{
 			name: "deepseek system supported",

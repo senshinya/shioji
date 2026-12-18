@@ -174,6 +174,11 @@ func (r *runtime) reconcilePrompt(t *logicalTurn) bool {
 	if t.interrupted || len(t.prompts) != 1 || t.prompts[0].id != t.latestPromptID || len(r.requests) > 0 || t.outcome == domain.ExecutionFailed || t.outcome == domain.ExecutionInterrupted {
 		return false
 	}
+	for _, work := range r.children.works {
+		if work.Active() {
+			return false
+		}
+	}
 	for _, item := range t.tools {
 		if !item.Final || item.Presentation == "command" && item.ExitCode == nil || item.Presentation == "" {
 			return false

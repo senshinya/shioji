@@ -422,7 +422,7 @@ func hasMethod(path, method string) bool {
 }
 
 func TestACPFixtureProcess(t *testing.T) {
-	if slices.Contains(os.Args, "--print") {
+	if slices.Contains(os.Args, "--print") || slices.Contains(os.Args, "usage") {
 		if raw, err := os.ReadFile(os.Getenv("SHIOJI_ACP_FIXTURE_LOG") + ".usage"); err == nil {
 			_, _ = os.Stdout.Write(raw)
 			os.Exit(0)
@@ -458,7 +458,7 @@ func TestACPFixtureProcess(t *testing.T) {
 		return []map[string]any{
 			{"id": "model", "category": "model", "type": "select", "currentValue": model, "options": []map[string]string{{"value": model, "name": "Gemini Fixture"}}},
 			{"id": "thought_level", "category": "thought_level", "type": "select", "currentValue": effort, "options": []map[string]string{{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}}},
-			{"id": "mode", "category": "mode", "type": "select", "currentValue": mode, "options": []map[string]string{{"value": "default", "name": "Default"}, {"value": "plan", "name": "Plan"}}},
+			{"id": "mode", "category": "mode", "type": "select", "currentValue": mode, "options": []map[string]string{{"value": "default", "name": "Default"}, {"value": "auto", "name": "Auto", "description": "Native auto review"}, {"value": "plan", "name": "Plan"}}},
 		}
 	}
 	var history historyFixture
@@ -749,4 +749,41 @@ func TestAntigravityPromptUsageFollowsCodexConvention(t *testing.T) {
 			t.Fatalf("unexpected partial usage: in=%v out=%v cached=%v", turn.InputTokens, turn.OutputTokens, turn.CachedInputTokens)
 		}
 	})
+}
+
+func TestAutoModeRequiresAdvertisementAndUsesNativeReview(t *testing.T) {
+	a, log := fixtureAdapter(t)
+	cfg := domain.RunConfig{Model: "gemini-fixture", Permission: "auto"}
+	ctx := t.Context()
+	rt, err := a.Start(ctx, harness.StartOptions{InitialConfig: &cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close(context.Background())
+	s := domain.Session{ID: "test", Config: cfg, Context: domain.LaunchContext{CWD: t.TempDir()}}
+	s.ThreadID, err = rt.Create(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Resume(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	r := rt.(*runtime)
+	mode, _ := selectOption(r.cfg.ConfigOptions, "mode")
+	if mode.CurrentValue != "auto" || r.nativeYOLO || hasMethod(log, "--dangerously-skip-permissions") {
+		t.Fatal("auto was not applied as a native mode")
+	}
+	cfg.Plan = true
+	if r.Validate(cfg) == nil {
+		t.Fatal("auto combined with plan")
+	}
+	cfg.Plan = false
+	older := sessionResponse{ConfigOptions: []configOption{
+		{Category: "model", Type: "select", Options: []choice{{Value: cfg.Model}}},
+		{Category: "mode", Type: "select", Options: []choice{{Value: "default"}}},
+	}}
+	ready := makeReadiness("antigravity", older, domain.HarnessCapabilities{})
+	if ready.State != domain.RuntimeReady || slices.Contains(ready.Permissions, "auto") {
+		t.Fatalf("older catalog: %+v", ready)
+	}
 }

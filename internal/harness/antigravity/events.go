@@ -286,6 +286,7 @@ func (r *runtime) updateTool(tools map[string]domain.Item, turn string, update t
 	}
 	r.updateToolContent(&item, update)
 	tools[update.ToolCallID] = item
+	r.watchChildren(update, item)
 	return r.emit(domain.Event{Type: "item.upsert", Item: &item, ActivityStart: !known})
 }
 
@@ -469,6 +470,7 @@ func (r *runtime) updateLateTool(late lateTool, update toolUpdate) error {
 	r.updateToolContent(&item, update)
 	late.item = domain.Item{ID: item.ID, TurnID: item.TurnID, Status: item.Status, Final: true}
 	r.lateTools[update.ToolCallID] = late
+	r.watchChildren(update, item)
 	return r.emit(domain.Event{Type: "item.upsert", Item: &item})
 }
 

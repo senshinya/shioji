@@ -362,3 +362,31 @@ func TestWorkerQuotaCacheForceSingleFlightAndPushWake(t *testing.T) {
 		t.Fatal("events.watch did not wake on quota push")
 	}
 }
+
+func TestWorkerQuotaSeparatesAntigravityAccounts(t *testing.T) {
+	var calls atomic.Int32
+	adapter := func(id string) quotaTestAdapter {
+		return quotaTestAdapter{id: id, calls: &calls, snapFn: func() (domain.QuotaSnapshot, error) {
+			return domain.QuotaSnapshot{HarnessID: id, Kind: domain.QuotaKindAntigravity, Groups: []domain.QuotaWindowGroup{{Name: id}}}, nil
+		}}
+	}
+	srv, client := startQuotaTestWorker(t, adapter("antigravity"), adapter("work"), adapter("personal"))
+	srv.runtimeMu.Lock()
+	srv.agentProfiles = map[string]domain.AgentProfile{}
+	for _, id := range []string{"work", "personal"} {
+		srv.agentProfiles[id] = domain.AgentProfile{ID: id, HarnessID: domain.QuotaKindAntigravity, Mode: domain.AgentProfileAccount}
+	}
+	srv.runtimeMu.Unlock()
+	for _, id := range []string{"work", "personal", "antigravity", "personal", "work"} {
+		var result protocol.QuotaResult
+		if err := client.Call(t.Context(), "runtime.quota", protocol.QuotaQuery{HarnessID: id}, &result); err != nil {
+			t.Fatal(err)
+		}
+		if s := result.Snapshot; s == nil || s.HarnessID != id || len(s.Groups) != 1 || s.Groups[0].Name != id {
+			t.Fatalf("%s: %+v", id, result)
+		}
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("unexpected profile cache misses: %d", calls.Load())
+	}
+}

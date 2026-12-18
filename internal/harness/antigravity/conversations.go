@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -278,9 +277,13 @@ func (r *runtime) replayConversation(ctx context.Context, candidate domain.Conve
 	if err := snapshotAGYHistory(ctx, filepath.Join(historyDir, filepath.Base(relative)), target); err != nil {
 		return out, err
 	}
-	_, authFileErr := os.Lstat(filepath.Join(r.skillProfile, "antigravity-cli", "acp_token.json"))
+	_, authFileErr := os.Lstat(filepath.Join(r.skillProfile, "antigravity-cli", selectedLogin(r.skillProfile, r.historyEnv)))
 	if authFileErr == nil || systemexec.EnvironmentValue(r.historyEnv, "AGY_ACP_FORCE_FILE_STORAGE") == "1" {
-		if err := copyReplayLogin(r.skillProfile, home); err != nil {
+		name, token, err := readLogin(r.skillProfile, r.historyEnv)
+		if err != nil {
+			return out, err
+		}
+		if err := writeLogin(home, name, token); err != nil {
 			return out, err
 		}
 	}
@@ -356,30 +359,6 @@ func snapshotAGYHistory(ctx context.Context, source, target string) error {
 		return errors.New("Antigravity 会话快照超过上限")
 	}
 	return os.Chmod(target, 0600)
-}
-
-func copyReplayLogin(source, home string) error {
-	root, err := os.OpenRoot(source)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	const relative = "antigravity-cli/acp_token.json"
-	f, err := root.Open(relative)
-	if err != nil {
-		return errors.New("无法读取所属 Antigravity Profile 的登录状态")
-	}
-	defer f.Close()
-	const limit = 1 << 20
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
-		return errors.New("Antigravity Profile 登录状态无效")
-	}
-	token, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || len(token) == 0 || len(token) > limit {
-		return errors.New("无法读取所属 Antigravity Profile 的登录状态")
-	}
-	return os.WriteFile(filepath.Join(home, relative), token, 0600)
 }
 
 var _ harness.ConversationReader = (*runtime)(nil)

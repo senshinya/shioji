@@ -148,8 +148,8 @@ func TestQuotaCatalogTabDisambiguationAndSeverity(t *testing.T) {
 	if len(cat) != 2 {
 		t.Fatalf("expected 2 devices, got %d", len(cat))
 	}
-	if len(cat[0].Profiles) != 2 {
-		t.Fatalf("local should have exactly 2 eligible profiles (codex + system antigravity), got %+v", cat[0].Profiles)
+	if len(cat[0].Profiles) != 3 || cat[0].Profiles[2].Target.ProfileID != "agy-custom" {
+		t.Fatalf("local should include both Antigravity profiles, got %+v", cat[0].Profiles)
 	}
 	if len(cat[1].Profiles) != 2 {
 		t.Fatalf("srv should have 2 eligible profiles, got %+v", cat[1].Profiles)

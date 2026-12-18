@@ -170,7 +170,7 @@ func (l *terminalSignIn) Wait(ctx context.Context) (domain.Readiness, error) {
 	if l.waitErr != nil {
 		return domain.Readiness{}, errors.New("Antigravity 未确认授权")
 	}
-	if l.adapter.profileID != "" && !l.adapter.profileAuthReady() {
+	if l.adapter.profileID != "" && !l.adapter.profileAuthReady(l.cmd.Env) {
 		return domain.Readiness{}, errors.New("Antigravity 未确认此 Profile 的独立凭据")
 	}
 	account := &domain.RuntimeAccount{Mode: "account", Label: "Antigravity", State: "authenticated"}

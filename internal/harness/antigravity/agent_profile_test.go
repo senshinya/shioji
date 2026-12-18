@@ -40,13 +40,10 @@ func TestAntigravityProfileUsesTheSameFileAuthScopeForACPAndSignIn(t *testing.T)
 		}
 	}
 	other := Adapter{profileID: "other", profileDirectory: t.TempDir()}
-	if err := os.MkdirAll(filepath.Dir(a.profileTokenPath()), 0700); err != nil {
+	if err := writeLogin(dir, legacyLogin, []byte("isolated")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(a.profileTokenPath(), []byte("isolated"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if !a.profileAuthReady() || other.profileAuthReady() || other.accountAlreadyBound() {
+	if !a.profileAuthReady(env) || other.profileAuthReady(env) || other.accountAlreadyBound() {
 		t.Fatal("profile credentials crossed accounts")
 	}
 	for _, profile := range []Adapter{other, a, {}} {

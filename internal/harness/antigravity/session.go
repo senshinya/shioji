@@ -148,6 +148,7 @@ type runtime struct {
 	cfg            sessionResponse
 	session        domain.Session
 	active         *logicalTurn
+	children       childMonitor
 	settledTurn    string
 	lateTools      map[string]lateTool
 	lateToolIDs    []string
@@ -168,7 +169,7 @@ func (a Adapter) Start(ctx context.Context, options harness.StartOptions) (harne
 	if err != nil {
 		return nil, err
 	}
-	if a.profileID != "" && !a.profileAuthReady() {
+	if a.profileID != "" && !a.profileAuthReady(env) {
 		return nil, &harness.SetupError{Issue: domain.RuntimeSignInRequired, Message: "请登录此 Profile 的 Google 账号"}
 	}
 	version, err := executableVersion(path)
@@ -539,7 +540,7 @@ func makeReadiness(id string, result sessionResponse, capabilities domain.Harnes
 		switch option.Value {
 		case "plan":
 			ready.Plan = true
-		case "default", "accept-edits":
+		case "default", "accept-edits", "auto":
 			ready.Permissions = append(ready.Permissions, option.Value)
 			ready.PermissionChoices = append(ready.PermissionChoices, domain.OptionChoice{ID: option.Value, Name: option.Name, Description: option.Description})
 		}
@@ -575,6 +576,7 @@ func (r *runtime) Done() <-chan struct{} {
 func (r *runtime) Close(ctx context.Context) error {
 	r.mu.Lock()
 	r.active.stopProbe()
+	r.children.stop()
 	if r.active != nil && r.active.streamTimer != nil {
 		r.active.streamTimer.Stop()
 		r.active.streamTimer = nil
@@ -648,6 +650,7 @@ func (r *runtime) transportLost() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.active.stopProbe()
+	r.children.stop()
 	for key, permission := range r.requests {
 		permission.Request.State = domain.RequestInvalidated
 		permission.Request.Revision++

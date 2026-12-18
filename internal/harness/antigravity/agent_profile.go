@@ -27,23 +27,23 @@ func (a Adapter) WithAgentProfile(id, name, directory string, mode domain.AgentP
 	return Adapter{Executable: a.Executable, profileID: id, profileName: name, profileDirectory: directory}, nil
 }
 
-func (a Adapter) profileTokenPath() string {
-	return filepath.Join(a.profileDirectory, "antigravity-cli", "acp_token.json")
-}
-
 func (a Adapter) accountAlreadyBound() bool {
-	_, err := os.Lstat(a.profileTokenPath())
-	return !errors.Is(err, os.ErrNotExist)
+	for _, name := range []string{legacyLogin, oauthFile, unifiedFile, unifiedMarker} {
+		if _, err := os.Lstat(filepath.Join(a.profileDirectory, "antigravity-cli", name)); !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
 }
 
-func (a Adapter) profileAuthReady() bool {
-	info, err := os.Lstat(a.profileTokenPath())
-	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+func (a Adapter) profileAuthReady(env []string) bool {
+	_, _, err := readLogin(a.profileDirectory, env)
+	return err == nil
 }
 
 // antigravitySharedConfigPaths mirrors t3code's linkAntigravityUserConfig plus
 // hooks/plugins so isolated Antigravity profiles isolate only account credentials
-// (antigravity-cli/acp_token.json) and session state while sharing ~/.gemini
+// and session state while sharing ~/.gemini
 // rules, skills, plugins, hooks, and MCP servers.
 var antigravitySharedConfigPaths = []string{
 	"AGENTS.md",

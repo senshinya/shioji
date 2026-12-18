@@ -204,7 +204,7 @@ func cloneQuotaWindow(w QuotaWindow) QuotaWindow {
 
 // QuotaSupportKind classifies whether a HarnessInfo supports quota querying:
 //   - Codex: subscription account mode only (system or custom account profile; skip API Key mode)
-//   - Antigravity: system default profile only (custom profiles excluded)
+//   - Antigravity: system or managed Google account
 //   - DeepSeek: all DeepSeek profiles (balance only)
 func QuotaSupportKind(h HarnessInfo) string {
 	if h.ID == "" || h.IsCustomProfileProvider() {
@@ -215,9 +215,9 @@ func QuotaSupportKind(h HarnessInfo) string {
 			return ""
 		}
 		switch h.Profile.HarnessID {
-		case QuotaKindCodex:
+		case QuotaKindCodex, QuotaKindAntigravity:
 			if h.Profile.Mode == AgentProfileAccount && (h.Account == nil || h.Account.Mode != "api") {
-				return QuotaKindCodex
+				return h.Profile.HarnessID
 			}
 		case QuotaKindClaude:
 			if h.Profile.Mode == AgentProfileAccount && (h.Account == nil || h.Account.Mode != "api") {
@@ -226,7 +226,6 @@ func QuotaSupportKind(h HarnessInfo) string {
 		case QuotaKindDeepSeek:
 			return QuotaKindDeepSeek
 		}
-		// Antigravity custom profiles and all other custom profiles are excluded.
 		return ""
 	}
 	switch h.ID {
@@ -247,7 +246,7 @@ func QuotaSupportKind(h HarnessInfo) string {
 		}
 		return QuotaKindClaude
 	case QuotaKindAntigravity:
-		if !h.HasSystemProfile() {
+		if !h.HasSystemProfile() || h.Account != nil && h.Account.Mode == "api" {
 			return ""
 		}
 		return QuotaKindAntigravity

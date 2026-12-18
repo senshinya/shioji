@@ -74,9 +74,9 @@ func TestQuotaPanelEmptyPickerAndLocalOnlyNotice(t *testing.T) {
 	if !ui.HasText("配置仅保存在本机，不同步到其他设备") {
 		t.Fatalf("local-only notice missing inside picker: %v", ui.Texts())
 	}
-	// Unsupported profiles (AGY custom & Codex API) must NOT appear in picker.
-	if ui.HasText("AGY Custom") || ui.HasText("Codex API") {
-		t.Fatalf("unsupported profiles leaked into picker: %v", ui.Texts())
+	// A managed Google account is independently selectable alongside the terminal account.
+	if !ui.HasText("AGY Custom") || ui.HasText("Codex API") {
+		t.Fatalf("incorrect quota profile choices: %v", ui.Texts())
 	}
 	// Panel picker height stays capped <= 360.
 	if panel, ok := ui.Find("全局快捷面板"); !ok || panel.H > 360 {
@@ -84,11 +84,11 @@ func TestQuotaPanelEmptyPickerAndLocalOnlyNotice(t *testing.T) {
 	}
 
 	// Selecting a profile persists into local-only QuotaPanel preferences.
-	if err := ui.Click("选择 Codex（Work Mac）"); err != nil {
+	if err := ui.Click("选择 AGY Custom（Work Mac）"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(time.Second)
-	if len(m.QuotaPanel.Targets) != 1 || m.QuotaPanel.Targets[0] != (app.QuotaTarget{ConnectionID: "local", ProfileID: "codex"}) {
+	if len(m.QuotaPanel.Targets) != 1 || m.QuotaPanel.Targets[0] != (app.QuotaTarget{ConnectionID: "local", ProfileID: "agy-custom"}) {
 		t.Fatalf("selection not saved locally: %+v", m.QuotaPanel)
 	}
 }

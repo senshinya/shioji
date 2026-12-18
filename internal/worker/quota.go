@@ -250,7 +250,10 @@ func (s *Server) quotaEligibilityError(id string, adapter harness.Adapter) strin
 		case domain.QuotaKindDeepSeek:
 			return ""
 		case domain.QuotaKindAntigravity:
-			return "Antigravity 仅支持系统默认 Profile 的额度查询"
+			if profile.Mode != domain.AgentProfileAccount {
+				return "Antigravity 仅支持 Google 账号额度查询"
+			}
+			return ""
 		default:
 			return "此 Agent 不支持额度查询"
 		}

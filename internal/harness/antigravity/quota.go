@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -14,27 +16,61 @@ import (
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 	"shioji/internal/managedexec"
+	"shioji/internal/systemexec"
 )
 
-// Quota queries Antigravity usage via `agy --print /usage --output-format json`.
-// Only the system default profile (profileID == "") is supported; custom GEMINI_HOME
-// profiles are explicitly excluded.
+// usage reads HOME/.gemini even if the ACP session has a custom GEMINI_HOME.
+// Never expose the terminal login or let a quota probe refresh the live token.
 func (a Adapter) Quota(ctx context.Context, _ *managedexec.Scope) (domain.QuotaSnapshot, error) {
-	if a.profileID != "" {
-		return domain.QuotaSnapshot{}, &harness.QuotaError{
-			Message:     "Antigravity 仅支持系统默认 Profile 的额度查询",
-			Unsupported: true,
-		}
-	}
+	var empty domain.QuotaSnapshot
 	env, _ := a.environment(ctx)
 	if ctx.Err() != nil {
-		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "Antigravity 额度查询超时"}
+		return empty, &harness.QuotaError{Message: "Antigravity 额度查询超时"}
 	}
 	path, err := a.executable(env)
 	if err != nil {
-		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: err.Error()}
+		return empty, &harness.QuotaError{Message: err.Error()}
 	}
-	cmd := exec.Command(path, "--print", "/usage", "--output-format", "json")
+	dir, err := os.MkdirTemp("", "shioji-agy-usage-")
+	if err != nil {
+		return empty, &harness.QuotaError{Message: "无法创建额度查询临时目录"}
+	}
+	defer os.RemoveAll(dir)
+	var name string
+	var token []byte
+	if a.profileID != "" {
+		name, token, err = readLogin(a.profileDirectory, env)
+		if err != nil {
+			return empty, &harness.QuotaError{Message: "请登录此 Profile 的 Google 账号", AuthUnavailable: true}
+		}
+		home := filepath.Join(dir, ".gemini")
+		if err := writeLogin(home, name, token); err != nil {
+			return empty, &harness.QuotaError{Message: "无法准备独立的额度查询环境"}
+		}
+		env = systemexec.MergeEnvironment([]string{"HOME=" + dir, "USERPROFILE=" + dir, "GEMINI_HOME=" + home}, env)
+	}
+	snap, err := queryUsage(ctx, path, dir, env, "usage", "--json")
+	if a.profileID == "" {
+		var qe *harness.QuotaError
+		if errors.As(err, &qe) && qe.Unsupported {
+			return queryUsage(ctx, path, dir, env, "--print", "/usage", "--output-format", "json")
+		}
+		return snap, err
+	}
+	after, current, readErr := readLogin(a.profileDirectory, env)
+	if readErr != nil || after != name || !bytes.Equal(current, token) {
+		return empty, &harness.QuotaError{Message: "额度查询期间登录状态已变更，请重试"}
+	}
+	if err != nil {
+		return empty, err
+	}
+	snap.HarnessID = a.profileID
+	return snap, nil
+}
+
+func queryUsage(ctx context.Context, path, dir string, env []string, args ...string) (domain.QuotaSnapshot, error) {
+	cmd := exec.Command(path, args...)
+	cmd.Dir = dir
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var stdout, stderr bytes.Buffer
@@ -64,16 +100,12 @@ func (a Adapter) Quota(ctx context.Context, _ *managedexec.Scope) (domain.QuotaS
 		if detail == "" {
 			detail = strings.TrimSpace(stdout.String())
 		}
-		return domain.QuotaSnapshot{}, classifyAntigravityQuotaError(detail, waitErr)
+		return domain.QuotaSnapshot{}, classifyAntigravityQuotaError(detail)
 	}
-	snap, err := parseAntigravityUsageJSON(stdout.Bytes(), time.Now().UTC())
-	if err != nil {
-		return domain.QuotaSnapshot{}, err
-	}
-	return snap, nil
+	return parseAntigravityUsageJSON(stdout.Bytes(), time.Now().UTC())
 }
 
-func classifyAntigravityQuotaError(detail string, fallback error) *harness.QuotaError {
+func classifyAntigravityQuotaError(detail string) *harness.QuotaError {
 	detail = strings.TrimSpace(detail)
 	lower := strings.ToLower(detail)
 	if isAntigravityServiceDisabledError(lower) {
@@ -82,19 +114,14 @@ func classifyAntigravityQuotaError(detail string, fallback error) *harness.Quota
 			AuthUnavailable: true,
 		}
 	}
-	if strings.Contains(lower, "login") || strings.Contains(lower, "auth") || strings.Contains(lower, "unauthorized") || strings.Contains(lower, "credential") {
+	if strings.Contains(lower, "unknown subcommand") || strings.Contains(lower, "unknown command") || strings.Contains(lower, "unknown flag") {
+		return &harness.QuotaError{Message: "当前 agy 不支持独立额度查询，请升级", Unsupported: true}
+	}
+	if strings.Contains(lower, "sign in") || strings.Contains(lower, "login") || strings.Contains(lower, "auth") || strings.Contains(lower, "unauthorized") || strings.Contains(lower, "credential") {
 		return &harness.QuotaError{Message: "Antigravity 尚未登录或授权已失效", AuthUnavailable: true}
 	}
-	if detail == "" && fallback != nil {
-		detail = fallback.Error()
-	}
-	if len(detail) > 160 {
-		detail = detail[:160] + "…"
-	}
-	if detail == "" {
-		return &harness.QuotaError{Message: "Antigravity 额度查询失败"}
-	}
-	return &harness.QuotaError{Message: "Antigravity 额度查询失败：" + detail}
+	// Native diagnostics can contain credentials, file paths or account information.
+	return &harness.QuotaError{Message: "Antigravity 额度查询失败"}
 }
 
 func isAntigravityServiceDisabledError(lower string) bool {
@@ -142,11 +169,11 @@ func parseAntigravityUsageJSON(raw []byte, now time.Time) (domain.QuotaSnapshot,
 	if out.Status != "" && !strings.EqualFold(out.Status, "SUCCESS") {
 		msg := strings.TrimSpace(out.Error)
 		if msg != "" {
-			return domain.QuotaSnapshot{}, classifyAntigravityQuotaError(msg, nil)
+			return domain.QuotaSnapshot{}, classifyAntigravityQuotaError(msg)
 		}
-		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "Antigravity 额度查询返回状态 " + out.Status}
+		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "Antigravity 额度查询失败"}
 	}
-	if out.Command == nil || out.Command.Data == nil {
+	if out.Command == nil || out.Command.Data == nil || out.Command.Name != "" && strings.TrimPrefix(out.Command.Name, "/") != "usage" {
 		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "Antigravity 未返回额度数据"}
 	}
 	snap := domain.QuotaSnapshot{
@@ -189,12 +216,12 @@ func parseAntigravityUsageJSON(raw []byte, now time.Time) (domain.QuotaSnapshot,
 				w.RemainingPercent = &rem
 			}
 			if rt := strings.TrimSpace(b.ResetTime); rt != "" {
-				if parsed, err := time.Parse(time.RFC3339, rt); err == nil {
+				if parsed, err := time.Parse(time.RFC3339, rt); err == nil && parsed.After(time.Unix(0, 0)) {
 					utc := parsed.UTC()
 					w.ResetAt = &utc
 				}
 			}
-			if w.RemainingPercent != nil || w.ResetAt != nil || w.Label != "" {
+			if w.RemainingPercent != nil {
 				windows = append(windows, w)
 			}
 		}
