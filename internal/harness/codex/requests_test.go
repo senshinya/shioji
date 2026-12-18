@@ -240,3 +240,18 @@ func TestApprovalPrefixSummaryPreservesArgumentBoundaries(t *testing.T) {
 		summaries[r.Text] = true
 	}
 }
+
+func TestAlwaysAllowUsesOnlyOfferedSingleUseDecisions(t *testing.T) {
+	for _, test := range []struct{ decisions, want string }{
+		{`["acceptForSession","decline"]`, ""},
+		{`[{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["git"]}},"decline"]`, ""},
+		{`["decline","accept","acceptForSession"]`, "accept"},
+	} {
+		n := NewNormalizer()
+		n.Bind("t", "s", true)
+		r := requestFor(t, n, `{"id":"cmd","method":"item/commandExecution/requestApproval","params":{"threadId":"t","command":"git status","availableDecisions":`+test.decisions+`}}`)
+		if r.AllowOnce != test.want || (r.AlwaysAllowDecision() != "") != (test.want != "") {
+			t.Fatalf("unexpected single-use approval for %s: %+v", test.decisions, r)
+		}
+	}
+}

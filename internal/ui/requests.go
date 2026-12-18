@@ -58,6 +58,9 @@ func (v *View) requestBody(t *n.Theme, r domain.PendingRequest, question int, ex
 			n.Text(r.SecurityWarning).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.Warning)).Selectable()
 		})
 	}
+	if r.AlwaysAllowDecision() != "" {
+		n.Text(conversationui.AlwaysAllowNotice).Style(style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted))
+	}
 	hasContext := r.DecisionReason != "" || r.BlockedPath != "" || (r.Notice != "" && r.Kind != "external") || r.Text != ""
 	if hasContext {
 		n.Column().Key("request-context").Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
@@ -914,7 +917,7 @@ func (v *View) requestActions(t *n.Theme, page requestPage, expandedOptions map[
 		switch r.Kind {
 		case "approval":
 			feedbackOf := func() string { return strings.TrimSpace(v.Model.Answers[requestKey(r, "feedback")]) }
-			choices := r.Choices
+			choices := conversationui.ApprovalChoices(r)
 			if len(choices) == 0 && r.Notice == "" {
 				choices = []domain.RequestChoice{{ID: "accept", Label: "允许这一次"}, {ID: "decline", Label: "拒绝"}}
 			}
@@ -963,6 +966,9 @@ func (v *View) requestActions(t *n.Theme, page requestPage, expandedOptions map[
 			noSelection := func() bool { return len(selectedOf()) == 0 }
 			action("允许本轮", "turn", true, answersFn, noSelection)
 			action("允许本会话", "session", false, answersFn, noSelection)
+			if id := r.AlwaysAllowDecision(); id != "" {
+				action("始终允许", id, false, answersFn, noSelection)
+			}
 			action("拒绝", "decline", false, nil, nil)
 		case "form":
 			answersFn := func() map[string][]string {

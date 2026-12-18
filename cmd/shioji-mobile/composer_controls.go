@@ -120,7 +120,15 @@ func (a *mobileApp) runControls(parent *mygo.Window, editor *mobileDraftEditor, 
 		detail = composerEffortName(effort)
 	}
 
-	composerPermissionControl(ready.PermissionChoices, config, right, m.PermissionChangePending(target.session), func(permission string) {
+	var revoke func()
+	if job, enabled := m.DisableAutoApprovalJob(target.session); enabled {
+		revoke = func() {
+			if current() && a.controller != nil {
+				a.controller.Do(job)
+			}
+		}
+	}
+	composerPermissionControl(ready.PermissionChoices, config, right, m.PermissionChangePending(target.session), revoke, func(permission string) {
 		if current() {
 			m.SelectPermission(target.key, ready, config, permission, func(job app.Job) bool {
 				return a.controller != nil && a.controller.Do(job)
@@ -314,13 +322,16 @@ func composerEffortName(effort string) string {
 	}
 }
 
-func composerPermissionControl(choices []domain.OptionChoice, config domain.RunConfig, right, changing bool, choose func(string)) {
+func composerPermissionControl(choices []domain.OptionChoice, config domain.RunConfig, right, changing bool, revoke func(), choose func(string)) {
 	name := "权限"
 	for _, choice := range choices {
 		if config.Permission == choice.ID {
 			name = choice.Name
 			break
 		}
+	}
+	if revoke != nil {
+		name = "始终允许"
 	}
 	title := "权限"
 	if right {
@@ -335,12 +346,37 @@ func composerPermissionControl(choices []domain.OptionChoice, config domain.RunC
 		}
 		oneLine(name, captionTextSize, mobilePalette.secondary).Style(s.MinWidth(0), s.Shrink(1)).PassThrough(true)
 	})
-	control.Value(name).KeepFocus().Menu(func(menu *ui.Menu) {
+	control.Value(name).KeepFocus().Disabled(len(choices) == 0 && revoke == nil || changing)
+	if revoke != nil {
+		open := ui.NewSignal(false)
+		control.OnClick(func() { open.Set(!open.Peek()) })
+		ui.Popover(control, open, func(panel ui.Element) {
+			panel.Style(s.Width(264), s.MaxWidth(s.Percent(100)), s.Padding(6), s.Gap(6), s.Background(mobilePalette.canvas))
+			if len(choices) > 0 {
+				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(264)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill)).Children(func() {
+						for _, choice := range choices {
+							mobileChoiceRowKind(choice.Name, choice.Description, func() bool { return config.Permission == choice.ID }, false, func() {
+								open.Set(false)
+								choose(choice.ID)
+							}).KeepFocus()
+						}
+					})
+				})
+			}
+			secondaryAction("恢复逐次询问", func() {
+				open.Set(false)
+				revoke()
+			}).Style(s.Width(s.Fill), s.Radius(8)).KeepFocus()
+		}, ui.Placement{Side: ui.SideTop, Align: s.Start})
+		return
+	}
+	control.Menu(func(menu *ui.Menu) {
 		for _, choice := range choices {
 			choice := choice
 			menu.Item(choice.Name).Subtitle(choice.Description).Checked(config.Permission == choice.ID).OnClick(func() {
 				choose(choice.ID)
 			})
 		}
-	}).Disabled(len(choices) == 0 || changing)
+	})
 }

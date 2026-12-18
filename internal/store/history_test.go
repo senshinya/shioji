@@ -102,6 +102,9 @@ func TestForkCopiesOnlySelectedPrefixAndKeepsSource(t *testing.T) {
 	s.Apply(op.SessionID, domain.Event{Type: "session", Session: &d.Session})
 	child := domain.WorkActivity{ID: "child", Reference: "child-ref", OriginRef: "thread", Kind: "agent", TurnID: "t1", State: "completed", CanContinue: true}
 	s.Apply(op.SessionID, domain.Event{Type: "work.upsert", Work: &child})
+	if _, _, err := s.EnableAutoApproval(d.Session, "first"); err != nil {
+		t.Fatal(err)
+	}
 	d, _ = s.Session(op.SessionID, 0, 100)
 	in := domain.HistoryChange{OperationID: "fork", SessionID: op.SessionID, Revision: d.Session.Revision, TurnID: "t1"}
 	fork, err := s.PrepareHistory(in)
@@ -119,6 +122,9 @@ func TestForkCopiesOnlySelectedPrefixAndKeepsSource(t *testing.T) {
 	copied, err := s.Session(got.Session.ID, 0, 100)
 	if err != nil || copied.Session.ID == op.SessionID || len(copied.Items) != 1 || copied.Session.ForkedFrom != op.SessionID || len(copied.Queue.Items) > 0 {
 		t.Fatal(copied, err)
+	}
+	if d.Session.AutoApprovalID == "" || copied.Session.AutoApprovalID != "" {
+		t.Fatal("fork inherited automatic approval")
 	}
 	if len(copied.Works) != 1 || copied.Works[0].CanContinue {
 		t.Fatal("fork inherited live child input capability", copied.Works)

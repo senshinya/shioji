@@ -721,6 +721,9 @@ func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64
 				return none, err
 			}
 		}
+		if session.Config.Permission != in.Config.Permission || switchPlan != nil {
+			session.AutoApprovalID = ""
+		}
 		session.Config = in.Config
 		session.Recovery = nil
 		session.Status = "starting"
@@ -1059,6 +1062,7 @@ func (s *Store) applyWithDelegation(sid string, e domain.Event, settled *domain.
 		archivedAt := session.ArchivedAt
 		lineage := session.Lineage
 		backgroundCompact := session.BackgroundCompact
+		autoApproval := session.AutoApprovalID
 		orchestrationEnabled := session.OrchestrationEnabled
 		goal := session.Goal
 		if session.ThreadID != e.Session.ThreadID {
@@ -1073,6 +1077,7 @@ func (s *Store) applyWithDelegation(sid string, e domain.Event, settled *domain.
 		session = *e.Session
 		session.Lineage = lineage
 		session.BackgroundCompact = backgroundCompact
+		session.AutoApprovalID = autoApproval
 		session.OrchestrationEnabled = orchestrationEnabled
 		session.Completion = completion
 		session.Goal = goal
@@ -1178,7 +1183,9 @@ func (s *Store) applyWithDelegation(sid string, e domain.Event, settled *domain.
 		if e.Request == nil {
 			return e, errors.New("missing request")
 		}
-		if err = validateRequest(tx, session, *e.Request); err != nil {
+		request := *e.Request
+		e.Request = &request
+		if err = validateRequest(tx, session, &e); err != nil {
 			return e, err
 		}
 		e.Request.SessionID = sid
@@ -1186,7 +1193,7 @@ func (s *Store) applyWithDelegation(sid string, e domain.Event, settled *domain.
 			return e, err
 		}
 		anchor := domain.Item{WorkID: e.Request.WorkID, ID: "request:" + e.Request.ID, TurnID: e.Request.TurnID, Kind: "request", Text: e.Request.Title, Status: string(e.Request.State), Final: e.Request.State != "pending"}
-		if e.Type == "request.resolve" && e.AutomaticallyApproved && e.Request.Kind == "approval" && e.Request.State == domain.RequestResolved {
+		if e.Type == "request.resolve" && e.AutomaticallyApproved && (e.Request.Kind == "approval" || e.Request.Kind == "permissions") && e.Request.State == domain.RequestResolved {
 			anchor.Presentation = domain.AutomaticApprovalPresentation
 		}
 		if err = putItem(tx, sid, &anchor); err != nil {

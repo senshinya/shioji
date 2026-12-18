@@ -117,7 +117,7 @@ func (m *Model) AggregatedPendingRequests(parentSessionID string) []AggregatedPe
 	seen := map[string]bool{}
 	add := func(entry AggregatedPendingRequest) {
 		k := entry.TargetDeviceID + ":" + entry.Request.ID
-		if seen[k] {
+		if entry.Request.AutoApproving || seen[k] {
 			return
 		}
 		seen[k] = true

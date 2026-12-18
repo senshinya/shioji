@@ -939,6 +939,17 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return nil, err
 		}
 		return s.store.ReadCompletion(in.SessionID, in.CompletionID)
+	case "session.autoApproval.disable":
+		in, err := decode[protocol.DisableAutoApprovalInput](body)
+		if err != nil {
+			return nil, err
+		}
+		s.dispatchMu.Lock()
+		defer s.dispatchMu.Unlock()
+		if err = s.updateAdmission(); err != nil {
+			return nil, err
+		}
+		return nil, s.store.DisableAutoApproval(in)
 	case "session.permission":
 		in, err := decode[protocol.SessionPermissionInput](body)
 		if err != nil {
@@ -2103,7 +2114,10 @@ func (s *Server) onEvent(e domain.Event) error {
 			return err
 		}
 	}
-	_, settled, err := s.store.ApplyRuntimeEvent(e.SessionID, e)
+	committed, settled, err := s.store.ApplyRuntimeEvent(e.SessionID, e)
+	if err == nil && e.Type == "request.open" && e.Request.State == domain.RequestPending && committed.Request.AutoApproving {
+		go s.autoApproveRequest(e.SessionID, committed.Session.AutoApprovalID, *committed.Request)
+	}
 	if err == nil && settled.ID != "" {
 		s.enqueueDelegationReport(settled, settled.State, "", settled.Latest)
 	}

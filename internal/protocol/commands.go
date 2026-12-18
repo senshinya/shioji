@@ -33,6 +33,11 @@ type SessionChangeInput struct {
 	Title         string `json:"title,omitempty"`
 	Archived      bool   `json:"archived"`
 }
+type DisableAutoApprovalInput struct {
+	SessionID string `json:"sessionId"`
+	ThreadID  string `json:"threadId"`
+	GrantID   string `json:"grantId"`
+}
 type SessionPermissionInput struct {
 	SessionID  string `json:"sessionId"`
 	ThreadID   string `json:"threadId,omitempty"`

@@ -427,7 +427,7 @@ func (v *View) pending(t *n.Theme, detail domain.SessionDetail) {
 			v.pruneRequestActions(d)
 			var pages []requestPage
 			for _, r := range d.Requests {
-				if !r.State.AwaitingResolution() {
+				if r.AutoApproving || !r.State.AwaitingResolution() {
 					continue
 				}
 				if len(r.Questions) == 0 {

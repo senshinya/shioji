@@ -1457,6 +1457,7 @@ func (v *View) transcriptFingerprint(sid string, d *domain.SessionDetail) transc
 		writeInt(h, len(d.Requests))
 		for i := range d.Requests {
 			r := &d.Requests[i]
+			writeBool(h, r.AutoApproving)
 			writeStr(h, r.ID)
 			writeStr(h, string(r.State))
 			writeInt64(h, r.Revision)
@@ -1726,6 +1727,7 @@ func (v *View) hashComposer() uint64 {
 						writeStr(h, s.Goal.Objective)
 						writeInt64(h, s.Goal.ElapsedSeconds)
 					}
+					writeStr(h, s.AutoApprovalID)
 					writeBool(h, s.BackgroundCompact)
 					writeBool(h, s.ContextUsage != nil)
 					if s.ContextUsage != nil {
@@ -2544,6 +2546,7 @@ func (v *View) hashRequests() uint64 {
 	if m := v.Model; m != nil {
 		writeInt(h, len(m.Snapshot.PendingRequests))
 		for _, r := range m.Snapshot.PendingRequests {
+			writeBool(h, r.AutoApproving)
 			writeStr(h, r.ID)
 			writeStr(h, r.SessionID)
 			writeStr(h, string(r.State))

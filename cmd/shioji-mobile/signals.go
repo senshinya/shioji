@@ -869,6 +869,7 @@ func (a *mobileApp) hashMobileTranscriptStructure(sid string, d *domain.SessionD
 	mWriteInt(h, len(d.Requests))
 	for i := range d.Requests {
 		r := &d.Requests[i]
+		mWriteBool(h, r.AutoApproving)
 		mWriteStr(h, r.ID)
 		mWriteStr(h, string(r.State))
 		mWriteInt64(h, r.Revision)
@@ -1366,6 +1367,7 @@ func hashMobileComposerDevice(h hash.Hash64, dev *mobileApp) {
 				mWriteStr(h, string(sess.Status))
 				mWriteBool(h, sess.Archived)
 				mWriteBool(h, sess.ContextChanged)
+				mWriteStr(h, sess.AutoApprovalID)
 				mWriteStr(h, sess.HarnessID)
 				break
 			}
@@ -1454,6 +1456,7 @@ func (a *mobileApp) hashMobileRequests(focus *mobileApp) uint64 {
 		if d, ok := m.Details[m.SessionID]; ok {
 			mWriteInt(h, len(d.Requests))
 			for _, r := range d.Requests {
+				mWriteBool(h, r.AutoApproving)
 				mWriteStr(h, r.ID)
 				mWriteStr(h, string(r.State))
 				mWriteInt64(h, r.Revision)

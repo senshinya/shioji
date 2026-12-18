@@ -59,7 +59,7 @@ func TestSwitchToYOLOConvertsOpenApprovalToOneTool(t *testing.T) {
 	r, writes, events := callbackRuntime()
 	r.active = &logicalTurn{turn: domain.Turn{ID: "turn"}, prompts: []*nativePrompt{{}}, primary: make(chan error, 1), tools: map[string]domain.Item{}}
 	sendCallback(t, r, "session/request_permission", yoloApproval, "open")
-	if len(*events) != 1 || (*events)[0].Type != "request.open" {
+	if len(*events) != 1 || (*events)[0].Type != "request.open" || (*events)[0].Request.AllowOnce != "once" {
 		t.Fatalf("expected a pending manual approval: %+v", *events)
 	}
 	accepted := false

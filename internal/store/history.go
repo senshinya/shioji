@@ -140,6 +140,7 @@ func (s *Store) PrepareHistory(in domain.HistoryChange) (domain.HistoryOperation
 		// imported record owns the external-source deduplication anchor.
 		target.Origin = nil
 		target.ID = domain.NewID()
+		target.AutoApprovalID = ""
 		target.ForkedFrom = source.ID
 		target.ForkedTurn = turn
 		target.ForkActivityAt = nil
@@ -306,6 +307,9 @@ func (s *Store) commitHistory(id string, portable bool, replacement string) (dom
 		target.Status = "starting"
 		target.Error = ""
 		target.Recovery = nil
+		if target.Config.Permission != op.Input.Config.Permission {
+			target.AutoApprovalID = ""
+		}
 		target.Config = op.Input.Config
 		target.Revision++
 		if _, err = tx.Exec(`DELETE FROM items WHERE session_id=? AND json_extract(body,'$.kind')!='queued' AND COALESCE(json_extract(body,'$.turnId'),'') NOT IN(SELECT id FROM turns WHERE session_id=? AND json_extract(body,'$.order')<=?)`, source.ID, source.ID, op.KeepOrder); err != nil {

@@ -2,8 +2,11 @@ package worker
 
 import (
 	"context"
-	"shioji/internal/harness"
+	"errors"
 	"time"
+
+	"shioji/internal/domain"
+	"shioji/internal/harness"
 )
 
 type nativeRuntimeResult struct {
@@ -58,6 +61,19 @@ func (s *Server) capturedRuntimeCurrent(id string, r harness.Runtime, source str
 	return err == nil && session.ThreadID == source && r.Observes(session)
 }
 func (s *Server) respondRequest(in AnswerInput) error {
+	return s.deliverAnswer(in, "")
+}
+
+func (s *Server) autoApproveRequest(id, grant string, request domain.PendingRequest) {
+	in := AnswerInput{SessionID: id, Answer: domain.Answer{RequestID: request.ID, Revision: request.Revision}}
+	if err := s.deliverAnswer(in, grant); err != nil && request.AutoApproving {
+		// Restore the prompt on failure. The runtime still fences uncertain
+		// delivery and duplicate responses by its native token and revision.
+		_ = s.store.RestoreAutoApprovalPrompt(id, request.ID, request.Revision, harness.IsUncertain(err))
+	}
+}
+
+func (s *Server) deliverAnswer(in AnswerInput, grant string) error {
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
 	if err := s.updateAdmission(); err != nil {
@@ -67,9 +83,25 @@ func (s *Server) respondRequest(in AnswerInput) error {
 	if r == nil || r.Readiness().State != "ready" {
 		return workNotSent(harness.Unsupported("request-response"))
 	}
-	session, err := s.store.ValidateAnswer(in.SessionID, in.Answer)
+	session, request, err := s.store.ValidateAnswer(in.SessionID, in.Answer, grant != "")
 	if err != nil {
 		return err
+	}
+	always := request.AlwaysAllowDecision()
+	enable := always != "" && in.Answer.Decision == always
+	if grant != "" || enable {
+		if always == "" || session.Archived || (grant != "" && session.AutoApprovalID != grant) {
+			return errors.New("本会话的自动审批权限已变化")
+		}
+		once := request.AllowOnceAnswer()
+		once.Feedback = in.Answer.Feedback
+		if enable && request.Kind == "permissions" {
+			if len(in.Answer.Answers["permissions"]) == 0 {
+				return errors.New("请选择本次允许的权限")
+			}
+			once.Answers = in.Answer.Answers
+		}
+		in.Answer = once
 	}
 	if !r.Observes(session) {
 		return workNotSent(errRuntimeRetired)
@@ -80,5 +112,19 @@ func (s *Server) respondRequest(in AnswerInput) error {
 	if !s.capturedRuntimeCurrent(in.SessionID, r, session.ThreadID) {
 		return &harness.DeliveryError{Uncertain: true, Message: "请求的原运行环境已退休，回答结果尚未确认"}
 	}
-	return err
+	if err != nil || !enable || session.AutoApprovalID != "" {
+		return err
+	}
+	// Grant only after the native one-time reply was accepted. A parallel
+	// prompt can arrive while the dispatch lock is released.
+	grant, pending, err := s.store.EnableAutoApproval(session, request.ID)
+	if err != nil {
+		return errors.New("本次审批已提交，未开启始终允许：" + err.Error())
+	}
+	for _, p := range pending {
+		if p.AlwaysAllowDecision() != "" {
+			go s.autoApproveRequest(session.ID, grant, p)
+		}
+	}
+	return nil
 }

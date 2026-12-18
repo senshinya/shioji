@@ -63,6 +63,7 @@ type Session struct {
 	ArchivedAt           *time.Time          `json:"archivedAt,omitempty"`
 	Completion     *ReplyCompletion    `json:"completion,omitempty"`
 	Origin         *ConversationOrigin `json:"origin,omitempty"`
+	AutoApprovalID string              `json:"autoApprovalId,omitempty"`
 	BackgroundCompact bool             `json:"backgroundCompact,omitempty"`
 	ContextAction  *ContextAction      `json:"contextAction,omitempty"`
 	ContextUsage   *ContextUsage       `json:"contextUsage,omitempty"`
@@ -307,6 +308,8 @@ type PermissionSuggestion struct {
 	Scope string `json:"scope,omitempty"` // session, rule, network, policy
 }
 type PendingRequest struct {
+	AllowOnce       string                 `json:"allowOnce,omitempty"` // Adapter-offered single-use decision.
+	AutoApproving   bool                   `json:"autoApproving,omitempty"`
 	WorkID          string                 `json:"workId,omitempty"` // empty for a session-level request
 	Choices         []RequestChoice        `json:"choices,omitempty"`
 	Fields          []FormField            `json:"fields,omitempty"`

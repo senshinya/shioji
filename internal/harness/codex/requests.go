@@ -109,6 +109,9 @@ func makeRequest(method string, raw json.RawMessage, p wire.Params) (*pending, e
 			if label != "" {
 				r.Choices = append(r.Choices, domain.RequestChoice{ID: id, Label: label, Restriction: restriction})
 				entry.decisions[id] = d
+				if id == "accept" {
+					r.AllowOnce = id
+				}
 			}
 		}
 		r.Text = bounded(r.Text)
@@ -118,6 +121,7 @@ func makeRequest(method string, raw json.RawMessage, p wire.Params) (*pending, e
 		json.Unmarshal(raw, &params)
 		entry.permissions = params.Permissions
 		r.Choices = permissionChoices(params.Permissions)
+		r.AllowOnce = "turn"
 	case "mcpServer/elicitation/request":
 		var params struct {
 			Mode, Message, Description, Title, ServerName, URL string

@@ -64,10 +64,10 @@ func (r *runtime) ChangePermission(ctx context.Context, s domain.Session, permis
 // Keep the native tool ID as the one source for later execution and output
 // updates. Some ACP peers ask for permission before publishing a tool call.
 func (r *runtime) autoApprove(ctx context.Context, key string, p nativeRequest, turn *logicalTurn) error {
-	if err := r.reply(ctx, p.WireID, permissionOutcome(p.AllowOnce), nil); err != nil {
+	if err := r.reply(ctx, p.WireID, permissionOutcome(p.Request.AllowOnce), nil); err != nil {
 		return err
 	}
-	if p.AllowOnce != "" && turn != nil && !turn.interrupted && turn.turn.ID == p.Request.TurnID && p.ToolCall.ToolCallID != "" {
+	if p.Request.AllowOnce != "" && turn != nil && !turn.interrupted && turn.turn.ID == p.Request.TurnID && p.ToolCall.ToolCallID != "" {
 		if _, known := turn.tools[p.ToolCall.ToolCallID]; !known {
 			if err := r.finishStream(turn); err != nil {
 				return err
@@ -83,7 +83,7 @@ func (r *runtime) autoApprove(ctx context.Context, key string, p nativeRequest, 
 		}
 	}
 	if key != "" {
-		return r.closeRequest(key, p, p.AllowOnce == "", p.AllowOnce != "")
+		return r.closeRequest(key, p, p.Request.AllowOnce == "", p.Request.AllowOnce != "")
 	}
 	return nil
 }

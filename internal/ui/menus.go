@@ -99,6 +99,10 @@ func (v *View) choiceMenu(t *n.Theme, key string, trigger n.Element, choices []m
 // choiceMenuDyn evaluates choices each time the popup opens so menus always show
 // current options without rebuilding their enclosing view.
 func (v *View) choiceMenuDyn(t *n.Theme, key string, trigger n.Element, choices func() []menuChoice) {
+	v.choiceMenuWithFooter(t, key, trigger, choices, nil)
+}
+
+func (v *View) choiceMenuWithFooter(t *n.Theme, key string, trigger n.Element, choices func() []menuChoice, footer func(dismiss func())) {
 	c := n.Current()
 	open := v.menuOpenSignal(key)
 	n.Watch(open.Get, func(on, _ bool) {
@@ -113,8 +117,12 @@ func (v *View) choiceMenuDyn(t *n.Theme, key string, trigger n.Element, choices 
 	popover(trigger, open, func(panel n.Element) {
 		size := c.Size()
 		items := choices()
-		compactMenuSurface(panel, t).Key(key).Role(n.RoleMenu).Style(s.Width(compactChoiceWidth)).Children(func() {
-			n.ScrollView().Style(
+		dismiss := func() {
+			open.Set(false)
+			trigger.Focus()
+		}
+		compactMenuSurface(panel, t).Key(key).Style(s.Width(compactChoiceWidth)).Children(func() {
+			n.ScrollView().Role(n.RoleMenu).Style(
 				s.Width(s.Fill),
 				s.MaxHeight(func() s.Length { return s.Px(min(360, max(0, size.Get().Height-32))) }),
 			).Label("菜单选项").Children(func() {
@@ -147,12 +155,14 @@ func (v *View) choiceMenuDyn(t *n.Theme, key string, trigger n.Element, choices 
 							if ch.choose != nil {
 								ch.choose()
 							}
-							open.Set(false)
-							trigger.Focus()
+							dismiss()
 						})
 					}
 				})
 			})
+			if footer != nil {
+				footer(dismiss)
+			}
 		})
 	})
 }

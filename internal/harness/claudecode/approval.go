@@ -74,6 +74,7 @@ func (r *runtime) openApproval(turn *activeTurn, in frame) error {
 		if !ok {
 			return r.reply(p.native, false, nil)
 		}
+		p.request.AllowOnce = "accept"
 		p.request.Text = r.redact(text)
 		if in.DecisionReason != "" {
 			p.request.DecisionReason = boundedText(r.redact(in.DecisionReason), 1024)

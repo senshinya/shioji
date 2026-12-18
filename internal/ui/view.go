@@ -2184,10 +2184,13 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 					permission := control().Disabled(waiting).Style(style.Height(28), style.Padding(0, 6, 0, 6), style.Radius(6)).Label("权限").Children(func() {
 						inlineIconTextDyn(shieldIcon, func() string {
 							sig.composerRev.Get()
+							if _, enabled := m.DisableAutoApprovalJob(m.SessionID); enabled {
+								return "始终允许"
+							}
 							return m.PermissionName(m.Config().Permission)
 						}, n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 400}, 13, 6, style.Palette.TextMuted)
 					})
-					v.choiceMenuDyn(t, "permission:"+key, permission, func() []menuChoice {
+					v.choiceMenuWithFooter(t, "permission:"+key, permission, func() []menuChoice {
 						curCfg := m.Config()
 						choices := []menuChoice{}
 						for _, id := range m.RunReadiness().Permissions {
@@ -2205,6 +2208,20 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 							})
 						}
 						return choices
+					}, func(dismiss func()) {
+						job, enabled := m.DisableAutoApprovalJob(m.SessionID)
+						if !enabled {
+							return
+						}
+						n.Column().Style(style.Width(style.Fill), style.Padding(3, 4, 4), style.Gap(6)).Children(func() {
+							processingPanelDivider(t)
+							controlFeedback(n.Button("恢复逐次询问").Style(style.Radius(5)), 5).
+								Style(style.Width(style.Fill), style.Height(compactMenuRowHeight), style.FontSize(compactMenuFontSize)).
+								OnClick(func() {
+									v.do(job)
+									dismiss()
+								})
+						})
 					})
 
 					n.Spacer().Style(style.Grow(1))
@@ -4534,7 +4551,7 @@ func count(value *int64) string {
 func (v *View) pendingCount(session string) int {
 	count := 0
 	for _, r := range v.Model.Details[session].Requests {
-		if r.State.AwaitingResolution() {
+		if !r.AutoApproving && r.State.AwaitingResolution() {
 			count++
 		}
 	}

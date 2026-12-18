@@ -82,7 +82,8 @@ const Major = 2
 // runtime.profile.delete, and disabling silent background system Profile auto-addition).
 // Minor 76 adds scoped HTML preview resources and bounded file streams.
 // Minor 77 adds opt-in background context compaction per session.
-const Minor = 77
+// Minor 78 adds revocable session-wide approval of permission requests.
+const Minor = 78
 
 const CatalogMinor = 53
 const SubmissionReceiptMinor = 55

@@ -78,3 +78,19 @@ func (m *Model) SelectPermission(key string, ready domain.Readiness, config doma
 	}
 	m.SetConfig(key, config)
 }
+
+// Capture the grant shown when opening the menu, so a stale menu cannot
+// revoke a newer grant or affect a different session.
+func (m *Model) DisableAutoApprovalJob(id string) (Job, bool) {
+	s, ok := m.sessionByID(id)
+	if !ok || s.AutoApprovalID == "" {
+		return Job{}, false
+	}
+	return Job{Method: "session.autoApproval.disable", ConnectionID: m.WorkspaceConnection(s.WorkspaceID),
+		Input: protocol.DisableAutoApprovalInput{SessionID: id, ThreadID: s.ThreadID, GrantID: s.AutoApprovalID},
+		Apply: func(model *Model, _ json.RawMessage, err error) {
+			if err != nil {
+				model.Error = "未能关闭始终允许：" + err.Error()
+			}
+		}}, true
+}

@@ -933,3 +933,59 @@ func TestKeepAwakeIgnoresLateFailureAfterMatchingDeviceState(t *testing.T) {
 		t.Fatal("late command failure reset the confirmed control")
 	}
 }
+
+func TestAlwaysAllowButtonUsesCurrentSessionRequest(t *testing.T) {
+	v := requestMotionModel()
+	v.Controller = app.NewController("")
+	d := v.Model.Details["s"]
+	r := domain.PendingRequest{ID: "approval", SessionID: "s", Kind: "approval", Title: "需要授权", State: "pending", Revision: 4, AllowOnce: "opaque",
+		Choices: []domain.RequestChoice{{ID: "opaque", Label: "允许这一次"}, {ID: "no", Label: "拒绝", Restriction: true}}}
+	d.Requests = []domain.PendingRequest{r}
+	v.Model.Details["s"] = d
+	ui := n.NewTester(v.View, 1440, 900)
+	ui.Advance(time.Second)
+	if !ui.HasText("允许这一次") || !ui.HasText("拒绝") {
+		t.Fatal("ordinary approval controls disappeared")
+	}
+	feedbackClick(t, ui, "始终允许")
+	job := feedbackJob(t, v, "request.respond")
+	in := job.Input.(protocol.AnswerInput)
+	if in.SessionID != "s" || in.Answer.RequestID != r.ID || in.Answer.Revision != 4 || in.Answer.Decision != r.AlwaysAllowDecision() {
+		t.Fatalf("wrong session grant %+v", in)
+	}
+	ui.Advance(150 * time.Millisecond)
+	if !ui.HasText("正在提交") {
+		t.Fatal("missing pending feedback")
+	}
+}
+
+func TestAlwaysAllowCanBeDisabledFromPermissionMenu(t *testing.T) {
+	m := layoutModel()
+	v := New(m, app.NewController(""), "")
+	ui := n.NewTester(v.View, 1440, 900)
+	ui.Advance(time.Second)
+	m.Snapshot.Sessions[0].AutoApprovalID = "grant"
+	v.Sync()
+	ui.Advance(time.Second)
+	if !ui.HasText("始终允许") {
+		t.Fatal("composer did not reflect the active grant")
+	}
+	feedbackClick(t, ui, "权限")
+	ui.Advance(time.Second)
+	if _, ok := ui.AccessByRole(n.RoleButton, "恢复逐次询问"); !ok {
+		t.Fatal("restore must be a separate button")
+	}
+	if _, ok := ui.AccessByRole(n.RoleMenuItemRadio, "恢复逐次询问"); ok {
+		t.Fatal("restore is not a permission mode")
+	}
+	mode, ok := ui.Find("仅查看")
+	button, found := ui.Find("恢复逐次询问")
+	if !ok || !found || button.Y < mode.Y+mode.H {
+		t.Fatalf("expected a button below the modes: %+v %+v", mode, button)
+	}
+	feedbackClick(t, ui, "恢复逐次询问")
+	job := feedbackJob(t, v, "session.autoApproval.disable")
+	if in := job.Input.(protocol.DisableAutoApprovalInput); in.SessionID != "s" || in.GrantID != "grant" {
+		t.Fatalf("wrong grant: %+v", in)
+	}
+}

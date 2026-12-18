@@ -40,6 +40,7 @@ func (s *Store) SetSessionPermission(id, thread, previous, permission string, le
 	if session.Archived || workspace.Archived || session.ExecutionGuard != "" || session.Status == domain.ExecutionUnknown {
 		return errors.New("当前会话无法更改权限")
 	}
+	session.AutoApprovalID = ""
 	session.Config.Permission = permission
 	if leavePlan {
 		session.Config.Plan = false

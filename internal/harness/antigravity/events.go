@@ -520,7 +520,6 @@ func patch(before, after string) string {
 type nativeRequest struct {
 	WireID          json.RawMessage
 	Request         domain.PendingRequest
-	AllowOnce       string
 	ToolCall        toolUpdate
 	PairedQuestions bool
 }
@@ -579,18 +578,23 @@ func (r *runtime) receivePermission(msg packet) error {
 			}
 		}
 	}
-	var allowOnce string
 	for _, option := range payload.Options {
 		if option.OptionID == "" || option.Name == "" {
 			continue
 		}
-		if allowOnce == "" && option.Kind == "allow_once" {
-			allowOnce = option.OptionID
+		if request.AllowOnce == "" && option.Kind == "allow_once" {
+			request.AllowOnce = option.OptionID
 		}
-		request.Choices = append(request.Choices, domain.RequestChoice{ID: option.OptionID, Label: clip(option.Name, 256), Restriction: strings.HasPrefix(option.Kind, "reject")})
+		name := option.Name
+		if option.Kind == "allow_once" && name == "Allow" {
+			name = "允许这一次"
+		} else if option.Kind == "reject_once" && name == "Deny" {
+			name = "拒绝"
+		}
+		request.Choices = append(request.Choices, domain.RequestChoice{ID: option.OptionID, Label: clip(name, 256), Restriction: strings.HasPrefix(option.Kind, "reject")})
 	}
-	pending := nativeRequest{WireID: msg.ID, Request: request, AllowOnce: allowOnce, ToolCall: payload.ToolCall}
-	if r.session.Config.Permission == yoloPermission || (request.WorkID == "" && (r.historyServer != nil && isHistoryPermission(payload.ToolCall) || r.orchServer != nil && isOrchestrationPermission(payload.ToolCall)) && allowOnce != "") {
+	pending := nativeRequest{WireID: msg.ID, Request: request, ToolCall: payload.ToolCall}
+	if r.session.Config.Permission == yoloPermission || (request.WorkID == "" && (r.historyServer != nil && isHistoryPermission(payload.ToolCall) || r.orchServer != nil && isOrchestrationPermission(payload.ToolCall)) && request.AllowOnce != "") {
 		if turn != nil {
 			r.confirm(turn, nil)
 		}

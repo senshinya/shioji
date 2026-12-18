@@ -47,7 +47,7 @@ func (v *View) pendingWorkRequest(w domain.WorkActivity) *domain.PendingRequest 
 		return nil
 	}
 	for _, r := range v.Model.Details[v.Model.SessionID].Requests {
-		if r.WorkID == w.ID && r.State.AwaitingResolution() {
+		if !r.AutoApproving && r.WorkID == w.ID && r.State.AwaitingResolution() {
 			return &r
 		}
 	}

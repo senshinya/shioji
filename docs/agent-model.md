@@ -323,6 +323,8 @@ draft key 是 `(SessionID, RequestKey, QuestionID)`，不是当前页面索引�
 
 审批 decision 与 grant lifetime 分开；`允许本轮`／`允许本会话` 分别决定 scope，不能作为权限复选项。响应只含所选且确实请求过的权限；修改 Permission picker 不回答任何现有审批。
 
+协议 78 起，适配器通过 `AllowOnce` 标识当前请求可用的单次授权选项。选择「始终允许」时，所属 worker 先按本次选择提交审批，成功后只在当前 Shioji 会话保存授权，自动处理其余待批和后续的权限请求。每次使用当前请求的单次选项，额外权限只授予当次请求中可授予的项目，保留拒绝约束。问题、表单、外部交互和没有单次允许选项的请求仍由用户处理。授权不写入 CLI 规则，不传给分叉或其他会话。权限菜单可「恢复逐次询问」，更换 Agent 或权限模式也会清除授权。自动提交失败时显示请求，结果不确定时禁止重发。
+
 请求至少有 pending／submitting／answered／invalidated／unknown 状态。离线可编辑 draft，不能发送。若服务端先 resolved，则 invalidated，即使表单本地已填写；已提交的 receipt 不能被迟到的 resolved 覆盖为空。resolved 若没有可确认的用户回答，只显示“已结束／已失效”等真实结果，不编造回答回执。
 
 Codex `agentMessage.delivery=async` 的 `questions` 属于原位会话问卷，异步消息继续执行，普通 composer 与待处理审批独立。答案由所属 worker 核对会话、问题和既有提交回执，当前有可引导轮次时使用同一轮输入，空闲时使用下一轮输入。Codex adapter 负责原生回答信封和问题标识。历史重新加载时，worker 可从同一 Codex 线程为身份与文本匹配的旧消息补回问卷。
