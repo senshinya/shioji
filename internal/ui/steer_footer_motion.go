@@ -230,6 +230,22 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 				if v.reduceMotion || v.stoppingTurn(progress.turn) {
 					return items, nil
 				}
+				list := v.lists[sid]
+				before, after := list.ScrollEdges()
+				atBottom := list.FollowingEnd() && before > .5 && after < .5
+				if localSteer && !v.sent.queued && atBottom {
+					// A standalone status already occupies its final slot.
+					// Reveal above it without unmounting or gliding it.
+					if !replied && !delegatedProgress {
+						v.sent.opensProgressSpace = true
+						return items, nil
+					}
+					// During a tool handoff, a separate end scroll would chase
+					// changing heights until its deadline and snap to the tail.
+					if toolOwnsProgress {
+						v.sent.opensProgressSpace = true
+					}
+				}
 				started := c.Now()
 				if !replied {
 					started = time.Time{}
@@ -255,9 +271,7 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 					originKey = v.runningReasoning
 				}
 				handoff.originY = v.historyRowBounds[originKey].Y
-				list := v.lists[sid]
-				before, after := list.ScrollEdges()
-				handoff.keepProgress = replied && !delegatedProgress && list.FollowingEnd() && before > .5 && after < .5
+				handoff.keepProgress = replied && !delegatedProgress && atBottom
 				arrivals.steerFooter = handoff
 				scheduleHandoff(handoff)
 				if handoff.direct {

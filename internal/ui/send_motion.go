@@ -122,7 +122,7 @@ func (v *View) anchorSentMessage(state *transcriptList, rows []transcriptRow) {
 				continue
 			}
 			if sm.phase == sentAnimating {
-				sm.revealAboveFooter(state, i+1)
+				sm.revealSteerRows(state, rows, i)
 				return
 			}
 			sm.started, sm.phase = c.Now(), sentAnimating
@@ -134,7 +134,7 @@ func (v *View) anchorSentMessage(state *transcriptList, rows []transcriptRow) {
 				v.settleSteerComposerHeight()
 			}
 			if sm.opensProgressSpace {
-				sm.revealAboveFooter(state, i+1)
+				sm.revealSteerRows(state, rows, i)
 			} else if sm.steer {
 				// Start the measured end reveal at the previous reading position.
 				// The bubble uses the same curve as the room it is entering.
@@ -168,29 +168,51 @@ func (v *View) anchorSentMessage(state *transcriptList, rows []transcriptRow) {
 	anchor(v.sent)
 }
 
-// The matched bubble already paints at its flight position. Reveal only its
-// measured space above the live footer, without a second scroll animation.
-func (sm *sentMessageMotion) revealAboveFooter(list *transcriptList, index int) {
+// The lifted bubble already paints at its flight position. After a tool
+// summary, the new live footer needs room as well. Keep any streaming
+// rows between them on their own height clocks.
+func (sm *sentMessageMotion) revealSteerRows(list *transcriptList, rows []transcriptRow, i int) {
 	p := sm.progress()
 	if p >= 1 {
 		return
 	}
 	list.ClearFollowAnimation()
-	r := n.ListReveal{First: index, End: index + 1, Progress: p, LayoutOnly: true}
-	reveals := append(list.reveals.Peek(), r)
-	slices.SortFunc(reveals, func(a, b n.ListReveal) int { return a.First - b.First })
-	list.SetReveals(reveals)
-	// This snapshot owns the index. Reprojection resolves it again by ID.
-	n.OnFrame(func(n.Frame) bool {
-		current := list.reveals.Peek()
-		for i, row := range current {
-			if row.LayoutOnly && row.First == index && row.End == index+1 {
-				current[i].Progress = sm.progress()
-				list.SetReveals(current)
-				return current[i].Progress < 1
+	// The history header occupies list index zero.
+	input, footer := i+1, -1
+	reveals := append(list.reveals.Peek(), n.ListReveal{First: input, End: input + 1, Progress: p, LayoutOnly: true})
+	if sm.footerOriginY > 0 {
+		for j := len(rows) - 1; j > i; j-- {
+			if rows[j].footerAfter == sm.input && rows[j].replyBefore == nil {
+				footer = j + 1
+				reveals = append(reveals, n.ListReveal{First: footer, End: footer + 1, Progress: p, LayoutOnly: true})
+				break
 			}
 		}
-		return false
+	}
+	slices.SortFunc(reveals, func(a, b n.ListReveal) int { return a.First - b.First })
+	list.SetReveals(reveals)
+	// Reprojection resolves both indices again by ID. Publish their
+	// heights together so that the list only lays out one position.
+	n.OnFrame(func(n.Frame) bool {
+		current := list.reveals.Peek()
+		p := sm.progress()
+		found := false
+		for i, row := range current {
+			if !row.LayoutOnly || row.End != row.First+1 {
+				continue
+			}
+			if row.First == input {
+				found = true
+			} else if !found || row.First != footer {
+				continue
+			}
+			current[i].Progress = p
+		}
+		if !found {
+			return false
+		}
+		list.SetReveals(current)
+		return p < 1
 	})
 }
 

@@ -1760,7 +1760,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 			if editorEmpty() {
 				// Release a multiline draft at the same rate as its bubble
 				// takes up space, so the old reply never reverses direction.
-				if s := v.sent; s != nil && s.opensProgressSpace {
+				if s := v.sent; s != nil && s.steerInputHeight > 0 && !v.reduceMotion {
 					inputHeightAnim.Animate(inputHeight, s.animation())
 				} else {
 					inputHeightAnim.Jump(inputHeight)
