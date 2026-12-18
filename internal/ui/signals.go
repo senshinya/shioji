@@ -2732,6 +2732,8 @@ func writeTurnHash(h interface{ Write([]byte) (int, error) }, t *domain.Turn) {
 	writeStr(h, t.Presentation)
 	writeStr(h, t.HarnessID)
 	writeStr(h, t.Model)
+	writeStr(h, t.Effort)
+	writeStr(h, t.ServiceTier)
 	writeInt64(h, t.Order)
 	writeOptTime(h, t.StartedAt)
 	writeOptTime(h, t.CompletedAt)

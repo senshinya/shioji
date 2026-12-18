@@ -394,11 +394,22 @@ func TestDelegationQueuedFollowupIgnoresPreviousTurn(t *testing.T) {
 	if pq, err := s.store.Queue(parent); err != nil || len(pq.Items) != 0 {
 		t.Fatal("previous turn consumed follow-up", pq, err)
 	}
-	if q.Items[0].Input.Origin != domain.InputAgent {
+	if q.Items[0].Input.Origin != domain.InputFollowup {
 		t.Fatal("follow-up lost agent origin")
 	}
 	second := q.Items[0].Input.OperationID
 	awaitReceipt(t, s, second)
+	ctrl := s.orchestrationController()
+	ref := domain.OrchestrationInspectQuery{MessageRef: second, ParentSessionID: child}
+	if got, err := ctrl.Inspect(t.Context(), child, ref); err != nil || got.Detail != "re-check" {
+		t.Fatalf("message lookup: %+v %v", got, err)
+	}
+	if _, err := ctrl.Inspect(t.Context(), parent, ref); err == nil {
+		t.Fatal("reference escaped destination")
+	}
+	if _, err := ctrl.Inspect(t.Context(), child, domain.OrchestrationInspectQuery{MessageRef: "initial"}); err == nil {
+		t.Fatal("initial instruction became a followup")
+	}
 	if detail, err := s.orchestrationInspect(domain.OrchestrationInspectQuery{ParentSessionID: parent, ChildSessionID: child}); err != nil || detail.Detail != "" {
 		t.Fatalf("follow-up exposed old result: %+v err=%v", detail, err)
 	}

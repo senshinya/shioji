@@ -352,6 +352,48 @@ func (p *workPanelUI) workLiveOriginAt(w domain.WorkActivity, now time.Time) (ti
 	}
 	return time.Time{}, false
 }
+
+// Keep the existing recency order among siblings and show an orphan as a
+// root when its parent is outside the current history window.
+func workTree(works []domain.WorkActivity) ([]domain.WorkActivity, map[string]int) {
+	children := make(map[string][]domain.WorkActivity)
+	present := make(map[string]bool, len(works))
+	for _, w := range works {
+		present[w.ID] = true
+		if w.ParentID != "" {
+			children[w.ParentID] = append(children[w.ParentID], w)
+		}
+	}
+	if len(children) == 0 {
+		return works, nil
+	}
+	ordered := make([]domain.WorkActivity, 0, len(works))
+	depths := make(map[string]int, len(works))
+	var visit func(domain.WorkActivity, int)
+	visit = func(w domain.WorkActivity, depth int) {
+		if _, seen := depths[w.ID]; seen {
+			return
+		}
+		depths[w.ID] = depth
+		ordered = append(ordered, w)
+		for _, child := range children[w.ID] {
+			visit(child, depth+1)
+		}
+	}
+	for _, w := range works {
+		if !present[w.ParentID] {
+			visit(w, 0)
+		}
+	}
+	// Malformed cycles must not hide rows or prevent navigation.
+	if len(ordered) < len(works) {
+		for _, w := range works {
+			visit(w, 0)
+		}
+	}
+	return ordered, depths
+}
+
 func (v *View) sessionWorkBody(t *n.Theme, kind string, all []domain.WorkActivity, width float32) {
 	c := n.Current()
 	p := v.workPanel(kind)
@@ -360,6 +402,7 @@ func (v *View) sessionWorkBody(t *n.Theme, kind string, all []domain.WorkActivit
 		sourceKind = "background"
 	}
 	type bodySnap struct {
+		depths   map[string]int
 		works    []domain.WorkActivity
 		selected domain.WorkActivity
 		tabKey   string
@@ -404,7 +447,8 @@ func (v *View) sessionWorkBody(t *n.Theme, kind string, all []domain.WorkActivit
 		if p.selected != "" {
 			return bodySnap{works: works, selected: selected, tabKey: "detail:" + p.selected, tabIdx: 1}
 		}
-		return bodySnap{works: works, tabKey: "list", tabIdx: 0}
+		works, depths := workTree(works)
+		return bodySnap{works: works, depths: depths, tabKey: "list", tabIdx: 0}
 	}
 	snapMemo := n.NewMemoFunc(readSnap, func(_, _ bodySnap) bool { return false })
 	configurationTabPanel(func() (string, int) {
@@ -550,7 +594,7 @@ func (v *View) sessionWorkBody(t *n.Theme, kind string, all []domain.WorkActivit
 					style.Align(style.Start),
 					style.Opacity(progressSig.Get),
 					style.Overflow(style.Clip),
-					style.Padding(8, 6),
+					style.Padding(func() style.Edges { return style.Pad(8, 6, 8, 6+12*float32(min(4, snapMemo.Get().depths[wID]))) }),
 					style.Height(func() style.Length { return style.Px(heightAnim.Get() * progressSig.Get()) }),
 				).Label(func() string {
 					return "查看" + inspectorWorkName(kind) + "：" + currentWork().Title
@@ -927,6 +971,9 @@ func (v *View) sessionWorkDetail(t *n.Theme, kind string, p *workPanelUI, w doma
 		}
 		if curW.Effort != "" {
 			metadata = append(metadata, curW.Effort)
+		}
+		if curW.ServiceTier != "" {
+			metadata = append(metadata, curW.ServiceTier)
 		}
 		if curW.ToolUses != nil && *curW.ToolUses > 0 {
 			metadata = append(metadata, fmt.Sprintf("%d 次工具", *curW.ToolUses))

@@ -372,7 +372,7 @@ func stageManagedClaudeSDK(t *testing.T, state, node, sdkBody string) {
 	if err := os.WriteFile(filepath.Join(nodeDir, ".verified"), []byte("e7131995759b61a0170b646010d2ad35a5d37b4cb0d471f3e8317eac6f742f3d"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	sdkDir := filepath.Join(state, "agent-runtimes", "claude-agent-sdk", "0.3.312")
+	sdkDir := filepath.Join(state, "agent-runtimes", "claude-agent-sdk", "0.3.321")
 	sdkTarget := filepath.Join(sdkDir, "package", "sdk.mjs")
 	if err := os.MkdirAll(filepath.Dir(sdkTarget), 0700); err != nil {
 		t.Fatal(err)
@@ -380,7 +380,7 @@ func stageManagedClaudeSDK(t *testing.T, state, node, sdkBody string) {
 	if err := os.WriteFile(sdkTarget, []byte(sdkBody), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(sdkDir, ".verified"), []byte("98a6c27b00b273fa0598b80540aa152d9fb58b6a1ac885b5993381e98469926d"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(sdkDir, ".verified"), []byte("c8685dc9fbe245f90189e14acd5a3b74773e2027bdaff95b95b729fbb53ef6f5"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if managedagent.ClaudeNode.Find(state) == "" || managedagent.ClaudeSDK.Find(state) == "" {

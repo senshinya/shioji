@@ -15,6 +15,7 @@ import (
 // the actual child ID, instructions and reports in the session's own brain.
 type childLaunch struct{ turn, item string }
 type childMonitor struct {
+	history  map[string][32]byte
 	launches map[string]childLaunch
 	works    map[string]domain.WorkActivity
 	missing  map[string]int
@@ -48,6 +49,8 @@ type swarmMember struct {
 }
 
 type childObservation struct {
+	parent, model                         string
+	items                                 []domain.Item
 	id, call, title, brief, state, latest string
 	start, end, instruction               time.Time
 }
@@ -132,7 +135,7 @@ func inbox(root *os.Root, recipient, parent string, visit func(childMessage)) bo
 	return true
 }
 
-func observeChildren(profile, parent string, ids []string) []childObservation {
+func observeChildren(profile, parent string, ids []string, allowed map[string]bool) []childObservation {
 	path := filepath.Join(profile, "antigravity-cli", "brain")
 	if resolved, err := filepath.EvalSymlinks(path); err != nil || resolved != path {
 		return nil
@@ -142,6 +145,42 @@ func observeChildren(profile, parent string, ids []string) []childObservation {
 		return nil
 	}
 	defer brain.Close()
+	// Only descend from a child matched to an observed ACP launch or
+	// previously persisted work. Each edge must also agree with the root ID.
+	seen := map[string]bool{parent: true}
+	var all []childObservation
+	var visit func(string, []string, int)
+	visit = func(owner string, keys []string, depth int) {
+		if depth > 4 || len(seen) > 1024 {
+			return
+		}
+		for _, o := range directChildren(brain, parent, owner, keys) {
+			if len(seen) > 1024 {
+				return
+			}
+			if seen[o.id] || (owner == parent && !allowed["id:"+o.id] && !allowed["call:"+o.call]) {
+				continue
+			}
+			seen[o.id] = true
+			if owner != parent {
+				o.parent = owner
+			}
+			all = append(all, o)
+			visit(o.id, nil, depth+1)
+		}
+	}
+	visit(parent, ids, 1)
+	// Reserve some history for every sibling, even when the first logs
+	// already exceed the per-scan budget.
+	budget := int64(16 << 20)
+	for i := range all {
+		share := budget / int64(len(all)-i)
+		budget -= readChildHistory(brain, &all[i], share)
+	}
+	return all
+}
+
+func directChildren(brain *os.Root, thread, parent string, ids []string) []childObservation {
 	root := brainSession(brain, parent)
 	if root == nil {
 		return nil
@@ -156,7 +195,7 @@ func observeChildren(profile, parent string, ids []string) []childObservation {
 	}
 	reports := map[string]childMessage{}
 	var stopped time.Time
-	if !inbox(root, parent, parent, func(m childMessage) {
+	if !inbox(root, parent, thread, func(m childMessage) {
 		id := m.Sender
 		if id == "system" {
 			id = m.SourceMetadata.ConversationID
@@ -191,7 +230,7 @@ func observeChildren(profile, parent string, ids []string) []childObservation {
 		}
 		obs := childObservation{id: id, title: clip(record.SubagentDescriptor.Role, 512)}
 
-		valid := inbox(child, id, parent, func(m childMessage) {
+		valid := inbox(child, id, thread, func(m childMessage) {
 			tool := m.SourceMetadata.Tool
 			if m.Sender != parent || m.SourceMetadata.ConversationID != "" && m.SourceMetadata.ConversationID != parent || tool.ConversationID != "" && tool.ConversationID != parent {
 				return
@@ -291,22 +330,37 @@ func (r *runtime) scheduleChildren(delay time.Duration) {
 		return
 	}
 	profile, parent := r.skillProfile, r.session.ThreadID
-	// After launch discovery, poll only active children. A later send_message
-	// explicitly requests a rescan, including children that have already reported.
+	// Poll each active branch under its original owner, including when
+	// the parent reported earlier than its descendants.
+	allowed := map[string]bool{}
+	for call := range c.launches {
+		allowed["call:"+call] = true
+	}
+	byID := map[string]domain.WorkActivity{}
+	for _, w := range c.works {
+		byID[w.ID] = w
+	}
 	var ids []string
-	if len(c.launches) == 0 {
-		for id, work := range c.works {
-			if work.Active() || c.retries > 0 || work.State == "unknown" {
-				ids = append(ids, id)
+	for _, work := range c.works {
+		if !work.Active() && c.retries == 0 && work.State != "unknown" {
+			continue
+		}
+		for depth := 0; work.ParentID != "" && depth < 4; depth++ {
+			work = byID[work.ParentID]
+		}
+		if work.Reference != "" && work.ParentID == "" && !allowed["id:"+work.Reference] {
+			allowed["id:"+work.Reference] = true
+			if len(c.launches) == 0 {
+				ids = append(ids, work.Reference)
 			}
 		}
-		if len(ids) == 0 {
-			return
-		}
+	}
+	if len(allowed) == 0 {
+		return
 	}
 	var timer *time.Timer
 	timer = time.AfterFunc(delay, func() {
-		observations := observeChildren(profile, parent, ids)
+		observations := observeChildren(profile, parent, ids, allowed)
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if c.timer != timer || r.session.ThreadID != parent || r.Stopped() {
@@ -340,8 +394,21 @@ func (r *runtime) publishChildren(observations []childObservation) error {
 		seen[obs.id] = true
 		delete(c.missing, obs.id)
 		work, known := c.works[obs.id]
+		var parent domain.WorkActivity
+		if obs.parent != "" {
+			parent = c.works[obs.parent]
+			if parent.ID == "" {
+				continue
+			}
+		}
+		if known && work.ParentID != parent.ID {
+			continue
+		}
 		if !known {
 			launch, ok := c.launches[obs.call]
+			if obs.parent != "" {
+				launch, ok = childLaunch{turn: parent.TurnID, item: parent.SourceItemID}, true
+			}
 			if !ok {
 				continue
 			}
@@ -350,14 +417,20 @@ func (r *runtime) publishChildren(observations []childObservation) error {
 				title = "子 Agent"
 			}
 			work = domain.WorkActivity{
-				ID: domain.NewID(), Kind: "agent", Reference: obs.id, OriginRef: r.session.ThreadID,
+				ID: domain.NewID(), ParentID: parent.ID, Kind: "agent", Reference: obs.id, OriginRef: r.session.ThreadID,
 				TurnID: launch.turn, SourceItemID: launch.item, Title: title, Brief: obs.brief, StartedAt: &obs.start,
 			}
 		} else if work.CompletedAt != nil && !obs.instruction.After(*work.CompletedAt) && (obs.end.IsZero() || obs.end.Before(*work.CompletedAt)) && obs.state != "stopped" {
 			// Losing an old report on disk does not prove the child resumed.
 			continue
-		} else if work.State == obs.state && work.Latest == obs.latest && (work.CompletedAt == nil && obs.end.IsZero() || work.CompletedAt != nil && work.CompletedAt.Equal(obs.end)) {
+		} else if work.State == obs.state && work.Latest == obs.latest && (obs.model == "" || obs.model == work.Model) && (work.CompletedAt == nil && obs.end.IsZero() || work.CompletedAt != nil && work.CompletedAt.Equal(obs.end)) {
+			if err := r.publishChildItems(work, obs.items); err != nil {
+				return err
+			}
 			continue
+		}
+		if obs.model != "" {
+			work.Model = obs.model
 		}
 		work.State, work.Latest = obs.state, obs.latest
 		work.CompletedAt, work.DurationMS = nil, nil
@@ -373,6 +446,9 @@ func (r *runtime) publishChildren(observations []childObservation) error {
 			c.works = map[string]domain.WorkActivity{}
 		}
 		c.works[obs.id] = work
+		if err := r.publishChildItems(work, obs.items); err != nil {
+			return err
+		}
 	}
 	// Incomplete writes are common during a scan. Persistent loss of native
 	// evidence must not hold the session busy forever or fabricate success.

@@ -186,6 +186,13 @@ func BuildTurnUsageDetails(turn domain.Turn) TurnUsageDetails {
 		out.Total = "总计 " + FormatIntegerWithCommas(*turn.InputTokens+*turn.OutputTokens)
 	}
 	out.Model = strings.TrimSpace(turn.Model)
+	if out.Model != "" {
+		for _, part := range []string{turn.Effort, turn.ServiceTier} {
+			if part != "" {
+				out.Model += " · " + part
+			}
+		}
+	}
 	return out
 }
 

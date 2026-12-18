@@ -812,7 +812,7 @@ func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64
 	var item *domain.Item
 	if queued == nil {
 		now := time.Now()
-		item = &domain.Item{ID: "input:" + op.ID, Kind: "user", ReferencePositions: in.ReferencePositions, Skills: in.Skills, Attachments: in.Attachments, Text: in.Text, Final: true, Status: "dispatching", SentAt: &now}
+		item = &domain.Item{InputOrigin: in.Origin, ID: "input:" + op.ID, Kind: "user", ReferencePositions: in.ReferencePositions, Skills: in.Skills, Attachments: in.Attachments, Text: in.Text, Final: true, Status: "dispatching", SentAt: &now}
 		if err = verifyQuestionReply(tx, in); err != nil {
 			return none, err
 		}
@@ -836,7 +836,7 @@ func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64
 		return none, err
 	}
 	if queued != nil {
-		if err = putItem(tx, session.ID, &domain.Item{ID: "input:" + op.ID, Kind: "queued", ReferencePositions: in.ReferencePositions, Skills: in.Skills, Attachments: in.Attachments, Text: in.Text, Final: true}); err != nil {
+		if err = putItem(tx, session.ID, &domain.Item{InputOrigin: in.Origin, ID: "input:" + op.ID, Kind: "queued", ReferencePositions: in.ReferencePositions, Skills: in.Skills, Attachments: in.Attachments, Text: in.Text, Final: true}); err != nil {
 			return none, err
 		}
 		if err = putQueue(tx, *queued); err != nil {

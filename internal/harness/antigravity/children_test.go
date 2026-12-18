@@ -57,7 +57,7 @@ func TestNativeChildrenFollowReportsAndSubsequentInstructions(t *testing.T) {
 	}
 	check := func(state string) domain.WorkActivity {
 		t.Helper()
-		if err := r.publishChildren(observeChildren(profile, parent, nil)); err != nil {
+		if err := r.publishChildren(observeChildren(profile, parent, nil, map[string]bool{"call:launch": true})); err != nil {
 			t.Fatal(err)
 		}
 		got := r.children.works[id]
@@ -97,7 +97,7 @@ func TestNativeChildrenFollowReportsAndSubsequentInstructions(t *testing.T) {
 	check("running")
 	put(parent, "subagents", id, map[string]string{"conversationId": id, "state": "SUBAGENT_STATE_KILLED"})
 	check("stopped")
-	if got := observeChildren(profile, "../"+parent, nil); len(got) != 0 {
+	if got := observeChildren(profile, "../"+parent, nil, map[string]bool{"call:launch": true}); len(got) != 0 {
 		t.Fatal("cross-session path accepted")
 	}
 	if err := os.RemoveAll(filepath.Join(profile, "antigravity-cli", "brain", id)); err != nil {
@@ -106,7 +106,7 @@ func TestNativeChildrenFollowReportsAndSubsequentInstructions(t *testing.T) {
 	if err := os.Symlink(peer, filepath.Join(profile, "antigravity-cli", "brain", id)); err != nil {
 		t.Fatal(err)
 	}
-	for _, obs := range observeChildren(profile, parent, nil) {
+	for _, obs := range observeChildren(profile, parent, nil, map[string]bool{"call:launch": true}) {
 		if obs.id == id {
 			t.Fatal("followed linked child")
 		}

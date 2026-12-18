@@ -271,6 +271,10 @@ func (r *runtime) executionHooks() (map[string][]hookSetting, error) {
 		return out, err
 	}
 	for _, dir := range r.userSettingsDirs() {
+		// Shared hooks are loaded by sharedExternalSettings.
+		if r.configDir != "" && dir != filepath.Clean(r.configDir) {
+			continue
+		}
 		definitions, err := r.hookDefinitions(filepath.Join(dir, "settings.json"), domain.HookUser, approved)
 		if err != nil {
 			return out, err

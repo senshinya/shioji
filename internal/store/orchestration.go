@@ -838,3 +838,19 @@ func (s *Store) RemoveDelegatedChild(id string) error {
 func unmarshalJSON(raw []byte, dst any) error {
 	return json.Unmarshal(raw, dst)
 }
+
+// FollowupMessage is scoped to the recipient's own accepted history. A caller
+// cannot select a different session, a future queue entry or a deleted input.
+func (s *Store) FollowupMessage(session, ref string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var text string
+	err := s.db.QueryRow(`SELECT json_extract(i.body,'$.text') FROM operations o
+ JOIN items i ON i.session_id=o.session_id AND i.id='input:'||o.id
+ WHERE o.session_id=? AND o.id=? AND o.state IN ('dispatched','confirmed')
+ AND json_extract(i.body,'$.inputOrigin')=?`, session, ref, domain.InputFollowup).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", errors.New("当前会话没有这条已交接消息")
+	}
+	return text, err
+}

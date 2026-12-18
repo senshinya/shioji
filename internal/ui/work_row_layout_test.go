@@ -145,3 +145,35 @@ func TestWorkSummaryHeightChangeKeepsFirstLineStable(t *testing.T) {
 		})
 	}
 }
+
+func TestNestedAgentRows(t *testing.T) {
+	works := []domain.WorkActivity{
+		{ID: "grandchild", ParentID: "child", Title: "孙任务", Kind: "agent", State: "completed"},
+		{ID: "orphan", ParentID: "outside", Title: "独立任务", Kind: "agent", State: "completed"},
+		{ID: "child", ParentID: "parent", Title: "子任务", Kind: "agent", State: "completed"},
+		{ID: "parent", Title: "父任务", Kind: "agent", State: "completed"},
+	}
+	v := New(layoutModel(), nil, "")
+	ui := n.NewTester(func() {
+		theme := applyAppearance(v.Model.Preferences)
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { v.sessionWorkBody(theme, "agents", works, 350) })
+	}, 350, 340)
+	ui.SetPreferences(n.Preferences{ReduceMotion: true})
+	v.Sync()
+	ui.Advance(time.Second)
+	var x, y float32
+	for i, name := range []string{"独立任务", "父任务", "子任务", "孙任务"} {
+		row, ok := ui.Find(name)
+		if !ok || (i > 0 && (row.Y <= y || row.X != x+12*float32(max(0, i-1)))) {
+			t.Fatalf("%s at %+v, root X %g, preceding Y %g", name, row, x, y)
+		}
+		if i == 0 {
+			x = row.X
+		}
+		y = row.Y
+	}
+	works[3].ParentID = "grandchild"
+	if order, _ := workTree(works); len(order) != 4 {
+		t.Fatal("cycle hid work")
+	}
+}

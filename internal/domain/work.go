@@ -25,6 +25,7 @@ type WorkActivity struct {
 	Brief        string     `json:"brief,omitempty"`
 	Model        string     `json:"model,omitempty"`
 	Effort       string     `json:"effort,omitempty"`
+	ServiceTier  string     `json:"serviceTier,omitempty"`
 	Phase        string     `json:"phase,omitempty"`
 	LastToolName string     `json:"lastToolName,omitempty"`
 	TotalTokens  *int64     `json:"totalTokens,omitempty"`

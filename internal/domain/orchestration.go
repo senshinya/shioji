@@ -371,6 +371,7 @@ type OrchestrationSendInput struct {
 }
 
 type OrchestrationInspectQuery struct {
+	MessageRef      string `json:"messageRef,omitempty"`
 	ResultRef       string `json:"resultRef,omitempty"`
 	ParentSessionID string `json:"parentSessionId,omitempty"`
 	ChildSessionID  string `json:"childSessionId,omitempty"`

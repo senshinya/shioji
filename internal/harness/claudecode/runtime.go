@@ -176,10 +176,13 @@ type taskPatch struct {
 }
 
 type frame struct {
-	OriginalModel                string `json:"original_model"`
-	FallbackModel                string `json:"fallback_model"`
-	RefusedUserMessageUUID       string `json:"refused_user_message_uuid"`
-	PreventContinuation          bool   `json:"prevent_continuation"`
+	WriteError                   string   `json:"error_code"`
+	Lost                         []string `json:"lost"`
+	TranscriptSessions           []string `json:"transcript_session_ids"`
+	OriginalModel                string   `json:"original_model"`
+	FallbackModel                string   `json:"fallback_model"`
+	RefusedUserMessageUUID       string   `json:"refused_user_message_uuid"`
+	PreventContinuation          bool     `json:"prevent_continuation"`
 	Scope, Direction, Level      string
 	Type, Subtype, UUID          string
 	OK                           bool
@@ -397,6 +400,11 @@ func (r *runtime) Resume(ctx context.Context, s domain.Session) error {
 			return r.start(ctx, s, false)
 		}
 	}
+	if !r.Observes(s) {
+		if err := r.checkTranscript(ctx, s); err != nil {
+			return err
+		}
+	}
 	return r.start(ctx, s, true)
 }
 func (r *runtime) Observes(s domain.Session) bool {
@@ -426,7 +434,9 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 		if err != nil {
 			return err
 		}
-		if r.effectiveConfigDir() == "" {
+		// Restricted SDK launches do not pick up profile-local Hooks from
+		// settings.json. Forward only the definitions explicitly trusted here.
+		if !r.subscription || r.effectiveConfigDir() == "" {
 			hooks, err = r.executionHooks()
 			if err != nil {
 				return err
@@ -571,6 +581,11 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 		settings["permissions"] = map[string]any{"deny": rules}
 	}
 	if len(hooks) > 0 {
+		if shared, ok := settings["hooks"].(map[string][]hookSetting); ok {
+			for event, entries := range shared {
+				hooks[event] = append(hooks[event], entries...)
+			}
+		}
 		settings["hooks"] = hooks
 	}
 	args := []string{r.node, "--input-type=module", "--eval", agentSDKBridge, "--", r.sdk}
@@ -1238,6 +1253,9 @@ func (r *runtime) processFrame(in frame) error {
 	t := r.turn
 	if !r.title && in.SessionID != "" && in.SessionID != r.session.ThreadID {
 		return nil
+	}
+	if in.Type == "system" && in.Subtype == "session_writes_lost" {
+		return r.writesLost(in)
 	}
 	if in.Type == "work_stopped" {
 		if reply := r.workReplies[in.RequestID]; reply != nil {

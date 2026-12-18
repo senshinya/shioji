@@ -109,11 +109,19 @@ func (n *Normalizer) registerAgent(parentThread, rootTurn, sourceItem, child, ti
 		}
 	}
 	delete(tracker.earlyPrompts, child)
-	if model != "" {
-		w.Model = boundedTo(model, 128)
-	}
-	if effort != "" {
-		w.Effort = boundedTo(effort, 32)
+	// A repeated spawn snapshot may still contain the requested model
+	// after the child has already rerouted its current turn.
+	if binding.currentTurn == "" {
+		if s, ok := n.selections[child]; ok {
+			w.Model, w.Effort, w.ServiceTier = s.Model, s.Effort, s.ServiceTier
+		} else {
+			if model != "" {
+				w.Model = boundedTo(model, 128)
+			}
+			if effort != "" {
+				w.Effort = boundedTo(effort, 32)
+			}
+		}
 	}
 	if turn, ok := tracker.earlyTurns[child]; ok {
 		binding.currentTurn = turn.ID
@@ -337,10 +345,21 @@ func (n *Normalizer) feedChildWork(m wire.Message, p wire.Params) ([]domain.Even
 	w := tracker.works[binding.id]
 	out := []domain.Event{}
 	switch m.Method {
+	case "model/rerouted":
+		var route struct{ ToModel string }
+		if binding.currentTurn == "" || tracker.agents[p.ThreadID].currentTurn != p.TurnID || p.TurnID != binding.currentTurn || !w.Active() || json.Unmarshal(m.Params, &route) != nil || route.ToModel == "" || len(route.ToModel) > 128 || strings.ContainsAny(route.ToModel, "\r\n\x00") || w.Model == route.ToModel {
+			return nil, true
+		}
+		w.Model = route.ToModel
+		tracker.works[w.ID] = w
+		return []domain.Event{workEvent(binding.session, w)}, true
 	case "turn/started", "turn/completed":
 		if m.Method == "turn/started" {
 			if binding.currentTurn != "" && binding.currentTurn != p.Turn.ID {
 				out = append(out, n.invalidateChildRequests(binding.id, binding.currentTurn)...)
+			}
+			if s, ok := n.selections[p.ThreadID]; ok && binding.currentTurn != p.Turn.ID {
+				w.Model, w.Effort, w.ServiceTier = s.Model, s.Effort, s.ServiceTier
 			}
 			binding.currentTurn = p.Turn.ID
 			tracker.agents[p.ThreadID] = binding

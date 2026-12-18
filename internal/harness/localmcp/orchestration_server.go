@@ -92,12 +92,13 @@ func OrchestrationToolSpecs() []ToolSpec {
 		},
 		{
 			Name:        ToolOrchInspect,
-			Description: "List delegated sessions without acknowledging results. With childSessionId, retrieving a final result acknowledges that version and removes it from any unsent wake. For a wake-up, pass its resultRef, deviceId and childSessionId together to read that exact result. Avoid polling.",
+			Description: "Read a forwarded message with messageRef alone, or list delegated sessions without acknowledging results. With childSessionId, retrieving a final result acknowledges that version and removes it from any unsent wake. For a wake-up, pass its resultRef, deviceId and childSessionId together to read that exact result. Avoid polling.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"childSessionId": map[string]any{"type": "string"},
 					"deviceId":       map[string]any{"type": "string"},
+					"messageRef":     map[string]any{"type": "string"},
 					"resultRef":      map[string]any{"type": "string"},
 					"maxBytes":       map[string]any{"type": "integer"},
 				},

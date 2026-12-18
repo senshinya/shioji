@@ -210,6 +210,9 @@ func (s *Store) editQueue(sid, id string, revision int64, text string, attachmen
 						input.GoalObjective = objective
 					}
 				}
+				if input.Origin == domain.InputFollowup {
+					input.Origin = ""
+				}
 				input.Text = text
 				input.ReferencePositions = positions
 				if replaceSkills {
@@ -397,7 +400,7 @@ func (s *Store) acceptSteerLocked(in domain.Submission, turn string, revision in
 	var item *domain.Item
 	if queued == nil {
 		now := time.Now()
-		item = &domain.Item{ID: "input:" + op.ID, TurnID: turn, Kind: "user", ReferencePositions: in.ReferencePositions, Skills: in.Skills, Attachments: in.Attachments, Text: in.Text, Status: "dispatching", Final: true, SentAt: &now}
+		item = &domain.Item{InputOrigin: in.Origin, ID: "input:" + op.ID, TurnID: turn, Kind: "user", ReferencePositions: in.ReferencePositions, Skills: in.Skills, Attachments: in.Attachments, Text: in.Text, Status: "dispatching", Final: true, SentAt: &now}
 		if err = verifyQuestionReply(tx, in); err != nil {
 			return none, err
 		}
@@ -408,7 +411,7 @@ func (s *Store) acceptSteerLocked(in domain.Submission, turn string, revision in
 			return none, err
 		}
 	} else {
-		if err = putItem(tx, op.SessionID, &domain.Item{ID: "input:" + op.ID, TurnID: turn, Kind: "queued", ReferencePositions: in.ReferencePositions, Skills: in.Skills, Attachments: in.Attachments, Text: in.Text, Final: true}); err != nil {
+		if err = putItem(tx, op.SessionID, &domain.Item{InputOrigin: in.Origin, ID: "input:" + op.ID, TurnID: turn, Kind: "queued", ReferencePositions: in.ReferencePositions, Skills: in.Skills, Attachments: in.Attachments, Text: in.Text, Final: true}); err != nil {
 			return none, err
 		}
 		if err = putQueue(tx, *queued); err != nil {

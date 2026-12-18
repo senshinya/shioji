@@ -34,9 +34,9 @@ var Codex = Release{
 }
 
 var Claude = Release{
-	name: "claude-code", version: "2.1.312",
-	url:    "https://downloads.claude.ai/claude-code-releases/2.1.312/darwin-arm64/claude",
-	digest: "6b5ec691195e551b02c41df9f7d723f4ea61eaa03c2df90acefe3736f1aeb620", size: 275988512,
+	name: "claude-code", version: "2.1.321",
+	url:    "https://downloads.claude.ai/claude-code-releases/2.1.321/darwin-arm64/claude",
+	digest: "abc9feeeca8091d51b623291e044cf0528c2f6b74e0c1d6ef671d52c73f7cd3c", size: 323686048,
 	executable: "claude",
 }
 
@@ -48,9 +48,9 @@ var ClaudeNode = Release{
 }
 
 var ClaudeSDK = Release{
-	name: "claude-agent-sdk", version: "0.3.312",
-	url:    "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-0.3.312.tgz",
-	digest: "98a6c27b00b273fa0598b80540aa152d9fb58b6a1ac885b5993381e98469926d", size: 1410313,
+	name: "claude-agent-sdk", version: "0.3.321",
+	url:    "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-0.3.321.tgz",
+	digest: "c8685dc9fbe245f90189e14acd5a3b74773e2027bdaff95b95b729fbb53ef6f5", size: 1507185,
 	executable: "package/sdk.mjs",
 }
 

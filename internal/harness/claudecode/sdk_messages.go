@@ -20,7 +20,7 @@ func (f *frame) UnmarshalJSON(data []byte) error {
 	case "system":
 		switch kind.Subtype {
 		case "compact_boundary", "local_command_output", "permission_denied", "status",
-			"api_retry", "model_refusal_fallback", "informational",
+			"api_retry", "model_refusal_fallback", "informational", "session_writes_lost",
 			"task_started", "task_updated", "task_progress", "task_notification":
 		default:
 			return nil
@@ -248,4 +248,41 @@ func (r *runtime) systemNotice(t *activeTurn, in frame) error {
 		}
 	}
 	return r.item(t, domain.Item{ID: id, TurnID: t.turn.ID, Kind: "activity", Presentation: "context", Name: notice.Title, Status: "completed", Final: true, SystemNotice: notice}, false)
+}
+
+// The CLI may report lost writes after its last successful result. Persist
+// the warning independently, without changing delivery or the turn outcome.
+func (r *runtime) writesLost(in frame) error {
+	if r.title || in.IsReplay || in.SessionID == "" || in.SessionID != r.session.ThreadID || in.ParentToolUseID != "" || in.AgentID != "" {
+		return nil
+	}
+	history := slices.Contains(in.Lost, "transcript") && slices.Contains(in.TranscriptSessions, r.session.ThreadID)
+	config := slices.Contains(in.Lost, "global_config")
+	if !history && !config {
+		return nil
+	}
+	turn := r.lastResult.turnID
+	if r.turn != nil {
+		turn = r.turn.turn.ID
+	}
+	title := "Claude Code 部分设置未保存"
+	if history {
+		title = "Claude Code 会话历史可能不完整"
+	}
+	if config && history {
+		title = "Claude Code 部分历史和设置未保存"
+	}
+	reason := "写入失败"
+	switch in.WriteError {
+	case "ENOSPC":
+		reason = "执行设备磁盘空间不足"
+	case "EDQUOT":
+		reason = "执行设备磁盘配额已用尽"
+	}
+	if history {
+		reason += "，恢复会话时可能缺少部分消息"
+	}
+	item := domain.Item{ID: "claude:writes-lost:" + turn + ":" + boundedText(in.UUID, 128), TurnID: turn, Kind: "activity", Presentation: "context", Name: title, Status: "completed", Final: true,
+		SystemNotice: &domain.SystemNotice{Category: "persistence_warning", Level: "warning", Title: title, Detail: reason}}
+	return r.emit(domain.Event{Type: "item.upsert", Item: &item})
 }

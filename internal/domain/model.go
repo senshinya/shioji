@@ -119,6 +119,7 @@ type InputOrigin string
 
 const (
 	InputAutomation   InputOrigin = "automation"
+	InputFollowup     InputOrigin = "agent_followup" // subsequent message from the owning parent
 	InputAgent        InputOrigin = "agent"
 	InputContinuation InputOrigin = "continuation"
 )
@@ -166,6 +167,7 @@ type Operation struct {
 	Error       string                `json:"error,omitempty"`
 }
 type Item struct {
+	InputOrigin        InputOrigin        `json:"inputOrigin,omitempty"`
 	Questions          []Question          `json:"questions,omitempty"`
 	ReplyTo            string              `json:"replyTo,omitempty"`
 	WorkID             string              `json:"workId,omitempty"` // opaque session-owned source work
@@ -379,6 +381,8 @@ type Turn struct {
 	Presentation string         `json:"presentation,omitempty"`
 	HarnessID    string         `json:"harnessId,omitempty"`
 	Model        string         `json:"model,omitempty"`
+	ServiceTier  string         `json:"serviceTier,omitempty"`
+	Effort       string         `json:"effort,omitempty"`
 	Order        int64          `json:"order"`
 	ID           string         `json:"id"`
 	Status       ExecutionState `json:"status"`

@@ -134,6 +134,13 @@ func (w *workerOrchestrationController) Send(ctx context.Context, callerSessionI
 
 func (w *workerOrchestrationController) Inspect(ctx context.Context, callerSessionID string, q domain.OrchestrationInspectQuery) (domain.OrchestrationInspectResult, error) {
 	q.ParentSessionID = callerSessionID
+	if q.MessageRef != "" {
+		if q.ResultRef != "" || q.ChildSessionID != "" || q.DeviceID != "" {
+			return domain.OrchestrationInspectResult{}, errors.New("请单独指定消息引用")
+		}
+		text, err := w.s.store.FollowupMessage(callerSessionID, q.MessageRef)
+		return domain.OrchestrationInspectResult{Detail: text}, err
+	}
 	result, err := w.s.orchestrationInspect(q)
 	if err != nil || q.ChildSessionID == "" || len(result.Children) != 1 {
 		return result, err
@@ -516,7 +523,7 @@ func (s *Server) orchestrationSend(_ context.Context, in domain.OrchestrationSen
 	if err := validateSubmission(sub); err != nil {
 		return err
 	}
-	sub.Origin = domain.InputAgent
+	sub.Origin = domain.InputFollowup
 	defer s.beginInputReceipt(sub.OperationID)()
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()

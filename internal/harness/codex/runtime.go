@@ -863,7 +863,7 @@ func (r *Runtime) turnTrigger(origin domain.InputOrigin) string {
 	switch origin {
 	case "":
 		return "user"
-	case domain.InputAgent:
+	case domain.InputAgent, domain.InputFollowup:
 		return "agent"
 	case domain.InputAutomation:
 		return "automation"

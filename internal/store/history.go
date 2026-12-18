@@ -415,10 +415,19 @@ func HistoryPending(op domain.HistoryOperation) error {
 
 func putTurn(tx *sql.Tx, sid string, turn *domain.Turn) error {
 	var ordinal int64
-	var stopReason, existingHarness string
-	err := tx.QueryRow("SELECT COALESCE(json_extract(body,'$.order'),0), COALESCE(json_extract(body,'$.stopReason'),''), COALESCE(json_extract(body,'$.harnessId'),'') FROM turns WHERE session_id=? AND id=?", sid, turn.ID).Scan(&ordinal, &stopReason, &existingHarness)
+	var stopReason, existingHarness, model, effort, tier string
+	err := tx.QueryRow(`SELECT COALESCE(json_extract(body,'$.order'),0),
+		COALESCE(json_extract(body,'$.stopReason'),''), COALESCE(json_extract(body,'$.harnessId'),''),
+		COALESCE(json_extract(body,'$.model'),''), COALESCE(json_extract(body,'$.effort'),''),
+		COALESCE(json_extract(body,'$.serviceTier'),'') FROM turns WHERE session_id=? AND id=?`,
+		sid, turn.ID).Scan(&ordinal, &stopReason, &existingHarness, &model, &effort, &tier)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	// A later history or usage snapshot may omit the live selection.
+	// A fresh model observation can explicitly clear its optional settings.
+	if turn.Model == "" && model != "" {
+		turn.Model, turn.Effort, turn.ServiceTier = model, effort, tier
 	}
 	// History reads may omit the cause confirmed by a live terminal event.
 	if turn.Status == domain.ExecutionCompleted || turn.Status == domain.ExecutionInterrupted {

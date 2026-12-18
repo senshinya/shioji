@@ -21,7 +21,7 @@ func TestCompletionReadPersistsAndLateTurnUpdatesDoNotResurrectIt(t *testing.T) 
 		t.Fatal(err)
 	}
 	at := time.Now().Add(-time.Minute)
-	e, err := s.Apply(op.SessionID, domain.Event{Type: "turn", Turn: &domain.Turn{ID: "t", Status: "completed", CompletedAt: &at}})
+	e, err := s.Apply(op.SessionID, domain.Event{Type: "turn", Turn: &domain.Turn{ID: "t", Status: "completed", CompletedAt: &at, Model: "actual", Effort: "high", ServiceTier: "fast"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +46,9 @@ func TestCompletionReadPersistsAndLateTurnUpdatesDoNotResurrectIt(t *testing.T) 
 	}
 	if c := e.Session.Completion; c == nil || c.ID != id || c.Unread || !c.CompletedAt.Equal(at) {
 		t.Fatal("late usage/replay resurrected read state", c)
+	}
+	if e.Turn.Model != "actual" || e.Turn.Effort != "high" || e.Turn.ServiceTier != "fast" {
+		t.Fatal("usage-only update dropped the observed selection", e.Turn)
 	}
 	// Adapter session snapshots do not own or overwrite the read watermark.
 	native := *e.Session

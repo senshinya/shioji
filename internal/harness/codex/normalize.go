@@ -25,6 +25,8 @@ type pending struct {
 const turnErrorJSONLimit = 32 << 10
 
 type Normalizer struct {
+	selections        map[string]threadSelection
+	startups          map[serverKey]startupNotice
 	manualCompaction  map[string]bool
 	goalContinuations map[string]*goalContinuation
 	earlyRequests     []*pending
@@ -173,6 +175,12 @@ func (n *Normalizer) FeedMessage(m wire.Message) ([]domain.Event, []byte, error)
 	if m.Method == "serverRequest/resolved" {
 		return n.resolveRequest(p), nil, nil
 	}
+	switch m.Method {
+	case "thread/settings/updated":
+		return n.observeSelection(p.ThreadID, m.Params), nil, nil
+	case "mcpServer/startupStatus/updated":
+		return n.observeStartup(p, m.Params), nil, nil
+	}
 	if events, handled := n.feedChildWork(m, p); handled {
 		deferred, reply := n.releaseEarlyRequests()
 		return append(events, deferred...), reply, nil
@@ -225,6 +233,9 @@ func (n *Normalizer) FeedMessage(m wire.Message) ([]domain.Event, []byte, error)
 		if seen && previous.Name == label {
 			return nil, nil, nil
 		}
+		turn := n.turns[p.TurnID]
+		turn.Model = to
+		n.turns[p.TurnID] = turn
 		item := domain.Item{ID: id, TurnID: p.TurnID, Kind: "activity", Presentation: "context",
 			Name: label, Status: "completed", Final: true,
 			SystemNotice: &domain.SystemNotice{
@@ -377,6 +388,9 @@ func (n *Normalizer) FeedMessage(m wire.Message) ([]domain.Event, []byte, error)
 			delete(n.manualCompaction, p.ThreadID)
 		}
 		t.ID = p.Turn.ID
+		if s, ok := n.selections[p.ThreadID]; ok && m.Method == "turn/started" {
+			t.Model, t.Effort, t.ServiceTier = s.Model, s.Effort, s.ServiceTier
+		}
 		t.StartedAt = stamp(p.Turn.StartedAt)
 		t.CompletedAt = stamp(p.Turn.CompletedAt)
 		t.DurationMS = p.Turn.DurationMS
@@ -450,7 +464,15 @@ func (n *Normalizer) FeedMessage(m wire.Message) ([]domain.Event, []byte, error)
 				return append([]domain.Event{{SessionID: sid, Type: "item.upsert", Item: &retry}}, events...), reply, err
 			}
 		}
-		return emit(event)
+		events, reply, err := emit(event)
+		if m.Method == "turn/started" {
+			for key, v := range n.startups {
+				if key.thread == p.ThreadID && v.item == "" {
+					events = append(events, n.publishStartup(key, t.ID)...)
+				}
+			}
+		}
+		return events, reply, err
 	case "thread/tokenUsage/updated":
 		usage := n.usage[p.TurnID]
 		if usage.phase == usageUnobserved {

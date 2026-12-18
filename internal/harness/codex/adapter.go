@@ -2,10 +2,12 @@ package codex
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 	"shioji/internal/harness/managedagent"
+	"strings"
 	"sync"
 	"time"
 )
@@ -284,10 +286,10 @@ func (r *adapterRuntime) SubmitWithHandoff(ctx context.Context, s domain.Session
 	if input.Handoff != nil && !input.Handoff.Empty() {
 		handoffText = input.Handoff.FormatText()
 	}
-	return r.submit(ctx, s, operation, input.Origin, handoffText, asyncQuestionInput(input.Text, input.QuestionReply), input.Attachments, input.Skills, beforeWrite)
+	return r.submit(ctx, s, operation, input.Origin, handoffText, asyncQuestionInput(r.messageText(s.ThreadID, operation, input), input.QuestionReply), input.Attachments, input.Skills, beforeWrite)
 }
 func (r *adapterRuntime) SteerWithHandoff(ctx context.Context, s domain.Session, turn, operation string, input harness.TurnInput, beforeWrite func() error) error {
-	return r.steer(ctx, s, turn, operation, asyncQuestionInput(input.Text, input.QuestionReply), input.Attachments, input.Skills, beforeWrite)
+	return r.steer(ctx, s, turn, operation, asyncQuestionInput(r.messageText(s.ThreadID, operation, input), input.QuestionReply), input.Attachments, input.Skills, beforeWrite)
 }
 
 func (a Adapter) environment(ctx context.Context) ([]string, error) {
@@ -317,4 +319,21 @@ func (r *adapterRuntime) PendingOperations() int {
 		r.executor.mu.Unlock()
 	}
 	return n
+}
+
+// Leave the accepted message intact in Shioji. Only replace plain follow-ups
+// on the wire, never the opening task, native command or explicit references.
+func (r *adapterRuntime) messageText(thread, operation string, input harness.TurnInput) string {
+	text := input.Text
+	if input.Origin != domain.InputFollowup || r.orchServer == nil || operation == "" ||
+		input.QuestionReply != nil || len(input.Attachments)+len(input.Skills) > 0 ||
+		strings.HasPrefix(strings.TrimSpace(text), "/") || strings.Contains(text, "$") {
+		return text
+	}
+	args, _ := json.Marshal(domain.OrchestrationInspectQuery{MessageRef: operation})
+	ref := "父会话发来一条消息，请用 orch_inspect 读取全文：" + string(args)
+	if len(ref) >= len(text) || r.normalizer.messageReaderUnavailable(thread) {
+		return text
+	}
+	return ref
 }

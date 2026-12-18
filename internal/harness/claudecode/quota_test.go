@@ -196,7 +196,7 @@ export function query() {
 		},
 		binary:    "/usr/bin/true",
 		node:      filepath.Join(state, "agent-runtimes", "claude-sdk-node", "22.23.5", "node-v22.23.5-darwin-arm64", "bin", "node"),
-		sdk:       filepath.Join(state, "agent-runtimes", "claude-agent-sdk", "0.3.312", "package", "sdk.mjs"),
+		sdk:       filepath.Join(state, "agent-runtimes", "claude-agent-sdk", "0.3.321", "package", "sdk.mjs"),
 		env:       []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")},
 		home:      filepath.Join(state, "claude-system"),
 		done:      make(chan struct{}),
