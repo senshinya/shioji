@@ -65,14 +65,14 @@ func (s *Store) SaveOrchestrationPolicy(in domain.OrchestrationPolicy) (domain.O
 // DelegationAdmissionResult carries validated depth, isolation, permission, and
 // optional peer grant returned by CheckDelegationAdmission.
 type DelegationAdmissionResult struct {
-	Parent      domain.Session
-	Depth       int
-	RootID      string
-	Permission  string
-	Isolation   string
-	Remote      bool
-	Peer        *domain.OrchestrationPeerGrant
-	Policy      domain.OrchestrationPolicy
+	Parent     domain.Session
+	Depth      int
+	RootID     string
+	Permission string
+	Isolation  string
+	Remote     bool
+	Peer       *domain.OrchestrationPeerGrant
+	Policy     domain.OrchestrationPolicy
 }
 
 // CheckDelegationAdmission atomically validates MaxDepth, MaxFanout, single-hop
@@ -292,8 +292,30 @@ func (s *Store) SetSessionOrchestrationEnabled(sessionID string, enabled bool) (
 }
 
 func (s *Store) UpsertDelegatedChild(child domain.DelegatedChild) (domain.DelegatedChild, error) {
+	return s.saveDelegatedChild(child, false)
+}
+
+// StartDelegation publishes the child and replaces its previous watch atomically.
+func (s *Store) StartDelegation(child domain.DelegatedChild) (domain.DelegatedChild, error) {
+	return s.saveDelegatedChild(child, true)
+}
+
+func (s *Store) saveDelegatedChild(child domain.DelegatedChild, start bool) (domain.DelegatedChild, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return domain.DelegatedChild{}, err
+	}
+	defer tx.Rollback()
+	saved, err := writeDelegatedChild(tx, child, start, "")
+	if err != nil {
+		return domain.DelegatedChild{}, err
+	}
+	return saved, s.commit(tx)
+}
+
+func writeDelegatedChild(tx *sql.Tx, child domain.DelegatedChild, start bool, operationID string) (domain.DelegatedChild, error) {
 	now := time.Now().UTC()
 	if child.ID == "" {
 		child.ID = domain.NewID()
@@ -302,16 +324,19 @@ func (s *Store) UpsertDelegatedChild(child domain.DelegatedChild) (domain.Delega
 		child.StartedAt = now
 	}
 	child.UpdatedAt = now
-	if prev, err := load[domain.DelegatedChild](s.db.QueryRow("SELECT body FROM delegated_children WHERE id=?", child.ID)); err == nil {
+	if prev, err := load[domain.DelegatedChild](tx.QueryRow("SELECT body FROM delegated_children WHERE id=?", child.ID)); err == nil {
+		if start && (prev.Detached || prev.SessionID != child.SessionID || prev.ParentSessionID != child.ParentSessionID) {
+			return domain.DelegatedChild{}, errors.New("委派归属已变化")
+		}
+		if !start && (prev.Detached || prev.State == domain.DelegatedStateStopped || prev.State == domain.DelegatedStateCompleted || prev.State == domain.DelegatedStateFailed || prev.State == domain.DelegatedStateCircuitBroken) {
+			return prev, nil
+		}
 		child.Revision = prev.Revision + 1
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return domain.DelegatedChild{}, err
 	} else {
 		child.Revision = 1
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return domain.DelegatedChild{}, err
-	}
-	defer tx.Rollback()
 	if _, err := tx.Exec(
 		"INSERT OR REPLACE INTO delegated_children(id, parent_session_id, child_session_id, child_device_id, body) VALUES(?, ?, ?, ?, ?)",
 		child.ID, child.ParentSessionID, child.SessionID, child.DeviceID, blob(child),
@@ -321,7 +346,16 @@ func (s *Store) UpsertDelegatedChild(child domain.DelegatedChild) (domain.Delega
 	if _, err := journal(tx, domain.Event{Type: "delegation.child", SessionID: child.ParentSessionID, DelegatedChild: &child}); err != nil {
 		return domain.DelegatedChild{}, err
 	}
-	if err := s.commit(tx); err != nil {
+	var err error
+	if start {
+		_, err = startDelegationWatch(tx, domain.DelegationWatch{
+			ParentSessionID: child.ParentSessionID, ParentTurnID: child.ParentTurnID, OperationID: operationID,
+			ChildSessionID: child.SessionID, ChildDeviceID: child.DeviceID, Remote: child.Remote,
+		})
+	} else {
+		err = recordDelegationResult(tx, child)
+	}
+	if err != nil {
 		return domain.DelegatedChild{}, err
 	}
 	return child, nil
@@ -357,6 +391,19 @@ func (s *Store) ActiveRemoteDelegatedChildren() ([]domain.DelegatedChild, error)
 func (s *Store) UpsertDelegationWatch(w domain.DelegationWatch) (domain.DelegationWatch, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return w, err
+	}
+	defer tx.Rollback()
+	w, err = startDelegationWatch(tx, w)
+	if err != nil {
+		return w, err
+	}
+	return w, s.commit(tx)
+}
+
+func startDelegationWatch(tx *sql.Tx, w domain.DelegationWatch) (domain.DelegationWatch, error) {
 	now := time.Now().UTC()
 	if w.ID == "" {
 		w.ID = domain.NewID()
@@ -368,10 +415,18 @@ func (s *Store) UpsertDelegationWatch(w domain.DelegationWatch) (domain.Delegati
 	if w.State == "" {
 		w.State = "watching"
 	}
-	_, err := s.db.Exec(
+	var err error
+	if err = disposeDelegation(tx, w.ParentSessionID, w.ChildSessionID); err != nil {
+		return w, err
+	}
+	_, err = tx.Exec(
 		"INSERT OR REPLACE INTO delegation_watches(id, parent_session_id, child_session_id, child_device_id, state, body) VALUES(?, ?, ?, ?, ?, ?)",
 		w.ID, w.ParentSessionID, w.ChildSessionID, w.ChildDeviceID, w.State, blob(w),
 	)
+	if err != nil {
+		return w, err
+	}
+	_, err = reconcileDelegationQueue(tx, w.ParentSessionID, false)
 	return w, err
 }
 
@@ -409,60 +464,81 @@ func (s *Store) SettleDelegationWatches(parentSessionID string, childSessionIDs 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	for _, cid := range childSessionIDs {
 		if cid == "" {
 			continue
 		}
-		if _, err := s.db.Exec(
-			"UPDATE delegation_watches SET state=?, body=json_set(body,'$.state',?,'$.updatedAt',?) WHERE parent_session_id=? AND child_session_id=? AND state IN ('watching','interim')",
-			state, state, now, parentSessionID, cid,
-		); err != nil {
+		if state == "cancelled" {
+			err = disposeDelegation(tx, parentSessionID, cid)
+		} else {
+			_, err = tx.Exec("UPDATE delegation_watches SET state=?, body=json_set(body,'$.state',?,'$.updatedAt',?) WHERE parent_session_id=? AND child_session_id=? AND state IN ('watching','interim')", state, state, time.Now().UTC().Format(time.RFC3339Nano), parentSessionID, cid)
+		}
+		if err != nil {
 			return err
 		}
 	}
-	return nil
+	if _, err = reconcileDelegationQueue(tx, parentSessionID, true); err != nil {
+		return err
+	}
+	return s.commit(tx)
 }
 
-// LatestAssistantSummary returns a bounded plain-text excerpt of the session's
-// most recent non-empty assistant reply for automatic parent handoff summaries.
-func (s *Store) LatestAssistantSummary(sessionID string, maxRunes int) string {
-	if sessionID == "" {
-		return ""
-	}
-	if maxRunes <= 0 {
-		maxRunes = 600
-	}
+// InspectDelegatedChild reads the projection and its answer under the same
+// lock. A concurrent follow-up cannot pair one revision with another turn.
+func (s *Store) InspectDelegatedChild(q domain.OrchestrationInspectQuery) (domain.OrchestrationInspectResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.db.Query(
-		"SELECT body FROM items WHERE session_id=? AND json_extract(body,'$.kind')='assistant' ORDER BY position DESC LIMIT 8",
-		sessionID,
-	)
+	var out domain.OrchestrationInspectResult
+	child, err := load[domain.DelegatedChild](s.db.QueryRow(`SELECT body FROM delegated_children
+		WHERE parent_session_id=? AND child_session_id=? AND (?='' OR child_device_id=?) ORDER BY rowid DESC LIMIT 1`,
+		q.ParentSessionID, q.ChildSessionID, q.DeviceID, q.DeviceID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil
+	}
 	if err != nil {
-		return ""
+		return out, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
-			continue
-		}
-		var item domain.Item
-		if err := unmarshalJSON(raw, &item); err != nil {
-			continue
-		}
-		text := strings.TrimSpace(item.Text)
-		if text == "" {
-			continue
-		}
-		runes := []rune(text)
-		if len(runes) > maxRunes {
-			return strings.TrimSpace(string(runes[:maxRunes])) + "…"
-		}
-		return text
+	out.Children = []domain.DelegatedChild{child}
+	if child.Remote {
+		return out, nil
 	}
-	return ""
+	var turn string
+	err = s.db.QueryRow(`SELECT COALESCE(json_extract(body,'$.turnId'),'') FROM delegation_watches
+		WHERE parent_session_id=? AND child_device_id=? AND child_session_id=? ORDER BY rowid DESC LIMIT 1`, child.ParentSessionID, child.DeviceID, child.SessionID).Scan(&turn)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil || turn == "" {
+		return out, err
+	}
+	limit := q.MaxBytes
+	if limit <= 0 {
+		limit = 8192
+	}
+	out.Detail, err = assistantSummary(s.db, child.SessionID, turn, min(limit, 65536))
+	return out, err
+}
+
+func assistantSummary(q interface{ QueryRow(string, ...any) *sql.Row }, sid, turn string, maxRunes int) (string, error) {
+	var text string
+	err := q.QueryRow(`SELECT json_extract(body,'$.text') FROM items WHERE session_id=? AND json_extract(body,'$.kind')='assistant'
+		AND json_extract(body,'$.turnId')=? AND trim(json_extract(body,'$.text'))<>'' ORDER BY position DESC LIMIT 1`, sid, turn).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	text = strings.TrimSpace(text)
+	if runes := []rune(text); len(runes) > maxRunes {
+		return strings.TrimSpace(string(runes[:maxRunes])) + "…", nil
+	}
+	return text, nil
 }
 
 func (s *Store) RecordDelegatedChildFailure(childDeviceID, childSessionID, reason string) (domain.DelegatedChild, bool, error) {
@@ -482,18 +558,9 @@ func (s *Store) RecordDelegatedChildFailure(childDeviceID, childSessionID, reaso
 	if err != nil {
 		return domain.DelegatedChild{}, false, err
 	}
-	child.ConsecutiveFailures++
-	child.Phase = reason
+	markDelegationFailed(&child, reason, policy.CircuitBreakerLimit)
 	child.UpdatedAt = time.Now().UTC()
 	child.Revision++
-	tripped := false
-	if child.ConsecutiveFailures >= policy.CircuitBreakerLimit {
-		child.CircuitBroken = true
-		child.State = domain.DelegatedStateCircuitBroken
-		tripped = true
-	} else {
-		child.State = domain.DelegatedStateFailed
-	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return domain.DelegatedChild{}, false, err
@@ -505,10 +572,13 @@ func (s *Store) RecordDelegatedChildFailure(childDeviceID, childSessionID, reaso
 	if _, err := journal(tx, domain.Event{Type: "delegation.child", SessionID: child.ParentSessionID, DelegatedChild: &child}); err != nil {
 		return domain.DelegatedChild{}, false, err
 	}
+	if err := recordDelegationResult(tx, child); err != nil {
+		return domain.DelegatedChild{}, false, err
+	}
 	if err := s.commit(tx); err != nil {
 		return domain.DelegatedChild{}, false, err
 	}
-	return child, tripped, nil
+	return child, child.CircuitBroken, nil
 }
 
 func (s *Store) ResetDelegatedChildBreaker(parentSessionID, childSessionID string, abandon bool) (domain.DelegatedChild, error) {
@@ -542,10 +612,11 @@ func (s *Store) ResetDelegatedChildBreaker(parentSessionID, childSessionID strin
 	if _, err := tx.Exec("UPDATE delegated_children SET body=? WHERE id=?", blob(child), child.ID); err != nil {
 		return domain.DelegatedChild{}, err
 	}
-	if abandon {
-		if _, err := tx.Exec("UPDATE delegation_watches SET state='cancelled', body=json_set(body,'$.state','cancelled') WHERE parent_session_id=? AND child_session_id=? AND state IN ('watching','interim')", parentSessionID, childSessionID); err != nil {
-			return domain.DelegatedChild{}, err
-		}
+	if err := disposeDelegation(tx, parentSessionID, childSessionID); err != nil {
+		return domain.DelegatedChild{}, err
+	}
+	if _, err := reconcileDelegationQueue(tx, parentSessionID, false); err != nil {
+		return domain.DelegatedChild{}, err
 	}
 	if _, err := journal(tx, domain.Event{Type: "delegation.child", SessionID: child.ParentSessionID, DelegatedChild: &child}); err != nil {
 		return domain.DelegatedChild{}, err
@@ -608,8 +679,13 @@ func (s *Store) DetachDelegatedSession(sessionID string, revision int64) (domain
 			return domain.Session{}, err
 		}
 	}
-	if _, err := tx.Exec("UPDATE delegation_watches SET state='cancelled', body=json_set(body,'$.state','cancelled') WHERE child_device_id=? AND child_session_id=? AND state IN ('watching','interim')", s.deviceID, sessionID); err != nil {
-		return domain.Session{}, err
+	if len(children) > 0 {
+		if err := disposeDelegation(tx, prevParent, sessionID); err != nil {
+			return domain.Session{}, err
+		}
+		if _, err := reconcileDelegationQueue(tx, prevParent, false); err != nil {
+			return domain.Session{}, err
+		}
 	}
 	if err := s.commit(tx); err != nil {
 		return domain.Session{}, err
@@ -717,7 +793,10 @@ func (s *Store) RemoveDelegatedChild(id string) error {
 	if _, err := tx.Exec("DELETE FROM delegated_children WHERE id=?", id); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("UPDATE delegation_watches SET state='settled', body=json_set(body,'$.state','settled') WHERE parent_session_id=? AND child_session_id=? AND state IN ('watching','interim')", ch.ParentSessionID, ch.SessionID); err != nil {
+	if err := disposeDelegation(tx, ch.ParentSessionID, ch.SessionID); err != nil {
+		return err
+	}
+	if _, err := reconcileDelegationQueue(tx, ch.ParentSessionID, false); err != nil {
 		return err
 	}
 	ch.Cleared = true

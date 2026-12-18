@@ -428,6 +428,7 @@ func (s *Server) sessionRuntimeDirectory(id string) string {
 	return filepath.Join(s.config.Directory, "runtimes", id)
 }
 func (s *Server) failRuntimeLaunch(op domain.Operation, cause error) {
+	defer s.wakeQueue()
 	deleted, err := s.store.SessionDeleted(op.SessionID)
 	if err != nil {
 		s.cancel()

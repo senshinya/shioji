@@ -39,7 +39,7 @@ type HarnessSwitchPlan struct {
 func (s *Store) AcceptForHarnessSwitch(in domain.Submission, harnessID, fromHarnessName, toHarnessName string, launch domain.LaunchContext) (domain.Operation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.acceptLockedWithSwitch(in, 0, false, harnessID, false, nil, [2]string{fromHarnessName, toHarnessName}, launch)
+	return s.acceptLockedWithSwitch(in, 0, false, harnessID, false, nil, [2]string{fromHarnessName, toHarnessName}, nil, launch)
 }
 
 func (s *Store) SessionHarnessBinding(sessionID, harnessID string) (domain.SessionHarnessBinding, bool, error) {

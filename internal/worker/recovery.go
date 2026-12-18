@@ -191,6 +191,9 @@ func (s *Server) reconcileLocked(ctx context.Context, in protocol.RecoveryInput)
 		if updated.Status != domain.ExecutionUnknown {
 			delete(s.restartRecovery, in.SessionID)
 		}
+		if updated.Lineage.IsDelegated() {
+			s.wakeQueue()
+		}
 		result.Status, result.Message = string(updated.Status), updated.Error
 		result.CanEnd = updated.Status == domain.ExecutionUnknown
 		if updated.Recovery != nil {
@@ -489,6 +492,7 @@ func (s *Server) dispatchReserved(op domain.Operation, runtime harness.Runtime) 
 		return true
 	}
 	defer s.wakeRecovery()
+	defer s.wakeQueue()
 	message := "运行环境在交接输入前已改变，输入已保留"
 	err = s.store.RejectUnhandedInput(op.ID, message)
 	if errors.Is(err, store.ErrInputHandoffRevoked) {

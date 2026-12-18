@@ -202,3 +202,257 @@ func TestWorkerOrchestrationInterimBackgroundWorkDoesNotSpamWakeupAndSyncsRunnin
 		t.Fatalf("expected child state synced back to running/执行中, got state=%q phase=%q", ch.State, ch.Phase)
 	}
 }
+
+func TestDelegationResultAcknowledgement(t *testing.T) {
+	s, w := memoryWorker(t, orchHoldHarness{memoryHarness: memoryHarness{id: "hold", hold: true}})
+	op, err := s.submit(domain.Submission{OperationID: "parent-review", WorkspaceID: w.ID, HarnessID: "hold", Text: "review", Config: domain.RunConfig{Model: "hold-model", Permission: "default"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitReceipt(t, s, op.ID)
+	parent := op.SessionID
+	controller := workerOrchestrationController{s: s}
+	delegate := func(name string) string {
+		t.Helper()
+		res, err := s.orchestrationDelegate(context.Background(), domain.OrchestrationDelegateInput{
+			ClientOperationID: name, ParentSessionID: parent, Title: name, HarnessID: "hold",
+			Isolation: domain.IsolationShared, Permission: "read-only", Prompt: "review",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitReceipt(t, s, name)
+		return res.Child.SessionID
+	}
+	a, b := delegate("one"), delegate("two")
+	inspect := func(id string) {
+		t.Helper()
+		if _, err := controller.Inspect(context.Background(), parent, domain.OrchestrationInspectQuery{ChildSessionID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := func(id, text string) {
+		t.Helper()
+		turn := s.store.ActiveOrLatestTurnID(id)
+		if err := s.onEvent(domain.Event{SessionID: id, Type: "item.upsert", Item: &domain.Item{ID: "reply/" + id, Kind: "assistant", TurnID: turn, Text: text, Final: true}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.onEvent(domain.Event{SessionID: id, Type: "turn", Turn: &domain.Turn{ID: turn, Status: domain.ExecutionCompleted}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	flush := func() {
+		s.orchCoalescer.flush(parent, 200, s.flushDelegationBatch)
+	}
+	queue := func(n int) domain.QueueState {
+		t.Helper()
+		q, err := s.store.Queue(parent)
+		for deadline := time.Now().Add(time.Second); err == nil && len(q.Items) != n && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+			q, err = s.store.Queue(parent)
+		}
+		if err != nil || len(q.Items) != n {
+			t.Fatalf("expected %d queued items, got %+v: %v", n, q, err)
+		}
+		if n > 0 && (q.Items[0].ID != "user" || q.Items[0].Input.Text != "mine") {
+			t.Fatal("changed user queue")
+		}
+		return q
+	}
+	if _, err := s.enqueue(domain.Submission{OperationID: "user", SessionID: parent, WorkspaceID: w.ID, HarnessID: "hold", Text: "mine", Config: domain.RunConfig{Model: "hold-model", Permission: "default"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.orchestrationReport(domain.OrchestrationReportInput{SessionID: a, Kind: "completed", Summary: "not proof"}); err != nil {
+		t.Fatal(err)
+	}
+	child, err := s.store.DelegatedChildBySession("", a)
+	if err != nil || !child.Active() {
+		t.Fatal("report settled a live child", child, err)
+	}
+	inspect(a) // Running.
+	report(a, "FIRST")
+	flush()
+	queue(1)
+	report(b, "SECOND")
+	flush()
+	inspect("") // Listing, and UI detail reads, must not consume.
+	if _, err := s.orchestrationInspect(domain.OrchestrationInspectQuery{ParentSessionID: parent, ChildSessionID: a}); err != nil {
+		t.Fatal(err)
+	}
+	before := queue(2)
+	if text := before.Items[1].Input.Text; !strings.Contains(text, "FIRST") || !strings.Contains(text, "SECOND") {
+		t.Fatal(text)
+	}
+	inspect(a)
+	partial := queue(2)
+	if text := partial.Items[1].Input.Text; strings.Contains(text, "FIRST") || !strings.Contains(text, "SECOND") {
+		t.Fatalf("partial ACK did not rewrite wake: %s", text)
+	}
+	inspect(a)
+	if queue(2).Revision != partial.Revision {
+		t.Fatal("repeated ACK rewrote queue")
+	}
+	inspect(b)
+	queue(1)
+	c := delegate("three")
+	report(c, "THIRD")
+	inspect(c) // Before the quiet timer fires.
+	flush()
+	queue(1)
+	empty := delegate("empty")
+	report(empty, "")
+	flush()
+	queue(2)
+	inspect(empty)
+	queue(1)
+	d := delegate("four")
+	report(d, "FOURTH")
+	flush()
+	if text := queue(2).Items[1].Input.Text; strings.Contains(text, "FIRST") || strings.Contains(text, "THIRD") || !strings.Contains(text, "FOURTH") {
+		t.Fatal(text)
+	}
+	if _, err := s.orchestrationStop(context.Background(), domain.OrchestrationStopInput{ParentSessionID: parent, Cascade: true}); err != nil {
+		t.Fatal(err)
+	}
+	queue(1)
+}
+
+func TestDelegationQueuedFollowupIgnoresPreviousTurn(t *testing.T) {
+	s, w := memoryWorker(t, orchHoldHarness{memoryHarness: memoryHarness{id: "hold", hold: true}})
+	op, err := s.submit(domain.Submission{OperationID: "parent", WorkspaceID: w.ID, HarnessID: "hold", Text: "review", Config: domain.RunConfig{Model: "hold-model", Permission: "default"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitReceipt(t, s, op.ID)
+	parent := op.SessionID
+	res, err := s.orchestrationDelegate(context.Background(), domain.OrchestrationDelegateInput{
+		ClientOperationID: "initial", ParentSessionID: parent, Title: "reviewer", HarnessID: "hold",
+		Isolation: domain.IsolationShared, Permission: "read-only", Prompt: "original",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitReceipt(t, s, "initial")
+	child := res.Child.SessionID
+	if err = s.orchestrationSend(context.Background(), domain.OrchestrationSendInput{ParentSessionID: parent, ChildSessionID: child, ClientOperationID: "followup", Mode: "queue", Text: "re-check"}); err != nil {
+		t.Fatal(err)
+	}
+	q, err := s.store.Queue(child)
+	if err != nil || len(q.Items) != 1 {
+		t.Fatal(q, err)
+	}
+	complete := func(id, text string) {
+		t.Helper()
+		turnID := "turn/" + id
+		if err := s.onEvent(domain.Event{SessionID: child, Type: "item.upsert", Item: &domain.Item{ID: "reply/" + id, TurnID: turnID, Kind: "assistant", Text: text, Final: true}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.onEvent(domain.Event{SessionID: child, Type: "turn", Turn: &domain.Turn{ID: turnID, Status: domain.ExecutionCompleted}}); err != nil {
+			t.Fatal(err)
+		}
+		s.orchCoalescer.flush(parent, 200, s.flushDelegationBatch)
+	}
+	if err = s.orchestrationReport(domain.OrchestrationReportInput{SessionID: child, Kind: "completed", Summary: "stale explicit report"}); err != nil {
+		t.Fatal(err)
+	}
+	s.orchCoalescer.flush(parent, 200, s.flushDelegationBatch)
+	if pq, err := s.store.Queue(parent); err != nil || len(pq.Items) != 0 {
+		t.Fatal("old report consumed queued attempt", pq, err)
+	}
+	complete("initial", "old result")
+	if pq, err := s.store.Queue(parent); err != nil || len(pq.Items) != 0 {
+		t.Fatal("previous turn consumed follow-up", pq, err)
+	}
+	second := q.Items[0].Input.OperationID
+	awaitReceipt(t, s, second)
+	if detail, err := s.orchestrationInspect(domain.OrchestrationInspectQuery{ParentSessionID: parent, ChildSessionID: child}); err != nil || detail.Detail != "" {
+		t.Fatalf("follow-up exposed old result: %+v err=%v", detail, err)
+	}
+	complete(second, "new result")
+	pq, err := s.store.Queue(parent)
+	if err != nil || len(pq.Items) != 1 || !strings.Contains(pq.Items[0].Input.Text, "new result") || strings.Contains(pq.Items[0].Input.Text, "old result") {
+		t.Fatal(pq, err)
+	}
+}
+
+// Three previously inspected results overlapped the same timer as four new
+// reviews. Reading the second batch after it queued must not start a third turn.
+func TestDelegationInspectedBatchesDoNotResumeParent(t *testing.T) {
+	s, w := memoryWorker(t, orchHoldHarness{memoryHarness: memoryHarness{id: "hold", hold: true}})
+	ctx := context.Background()
+	agent := workerOrchestrationController{s: s}
+	var parent string
+	finish := func(sid, id string) {
+		t.Helper()
+		if err := s.onEvent(domain.Event{SessionID: sid, Type: "turn", Turn: &domain.Turn{ID: "turn/" + id, Status: domain.ExecutionCompleted}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inspect := func(id string) {
+		t.Helper()
+		res, err := agent.Inspect(ctx, parent, domain.OrchestrationInspectQuery{ChildSessionID: id})
+		if err != nil || len(res.Children) != 1 || res.Children[0].Active() || res.Detail == "" {
+			t.Fatal(res, err)
+		}
+	}
+	for _, round := range []struct {
+		name  string
+		names []string
+	}{{"prior", []string{"old-a", "old-b", "old-c"}}, {"current", []string{"new-a", "new-b", "new-c", "new-d"}}} {
+		op, err := s.submit(domain.Submission{OperationID: round.name, SessionID: parent, WorkspaceID: w.ID, HarnessID: "hold", Text: "review", Config: domain.RunConfig{Model: "hold-model", Permission: "default"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		parent = op.SessionID
+		awaitReceipt(t, s, op.ID)
+		var ids []string
+		for _, name := range round.names {
+			res, err := s.orchestrationDelegate(ctx, domain.OrchestrationDelegateInput{ClientOperationID: name, ParentSessionID: parent, Title: name, HarnessID: "hold", Isolation: domain.IsolationShared, Permission: "read-only", Prompt: "review"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := res.Child.SessionID
+			ids = append(ids, id)
+			awaitReceipt(t, s, name)
+			if err = s.onEvent(domain.Event{SessionID: id, Type: "item.upsert", Item: &domain.Item{ID: "reply", TurnID: "turn/" + name, Kind: "assistant", Text: "answer " + name, Final: true}}); err != nil {
+				t.Fatal(err)
+			}
+			finish(id, name)
+		}
+		if round.name == "current" {
+			s.orchCoalescer.flush(parent, 200, s.flushDelegationBatch)
+			q, err := s.store.Queue(parent)
+			if err != nil || len(q.Items) != 1 || strings.Contains(q.Items[0].Input.Text, "old-") || strings.Count(q.Items[0].Input.Text, "answer new-") != 4 {
+				t.Fatal(q, err)
+			}
+		}
+		for _, id := range ids {
+			inspect(id)
+		}
+		q, err := s.store.Queue(parent)
+		if err != nil || len(q.Items) != 0 {
+			t.Fatal(q, err)
+		}
+		finish(parent, round.name)
+	}
+	s.orchCoalescer.flush(parent, 200, s.flushDelegationBatch)
+	d, err := s.store.Session(parent, 0, 200)
+	if err != nil || len(d.Turns) != 2 || len(d.Queue.Items) > 0 {
+		t.Fatal(err, d.Turns, d.Queue)
+	}
+	counts := map[string]int{}
+	for _, item := range d.Items {
+		if item.DelegationReport == nil {
+			continue
+		}
+		for _, ev := range item.DelegationReport.Events {
+			if item.TurnID == "" || ev.ParentTurnID != item.TurnID {
+				t.Fatal("mixed report", item)
+			}
+			counts[item.TurnID]++
+		}
+	}
+	if counts["turn/prior"] != 3 || counts["turn/current"] != 4 {
+		t.Fatal(counts)
+	}
+}

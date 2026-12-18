@@ -369,6 +369,9 @@ func New(ctx context.Context, config Config) (*Server, error) {
 	go s.catalogLoop()
 	s.wg.Add(1)
 	go s.queueLoop()
+	if !config.StartPaused {
+		s.wakeQueue()
+	}
 	s.wg.Add(1)
 	go s.monitorGit()
 	s.wg.Add(1)
@@ -1284,6 +1287,9 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		if in.QuestionReply != nil {
 			return nil, errors.New("请使用问题的回答入口")
 		}
+		if err := validateSubmission(in); err != nil {
+			return nil, err
+		}
 		return s.enqueue(in)
 	case "turn.steer":
 		in, err := decode[protocol.SteerInput](body)
@@ -1292,6 +1298,9 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		}
 		if in.Input.QuestionReply != nil {
 			return nil, errors.New("请使用问题的回答入口")
+		}
+		if err := validateSubmission(in.Input); err != nil {
+			return nil, err
 		}
 		return s.steer(in)
 	case "queue.edit", "queue.remove", "queue.continue", "queue.send", "queue.reorder":
@@ -1340,6 +1349,9 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return nil, errors.New("定时运行标识仅供所属设备的调度器使用")
 		}
 		if request.ReceiveBeforePrepare && in.SessionID == "" {
+			if err := validateSubmission(in); err != nil {
+				return nil, err
+			}
 			return s.receiveHomeSubmission(in)
 		}
 		return s.submit(in)
@@ -1466,12 +1478,19 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		return nil, errors.New("unsupported worker command")
 	}
 }
-func (s *Server) submit(in domain.Submission) (domain.Operation, error) {
-	if strings.HasPrefix(in.OperationID, domain.GoalContinuationPrefix) {
-		return domain.Operation{}, errors.New("无效的输入标识")
+func validateSubmission(in domain.Submission) error {
+	if strings.HasPrefix(in.OperationID, domain.GoalContinuationPrefix) || strings.HasPrefix(in.OperationID, domain.OrchestrationWakeupOperationPrefix) {
+		return errors.New("无效的输入标识")
 	}
 	if in.OperationID == "" || len(in.OperationID) > 256 || in.ValidateContent() != nil {
-		return domain.Operation{}, errors.New("submission requires an operation ID and nonempty bounded text")
+		return errors.New("submission requires an operation ID and nonempty bounded text")
+	}
+	return nil
+}
+
+func (s *Server) submit(in domain.Submission) (domain.Operation, error) {
+	if err := validateSubmission(in); err != nil {
+		return domain.Operation{}, err
 	}
 	defer s.beginInputReceipt(in.OperationID)()
 	s.dispatchMu.Lock()
@@ -1479,10 +1498,10 @@ func (s *Server) submit(in domain.Submission) (domain.Operation, error) {
 	return s.submitLocked(in, 0, false)
 }
 func (s *Server) submitLocked(in domain.Submission, queueRevision int64, immediate bool) (_ domain.Operation, failure error) {
-	return s.prepareSubmissionLocked(in, queueRevision, immediate, nil, nil)
+	return s.prepareSubmissionLocked(in, queueRevision, immediate, nil, nil, nil)
 }
 
-func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int64, immediate bool, received *domain.Workspace, goal *domain.Goal) (_ domain.Operation, failure error) {
+func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int64, immediate bool, received *domain.Workspace, goal *domain.Goal, child *domain.DelegatedChild) (_ domain.Operation, failure error) {
 	if err := s.waitSessionTransition(s.ctx, in.SessionID); err != nil {
 		return domain.Operation{}, err
 	}
@@ -1707,6 +1726,8 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 		}
 		if goal != nil {
 			op, err = s.store.AcceptManagedGoalContinuation(in, goal, launch)
+		} else if child != nil {
+			op, err = s.store.AcceptDelegated(in, id, launch, *child)
 		} else if received == nil {
 			op, err = s.store.AcceptForHarness(in, id, launch)
 		} else {
@@ -2000,7 +2021,11 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 	if !handed && errors.Is(err, harness.ErrConversationSourceChanged) {
 		err = s.store.RejectChangedConversationInput(op.ID, message)
 	} else {
-		err = s.store.CompleteInput(op.ID, outcome, message, turnID)
+		var settled domain.DelegatedChild
+		settled, err = s.store.CompleteInputWithDelegation(op.ID, outcome, message, turnID)
+		if err == nil && settled.ID != "" {
+			s.enqueueDelegationReport(settled, settled.State, "", settled.Latest)
+		}
 	}
 	if err != nil && !errors.Is(err, store.ErrInputHandoffRevoked) {
 		s.cancel()
@@ -2061,18 +2086,13 @@ func (s *Server) onEvent(e domain.Event) error {
 			return err
 		}
 	}
-	_, err := s.store.Apply(e.SessionID, e)
+	_, settled, err := s.store.ApplyRuntimeEvent(e.SessionID, e)
+	if err == nil && settled.ID != "" {
+		s.enqueueDelegationReport(settled, settled.State, "", settled.Latest)
+	}
 	if err == nil && (e.Turn != nil || e.Type == "request.resolve" || e.Type == "goal") {
 		s.wakeRecovery()
 		s.wakeQueue()
-	}
-	if err == nil && e.Turn != nil && e.Turn.Presentation != "compaction" {
-		switch e.Turn.Status {
-		case domain.ExecutionRunning, domain.ExecutionStarting:
-			go s.notifyDelegatedChildRunning(e.SessionID)
-		case domain.ExecutionCompleted, domain.ExecutionFailed, domain.ExecutionInterrupted:
-			go s.notifyDelegatedChildSettled(e.SessionID, e.Turn.Status, e.Turn.Error)
-		}
 	}
 	return err
 }

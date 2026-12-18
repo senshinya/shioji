@@ -100,7 +100,20 @@ func (s *Store) ReleaseRuntime(id, generation, message string, stopped bool) err
 		return err
 	}
 	q.Paused, q.Reason = true, "旧执行结果未确认，队列保持暂停"
+	for i := range q.Items {
+		for _, op := range ops {
+			if q.Items[i].Input.OperationID == op.ID && domain.IsOrchestrationWakeupQueueItem(q.Items[i]) {
+				q.Items[i].State = domain.QueueItemFailed
+			}
+		}
+	}
+	if err := discardUnretryableWakes(tx, &q); err != nil {
+		return err
+	}
 	if stopped {
+		if err := stopDelegationDelivery(tx, &q); err != nil {
+			return err
+		}
 		q.Reason = "stopped"
 	}
 	q.Revision++

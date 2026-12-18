@@ -243,7 +243,8 @@ func (s *Store) readConn() *sql.DB {
 	return s.db
 }
 
-func (s *Store) Item(sessionID, itemID string) (domain.Item, error) {
+func (s *Store) Item(sessionID, itemID string) (item domain.Item, err error) {
+	defer func() { normalizeDelegationHistory(&item) }()
 	if s.readDB != nil {
 		return load[domain.Item](s.readDB.QueryRow("SELECT body FROM items WHERE session_id=? AND id=?", sessionID, itemID))
 	}
@@ -517,6 +518,12 @@ func (s *Store) AcceptForHarness(in domain.Submission, harnessID string, launch 
 	return s.acceptLocked(in, 0, false, harnessID, false, nil, launch)
 }
 
+func (s *Store) AcceptDelegated(in domain.Submission, harnessID string, launch domain.LaunchContext, child domain.DelegatedChild) (domain.Operation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.acceptLockedWithSwitch(in, 0, false, harnessID, false, nil, [2]string{}, &child, launch)
+}
+
 func (s *Store) AcceptReceivedForHarness(in domain.Submission, harnessID string, launch domain.LaunchContext) (domain.Operation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -536,10 +543,10 @@ func submissionDigest(in domain.Submission) string {
 }
 
 func (s *Store) acceptLocked(in domain.Submission, queueRevision int64, immediate bool, acceptedHarness string, received bool, managedGoal *domain.Goal, launch ...domain.LaunchContext) (domain.Operation, error) {
-	return s.acceptLockedWithSwitch(in, queueRevision, immediate, acceptedHarness, received, managedGoal, [2]string{}, launch...)
+	return s.acceptLockedWithSwitch(in, queueRevision, immediate, acceptedHarness, received, managedGoal, [2]string{}, nil, launch...)
 }
 
-func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64, immediate bool, acceptedHarness string, received bool, managedGoal *domain.Goal, switchNames [2]string, launch ...domain.LaunchContext) (domain.Operation, error) {
+func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64, immediate bool, acceptedHarness string, received bool, managedGoal *domain.Goal, switchNames [2]string, delegation *domain.DelegatedChild, launch ...domain.LaunchContext) (domain.Operation, error) {
 	var none domain.Operation
 	if in.ValidateContent() != nil || in.OperationID == "" {
 		return none, errors.New("submission requires an operation ID and 1–131072 bytes of text")
@@ -809,13 +816,8 @@ func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64
 		}
 		if managedGoal != nil {
 			item.Presentation = domain.GoalContinuationPresentation
-		} else if strings.HasPrefix(op.ID, "orch-wakeup-") {
-			item.Kind = "activity"
-			item.Presentation = domain.WorkContinuationPresentation
-			item.Name = strings.TrimSpace(in.Title)
-			if item.Name == "" {
-				item.Name = "全部受管子会话已完成，自动继续"
-			}
+		} else if strings.HasPrefix(op.ID, domain.OrchestrationWakeupOperationPrefix) {
+			setDelegationMarker(item, in.Title)
 		}
 		if in.QuestionReply != nil {
 			item.ReplyTo = in.QuestionReply.QuestionID
@@ -841,6 +843,14 @@ func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64
 	}
 	if emptyQueue != nil {
 		if err = putQueue(tx, *emptyQueue); err != nil {
+			return none, err
+		}
+	}
+	if delegation != nil {
+		child := *delegation
+		child.SessionID = session.ID
+		child.Branch, child.WorktreePath = session.Context.Branch, session.Context.CWD
+		if _, err := writeDelegatedChild(tx, child, true, op.ID); err != nil {
 			return none, err
 		}
 	}
@@ -943,12 +953,25 @@ func putItemAt(tx *sql.Tx, sid string, item *domain.Item, pos int64) error {
 	return err
 }
 func (s *Store) Apply(sid string, e domain.Event) (domain.Event, error) {
+	ev, _, err := s.ApplyRuntimeEvent(sid, e)
+	return ev, err
+}
+
+// Return a committed terminal child for the worker's quiet timer. The durable
+// result and the ordinary event journal never depend on the timer.
+func (s *Store) ApplyRuntimeEvent(sid string, e domain.Event) (domain.Event, domain.DelegatedChild, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.applyLocked(sid, e)
+	var settled domain.DelegatedChild
+	ev, err := s.applyWithDelegation(sid, e, &settled)
+	return ev, settled, err
 }
 
 func (s *Store) applyLocked(sid string, e domain.Event) (domain.Event, error) {
+	return s.applyWithDelegation(sid, e, nil)
+}
+
+func (s *Store) applyWithDelegation(sid string, e domain.Event, settled *domain.DelegatedChild) (domain.Event, error) {
 	e.SessionID = sid
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -1108,6 +1131,7 @@ func (s *Store) applyLocked(sid string, e domain.Event) (domain.Event, error) {
 		if previous.Status == "superseded" && previous.Final && !e.Item.Final {
 			return e, nil
 		}
+		normalizeDelegationHistory(e.Item)
 		e.Item.ActivityOrder = previous.ActivityOrder
 		if e.ActivityStart && !e.Item.Final && errors.Is(readErr, sql.ErrNoRows) {
 			if err = tx.QueryRow("SELECT COALESCE(MAX(sequence),0)+1 FROM journal").Scan(&e.Item.ActivityOrder); err != nil {
@@ -1216,6 +1240,11 @@ func (s *Store) applyLocked(sid string, e domain.Event) (domain.Event, error) {
 	e, err = journal(tx, e)
 	if err != nil {
 		return e, err
+	}
+	if e.Type == "turn" && e.Turn != nil && session.Lineage.IsDelegated() {
+		if err = s.observeDelegation(tx, sid, "", e.Turn.ID, settled); err != nil {
+			return e, err
+		}
 	}
 	return e, s.commit(tx)
 }
@@ -1401,6 +1430,9 @@ func (s *Store) sessionLocked(id string, after int64, limit int, window *domain.
 		}
 	}
 
+	for i := range out.Items {
+		normalizeDelegationHistory(&out.Items[i])
+	}
 	seenRequests := make(map[string]struct{})
 	seenTurns := make(map[string]struct{})
 	requestIDs := []string{}
@@ -1588,6 +1620,9 @@ func (s *Store) Events(after int64, limit int) ([]domain.Event, error) {
 		if err = json.Unmarshal(b, &e); err != nil {
 			return nil, err
 		}
+		if e.Item != nil {
+			normalizeDelegationHistory(e.Item)
+		}
 		e.Sequence = seq
 		out = append(out, e)
 	}
@@ -1708,5 +1743,5 @@ func (s *Store) Recover() error {
 			return err
 		}
 	}
-	return nil
+	return s.recoverDelegationDeliveries()
 }

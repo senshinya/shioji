@@ -306,6 +306,11 @@ func (s *Store) reconcile(id string, revision int64, source domain.RecoveryHisto
 			op.State = "abandoned"
 			abandoned[op.ID] = true
 			op.Error = endedOperation
+			if session.Lineage.IsDelegated() {
+				if err = s.rejectDelegation(tx, op, endedOperation, true); err != nil {
+					return none, err
+				}
+			}
 		} else {
 			op.State = "confirmed"
 			op.Error = ""
@@ -471,6 +476,9 @@ func (s *Store) reconcile(id string, revision int64, source domain.RecoveryHisto
 				q.Items[i].State = "failed"
 			}
 		}
+		if err = discardUnretryableWakes(tx, &q); err != nil {
+			return none, err
+		}
 		q.Paused = true
 		q.Reason = "恢复后等待确认"
 		q.Revision++
@@ -486,6 +494,11 @@ func (s *Store) reconcile(id string, revision int64, source domain.RecoveryHisto
 	}
 	if _, err = journal(tx, domain.Event{Type: "session", SessionID: id, Session: &session}); err != nil {
 		return none, err
+	}
+	if session.Lineage.IsDelegated() {
+		if err = s.reconcileDelegatedTurn(tx, id, found); err != nil {
+			return none, err
+		}
 	}
 	return session, s.commit(tx)
 }

@@ -54,7 +54,7 @@ func OrchestrationToolSpecs() []ToolSpec {
 		},
 		{
 			Name:        ToolOrchDelegate,
-			Description: "Asynchronously delegate a subtask to a managed child session (same or different harness, local or explicitly paired single-hop device). Only call when the user explicitly requests delegation, cross-model/cross-device collaboration, or invokes a Team Skill playbook; do not spawn child sessions unprompted for ordinary single-session tasks. Never blocks; completion wakes this session via coalesced report.",
+			Description: "Asynchronously delegate a subtask to a managed child session (same or different harness, local or explicitly paired single-hop device). Only call when the user explicitly requests delegation, cross-model/cross-device collaboration, or invokes a Team Skill playbook; do not spawn child sessions unprompted for ordinary single-session tasks. Returns immediately. Unacknowledged results wake this session in a batch. Avoid polling.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -92,7 +92,7 @@ func OrchestrationToolSpecs() []ToolSpec {
 		},
 		{
 			Name:        ToolOrchInspect,
-			Description: "Inspect structured status summaries of delegated child sessions (non-polling snapshot).",
+			Description: "List delegated sessions without acknowledging results. With childSessionId, retrieving a final result acknowledges that version and removes it from any unsent wake. Avoid polling.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -118,7 +118,7 @@ func OrchestrationToolSpecs() []ToolSpec {
 		},
 		{
 			Name:        ToolOrchReport,
-			Description: "Emit a structured progress milestone or interim status note to this child session's parent without blocking.",
+			Description: "Report progress to this child session's parent. Blocked requests attention. Completed is advisory until the worker confirms the turn has ended.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

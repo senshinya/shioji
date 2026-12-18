@@ -217,8 +217,15 @@ func pauseArchiveQueue(tx *sql.Tx, id string) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		q, err = domain.QueueState{SessionID: id}, nil
 	}
-	if err != nil || q.Paused {
+	if err != nil {
 		return err
+	}
+	before := len(q.Items)
+	if err = stopDelegationDelivery(tx, &q); err != nil {
+		return err
+	}
+	if q.Paused && before == len(q.Items) {
+		return nil
 	}
 	q.Paused, q.Reason = true, "archived"
 	q.Revision++

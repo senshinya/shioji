@@ -111,16 +111,22 @@ func (s *Store) BeginInputHandoff(id string) error {
 
 // CompleteInput commits the original message, queue and receipt together.
 func (s *Store) CompleteInput(id string, outcome domain.Delivery, message, turn string) error {
-	return s.completeInput(id, outcome, message, turn, false)
+	return s.completeInput(id, outcome, message, turn, false, nil)
+}
+
+func (s *Store) CompleteInputWithDelegation(id string, outcome domain.Delivery, message, turn string) (domain.DelegatedChild, error) {
+	var settled domain.DelegatedChild
+	err := s.completeInput(id, outcome, message, turn, false, &settled)
+	return settled, err
 }
 
 // RejectChangedConversationInput invalidates the snapshot in the same
 // transaction that records definite non-delivery of the first input.
 func (s *Store) RejectChangedConversationInput(id, message string) error {
-	return s.completeInput(id, domain.DeliveryOutcome(true, false), message, "", true)
+	return s.completeInput(id, domain.DeliveryOutcome(true, false), message, "", true, nil)
 }
 
-func (s *Store) completeInput(id string, outcome domain.Delivery, message, turn string, changedImport bool) error {
+func (s *Store) completeInput(id string, outcome domain.Delivery, message, turn string, changedImport bool, settled *domain.DelegatedChild) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
@@ -158,6 +164,11 @@ func (s *Store) completeInput(id string, outcome domain.Delivery, message, turn 
 		if err != nil {
 			return err
 		}
+		if session.Lineage.IsDelegated() {
+			if err := s.rejectDelegation(tx, op, message, false); err != nil {
+				return err
+			}
+		}
 		if session.ExecutionGuard == "" {
 			if err := rollbackHarnessSwitch(tx, op.ID, &session); err != nil {
 				return err
@@ -190,6 +201,11 @@ func (s *Store) completeInput(id string, outcome domain.Delivery, message, turn 
 			item.TurnID = turn
 		}
 		if err = putInputStatus(tx, op.SessionID, &item, outcome.Input); err != nil {
+			return err
+		}
+	}
+	if state == domain.OperationConfirmed && op.Kind == ordinarySubmissionKind {
+		if err := s.observeDelegation(tx, op.SessionID, op.ID, turn, settled); err != nil {
 			return err
 		}
 	}
@@ -241,7 +257,7 @@ func (s *Store) RejectUnhandedInput(id, message string) error {
 		return ErrInputHandoffRevoked
 	}
 	message = domain.ClipDisplayText(message, 32<<10)
-	if err := rejectUnhandedInput(tx, op, message, domain.ExecutionFailed); err != nil {
+	if err := s.rejectUnhandedInput(tx, op, message, domain.ExecutionFailed); err != nil {
 		return err
 	}
 	if op.Kind == ordinarySubmissionKind {
@@ -252,13 +268,18 @@ func (s *Store) RejectUnhandedInput(id, message string) error {
 	return s.commit(tx)
 }
 
-func rejectUnhandedInput(tx *sql.Tx, op domain.Operation, message string, status domain.ExecutionState) error {
+func (s *Store) rejectUnhandedInput(tx *sql.Tx, op domain.Operation, message string, status domain.ExecutionState) error {
 	if err := setOperation(tx, op, domain.OperationRejected, message); err != nil {
 		return err
 	}
 	session, err := load[domain.Session](tx.QueryRow("SELECT body FROM sessions WHERE id=?", op.SessionID))
 	if err != nil {
 		return err
+	}
+	if session.Lineage.IsDelegated() {
+		if err := s.rejectDelegation(tx, op, message, status == domain.ExecutionInterrupted); err != nil {
+			return err
+		}
 	}
 	if session.Status == domain.ExecutionStarting && session.ExecutionGuard == "" {
 		if err := rollbackHarnessSwitch(tx, op.ID, &session); err != nil {
@@ -302,7 +323,7 @@ func (s *Store) CancelPreparedInputs(session, exactID string) ([]string, error) 
 	const message = "已停止，消息未交给 Agent"
 	var ids []string
 	for _, op := range ops {
-		if err = rejectUnhandedInput(tx, op, message, domain.ExecutionInterrupted); err != nil {
+		if err = s.rejectUnhandedInput(tx, op, message, domain.ExecutionInterrupted); err != nil {
 			return nil, err
 		}
 		ids = append(ids, op.ID)
@@ -319,6 +340,9 @@ func (s *Store) CancelPreparedInputs(session, exactID string) ([]string, error) 
 					queue.Items[i].Input.OperationID = domain.NewID()
 				}
 			}
+		}
+		if err = stopDelegationDelivery(tx, &queue); err != nil {
+			return nil, err
 		}
 		queue.Paused, queue.Reason = true, "stopped"
 		queue.Revision++

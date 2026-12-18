@@ -12,7 +12,7 @@ import (
 
 const historyVisibleSQL = "session_id=? AND json_extract(body,'$.kind')!='queued'"
 const historyMainItemSQL = "COALESCE(json_extract(body,'$.workId'),'')=''"
-const historyPromptSQL = historyMainItemSQL + " AND json_extract(body,'$.kind')='user'"
+const historyPromptSQL = historyMainItemSQL + " AND json_extract(body,'$.kind')='user' AND id NOT GLOB 'input:" + domain.OrchestrationWakeupOperationPrefix + "*'"
 const historyContinuationSQL = "json_extract(body,'$.kind')='activity' AND json_extract(body,'$.presentation') IN ('" +
 	domain.GoalContinuationPresentation + "','" + domain.WorkContinuationPresentation + "')"
 const historyRoundMarkerSQL = historyMainItemSQL + ` AND (json_extract(body,'$.kind')='user' OR (` + historyContinuationSQL + `))`

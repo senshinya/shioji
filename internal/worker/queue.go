@@ -78,6 +78,9 @@ func (s *Server) enqueue(in domain.Submission) (domain.Operation, error) {
 	return s.enqueueLocked(in)
 }
 func (s *Server) enqueueLocked(in domain.Submission) (domain.Operation, error) {
+	return s.enqueueWithDelegationLocked(in, nil)
+}
+func (s *Server) enqueueWithDelegationLocked(in domain.Submission, child *domain.DelegatedChild) (domain.Operation, error) {
 	if err := s.sessionMaintenanceAdmission(in.SessionID); err != nil {
 		return domain.Operation{}, err
 	}
@@ -99,7 +102,7 @@ func (s *Server) enqueueLocked(in domain.Submission) (domain.Operation, error) {
 	if in.GoalObjective != "" && !runtime.Readiness().Capabilities.Goals {
 		return domain.Operation{}, harness.Unsupported("goal")
 	}
-	op, err := s.store.Enqueue(in)
+	op, err := s.store.EnqueueWithDelegation(in, child)
 	if err == nil {
 		s.wakeQueue()
 	}

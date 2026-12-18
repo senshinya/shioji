@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,7 +68,7 @@ func (c *orchestrationCoalescer) enqueue(parentID string, entry domain.Delegatio
 	// Deduplicate by childSessionId so the latest state wins within the window.
 	replaced := false
 	for i := range b.entries {
-		if b.entries[i].ChildSessionID == entry.ChildSessionID && b.entries[i].DeviceID == entry.DeviceID {
+		if b.entries[i].ParentTurnID == entry.ParentTurnID && b.entries[i].ChildSessionID == entry.ChildSessionID && b.entries[i].DeviceID == entry.DeviceID {
 			b.entries[i] = entry
 			replaced = true
 			break
@@ -131,9 +132,23 @@ func (w *workerOrchestrationController) Send(ctx context.Context, callerSessionI
 	return w.s.orchestrationSend(ctx, in)
 }
 
-func (w *workerOrchestrationController) Inspect(_ context.Context, callerSessionID string, q domain.OrchestrationInspectQuery) (domain.OrchestrationInspectResult, error) {
+func (w *workerOrchestrationController) Inspect(ctx context.Context, callerSessionID string, q domain.OrchestrationInspectQuery) (domain.OrchestrationInspectResult, error) {
 	q.ParentSessionID = callerSessionID
-	return w.s.orchestrationInspect(q)
+	result, err := w.s.orchestrationInspect(q)
+	if err != nil || q.ChildSessionID == "" || len(result.Children) != 1 {
+		return result, err
+	}
+	child := result.Children[0]
+	if err := ctx.Err(); err != nil {
+		return domain.OrchestrationInspectResult{}, err
+	}
+	if !child.Active() {
+		if err := w.s.store.AcknowledgeDelegationResult(child); err != nil {
+			return domain.OrchestrationInspectResult{}, err
+		}
+		w.s.wakeQueue()
+	}
+	return result, nil
 }
 
 func (w *workerOrchestrationController) Stop(ctx context.Context, callerSessionID string, in domain.OrchestrationStopInput) (domain.OrchestrationStopResult, error) {
@@ -331,17 +346,7 @@ func (s *Server) orchestrationDelegate(ctx context.Context, in domain.Orchestrat
 			LastConfirmedAt: &now,
 			StartedAt:       now,
 		}
-		saved, err := s.store.UpsertDelegatedChild(child)
-		if err != nil {
-			return zero, err
-		}
-		_, err = s.store.UpsertDelegationWatch(domain.DelegationWatch{
-			ParentSessionID: parent.ID,
-			ChildSessionID:  saved.SessionID,
-			ChildDeviceID:   saved.DeviceID,
-			Remote:          true,
-			State:           "watching",
-		})
+		saved, err := s.store.StartDelegation(child)
 		if err != nil {
 			return zero, err
 		}
@@ -398,16 +403,14 @@ func (s *Server) orchestrationDelegate(ctx context.Context, in domain.Orchestrat
 		},
 		Git: gitChoice,
 	}
-	op, err := s.submit(sub)
-	if err != nil {
+	// Hold dispatch until the child and its watch are visible, even for a
+	// runtime that completes immediately on its first input.
+	if err := validateSubmission(sub); err != nil {
 		return zero, err
 	}
-	childSess, err := s.store.SessionRecord(op.SessionID)
-	if err != nil {
-		return zero, err
-	}
-	_, _ = s.store.SetSessionOrchestrationEnabled(childSess.ID, adm.Depth < adm.Policy.MaxDepth)
-
+	defer s.beginInputReceipt(sub.OperationID)()
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
 	now := time.Now().UTC()
 	child := domain.DelegatedChild{
 		ID:              domain.NewID(),
@@ -417,13 +420,10 @@ func (s *Server) orchestrationDelegate(ctx context.Context, in domain.Orchestrat
 		Depth:           adm.Depth,
 		DeviceID:        s.store.DeviceID(),
 		WorkspaceID:     targetWorkspace,
-		SessionID:       childSess.ID,
 		Title:           strings.TrimSpace(in.Title),
 		HarnessID:       targetHarness,
 		ProfileID:       in.ProfileID,
 		Model:           model,
-		Branch:          childSess.Context.Branch,
-		WorktreePath:    childSess.Context.CWD,
 		Isolation:       adm.Isolation,
 		Permission:      adm.Permission,
 		State:           domain.DelegatedStateRunning,
@@ -431,16 +431,12 @@ func (s *Server) orchestrationDelegate(ctx context.Context, in domain.Orchestrat
 		LastConfirmedAt: &now,
 		StartedAt:       now,
 	}
-	saved, err := s.store.UpsertDelegatedChild(child)
+	op, err := s.prepareSubmissionLocked(sub, 0, false, nil, nil, &child)
 	if err != nil {
 		return zero, err
 	}
-	_, err = s.store.UpsertDelegationWatch(domain.DelegationWatch{
-		ParentSessionID: parent.ID,
-		ChildSessionID:  saved.SessionID,
-		ChildDeviceID:   saved.DeviceID,
-		State:           "watching",
-	})
+	_, _ = s.store.SetSessionOrchestrationEnabled(op.SessionID, adm.Depth < adm.Policy.MaxDepth)
+	saved, err := s.store.DelegatedChildBySession(s.store.DeviceID(), op.SessionID)
 	if err != nil {
 		return zero, err
 	}
@@ -516,70 +512,35 @@ func (s *Server) orchestrationSend(_ context.Context, in domain.OrchestrationSen
 		Text:        strings.TrimSpace(in.Text),
 		Config:      childSess.Config,
 	}
-	queued := false
-	if childSess.Status.Active() && strings.EqualFold(in.Mode, "queue") {
-		_, err = s.enqueue(sub)
-		queued = true
-	} else {
-		_, err = s.submit(sub)
-		if err != nil && childSess.Status.Active() {
-			_, err = s.enqueue(sub)
-			queued = true
-		}
-	}
-	if err != nil {
+	if err := validateSubmission(sub); err != nil {
 		return err
 	}
+	defer s.beginInputReceipt(sub.OperationID)()
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
 	now := time.Now().UTC()
-	if queued {
-		child.State = domain.DelegatedStateWaiting
-		child.Phase = "已排队等待继续执行"
-	} else {
-		child.State = domain.DelegatedStateRunning
-		child.Phase = "已收到父会话续派指令"
-	}
 	child.CompletedAt = nil
+	child.Latest = ""
+	child.ParentTurnID = s.store.ActiveOrLatestTurnID(child.ParentSessionID)
 	child.LastConfirmedAt = &now
-	saved, upsertErr := s.store.UpsertDelegatedChild(child)
-	if upsertErr == nil {
-		_, _ = s.store.UpsertDelegationWatch(domain.DelegationWatch{
-			ParentSessionID: saved.ParentSessionID,
-			ChildSessionID:  saved.SessionID,
-			ChildDeviceID:   saved.DeviceID,
-			State:           "watching",
-		})
+	if !childSess.Status.Active() || !strings.EqualFold(in.Mode, "queue") {
+		child.State, child.Phase = domain.DelegatedStateRunning, "已收到父会话续派指令"
+		_, err = s.prepareSubmissionLocked(sub, 0, false, nil, nil, &child)
+		if err == nil || !childSess.Status.Active() {
+			return err
+		}
 	}
-	return nil
+	child.State, child.Phase = domain.DelegatedStateWaiting, "已排队等待继续执行"
+	_, err = s.enqueueWithDelegationLocked(sub, &child)
+	return err
 }
 
 func (s *Server) orchestrationInspect(q domain.OrchestrationInspectQuery) (domain.OrchestrationInspectResult, error) {
+	if q.ChildSessionID != "" {
+		return s.store.InspectDelegatedChild(q)
+	}
 	children, err := s.store.DelegatedChildren(q.ParentSessionID)
-	if err != nil {
-		return domain.OrchestrationInspectResult{}, err
-	}
-	if q.ChildSessionID == "" {
-		return domain.OrchestrationInspectResult{Children: children}, nil
-	}
-	limit := q.MaxBytes
-	if limit <= 0 {
-		limit = 8192
-	}
-	if limit > 65536 {
-		limit = 65536
-	}
-	var out domain.OrchestrationInspectResult
-	for _, c := range children {
-		if c.SessionID == q.ChildSessionID {
-			out.Children = []domain.DelegatedChild{c}
-			if !c.Remote {
-				if summary := s.store.LatestAssistantSummary(c.SessionID, limit); summary != "" {
-					out.Detail = summary
-				}
-			}
-			break
-		}
-	}
-	return out, nil
+	return domain.OrchestrationInspectResult{Children: children}, err
 }
 
 func (s *Server) orchestrationStop(_ context.Context, in domain.OrchestrationStopInput) (domain.OrchestrationStopResult, error) {
@@ -587,21 +548,24 @@ func (s *Server) orchestrationStop(_ context.Context, in domain.OrchestrationSto
 	if err != nil {
 		return domain.OrchestrationStopResult{}, err
 	}
+	// Cancel the whole selection atomically. Cancelling one watch at a time
+	// could release a sibling's wake in the middle of a cascade.
+	var targets []domain.DelegatedChild
+	var ids []string
+	for _, ch := range children {
+		if ch.Detached || (in.ChildSessionID == "" && !in.Cascade) || (in.ChildSessionID != "" && ch.SessionID != in.ChildSessionID) {
+			continue
+		}
+		targets = append(targets, ch)
+		ids = append(ids, ch.SessionID)
+	}
+	if err := s.store.SettleDelegationWatches(in.ParentSessionID, ids, "cancelled"); err != nil {
+		return domain.OrchestrationStopResult{}, err
+	}
+	s.wakeQueue()
 	var stopped []string
 	now := time.Now().UTC()
-	for _, ch := range children {
-		if ch.Detached {
-			continue
-		}
-		if in.ChildSessionID != "" && ch.SessionID != in.ChildSessionID {
-			continue
-		}
-		if in.ChildSessionID == "" && !in.Cascade {
-			continue
-		}
-		// Cancel watches first so late turn-settled events from the interrupted
-		// child cannot overwrite its stopped status or trigger a phantom parent wake-up.
-		_ = s.store.SettleDelegationWatches(in.ParentSessionID, []string{ch.SessionID}, "cancelled")
+	for _, ch := range targets {
 		if !ch.Remote {
 			turnID := s.store.ActiveOrLatestTurnID(ch.SessionID)
 			if err := s.interruptTurn(ch.SessionID, turnID); err != nil && turnID != "" {
@@ -631,130 +595,20 @@ func (s *Server) orchestrationReport(in domain.OrchestrationReportInput) error {
 	if strings.TrimSpace(in.SessionID) == "" || strings.TrimSpace(in.Summary) == "" {
 		return errors.New("汇报需要会话标识与摘要")
 	}
-	child, err := s.store.DelegatedChildBySession(s.store.DeviceID(), in.SessionID)
-	if err != nil {
-		return errors.New("当前会话没有关联的父编排会话")
+	// A tool report authenticates the child session, not its input operation.
+	// Only a terminal turn joined to its receipt may settle a delegation.
+	state := "interim"
+	if strings.EqualFold(strings.TrimSpace(in.Kind), "blocked") {
+		state = "blocked"
 	}
-	now := time.Now().UTC()
-	child.Latest = strings.TrimSpace(in.Summary)
-	child.Phase = strings.TrimSpace(in.Summary)
-	child.LastConfirmedAt = &now
-	state := domain.DelegatedStateRunning
-	reportState := "interim"
-	switch strings.ToLower(strings.TrimSpace(in.Kind)) {
-	case "completed":
-		state = domain.DelegatedStateCompleted
-		reportState = "completed"
-		child.CompletedAt = &now
-	case "blocked":
-		state = domain.DelegatedStateWaiting
-		reportState = "blocked"
-	}
-	child.State = state
-	saved, err := s.store.UpsertDelegatedChild(child)
+	child, err := s.store.RecordDelegationProgress(in.SessionID, strings.TrimSpace(in.Summary), state == "blocked")
 	if err != nil {
 		return err
 	}
-	s.enqueueDelegationReport(saved, reportState, strings.TrimSpace(in.PendingWork), strings.TrimSpace(in.Summary))
+	if child.ID != "" {
+		s.enqueueDelegationReport(child, state, strings.TrimSpace(in.PendingWork), strings.TrimSpace(in.Summary))
+	}
 	return nil
-}
-
-// notifyDelegatedChildRunning syncs a watched child projection back to running
-// when a new turn begins (e.g. after background-work tracking, queued follow-up,
-// or unblocking). Guards against races with fast completions by checking live
-// session activity before writing.
-func (s *Server) notifyDelegatedChildRunning(childSessionID string) {
-	child, err := s.store.DelegatedChildBySession(s.store.DeviceID(), childSessionID)
-	if err != nil || child.Detached {
-		return
-	}
-	watches, wErr := s.store.ActiveWatchesForChild(s.store.DeviceID(), childSessionID)
-	if wErr != nil || len(watches) == 0 {
-		return
-	}
-	sess, err := s.store.SessionRecord(childSessionID)
-	if err != nil || !sess.Status.Active() {
-		return
-	}
-	if child.State == domain.DelegatedStateRunning && child.Phase != "后台任务运行中" {
-		return
-	}
-	now := time.Now().UTC()
-	child.State = domain.DelegatedStateRunning
-	child.Phase = "执行中"
-	child.CompletedAt = nil
-	child.LastConfirmedAt = &now
-	_, _ = s.store.UpsertDelegatedChild(child)
-}
-
-// notifyDelegatedChildSettled updates child projection, trips circuit breaker on
-// repeated failures, and pushes a structured report into the 2s/8s coalescer.
-func (s *Server) notifyDelegatedChildSettled(childSessionID string, status domain.ExecutionState, summary string) {
-	child, err := s.store.DelegatedChildBySession(s.store.DeviceID(), childSessionID)
-	if err != nil || child.Detached {
-		return
-	}
-	watches, wErr := s.store.ActiveWatchesForChild(s.store.DeviceID(), childSessionID)
-	if wErr != nil || len(watches) == 0 {
-		// Already stopped, cancelled, detached, or settled; ignore late turn events.
-		return
-	}
-	summary = strings.TrimSpace(summary)
-	if status == domain.ExecutionFailed {
-		if summary == "" {
-			summary = s.store.LatestAssistantSummary(childSessionID, 400)
-		}
-		updated, tripped, err := s.store.RecordDelegatedChildFailure(s.store.DeviceID(), childSessionID, summary)
-		if err != nil {
-			return
-		}
-		reportState := "failed"
-		if tripped {
-			reportState = "circuit_broken"
-		}
-		s.enqueueDelegationReport(updated, reportState, "", summary)
-		return
-	}
-	now := time.Now().UTC()
-	hasBg, _ := s.store.HasActiveWork(childSessionID)
-	if status == domain.ExecutionCompleted && hasBg {
-		// The child finished an intermediate inference turn while its own
-		// background subagents/commands are still running. Keep tracking
-		// quietly as running without emitting spurious parent wakeups.
-		child.State = domain.DelegatedStateRunning
-		child.Phase = "后台任务运行中"
-		if summary != "" {
-			child.Latest = summary
-		}
-		child.LastConfirmedAt = &now
-		_, _ = s.store.UpsertDelegatedChild(child)
-		return
-	}
-	reportState := "completed"
-	pendingWork := ""
-	if status == domain.ExecutionInterrupted {
-		reportState = "stopped"
-		child.State = domain.DelegatedStateStopped
-		child.CompletedAt = &now
-		child.Phase = "已停止"
-	} else {
-		child.State = domain.DelegatedStateCompleted
-		child.ConsecutiveFailures = 0
-		child.CompletedAt = &now
-		child.Phase = "已完成"
-		if summary == "" {
-			summary = s.store.LatestAssistantSummary(childSessionID, 600)
-		}
-	}
-	if summary != "" {
-		child.Latest = summary
-	}
-	child.LastConfirmedAt = &now
-	saved, err := s.store.UpsertDelegatedChild(child)
-	if err != nil {
-		return
-	}
-	s.enqueueDelegationReport(saved, reportState, pendingWork, summary)
 }
 
 func (s *Server) enqueueDelegationReport(child domain.DelegatedChild, reportState, pendingWork, summary string) {
@@ -766,6 +620,7 @@ func (s *Server) enqueueDelegationReport(child domain.DelegatedChild, reportStat
 		pol = domain.DefaultOrchestrationPolicy()
 	}
 	entry := domain.DelegationReportEntry{
+		ParentTurnID:   child.ParentTurnID,
 		ChildSessionID: child.SessionID,
 		DeviceID:       child.DeviceID,
 		DeviceName:     child.DeviceName,
@@ -792,162 +647,52 @@ func (s *Server) flushDelegationBatch(parentID string, entries []domain.Delegati
 	if s.ctx.Err() != nil || len(entries) == 0 {
 		return
 	}
-	// Mark terminal child watches as settled before checking whether any sibling
-	// watches remain active.
-	var settledIDs []string
-	needsAttention := false
-	hasNonStopped := false
-	for _, ev := range entries {
-		switch ev.State {
-		case "completed":
-			settledIDs = append(settledIDs, ev.ChildSessionID)
-			hasNonStopped = true
-		case "failed", "circuit_broken":
-			settledIDs = append(settledIDs, ev.ChildSessionID)
-			needsAttention = true
-			hasNonStopped = true
-		case "stopped":
-			settledIDs = append(settledIDs, ev.ChildSessionID)
-		case "blocked":
-			needsAttention = true
-			hasNonStopped = true
-		case "interim":
-			// Informational progress milestone; do not wake the parent early.
+	// The timer is shared, but a history row belongs to exactly one parent turn.
+	groups := make(map[string][]domain.DelegationReportEntry)
+	var order []string
+	for _, entry := range entries {
+		if _, ok := groups[entry.ParentTurnID]; !ok {
+			order = append(order, entry.ParentTurnID)
 		}
+		groups[entry.ParentTurnID] = append(groups[entry.ParentTurnID], entry)
 	}
-	if len(settledIDs) > 0 {
-		_ = s.store.SettleDelegationWatches(parentID, settledIDs, "settled")
-	}
-
-	remaining, _ := s.store.ActiveWatchesForParent(parentID)
-	willWake := hasNonStopped && (len(remaining) == 0 || needsAttention)
-	if willWake {
-		if parent, err := s.store.SessionRecord(parentID); err != nil || parent.Archived || parent.ExecutionGuard != "" || parent.Status == domain.ExecutionInterrupted {
-			willWake = false
+	for _, turn := range order {
+		entries := groups[turn]
+		report := domain.DelegationBatchReport{
+			CoalesceWindowMS: windowMS,
+			Events:           entries,
 		}
-	}
-
-	report := domain.DelegationBatchReport{
-		CoalesceWindowMS: windowMS,
-		WakesParent:      willWake,
-		Events:           entries,
-	}
-	var lines []string
-	for _, ev := range entries {
-		line := fmt.Sprintf("- [%s] %s", ev.State, ev.Title)
-		if ev.Branch != "" {
-			line += " (" + ev.Branch + ")"
-		}
-		if ev.Summary != "" {
-			line += ": " + ev.Summary
-		}
-		lines = append(lines, line)
-	}
-	_, _ = s.store.AppendStructuredItem(parentID, domain.Item{
-		ID:               "delegation-report-" + domain.NewID(),
-		Kind:             "delegation_batch_report",
-		Text:             fmt.Sprintf("已合批接收 %d 个子会话汇报：\n%s", len(entries), strings.Join(lines, "\n")),
-		Status:           "completed",
-		DelegationReport: &report,
-	})
-
-	if !willWake {
-		return
-	}
-	go s.wakeParentAfterDelegationBatch(parentID, entries, len(remaining))
-}
-
-// wakeParentAfterDelegationBatch automatically resumes (or queues onto) the
-// parent session once its watched children settle or need attention, ensuring
-// the orchestrator synthesizes child outputs without requiring manual user nudge.
-func (s *Server) wakeParentAfterDelegationBatch(parentID string, latest []domain.DelegationReportEntry, remainingCount int) {
-	if s.ctx.Err() != nil {
-		return
-	}
-	parent, err := s.store.SessionRecord(parentID)
-	if err != nil || parent.Archived || parent.ExecutionGuard != "" {
-		return
-	}
-	if parent.Status == domain.ExecutionInterrupted {
-		// Respect an explicit user stop on the parent session.
-		return
-	}
-
-	// Build a concise handoff prompt containing the newly settled reports plus
-	// any earlier completed sibling results when all watched children are done.
-	var b strings.Builder
-	if remainingCount == 0 {
-		b.WriteString("[子会话完成汇总] 受管子会话已全部结束，请汇总各子会话结果并给出最终结论；如需查看完整对话请调用 orch_inspect(childSessionId)。\n")
-	} else {
-		fmt.Fprintf(&b, "[子会话进展汇报] 有子会话需要处理（另有 %d 个受管子会话仍在运行），请检查并决定下一步；如需查看完整输出请调用 orch_inspect(childSessionId)。\n", remainingCount)
-	}
-	seen := map[string]bool{}
-	writeEntry := func(title, childID, harnessID, branch, state, summary string) {
-		if childID != "" {
-			if seen[childID] {
-				return
+		var lines []string
+		for _, ev := range entries {
+			line := fmt.Sprintf("- [%s] %s", ev.State, ev.Title)
+			if ev.Branch != "" {
+				line += " (" + ev.Branch + ")"
 			}
-			seen[childID] = true
-		}
-		fmt.Fprintf(&b, "\n- [%s] %s", state, title)
-		if harnessID != "" {
-			fmt.Fprintf(&b, " · %s", harnessID)
-		}
-		if branch != "" {
-			fmt.Fprintf(&b, " · %s", branch)
-		}
-		if childID != "" {
-			fmt.Fprintf(&b, " (sessionId: %s)", childID)
-		}
-		if strings.TrimSpace(summary) != "" {
-			fmt.Fprintf(&b, "\n  摘要：%s", strings.TrimSpace(summary))
-		}
-	}
-	for _, ev := range latest {
-		writeEntry(ev.Title, ev.ChildSessionID, ev.HarnessID, ev.Branch, ev.State, ev.Summary)
-	}
-	if all, err := s.store.DelegatedChildren(parentID); err == nil {
-		for _, ch := range all {
-			if ch.Detached || ch.State == domain.DelegatedStateStopped {
-				continue
+			if ev.Summary != "" {
+				line += ": " + ev.Summary
 			}
-			if remainingCount > 0 {
-				switch ch.State {
-				case domain.DelegatedStateCompleted, domain.DelegatedStateFailed, domain.DelegatedStateCircuitBroken, domain.DelegatedStateWaiting:
-				default:
-					continue
-				}
-			}
-			summary := ch.Latest
-			if summary == "" && !ch.Remote {
-				summary = s.store.LatestAssistantSummary(ch.SessionID, 600)
-			}
-			writeEntry(ch.Title, ch.SessionID, ch.HarnessID, ch.Branch, string(ch.State), summary)
+			lines = append(lines, line)
+		}
+		_, err := s.store.AppendStructuredItem(parentID, domain.Item{
+			ID:               "delegation-report-" + domain.NewID(),
+			TurnID:           turn,
+			Kind:             "delegation_batch_report",
+			Text:             fmt.Sprintf("已合批接收 %d 个子会话汇报：\n%s", len(entries), strings.Join(lines, "\n")),
+			Status:           "completed",
+			DelegationReport: &report,
+		})
+		if err != nil && s.ctx.Err() == nil {
+			log.Printf("save delegation report: %v", err)
 		}
 	}
-
-	wakeTitle := "全部受管子会话已完成，自动继续"
-	if remainingCount > 0 {
-		wakeTitle = "受管子会话进展汇报，自动继续"
-	} else if len(latest) == 1 && latest[0].Title != "" {
-		wakeTitle = "受管子会话已完成，自动继续 · " + latest[0].Title
-	}
-	sub := domain.Submission{
-		OperationID: "orch-wakeup-" + domain.NewID(),
-		SessionID:   parent.ID,
-		WorkspaceID: parent.WorkspaceID,
-		HarnessID:   parent.HarnessID,
-		Title:       wakeTitle,
-		Text:        strings.TrimSpace(b.String()),
-		Config:      parent.Config,
-	}
-	if parent.Status.Active() {
-		_, _ = s.enqueue(sub)
-		return
-	}
-	if _, err := s.submit(sub); err != nil {
-		// Parent may have transitioned to active concurrently; queue instead of dropping.
-		_, _ = s.enqueue(sub)
+	// A report is informational until an automatic continuation really starts.
+	// Consult durable watch membership, including ACKs received during the timer.
+	if changed, err := s.store.FlushDelegationResults(parentID); err != nil {
+		if s.ctx.Err() == nil {
+			log.Printf("flush delegation results: %v", err)
+		}
+	} else if changed {
+		s.wakeQueue()
 	}
 }
 

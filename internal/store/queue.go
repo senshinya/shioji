@@ -39,6 +39,10 @@ func validInput(in domain.Submission) bool {
 	return in.OperationID != "" && len(in.OperationID) <= 256 && in.SessionID != "" && in.ValidateContent() == nil
 }
 func (s *Store) Enqueue(in domain.Submission) (domain.Operation, error) {
+	return s.EnqueueWithDelegation(in, nil)
+}
+
+func (s *Store) EnqueueWithDelegation(in domain.Submission, child *domain.DelegatedChild) (domain.Operation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var none domain.Operation
@@ -77,10 +81,10 @@ func (s *Store) Enqueue(in domain.Submission) (domain.Operation, error) {
 	if err != nil {
 		return none, err
 	}
-	isOrchWakeup := strings.HasPrefix(in.OperationID, "orch-wakeup-")
+	isOrchWakeup := strings.HasPrefix(in.OperationID, domain.OrchestrationWakeupOperationPrefix)
 	input := in
 	if isOrchWakeup {
-		input.OperationID = "orch-wakeup-" + domain.NewID()
+		input.OperationID = domain.OrchestrationWakeupOperationPrefix + domain.NewID()
 	} else {
 		input.OperationID = domain.NewID()
 	}
@@ -93,7 +97,7 @@ func (s *Store) Enqueue(in domain.Submission) (domain.Operation, error) {
 		replaced := false
 		filtered := make([]domain.QueueItem, 0, len(q.Items)+1)
 		for _, item := range q.Items {
-			if strings.HasPrefix(item.ID, "orch-wakeup-") && !item.State.Reserved() {
+			if discardableWake(item) && !strings.HasPrefix(item.ID, delegationBatchPrefix) {
 				if !replaced {
 					filtered = append(filtered, nextItem)
 					replaced = true
@@ -134,6 +138,13 @@ func (s *Store) Enqueue(in domain.Submission) (domain.Operation, error) {
 	if _, err = journal(tx, domain.Event{Type: "operation", SessionID: op.SessionID, Operation: &op}); err != nil {
 		return none, err
 	}
+	// The queue command has its own receipt. Only the nested operation
+	// will later be associated with a runtime turn.
+	if child != nil {
+		if _, err := writeDelegatedChild(tx, *child, true, input.OperationID); err != nil {
+			return none, err
+		}
+	}
 	return op, s.commit(tx)
 }
 func (s *Store) changeQueue(sid string, revision int64, change func(*domain.QueueState) error) (domain.QueueState, error) {
@@ -146,6 +157,7 @@ func (s *Store) changeQueue(sid string, revision int64, change func(*domain.Queu
 	if q.Revision != revision {
 		return q, errors.New("queue changed; refresh before editing")
 	}
+	oldLen := len(q.Items)
 	if err = change(&q); err != nil {
 		return q, err
 	}
@@ -160,6 +172,14 @@ func (s *Store) changeQueue(sid string, revision int64, change func(*domain.Queu
 	defer tx.Rollback()
 	if err = putQueue(tx, q); err != nil {
 		return q, err
+	}
+	if len(q.Items) < oldLen {
+		if err = retryPendingDelegations(tx, sid); err != nil {
+			return q, err
+		}
+		if q, err = readQueue(tx, sid); err != nil {
+			return q, err
+		}
 	}
 	return q, s.commit(tx)
 }
@@ -222,6 +242,10 @@ func (s *Store) RemoveQueue(sid, id string, revision int64) (domain.QueueState, 
 		return errors.New("queued message no longer exists")
 	})
 }
+func discardableWake(i domain.QueueItem) bool {
+	return domain.IsOrchestrationWakeupQueueItem(i) && !i.State.Reserved()
+}
+
 func (s *Store) PauseQueue(sid, reason string) (domain.QueueState, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -230,6 +254,24 @@ func (s *Store) PauseQueue(sid, reason string) (domain.QueueState, error) {
 		return domain.QueueState{}, err
 	}
 	defer tx.Rollback()
+	if reason == "stopped" {
+		q, err := readQueue(tx, sid)
+		if err != nil {
+			return q, err
+		}
+		n := len(q.Items)
+		if err = stopDelegationDelivery(tx, &q); err != nil {
+			return q, err
+		}
+		if n != len(q.Items) || !q.Paused || q.Reason != reason {
+			q.Paused, q.Reason = true, reason
+			q.Revision++
+			if err = putQueue(tx, q); err != nil {
+				return q, err
+			}
+		}
+		return q, s.commit(tx)
+	}
 	q, changed, err := pauseQueue(tx, sid, reason)
 	if err != nil || !changed {
 		return q, err
@@ -254,6 +296,9 @@ func (s *Store) ContinueQueue(sid string, revision int64) (domain.QueueState, er
 				return errors.New("queued delivery needs reconciliation")
 			}
 			if q.Items[i].State == "failed" {
+				if domain.IsOrchestrationWakeupQueueItem(q.Items[i]) {
+					return errors.New("内部汇总不能通过用户队列重试")
+				}
 				q.Items[i].Input.OperationID = domain.NewID()
 				q.Items[i].State = ""
 			}
@@ -396,8 +441,14 @@ func queueOutcome(tx *sql.Tx, op domain.Operation) error {
 					return e
 				}
 				history.Kind = "user"
+				if domain.IsOrchestrationWakeupQueueItem(item) {
+					setDelegationMarker(&history, item.Input.Title)
+					if _, err := tx.Exec(`UPDATE delegation_watches SET body=json_set(body,'$.delivery','delivered','$.queueId','') WHERE parent_session_id=? AND json_extract(body,'$.queueId')=?`, op.SessionID, item.ID); err != nil {
+						return err
+					}
+				}
 				history.Status = "sent"
-				if history.SentAt == nil {
+				if history.Kind == "user" && history.SentAt == nil {
 					now := time.Now()
 					history.SentAt = &now
 				}
@@ -415,11 +466,20 @@ func queueOutcome(tx *sql.Tx, op domain.Operation) error {
 				if op.State == "indeterminate" {
 					q.Items[i].State = "unknown"
 				}
+				if err := discardUnretryableWakes(tx, &q); err != nil {
+					return err
+				}
 				q.Paused = true
 				q.Reason = op.Error
 			}
 			q.Revision++
-			return putQueue(tx, q)
+			if err := putQueue(tx, q); err != nil {
+				return err
+			}
+			if op.State == domain.OperationConfirmed {
+				return retryPendingDelegations(tx, op.SessionID)
+			}
+			return nil
 		}
 	}
 	return nil

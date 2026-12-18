@@ -271,6 +271,21 @@ func TestWorkerOrchestrationOverProtocolRPC(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("report clearable child: %v", err)
 	}
+	// An advisory report is not proof the child has stopped executing.
+	for {
+		result, err := client.OrchestrationInspect(ctx, domain.OrchestrationInspectQuery{ParentSessionID: parentID, ChildSessionID: locDone.Child.SessionID})
+		if err != nil || len(result.Children) != 1 {
+			t.Fatal(result, err)
+		}
+		if !result.Children[0].Active() {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 	clearRes, err := client.OrchestrationClearFinished(ctx, parentID)
 	if err != nil || len(clearRes.Cleared) != 1 || clearRes.Cleared[0] != locDone.Child.SessionID {
 		t.Fatalf("expected 1 cleared finished child, got %+v err=%v", clearRes, err)
@@ -363,7 +378,7 @@ func TestWorkerOrchestrationAutoWakesParentOnceAllSiblingsSettle(t *testing.T) {
 		t.Fatalf("delegate c2: %v", err)
 	}
 
-	// Both stub children complete automatically, triggering notifyDelegatedChildSettled,
+	// Both stub children complete automatically,
 	// settling both watches, flushing the batch report, and waking up the idle parent
 	// for a continuation synthesis turn containing both children's summaries.
 	after := waitParentIdle(turnsBefore + 1)

@@ -116,10 +116,17 @@ func (c DelegatedChild) Active() bool {
 	}
 }
 
-// DelegationWatch persists an active asynchronous completion subscription in SQLite.
-// Parent app-server processes remain reclaimable after 20m idle; the watch wakes
-// the parent via Resume/Continue once children settle or emit interim updates.
+// DelegationWatch tracks one delegation attempt independently of the parent
+// process. State follows execution, Delivery follows the result notification.
+// OperationID identifies the actual dispatch, including for queued submissions.
 type DelegationWatch struct {
+	Background      bool       `json:"background,omitempty"`
+	OperationID     string     `json:"operationId,omitempty"`
+	TurnID          string     `json:"turnId,omitempty"`
+	ParentTurnID    string     `json:"parentTurnId,omitempty"`
+	ResultRevision  int64      `json:"resultRevision,omitempty"`
+	Delivery        string     `json:"delivery,omitempty"` // pending, claimed, acknowledged, delivered, disposed
+	QueueID         string     `json:"queueId,omitempty"`
 	ID              string     `json:"id"`
 	ParentSessionID string     `json:"parentSessionId"`
 	ChildSessionID  string     `json:"childSessionId"`
@@ -150,6 +157,7 @@ type DelegationGroup struct {
 
 // DelegationReportEntry captures one child's status inside a coalesced wake-up.
 type DelegationReportEntry struct {
+	ParentTurnID   string `json:"parentTurnId,omitempty"`
 	ChildSessionID string `json:"childSessionId"`
 	DeviceID       string `json:"deviceId"`
 	DeviceName     string `json:"deviceName,omitempty"`
