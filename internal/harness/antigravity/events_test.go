@@ -59,7 +59,7 @@ func TestSwitchToYOLOConvertsOpenApprovalToOneTool(t *testing.T) {
 	r, writes, events := callbackRuntime()
 	r.active = &logicalTurn{turn: domain.Turn{ID: "turn"}, prompts: []*nativePrompt{{}}, primary: make(chan error, 1), tools: map[string]domain.Item{}}
 	sendCallback(t, r, "session/request_permission", yoloApproval, "open")
-	if len(*events) != 1 || (*events)[0].Type != "request.open" || (*events)[0].Request.AllowOnce != "once" {
+	if len(*events) != 1 || (*events)[0].Type != "request.open" || (*events)[0].Request.AllowOnce != "once" || (*events)[0].Request.DenyAndStop == "" {
 		t.Fatalf("expected a pending manual approval: %+v", *events)
 	}
 	accepted := false
@@ -164,7 +164,7 @@ func TestLateToolAndApprovalKeepOriginalTurnWhileAnotherPromptRuns(t *testing.T)
 	approval := `{"sessionId":"native","toolCall":{"toolCallId":"native-tool","title":"Approve write"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}`
 	sendCallback(t, r, "session/request_permission", approval, "approval")
 	opened := (*events)[len(*events)-1].Request
-	if opened == nil || opened.TurnID != "previous" || opened.ItemID != "worker-tool" || r.active.confirmed {
+	if opened == nil || opened.TurnID != "previous" || opened.DenyAndStop != "" || opened.ItemID != "worker-tool" || r.active.confirmed {
 		t.Fatalf("late approval attached to the wrong turn: %+v", opened)
 	}
 	if err := r.Respond(domain.Answer{RequestID: opened.ID, Revision: opened.Revision, Decision: "allow"}); err != nil {

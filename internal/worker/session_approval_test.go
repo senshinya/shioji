@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -168,5 +169,117 @@ func TestAlwaysAllowSessionScopeAndRevocation(t *testing.T) {
 	checkPending(id, "after")
 	if len(rt.answers) != 0 {
 		t.Fatal("unexpected automatic answer")
+	}
+}
+
+type approvalStopRuntime struct {
+	harness.Runtime
+	actions chan string
+	hold    chan struct{}
+}
+
+func (r *approvalStopRuntime) Respond(a domain.Answer) error {
+	r.actions <- "reply:" + a.Decision
+	if r.hold != nil {
+		<-r.hold
+	}
+	return nil
+}
+
+func (r *approvalStopRuntime) Interrupt(_ context.Context, _ domain.Session, turn string) error {
+	r.actions <- "interrupt:" + turn
+	return nil
+}
+
+func (r *approvalStopRuntime) StopWork(_ context.Context, _ domain.Session, work string) error {
+	r.actions <- "child:" + work
+	return nil
+}
+
+func TestDenyAndStopTargetsOnlyRequestOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name, decision, want string
+		native, child        bool
+	}{
+		{"deny", "deny", "reply:deny", false, false},
+		{"native", "stop", "reply:stop", true, false},
+		{"interrupt", "stop", "interrupt:turn/primary", false, false},
+		{"child", "stop", "child:child", false, true},
+		{"native child", "stop", "reply:stop", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, w := memoryWorker(t, memoryHarness{id: "alpha", hold: true})
+			op, err := s.submit(domain.Submission{OperationID: "primary", WorkspaceID: w.ID, Text: "start", Config: domain.RunConfig{Model: "alpha-model", Permission: "limited"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			awaitReceipt(t, s, op.ID)
+			id := op.SessionID
+			rt := &approvalStopRuntime{Runtime: s.currentRuntime(id), actions: make(chan string, 4)}
+			s.runtimeMu.Lock()
+			s.runtimes[id] = rt
+			s.runtimeMu.Unlock()
+			req := domain.PendingRequest{ID: "approval", SessionID: id, TurnID: "turn/primary", Revision: 2, Kind: "approval", State: domain.RequestPending, AllowOnce: "once", DenyAndStop: "stop", Choices: []domain.RequestChoice{{ID: "once"}, {ID: "deny", Restriction: true}}}
+			if tc.native {
+				req.Choices = append(req.Choices, domain.RequestChoice{ID: "stop"})
+			}
+			if tc.child {
+				req.WorkID = "child"
+				work := domain.WorkActivity{ID: req.WorkID, Kind: "agent", TurnID: req.TurnID, State: "running", CanStop: true}
+				if _, err = s.store.Apply(id, domain.Event{Type: "work.upsert", Work: &work}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err = s.store.Apply(id, domain.Event{Type: "request.open", Request: &req}); err != nil {
+				t.Fatal(err)
+			}
+			reply := func(rev int64, decision string) error {
+				return s.respondRequest(AnswerInput{SessionID: id, Answer: domain.Answer{RequestID: req.ID, Revision: rev, Decision: decision}})
+			}
+			if err := reply(1, "stop"); err == nil {
+				t.Fatal("accepted stale stop")
+			}
+			if tc.decision == "deny" {
+				rt.hold = make(chan struct{})
+				finished := make(chan error, 1)
+				go func() { finished <- reply(2, "deny") }()
+				select {
+				case got := <-rt.actions:
+					if got != tc.want {
+						t.Errorf("got %q, want %q", got, tc.want)
+					}
+				case <-time.After(2 * time.Second):
+					close(rt.hold)
+					t.Fatal("denial not delivered")
+				}
+				err := reply(2, "stop")
+				close(rt.hold)
+				if err == nil || <-finished != nil || len(rt.actions) != 0 {
+					t.Fatal("stop raced an in-flight denial")
+				}
+				return
+			}
+			if err := reply(2, tc.decision); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-rt.actions:
+				if got != tc.want {
+					t.Fatalf("got %q, want %q", got, tc.want)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("decision not delivered")
+			}
+			if tc.decision == "stop" && reply(2, "once") == nil {
+				t.Fatal("approval accepted after stop")
+			}
+			if len(rt.actions) != 0 {
+				t.Fatal("more than one action delivered")
+			}
+			session, err := s.store.SessionRecord(id)
+			if err != nil || session.AutoApprovalID != "" {
+				t.Fatal("unexpected grant", err)
+			}
+		})
 	}
 }

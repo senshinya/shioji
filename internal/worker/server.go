@@ -136,6 +136,7 @@ type Server struct {
 	executions                     *managedexec.Manager
 	readiness                      domain.Readiness
 	dispatchMu                     sync.Mutex
+	answering                      map[[2]string]bool // session and request ID, guarded by dispatchMu
 	coldStarts                     chan struct{}
 	steerDispatch                  map[steerRuntimeKey]chan struct{}
 	sessionTransitions             map[string]*sessionTransition

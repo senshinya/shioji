@@ -919,7 +919,7 @@ func (v *View) requestActions(t *n.Theme, page requestPage, expandedOptions map[
 			feedbackOf := func() string { return strings.TrimSpace(v.Model.Answers[requestKey(r, "feedback")]) }
 			choices := conversationui.ApprovalChoices(r)
 			if len(choices) == 0 && r.Notice == "" {
-				choices = []domain.RequestChoice{{ID: "accept", Label: "允许这一次"}, {ID: "decline", Label: "拒绝"}}
+				choices = []domain.RequestChoice{{ID: "accept", Label: "允许"}, {ID: "decline", Label: "拒绝"}}
 			}
 			for i, choice := range choices {
 				choice := choice
@@ -932,7 +932,7 @@ func (v *View) requestActions(t *n.Theme, page requestPage, expandedOptions map[
 					return choice.Label
 				}
 				var button n.Element
-				if i == 0 {
+				if i == 0 && choice.ID != r.DenyAndStop {
 					button = controlFeedback(n.PrimaryButton(captionOf).Key("respond:"+choice.ID).Style(style.Radius(requestRadius), style.Height(processingPanelActionHeight), style.FontSize(12)).Disabled(disabledOf), requestRadius, true)
 				} else {
 					button = controlFeedback(n.Button(captionOf).Key("respond:"+choice.ID).Style(style.Radius(requestRadius)), requestRadius).Style(
@@ -965,11 +965,14 @@ func (v *View) requestActions(t *n.Theme, page requestPage, expandedOptions map[
 			answersFn := func() map[string][]string { return map[string][]string{"permissions": selectedOf()} }
 			noSelection := func() bool { return len(selectedOf()) == 0 }
 			action("允许本轮", "turn", true, answersFn, noSelection)
-			action("允许本会话", "session", false, answersFn, noSelection)
+			action("本会话允许所选项", "session", false, answersFn, noSelection)
 			if id := r.AlwaysAllowDecision(); id != "" {
-				action("始终允许", id, false, answersFn, noSelection)
+				action(conversationui.SessionAllowLabel, id, false, answersFn, noSelection)
 			}
 			action("拒绝", "decline", false, nil, nil)
+			if r.DenyAndStop != "" {
+				action(conversationui.DenyAndStopLabel, r.DenyAndStop, false, nil, nil)
+			}
 		case "form":
 			answersFn := func() map[string][]string {
 				_ = sig.requestsRev.Get()

@@ -280,7 +280,7 @@ func TestClaudeSubagentApprovalBelongsToItsIndependentWork(t *testing.T) {
 	if err := r.processFrame(in); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].WorkID != "child" || got[0].TurnID != "parent-turn" || got[0].AllowOnce != "accept" {
+	if len(got) != 1 || got[0].WorkID != "child" || got[0].TurnID != "parent-turn" || got[0].AllowOnce != "accept" || got[0].DenyAndStop != "" {
 		t.Fatalf("the child approval was lost or assigned to the foreground conversation: %+v", got)
 	}
 	if err := r.processFrame(frame{Type: "system", Subtype: "task_notification", TaskID: "native-child", Status: "completed"}); err != nil {

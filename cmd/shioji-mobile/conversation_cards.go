@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -592,19 +593,29 @@ func (a *mobileApp) mobileProposedPlanCard(parent *mygo.Window, session domain.S
 			session.Status.CanSubmit() && !session.Archived && !session.ReadOnlyHistory()
 		if canAct {
 			connected := a.model.Connected
-			ui.Row().Key("plan-actions").Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6), s.Padding(4, 0, 0, 0), s.BorderColor(mobilePalette.line), s.BorderWidth(1, 0, 0, 0)).Children(func() {
+			actions := ui.Row().Key("plan-actions").Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6), s.Padding(4, 0, 0, 0))
+			if runtime.GOOS == "android" {
+				actions.Style(s.BorderColor(mobilePalette.line), s.BorderWidth(1, 0, 0, 0))
+			}
+			actions.Children(func() {
+				// Wrap the two secondary actions together before splitting them
+				// into separate rows at larger text sizes.
+				const buttonWidth = 128
+				button := s.Of(s.Basis(mobileScaledSize(buttonWidth)), s.Grow(1), s.MinWidth(mobileTapSize), s.Padding(8, 10), s.Radius(8))
 				primaryAction("批准执行", func() {
 					a.mobileSendPlanReply(session, "批准计划，请开始执行。")
-				}).Style(s.Grow(1), s.MinWidth(110), s.Radius(8)).KeepFocus().Disabled(!connected)
-				filledAction("清空上下文并执行", mobilePalette.canvas, mobilePalette.ink, func() {
-					a.mobileSendPlanReply(session, "批准计划，请清空上下文后开始执行。")
-				}).Style(s.Padding(8, 10), s.Radius(8)).KeepFocus().Disabled(!connected)
-				filledAction("提出修改", mobilePalette.canvas, mobilePalette.ink, func() {
-					key := "session:" + session.ID
-					a.model.Drafts[key] = "请修改计划："
-					a.save()
-					a.refresh()
-				}).Style(s.Padding(8, 10), s.Radius(8)).KeepFocus()
+				}).Style(button).KeepFocus().Disabled(!connected)
+				ui.Row().Key("plan-secondary-actions").Style(s.Basis(mobileScaledSize(2*buttonWidth+6)), s.Grow(2), s.MinWidth(0), s.Wrap(true), s.Gap(6)).Children(func() {
+					filledAction("清空上下文并执行", mobilePalette.canvas, mobilePalette.ink, func() {
+						a.mobileSendPlanReply(session, "批准计划，请清空上下文后开始执行。")
+					}).Style(button).KeepFocus().Disabled(!connected)
+					filledAction("提出修改", mobilePalette.canvas, mobilePalette.ink, func() {
+						key := "session:" + session.ID
+						a.model.Drafts[key] = "请修改计划："
+						a.save()
+						a.refresh()
+					}).Style(button).KeepFocus()
+				})
 			})
 		}
 	})

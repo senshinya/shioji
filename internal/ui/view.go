@@ -2185,7 +2185,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 						inlineIconTextDyn(shieldIcon, func() string {
 							sig.composerRev.Get()
 							if _, enabled := m.DisableAutoApprovalJob(m.SessionID); enabled {
-								return "始终允许"
+								return conversationui.SessionAllowLabel
 							}
 							return m.PermissionName(m.Config().Permission)
 						}, n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 400}, 13, 6, style.Palette.TextMuted)

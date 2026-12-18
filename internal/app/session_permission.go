@@ -90,7 +90,7 @@ func (m *Model) DisableAutoApprovalJob(id string) (Job, bool) {
 		Input: protocol.DisableAutoApprovalInput{SessionID: id, ThreadID: s.ThreadID, GrantID: s.AutoApprovalID},
 		Apply: func(model *Model, _ json.RawMessage, err error) {
 			if err != nil {
-				model.Error = "未能关闭始终允许：" + err.Error()
+				model.Error = "未能关闭自动审批：" + err.Error()
 			}
 		}}, true
 }

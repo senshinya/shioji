@@ -69,7 +69,10 @@ func TestApprovalRespectsActualAvailableDecisions(t *testing.T) {
 	if _, err := n.Response(domain.Answer{RequestID: r.ID, Revision: 1, Decision: "accept"}); err == nil {
 		t.Fatal("unavailable allow choice accepted")
 	}
-	b, err := n.Response(domain.Answer{RequestID: r.ID, Revision: 1, Decision: "cancel"})
+	if !r.HasNativeStop() || r.DenyAndStop != "cancel" {
+		t.Fatal("native stop decision lost", r)
+	}
+	b, err := n.Response(domain.Answer{RequestID: r.ID, Revision: 1, Decision: r.DenyAndStop})
 	if err != nil || !strings.Contains(string(b), `"decision":"cancel"`) {
 		t.Fatal("cancel choice lost", string(b), err)
 	}
@@ -252,6 +255,30 @@ func TestAlwaysAllowUsesOnlyOfferedSingleUseDecisions(t *testing.T) {
 		r := requestFor(t, n, `{"id":"cmd","method":"item/commandExecution/requestApproval","params":{"threadId":"t","command":"git status","availableDecisions":`+test.decisions+`}}`)
 		if r.AllowOnce != test.want || (r.AlwaysAllowDecision() != "") != (test.want != "") {
 			t.Fatalf("unexpected single-use approval for %s: %+v", test.decisions, r)
+		}
+	}
+}
+
+func TestDenyAndStopInterruptOnlyForForegroundApproval(t *testing.T) {
+	r := Runtime{protocol: &protocolSupport{methods: map[string]bool{"turn/interrupt": true}}}
+	var got domain.PendingRequest
+	r.onEvent = func(e domain.Event) error { got = *e.Request; return nil }
+	for _, tc := range []struct {
+		kind, work, turn string
+		want             bool
+	}{
+		{"approval", "", "u", true},
+		{"permissions", "", "u", true},
+		{"questions", "", "u", false},
+		{"approval", "child", "u", false},
+		{"approval", "", "", false},
+	} {
+		p := domain.PendingRequest{Kind: tc.kind, WorkID: tc.work, TurnID: tc.turn, State: domain.RequestPending}
+		if err := r.emit([]domain.Event{{Type: "request.open", Request: &p}}); err != nil {
+			t.Fatal(err)
+		}
+		if (got.DenyAndStop != "") != tc.want || got.HasNativeStop() {
+			t.Fatalf("wrong interrupt scope: %+v", got)
 		}
 	}
 }

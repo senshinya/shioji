@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 )
@@ -331,7 +332,7 @@ func composerPermissionControl(choices []domain.OptionChoice, config domain.RunC
 		}
 	}
 	if revoke != nil {
-		name = "始终允许"
+		name = conversationui.SessionAllowLabel
 	}
 	title := "权限"
 	if right {

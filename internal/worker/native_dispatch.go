@@ -106,11 +106,61 @@ func (s *Server) deliverAnswer(in AnswerInput, grant string) error {
 	if !r.Observes(session) {
 		return workNotSent(errRuntimeRetired)
 	}
+	// A second client must not race a normal reply against a stop while
+	// runtimeCallOutsideDispatch has released dispatchMu.
+	key := [2]string{in.SessionID, request.ID}
+	if s.answering[key] {
+		return errors.New("请求正在提交")
+	}
+	if s.answering == nil {
+		s.answering = make(map[[2]string]bool)
+	}
+	s.answering[key] = true
+	defer delete(s.answering, key)
+
+	stopChild := false
+	deliver := func(context.Context) error { return r.Respond(in.Answer) }
+	if request.DenyAndStop != "" && in.Answer.Decision == request.DenyAndStop {
+		if grant != "" || request.Kind != "approval" && request.Kind != "permissions" {
+			return harness.Unsupported("deny-and-stop")
+		}
+		if request.WorkID == "" {
+			if request.TurnID == "" {
+				return errors.New("请求没有可停止的回复")
+			}
+			return s.stopActiveTurnLocked(session.ID, request.TurnID, "", r, &request)
+		}
+		// A child approval carries its parent's TurnID. Interrupting that
+		// turn would stop unrelated work, so only address the child itself.
+		if !request.HasNativeStop() {
+			controller, ok := r.(harness.WorkController)
+			if !ok {
+				return harness.Unsupported("independent-work-stop")
+			}
+			work, err := s.store.Work(session.ID, request.WorkID)
+			if err != nil {
+				return err
+			}
+			if !work.Work.Active() || !work.Work.CanStop {
+				return errors.New("请求所属的子任务已结束或不可停止")
+			}
+			deliver = func(ctx context.Context) error { return controller.StopWork(ctx, session, request.WorkID) }
+		}
+		if err := s.markRequestStopping(session.ID, request); err != nil {
+			return err
+		}
+		stopChild = true
+	}
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
-	_, err = s.runtimeCallOutsideDispatch(ctx, in.SessionID, r, func() (bool, error) { return false, r.Respond(in.Answer) })
+	_, err = s.runtimeCallOutsideDispatch(ctx, in.SessionID, r, func() (bool, error) { return false, deliver(ctx) })
 	if !s.capturedRuntimeCurrent(in.SessionID, r, session.ThreadID) {
 		return &harness.DeliveryError{Uncertain: true, Message: "请求的原运行环境已退休，回答结果尚未确认"}
+	}
+	if stopChild && err != nil && !harness.IsUncertain(err) {
+		// validateRequest rejects a late restore after resolution or revision change.
+		_, restoreErr := s.store.Apply(session.ID, domain.Event{Type: "request.open", Request: &request})
+		return errors.Join(err, restoreErr)
 	}
 	if err != nil || !enable || session.AutoApprovalID != "" {
 		return err
@@ -119,7 +169,7 @@ func (s *Server) deliverAnswer(in AnswerInput, grant string) error {
 	// prompt can arrive while the dispatch lock is released.
 	grant, pending, err := s.store.EnableAutoApproval(session, request.ID)
 	if err != nil {
-		return errors.New("本次审批已提交，未开启始终允许：" + err.Error())
+		return errors.New("本次审批已提交，未开启自动审批：" + err.Error())
 	}
 	for _, p := range pending {
 		if p.AlwaysAllowDecision() != "" {

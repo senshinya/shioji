@@ -12,7 +12,7 @@ func (r *runtime) openApproval(turn *activeTurn, in frame) error {
 	req := domain.PendingRequest{
 		ID: domain.NewID(), SessionID: r.session.ID, Kind: "approval",
 		Title: r.redact(in.ToolName), Revision: 1, State: domain.RequestPending,
-		Choices: []domain.RequestChoice{{ID: "accept", Label: "批准本次"}, {ID: "decline", Label: "拒绝"}},
+		Choices: []domain.RequestChoice{{ID: "accept", Label: "允许"}, {ID: "decline", Label: "拒绝"}},
 	}
 	p := approval{native: in.RequestID, agent: in.AgentID}
 	var plan bool
@@ -75,6 +75,9 @@ func (r *runtime) openApproval(turn *activeTurn, in frame) error {
 			return r.reply(p.native, false, nil)
 		}
 		p.request.AllowOnce = "accept"
+		if p.agent == "" || r.work[p.agent].CanStop {
+			p.request.DenyAndStop = domain.NewID()
+		}
 		p.request.Text = r.redact(text)
 		if in.DecisionReason != "" {
 			p.request.DecisionReason = boundedText(r.redact(in.DecisionReason), 1024)

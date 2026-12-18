@@ -36,3 +36,16 @@ func (r PendingRequest) AllowOnceAnswer() Answer {
 	}
 	return a
 }
+
+// HasNativeStop distinguishes a provider reply that ends the turn from
+// cancellation through the owning runtime's interrupt operation.
+func (r PendingRequest) HasNativeStop() bool {
+	if r.Kind == "approval" && r.DenyAndStop != "" {
+		for _, c := range r.Choices {
+			if c.ID == r.DenyAndStop {
+				return true
+			}
+		}
+	}
+	return false
+}

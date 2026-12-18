@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -697,7 +698,7 @@ func (a *mobileApp) renderRequestPanel(parent *mygo.Window, sid, workID string, 
 						style.Padding(footerTop, panelInset, panelInset),
 						style.Gap(panelContentGap),
 					)
-					if hasScrollableContent && workID == "" {
+					if runtime.GOOS == "android" && hasScrollableContent && workID == "" {
 						footer.Style(style.BorderWidth(1, 0, 0, 0), style.BorderColor(mobilePalette.line))
 					}
 					footer.Children(func() {
@@ -728,16 +729,20 @@ func (a *mobileApp) renderRequestPanel(parent *mygo.Window, sid, workID string, 
 							} else if request.Kind == "permissions" {
 								hasSelected := len(selectedPermissions()) > 0
 								ui.Row().Key("perm-actions").Style(style.Wrap(true), style.Gap(6), style.Align(style.Stretch)).Children(func() {
-									filledAction("拒绝", mobilePalette.canvas, mobilePalette.ink, func() { respond("decline", "") }).
-										Style(style.Grow(1), style.Basis(0), style.MinWidth(84), style.Padding(8, 10), style.Radius(8)).KeepFocus().Disabled(disabled)
 									filledAction("允许本轮", mobilePalette.ink, mobilePalette.canvas, func() { respond("turn", "") }).
 										Style(style.Grow(1), style.Basis(0), style.MinWidth(96), style.Padding(8, 10), style.Radius(8)).KeepFocus().Disabled(disabled || !hasSelected)
+									filledAction("本会话允许所选项", mobilePalette.canvas, mobilePalette.ink, func() { respond("session", "") }).
+										Style(style.Grow(1), style.Basis(0), style.MinWidth(130), style.Padding(8, 10), style.Radius(8)).KeepFocus().Disabled(disabled || !hasSelected)
 									if id := request.AlwaysAllowDecision(); id != "" {
-										filledAction("始终允许", mobilePalette.canvas, mobilePalette.ink, func() { respond(id, "") }).
+										filledAction(conversationui.SessionAllowLabel, mobilePalette.canvas, mobilePalette.ink, func() { respond(id, "") }).
 											Style(style.Grow(1), style.Basis(0), style.MinWidth(96), style.Padding(8, 10), style.Radius(8)).KeepFocus().Disabled(disabled || !hasSelected)
 									}
-									filledAction("允许本会话", mobilePalette.canvas, mobilePalette.ink, func() { respond("session", "") }).
-										Style(style.Grow(1), style.Basis(0), style.MinWidth(108), style.Padding(8, 10), style.Radius(8)).KeepFocus().Disabled(disabled || !hasSelected)
+									filledAction("拒绝", mobilePalette.canvas, mobilePalette.ink, func() { respond("decline", "") }).
+										Style(style.Grow(1), style.Basis(0), style.MinWidth(84), style.Padding(8, 10), style.Radius(8)).KeepFocus().Disabled(disabled)
+									if request.DenyAndStop != "" {
+										filledAction(conversationui.DenyAndStopLabel, mobilePalette.canvas, mobilePalette.ink, func() { respond(request.DenyAndStop, "") }).
+											Style(style.Grow(1), style.Basis(0), style.MinWidth(96), style.Padding(8, 10), style.Radius(8)).KeepFocus().Disabled(disabled)
+									}
 								})
 							} else if len(request.Questions) != 0 {
 								unanswered := false
@@ -779,7 +784,8 @@ func (a *mobileApp) renderRequestPanel(parent *mygo.Window, sid, workID string, 
 								if c != nil {
 									textScale = ui.Untrack(func() float32 { return c.Preferences().TextScale })
 								}
-								if width > 0 && width < 460 || textScale > 1.2 {
+								// The first layout may not have measured the panel yet.
+								if width < 460 || textScale > 1.2 {
 									columns = 2
 								}
 								end := min(first+columns, len(choices))
@@ -787,7 +793,7 @@ func (a *mobileApp) renderRequestPanel(parent *mygo.Window, sid, workID string, 
 									for i, choice := range choices[first:end] {
 										choice := choice
 										fill, ink := mobilePalette.canvas, mobilePalette.ink
-										if first+i == 0 && !fileApproval || choice.ID == "accept" || choice.ID == "turn" {
+										if choice.ID != request.DenyAndStop && (first+i == 0 && !fileApproval || choice.ID == "accept" || choice.ID == "turn") {
 											fill, ink = mobilePalette.ink, mobilePalette.canvas
 										}
 										filledAction(choice.Label, fill, ink, func() { respond(choice.ID, "") }).
@@ -1064,11 +1070,17 @@ func requestFields(request domain.PendingRequest, state *requestPanelState) {
 			label(hint, 11, mobilePalette.secondary)
 		}
 		if field.Type == "boolean" {
+			row := formRow
+			if runtime.GOOS == "ios" && i == len(request.Fields)-1 {
+				row = plainFormRow
+			}
 			if len(field.Default) != 0 {
 				boolSig := state.boolSignal(field.ID, slices.Contains(state.values[field.ID], "true"))
-				mobileToggle(field.Title, boolSig, func() {
-					state.values[field.ID] = []string{strconv.FormatBool(boolSig.Peek())}
-					state.bump()
+				row(field.Title, func() {
+					mobileSwitch(field.Title, boolSig, func() {
+						state.values[field.ID] = []string{strconv.FormatBool(boolSig.Peek())}
+						state.bump()
+					})
 				}).Key("bool:" + field.ID)
 				continue
 			}
@@ -1079,7 +1091,7 @@ func requestFields(request domain.PendingRequest, state *requestPanelState) {
 				if values := state.values[field.ID]; len(values) != 0 {
 					value = values[0]
 				}
-				formChoice(field.Title, names[value], func(menu *ui.Menu) {
+				items := func(menu *ui.Menu) {
 					if !field.Required {
 						menuChoice(menu, names[""], value == "", func() {
 							delete(state.values, field.ID)
@@ -1093,7 +1105,8 @@ func requestFields(request domain.PendingRequest, state *requestPanelState) {
 							state.bump()
 						})
 					}
-				})
+				}
+				row(field.Title, func() { formChoiceControl(field.Title, names[value], items) })
 			})
 			continue
 		}

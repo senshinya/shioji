@@ -403,6 +403,13 @@ func (r *Runtime) emit(events []domain.Event) error {
 		return nil
 	}
 	for _, e := range events {
+		// Prefer a native cancel decision. Otherwise a foreground approval
+		// can be cancelled by the same interrupt as the composer Stop button.
+		if p := e.Request; e.Type == "request.open" && p != nil && p.State == domain.RequestPending &&
+			(p.Kind == "approval" || p.Kind == "permissions") && p.DenyAndStop == "" &&
+			p.WorkID == "" && p.TurnID != "" && r.supports("turn/interrupt") {
+			p.DenyAndStop = domain.NewID()
+		}
 		if err := r.onEvent(e); err != nil {
 			return err
 		}

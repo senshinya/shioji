@@ -173,7 +173,7 @@ func TestExpandedProcessingPanelsBalanceVerticalClearance(t *testing.T) {
 				var panelLabel, titleLabel, actionLabel string
 				switch kind {
 				case "approval":
-					panelLabel, titleLabel, actionLabel = "待处理请求卡片", "允许执行此命令？", "允许这一次"
+					panelLabel, titleLabel, actionLabel = "待处理请求卡片", "允许执行此命令？", "允许"
 					detail.Requests = []domain.PendingRequest{{ID: "approval", SessionID: "s", Kind: "approval", State: "pending", Title: titleLabel, Text: "go test ./internal/ui"}}
 					m.Details["s"] = detail
 				case "status":

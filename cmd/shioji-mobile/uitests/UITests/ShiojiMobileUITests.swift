@@ -3316,7 +3316,7 @@ final class ShiojiMobileUITests: XCTestCase {
         }
         for (board, name, content) in [
             ("request-question", "回答问题", "自定义答案"),
-            ("approval", "命令审批", "允许这一次"),
+            ("approval", "命令审批", "允许"),
             ("request-access", "文件与权限审批", "允许此次变更"),
         ] {
             let app = launch("--preview-board-" + board)
@@ -3825,7 +3825,9 @@ final class ShiojiMobileUITests: XCTestCase {
         let disclosure = app.buttons["命令审批"]
         let command = app.staticTexts["go test ./internal/transport -run TestReconnect"]
         XCTAssertTrue(command.exists)
-        XCTAssertTrue(app.buttons["允许这一次"].exists)
+        for label in ["允许", "本会话允许", "拒绝", "拒绝并停止"] {
+            XCTAssertTrue(app.buttons[label].isHittable, label)
+        }
         disclosure.tap()
         XCTAssertTrue(command.waitForNonExistence(timeout: 4))
         disclosure.tap()

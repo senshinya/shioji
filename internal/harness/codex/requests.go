@@ -65,7 +65,7 @@ func makeRequest(method string, raw json.RawMessage, p wire.Params) (*pending, e
 		for i, d := range decisions {
 			var value string
 			json.Unmarshal(d, &value)
-			label := map[string]string{"accept": "允许这一次", "acceptForSession": "本会话允许", "decline": "拒绝", "cancel": "取消"}[value]
+			label := map[string]string{"accept": "允许", "acceptForSession": "本会话允许此操作", "decline": "拒绝", "cancel": "拒绝并停止"}[value]
 			id := value
 			restriction := false
 			if value == "" {
@@ -109,7 +109,9 @@ func makeRequest(method string, raw json.RawMessage, p wire.Params) (*pending, e
 			if label != "" {
 				r.Choices = append(r.Choices, domain.RequestChoice{ID: id, Label: label, Restriction: restriction})
 				entry.decisions[id] = d
-				if id == "accept" {
+				if id == "cancel" {
+					r.DenyAndStop = id
+				} else if id == "accept" {
 					r.AllowOnce = id
 				}
 			}

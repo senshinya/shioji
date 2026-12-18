@@ -61,8 +61,23 @@ func (s *Server) interruptTurn(id, turn string, operation ...string) error {
 		s.dispatchMu.Unlock()
 		return errors.New("runtime unavailable")
 	}
-	if !r.Readiness().Capabilities.Interrupt {
-		s.dispatchMu.Unlock()
+	defer s.dispatchMu.Unlock()
+	return s.stopActiveTurnLocked(id, turn, target, r, nil)
+}
+
+// The stop acknowledgement may precede request invalidation. Block replies
+// from other clients until the adapter settles the pending approval.
+func (s *Server) markRequestStopping(id string, p domain.PendingRequest) error {
+	p.State = domain.RequestSubmitting
+	_, err := s.store.Apply(id, domain.Event{Type: "request.open", Request: &p})
+	return err
+}
+
+// Called under dispatchMu. A provider's native stop choice replaces the
+// interrupt, never follows it. Both paths pause the queue and goal first.
+func (s *Server) stopActiveTurnLocked(id, turn, target string, r harness.Runtime, approval *domain.PendingRequest) error {
+	native := approval != nil && approval.HasNativeStop()
+	if !native && !r.Readiness().Capabilities.Interrupt {
 		return harness.Unsupported("interrupt")
 	}
 	d, err := s.store.Session(id, 0, 1)
@@ -80,14 +95,13 @@ func (s *Server) interruptTurn(id, turn string, operation ...string) error {
 			active = true
 		}
 	}
-	if c := d.Session.Completion; c != nil && c.Pending && (turn == "" || turn == c.TurnID) {
+	if c := d.Session.Completion; approval == nil && c != nil && c.Pending && (turn == "" || turn == c.TurnID) {
 		active = true
 		if turn == "" {
 			turn = c.TurnID
 		}
 	}
 	if err != nil || !active {
-		s.dispatchMu.Unlock()
 		if err != nil {
 			return err
 		}
@@ -96,18 +110,15 @@ func (s *Server) interruptTurn(id, turn string, operation ...string) error {
 	if d.Session.Goal.Managed() && d.Session.Goal.Active() {
 		err := s.store.PauseManagedGoalForStop(id, d.Session.Goal.ID)
 		if err != nil {
-			s.dispatchMu.Unlock()
 			return err
 		}
 	}
 	revoked, err := s.revokePreparedInputs(id, target)
 	if err != nil {
-		s.dispatchMu.Unlock()
 		return err
 	}
 	if len(revoked) != 0 {
 		if turn == "" && !d.Session.Goal.Active() {
-			s.dispatchMu.Unlock()
 			return nil
 		}
 	}
@@ -127,14 +138,17 @@ func (s *Server) interruptTurn(id, turn string, operation ...string) error {
 		}
 	}
 	if err != nil {
-		s.dispatchMu.Unlock()
 		return err
+	}
+	if approval != nil {
+		if err := s.markRequestStopping(id, *approval); err != nil {
+			return err
+		}
 	}
 	s.mu.Lock()
 	epoch := s.dispatchEpochs[id]
 	s.mu.Unlock()
 	s.wg.Add(1)
-	s.dispatchMu.Unlock()
 	go func() {
 		defer s.wg.Done()
 		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
@@ -145,8 +159,14 @@ func (s *Server) interruptTurn(id, turn string, operation ...string) error {
 				return // No native turn yet. Keep the existing timeout/recovery path.
 			}
 			if turn != "" {
-				if e := r.Interrupt(ctx, d.Session, turn); e != nil {
-					ack <- e
+				var stopErr error
+				if native {
+					stopErr = r.Respond(domain.Answer{RequestID: approval.ID, Revision: approval.Revision, Decision: approval.DenyAndStop})
+				} else {
+					stopErr = r.Interrupt(ctx, d.Session, turn)
+				}
+				if stopErr != nil {
+					ack <- stopErr
 					return
 				}
 			}

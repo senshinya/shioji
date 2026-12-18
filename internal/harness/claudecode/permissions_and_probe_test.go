@@ -228,13 +228,13 @@ func TestClaudePermissionModesEnforceApprovalAndRestartBoundaries(t *testing.T) 
 		t.Fatalf("plan mode must block Bash even in yolo: wire=%v events=%d", wire, len(events))
 	}
 	_, events = runApproval(permissionYOLO, false, "AskUserQuestion", `{"questions":[{"question":"Proceed?","header":"Confirm","options":[{"label":"Yes","description":"Continue"},{"label":"No","description":"Stop"}]}]}`)
-	if len(events) != 1 || events[0].Request == nil || events[0].Request.Kind != "questions" || len(events[0].Request.Questions) != 1 {
+	if len(events) != 1 || events[0].Request == nil || events[0].Request.Kind != "questions" || events[0].Request.DenyAndStop != "" || len(events[0].Request.Questions) != 1 {
 		t.Fatalf("yolo must still surface AskUserQuestion requests: %+v", events)
 	}
 
 	// Default mode opens an approval request card.
 	_, events = runApproval(permissionDefault, false, "Write", `{"file_path":"/tmp/a","content":"x"}`)
-	if len(events) != 1 || events[0].Request == nil || events[0].Request.Kind != "approval" {
+	if len(events) != 1 || events[0].Request == nil || events[0].Request.Kind != "approval" || events[0].Request.DenyAndStop == "" {
 		t.Fatalf("default mode must open approval card: %+v", events)
 	}
 

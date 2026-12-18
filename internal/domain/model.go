@@ -308,6 +308,9 @@ type PermissionSuggestion struct {
 	Scope string `json:"scope,omitempty"` // session, rule, network, policy
 }
 type PendingRequest struct {
+	// DenyAndStop is either an offered choice or a separate interrupt of
+	// this request's owning turn/work. Empty means neither is available.
+	DenyAndStop     string                 `json:"denyAndStop,omitempty"`
 	AllowOnce       string                 `json:"allowOnce,omitempty"` // Adapter-offered single-use decision.
 	AutoApproving   bool                   `json:"autoApproving,omitempty"`
 	WorkID          string                 `json:"workId,omitempty"` // empty for a session-level request

@@ -210,9 +210,10 @@ func (a *mobileApp) openPreviewBoard(board string) {
 	today := time.Date(2026, 11, 19, 1, 36, 0, 0, time.UTC)
 	approval := domain.PendingRequest{
 		ID: "approval", SessionID: review.ID, Kind: "approval", Title: "允许执行此命令？", State: domain.RequestPending,
-		Text: "go test ./internal/transport -run TestReconnect\n~/work/Shioji",
-		Choices: []domain.RequestChoice{{ID: "accept", Label: "允许这一次"}, {ID: "acceptForSession", Label: "本会话允许"},
-			{ID: "decline", Label: "拒绝"}, {ID: "cancel", Label: "取消"}},
+		Text:      "go test ./internal/transport -run TestReconnect\n~/work/Shioji",
+		AllowOnce: "accept", DenyAndStop: "cancel",
+		Choices: []domain.RequestChoice{{ID: "accept", Label: "允许"},
+			{ID: "decline", Label: "拒绝"}, {ID: "cancel", Label: "拒绝并停止"}},
 	}
 	question := domain.PendingRequest{
 		ID: "question", SessionID: review.ID, Kind: "questions", Title: "回答问题", State: domain.RequestPending,

@@ -586,12 +586,17 @@ func (r *runtime) receivePermission(msg packet) error {
 			request.AllowOnce = option.OptionID
 		}
 		name := option.Name
-		if option.Kind == "allow_once" && name == "Allow" {
-			name = "允许这一次"
+		if option.Kind == "allow_once" && (name == "Allow" || name == "Allow once") {
+			name = "允许"
 		} else if option.Kind == "reject_once" && name == "Deny" {
 			name = "拒绝"
 		}
 		request.Choices = append(request.Choices, domain.RequestChoice{ID: option.OptionID, Label: clip(name, 256), Restriction: strings.HasPrefix(option.Kind, "reject")})
+	}
+	// A late tool may still ask for approval after its turn has finished.
+	// Never attach an interrupt to the new foreground turn in that case.
+	if turn != nil || request.WorkID != "" && r.children.works[payload.SessionID].CanStop {
+		request.DenyAndStop = domain.NewID()
 	}
 	pending := nativeRequest{WireID: msg.ID, Request: request, ToolCall: payload.ToolCall}
 	if r.session.Config.Permission == yoloPermission || (request.WorkID == "" && (r.historyServer != nil && isHistoryPermission(payload.ToolCall) || r.orchServer != nil && isOrchestrationPermission(payload.ToolCall)) && request.AllowOnce != "") {

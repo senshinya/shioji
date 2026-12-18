@@ -457,7 +457,7 @@ func TestApprovalShowsSelectedSubmissionBeforeResolution(t *testing.T) {
 	ui := n.NewTester(v.View, 1440, 900)
 	ui.Advance(time.Second)
 	before, _ := ui.Find("待处理请求卡片")
-	feedbackClick(t, ui, "允许这一次")
+	feedbackClick(t, ui, "允许")
 	job := feedbackJob(t, v, "request.respond")
 	ui.Advance(150 * time.Millisecond)
 	pending, _ := ui.Find("待处理请求卡片")
@@ -939,15 +939,15 @@ func TestAlwaysAllowButtonUsesCurrentSessionRequest(t *testing.T) {
 	v.Controller = app.NewController("")
 	d := v.Model.Details["s"]
 	r := domain.PendingRequest{ID: "approval", SessionID: "s", Kind: "approval", Title: "需要授权", State: "pending", Revision: 4, AllowOnce: "opaque",
-		Choices: []domain.RequestChoice{{ID: "opaque", Label: "允许这一次"}, {ID: "no", Label: "拒绝", Restriction: true}}}
+		Choices: []domain.RequestChoice{{ID: "opaque", Label: "允许"}, {ID: "no", Label: "拒绝", Restriction: true}}}
 	d.Requests = []domain.PendingRequest{r}
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1440, 900)
 	ui.Advance(time.Second)
-	if !ui.HasText("允许这一次") || !ui.HasText("拒绝") {
+	if !ui.HasText("允许") || !ui.HasText("拒绝") {
 		t.Fatal("ordinary approval controls disappeared")
 	}
-	feedbackClick(t, ui, "始终允许")
+	feedbackClick(t, ui, "本会话允许")
 	job := feedbackJob(t, v, "request.respond")
 	in := job.Input.(protocol.AnswerInput)
 	if in.SessionID != "s" || in.Answer.RequestID != r.ID || in.Answer.Revision != 4 || in.Answer.Decision != r.AlwaysAllowDecision() {
@@ -967,7 +967,7 @@ func TestAlwaysAllowCanBeDisabledFromPermissionMenu(t *testing.T) {
 	m.Snapshot.Sessions[0].AutoApprovalID = "grant"
 	v.Sync()
 	ui.Advance(time.Second)
-	if !ui.HasText("始终允许") {
+	if !ui.HasText("本会话允许") {
 		t.Fatal("composer did not reflect the active grant")
 	}
 	feedbackClick(t, ui, "权限")
@@ -987,5 +987,27 @@ func TestAlwaysAllowCanBeDisabledFromPermissionMenu(t *testing.T) {
 	job := feedbackJob(t, v, "session.autoApproval.disable")
 	if in := job.Input.(protocol.DisableAutoApprovalInput); in.SessionID != "s" || in.GrantID != "grant" {
 		t.Fatalf("wrong grant: %+v", in)
+	}
+}
+
+func TestDenyAndStopButtonUsesCurrentRequest(t *testing.T) {
+	v := requestMotionModel()
+	v.Controller = app.NewController("")
+	d := v.Model.Details["s"]
+	r := domain.PendingRequest{ID: "approval", SessionID: "s", Kind: "approval", Title: "需要授权", State: "pending", Revision: 4, AllowOnce: "opaque", DenyAndStop: "stop-token",
+		Choices: []domain.RequestChoice{{ID: "opaque", Label: "允许"}, {ID: "no", Label: "拒绝", Restriction: true}}}
+	d.Requests = []domain.PendingRequest{r}
+	v.Model.Details["s"] = d
+	ui := n.NewTester(v.View, 1440, 900)
+	ui.Advance(time.Second)
+	for _, label := range []string{"允许", "本会话允许", "拒绝", "拒绝并停止"} {
+		if !ui.HasText(label) {
+			t.Fatalf("missing approval action %s", label)
+		}
+	}
+	feedbackClick(t, ui, "拒绝并停止")
+	in := feedbackJob(t, v, "request.respond").Input.(protocol.AnswerInput)
+	if in.SessionID != "s" || in.Answer.RequestID != r.ID || in.Answer.Revision != r.Revision || in.Answer.Decision != r.DenyAndStop || in.Answer.SuggestionID != "" {
+		t.Fatalf("wrong approval stop %+v", in)
 	}
 }

@@ -83,7 +83,8 @@ const Major = 2
 // Minor 76 adds scoped HTML preview resources and bounded file streams.
 // Minor 77 adds opt-in background context compaction per session.
 // Minor 78 adds revocable session-wide approval of permission requests.
-const Minor = 78
+// Minor 79 supports a request-scoped deny-and-stop decision.
+const Minor = 79
 
 const CatalogMinor = 53
 const SubmissionReceiptMinor = 55
