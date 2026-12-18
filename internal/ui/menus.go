@@ -121,8 +121,17 @@ func (v *View) choiceMenuWithFooter(t *n.Theme, key string, trigger n.Element, c
 			open.Set(false)
 			trigger.Focus()
 		}
-		compactMenuSurface(panel, t).Key(key).Style(s.Width(compactChoiceWidth)).Children(func() {
-			n.ScrollView().Role(n.RoleMenu).Style(
+		surface := compactMenuSurface(panel, t).Key(key).Style(s.Width(compactChoiceWidth))
+		if footer == nil {
+			surface.Role(n.RoleMenu)
+		}
+		surface.Children(func() {
+			options := n.ScrollView()
+			if footer != nil {
+				// Keep the independent footer button outside the menu.
+				options.Role(n.RoleMenu)
+			}
+			options.Style(
 				s.Width(s.Fill),
 				s.MaxHeight(func() s.Length { return s.Px(min(360, max(0, size.Get().Height-32))) }),
 			).Label("菜单选项").Children(func() {
