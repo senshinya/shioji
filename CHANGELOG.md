@@ -5,6 +5,32 @@
 
 ## [Unreleased]
 
+## [0.27.6] - 2026-12-18
+
+[源码](https://github.com/senshinya/shioji/tree/v0.27.6) · [与上一正式版 v0.27.5 比较](https://github.com/senshinya/shioji/compare/v0.27.5...v0.27.6)
+
+### Added
+
+- Mac 上的 Artideck 在 Chromium 意外退出后可重试，也可以只为当前画板切换到系统 WebView。开启引擎常驻后，Shioji 会提前启动渲染进程，缩短首次打开画板的等待时间。
+
+### Changed
+
+- 调整 Mac 侧栏、工具栏和输入区的图标大小，让并排按钮和折叠箭头的视觉中心对齐。缩小后台任务、子 Agent 和 Todo 的完成标记，配置错误图标对齐首行文字。
+- 统一 Mac、iPhone、iPad 和 Android 上 Markdown 表格与上下正文的间距。
+
+### Removed
+
+- 移除 Markdown 表格上方的「复制表格」和「导出 CSV」按钮。
+
+### Fixed
+
+- 修复 Mac 上 Chromium 画板启动时可能弹出钥匙串授权提示、渲染进程启动失败的问题。
+- 修复 Mac 会话运行中追加消息时，消息气泡、输入框和运行状态行移动不同步引起的跳动。
+
+### 安装与更新
+
+Mac 和 Android 用户可在应用内检查更新，也可下载 Apple Silicon DMG 或 Android 11 及以上版本的 arm64-v8a APK。已安装可选 Chromium 引擎的 Mac 用户，请在「设备 → Artideck」将引擎更新到 158.0.8127.108 并重启 Shioji，以启用本版画板修复。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 112。本版提供 Linux x86_64、ARM64 执行服务。无需更新执行服务，沿用协议 2.76 和 schema 19。
+
 ## [0.27.5] - 2026-12-17
 
 [源码](https://github.com/senshinya/shioji/tree/v0.27.5) · [与上一正式版 v0.27.4 比较](https://github.com/senshinya/shioji/compare/v0.27.4...v0.27.5)
@@ -1772,7 +1798,7 @@ GitHub Release 提供适用于 Apple Silicon 的 macOS 安装包。已安装支�
 - 新增独立执行 worker 和 Tailnet 网络服务；退出 App 不停止设备端执行或网络连接，运行中状态不明时保留人工核对入口。
 - 提供 Developer ID 签名、经 Apple 公证并附带公证票据的 DMG，以及 SHA-256 校验文件。
 
-[Unreleased]: https://github.com/senshinya/shioji/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/senshinya/shioji/compare/v0.27.6...HEAD
 [0.22.1]: https://github.com/senshinya/shioji/compare/v0.22.0...v0.22.1
 [0.3.2]: https://github.com/senshinya/shioji/compare/v0.3.0...v0.3.2
 [0.3.0]: https://github.com/senshinya/shioji/compare/v0.2.0...v0.3.0

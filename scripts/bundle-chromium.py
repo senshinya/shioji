@@ -11,9 +11,10 @@ import tempfile
 from urllib.parse import quote
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-VERSION = "156.0.35+gee5e2fa+chromium-156.0.8078.149"
-SHA256 = "0e5581353f2afa0dcc514a11e64a69e3b168da04d5e85d92b8c820b69847d6fd"
-NAME = f"cef_binary_{VERSION}_macosarm64_minimal.tar.xz"
+VERSION = "158.0.7+g8900448+chromium-158.0.8127.108"
+SHA256 = "45a375d112040bd5b1aa38df1dedb6152b5bc44fd5cf5ee5fca85a3050aa7647"
+SDK_DIR = f"cef_binary_{VERSION}_macosarm64_minimal"
+NAME = SDK_DIR + ".tar.bz2"
 FRAMEWORK = "Chromium Embedded Framework.framework"
 
 
@@ -60,7 +61,7 @@ def bundle(app, identity):
     with tempfile.TemporaryDirectory() as work:
         with tarfile.open(sdk()) as src:
             src.extractall(work, filter="data")
-        tree = pathlib.Path(work) / NAME.removesuffix(".tar.xz")
+        tree = pathlib.Path(work) / SDK_DIR
         fw = frameworks / FRAMEWORK
         version = fw / "Versions" / "A"
         shutil.copytree(tree / "Release" / FRAMEWORK, version)
