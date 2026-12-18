@@ -14,6 +14,7 @@ tmp=$(mktemp -d "$out/chromium.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 python3 scripts/bundle-chromium.py "$tmp/Shioji Engine.app" "$CODE_SIGN_IDENTITY"
 codesign --verify --deep --strict -R="identifier \"dev.shioji.chromium\" and anchor apple generic and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\"" "$tmp/Shioji Engine.app"
+python3 scripts/verify-chromium-renderer.py "$tmp/Shioji Engine.app"
 ditto -c -k --keepParent "$tmp/Shioji Engine.app" "$tmp/notary.zip"
 options=(--keychain-profile "$NOTARY_PROFILE")
 if [[ -n "${NOTARY_KEYCHAIN:-}" ]]; then options+=(--keychain "$NOTARY_KEYCHAIN"); fi

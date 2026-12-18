@@ -224,7 +224,36 @@ static void configureBrowser(cef_app_t *self, const cef_string_t *type, cef_comm
     }
     drop(line);
 }
-static cef_app_t app = {.base = BASE(cef_app_t), .on_before_command_line_processing = configureBrowser};
+static NSString *helperPath(NSString *name) {
+    return [NSBundle.mainBundle.privateFrameworksPath
+        stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.app/Contents/MacOS/%@", name, name]];
+}
+
+// The explicit browser_subprocess_path also applies to renderers. Only the
+// Renderer helper is signed for V8 JIT under the macOS hardened runtime.
+static void selectHelper(cef_browser_process_handler_t *self, cef_command_line_t *line) {
+    cef_string_t key = stringValue(@"type");
+    cef_string_userfree_t type = line->get_switch_value(line, &key);
+    clearString(&key);
+    if (type) {
+        NSString *kind = [[NSString alloc] initWithCharacters:(unichar *)type->str length:type->length];
+        CEF(cef_string_userfree_free)(type);
+        if ([kind isEqualToString:@"renderer"]) {
+            cef_string_t path = stringValue(helperPath(@"Shioji Helper (Renderer)"));
+            line->set_program(line, &path);
+            clearString(&path);
+        }
+    }
+    drop(line);
+}
+static cef_browser_process_handler_t *browserProcessHandler(cef_app_t *self) {
+    static cef_browser_process_handler_t handler = {.base = BASE(cef_browser_process_handler_t),
+                                                    .on_before_child_process_launch = selectHelper};
+    return &handler;
+}
+static cef_app_t app = {.base = BASE(cef_app_t),
+                        .on_before_command_line_processing = configureBrowser,
+                        .get_browser_process_handler = browserProcessHandler};
 
 static void command(NSArray *m) {
     NSString *op = m.firstObject;
@@ -323,8 +352,7 @@ int main(int argc, char **argv) {
                                    .command_line_args_disabled = 1};
         settings.root_cache_path = stringValue([NSString stringWithUTF8String:argv[1]]);
         settings.framework_dir_path = stringValue(dir);
-        settings.browser_subprocess_path = stringValue([NSBundle.mainBundle.privateFrameworksPath
-            stringByAppendingPathComponent:@"Shioji Helper.app/Contents/MacOS/Shioji Helper"]);
+        settings.browser_subprocess_path = stringValue(helperPath(@"Shioji Helper"));
         int running = CEF(cef_initialize)(&args, &settings, &app, NULL);
         clearString(&settings.root_cache_path);
         clearString(&settings.framework_dir_path);
