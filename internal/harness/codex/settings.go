@@ -100,6 +100,11 @@ func (n *Normalizer) observeStartup(p wire.Params, raw json.RawMessage) []domain
 		}
 		return nil
 	}
+	// A retry is not a resolution. Keep an existing warning until the
+	// service reports a result, without creating a row for normal startup.
+	if v.Status == "starting" {
+		return nil
+	}
 	msg := strings.ToLower(v.Error)
 	signIn := v.Status == "failed" && (v.FailureReason == "reauthenticationRequired" || strings.Contains(msg, "authorization required") || strings.Contains(msg, "authentication required"))
 	if prev.status == v.Status && prev.signIn == signIn {
@@ -128,20 +133,21 @@ func (n *Normalizer) publishStartup(key serverKey, turn string) []domain.Event {
 		v.turn, v.item = turn, "codex:mcp:"+domain.NewID()
 		n.startups[key] = v
 	}
-	label, level, status := "正在启动", "info", "running"
+	// Only a previously published failure needs a terminal update. Clients
+	// hide that record in place, including when reloading older history.
+	label, level, status := "启动失败", "warning", "failed"
 	switch v.status {
 	case "failed":
-		label, level, status = "启动失败", "warning", "failed"
 		if v.signIn {
 			label = "需要重新登录"
 		}
 	case "ready":
-		label, status = "已就绪", "completed"
+		label, level, status = "已就绪", "info", "completed"
 	case "cancelled":
-		label, status = "已取消启动", "interrupted"
+		label, level, status = "已取消启动", "info", "interrupted"
 	}
 	title := "MCP · " + key.name + " " + label
-	item := domain.Item{ID: v.item, TurnID: v.turn, Kind: "activity", Presentation: "context", Name: title, Status: status, Final: status != "running", SystemNotice: &domain.SystemNotice{Category: "mcp_startup", Level: level, Title: title}}
+	item := domain.Item{ID: v.item, TurnID: v.turn, Kind: "activity", Presentation: "context", Name: title, Status: status, Final: true, SystemNotice: &domain.SystemNotice{Category: "mcp_startup", Level: level, Title: title}}
 	return []domain.Event{{SessionID: n.sessions[key.thread], Type: "item.upsert", Item: &item}}
 }
 

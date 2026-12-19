@@ -144,6 +144,33 @@ func TestSafeExternalURLRejectsUnsafeSchemes(t *testing.T) {
 	}
 }
 
+func TestMCPStartupWarningDisappearsOnRecovery(t *testing.T) {
+	m := layoutModel()
+	const failed = "MCP · codex_apps 启动失败"
+	const ready = "MCP · codex_apps 已就绪"
+	item := domain.Item{ID: "mcp", TurnID: "t1", Kind: "activity", Presentation: "context", Final: true,
+		Status: "failed", Name: failed, SystemNotice: &domain.SystemNotice{Category: "mcp_startup", Level: "warning", Title: failed}}
+	d := m.Details["s"]
+	d.Items = append(d.Items, item)
+	m.Details["s"] = d
+	v := New(m, nil, "")
+	tester := n.NewTester(v.View, 980, 700)
+	tester.Advance(time.Second)
+	if !tester.HasText(failed) {
+		t.Fatal("startup warning missing")
+	}
+	item.Status, item.Name = "completed", ready
+	item.SystemNotice = &domain.SystemNotice{Category: "mcp_startup", Level: "info", Title: ready}
+	if err := m.ApplyEvent(domain.Event{Sequence: m.Sequence + 1, Type: "item.upsert", SessionID: "s", Item: &item}); err != nil {
+		t.Fatal(err)
+	}
+	v.Sync()
+	tester.Advance(time.Second)
+	if tester.HasText(failed) || tester.HasText(ready) || !tester.HasText("Aligned reply") {
+		t.Fatalf("unexpected transcript after recovery: %v", tester.Texts())
+	}
+}
+
 func TestSystemNoticeBoundaryVsInlineLayout(t *testing.T) {
 	m := layoutModel()
 	d := m.Details["s"]

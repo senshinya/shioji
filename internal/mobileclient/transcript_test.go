@@ -10,6 +10,20 @@ import (
 	"shioji/internal/domain"
 )
 
+func TestConversationItemsHideRoutineMCPStartupHistory(t *testing.T) {
+	var detail domain.SessionDetail
+	for _, status := range []string{"running", "completed", "interrupted", "failed"} {
+		detail.Items = append(detail.Items, domain.Item{ID: status, Kind: "activity", Status: status,
+			SystemNotice: &domain.SystemNotice{Category: "mcp_startup"}})
+	}
+	detail.Items = append(detail.Items, domain.Item{ID: "login", Kind: "activity", Status: "completed",
+		SystemNotice: &domain.SystemNotice{Category: "mcp_signin"}})
+	items := ConversationItems(detail)
+	if len(items) != 2 || items[0].ID != "failed" || items[1].ID != "login" {
+		t.Fatalf("unexpected visible notices: %+v", items)
+	}
+}
+
 func TestToolDisclosureWaitsForVisibleContentAndHonorsManualReopen(t *testing.T) {
 	var timeline ToolTimeline
 	detail := domain.SessionDetail{Turns: []domain.Turn{

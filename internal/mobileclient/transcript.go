@@ -21,7 +21,7 @@ func ConversationItems(detail domain.SessionDetail) []domain.Item {
 	}
 	var items []domain.Item
 	for index, item := range detail.Items {
-		if domain.HookNotice(item) || item.WorkID != "" || item.Kind == "plan" || item.Kind == "delegation_group" || item.Presentation == "agents" ||
+		if domain.HiddenNotice(item) || item.WorkID != "" || item.Kind == "plan" || item.Kind == "delegation_group" || item.Presentation == "agents" ||
 			len(item.Agents) != 0 || sources[item.ID] ||
 			(item.Kind == "assistant" || domain.ReasoningSummary(item) || item.Presentation == domain.AutomaticApprovalPresentation) && domain.HistorySpacer(item) {
 			if items == nil {
@@ -71,7 +71,7 @@ func ConversationItems(detail domain.SessionDetail) []domain.Item {
 func WorkConversationItems(detail domain.WorkDetail, requests []domain.PendingRequest) []domain.Item {
 	items := make([]domain.Item, 0, len(detail.Items))
 	for _, entry := range detail.Items {
-		if domain.HookNotice(entry.Item) || entry.Item.Kind == "assistant" && domain.HistorySpacer(entry.Item) {
+		if domain.HiddenNotice(entry.Item) || entry.Item.Kind == "assistant" && domain.HistorySpacer(entry.Item) {
 			continue
 		}
 		items = append(items, entry.Item)

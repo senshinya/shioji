@@ -54,6 +54,21 @@ func TestLiveThreadSelectionFollowsOwnership(t *testing.T) {
 	}
 }
 
+func TestMCPStartupStaysQuietAcrossTurnStart(t *testing.T) {
+	n := NewNormalizer()
+	start := `{"method":"mcpServer/startupStatus/updated","params":{"threadId":"main","name":"codex_apps","status":"starting"}}`
+	workFeed(t, n, start)
+	n.Bind("main", "s", true)
+	if es := workFeed(t, n, `{"method":"turn/started","params":{"threadId":"main","turn":{"id":"t","status":"inProgress"}}}`); len(es) != 1 || es[0].Turn == nil {
+		t.Fatalf("startup entered the first turn: %+v", es)
+	}
+	for _, status := range []string{"ready", "starting", "cancelled", "starting", "ready"} {
+		if es := workFeed(t, n, strings.Replace(start, "starting", status, 1)); len(es) != 0 {
+			t.Fatalf("%s created a transcript event: %+v", status, es)
+		}
+	}
+}
+
 func TestLiveMCPStartupIsScopedAndRecoversInPlace(t *testing.T) {
 	n := NewNormalizer()
 	failed := `{"method":"mcpServer/startupStatus/updated","params":{"threadId":"main","name":"docs","status":"failed","failureReason":"reauthenticationRequired","error":"private diagnostic"}}`
@@ -68,11 +83,23 @@ func TestLiveMCPStartupIsScopedAndRecoversInPlace(t *testing.T) {
 	if len(workFeed(t, n, failed)) != 0 {
 		t.Fatal("duplicate failure")
 	}
-	for _, status := range []string{"starting", "ready"} {
-		got := workFeed(t, n, strings.Replace(failed, "failed", status, 1))
-		if len(got) != 1 || got[0].Item.ID != es[1].Item.ID || got[0].Item.Final != (status == "ready") {
-			t.Fatal(got)
-		}
+	if domain.HistorySpacer(*es[1].Item) {
+		t.Fatal("login warning hidden")
+	}
+	if got := workFeed(t, n, strings.Replace(failed, "failed", "starting", 1)); len(got) != 0 {
+		t.Fatal("retry published a startup row")
+	}
+	got := workFeed(t, n, strings.Replace(failed, "failed", "ready", 1))
+	if len(got) != 1 || got[0].Item.ID != es[1].Item.ID || !got[0].Item.Final || !domain.HistorySpacer(*got[0].Item) {
+		t.Fatalf("recovery did not clear the original warning: %+v", got)
+	}
+	got = workFeed(t, n, strings.Replace(failed, "reauthenticationRequired", "other", 1))
+	if len(got) != 1 || got[0].Item.Name != "MCP · docs 启动失败" || domain.HistorySpacer(*got[0].Item) {
+		t.Fatal("startup failure missing")
+	}
+	cancel := workFeed(t, n, strings.Replace(failed, "failed", "cancelled", 1))
+	if len(cancel) != 1 || cancel[0].Item.ID != got[0].Item.ID || !domain.HistorySpacer(*cancel[0].Item) {
+		t.Fatal("cancellation did not clear the warning")
 	}
 	if len(workFeed(t, n, strings.Replace(failed, "docs", localmcp.OrchestrationServiceName, 1))) != 0 {
 		t.Fatal("internal service")

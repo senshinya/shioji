@@ -153,9 +153,16 @@ func HookNotice(item Item) bool {
 		item.Kind == "activity" && item.Presentation == "context" && item.SystemNotice == nil && item.Name == "已补充工作区上下文"
 }
 
+// HiddenNotice also covers routine MCP startup rows saved by older workers
+// and terminal updates that clear a previously visible startup warning.
+func HiddenNotice(item Item) bool {
+	return HookNotice(item) ||
+		item.SystemNotice != nil && item.SystemNotice.Category == "mcp_startup" && item.Status != "failed"
+}
+
 // HistorySpacer reports invisible records that do not split a tool group.
 func HistorySpacer(item Item) bool {
-	if HookNotice(item) {
+	if HiddenNotice(item) {
 		return true
 	}
 	if item.PlanProposal != nil || item.SystemNotice != nil || item.AutoApprovalReview != nil || item.McpApp != nil {
