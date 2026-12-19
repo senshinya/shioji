@@ -34,6 +34,8 @@ var agentSDKBridge string
 type runtime struct {
 	opts                  harness.StartOptions
 	subscription          bool
+	catalogModels         atomic.Pointer[[]domain.Model]
+	accountKey            string
 	ready                 domain.Readiness
 	config                configuration
 	sdkCaps               sdkCapabilities
@@ -263,6 +265,9 @@ type frame struct {
 
 func (r *runtime) Readiness() domain.Readiness {
 	ready := r.ready
+	if models := r.catalogModels.Load(); models != nil {
+		ready.Models = *models
+	}
 	ready.Capabilities.Compact = r.canCompact.Load()
 	ready.Capabilities.BackgroundCompact = ready.Capabilities.Compact
 	return harness.ApplyProfileContextWindows(r.home, harness.ApplyProfileEfforts(r.home, ready))

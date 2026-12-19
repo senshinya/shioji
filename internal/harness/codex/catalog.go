@@ -91,7 +91,36 @@ func (c *catalogRuntime) finishLocked() {
 		close(c.done)
 	}
 }
+func (c *catalogRuntime) CanRefreshModels() bool { return true }
+
+func (c *catalogRuntime) ProbeModels(ctx context.Context) (harness.ModelUpdate, error) {
+	p, err := c.acquireProbe(ctx, true)
+	if err != nil {
+		return harness.ModelUpdate{}, err
+	}
+	ready := p.runtime.describeReadiness(p.runtime.nativeReadiness())
+	if err = c.release(p); err != nil {
+		return harness.ModelUpdate{}, err
+	}
+	if ready.State != domain.RuntimeReady {
+		return harness.ModelUpdate{}, errors.New("模型目录不可用")
+	}
+	old := c.Readiness().Account
+	if old != nil && (ready.Account == nil || old.Mode != ready.Account.Mode || old.Identity != ready.Account.Identity || old.Endpoint != ready.Account.Endpoint || old.Profile != ready.Account.Profile) {
+		return harness.ModelUpdate{}, errors.New("账号或配置已变化，请重新检测")
+	}
+	return harness.ModelUpdate{Models: ready.Models, Publish: func() {
+		c.mu.Lock()
+		c.ready = ready
+		c.mu.Unlock()
+	}}, nil
+}
+
 func (c *catalogRuntime) acquire(ctx context.Context) (*catalogProbe, error) {
+	return c.acquireProbe(ctx, false)
+}
+
+func (c *catalogRuntime) acquireProbe(ctx context.Context, models bool) (*catalogProbe, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -104,11 +133,13 @@ func (c *catalogRuntime) acquire(ctx context.Context) (*catalogProbe, error) {
 	c.mu.Unlock()
 	query, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(c.ctx, cancel)
-	r, err := c.adapter.startNative(query, c.options)
+	adapter := c.adapter
+	adapter.modelProbe = models
+	r, err := adapter.startNative(query, c.options)
 	c.mu.Lock()
 	c.starting--
 	if err != nil {
-		if query.Err() == nil {
+		if !models && query.Err() == nil {
 			c.err = err
 		}
 		c.finishLocked()

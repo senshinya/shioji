@@ -85,3 +85,24 @@ func TestAPIModelsRejectsRedirectsWithoutForwardingCredential(t *testing.T) {
 		t.Fatal("redirect followed")
 	}
 }
+
+func TestModelCatalogResponse(t *testing.T) {
+	for _, body := range []string{`{"data":[{"id":"first"}],"has_more":true}`, `{"data":[{"id":"first"}],"nextCursor":"next"}`, `{"data":[{},{"id":"partial"}]}`} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(body)) }))
+		_, err := fetchAPIModels(context.Background(), server.URL, http.Header{}, nil)
+		server.Close()
+		if err == nil {
+			t.Errorf("incomplete list accepted: %s", body)
+		}
+	}
+}
+
+func TestModelCatalogRateLimit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Retry-After", "90"); w.WriteHeader(429) }))
+	defer server.Close()
+	_, err := fetchAPIModels(context.Background(), server.URL, http.Header{}, nil)
+	limit, ok := err.(*harness.ModelRateLimit)
+	if !ok || limit.RetryAfter.Seconds() != 90 {
+		t.Fatal(err)
+	}
+}

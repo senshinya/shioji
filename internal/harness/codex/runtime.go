@@ -24,6 +24,7 @@ import (
 )
 
 type Options struct {
+	modelProbe       bool
 	launchEnv        []string
 	authentication   bool
 	apiPreset        *apiPreset
@@ -38,11 +39,12 @@ type Options struct {
 	OnEvent          func(domain.Event) error
 	Scope            *managedexec.Scope
 	Executor         *Executor
-	HistoryReader   domain.HistoryReader
-	Orchestration   domain.OrchestrationController
-	CallerSessionID string
+	HistoryReader    domain.HistoryReader
+	Orchestration    domain.OrchestrationController
+	CallerSessionID  string
 }
 type Runtime struct {
+	modelProbe            bool
 	profileID             string
 	effortHome            string
 	processEnv            []string
@@ -105,7 +107,7 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 	if opts.Executor != nil {
 		argv = append(argv, "-c", "features.shell_snapshot=false", "-c", "features.shell_snapshot_v2=false")
 	}
-	r := &Runtime{protocol: support, pending: map[string]chan wire.Message{}, done: make(chan struct{}), normalizer: NewNormalizer(), onEvent: opts.OnEvent, scope: opts.Scope, executor: opts.Executor, apiPreset: opts.apiPreset, effortHome: opts.effortHome}
+	r := &Runtime{modelProbe: opts.modelProbe, protocol: support, pending: map[string]chan wire.Message{}, done: make(chan struct{}), normalizer: NewNormalizer(), onEvent: opts.OnEvent, scope: opts.Scope, executor: opts.Executor, apiPreset: opts.apiPreset, effortHome: opts.effortHome}
 	r.normalizer.importResource = opts.ImportResource
 	r.normalizer.workControl = r.supports("turn/interrupt")
 	r.normalizer.workSteer = r.supports("turn/steer")
@@ -612,7 +614,7 @@ func (r *Runtime) call(ctx context.Context, method string, params, out any, befo
 }
 func (r *Runtime) catalog(ctx context.Context) (err error) {
 	defer func() {
-		if err != nil && r.account != nil && (r.account.State == "authenticated" || r.account.State == "configured" || r.account.State == "notRequired") {
+		if !r.modelProbe && err != nil && r.account != nil && (r.account.State == "authenticated" || r.account.State == "configured" || r.account.State == "notRequired") {
 			var setup *harness.SetupError
 			if !errors.As(err, &setup) {
 				err = &harness.SetupError{Issue: domain.RuntimeUnavailableIssue, Account: r.account, Message: "模型或能力读取失败，请重新检测"}
@@ -630,12 +632,18 @@ func (r *Runtime) catalog(ctx context.Context) (err error) {
 	ready.Models = models
 	if r.account != nil && r.account.Mode == "api" {
 		models, err := r.availableAPIModels(ctx, ready.Models)
+		if r.modelProbe && errors.Is(err, errEmptyModels) {
+			err = nil
+		}
 		if err != nil {
+			if r.modelProbe {
+				return err
+			}
 			return &harness.SetupError{Issue: domain.RuntimeUnavailableIssue, Account: r.account, Message: err.Error()}
 		}
 		ready.Models = models
 	}
-	if len(ready.Models) == 0 {
+	if len(ready.Models) == 0 && !r.modelProbe {
 		return errors.New("Codex returned no available models")
 	}
 	var modes struct {
@@ -1092,7 +1100,13 @@ func (r *Runtime) nativeModels(ctx context.Context) ([]domain.Model, error) {
 		if err := r.call(ctx, "model/list", map[string]any{"limit": 100, "includeHidden": false, "cursor": cursor}, &result); err != nil {
 			return nil, err
 		}
+		if r.modelProbe && result.Data == nil {
+			return nil, errors.New("模型列表缺失")
+		}
 		for _, m := range result.Data {
+			if r.modelProbe && m.Model == "" {
+				return nil, errors.New("模型条目无效")
+			}
 			model := domain.Model{ID: m.Model, Name: m.DisplayName, Default: m.IsDefault, DefaultEffort: m.DefaultReasoningEffort}
 			for _, e := range m.SupportedReasoningEfforts {
 				model.Efforts = append(model.Efforts, e.ReasoningEffort)

@@ -557,7 +557,7 @@ func (a Adapter) startSubscription(ctx context.Context, opts harness.StartOption
 	}
 	ready := a.subscriptionReadiness(account, sdkCaps, externalHome != "")
 	rt := &runtime{
-		subscription: true, ready: ready, sdkCaps: sdkCaps, opts: opts,
+		subscription: true, ready: ready, sdkCaps: sdkCaps, opts: opts, accountKey: accountKey,
 		binary: bin, node: node, sdk: sdk, env: env,
 		home: stateDir, configDir: configDir, sharedMCPDir: sharedMCPDir, privateProfiles: privateProfiles,
 		version: version, catalogVersion: catalogVersion,

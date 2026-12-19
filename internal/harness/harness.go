@@ -198,10 +198,10 @@ type StartOptions struct {
 	Orchestration   domain.OrchestrationController
 	CallerSessionID string
 	OnMessage       func(context.Context, IncomingMessage) error
-	Scope         *managedexec.Scope
-	OnEvent       func(domain.Event) error
-	OnStart       func(int) error
-	OnLost        func() error
+	Scope           *managedexec.Scope
+	OnEvent         func(domain.Event) error
+	OnStart         func(int) error
+	OnLost          func() error
 }
 
 // LivePermissionRuntime applies an explicit session permission selection to
@@ -235,6 +235,23 @@ type OutputResource struct {
 type SessionOutputFiles interface {
 	OpenSessionOutputFile(context.Context, domain.Session, string) (*os.File, error)
 }
+
+// ModelCatalog is optional on catalog runtimes. A probe must not submit
+// prompts or publish partial/fallback data. The worker calls Publish only
+// after rechecking ownership and serializing with turn admission.
+type ModelCatalog interface {
+	CanRefreshModels() bool
+	ProbeModels(context.Context) (ModelUpdate, error)
+}
+
+type ModelUpdate struct {
+	Models  []domain.Model
+	Publish func()
+}
+
+type ModelRateLimit struct{ RetryAfter time.Duration }
+
+func (*ModelRateLimit) Error() string { return "模型列表请求受限" }
 
 // CatalogVersion is optional. An adapter reports the currently installed image;
 // its runtime reports the immutable image captured at startup. Values are opaque

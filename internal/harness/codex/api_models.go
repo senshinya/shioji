@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"shioji/internal/domain"
+	"shioji/internal/harness"
 	"shioji/internal/harness/modelapi"
 )
 
@@ -44,6 +45,8 @@ func (a Adapter) discoverAPIModels(ctx context.Context, in domain.APIConfigurati
 	return models, err
 }
 
+var errEmptyModels = errors.New("服务没有返回可用模型")
+
 func fetchAPIModels(ctx context.Context, endpoint string, headers http.Header, known []domain.Model) ([]domain.Model, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -60,8 +63,14 @@ func fetchAPIModels(ctx context.Context, endpoint string, headers http.Header, k
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		if response.StatusCode == 401 || response.StatusCode == 403 {
-			return nil, errors.New("模型列表授权失败，请检查 API 凭据")
+		if response.StatusCode == http.StatusTooManyRequests {
+			return nil, &harness.ModelRateLimit{RetryAfter: parseRetryAfterHeader(response.Header.Get("Retry-After"), time.Now())}
+		}
+		if response.StatusCode == http.StatusUnauthorized {
+			return nil, &harness.SetupError{Issue: domain.RuntimeAuthenticationExpired, Message: "模型列表授权失败，请检查 API 凭据"}
+		}
+		if response.StatusCode == http.StatusForbidden {
+			return nil, errors.New("当前凭据无权读取模型列表")
 		}
 		return nil, fmt.Errorf("获取可用模型失败（HTTP %d）", response.StatusCode)
 	}
@@ -70,7 +79,12 @@ func fetchAPIModels(ctx context.Context, endpoint string, headers http.Header, k
 		return nil, errors.New("模型列表响应过大或读取失败")
 	}
 	var result struct {
-		Data []struct {
+		HasMore    bool   `json:"has_more"`
+		More       bool   `json:"hasMore"`
+		Cursor     string `json:"nextCursor"`
+		NextCursor string `json:"next_cursor"`
+		Next       string `json:"next"`
+		Data       []struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
 			modelapi.EffortMetadata
@@ -84,7 +98,7 @@ func fetchAPIModels(ctx context.Context, endpoint string, headers http.Header, k
 			modelapi.ContextWindowMetadata
 		} `json:"models"`
 	}
-	if json.Unmarshal(data, &result) != nil {
+	if json.Unmarshal(data, &result) != nil || result.Data == nil && result.Models == nil || result.HasMore || result.More || result.Cursor != "" || result.NextCursor != "" || result.Next != "" || strings.Contains(response.Header.Get("Link"), "rel=\"next\"") {
 		return nil, errors.New("服务未返回有效的模型列表")
 	}
 	metadata := map[string]domain.Model{}
@@ -93,8 +107,13 @@ func fetchAPIModels(ctx context.Context, endpoint string, headers http.Header, k
 	}
 	models := []domain.Model{}
 	seen := map[string]bool{}
+	invalid := false
 	add := func(id, name string, effort modelapi.EffortMetadata, ctxWindow modelapi.ContextWindowMetadata) {
-		if id == "" || strings.ContainsAny(id, "\r\n\x00") || len(id) > 256 || seen[id] {
+		if strings.TrimSpace(id) == "" || strings.ContainsAny(id, "\r\n\x00") || len(id) > 256 {
+			invalid = true
+			return
+		}
+		if seen[id] {
 			return
 		}
 		seen[id] = true
@@ -116,8 +135,11 @@ func fetchAPIModels(ctx context.Context, endpoint string, headers http.Header, k
 			add(m.ID, m.Name, m.EffortMetadata, m.ContextWindowMetadata)
 		}
 	}
+	if invalid {
+		return nil, errors.New("模型列表包含无效条目")
+	}
 	if len(models) == 0 {
-		return nil, errors.New("服务没有返回可用模型")
+		return nil, errEmptyModels
 	}
 	models[0].Default = true
 	return models, nil
@@ -189,7 +211,7 @@ func (r *Runtime) availableAPIModels(ctx context.Context, known []domain.Model) 
 	}
 	u.RawQuery = query.Encode()
 	models, err := fetchAPIModels(ctx, u.String(), headers, known)
-	if config.Config.Provider == responsesProvider && config.Config.Model != "" {
+	if !r.modelProbe && config.Config.Provider == responsesProvider && config.Config.Model != "" {
 		if err != nil {
 			models = nil
 		}

@@ -194,6 +194,13 @@ func probeSDKCapabilities(ctx context.Context, node, sdk, binary, model string) 
 }
 
 func probeAccountSDKCapabilities(ctx context.Context, node, sdk, binary string, env []string, usageOnly bool) sdkCapabilities {
+	mode := "account"
+	if usageOnly {
+		mode = "usageOnly"
+	}
+	return probeAccountSDK(ctx, node, sdk, binary, env, mode)
+}
+func probeAccountSDK(ctx context.Context, node, sdk, binary string, env []string, mode string) sdkCapabilities {
 	if node == "" || sdk == "" || binary == "" {
 		return sdkCapabilities{}
 	}
@@ -203,10 +210,8 @@ func probeAccountSDKCapabilities(ctx context.Context, node, sdk, binary string, 
 	}
 	defer os.RemoveAll(dir)
 	timeout := 25 * time.Second
-	mode := "account"
-	if usageOnly {
+	if mode != "account" {
 		timeout = 20 * time.Second
-		mode = "usageOnly"
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

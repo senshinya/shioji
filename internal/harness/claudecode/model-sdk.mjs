@@ -36,7 +36,7 @@ async function readUsage(session) {
   return null;
 }
 
-if (mode === "usageOnly") {
+if (mode === "usageOnly" || mode === "modelsOnly") {
   const result = await probeSession({
     pathToClaudeCodeExecutable: binary,
     persistSession: false,
@@ -47,6 +47,10 @@ if (mode === "usageOnly") {
     settings: { disableAllHooks: true },
     extraArgs: { "no-chrome": null },
   }, async (session, init) => {
+    if (mode === "modelsOnly") {
+      const models = await session.supportedModels();
+      return Array.isArray(models) ? { probed: true, account: init?.account ?? null, models } : null;
+    }
     const usage = await readUsage(session);
     return {
       probed: true,

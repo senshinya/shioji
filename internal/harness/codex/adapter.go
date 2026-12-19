@@ -26,6 +26,7 @@ type Adapter struct {
 	profileMode            domain.AgentProfileMode
 	apiPreset              *apiPreset
 	responses              bool
+	modelProbe             bool
 	managedState           string
 }
 
@@ -108,7 +109,7 @@ func (a Adapter) startNative(ctx context.Context, opts harness.StartOptions) (*a
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if a.profileMode != "" {
+	if a.profileMode != "" && !a.modelProbe {
 		a.syncProfileSharedConfig(env)
 	}
 	a.launchEnv = env
@@ -134,7 +135,7 @@ func (a Adapter) startNative(ctx context.Context, opts harness.StartOptions) (*a
 			return nil, errors.Join(err, opts.Scope.Stop(ctx))
 		}
 	}
-	r, err := Start(ctx, Options{launchEnv: env, apiPreset: a.apiPreset, effortHome: a.effortHome(), Executable: a.Executable, Home: a.Home, Environment: a.runtimeOptions.Environment, Arguments: a.launchArguments(), Instructions: a.runtimeOptions.Instructions, Scope: opts.Scope, Executor: executor, HistoryReader: opts.HistoryReader, Orchestration: opts.Orchestration, CallerSessionID: opts.CallerSessionID, OnStart: opts.OnStart, OnEvent: opts.OnEvent, OnMessage: opts.OnMessage, ImportResource: opts.ImportResource})
+	r, err := Start(ctx, Options{modelProbe: a.modelProbe, launchEnv: env, apiPreset: a.apiPreset, effortHome: a.effortHome(), Executable: a.Executable, Home: a.Home, Environment: a.runtimeOptions.Environment, Arguments: a.launchArguments(), Instructions: a.runtimeOptions.Instructions, Scope: opts.Scope, Executor: executor, HistoryReader: opts.HistoryReader, Orchestration: opts.Orchestration, CallerSessionID: opts.CallerSessionID, OnStart: opts.OnStart, OnEvent: opts.OnEvent, OnMessage: opts.OnMessage, ImportResource: opts.ImportResource})
 	if err != nil {
 		if executor != nil {
 			executor.Close(ctx)
