@@ -14,6 +14,7 @@ import (
 // A catalog is either ready, refreshing, or unavailable. Its last confirmed
 // choices remain visible while replacement starts; they cannot accept new work.
 type catalogState struct {
+	models   modelRefreshState
 	phase    domain.ReadinessState
 	previous domain.Readiness
 	revision string
@@ -79,6 +80,7 @@ func (s *Server) startCatalog(ctx context.Context, id string, stop bool, revisio
 			}
 		} else {
 			state.previous = next.Readiness()
+			state.models = modelRefreshState{last: time.Now()}
 		}
 		s.catalogStates[id] = state
 		s.catalogErrors[id] = err
@@ -182,6 +184,10 @@ func (s *Server) borrowCatalog(id string) (harness.Runtime, func(), error) {
 		gate.RUnlock()
 		return nil, nil, errors.New("Agent 未启用")
 	}
+	if state.models.authFailed {
+		gate.RUnlock()
+		return nil, nil, errors.New(state.models.failure.Message)
+	}
 	if state.phase == domain.RuntimeRefreshing {
 		gate.RUnlock()
 		return nil, nil, errCatalogRefreshing
@@ -228,6 +234,7 @@ func (s *Server) catalogLoop() {
 			if !s.agentEnabled(id) {
 				continue
 			}
+			_, _ = s.refreshModels(id, modelPeriodic, time.Now())
 			if _, ok := s.adapter(id).(harness.CatalogVersion); !ok {
 				continue
 			}
@@ -253,7 +260,7 @@ func (s *Server) catalogLoop() {
 				continue
 			}
 			gate := s.catalogGate(id)
-			if !gate.TryLock() {
+			if gate == nil || !gate.TryLock() {
 				continue
 			}
 			if err != nil {

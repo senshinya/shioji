@@ -70,6 +70,11 @@ func (s *Server) openSessionRuntime(ctx context.Context, id string, startup *ses
 			}
 		}
 		replace := harnessChanged || permissionRestart
+		// An idle process may predate a newly discovered model even when the
+		// executable did not change. Keep the same guards as an installation update.
+		if !harnessChanged && startup != nil && r.Readiness().ModelUnavailable(d.Session.Config.Model) {
+			replace = true
+		}
 		if !harnessChanged {
 			if reload, ok := r.(harness.ConfigReloadRuntime); ok {
 				replace = replace || reload.NeedsConfigReload(d.Session.Config)

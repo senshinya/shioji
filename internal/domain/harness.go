@@ -44,7 +44,17 @@ type HarnessDescriptor struct {
 	Icon        string `json:"icon,omitempty"`
 	ProfileOnly bool   `json:"profileOnly,omitempty"`
 }
+
+// ModelRefreshFailure describes the last failed read, independently of
+// whether the previous model catalog is still usable. Times are Unix seconds.
+type ModelRefreshFailure struct {
+	LastSuccess int64  `json:"lastSuccess,omitempty"`
+	RetryAt     int64  `json:"retryAt,omitempty"`
+	Message     string `json:"message"`
+}
+
 type HarnessInfo struct {
+	ModelRefresh           *ModelRefreshFailure `json:"modelRefresh,omitempty"`
 	EffortOverrides        map[string][]string  `json:"effortOverrides,omitempty"`
 	ContextWindowOverrides map[string]int64     `json:"contextWindowOverrides,omitempty"`
 	Profile                *AgentProfile        `json:"profile,omitempty"`

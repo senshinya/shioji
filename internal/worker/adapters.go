@@ -240,6 +240,12 @@ func (s *Server) runtimeProfiles(sessions []string, allAdapters bool) domain.Rea
 		err := s.catalogErrors[id]
 		_, info.SystemProfile = s.systemAgentProfiles[id]
 		s.runtimeMu.RUnlock()
+		info.ModelRefresh = state.models.failure
+		if state.models.authFailed {
+			info.State = domain.RuntimeUnavailable
+			info.Error = state.models.failure.Message
+			err = &harness.SetupError{Issue: domain.RuntimeAuthenticationExpired, Account: info.Account, Message: info.Error}
+		}
 		if state.phase == domain.RuntimeRefreshing || state.phase == domain.RuntimeUnavailable {
 			if len(state.previous.Models) > 0 {
 				info.Models, info.Permissions, info.PermissionChoices, info.Plan, info.Capabilities = state.previous.Models, state.previous.Permissions, state.previous.PermissionChoices, state.previous.Plan, state.previous.Capabilities

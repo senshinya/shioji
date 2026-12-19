@@ -126,6 +126,7 @@ type Server struct {
 	catalogErrors                  map[string]error
 	catalogGates                   map[string]*sync.RWMutex
 	catalogStates                  map[string]catalogState
+	modelRefreshes                 int
 	installations                  map[string]domain.RuntimeInstallation
 	catalogWake                    chan struct{}
 	runtimeSettingErrors           map[string]error
@@ -805,6 +806,20 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		if err != nil {
 			return nil, err
 		}
+		if in.RefreshModels {
+			done, e := s.refreshModels(in.HarnessID, modelManual, time.Now())
+			if e != nil {
+				return nil, e
+			}
+			if done != nil {
+				select {
+				case <-done:
+					return s.runtimeReadiness(), nil
+				case <-s.ctx.Done():
+					return nil, s.ctx.Err()
+				}
+			}
+		}
 		return s.recheckRuntime(in.HarnessID)
 	case "skills.list":
 		q, err := decode[protocol.SkillQuery](body)
@@ -1030,6 +1045,9 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		}
 		if len(query.SessionIDs) > 2 {
 			return nil, errors.New("最多同时查看两个会话的运行能力")
+		}
+		if query.RefreshModels != "" {
+			_, _ = s.refreshModels(query.RefreshModels, modelOnDemand, time.Now())
 		}
 		s.wakeCatalog()
 		return s.runtimeReadiness(query.SessionIDs...), nil

@@ -706,7 +706,8 @@ func welcome(conn net.Conn, deviceID, generation string, build []domain.WorkerBu
 
 // ReadinessQuery scopes live runtime profiles to the client's two visible sessions.
 type ReadinessQuery struct {
-	SessionIDs []string `json:"sessionIds,omitempty"`
+	RefreshModels string   `json:"refreshModels,omitempty"`
+	SessionIDs    []string `json:"sessionIds,omitempty"`
 }
 
 type OperationQuery struct {
@@ -736,9 +737,10 @@ type DirectoryQuery struct {
 
 // Empty Executable restores automatic discovery on the owning device.
 type RuntimeConfiguration struct {
-	Options    *domain.RuntimeOptions `json:"options,omitempty"`
-	HarnessID  string                 `json:"harnessId"`
-	Executable string                 `json:"executable"`
+	RefreshModels bool                   `json:"refreshModels,omitempty"`
+	Options       *domain.RuntimeOptions `json:"options,omitempty"`
+	HarnessID     string                 `json:"harnessId"`
+	Executable    string                 `json:"executable"`
 }
 
 type RuntimeSettingsQuery struct {
