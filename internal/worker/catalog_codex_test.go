@@ -1,6 +1,9 @@
 package worker
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,6 +11,7 @@ import (
 	"shioji/internal/harness/codex"
 	"shioji/internal/testutil"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -107,5 +111,76 @@ func TestRealCodexUpgradeKeepsActiveTurnThenContinuesSameSessionWithoutGuardOrRe
 	}
 	if !oldSession.Stopped() || s.currentRuntime(first.SessionID) == oldSession || len(after.Turns) != 2 || len(after.Items) != 4 || len(p.Inputs()) != 2 {
 		t.Fatal("upgrade lost history or replayed input", len(after.Turns), len(after.Items), len(p.Inputs()))
+	}
+}
+
+func TestModelRefreshRealCodexReadsOnlyCompleteLists(t *testing.T) {
+	if _, err := exec.LookPath("codex"); err != nil {
+		t.Skip("Codex unavailable")
+	}
+	var mode atomic.Int32
+	var reads atomic.Int32
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(400)
+			return
+		}
+		reads.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch mode.Load() {
+		case 0:
+			fmt.Fprint(w, `{"data":[{"id":"first"}]}`)
+		case 1:
+			fmt.Fprint(w, `{"data":[{"id":"second"}]}`)
+		case 2:
+			fmt.Fprint(w, `{"data":[{"id":"partial"}],"has_more":true}`)
+		case 3:
+			w.Header().Set("Retry-After", "120")
+			w.WriteHeader(429)
+		}
+	}))
+	defer endpoint.Close()
+	home := t.TempDir()
+	config := fmt.Sprintf("model=\"first\"\nmodel_provider=\"fixture\"\n[model_providers.fixture]\nname=\"Fixture\"\nbase_url=%q\nwire_api=\"responses\"\nrequires_openai_auth=false\n[features]\nplugins=false\n", endpoint.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := memoryWorker(t, codex.Adapter{Home: home})
+	before := s.catalogRuntime("codex")
+	if before == nil || s.runtimeReadiness().ModelUnavailable("first") {
+		t.Fatal("no initial catalog", s.runtimeReadiness().Error)
+	}
+	s.runtimeMu.Lock()
+	state := s.catalogStates["codex"]
+	// Configuration changes rebuild the catalog with no prior source revision.
+	state.revision = ""
+	state.models.last = time.Now().Add(-61 * time.Minute)
+	s.catalogStates["codex"] = state
+	s.runtimeMu.Unlock()
+	mode.Store(1)
+	s.wakeCatalog()
+	deadline := time.Now().Add(15 * time.Second)
+	for s.runtimeReadiness().ModelUnavailable("second") && s.runtimeReadiness().Harnesses[0].ModelRefresh == nil && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := s.runtimeReadiness(); !got.ModelUnavailable("first") || got.ModelUnavailable("second") || got.State != domain.RuntimeReady {
+		t.Fatal("periodic refresh didn't update model set", got.Models, got.Harnesses[0].ModelRefresh)
+	}
+	check := []byte(`{"harnessId":"codex","refreshModels":true}`)
+	for _, failure := range []int32{2, 3} {
+		mode.Store(failure)
+		out, err := s.handle("runtime.check", check)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := out.(domain.Readiness)
+		if d.State != domain.RuntimeReady || d.ModelUnavailable("second") || !d.ModelUnavailable("partial") || d.Harnesses[0].ModelRefresh == nil {
+			t.Fatal("failed probe altered confirmed catalog", d.Models, d.Error)
+		}
+	}
+	prev := reads.Load()
+	if _, err := s.handle("runtime.check", check); err == nil || reads.Load() != prev || before != s.catalogRuntime("codex") {
+		t.Fatal("rate limit or ownership lost")
 	}
 }

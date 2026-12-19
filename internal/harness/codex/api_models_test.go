@@ -106,3 +106,15 @@ func TestModelCatalogRateLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestModelCatalogMultipleLinkHeaders(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Link", "<prev>; rel=prev")
+		w.Header().Add("Link", "<more>; rel=next")
+		w.Write([]byte(`{"data":[{"id":"partial"}]}`))
+	}))
+	defer server.Close()
+	if _, err := fetchAPIModels(context.Background(), server.URL, http.Header{}, nil); err == nil {
+		t.Fatal("accepted first page")
+	}
+}

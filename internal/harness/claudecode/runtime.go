@@ -36,6 +36,7 @@ type runtime struct {
 	subscription          bool
 	catalogModels         atomic.Pointer[[]domain.Model]
 	accountKey            string
+	modelsRead            time.Time
 	ready                 domain.Readiness
 	config                configuration
 	sdkCaps               sdkCapabilities

@@ -195,3 +195,23 @@ func TestModelRefreshDoesNotConfirmEmptyOnImmediateRetry(t *testing.T) {
 		t.Fatal("empty was not confirmed")
 	}
 }
+
+func TestModelRefreshFailureWhileCatalogIsBorrowed(t *testing.T) {
+	s, _ := memoryWorker(t, modelProbeAdapter{memoryHarness{id: "demo"}})
+	gate := s.catalogGate("demo")
+	gate.RLock()
+	defer gate.RUnlock()
+	done := make(chan struct{})
+	s.runtimeMu.Lock()
+	st := s.catalogStates["demo"]
+	st.models.flight = done
+	s.catalogStates["demo"] = st
+	s.runtimeMu.Unlock()
+	ctx, cancel := context.WithCancel(s.ctx)
+	cancel()
+	s.finishModelRefresh(ctx, "demo", done, harness.ModelUpdate{}, &harness.ModelRateLimit{RetryAfter: time.Hour})
+	f := s.runtimeReadiness().Harnesses[0].ModelRefresh
+	if f == nil || f.RetryAt < time.Now().Add(59*time.Minute).Unix() {
+		t.Fatal("lost retry-after while session held catalog")
+	}
+}

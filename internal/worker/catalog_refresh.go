@@ -80,7 +80,11 @@ func (s *Server) startCatalog(ctx context.Context, id string, stop bool, revisio
 			}
 		} else {
 			state.previous = next.Readiness()
-			state.models = modelRefreshState{last: time.Now()}
+			last := time.Now()
+			if source, ok := next.(interface{ InitialModelRead() time.Time }); ok {
+				last = source.InitialModelRead()
+			}
+			state.models = modelRefreshState{last: last}
 		}
 		s.catalogStates[id] = state
 		s.catalogErrors[id] = err

@@ -548,16 +548,16 @@ func (a Adapter) startSubscription(ctx context.Context, opts harness.StartOption
 	catalogVersion := a.runtimeVersion(version, env)
 	accountKey := ""
 	if cliPtr != nil {
-		accountKey = digestText(cliPtr.Email, cliPtr.OrgID, cliPtr.SubscriptionType, cliPtr.PlanTier, cliPtr.APIProvider, cliPtr.APIKeySource, configDir)
+		accountKey = subscriptionKey(*cliPtr, configDir)
 	}
-	sdkCaps := a.resolveSubscriptionCapabilities(ctx, stateDir, accountKey, node, sdk, bin, catalogVersion, probeEnv, opts.RefreshCatalog)
+	sdkCaps, modelsRead := a.resolveSubscriptionCapabilities(ctx, stateDir, accountKey, node, sdk, bin, catalogVersion, probeEnv, opts.RefreshCatalog)
 	account, authenticated := resolveSubscriptionAccount(cliPtr, sdkCaps.Account)
 	if !authenticated {
 		return nil, &harness.SetupError{Issue: domain.RuntimeSignInRequired, Message: "请登录 Claude Code 订阅账号"}
 	}
 	ready := a.subscriptionReadiness(account, sdkCaps, externalHome != "")
 	rt := &runtime{
-		subscription: true, ready: ready, sdkCaps: sdkCaps, opts: opts, accountKey: accountKey,
+		subscription: true, ready: ready, sdkCaps: sdkCaps, opts: opts, accountKey: accountKey, modelsRead: modelsRead,
 		binary: bin, node: node, sdk: sdk, env: env,
 		home: stateDir, configDir: configDir, sharedMCPDir: sharedMCPDir, privateProfiles: privateProfiles,
 		version: version, catalogVersion: catalogVersion,
@@ -568,11 +568,11 @@ func (a Adapter) startSubscription(ctx context.Context, opts harness.StartOption
 	return rt, nil
 }
 
-func (a Adapter) resolveSubscriptionCapabilities(ctx context.Context, stateDir, accountKey, node, sdk, bin, runtimeVer string, probeEnv []string, forceRefresh bool) sdkCapabilities {
+func (a Adapter) resolveSubscriptionCapabilities(ctx context.Context, stateDir, accountKey, node, sdk, bin, runtimeVer string, probeEnv []string, forceRefresh bool) (sdkCapabilities, time.Time) {
 	cache, hasCache := loadAccountCapabilitiesCache(stateDir, accountKey, "subscription", "")
 	fresh := hasCache && cache.SDK.Probed && cache.RuntimeVersion == runtimeVer && time.Since(cache.ProbedAt) < accountProbeTTL
 	if !forceRefresh && fresh && len(cache.SDK.Models) > 0 {
-		return cache.SDK
+		return cache.SDK, cache.ProbedAt
 	}
 	sdkCaps := probeAccountSDKCapabilities(ctx, node, sdk, bin, probeEnv, false)
 	if sdkCaps.Probed && len(sdkCaps.Models) > 0 {
@@ -582,14 +582,14 @@ func (a Adapter) resolveSubscriptionCapabilities(ctx context.Context, stateDir, 
 			RuntimeVersion: runtimeVer,
 			SDK:            sdkCaps,
 		})
-		return sdkCaps
+		return sdkCaps, time.Now()
 	}
 	if hasCache && cache.SDK.Probed && cache.RuntimeVersion == runtimeVer {
 		fallback := cache.SDK
 		fallback.Usage = nil
-		return fallback
+		return fallback, cache.ProbedAt
 	}
-	return sdkCaps
+	return sdkCaps, time.Time{}
 }
 
 func (r *runtime) CatalogVersion() (string, error) { return r.catalogVersion, nil }

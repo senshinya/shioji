@@ -1251,7 +1251,7 @@ func iconButton(icon *n.SVG, label string) n.Element {
 	})
 }
 
-func ghost(label string, radius ...float32) n.Element {
+func ghost[V n.StringValue](label V, radius ...float32) n.Element {
 	c := n.Current()
 	r := n.Untrack(c.Theme).Radius
 	if len(radius) > 0 {
@@ -2676,25 +2676,25 @@ func (v *View) runControl(t *n.Theme, key string, waiting bool) {
 								})
 							}
 						} else if phase == runMenuModels {
-							n.For(func() []domain.Model {
+							n.ForStore(func() []domain.Model {
 								cur := readRunMeta().ready
 								return v.Model.ModelsForMenu(v.Model.ConnectionDeviceID(v.Model.ConnectionID()), cur.HarnessID, cur.Models)
-							}, func(m domain.Model) string { return m.ID }, func(mdl domain.Model) {
-								label := mdl.Name
-								if label == "" {
-									label = mdl.ID
-								}
-								choice := ghost(label).Style(style.Width(style.Fill), style.Padding(0, 8), style.TextAlign(style.Start)).Disabled(func() bool { return readRunMeta().ready.State != domain.RuntimeReady })
-								if label != mdl.ID {
-									choice.Tooltip(mdl.ID)
-								}
+							}, func(m domain.Model) string { return m.ID }, func(row *n.Store[domain.Model]) {
+								id := row.Peek().ID
+								choice := ghost(func() string { return modelName(row.Get()) }).Style(style.Width(style.Fill), style.Padding(0, 8), style.TextAlign(style.Start)).Disabled(func() bool { return readRunMeta().ready.State != domain.RuntimeReady })
+								choice.Tooltip(func() string {
+									if modelName(row.Get()) != id {
+										return id
+									}
+									return ""
+								})
 								choice.OnClick(func() {
 									cur := v.Model.RunReadiness()
-									if cur.State != domain.RuntimeReady || cur.ModelUnavailable(mdl.ID) {
+									if cur.State != domain.RuntimeReady || cur.ModelUnavailable(id) {
 										return
 									}
 									curCfg := v.Model.Config()
-									curCfg.Model = mdl.ID
+									curCfg.Model = id
 									if v.Model.Error == app.ModelUnavailableMessage {
 										v.Model.Error = ""
 									}

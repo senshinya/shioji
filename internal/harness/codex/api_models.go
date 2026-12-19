@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -44,6 +45,8 @@ func (a Adapter) discoverAPIModels(ctx context.Context, in domain.APIConfigurati
 	}
 	return models, err
 }
+
+var nextPageLink = regexp.MustCompile(`(?i);\s*rel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|next\b)`)
 
 var errEmptyModels = errors.New("服务没有返回可用模型")
 
@@ -98,7 +101,7 @@ func fetchAPIModels(ctx context.Context, endpoint string, headers http.Header, k
 			modelapi.ContextWindowMetadata
 		} `json:"models"`
 	}
-	if json.Unmarshal(data, &result) != nil || result.Data == nil && result.Models == nil || result.HasMore || result.More || result.Cursor != "" || result.NextCursor != "" || result.Next != "" || strings.Contains(response.Header.Get("Link"), "rel=\"next\"") {
+	if json.Unmarshal(data, &result) != nil || result.Data == nil && result.Models == nil || result.HasMore || result.More || result.Cursor != "" || result.NextCursor != "" || result.Next != "" || nextPageLink.MatchString(strings.Join(response.Header.Values("Link"), ",")) {
 		return nil, errors.New("服务未返回有效的模型列表")
 	}
 	metadata := map[string]domain.Model{}

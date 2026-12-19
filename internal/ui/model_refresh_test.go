@@ -30,6 +30,15 @@ func TestModelRefreshOpenMenuFollowsReadiness(t *testing.T) {
 	if !ui.HasText("Alpha") {
 		t.Fatal(ui.Texts())
 	}
+	if err := ui.Focus("Alpha"); err != nil {
+		t.Fatal(err)
+	}
+	m.Readiness.Models = []domain.Model{{ID: "a", Name: "Renamed", Default: true}}
+	v.Sync()
+	ui.Advance(time.Second)
+	if !ui.Focused("Renamed") {
+		t.Error("same model lost focus after rename", ui.Texts())
+	}
 	m.Readiness.Models = []domain.Model{{ID: "b", Name: "Beta", Default: true}}
 	v.Sync()
 	ui.Advance(time.Second)

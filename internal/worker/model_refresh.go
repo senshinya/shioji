@@ -103,7 +103,13 @@ func (s *Server) refreshModels(id string, reason modelRefreshReason, now time.Ti
 		result, err := source.ProbeModels(ctx)
 		if err == nil {
 			version, e := s.catalogSourceVersion(id)
-			if e != nil || version != state.revision {
+			// Configuration saves can start a catalog without a prior revision.
+			// Compare the actual runtime image, just as the installation loop does.
+			running := state.revision
+			if current, ok := r.(harness.CatalogVersion); ok && e == nil {
+				running, e = current.CatalogVersion()
+			}
+			if e != nil || version != running {
 				err = errors.New("运行环境已变化，请重新检测")
 			}
 		}
@@ -121,18 +127,21 @@ func (s *Server) finishModelRefresh(ctx context.Context, id string, done chan st
 	}
 	for {
 		s.dispatchMu.Lock()
+		if err != nil {
+			break
+		}
 		if gate.TryLock() {
+			defer gate.Unlock()
 			break
 		}
 		s.dispatchMu.Unlock()
 		select {
 		case <-ctx.Done():
-			return
+			err = errors.New("等待提交模型列表超时")
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
 	defer s.dispatchMu.Unlock()
-	defer gate.Unlock()
 	if !s.agentEnabled(id) || s.ctx.Err() != nil || s.updateAdmission() != nil {
 		return
 	}
@@ -145,7 +154,7 @@ func (s *Server) finishModelRefresh(ctx context.Context, id string, done chan st
 	if p, ok := s.agentProfiles[id]; ok && !p.Authorized {
 		return
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && err == nil {
 		err = errors.New("读取模型列表超时")
 	}
 	now := time.Now()
