@@ -86,7 +86,9 @@ func (v *View) outputImageCard(parentCH *conversationui.ContentHeight, a domain.
 					return nil
 				}).Fit(n.Cover).Key("image").Style(
 					s.Width(s.Fill), s.Height(s.Fill),
-					s.Opacity(func() float32 {
+					// Hand off to the moving image in one frame. Only loading
+					// the thumbnail should use the fade transition.
+					n.LiveOpacity(func() float32 {
 						_ = sig.overlayRev.Get()
 						if button.Valid() && v.previewOwnsThumbnail(a.ID, button.Bounds()) {
 							return 0

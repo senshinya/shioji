@@ -2,6 +2,8 @@ package ui
 
 import (
 	"image"
+	"image/color"
+	"image/draw"
 	"path/filepath"
 	"testing"
 	"time"
@@ -32,7 +34,10 @@ func TestToolImageLoadsWithContinuousHeightAndUsesNativeZoom(t *testing.T) {
 	}
 	ui.Click("消息输入")
 	ui.Type("keep draft")
-	v.attachmentImages[a.ID] = &attachmentImage{phase: attachmentImageReady, Image: n.NewBitmap(image.NewRGBA(image.Rect(0, 0, 100, 80)))}
+	bitmap := image.NewRGBA(image.Rect(0, 0, 100, 80))
+	ink := color.RGBA{R: 200, G: 32, B: 50, A: 255}
+	draw.Draw(bitmap, bitmap.Bounds(), image.NewUniform(ink), image.Point{}, draw.Src)
+	v.attachmentImages[a.ID] = &attachmentImage{phase: attachmentImageReady, Image: n.NewBitmap(bitmap)}
 	v.Sync()
 	ui.Frame()
 	ui.Advance(80 * time.Millisecond)
@@ -51,4 +56,22 @@ func TestToolImageLoadsWithContinuousHeightAndUsesNativeZoom(t *testing.T) {
 	if !ok || v.attachmentPreview.Source.W != after.W || zoom.W <= after.W {
 		t.Fatal("output image bypassed source zoom", zoom, v.attachmentPreview)
 	}
+	ui.Advance(300 * time.Millisecond)
+	ui.ClickAt(n.Point{X: 20, Y: 20})
+	// Follow the moving image through the first frame owned by the thumbnail.
+	for i := 0; i < 30; i++ {
+		box, moving := ui.Find("图片预览内容")
+		if !moving {
+			box = after
+		}
+		center := box.Center()
+		if got := ui.Image().RGBAAt(int(center.X), int(center.Y)); got != ink {
+			t.Fatalf("image flashed on backdrop dismissal at frame %d (moving=%v): got %v, want %v", i, moving, got, ink)
+		}
+		if !moving {
+			return
+		}
+		ui.Frame()
+	}
+	t.Fatal("backdrop click left the image preview open")
 }
