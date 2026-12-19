@@ -2591,6 +2591,9 @@ func (v *View) runControl(t *n.Theme, key string, waiting bool) {
 			} else if meta.missing {
 				next = runMenuModels
 			}
+			if next == runMenuModels && v.Model.Connected && meta.ready.HarnessID != "" {
+				v.do(app.ModelRefreshJob(v.Model.ConnectionID(), meta.ready.HarnessID))
+			}
 			v.runMenu = next
 			phaseSig.Set(next)
 			openSig.Set(true)
@@ -2673,17 +2676,23 @@ func (v *View) runControl(t *n.Theme, key string, waiting bool) {
 								})
 							}
 						} else if phase == runMenuModels {
-							for _, model := range v.Model.ModelsForMenu(v.Model.ConnectionDeviceID(v.Model.ConnectionID()), ready.HarnessID, ready.Models) {
-								mdl := model
+							n.For(func() []domain.Model {
+								cur := readRunMeta().ready
+								return v.Model.ModelsForMenu(v.Model.ConnectionDeviceID(v.Model.ConnectionID()), cur.HarnessID, cur.Models)
+							}, func(m domain.Model) string { return m.ID }, func(mdl domain.Model) {
 								label := mdl.Name
 								if label == "" {
 									label = mdl.ID
 								}
-								choice := ghost(label).Style(style.Width(style.Fill), style.Padding(0, 8), style.TextAlign(style.Start)).Disabled(ready.State != domain.RuntimeReady)
+								choice := ghost(label).Style(style.Width(style.Fill), style.Padding(0, 8), style.TextAlign(style.Start)).Disabled(func() bool { return readRunMeta().ready.State != domain.RuntimeReady })
 								if label != mdl.ID {
 									choice.Tooltip(mdl.ID)
 								}
 								choice.OnClick(func() {
+									cur := v.Model.RunReadiness()
+									if cur.State != domain.RuntimeReady || cur.ModelUnavailable(mdl.ID) {
+										return
+									}
 									curCfg := v.Model.Config()
 									curCfg.Model = mdl.ID
 									if v.Model.Error == app.ModelUnavailableMessage {
@@ -2695,7 +2704,7 @@ func (v *View) runControl(t *n.Theme, key string, waiting bool) {
 									phaseSig.Set(runMenuMain)
 									v.Sync()
 								})
-							}
+							})
 						} else {
 							for _, model := range ready.Models {
 								if model.ID == cfg.Model {
@@ -2739,6 +2748,9 @@ func (v *View) runControl(t *n.Theme, key string, waiting bool) {
 					})
 				}
 				settingRow("模型", cfg.Model+" ›").OnClick(func() {
+					if v.Model.Connected && ready.HarnessID != "" {
+						v.do(app.ModelRefreshJob(v.Model.ConnectionID(), ready.HarnessID))
+					}
 					v.runMenu = runMenuModels
 					phaseSig.Set(runMenuModels)
 				})

@@ -49,6 +49,9 @@ func (v *View) deviceModels(t *n.Theme, key string, info domain.HarnessInfo, set
 }
 
 func (v *View) deviceModelsDyn(t *n.Theme, key string, infoFn func() domain.HarnessInfo, setupDevice ...string) {
+	v.deviceModelList(t, key, infoFn, nil, setupDevice...)
+}
+func (v *View) deviceModelList(t *n.Theme, key string, infoFn func() domain.HarnessInfo, editor *deviceAgentEditor, setupDevice ...string) {
 	c := n.Current()
 	info := n.Untrack(infoFn)
 	device := v.Model.ConnectionDeviceID(key)
@@ -66,7 +69,10 @@ func (v *View) deviceModelsDyn(t *n.Theme, key string, infoFn func() domain.Harn
 			size, line, weight = 13, 20, 400
 		}
 		n.Text("模型").Style(s.FontSize(size), s.FontWeight(weight), s.FixedLineHeight(line), s.Grow(1))
-		if stale {
+		if info.ModelRefresh != nil {
+			label, tip := app.ModelRefreshStatus(info.ModelRefresh)
+			n.Text(label).Style(s.FontSize(12), s.FixedLineHeight(line), s.TextColor(s.Palette.TextMuted), s.MarginEnd(8)).Tooltip(tip)
+		} else if stale {
 			n.Text("上次读取").Style(s.FontSize(12), s.FixedLineHeight(line), s.TextColor(s.Palette.TextMuted), s.MarginEnd(8))
 		}
 		connected := v.deviceState(key).Connected
@@ -81,7 +87,7 @@ func (v *View) deviceModelsDyn(t *n.Theme, key string, infoFn func() domain.Harn
 			if len(setupDevice) > 0 {
 				v.recheckWelcomeAgent(key, info.ID)
 			} else {
-				v.recheckAgent(key, info.ID)
+				v.checkAgent(key, info.ID, editor)
 			}
 		})
 	})
@@ -281,8 +287,12 @@ func (v *View) deviceModelsDyn(t *n.Theme, key string, infoFn func() domain.Harn
 }
 
 func (v *View) recheckAgent(key, id string) {
+	v.checkAgent(key, id, nil)
+}
+
+func (v *View) checkAgent(key, id string, editor *deviceAgentEditor) {
 	epoch := v.deviceState(key).ConnectionEpoch
-	v.do(app.Job{ConnectionID: key, Method: "runtime.check", Input: protocol.RuntimeConfiguration{HarnessID: id}, Apply: func(m *app.Model, b json.RawMessage, err error) {
+	v.do(app.Job{ConnectionID: key, Method: "runtime.check", Input: protocol.RuntimeConfiguration{HarnessID: id, RefreshModels: editor != nil}, Apply: func(m *app.Model, b json.RawMessage, err error) {
 		defer func() {
 			v.bump(v.signals().devicesRev, v.signals().composerRev)
 			v.Sync()
@@ -292,11 +302,24 @@ func (v *View) recheckAgent(key, id string) {
 			return
 		}
 		if err != nil {
-			current.Error = err.Error()
+			if editor != nil && editor.openID == id {
+				editor.error = err.Error()
+			} else {
+				current.Error = err.Error()
+			}
 			return
 		}
 		var ready domain.Readiness
 		if json.Unmarshal(b, &ready) == nil {
+			if editor != nil && editor.openID == id {
+				editor.error = ""
+				for _, h := range ready.Harnesses {
+					if h.ID == id && h.ModelRefresh != nil {
+						editor.error = h.ModelRefresh.Message
+					}
+				}
+			}
+			ready.Sessions = current.Readiness.Sessions
 			current.Readiness = ready
 			m.RefreshDevices()
 		}

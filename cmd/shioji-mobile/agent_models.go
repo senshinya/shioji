@@ -230,7 +230,10 @@ func (a *mobileApp) agentModels(w *mygo.Window, deviceID string, agent domain.Ha
 
 	ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 		ui.Column().Style(s.Grow(1)).Children(func() { mobileSection("可用模型") })
-		if stale && len(models) > 0 {
+		if agent.ModelRefresh != nil {
+			label, tip := app.ModelRefreshStatus(agent.ModelRefresh)
+			oneLine(label, captionTextSize, mobilePalette.secondary).Tooltip(tip)
+		} else if stale && len(models) > 0 {
 			oneLine("上次读取", captionTextSize, mobilePalette.secondary)
 		}
 		action("刷新模型", refresh).Style(s.Padding(0, 0, 0, 0)).Disabled(busy || !m.Connected || m.WorkerMinor < 16 || a.preview)
@@ -238,7 +241,10 @@ func (a *mobileApp) agentModels(w *mygo.Window, deviceID string, agent domain.Ha
 	if len(models) == 0 && !busy {
 		mobileMessage("尚未读取模型")
 	}
-	if stale && agent.Error != "" {
+	if agent.ModelRefresh != nil {
+		_, tip := app.ModelRefreshStatus(agent.ModelRefresh)
+		mobileMessage(tip)
+	} else if stale && agent.Error != "" {
 		mobileMessage(agent.Error)
 	}
 	for index, model := range models {

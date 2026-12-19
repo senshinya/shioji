@@ -1134,6 +1134,11 @@ func (a *mobileApp) hashMobileDevices() mobileDeviceHashes {
 		mWriteStr(h, string(m.Readiness.State))
 		mWriteStr(h, m.Readiness.Error)
 		mWriteInt(h, len(m.Readiness.Harnesses))
+		for _, info := range m.Readiness.Harnesses {
+			mWriteStr(h, info.ID)
+			mWriteStr(h, string(info.State))
+			app.WriteModelCatalog(h, info.Models, info.ModelRefresh)
+		}
 		mWriteInt(h, len(m.DeviceStates))
 		mWriteInt(h, len(m.DevicePaths))
 		mWriteBool(h, m.DeviceHealth != nil)
@@ -1353,7 +1358,9 @@ func hashMobileComposerDevice(h hash.Hash64, dev *mobileApp) {
 	mWriteBool(h, m.Connected)
 	mWriteStr(h, string(m.Readiness.State))
 	mWriteStr(h, m.HarnessID())
-	mWriteInt(h, len(m.Readiness.Models))
+	run := m.RunReadiness()
+	mWriteStr(h, string(run.State))
+	app.WriteModelCatalog(h, run.Models, nil)
 	mWriteInt(h, len(m.Pending))
 	mWriteInt(h, len(m.UncertainSubmissions))
 	if m.SessionID != "" {

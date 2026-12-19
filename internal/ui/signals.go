@@ -1711,7 +1711,10 @@ func (v *View) hashComposer() uint64 {
 		writeBool(h, cfg.Fast)
 		writeBool(h, m.Connected)
 		writeStr(h, string(m.Readiness.State))
-		writeInt(h, len(m.Readiness.Models))
+		run := m.RunReadiness()
+		writeStr(h, run.HarnessID)
+		writeStr(h, string(run.State))
+		app.WriteModelCatalog(h, run.Models, nil)
 		writeInt(h, len(m.Pending))
 		writeInt(h, len(m.UncertainSubmissions))
 		writeStr(h, m.ConnectionEpoch)
@@ -2242,11 +2245,7 @@ func writeDeviceState(h hash.Hash64, st *app.DeviceState) {
 		writeStr(h, string(hInfo.State))
 		writeBool(h, hInfo.Configured)
 		writeBool(h, hInfo.Capabilities.ToolServices)
-		writeInt(h, len(hInfo.Models))
-		for _, md := range hInfo.Models {
-			writeStr(h, md.ID)
-			writeStr(h, md.Name)
-		}
+		app.WriteModelCatalog(h, hInfo.Models, hInfo.ModelRefresh)
 	}
 	writeInt(h, len(st.Paths))
 	for _, p := range st.Paths {

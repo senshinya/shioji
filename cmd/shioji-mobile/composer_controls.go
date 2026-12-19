@@ -197,6 +197,11 @@ func (a *mobileApp) runControls(parent *mygo.Window, editor *mobileDraftEditor, 
 		modelName += " · Fast"
 	}
 	modelControl.Value(modelName).KeepFocus().Menu(func(menu *ui.Menu) {
+		if current() && m.Connected && a.controller != nil && !a.preview && ready.HarnessID != "" {
+			job := app.ModelRefreshJob("", ready.HarnessID)
+			job.ConnectionEpoch = m.ConnectionEpoch
+			a.controller.Do(job)
+		}
 		if len(allAgents) > 1 {
 			agentName := ready.HarnessID
 			for _, info := range allAgents {

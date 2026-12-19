@@ -286,6 +286,9 @@ func (v *View) syncDeviceAgents(key string, state *app.DeviceState, e **deviceAg
 			if next, ok := authoritative[old.ID]; ok {
 				delete(authoritative, old.ID)
 				next.Configured = true
+				if (*e).openID == old.ID && old.ModelRefresh != nil && next.ModelRefresh == nil && (*e).error == old.ModelRefresh.Message {
+					(*e).error = ""
+				}
 				*old = next
 				if (*e).openID != next.ID && next.Installation != nil {
 					(*e).paths[next.ID] = next.Installation.Override

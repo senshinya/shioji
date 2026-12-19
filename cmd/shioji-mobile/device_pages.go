@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -1086,7 +1087,7 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 	}
 	refetch := func() {
 		accountEpoch = a.model.ConnectionEpoch
-		a.pageJob(w, &req, "runtime.check", protocol.RuntimeConfiguration{HarnessID: agent.ID}, applyReadiness)
+		a.pageJob(w, &req, "runtime.check", protocol.RuntimeConfiguration{HarnessID: agent.ID, RefreshModels: tabSig.Peek() == "模型"}, applyReadiness)
 		bump()
 	}
 	title := agent.Name
@@ -1109,6 +1110,24 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 			}
 		}
 		device := ui.NewMemo(func() agentFormState { return a.agentFormState(agent.ID) })
+		// Track only the selected Profile while this page is open. A status poll
+		// must not replace a native settings draft or a newer manual result.
+		ui.WatchFunc(func() domain.HarnessInfo {
+			a.signals().devicesRev.Get()
+			if a.model.Snapshot.DeviceID == draftKey[0] {
+				for _, h := range a.model.Readiness.Harnesses {
+					if h.ID == agent.ID {
+						return h
+					}
+				}
+			}
+			return domain.HarnessInfo{}
+		}, func(h, _ domain.HarnessInfo) {
+			if h.ID != "" {
+				agent.Models, agent.ModelRefresh, agent.State, agent.Error = h.Models, h.ModelRefresh, h.State, h.Error
+				bump()
+			}
+		}, func(x, y domain.HarnessInfo) bool { return reflect.DeepEqual(x, y) })
 		type agentSyncKey struct {
 			device agentFormState
 			tab    string
@@ -1117,6 +1136,14 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 			return agentSyncKey{device: device.Get(), tab: tabSig.Get()}
 		}, func(_, _ agentSyncKey) { maybeLoad() })
 		a.post(maybeLoad)
+		requestModels := func() {
+			if !a.preview && a.controller != nil && a.model.Connected && a.model.Snapshot.DeviceID == draftKey[0] && tabSig.Peek() == "模型" && agent.Configured {
+				job := app.ModelRefreshJob("", agent.ID)
+				job.ConnectionEpoch = a.model.ConnectionEpoch
+				a.controller.Do(job)
+			}
+		}
+		ui.Watch(tabSig.Get, func(_, _ string) { requestModels() })
 
 		renderFooter := func(activeTab string) func() {
 			current := a.signedInAgent(agent)

@@ -280,15 +280,23 @@ func (v *View) agentConfigurationContent(t *n.Theme, key string, connected bool,
 				n.Dynamic(func() {
 					curInfo := form.Get().info
 					curInstall := curInfo.Installation
-					if len(curInfo.Models) > 0 {
+					if len(curInfo.Models) > 0 || !e.setup {
 						modelBoxAttrs := []s.Attr{s.Width(s.Fill), s.Padding(sectionInset, 0, 0, 0)}
 						if !e.setup {
 							modelBoxAttrs = append(modelBoxAttrs, s.Padding(sectionInset, configurationHoverInset, 0, configurationHoverInset))
 						}
 						n.Column().Style(modelBoxAttrs...).Children(func() {
 							if !e.setup {
-								v.deviceModels(t, key, curInfo)
-								v.deviceProfileEfforts(t, key, e, curInfo, disabled, minor)
+								v.deviceModelList(t, key, func() domain.HarnessInfo { return curInfo }, e)
+								if len(curInfo.Models) > 0 {
+									v.deviceProfileEfforts(t, key, e, curInfo, disabled, minor)
+								} else {
+									caption := curInfo.Error
+									if caption == "" {
+										caption = "暂无可用模型"
+									}
+									n.Text(caption).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+								}
 							}
 							if e.setup {
 								deviceID := v.Model.ConnectionDeviceID(key)
@@ -555,6 +563,9 @@ func (v *View) agentConfiguration(t *n.Theme, key string, connected bool, e *dev
 				return tab, configurationTabIndex(tabs, tab)
 			}, configurationPanelFill, func(tab string) {
 				e.tab = tab
+				if tab == "模型" && connected && info.Configured {
+					v.do(app.ModelRefreshJob(key, info.ID))
+				}
 				theme := n.Untrack(c.Theme)
 				if tab == "Hooks" {
 					n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.Padding(0, configurationHoverInset, 0, configurationHoverInset)).Children(func() {
