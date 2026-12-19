@@ -10,6 +10,7 @@ import (
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
+	"shioji/internal/protocol"
 )
 
 func pendingSendRow(t *testing.T, configure ...func(*app.Model)) (*View, *n.Tester, domain.Submission) {
@@ -216,5 +217,49 @@ func TestPendingSendReferenceSnapshotSurvivesEditorHandoff(t *testing.T) {
 	if len(files) != 2 || !slices.ContainsFunc(files, func(a app.DraftAttachment) bool { return a.Attachment == file && a.InlinePosition == 1 }) ||
 		!slices.ContainsFunc(files, func(a app.DraftAttachment) bool { return a.Attachment == image }) {
 		t.Fatal("rejection did not restore the attachments and original reference position", files)
+	}
+}
+
+func TestSidebarSendStartsBeforeReceiptAndRollsBack(t *testing.T) {
+	for _, pinned := range []bool{false, true} {
+		t.Run(map[bool]string{false: "regular", true: "pinned"}[pinned], func(t *testing.T) {
+			previous := time.Now().Add(-72 * time.Hour)
+			v, ui := readySendFixture(t, false, func(m *app.Model) {
+				m.Snapshot.SessionInputTimes = map[string]time.Time{"s": previous}
+				if pinned {
+					m.Navigation.Pinned = []app.SessionLocation{{WorkspaceID: "w", SessionID: "s"}}
+				}
+			})
+			m := v.Model
+			session := m.Snapshot.Sessions[0]
+			check := func(active bool) {
+				t.Helper()
+				ui.Frame()
+				if _, ok := ui.Find("会话运行状态：s"); ok != active {
+					t.Fatalf("sidebar activity=%t, want %t: %v", ok, active, ui.Texts())
+				}
+				if !pinned && ui.HasText("进行中") != active {
+					t.Fatalf("wrong running section: %v", ui.Texts())
+				}
+				if m.Active() || m.Snapshot.Sessions[0].Status != domain.ExecutionCompleted || !m.SessionUpdatedAt(session).Equal(previous) {
+					t.Fatal("local send changed authoritative session or timestamp")
+				}
+			}
+			check(false)
+			start := time.Now()
+			job := sendFromFixture(t, v, ui)
+			check(true)
+			if since, ok := v.sessionElapsedStart(session); !ok || since.Before(start) {
+				t.Fatalf("timer uses previous input: %v", since)
+			}
+			ui.Advance(time.Second)
+			check(true)
+			job.Apply(m, nil, &protocol.RemoteError{Code: "notSent", Message: "not delivered"})
+			v.Sync()
+			check(false)
+			if m.Drafts["session:s"] == "" {
+				t.Fatal("failed send lost draft")
+			}
+		})
 	}
 }

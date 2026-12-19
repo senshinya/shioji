@@ -624,6 +624,12 @@ func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, now t
 				cached:    live == nil && catalog.RequestedAt.IsZero(),
 				updatedAt: mobileclient.SessionUpdatedAt(session, catalog.Snapshot.SessionInputTimes),
 			}
+			var sending bool
+			if live != nil {
+				if since := live.model.SendingSince(session); !since.IsZero() {
+					row.updatedAt, sending = since, true
+				}
+			}
 			if a.filter.DeviceID == "" && len(catalogs) > 1 {
 				row.address = mobileDeviceName(catalog.Name, catalog.Address)
 			}
@@ -655,7 +661,7 @@ func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, now t
 			switch {
 			case entry.Pending > 0:
 				group = 1
-			case session.Status.Active():
+			case sending || session.Status.Active():
 				group = 2
 			case a.sessionIconUnread(catalog, session):
 				group = 1
@@ -935,6 +941,13 @@ func (a *mobileApp) sessionListItem(item mobileSessionRow) (sessionListItem, con
 	rowKey := ref.DeviceID + ":" + ref.WorkspaceID + ":" + ref.SessionID
 	pinned := item.pin.SessionID != ""
 	live := a.poolDevice(ref.DeviceID)
+	var sendingSince time.Time
+	if live != nil {
+		sendingSince = live.model.SendingSince(session)
+		if !sendingSince.IsZero() {
+			session.Status = domain.ExecutionStarting
+		}
+	}
 	// Compact rows only show press feedback, even while a pushed conversation is open.
 	selected := false
 	if a.wide {
@@ -999,6 +1012,8 @@ func (a *mobileApp) sessionListItem(item mobileSessionRow) (sessionListItem, con
 	switch {
 	case marker.pending > 0:
 		trailing.text, trailing.color = "待确认", p.warning
+	case !sendingSince.IsZero():
+		trailing.since, trailing.text = sendingSince, ""
 	case marker.active:
 		if since, ok := a.mobileSessionElapsedStart(session, item.updatedAt); ok {
 			trailing.since = since
@@ -1010,7 +1025,7 @@ func (a *mobileApp) sessionListItem(item mobileSessionRow) (sessionListItem, con
 	return sessionListItem{key: rowKey, ref: ref, title: session.Title, value: value, metadata: metadata,
 			wide: a.wide, selected: selected, pinned: pinned,
 			muted: a.splitRoot().preferences.SessionMuted(session.ID), marker: marker, trailing: trailing},
-		contextMenuTarget{location: ref, session: session, open: open, commands: a.sessionRowCommands(target, item)}
+		contextMenuTarget{location: ref, session: item.session, open: open, commands: a.sessionRowCommands(target, item)}
 }
 
 func (a *mobileApp) sessionRow(store *ui.Store[sessionListItem], open func()) *sessionMenuRow {

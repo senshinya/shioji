@@ -7,6 +7,35 @@ import (
 	"time"
 )
 
+// The list can show a direct send before the worker publishes its session.
+// This is shared by both panes but never saved or used for execution decisions.
+type sendingTurn struct {
+	operation, workspace string
+	since                time.Time
+}
+
+func (m *Model) SendingSince(s domain.Session) time.Time {
+	start, ok := m.sendingTurns[s.ID]
+	if !ok || start.workspace != s.WorkspaceID || m.UncertainSubmissions[start.operation] || s.Archived || s.Status.Active() || s.Status == domain.ExecutionUnknown {
+		return time.Time{}
+	}
+	return start.since
+}
+
+// A command confirmation can arrive before the corresponding session update.
+// Keep the row active across that gap, then let the device own it again.
+func (m *Model) observeListSession(s domain.Session) {
+	if s.Status.Active() || s.Archived || s.Status == domain.ExecutionUnknown {
+		delete(m.sendingTurns, s.ID)
+	}
+}
+
+func (m *Model) clearSendingTurn(sessionID, operationID string) {
+	if start, ok := m.sendingTurns[sessionID]; ok && start.operation == operationID {
+		delete(m.sendingTurns, sessionID)
+	}
+}
+
 type NavigationGrouping string
 
 const (

@@ -359,3 +359,91 @@ func TestNavigationSessionsSortDescendingByUpdateTime(t *testing.T) {
 		t.Fatalf("NavigationSessions tie order = %v, want %v", got, wantTie)
 	}
 }
+
+func TestSendingSinceFollowsSessionAcrossReceiptAndJournal(t *testing.T) {
+	m := model()
+	s := domain.Session{ID: "s", WorkspaceID: "w", Status: domain.ExecutionCompleted}
+	m.Snapshot.Sessions = []domain.Session{s}
+	m.Drafts["session:s"] = "send from another pane"
+	in, method, _, err := m.BeginMessageInSession(s.ID, false)
+	if err != nil || method != "session.submit" {
+		t.Fatal(method, err)
+	}
+	start := m.SendingSince(s)
+	if start.IsZero() || m.SessionID != "" || !m.SendingSince(domain.Session{ID: "other", WorkspaceID: "w"}).IsZero() {
+		t.Fatal("pending send did not stay with the submitting session")
+	}
+	for _, state := range []domain.OperationState{domain.OperationAccepted, domain.OperationConfirmed} {
+		m.ApplyOperation(domain.Operation{ID: in.OperationID, SessionID: s.ID, State: state})
+		m.ApplySnapshot(m.Snapshot)
+		if !m.SendingSince(s).Equal(start) {
+			t.Fatalf("%s receipt and older snapshot interrupted the pending marker", state)
+		}
+	}
+	for _, status := range []domain.ExecutionState{domain.ExecutionStarting, domain.ExecutionCompleted} {
+		s.Status = status
+		s.Revision++
+		if err := m.ApplyEvent(domain.Event{Sequence: s.Revision, SessionID: s.ID, Session: &s}); err != nil {
+			t.Fatal(err)
+		}
+		if !m.SendingSince(s).IsZero() {
+			t.Fatalf("pending marker persisted after worker reported %s", status)
+		}
+	}
+}
+
+func TestSendingSinceReconcilesUncertaintyAndFastCompletion(t *testing.T) {
+	m := model()
+	s := domain.Session{ID: "s", WorkspaceID: "w", Status: domain.ExecutionAbandoned}
+	m.Snapshot.Sessions = []domain.Session{s}
+	m.SessionID = s.ID
+	m.Drafts[m.DraftKey()] = "retry"
+	in, err := m.BeginSubmission()
+	if err != nil || m.SendingSince(s).IsZero() {
+		t.Fatal("missing pending retry", err)
+	}
+	op := domain.Operation{ID: in.OperationID, SessionID: s.ID, State: domain.OperationIndeterminate}
+	m.ApplyOperation(op)
+	if !m.SendingSince(s).IsZero() || !m.HasPendingInput() {
+		t.Fatal("uncertain delivery must hide activity but retain the pending input")
+	}
+	op.State = domain.OperationAccepted
+	m.ApplyOperation(op)
+	if m.SendingSince(s).IsZero() {
+		t.Fatal("acceptance did not restore activity")
+	}
+	op.State = domain.OperationConfirmed
+	s.Status = domain.ExecutionCompleted
+	snapshot := m.Snapshot
+	snapshot.Operations = []domain.Operation{op}
+	snapshot.Sessions = []domain.Session{s}
+	m.ApplySnapshot(snapshot)
+	if !m.SendingSince(s).IsZero() {
+		t.Fatal("finished while disconnected but still showing activity")
+	}
+	m.Drafts[m.DraftKey()] = "again"
+	next, err := m.BeginSubmission()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.ApplySnapshot(snapshot)
+	if m.SendingSince(s).IsZero() {
+		t.Fatal("older receipt cleared newer activity")
+	}
+	m.Reject(next, "failed")
+	if !m.SendingSince(s).IsZero() {
+		t.Fatal("failed retry still showing activity")
+	}
+}
+
+func TestQueuedMessageDoesNotShowSendingActivity(t *testing.T) {
+	m := queueModel()
+	s := m.Snapshot.Sessions[0]
+	s.Status = domain.ExecutionIdle
+	m.Snapshot.Sessions[0] = s
+	m.Drafts[m.DraftKey()] = "next"
+	_, method, _, err := m.BeginMessage(false)
+	if err != nil || method != "turn.enqueue" || !m.SendingSince(s).IsZero() {
+		t.Fatal(method, err, "queued input must not start the sidebar timer")
+	}
+}

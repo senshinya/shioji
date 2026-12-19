@@ -188,7 +188,7 @@ func (v *View) navigationSessionStatusGroup(s domain.Session, pending int, stopp
 	switch {
 	case pending > 0:
 		return navigationGroupAttention
-	case !stopping && (s.Status.Active() || finishing):
+	case !stopping && (s.Status.Active() || finishing || !v.Model.SendingSince(s).IsZero()):
 		return navigationGroupRunning
 	case s.Status == domain.ExecutionCompleted && unread:
 		return navigationGroupComplete
@@ -547,6 +547,9 @@ func (v *View) navigationRows() []navigationRow {
 			updatedAt := m.SessionUpdatedAt(s)
 			stopping := v.sessionStopInFlight(s.ID)
 			status := s.Status
+			if since := m.SendingSince(s); !since.IsZero() {
+				status, updatedAt = domain.ExecutionStarting, since
+			}
 			finishing := status == domain.ExecutionCompleted && v.sessionRowSig(s.ID).animating.Get()
 			pCount := v.pendingCount(s.ID)
 			unread := m.SessionHasUnreadCompletion(s)

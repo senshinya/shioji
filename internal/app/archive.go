@@ -266,6 +266,7 @@ func (m *Model) ApplyArchiveDeletion(d domain.ArchiveDeletion) {
 	}
 	for _, id := range d.SessionIDs {
 		m.deleteLegacyDrafts("session:" + id)
+		delete(m.sendingTurns, id)
 		delete(m.Details, id)
 		delete(m.HistoryReads, id)
 		delete(m.HistoryOutlines, id)

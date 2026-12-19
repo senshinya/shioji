@@ -805,3 +805,30 @@ func checkSessionMenu(t *testing.T, count int) {
 		t.Fatal("reopened rows lost menu targets")
 	}
 }
+
+func TestSessionListDirectSendAndRejection(t *testing.T) {
+	root, dev := newSessionListTestApp(t, 2)
+	m := dev.model
+	m.WorkspaceID, m.SessionID = "ws-1", "s-2"
+	m.Readiness = domain.Readiness{State: "ready", Permissions: []string{"default"}, Models: []domain.Model{{ID: "default", Default: true}}}
+	m.Drafts[m.DraftKey()] = "hello"
+	before := root.hashMobileSessions()
+	in, err := m.BeginSubmission()
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, _ := root.sessionListRows(root.browseCatalogs(), time.Now(), false)
+	running := groups[2].rows
+	if root.hashMobileSessions() == before || len(running) != 1 || running[0].session.ID != m.SessionID {
+		t.Fatal("send did not move the selected session into the running group")
+	}
+	item, target := root.sessionListItem(running[0])
+	if !item.marker.active || item.trailing.since.IsZero() || target.session.Status != domain.ExecutionIdle {
+		t.Fatal("expected a running indicator and timer with unchanged session actions")
+	}
+	m.Reject(in, "failed")
+	groups, _ = root.sessionListRows(root.browseCatalogs(), time.Now(), false)
+	if len(groups[2].rows) != 0 || root.hashMobileSessions() != before {
+		t.Fatal("rejection did not restore the previous list state")
+	}
+}

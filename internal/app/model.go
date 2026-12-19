@@ -117,6 +117,7 @@ type Model struct {
 	// Transient: each visit starts with its hydrated tool history collapsed.
 	FoldToolHistory      map[string]bool
 	Pending              map[string]domain.Submission
+	sendingTurns         map[string]sendingTurn
 	independentInputs    map[string]bool
 	Details              map[string]domain.SessionDetail
 	Resolved             map[string]bool
@@ -136,7 +137,7 @@ type Model struct {
 }
 
 func NewModel() *Model {
-	return &Model{Quota: &QuotaStore{Entries: map[string]*QuotaProfileState{}}, RemotePathUploads: map[string]bool{}, startedAt: time.Now(), completionCutoffs: map[string]time.Time{}, completionReads: map[string]string{}, HistoryAnchors: map[string]string{}, HistoryOpenings: map[string]bool{}, HistoryReads: map[string]*HistoryRead{}, HistoryOutlines: map[string]domain.HistoryOutline{}, homeDefaultsPending: true, WorkDetails: map[WorkKey]domain.WorkDetail{}, DraftSkills: map[string][]DraftSkill{}, HarnessConfigs: map[string]domain.RunConfig{}, RecentHarnessConfigs: map[string]RecentHarnessConfig{}, HistoryActions: map[string]domain.HistoryChange{}, HistoryEdits: map[string]HistoryEdit{}, Preferences: (ClientPreferences{CollapseLatestTools: true}).Normalized(), Attachments: map[string][]DraftAttachment{}, DeviceStates: map[string]*DeviceState{}, PendingDevices: map[string]string{}, pendingGenerations: map[string]string{}, QueueExpanded: map[string]bool{}, QueueEdits: map[string]QueueEdit{}, FoldToolHistory: map[string]bool{}, Inspectors: map[string]bool{}, MutedSessions: map[string]bool{}, GitEpochs: map[string]string{}, GitDrafts: map[string]domain.GitChoice{}, GitRepositories: map[string]string{}, GitStatuses: map[string]domain.GitStatus{}, Drafts: map[string]string{}, Configs: map[string]domain.RunConfig{}, sessionConfigDrafts: map[string]sessionConfigDraft{}, Answers: map[string]string{}, Pager: map[string]int{}, Collapsed: map[string]bool{}, Pending: map[string]domain.Submission{}, independentInputs: map[string]bool{}, Details: map[string]domain.SessionDetail{}, Resolved: map[string]bool{}}
+	return &Model{Quota: &QuotaStore{Entries: map[string]*QuotaProfileState{}}, RemotePathUploads: map[string]bool{}, startedAt: time.Now(), completionCutoffs: map[string]time.Time{}, completionReads: map[string]string{}, HistoryAnchors: map[string]string{}, HistoryOpenings: map[string]bool{}, HistoryReads: map[string]*HistoryRead{}, HistoryOutlines: map[string]domain.HistoryOutline{}, homeDefaultsPending: true, WorkDetails: map[WorkKey]domain.WorkDetail{}, DraftSkills: map[string][]DraftSkill{}, HarnessConfigs: map[string]domain.RunConfig{}, RecentHarnessConfigs: map[string]RecentHarnessConfig{}, HistoryActions: map[string]domain.HistoryChange{}, HistoryEdits: map[string]HistoryEdit{}, Preferences: (ClientPreferences{CollapseLatestTools: true}).Normalized(), Attachments: map[string][]DraftAttachment{}, DeviceStates: map[string]*DeviceState{}, PendingDevices: map[string]string{}, pendingGenerations: map[string]string{}, QueueExpanded: map[string]bool{}, QueueEdits: map[string]QueueEdit{}, FoldToolHistory: map[string]bool{}, Inspectors: map[string]bool{}, MutedSessions: map[string]bool{}, GitEpochs: map[string]string{}, GitDrafts: map[string]domain.GitChoice{}, GitRepositories: map[string]string{}, GitStatuses: map[string]domain.GitStatus{}, Drafts: map[string]string{}, Configs: map[string]domain.RunConfig{}, sessionConfigDrafts: map[string]sessionConfigDraft{}, Answers: map[string]string{}, Pager: map[string]int{}, Collapsed: map[string]bool{}, Pending: map[string]domain.Submission{}, sendingTurns: map[string]sendingTurn{}, independentInputs: map[string]bool{}, Details: map[string]domain.SessionDetail{}, Resolved: map[string]bool{}}
 }
 
 func (m *Model) SessionMuted(sessionID string) bool {
@@ -355,6 +356,9 @@ func (m *Model) beginSubmission(method string, independentText *string) (domain.
 		return domain.Submission{}, err
 	}
 	m.Pending[in.OperationID] = in
+	if method == "session.submit" && in.SessionID != "" {
+		m.sendingTurns[in.SessionID] = sendingTurn{operation: in.OperationID, workspace: in.WorkspaceID, since: time.Now()}
+	}
 	if independentText != nil {
 		m.independentInputs[in.OperationID] = true
 	}
@@ -420,6 +424,7 @@ func (m *Model) ApplyOperation(op domain.Operation) {
 			m.scopeFailure(errors.New("删除回执不属于原提交设备"))
 			return
 		}
+		m.clearSendingTurn(m.Pending[op.ID].SessionID, op.ID)
 		m.settleSubmission(op.ID)
 		return
 	}
@@ -474,6 +479,7 @@ func (m *Model) ApplyOperation(op domain.Operation) {
 		m.settleSubmission(op.ID)
 		m.Error = ""
 	} else if op.State == "rejected" || op.State == "abandoned" {
+		m.clearSendingTurn(in.SessionID, op.ID)
 		if op.State == domain.OperationRejected {
 			m.restoreRejectedDraft(in)
 		}
@@ -590,6 +596,7 @@ func (m *Model) ApplySnapshot(snapshot domain.Snapshot, requestedAt ...time.Time
 	m.reconcileRecentHarnessConfigsFromSnapshot(snapshot)
 	m.Snapshot = snapshot
 	for _, s := range snapshot.Sessions {
+		m.observeListSession(s)
 		m.reconcileSessionConfig(s.ID, s.HarnessID, s.Config)
 	}
 	m.KnownDeviceID = snapshot.DeviceID
@@ -599,6 +606,10 @@ func (m *Model) ApplySnapshot(snapshot domain.Snapshot, requestedAt ...time.Time
 	}
 	for _, op := range snapshot.Operations {
 		m.ApplyOperation(op)
+		// A snapshot can skip the entire active turn during a reconnect.
+		if op.State == domain.OperationConfirmed {
+			m.clearSendingTurn(op.SessionID, op.ID)
+		}
 	}
 }
 
@@ -717,6 +728,7 @@ func (m *Model) applyEventMode(e domain.Event, live, coalesced bool) error {
 			updated = true
 		}
 		if updated {
+			m.observeListSession(*e.Session)
 			m.noteSessionConfigUpdate(prev, found, *e.Session, live)
 		}
 	}

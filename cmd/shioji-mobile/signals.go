@@ -651,6 +651,9 @@ func (a *mobileApp) syncSessionRowsLocked(_ *mobileSignals) {
 					unread = true
 				}
 			}
+			if !m.SendingSince(sess).IsZero() {
+				sess.Status, unread = domain.ExecutionStarting, false
+			}
 			att := reqCounts[sess.ID] > 0 || sess.Status.NeedsRecovery()
 			running := sess.Status.Active()
 			muted := m.SessionMuted(sess.ID)
@@ -1010,6 +1013,11 @@ func (a *mobileApp) hashMobileSessions() uint64 {
 			mWriteStr(h, sess.GitBranch)
 			mWriteStr(h, sess.HarnessID)
 			mWriteInt64(h, app.SessionUpdatedAt(sess, snapshot.SessionInputTimes).UnixNano())
+			if live != nil {
+				if since := live.SendingSince(sess); !since.IsZero() {
+					mWriteInt64(h, since.UnixNano())
+				}
+			}
 			if sess.Status == domain.ExecutionCompleted {
 				if live != nil {
 					mWriteBool(h, live.SessionHasUnreadCompletion(sess))

@@ -51,6 +51,13 @@ func TestParallelComposersRouteToTheirOwnSessions(t *testing.T) {
 	if submitted.SessionID != "other" || submitted.Text != "right only" || m.Drafts["session:s"] != "left draft" {
 		t.Fatal("parallel send crossed session boundary", submitted)
 	}
+	ui.Frame()
+	if _, ok := ui.Find("会话运行状态：other"); !ok {
+		t.Fatal("secondary send did not update the shared sidebar before the receipt")
+	}
+	if _, ok := ui.Find("会话运行状态：s"); ok {
+		t.Fatal("secondary send marked the primary conversation as running")
+	}
 }
 
 func TestParallelUsesOneInspectorAndClosingKeepsDrafts(t *testing.T) {

@@ -158,6 +158,9 @@ func (v *View) sidebarFixedControlsMetrics(viewportWidth float32) (left, gap, ri
 
 func (v *View) sessionElapsedStart(s domain.Session) (time.Time, bool) {
 	m := v.Model
+	if since := m.SendingSince(s); !since.IsZero() {
+		return since, true
+	}
 	var started time.Time
 	if detail, ok := m.Details[s.ID]; ok {
 		for i := len(detail.Turns) - 1; i >= 0; i-- {

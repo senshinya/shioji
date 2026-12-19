@@ -1225,6 +1225,9 @@ func (v *View) syncSessionRowsLocked(s *viewSignals) {
 			title = "未命名会话"
 		}
 		unread := m.SessionHasUnreadCompletion(sess)
+		if !m.SendingSince(sess).IsZero() {
+			sess.Status, unread = domain.ExecutionStarting, false
+		}
 		att := reqCounts[sess.ID] > 0 || sess.Status.NeedsRecovery()
 		stopping := v.sessionStopInFlight(sess.ID)
 		running := sess.Status.Active() && !stopping
@@ -1622,6 +1625,9 @@ func (v *View) hashSidebar() uint64 {
 			writeStr(h, s.WorkspaceID)
 			writeBool(h, s.Archived)
 			writeBool(h, v.sessionStops[s.ID] != nil)
+			if since := m.SendingSince(s); !since.IsZero() {
+				writeInt64(h, since.UnixNano())
+			}
 			writeBool(h, s.Status.Active())
 			writeBool(h, s.Status.NeedsRecovery())
 			writeBool(h, m.SessionHasUnreadCompletion(s))

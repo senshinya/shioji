@@ -4645,7 +4645,7 @@ func (v *View) sendMessage(steer bool) {
 		return
 	}
 	v.submitNewTurn(in, n.Rect{})
-	v.Sync()
+	v.splitRoot().Sync()
 }
 
 func (v *View) canRetryMessage(sid string) bool {
@@ -4667,7 +4667,7 @@ func (v *View) retryComposerWarning(sid string, source n.Rect) {
 	}
 	v.dismissSubmissionFailure()
 	v.submitNewTurn(in, source)
-	v.Sync()
+	v.splitRoot().Sync()
 }
 
 func (v *View) submitNewTurn(in domain.Submission, source n.Rect) {
