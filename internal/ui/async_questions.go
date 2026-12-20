@@ -113,6 +113,7 @@ func (v *View) sendAsyncQuestionReply(c *n.Context, session domain.Session, item
 		m.Error = err.Error()
 		return
 	}
+	v.dismissSubmissionFailure(question)
 	v.asyncAnswers.Begin(c, m, session, in, origin)
 	var prepare func() error
 	if v.Saver != nil {

@@ -6,6 +6,7 @@ import "shioji/internal/domain"
 // notifications and authoritative pending requests. It is never persisted.
 type Feedback struct {
 	ID, ConnectionID, WorkspaceID, SessionID string
+	QuestionID                               string
 	Title, Body, Details                     string
 	Kind                                     FeedbackKind
 	AutoDismiss                              bool

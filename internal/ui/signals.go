@@ -29,6 +29,7 @@ type appearanceSnap struct {
 	ReplySize           int
 	InterfaceZoom       float32
 	ReduceMotion        bool
+	ProcessMode         app.ProcessMode
 	CollapseLatestTools bool
 }
 
@@ -427,6 +428,21 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 	}
 	entry := rows[row-1]
 	item := entry.item
+	if list := v.lists[sid]; list != nil && entry.footer != "" {
+		if list.process.Live == entry.footer {
+			writeStr(h, "process-live")
+		}
+		if list.process.HasSummary(entry.footer) {
+			writeStr(h, "process-summary")
+		}
+	}
+	if item.Kind == conversationui.ProcessHeader {
+		writeStr(h, item.ID)
+		writeStr(h, item.Status)
+		writeStr(h, item.Text)
+		// The live caption, summary and trailing gap update in place.
+		return h.Sum64()
+	}
 	if v.isLiveOrdinaryFooter(entry, turns) {
 		writeStr(h, "live-ordinary-footer")
 		op := entry.opacity
@@ -484,6 +500,7 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 	writeBool(h, entry.replyBefore != nil)
 	if entry.replyBefore != nil {
 		writeStr(h, entry.replyBefore.inputID)
+		writeBool(h, entry.replyBefore.pending)
 		writeStr(h, entry.replyBefore.after)
 		sf := v.steerFooterTransition()
 		writeBool(h, sf != nil && sf.input == entry.replyBefore.inputID)
@@ -517,6 +534,11 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 	}
 	if row < len(rows) {
 		next := rows[row]
+		// The same metadata row follows the assistant before and after
+		// the first command. Keep a measured question card mounted.
+		if item.Kind == "assistant" && next.item.Kind == conversationui.ProcessHeader {
+			next = transcriptRow{footer: next.item.TurnID, opacity: 1}
+		}
 		writeStr(h, next.item.Kind)
 		writeStr(h, next.item.Presentation)
 		writeStr(h, next.toolParent)
@@ -956,6 +978,7 @@ func (v *View) appearanceSnapshot() appearanceSnap {
 			snap.InterfaceZoom = p.InterfaceZoom
 		}
 		snap.ReduceMotion = v.reduceMotion || p.ReduceMotion
+		snap.ProcessMode = p.ProcessMode
 		snap.CollapseLatestTools = p.CollapseLatestTools
 	} else {
 		snap.ReduceMotion = v.reduceMotion
@@ -2646,6 +2669,7 @@ func (v *View) hashSettingsWindow() uint64 {
 		writeInt(h, p.ReplySize)
 		writeFloat32(h, p.InterfaceZoom)
 		writeBool(h, p.ReduceMotion)
+		writeStr(h, string(p.ProcessMode))
 		writeBool(h, p.CollapseLatestTools)
 		writeInt(h, p.HistoryPageRounds)
 		writeStr(h, p.DefaultEditor)

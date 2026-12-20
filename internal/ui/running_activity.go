@@ -270,6 +270,15 @@ func (v *View) syncRunningGroup(rows []transcriptRow, detail domain.SessionDetai
 	// waiting, and host handoffs.
 	v.indicatorState.SyncTurn(v.Model.SessionID, v.Model.ConnectionEpoch, turn.ID, turn.StartedAt, c.Now())
 	prevOwner := v.indicatorState.PrevOwner
+	if list := v.lists[v.Model.SessionID]; list != nil && list.process.Live == turn.ID {
+		// The retiring tool rows must yield their dot before the first frame
+		// painted by the process header.
+		progress := v.progressFor(turn)
+		progress.handoff = nil
+		progress.label = activity.label
+		v.indicatorState.PrevOwner = conversationui.IndicatorOwner{}
+		return
+	}
 	if activity.sending != "" {
 		v.progressFor(turn)
 		v.indicatorState.PrevOwner = conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerTurnFooter, Key: "turn-footer:" + turn.ID}
@@ -455,12 +464,21 @@ func runningDotColor(running bool) s.Color {
 	return s.Palette.TextMuted
 }
 
+const reservedElapsedText = "9999 分 59 秒"
+
 // Same-width ticks only repaint the clock on the next worker-relative second.
 // A compact clock refreshes layout only when its text width actually changes
 // (for example when seconds become minutes); shaping is cached between ticks.
 // Compact tool titles expose the natural width to their owning handoff, so
 // width removal has a single animation owner instead of another local clock.
 func runningElapsed(started *time.Time, compact bool) (n.Element, float32) {
+	if compact {
+		return elapsedClock(started, "", 6)
+	}
+	return elapsedClock(started, reservedElapsedText, 0)
+}
+
+func elapsedClock(started *time.Time, reservedText string, inset float32) (n.Element, float32) {
 	c := n.Current()
 	if started == nil || started.IsZero() {
 		return n.Element{}, 0
@@ -472,14 +490,11 @@ func runningElapsed(started *time.Time, compact bool) (n.Element, float32) {
 		Metrics:      conversationui.IndicatorMetrics{Ascent: m.ascent, Descent: m.descent, LineHeight: 20},
 		Ink:          s.Palette.TextMuted,
 		Label:        "运行时长",
-		ReservedText: "9999 分 59 秒",
-	}
-	if compact {
-		style.ReservedText = ""
-		style.Inset = 6
+		ReservedText: reservedText,
+		Inset:        inset,
 	}
 	clock, width := conversationui.IndicatorClock(*started, nil, style)
-	if compact {
+	if reservedText == "" {
 		clock.Style(s.Height(20), s.Overflow(s.Clip))
 	}
 	return clock, width
@@ -592,11 +607,19 @@ func outgoingReplyStatus(t *n.Theme, caption, elapsed string, dotAlpha float32) 
 	}
 }
 
-// liveReplyFooter mounts the reply-footer status subtree once and updates its
-// caption, dot, and elapsed clock reactively via IndicatorAnimatedLabelSlot and
-// ContentTransition so preparation-to-running and activity-phase handoffs never
-// remount or flash.
 func (v *View) liveReplyFooter(t *n.Theme, completion *conversationui.ReplyHandoff, readRow func() (domain.Turn, string)) {
+	frame := n.Column().Key("reply-footer").Label("回复信息").Style(s.Width(s.Fill), s.MinHeight(0), s.Overflow(s.Clip))
+	v.transcriptContentHeight(frame, func() bool { return true }, true, 180*time.Millisecond, func() {
+		row := replyFooterRow("running")
+		row.Children(func() {
+			v.liveReplyIndicator(t, completion, readRow, reservedElapsedText)
+		})
+	})
+}
+
+// Both the footer and process header keep this indicator mounted as the
+// activity changes. The header lets its summary follow the clock's natural width.
+func (v *View) liveReplyIndicator(t *n.Theme, completion *conversationui.ReplyHandoff, readRow func() (domain.Turn, string), reservedClock string) {
 	c := n.Current()
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 
@@ -648,116 +671,112 @@ func (v *View) liveReplyFooter(t *n.Theme, completion *conversationui.ReplyHando
 		}
 	}
 
-	frame := n.Column().Key("reply-footer").Label("回复信息").Style(s.Width(s.Fill), s.MinHeight(0), s.Overflow(s.Clip))
-	v.transcriptContentHeight(frame, func() bool { return true }, true, 180*time.Millisecond, func() {
-		row := replyFooterRow("running")
-		row.Children(func() {
-			initSnap := n.Untrack(readSnap)
-			statusRow := n.Row().Key("running-status").Style(s.Gap(6), s.Align(s.Baseline))
-			v.smoothedIndicatorShimmer(statusRow, initSnap.phase, 1, false)
-			statusRow.Children(func() {
-				n.DynamicOn(func() bool { return readSnap().running }, func(isRunning bool) {
-					sn := n.Untrack(readSnap)
-					transcriptStatusDot(sn.label, font, runningDotColor(isRunning), isRunning, sn.phase)
-				})
-				metadata := n.Row().Key("activity-metadata").Style(s.Gap(6), s.Align(s.Baseline))
-				metadata.Children(func() {
-					animDuration := 180 * time.Millisecond
-					curTarget := n.NewMemo(func() struct {
-						label string
-						width float32
-					} {
-						lbl := readSnap().label
-						return struct {
-							label string
-							width float32
-						}{label: lbl, width: v.singleLineTextWidth(lbl, font)}
-					})
-					metadata.DrawOver(func(_ *n.Painter, r n.Rect) {
-						turn, _ := readRow()
-						if turn.ID != "" && r.H > 0 && turn.Status.Active() {
-							completion.Observe(c.Now(), turn.ID, curTarget.Peek().label, initSnap.started, nil, initSnap.phase)
-						}
-					})
-					initTarget := curTarget.Peek()
-					anim := motionAnimation(animDuration)
-					widthAnim := n.NewAnimated(initTarget.width, anim)
-					lastW := initTarget.width
-					var cancelShrink func()
-					clearShrink := func() {
-						if cancelShrink != nil {
-							cancelShrink()
-							cancelShrink = nil
-						}
+	initSnap := n.Untrack(readSnap)
+	statusRow := n.Row().Key("running-status").Style(s.Gap(6), s.Align(s.Baseline))
+	v.smoothedIndicatorShimmer(statusRow, initSnap.phase, 1, false)
+	statusRow.Children(func() {
+		n.DynamicOn(func() bool { return readSnap().running }, func(isRunning bool) {
+			sn := n.Untrack(readSnap)
+			transcriptStatusDot(sn.label, font, runningDotColor(isRunning), isRunning, sn.phase)
+		})
+		metadata := n.Row().Key("activity-metadata").Style(s.Gap(6), s.Align(s.Baseline))
+		metadata.Children(func() {
+			animDuration := 180 * time.Millisecond
+			curTarget := n.NewMemo(func() struct {
+				label string
+				width float32
+			} {
+				lbl := readSnap().label
+				return struct {
+					label string
+					width float32
+				}{label: lbl, width: v.singleLineTextWidth(lbl, font)}
+			})
+			if completion != nil {
+				metadata.DrawOver(func(_ *n.Painter, r n.Rect) {
+					turn, _ := readRow()
+					if turn.ID != "" && r.H > 0 && turn.Status.Active() {
+						completion.Observe(c.Now(), turn.ID, curTarget.Peek().label, initSnap.started, nil, initSnap.phase)
 					}
-					n.OnCleanup(clearShrink)
-					n.Watch(curTarget.Get, func(next, _ struct {
-						label string
-						width float32
-					}) {
-						if next.width == lastW {
-							return
-						}
-						lastW = next.width
-						clearShrink()
-						curAnim := motionAnimation(animDuration)
-						if c.Preferences().ReduceMotion || curAnim.Duration <= 0 {
-							widthAnim.Jump(next.width)
-							return
-						}
-						if next.width < widthAnim.Peek() {
-							target := next.width
-							cancelShrink = c.After(animDuration, func() {
-								cancelShrink = nil
-								widthAnim.Animate(target, curAnim)
-							})
-							return
-						}
-						widthAnim.Animate(next.width, curAnim)
-					})
-					settledFn := func() bool {
-						return math.Abs(float64(widthAnim.Get()-curTarget.Get().width)) < .5
-					}
-					n.Column().Key("activity-caption").Style(
-						s.Height(20),
-						s.NoShrink(true),
-						s.Overflow(s.Clip),
-						s.Width(func() s.Length { return s.Px(widthAnim.Get()) }),
-					).Children(func() {
-						n.Text(func() string { return curTarget.Get().label }).Key("activity-label").Style(
-							s.FontSize(transcriptCaptionSize),
-							s.FixedLineHeight(20),
-							s.SingleLine(true),
-							s.NoShrink(true),
-							s.MinWidth(func() s.Length { return s.Px(widthAnim.Get() + 1) }),
-							s.TextColor(s.Palette.TextMuted),
-						).ContentTransition(n.ContentTransition{Animation: motionAnimation(animDuration)})
-					})
-					n.DynamicOn(func() int64 {
-						st := readSnap().started
-						if st == nil || st.IsZero() {
-							return 0
-						}
-						return st.UnixNano()
-					}, func(ns int64) {
-						if ns == 0 {
-							return
-						}
-						started := time.Unix(0, ns)
-						clock, _ := runningElapsed(&started, false)
-						// Only a newly introduced clock waits for the preparation
-						// caption to make room. An existing clock rides every resize.
-						if clock.Valid() && initSnap.started == nil && !n.Untrack(c.Preferences).ReduceMotion {
-							fadeAnim := n.NewAnimated(float32(0), motionAnimation(120*time.Millisecond))
-							n.Effect(func() {
-								if settledFn() {
-									fadeAnim.Animate(1, motionAnimation(120*time.Millisecond))
-								}
-							})
-							clock.Style(n.LiveOpacity(fadeAnim.Get))
-						}
-					})
 				})
+			}
+			initTarget := curTarget.Peek()
+			anim := motionAnimation(animDuration)
+			widthAnim := n.NewAnimated(initTarget.width, anim)
+			lastW := initTarget.width
+			var cancelShrink func()
+			clearShrink := func() {
+				if cancelShrink != nil {
+					cancelShrink()
+					cancelShrink = nil
+				}
+			}
+			n.OnCleanup(clearShrink)
+			n.Watch(curTarget.Get, func(next, _ struct {
+				label string
+				width float32
+			}) {
+				if next.width == lastW {
+					return
+				}
+				lastW = next.width
+				clearShrink()
+				curAnim := motionAnimation(animDuration)
+				if c.Preferences().ReduceMotion || curAnim.Duration <= 0 {
+					widthAnim.Jump(next.width)
+					return
+				}
+				if next.width < widthAnim.Peek() {
+					target := next.width
+					cancelShrink = c.After(animDuration, func() {
+						cancelShrink = nil
+						widthAnim.Animate(target, curAnim)
+					})
+					return
+				}
+				widthAnim.Animate(next.width, curAnim)
+			})
+			settledFn := func() bool {
+				return math.Abs(float64(widthAnim.Get()-curTarget.Get().width)) < .5
+			}
+			n.Column().Key("activity-caption").Style(
+				s.Height(20),
+				s.NoShrink(true),
+				s.Overflow(s.Clip),
+				s.Width(func() s.Length { return s.Px(widthAnim.Get()) }),
+			).Children(func() {
+				n.Text(func() string { return curTarget.Get().label }).Key("activity-label").Style(
+					s.FontSize(transcriptCaptionSize),
+					s.FixedLineHeight(20),
+					s.SingleLine(true),
+					s.NoShrink(true),
+					s.MinWidth(func() s.Length { return s.Px(widthAnim.Get() + 1) }),
+					s.TextColor(s.Palette.TextMuted),
+				).ContentTransition(n.ContentTransition{Animation: motionAnimation(animDuration)})
+			})
+			n.DynamicOn(func() int64 {
+				st := readSnap().started
+				if st == nil || st.IsZero() {
+					return 0
+				}
+				return st.UnixNano()
+			}, func(ns int64) {
+				if ns == 0 {
+					return
+				}
+				started := time.Unix(0, ns)
+				clock, _ := elapsedClock(&started, reservedClock, 0)
+				// Only a newly introduced clock waits for the preparation
+				// caption to make room. An existing clock rides every resize.
+				if clock.Valid() && initSnap.started == nil && !n.Untrack(c.Preferences).ReduceMotion {
+					fadeAnim := n.NewAnimated(float32(0), motionAnimation(120*time.Millisecond))
+					n.Effect(func() {
+						if settledFn() {
+							fadeAnim.Animate(1, motionAnimation(120*time.Millisecond))
+						}
+					})
+					clock.Style(n.LiveOpacity(fadeAnim.Get))
+				}
 			})
 		})
 	})

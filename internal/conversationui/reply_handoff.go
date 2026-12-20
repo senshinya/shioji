@@ -29,22 +29,30 @@ func (h *ReplyHandoff) Observe(now time.Time, turn, caption string, started, fin
 	}
 }
 
-// Crossfade paints the outgoing line out of flow and returns the matching
-// opacity for the receipt. Both sides are driven by one animation.
-// An offscreen completion or a later history mount has no live line to replace.
-func (h *ReplyHandoff) Crossfade(turn string, left, top float32, draw func(caption, elapsed string, dotAlpha float32)) s.Attr {
+func (h *ReplyHandoff) take(turn string) (ReplyHandoff, string, bool) {
 	if turn == "" || h.turn != turn {
-		return s.Of()
+		return ReplyHandoff{}, "", false
 	}
 	last := *h
 	*h = ReplyHandoff{}
 	c := ui.Current()
 	if c.Now().Sub(last.painted) > time.Second || ui.Untrack(c.Preferences).ReduceMotion {
-		return s.Of()
+		return ReplyHandoff{}, "", false
 	}
 	elapsed := ""
 	if last.elapsed >= 0 {
 		elapsed = IndicatorElapsedLabel(last.elapsed)
+	}
+	return last, elapsed, true
+}
+
+// Crossfade paints the outgoing line out of flow and returns the matching
+// opacity for the receipt. Both sides are driven by one animation.
+// An offscreen completion or a later history mount has no live line to replace.
+func (h *ReplyHandoff) Crossfade(turn string, left, top float32, draw func(caption, elapsed string, dotAlpha float32)) s.Attr {
+	last, elapsed, ok := h.take(turn)
+	if !ok {
+		return s.Of()
 	}
 	progress := ui.NewAnimated(0, ui.Animation{Duration: ReplyHandoffDuration, Ease: ui.EaseInOut})
 	progress.Set(1)

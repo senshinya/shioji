@@ -1785,7 +1785,7 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 		lastLive.started = started
 		lastLive.phase = sweepStart
 	}
-	hasExternalExit := (outgoing && !handoffToProse) || stoppingExtent > 0
+	hasExternalExit := (outgoing && !handoffToProse) || stoppingExtent > 0 || list != nil && list.process.Live != ""
 	if group.Open || disclosing || hasExternalExit || reduce {
 		lastLive.exitAnim.Jump(liveTarget)
 	} else {
@@ -2418,10 +2418,14 @@ func mobileToolStatusDot(title string, font ui.Font, sweep *mobileToolSweep) ui.
 }
 
 func paintMobileToolChevron(title string, font ui.Font, angle float32, sweep *mobileToolSweep) {
+	mobileToolChevron(title, font, func() float32 { return angle }, sweep)
+}
+
+func mobileToolChevron(title string, font ui.Font, angle func() float32, sweep *mobileToolSweep) ui.Element {
 	const size = conversationui.ActivityChevronSize
 	ink := palette().secondary
-	transcriptGlyph(title, font, size, size, func(p *ui.Painter, r ui.Rect) {
-		p.Transform(ui.Rotation(angle).Around(r.X+size/2, r.Y+size/2), func() {
+	return transcriptGlyph(title, font, size, size, func(p *ui.Painter, r ui.Rect) {
+		p.Transform(ui.Rotation(ui.Untrack(angle)).Around(r.X+size/2, r.Y+size/2), func() {
 			paintCenteredSymbol(p, toolChevronSymbol, r, sweep.color(p, r, ink))
 		})
 	})

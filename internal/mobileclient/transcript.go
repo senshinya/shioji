@@ -37,7 +37,7 @@ func ConversationItems(detail domain.SessionDetail) []domain.Item {
 	if items == nil {
 		items = detail.Items
 	}
-	items = projectRequestReceipts(detail.Session.ID, items, detail.Requests)
+	items = conversationui.ProjectRequestReceipts(detail.Session.ID, items, detail.Requests)
 	// A hook or compaction may be reported before the runtime confirms that
 	// the turn was automatic. Keep that marker before the first visible item
 	// of its own turn, without changing the history window's persisted order.
@@ -76,65 +76,7 @@ func WorkConversationItems(detail domain.WorkDetail, requests []domain.PendingRe
 		}
 		items = append(items, entry.Item)
 	}
-	return projectRequestReceipts(detail.SessionID, items, requests)
-}
-
-type requestReceiptKey struct{ id, work, turn string }
-type requestReceipt struct {
-	kind  string
-	parts []domain.ContentPart
-}
-
-// Keep the journal order untouched. Older pages and Workers can deliver a
-// receipt without its request, so retain that row until there is an anchor.
-func projectRequestReceipts(session string, items []domain.Item, requests []domain.PendingRequest) []domain.Item {
-	receipts := make(map[requestReceiptKey]requestReceipt)
-	for _, request := range requests {
-		if request.ID != "" && (request.SessionID == "" || request.SessionID == session) && request.State == domain.RequestAnswered &&
-			domain.HasInlineRequestReceipt(request.Kind) && len(request.Receipt) > 0 {
-			key := requestReceiptKey{"request:" + request.ID, request.WorkID, request.TurnID}
-			receipts[key] = requestReceipt{request.Kind, request.Receipt}
-		}
-	}
-	for _, item := range items {
-		if anchor := domain.InlineRequestResultAnchor(item); anchor != "" && len(item.Parts) > 0 {
-			key := requestReceiptKey{anchor, item.WorkID, item.TurnID}
-			if receipts[key].kind == "" {
-				receipts[key] = requestReceipt{item.Presentation, item.Parts}
-			}
-		}
-	}
-	inline := make(map[requestReceiptKey]requestReceipt)
-	for _, item := range items {
-		if item.Kind != "request" || item.Status != string(domain.RequestAnswered) {
-			continue
-		}
-		key := requestReceiptKey{item.ID, item.WorkID, item.TurnID}
-		if receipt, ok := receipts[key]; ok {
-			inline[key] = receipt
-		} else if domain.HasInlineRequestReceipt(item.Presentation) && len(item.Parts) > 0 {
-			inline[key] = requestReceipt{item.Presentation, item.Parts}
-		}
-	}
-	if len(inline) == 0 {
-		return items
-	}
-	projected := make([]domain.Item, 0, len(items))
-	for _, item := range items {
-		key := requestReceiptKey{item.ID, item.WorkID, item.TurnID}
-		if item.Kind == "request" {
-			if receipt, ok := inline[key]; ok {
-				item.Presentation, item.Parts = receipt.kind, receipt.parts
-			}
-		} else if anchor := domain.InlineRequestResultAnchor(item); anchor != "" {
-			key.id = anchor
-			if inline[key].kind == item.Presentation {
-				continue
-			}
-		}
-		projected = append(projected, item)
-	}
-	return projected
+	return conversationui.ProjectRequestReceipts(detail.SessionID, items, requests)
 }
 
 // TranscriptRow covers consecutive items or an independent reply footer.
@@ -155,6 +97,8 @@ type ReplyReceipt struct {
 	DurationMS              *int64
 	Reply                   []string
 	ToolOutput              []string
+	HasProcess              bool
+	PendingAnswer           bool
 }
 
 type replyTurnTail struct {
@@ -163,13 +107,64 @@ type replyTurnTail struct {
 	start               *time.Time
 	input               bool
 	after               string
-	replied             bool
+	replied, process    bool
 	reply               []string
 	output              []string
 }
 
 func (t replyTurnTail) receipt() ReplyReceipt {
-	return ReplyReceipt{AfterInput: t.after, ReplyItem: t.replyItem, ToolItem: t.toolItem, Reply: t.reply, ToolOutput: t.output}
+	return ReplyReceipt{HasProcess: t.process, AfterInput: t.after, ReplyItem: t.replyItem, ToolItem: t.toolItem, Reply: t.reply, ToolOutput: t.output}
+}
+
+func (tail *replyTurnTail) addToolOutput(item domain.Item) {
+	if output := strings.TrimRight(item.Text, "\r\n"); output != "" {
+		tail.output = append(tail.output, output)
+		if tail.toolItem == "" {
+			tail.toolItem = item.ID
+		}
+	} else {
+		for _, part := range item.Parts {
+			if part.Text != "" {
+				tail.output = append(tail.output, part.Text)
+				if tail.toolItem == "" {
+					tail.toolItem = item.ID
+				}
+			}
+		}
+	}
+}
+
+// RestoreToolOutput resolves a tool-only receipt lazily for the mounted footer.
+// Only tools between the same accepted inputs can be copied or quoted.
+func (r *ReplyReceipt) RestoreToolOutput(items []domain.Item, turn string) {
+	if !r.HasProcess || len(r.Reply) > 0 {
+		return
+	}
+	end := len(items)
+	if r.BeforeInput != "" {
+		end = slices.IndexFunc(items, func(it domain.Item) bool {
+			return it.TurnID == turn && it.ID == r.BeforeInput && acceptedReplyInput(it)
+		})
+		if end < 0 {
+			return
+		}
+	}
+	start := end
+	for start > 0 {
+		it := &items[start-1]
+		if it.TurnID == turn && acceptedReplyInput(*it) {
+			break
+		}
+		start--
+	}
+	var tail replyTurnTail
+	for i := start; i < end; i++ {
+		it := &items[i]
+		if it.TurnID == turn && it.Kind == "tool" && it.WorkID == "" {
+			tail.addToolOutput(*it)
+		}
+	}
+	r.ToolOutput, r.ToolItem = tail.output, tail.toolItem
 }
 
 func acceptedReplyInput(item domain.Item) bool {
@@ -200,6 +195,14 @@ func TranscriptRows(items []domain.Item, turns []domain.Turn, atLatest bool, his
 			tail.start = turn.StartedAt
 		}
 		switch {
+		case item.Kind == "user" && item.ReplyTo != "" && item.Status == "dispatching" && tail.replied:
+			// Reserve the intermediate receipt without splitting the worker's
+			// accepted reply or resetting the clock before confirmation.
+			if beforeInput == nil {
+				beforeInput = make(map[int]TranscriptRow)
+			}
+			slot := ReplyReceipt{BeforeInput: item.ID, AfterInput: tail.after, PendingAnswer: true}
+			beforeInput[tail.last] = TranscriptRow{Footer: turn.ID, Receipt: slot}
 		case acceptedReplyInput(item):
 			if tail.replied {
 				receipt := tail.receipt()
@@ -217,12 +220,14 @@ func TranscriptRows(items []domain.Item, turns []domain.Turn, atLatest bool, his
 				beforeInput[tail.last] = TranscriptRow{Footer: turn.ID, Receipt: receipt}
 				tail.after, tail.reply, tail.output = item.ID, nil, nil
 				tail.replyItem, tail.toolItem = "", ""
-				tail.replied = false
+				tail.replied, tail.process = false, false
 			}
 			if tail.input || tail.start == nil || item.SentAt != nil && item.SentAt.After(*tail.start) {
 				tail.start = item.SentAt
 			}
 			tail.input = true
+		case item.Kind == conversationui.ProcessHeader:
+			tail.replied, tail.process = true, true
 		case item.Kind == "assistant" && !domain.HistorySpacer(item):
 			tail.replied = true
 			if item.Phase != "commentary" && strings.TrimSpace(item.Text) != "" {
@@ -233,21 +238,7 @@ func TranscriptRows(items []domain.Item, turns []domain.Turn, atLatest bool, his
 			}
 		case item.Kind == "tool":
 			tail.replied = true
-			if output := strings.TrimRight(item.Text, "\r\n"); output != "" {
-				tail.output = append(tail.output, output)
-				if tail.toolItem == "" {
-					tail.toolItem = item.ID
-				}
-			} else {
-				for _, part := range item.Parts {
-					if part.Text != "" {
-						tail.output = append(tail.output, part.Text)
-						if tail.toolItem == "" {
-							tail.toolItem = item.ID
-						}
-					}
-				}
-			}
+			tail.addToolOutput(item)
 		}
 		tail.last = i
 		tails[turn.ID] = tail

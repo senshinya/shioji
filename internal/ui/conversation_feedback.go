@@ -465,7 +465,7 @@ func (v *View) conversationStatuses() []conversationStatus {
 			out = append(out, conversationStatus{id: "send-error:" + notice.ID, title: notice.Title, details: notice.Details, icon: feedbackInfo, priority: 1,
 				actions: []statusAction{{label: "返回草稿", disabled: m.HasRetainedHomeDraft(notice.ID) && m.HasDraftContent("home"), run: func() {
 					m.RestoreRetainedHomeDraft(notice.ID)
-					v.dismissSubmissionFailure()
+					v.dismissSubmissionFailure("")
 					v.focusComposer = true
 					v.bump(v.signals().composerRev)
 					v.bumpFeedback()
@@ -569,23 +569,32 @@ func (v *View) conversationStatuses() []conversationStatus {
 	return out
 }
 
+func (f *conversationMessage) submissionFailureFor(source feedbackSource) bool {
+	return f.Kind == app.FeedbackSubmissionFailed && !f.dismissed && f.ConnectionID == source.connection &&
+		f.WorkspaceID == source.workspace && f.SessionID == source.session
+}
+
 func (v *View) submissionFailure() *conversationMessage {
 	source := v.feedbackSource()
 	entries := v.feedbackState().messages
 	for i := len(entries) - 1; i >= 0; i-- {
-		f := &entries[i]
-		if f.Kind == app.FeedbackSubmissionFailed && !f.dismissed && f.ConnectionID == source.connection && f.WorkspaceID == source.workspace && f.SessionID == source.session {
-			return f
+		if entries[i].submissionFailureFor(source) {
+			return &entries[i]
 		}
 	}
 	return nil
 }
 
-func (v *View) dismissSubmissionFailure() {
+func (v *View) dismissSubmissionFailure(questionID string) {
+	source := v.feedbackSource()
+	entries := v.feedbackState().messages
 	changed := false
-	for f := v.submissionFailure(); f != nil; f = v.submissionFailure() {
-		f.dismissed = true
-		changed = true
+	for i := range entries {
+		f := &entries[i]
+		if f.submissionFailureFor(source) && (questionID == "" || f.QuestionID == questionID) {
+			f.dismissed = true
+			changed = true
+		}
 	}
 	if changed {
 		v.bumpFeedback()

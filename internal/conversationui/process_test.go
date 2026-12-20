@@ -1,0 +1,298 @@
+package conversationui
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
+	"shioji/internal/domain"
+)
+
+func TestProcessBoundaries(t *testing.T) {
+	start := time.Unix(120, 0)
+	steer := start.Add(6 * time.Second)
+	end := steer.Add(4 * time.Second)
+	d := domain.SessionDetail{
+		Turns: []domain.Turn{{ID: "t", StartedAt: &start, CompletedAt: &end, Status: domain.ExecutionCompleted}},
+		Items: []domain.Item{
+			{ID: "u", Kind: "user", TurnID: "t", SentAt: &start},
+			{ID: "c", Kind: "assistant", TurnID: "t", Phase: "commentary", Text: "comment", Final: true},
+			{ID: "r", Kind: "tool", Presentation: "file-read", TurnID: "t", Final: true},
+			{ID: "a", Kind: "assistant", TurnID: "t", Phase: "final_answer", Text: "first answer", Final: true},
+			{ID: "s", Kind: "user", TurnID: "t", SentAt: &steer, Status: "sent"},
+			{ID: "cmd", Kind: "tool", Presentation: "command", TurnID: "t", Final: true},
+			{ID: "b", Kind: "assistant", TurnID: "t", Phase: "final_answer", Text: "second answer", Final: true},
+		}}
+	for _, mode := range []app.ProcessMode{app.ProcessFold, app.ProcessFocus} {
+		var p ProcessState
+		opt := ProcessOptions{Mode: mode, Now: end, Following: true, Connected: true}
+		rows := p.Project(d, opt)
+		if len(rows) != 6 || rows[1].Text != "用时 6 秒" || rows[2].ID != "a" || rows[3].ID != "s" || rows[4].Text != "用时 4 秒" || rows[5].ID != "b" || p.Animating() {
+			t.Fatalf("bad summaries: %+v", rows)
+		}
+		if mode == app.ProcessFocus && (rows[1].Name != "1 次查阅" || rows[4].Name != "1 条命令") {
+			t.Fatal(rows)
+		}
+		p.Toggle(rows[1].ID, end, true)
+		rows = p.Project(d, opt)
+		if len(rows) != 8 || rows[2].ID != "c" || rows[3].ID != "r" || rows[6].Status != "closed" {
+			t.Fatal(rows)
+		}
+		if d.Items[1].ID != "c" || d.Items[5].ID != "cmd" {
+			t.Fatal("mutated canonical data")
+		}
+	}
+}
+
+func TestProcessAttentionAndPartialAnswer(t *testing.T) {
+	d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}},
+		Items: []domain.Item{
+			{ID: "u", Kind: "user", TurnID: "t"},
+			{ID: "comment", Kind: "assistant", Phase: "commentary", TurnID: "t", Text: "checking", Final: true},
+			{ID: "call", Kind: "tool", TurnID: "t", Presentation: "command", Name: "go test", Final: true},
+			{ID: "request", Kind: "request", TurnID: "t", Status: "pending"},
+		}}
+	for _, mode := range []app.ProcessMode{app.ProcessFold, app.ProcessFocus} {
+		var p ProcessState
+		opt := ProcessOptions{Mode: mode, Now: time.Unix(80, 0), Following: true, Connected: true}
+		d.Turns[0].Status = domain.ExecutionRunning
+		d.Requests = []domain.PendingRequest{{TurnID: "t", State: domain.RequestPending}}
+		rows := p.Project(d, opt)
+		if rows[len(rows)-1].ID != "request" || p.Live != "" {
+			t.Fatal("request obscured")
+		}
+		d.Requests = nil
+		tmp := d
+		tmp.Items = tmp.Items[:3]
+		for _, status := range []domain.ExecutionState{domain.ExecutionFailed, domain.ExecutionInterrupted, domain.ExecutionUnknown} {
+			tmp.Turns[0].Status = status
+			rows = p.Project(tmp, opt)
+			if (rows[1].Status == "open") != (mode == app.ProcessFold) || p.Live != "" {
+				t.Fatal("stopped without answer", status, rows)
+			}
+		}
+		tmp.Items = append(tmp.Items[:3:3], domain.Item{Kind: "assistant", TurnID: "t", Phase: "final_answer", Text: "unfinished"})
+		opt.Reduced = true
+		rows = p.Project(tmp, opt)
+		if rows[len(rows)-1].Text != "unfinished" || p.Animating() {
+			t.Fatal("lost partial answer")
+		}
+	}
+}
+
+func TestProcessHeightAndReverse(t *testing.T) {
+	now := time.Unix(60, 0)
+	var p ProcessState
+	opt := ProcessOptions{Mode: app.ProcessFocus, Following: true, Now: now, Connected: true}
+	d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}, Items: []domain.Item{{ID: "one", Kind: "tool", TurnID: "t", Presentation: "command", Name: "go test", Final: false}}}
+	rows := p.Project(d, opt)
+	if p.Live != "t" || !strings.Contains(rows[0].Name, "go test") {
+		t.Fatal(rows)
+	}
+	key := rows[0].ID
+	p.Toggle(key, now, false)
+	bind := func() {
+		p.Bind(8, func(i int) string {
+			if i == 1 {
+				return key
+			}
+			return ""
+		}, func(i int) bool { return i < 6 }, 300)
+	}
+	bind()
+	at := now.Add(60 * time.Millisecond)
+	rv := p.Reveal([]n.ListReveal{{First: 0, End: 1}, {First: 2, End: 5}, {First: 6, End: 7}}, at)
+	if len(rv) != 3 || rv[1].MaxHeight != 300 || rv[1].First != 2 || rv[1].End != 6 || rv[1].Progress <= 0 || rv[1].Progress >= 1 {
+		t.Fatal(rv)
+	}
+	p.Toggle(key, at, false)
+	bind()
+	if rev := p.Reveal(nil, at); rev[0].Progress != rv[1].Progress {
+		t.Fatal("jumped", rev)
+	}
+	opt.Now = now.Add(time.Second)
+	opt.Connected = false
+	if out := p.Project(d, opt); len(out) != 1 || p.Live != "" || p.Animating() {
+		t.Fatal("disconnected", out)
+	}
+}
+
+func TestProcessStreamingAndReducedMotion(t *testing.T) {
+	d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}, Items: []domain.Item{
+		{ID: "u", TurnID: "t", Kind: "user"},
+		{ID: "body", TurnID: "t", Kind: "assistant", Text: "work", Phase: "commentary", Final: true},
+	}}
+	opt := ProcessOptions{Mode: app.ProcessFold, Now: time.Unix(3, 0), Following: true, Connected: true}
+	var p ProcessState
+	rows := p.Project(d, opt)
+	p.Toggle(rows[1].ID, opt.Now, false)
+	d.Items = append(d.Items, domain.Item{ID: "a", Kind: "assistant", TurnID: "t", Phase: "final_answer", Text: "one"})
+	opt.Now = opt.Now.Add(60 * time.Millisecond)
+	if got := p.Project(d, opt); got[len(got)-1].ID == "a" {
+		t.Fatal("answer visible while closing")
+	}
+	d.Items[2].Text = "one two"
+	opt.Reduced = true
+	if got := p.Project(d, opt); len(got) != 3 || got[2].Text != "one two" || p.Animating() {
+		t.Fatal("latest answer lost")
+	}
+	opt.Mode = app.ProcessFull
+	if got := p.Project(d, opt); len(got) != 3 || got[1].ID != "body" {
+		t.Fatal("failed to restore raw rows")
+	}
+}
+
+func TestAsyncQuestionIsNotAnAnswerBoundary(t *testing.T) {
+	d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}, Items: []domain.Item{
+		{ID: "u", TurnID: "t", Kind: "user", Text: "检查启动通知"},
+		{ID: "c", TurnID: "t", Kind: "assistant", Phase: "commentary", Text: "我先检查两端。", Final: true},
+	}}
+	question := domain.Item{ID: "q", TurnID: "t", Kind: "assistant", Text: "需要检查哪些客户端？", Final: true, Questions: []domain.Question{{ID: "platform"}}}
+	for _, mode := range app.ProcessModes {
+		var state ProcessState
+		opt := ProcessOptions{Mode: mode, Following: true, Connected: true, Now: time.Unix(1, 0)}
+		state.Project(d, opt)
+		next := d
+		next.Items = append(d.Items[:2:2], question)
+		rows := state.Project(next, opt)
+		if state.Animating() || rows[len(rows)-1].ID != "q" {
+			t.Errorf("%s treated a question as final prose", mode)
+		}
+	}
+	// A second question may arrive during the short hold on final prose.
+	var state ProcessState
+	opt := ProcessOptions{Mode: app.ProcessFold, Following: true, Connected: true, Now: time.Unix(1, 0)}
+	state.Project(d, opt)
+	question.Phase = "final_answer"
+	d.Items = append(d.Items, domain.Item{ID: "final", TurnID: "t", Kind: "assistant", Phase: "final_answer", Text: "已完成"}, question)
+	rows := state.Project(d, opt)
+	if !state.Animating() || rows[len(rows)-1].ID != "q" {
+		t.Error("answer hold swallowed an independent question")
+	}
+}
+
+func TestApprovalReceiptsStayInTheirProcess(t *testing.T) {
+	for _, mode := range app.ProcessModes {
+		for _, kind := range []string{"approval", "permissions"} {
+			t.Run(string(mode)+"/"+kind, func(t *testing.T) {
+				var p ProcessState
+				opt := ProcessOptions{Mode: mode, Connected: true, Following: true, Now: time.Unix(40, 0), Reduced: true}
+				d := domain.SessionDetail{Session: domain.Session{ID: "s"}, Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}, Items: []domain.Item{
+					{ID: "u", TurnID: "t", Kind: "user", Status: "sent"},
+					{ID: "c", TurnID: "t", Kind: "tool", Name: "git log", Presentation: "command", Final: true},
+					{ID: "request:r", TurnID: "t", Kind: "request", Status: "pending", Text: "允许测试？"},
+				}, Requests: []domain.PendingRequest{{ID: "r", SessionID: "s", TurnID: "t", Kind: kind, State: domain.RequestPending}}}
+				for _, state := range []domain.RequestState{domain.RequestPending, domain.RequestSubmitting} {
+					d.Requests[0].State = state
+					d.Items[2].Status = string(state)
+					d.Items[2].Final = state == domain.RequestSubmitting
+					rows := p.Project(d, opt)
+					if rows[len(rows)-1].ID != "request:r" || p.Live != "" {
+						t.Fatal("approval hidden while actionable", rows)
+					}
+				}
+				d.Requests[0].State = domain.RequestAnswered
+				d.Requests[0].Receipt = []domain.ContentPart{{Kind: "text", Text: "已拒绝"}}
+				d.Items[2].Status = "answered"
+				rows := p.Project(d, opt)
+				if mode == app.ProcessFocus && (len(rows) != 2 || p.Live != "t" || rows[1].Name != "1 条命令") {
+					t.Fatal("confirmed decision outside focus summary", rows)
+				}
+				d.Items = append(d.Items, domain.Item{ID: "request-result:r", TurnID: "t", Kind: "request_result", Presentation: kind, Status: "answered", Final: true, Parts: d.Requests[0].Receipt}, domain.Item{ID: "a", TurnID: "t", Kind: "assistant", Text: "结果", Phase: "final_answer"})
+				d.Requests = nil
+				rows = p.Project(d, opt)
+				if mode == app.ProcessFull {
+					if len(rows) != len(d.Items) {
+						t.Fatal("full history changed")
+					}
+					return
+				}
+				if len(rows) != 3 || rows[1].ID != "process:c" || rows[2].ID != "a" {
+					t.Fatal("journal receipt split the process", rows)
+				}
+				p.Toggle(rows[1].ID, opt.Now, true)
+				rows = p.Project(d, opt)
+				if len(rows) != 5 || rows[3].ID != "request:r" || rows[3].Presentation != kind || len(rows[3].Parts) != 1 || rows[3].Parts[0].Text != "已拒绝" {
+					t.Fatal("missing or duplicated approval when expanded", rows)
+				}
+				if d.Items[2].Presentation != "" || len(d.Items[2].Parts) != 0 {
+					t.Fatal("changed authoritative request")
+				}
+			})
+		}
+	}
+}
+
+func TestProcessApprovalBoundaries(t *testing.T) {
+	var p ProcessState
+	for _, it := range []domain.Item{
+		{Kind: "request", Presentation: "approval", Status: "pending"},
+		{Kind: "request", Presentation: "permissions", Status: "submitting", Final: true},
+		{Kind: "assistant", Phase: "final_answer", Text: "最终回复"},
+		{Kind: "assistant", PlanProposal: &domain.PlanProposal{Status: "pending"}},
+		{Kind: "assistant", Questions: []domain.Question{{ID: "open"}}},
+		{Kind: "request", Presentation: "approval", Status: "answered", WorkID: "child", Final: true},
+	} {
+		it.TurnID = "t"
+		if p.InProcess(&it) {
+			t.Errorf("unexpectedly folded %+v", it)
+		}
+	}
+}
+
+func TestProcessKeepsOnlyFinalProseAndUserMessages(t *testing.T) {
+	for _, mode := range []app.ProcessMode{app.ProcessFold, app.ProcessFocus} {
+		t.Run(string(mode), func(t *testing.T) {
+			var p ProcessState
+			opt := ProcessOptions{Mode: mode, Following: true, Connected: true, Reduced: true}
+			d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionCompleted}}, Items: []domain.Item{
+				{ID: "input", Kind: "user", Status: "sent"},
+				{ID: "explain", Kind: "assistant", Text: "开始检查"},
+				{ID: "question", Kind: "request", Presentation: "questions", Status: "answered"},
+				{ID: "form", Kind: "request_result", Presentation: "form", Status: "answered", Parts: []domain.ContentPart{{Text: "form receipt"}}},
+				{ID: "plan", Kind: "assistant", PlanProposal: &domain.PlanProposal{Status: "approved"}},
+				{ID: "review", Kind: "activity", AutoApprovalReview: &domain.AutoApprovalReview{Status: "approved"}},
+				{ID: "app", Kind: "tool", McpApp: &domain.McpAppSurface{Summary: "完成"}},
+				{ID: "compact", Kind: "activity", Presentation: "compaction"},
+				{ID: "other", Kind: "activity", Presentation: "context"},
+				{ID: "final", Kind: "assistant", Phase: "final_answer", Text: "检查完毕"},
+				{ID: "notice", Kind: "system", SystemNotice: &domain.SystemNotice{Category: "model_rerouted"}},
+				{ID: "extra", Kind: "user", Status: "sent"},
+				{ID: "prior", Kind: "assistant", Text: "稍等"},
+				{ID: "result", Kind: "assistant", Text: "第二段回复"},
+			}}
+			for i := range d.Items {
+				d.Items[i].TurnID = "t"
+				d.Items[i].Final = true
+			}
+			rows := p.Project(d, opt)
+			if len(rows) != 6 || rows[0].ID != "input" || rows[1].Kind != ProcessHeader || rows[2].ID != "final" || rows[3].ID != "extra" || rows[4].Kind != ProcessHeader || rows[5].ID != "result" {
+				t.Fatalf("expected two segments, got %v", rows)
+			}
+			p.Toggle(rows[1].ID, opt.Now, true)
+			rows = p.Project(d, opt)
+			if len(rows) != 15 || rows[10].ID != "notice" || rows[11].ID != "final" || rows[12].ID != "extra" || d.Items[9].ID != "final" || d.Items[1].Phase != "" {
+				t.Fatal("expansion lost history or changed authoritative ordering", rows)
+			}
+		})
+	}
+}
+
+func TestProcessWaitsForAllAsyncAnswers(t *testing.T) {
+	d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}, Items: []domain.Item{
+		{ID: "q", Kind: "assistant", TurnID: "t", Questions: []domain.Question{{ID: "a"}, {ID: "b"}}, Final: true},
+		{ID: "r1", Kind: "user", TurnID: "t", ReplyTo: "a", Status: "sent"},
+		{ID: "r2", Kind: "user", TurnID: "t", ReplyTo: "b"},
+	}}
+	var state ProcessState
+	opt := ProcessOptions{Mode: app.ProcessFocus, Connected: true, Following: true, Reduced: true}
+	for _, status := range []string{"dispatching", "unknown", "failed", "sent"} {
+		d.Items[2].Status = status
+		rows := state.Project(d, opt)
+		if (rows[0].Kind == ProcessHeader) != (status == "sent") || len(rows) != 3 || rows[1].ID != "r1" || rows[2].ID != "r2" {
+			t.Fatalf("%s changed question or reply ownership: %v", status, rows)
+		}
+	}
+}

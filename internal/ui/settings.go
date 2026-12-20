@@ -744,6 +744,15 @@ func (s *Settings) conversation(t *n.Theme) {
 					return choices
 				})
 			})
+			s.row("会话显示方式", func() {
+				s.pickerDyn(t, "会话显示方式", func() string { s.rev.Get(); return p.ProcessMode.Label() }, func() []menuChoice {
+					var choices []menuChoice
+					for _, mode := range app.ProcessModes {
+						choices = append(choices, menuChoice{id: string(mode), name: mode.Label(), checked: p.ProcessMode == mode, choose: func() { p.ProcessMode = mode; s.changed() }})
+					}
+					return choices
+				})
+			})
 			s.row("自动展开最新工具调用", func() {
 				expandSig := n.NewSignal(!p.CollapseLatestTools)
 				n.Watch(func() bool {
@@ -1085,6 +1094,7 @@ func (s *Settings) search(t *n.Theme) {
 		{"appearance", "终端字号", "terminal ssh font size 字号 大小 终端"},
 		{"appearance", "减少动态效果", "motion animation reduce 动画 动效"},
 		{"conversation", "每次加载轮次", "history rounds page 历史 对话 轮次"},
+		{"conversation", "会话显示方式", "完整 折叠过程 专注 focus"},
 		{"conversation", "自动展开最新工具调用", "tool expand collapse 工具 调用 展开"},
 		{"shortcuts", "发送或加入队列", "send submit enter keybind shortcut 按键 消息输入"},
 		{"shortcuts", "换行", "newline shift enter keybind shortcut 按键 消息输入"},

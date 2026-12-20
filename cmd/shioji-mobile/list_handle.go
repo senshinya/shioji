@@ -21,6 +21,7 @@ type mobileTranscriptItem struct {
 // and its *ui.ScrollState so streaming, history, queue, find, and content motion
 // modules share one retained handle.
 type mobileTranscriptList struct {
+	process                conversationui.ProcessState
 	el                     *ui.ListElement[mobileTranscriptItem, string]
 	scroll                 *ui.ScrollState
 	followAnim             *ui.Animation

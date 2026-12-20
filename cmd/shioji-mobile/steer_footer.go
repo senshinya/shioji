@@ -154,9 +154,14 @@ func (s *steerFooterHandoff) project(scope replyHistoryScope, rows []mobileclien
 		tool, reasoning := s.runningTool, s.runningReasoning
 		s.runningTurn, s.after, s.runningDelegated = "", "", false
 		s.runningTool, s.runningReasoning = nil, nil
-		for _, row := range rows {
+		for i, row := range rows {
 			if row.Footer == turn && row.Receipt.AfterInput == after && row.Receipt.BeforeInput != "" && row.Receipt.BeforeInput != s.released &&
 				(!delegated || len(row.Receipt.Reply) != 0) {
+				// The option-to-bubble flight owns inline answers. Do not
+				// defer that row for a second, composer-style insertion.
+				if i+1 < len(rows) && rows[i+1].Footer == "" && items[rows[i+1].First].ReplyTo != "" {
+					continue
+				}
 				s.insertion, s.started = row.Receipt.BeforeInput, c.Now()
 				s.localInsertion = s.insertion == localInput
 				s.insertionTurn = turn
@@ -184,7 +189,7 @@ func (s *steerFooterHandoff) project(scope replyHistoryScope, rows []mobileclien
 				if item.ID == after {
 					break
 				}
-				if item.Kind == "user" && item.WorkID == "" && (!s.seen[item.ID] || item.ID == localInput) {
+				if item.Kind == "user" && item.WorkID == "" && item.ReplyTo == "" && (!s.seen[item.ID] || item.ID == localInput) {
 					if !delegated && item.ID != localInput && !slices.ContainsFunc(items[:row.First], func(prev domain.Item) bool {
 						return prev.Kind == "user" && prev.TurnID == turn && prev.WorkID == "" && s.seen[prev.ID]
 					}) {
@@ -224,7 +229,7 @@ func (s *steerFooterHandoff) project(scope replyHistoryScope, rows []mobileclien
 				for i, row := range slices.Backward(rows[:len(rows)-1]) {
 					if row.Footer == "" && items[row.First].TurnID == turn {
 						item := items[row.First]
-						if item.ID != localInput && item.Kind == "user" && item.Status == "dispatching" && !uncertain[strings.TrimPrefix(item.ID, "input:")] {
+						if item.ID != localInput && item.Kind == "user" && item.ReplyTo == "" && item.Status == "dispatching" && !uncertain[strings.TrimPrefix(item.ID, "input:")] {
 							s.runningTurn, s.after = turn, after
 							s.holdingDispatch = true
 							s.recordHeldRows(rows[i:len(rows)-1], items)

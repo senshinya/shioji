@@ -35,6 +35,7 @@ func (r *transcriptReveals) Peek() []n.ListReveal {
 // its *n.ScrollState so streaming, history, queue, find, and content motion
 // modules share one retained handle.
 type transcriptList struct {
+	process           conversationui.ProcessState
 	el                *n.ListElement[transcriptListItem, string]
 	scroll            *n.ScrollState
 	followAnim        *n.Animation

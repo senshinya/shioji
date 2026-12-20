@@ -491,7 +491,9 @@ func (v *View) historyMessageActions(t *n.Theme, item domain.Item, preview bool,
 			stamp, _ := stampFor(curItem())
 			return stamp
 		}, func(next, _ string) {
-			if stampPainted {
+			// Inline answer actions stay invisible until the receipt arrives.
+			// Apply the accepted time even if their clock hasn't painted yet.
+			if stampPainted || item.ReplyTo != "" {
 				shownStamp.Set(next)
 			}
 		})

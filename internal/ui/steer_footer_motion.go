@@ -16,8 +16,9 @@ type steerFooterHandoff struct {
 	input, turn                 string
 	started                     time.Time
 	toolGroup, reasoning, label string
+	processHeader               string
 	inline                      bool
-	direct                      bool // No reply summary to insert before the bubble.
+	direct                      bool // Glide to the footer without delaying the bubble.
 	keepProgress                bool
 	originY                     float32
 	originScrollY               float32
@@ -206,7 +207,13 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 	toolOwnsProgress := v.runningGroup != "" && v.activityTurn == progress.turn
 	reasoningOwnsProgress := v.runningReasoning != "" && v.activityTurn == progress.turn && v.indicatorState.PrevOwner.Kind == conversationui.IndicatorOwnerEmptyReasoning
 	delegatedProgress := toolOwnsProgress || reasoningOwnsProgress
-	if !delegatedProgress && v.historyRowBounds["turn-footer:"+progress.turn].H <= 0 {
+	origin := "turn-footer:" + progress.turn
+	var processHeader string
+	if list := v.lists[sid]; list != nil && list.process.Live == progress.turn {
+		processHeader = list.process.LiveHeader
+		origin = processHeader
+	}
+	if !delegatedProgress && v.historyRowBounds[origin].H <= 0 {
 		return items, nil
 	}
 	replied, hasInput := false, false
@@ -224,9 +231,12 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 		// The first authoritative input can arrive after the turn starts.
 		// Only animate an additional input or an explicit local steer.
 		localSteer := v.sent != nil && v.sent.steer && v.sent.input == item.ID
+		// An inline answer already has a surface flying into this row.
+		// Move the indicator directly with it, without holding the answer.
+		answer := item.ReplyTo != ""
 		if !arrivals.seen[item.ID] && (replied || delegatedProgress || hasInput || localSteer) {
 			pending := item.Status == "dispatching" && detail.Session.Status.Active() && !m.UncertainSubmissions[strings.TrimPrefix(item.ID, "input:")]
-			if acceptedReplyInput(item) || pending && !replied {
+			if acceptedReplyInput(item) || pending && (!replied || answer) {
 				if v.reduceMotion || v.stoppingTurn(progress.turn) {
 					return items, nil
 				}
@@ -251,10 +261,10 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 					started = time.Time{}
 				}
 				handoff := &steerFooterHandoff{
-					input: item.ID, turn: progress.turn, started: started, direct: !replied,
-					label: progress.shownToolCaption(), originScrollY: v.historyScrollY,
+					input: item.ID, turn: progress.turn, started: started, direct: !replied || answer,
+					label: progress.shownToolCaption(), originScrollY: v.historyScrollY, processHeader: processHeader,
 				}
-				originKey := "turn-footer:" + progress.turn
+				originKey := origin
 				if toolOwnsProgress {
 					handoff.toolGroup = v.runningGroup
 					handoff.inline = m.ToolDisclosure(v.runningGroup).Closed()
@@ -275,7 +285,7 @@ func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *do
 				arrivals.steerFooter = handoff
 				scheduleHandoff(handoff)
 				if handoff.direct {
-					if acceptedReplyInput(item) {
+					if !answer && acceptedReplyInput(item) {
 						beginRemote(item.ID)
 					}
 					return items, nil

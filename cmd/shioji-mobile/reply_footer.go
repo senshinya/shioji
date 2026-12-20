@@ -37,6 +37,8 @@ func (a *mobileApp) replyFooter(parent *mygo.Window, sid string, turn domain.Tur
 		// Imported replies can have content but no owning turn or terminal state.
 		status = "回复"
 	}
+	list := a.history[sid]
+	showElapsed := list == nil || !list.process.HasSummary(turn.ID)
 	elapsed := "—"
 	if turn.DurationMS != nil {
 		elapsed = strings.ReplaceAll(mobileElapsed(*turn.DurationMS), " ", "")
@@ -69,15 +71,22 @@ func (a *mobileApp) replyFooter(parent *mygo.Window, sid string, turn domain.Tur
 						mobileToolGlyph(toolCheckSymbol, status, font)
 					}
 					label(status, mobileToolTextSize, ink).Style(line).Key("status").PassThrough(true)
-					oneLine("·", mobileToolTextSize, mobilePalette.secondary).Style(line).Key("dot").AccessHidden(true).PassThrough(true)
+					if showElapsed {
+						oneLine("·", mobileToolTextSize, mobilePalette.secondary).Style(line).Key("dot").AccessHidden(true).PassThrough(true)
+					}
 				}
-				oneLine(elapsed, mobileToolTextSize, mobilePalette.secondary).Style(line).Key("elapsed").Style(s.NoShrink(true), s.FontFeatures("tnum")).
-					Label("用时 " + elapsed).PassThrough(true)
+				if showElapsed {
+					oneLine(elapsed, mobileToolTextSize, mobilePalette.secondary).Style(line).Key("elapsed").Style(s.NoShrink(true), s.FontFeatures("tnum")).
+						Label("用时 " + elapsed).PassThrough(true)
+				}
 			})
 			if previewTail {
 				return
 			}
 
+			if receipt.HasProcess && len(receipt.Reply) == 0 {
+				receipt.RestoreToolOutput(mobileclient.ConversationItems(a.model.Details[sid]), turn.ID)
+			}
 			copyText := strings.Join(receipt.Reply, "\n\n")
 			copyTitle := "复制回复"
 			quoteItem := receipt.ReplyItem

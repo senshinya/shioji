@@ -30,6 +30,7 @@ var mobileSettings = []mobileSetting{
 	{settingsAppearance, "motion", "减少动态效果"},
 	{settingsAppearance, "appearance-preview", "对话预览"},
 	{settingsAppearance, "history-rounds", "每次加载轮次"},
+	{settingsAppearance, "process-mode", "会话显示方式"},
 	{settingsAppearance, "tools", "自动展开最新工具调用"},
 	{settingsAppearance, "send", "发送或加入队列"},
 	{settingsAppearance, "newline", "换行"},

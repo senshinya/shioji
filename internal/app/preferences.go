@@ -22,6 +22,7 @@ const (
 
 // ClientPreferences are local presentation and input choices, never worker policy.
 type ClientPreferences struct {
+	ProcessMode             ProcessMode              `json:"processMode,omitempty"`
 	Appearance              string                   `json:"appearance"`
 	InterfaceFont           string                   `json:"interfaceFont"`
 	InterfaceZoom           float32                  `json:"interfaceZoom"`
@@ -298,6 +299,9 @@ func (s ComposerShortcuts) valid() bool {
 }
 
 func (p ClientPreferences) Normalized() ClientPreferences {
+	if !slices.Contains(ProcessModes[:], p.ProcessMode) {
+		p.ProcessMode = ProcessFull
+	}
 	if p.InterfaceZoom < .75 || p.InterfaceZoom > 1.5 || math.IsNaN(float64(p.InterfaceZoom)) {
 		p.InterfaceZoom = 1
 	}

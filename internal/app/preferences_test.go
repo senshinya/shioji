@@ -249,3 +249,26 @@ func TestMobileMaxConnectionsDefaultsToFiveAndPersists(t *testing.T) {
 	}
 }
 
+func TestProcessModeDefaultsAndExplicitChoices(t *testing.T) {
+	if got := NewModel().Preferences.ProcessMode; got != ProcessFull {
+		t.Fatalf("new model mode = %q", got)
+	}
+	for _, tc := range []struct {
+		data string
+		want ProcessMode
+	}{
+		{`{}`, ProcessFull},
+		{`{"processMode":"unknown"}`, ProcessFull},
+		{`{"processMode":"full"}`, ProcessFull},
+		{`{"processMode":"fold"}`, ProcessFold},
+		{`{"processMode":"focus"}`, ProcessFocus},
+	} {
+		var p ClientPreferences
+		if err := json.Unmarshal([]byte(tc.data), &p); err != nil {
+			t.Fatal(err)
+		}
+		if got := p.Normalized().ProcessMode; got != tc.want {
+			t.Errorf("%s normalized to %q, want %q", tc.data, got, tc.want)
+		}
+	}
+}

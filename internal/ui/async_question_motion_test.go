@@ -229,7 +229,23 @@ func TestRejectedAsyncAnswerReturnsToItsSelectedOption(t *testing.T) {
 	if !ok || restored.X != source.X || !tester.HasText("提交答案") || tester.HasText("正在提交答案") || m.Drafts["session:s"] != "保留会话草稿" {
 		t.Fatalf("rejection did not restore the original form: source=%+v restored=%+v texts=%v", source, restored, tester.Texts())
 	}
+	if v.submissionFailure() == nil {
+		t.Fatal("missing notification for the rejected answer")
+	}
 	if err := tester.Click("提交答案"); err != nil || len(m.Pending) != 1 {
 		t.Fatalf("the restored selection cannot be sent again: %v, %s", err, m.Error)
+	}
+	for operation := range m.Pending {
+		reply := domain.Item{ID: "input:" + operation, Kind: "user", Order: 4, ReplyTo: "q", Text: probeChoice, Status: "sent", Final: true}
+		if err := m.ApplyEvent(domain.Event{Type: "submission", Sequence: 2, SessionID: m.SessionID, Item: &reply,
+			Operation: &domain.Operation{ID: operation, State: domain.OperationConfirmed}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v.Sync()
+	tester.Frame()
+	tester.Advance(450 * time.Millisecond)
+	if v.submissionFailure() != nil || tester.HasText("答案未提交") || !tester.HasText("已回答") {
+		t.Fatalf("stale failure after retry: notice=%+v texts=%v", v.submissionFailure(), tester.Texts())
 	}
 }

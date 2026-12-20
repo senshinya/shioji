@@ -2919,6 +2919,17 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 		// computeSnap's Memo, which disposes its cleanups on every recomputation).
 		disclosureFrame := n.NewSignal(uint64(0))
 		var disclosureProjection *transcriptProjection
+		processLoop := n.OnFrame(func(f n.Frame) bool {
+			if !state.process.Advance(f.Now) {
+				v.bump(v.transcriptRev(curSID()))
+				return false
+			}
+			if state.el != nil {
+				state.el.Reveals(state.process.Reveal(state.reveals.Peek(), f.Now))
+			}
+			return true
+		})
+		processLoop.Stop()
 		motionLoop := n.OnFrame(func(f n.Frame) bool {
 			v.frameTime = f.Now
 			v.syncSendMotion()
@@ -2941,6 +2952,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 		computeSnap := func() transcriptSnapshot {
 			sid := curSID()
 			v.transcriptRev(sid).Get()
+			sig.appearanceSig.Get()
 			sig.findRev.Get()
 			disclosureProjection = nil
 			if v.waitingForSidebar(sid) {
@@ -2974,12 +2986,34 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			var heldSteer *domain.Item
 			v.syncToolStopMotion()
 			detail.Items, heldSteer = v.holdSteerMessage(detail)
+			mode := m.Preferences.ProcessMode
+			if v.historyExit != nil || v.finds[sid] != nil && v.finds[sid].mode != findClosed {
+				mode = app.ProcessFull
+			}
+			detail.Items = state.process.Project(detail, conversationui.ProcessOptions{
+				Answers: &v.asyncAnswers,
+				Mode: mode, Now: v.frameTime, Following: state.FollowingEnd(), Reduced: v.reduceMotion,
+				Reset: reopening || v.historyBaseline, Connected: v.currentPresentationConnected(),
+			})
 			var rows []transcriptRow
 			var turns map[string]domain.Turn
 			var projection *transcriptProjection
 			detail.Items, rows, turns, projection = v.buildTranscriptProjection(detail, reopening, heldSteer)
 			disclosureProjection = projection
-
+			if state.process.Animating() {
+				disclosureProjection = nil
+				state.process.Bind(len(rows)+1, func(i int) string {
+					if i == 0 {
+						return ""
+					}
+					return rows[i-1].key
+				}, func(i int) bool {
+					r := &rows[i-1]
+					return r.toolTitle || r.toolStatus || r.toolGap || r.toolParent != "" || state.process.InProcess(&r.item)
+				}, v.toolRevealBudget(state, n.Rect{}, false))
+				processLoop.Start()
+				state.ClearFollowAnimation()
+			}
 			var reveals []n.ListReveal
 			if !v.reduceMotion && projection != nil {
 				projection.appendReveals(v, state)
@@ -3037,10 +3071,19 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 					reveals = append(reveals, state.reveals.Peek()...)
 				}
 				for i, row := range rows {
-					reveals = v.asyncAnswers.ReserveRow(c, reveals, i+1, row.item)
+					item := row.item
+					if row.replyBefore != nil && i+1 < len(rows) && rows[i+1].item.ID == row.replyBefore.inputID {
+						// The answer and its preceding receipt take over the
+						// collapsing form's height on the same clock.
+						item = rows[i+1].item
+					}
+					reveals = v.asyncAnswers.ReserveRow(c, reveals, i+1, item)
 				}
 				slices.SortFunc(reveals, func(a, b n.ListReveal) int { return a.First - b.First })
 				state.SetReveals(reveals)
+			}
+			if state.process.Animating() && state.el != nil {
+				state.el.Reveals(state.process.Reveal(state.reveals.Peek(), v.frameTime))
 			}
 			if state.reveals != nil && len(state.reveals.Peek()) != 0 {
 				state.ClearFollowAnimation()
@@ -3203,6 +3246,11 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			}
 
 			entry := rows[row-1]
+			if entry.footer != "" && entry.replyBefore == nil && state.process.Live == entry.footer {
+				completion = conversationui.ReplyHandoff{}
+				n.Column().Style(style.Height(0))
+				return
+			}
 			if entry.toolGap {
 				if row >= 2 {
 					prev := rows[row-2]
@@ -3243,7 +3291,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			}
 			if item.Kind == "assistant" && row < len(rows) {
 				next := rows[row]
-				if next.footer != "" || next.restarting || next.preparing != "" || next.group != "" || next.item.Kind == "request" || next.item.Presentation == "compaction" || domain.ReasoningSummary(next.item) {
+				if next.footer != "" || next.item.Kind == conversationui.ProcessHeader || next.restarting || next.preparing != "" || next.group != "" || next.item.Kind == "request" || next.item.Presentation == "compaction" || domain.ReasoningSummary(next.item) {
 					bottom = v.bodyMetadataGap()
 				} else if !v.reduceMotion && next.opacity < 1 && !v.historySuffixRow(next) &&
 					row+1 < len(rows) && (rows[row+1].footer != "" || rows[row+1].restarting || rows[row+1].preparing != "") {
@@ -3369,7 +3417,15 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 
 			n.Column().Style(style.Width(style.Fill), style.Padding(0, 18, 0, 18), style.Align(style.Center)).Children(func() {
 				padAttr := style.Padding(closingStatusTop, 0, bottom, 0)
-				if bottomSig != nil {
+				if entry.liveProcess() {
+					padAttr = style.Dynamic(func() style.Attr {
+						current := snapMemo.Get()
+						if i := current.rowByKey[rk]; i > 0 && i < len(current.rows) && current.rows[i].footer == item.TurnID && current.rows[i].replyBefore == nil {
+							return style.Padding(0, 0, transcriptTurnGap, 0)
+						}
+						return style.Padding(0, 0, bottom, 0)
+					})
+				} else if bottomSig != nil {
 					bSig := bottomSig
 					padAttr = style.Dynamic(func() style.Attr {
 						return style.Padding(closingStatusTop, 0, bSig.Get(), 0)
@@ -3468,7 +3524,15 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				})
 				v.historySuffixPose(content, entry)
 				content.Children(func() {
-					if v.isLiveOrdinaryFooter(entry, turns) {
+					if item.Kind == conversationui.ProcessHeader {
+						v.processHeader(th, state, row, item, turns[item.TurnID].Status == domain.ExecutionCompleted, func() (domain.Turn, string) {
+							current := snapMemo.Get()
+							if i := current.rowByKey[rk]; i > 0 && i <= len(current.rows) {
+								return current.turns[item.TurnID], current.rows[i-1].item.Name
+							}
+							return turns[item.TurnID], item.Name
+						})
+					} else if v.isLiveOrdinaryFooter(entry, turns) {
 						if entry.restarting {
 							if motion := v.historyExit; motion != nil && motion.visualPhase.IsZero() {
 								motion.visualPhase = c.Now()
@@ -3604,6 +3668,11 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			})
 
 		state.attach(history)
+		n.Watch(state.FollowingEnd, func(atEnd, _ bool) {
+			if atEnd && state.process.Deferred() {
+				v.bump(v.transcriptRev(curSID()))
+			}
+		})
 		// The window-space toolbar belongs to this transcript, including in split view.
 		v.selectionQuoteOverlay(t)
 		n.OnCleanup(func() {
@@ -3983,15 +4052,17 @@ func (v *View) replyFooterSummaryReactive(t *n.Theme, turnFn func() domain.Turn,
 			Style(style.FontSize(11), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).
 			ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 	}
-	durField := n.Text(func() string {
-		if elapsed := turnFn().DurationMS; elapsed != nil {
-			seconds := *elapsed / 1000
-			return fmt.Sprintf("用时 %d分%d秒", seconds/60, seconds%60)
+	if !v.hasProcessSummary(initTurn.ID) {
+		durField := n.Text(func() string {
+			if elapsed := turnFn().DurationMS; elapsed != nil {
+				seconds := *elapsed / 1000
+				return fmt.Sprintf("用时 %d分%d秒", seconds/60, seconds%60)
+			}
+			return "用时 —"
+		}).Style(style.FontFeatures("tnum"), style.FontSize(11), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
+		if initTurn.Status != domain.ExecutionInterrupted {
+			durField.ContentTransition(n.ContentTransition{Numeric: true, Animation: motionAnimation(180 * time.Millisecond)})
 		}
-		return "用时 —"
-	}).Style(style.FontFeatures("tnum"), style.FontSize(11), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
-	if initTurn.Status != domain.ExecutionInterrupted {
-		durField.ContentTransition(n.ContentTransition{Numeric: true, Animation: motionAnimation(180 * time.Millisecond)})
 	}
 	v.turnUsageSummaryReactive(t, turnFn, initTurn.Status != domain.ExecutionInterrupted, true)
 }
@@ -4340,7 +4411,10 @@ const (
 
 func (v *View) replyBeforeInputFooter(t *n.Theme, turn domain.Turn, boundary *replyBoundary) {
 	frame := n.Column().Key("reply-footer").Label("回复信息").Style(style.Width(style.Fill), style.MinHeight(steerSummaryHeight), style.Overflow(style.Clip))
-	if h := v.steerFooterTransition(); h != nil && h.input == boundary.inputID {
+	if boundary.pending {
+		return
+	}
+	if h := v.steerFooterTransition(); h != nil && !h.direct && h.input == boundary.inputID {
 		u := v.bindSteerGlide(h)
 		if h.inline {
 			frame.Style(style.MinHeight(0), style.Height(func() style.Length { return style.Px(steerSummaryHeight * n.EaseOut(u.Get())) }))
@@ -4521,7 +4595,9 @@ func (v *View) replyFooterSummary(t *n.Theme, turn domain.Turn, boundary *replyB
 		seconds := *elapsed / 1000
 		duration = fmt.Sprintf("用时 %d分%d秒", seconds/60, seconds%60)
 	}
-	metricText(duration)
+	if !v.hasProcessSummary(turn.ID) {
+		metricText(duration)
+	}
 	if boundary == nil {
 		v.turnUsageSummary(t, turn, turn.Status != domain.ExecutionInterrupted, true)
 	}
@@ -4650,7 +4726,7 @@ func (v *View) sendMessage(steer bool) {
 		v.Sync()
 		return
 	}
-	v.dismissSubmissionFailure()
+	v.dismissSubmissionFailure("")
 	if method != "session.submit" {
 		v.submitActive(in, method, turn)
 		v.Sync()
@@ -4677,7 +4753,7 @@ func (v *View) retryComposerWarning(sid string, source n.Rect) {
 		v.Sync()
 		return
 	}
-	v.dismissSubmissionFailure()
+	v.dismissSubmissionFailure("")
 	v.submitNewTurn(in, source)
 	v.splitRoot().Sync()
 }

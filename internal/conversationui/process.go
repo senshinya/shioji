@@ -1,0 +1,550 @@
+package conversationui
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
+	"shioji/internal/domain"
+)
+
+// ProcessHeader exists only in the list projection. The owning turn, receipts,
+// clipboard, tool arguments and history cursors always come from the worker.
+const ProcessHeader = "process-header"
+const ProcessDuration = 180 * time.Millisecond
+
+type processBlock struct {
+	open, manual, ended, deferred, shown bool
+}
+
+type processTransition struct {
+	key                   string
+	start                 time.Time
+	from, to              float32
+	automatic, holdAnswer bool
+	first, end            int
+	height                float32
+	angle                 *n.Signal[float32]
+	receipt               string
+}
+
+// ProcessState belongs to one virtual list. No messages or native rows are
+// retained here. Only one range owns height animation at a time.
+type ProcessState struct {
+	mode          app.ProcessMode
+	blocks        map[string]processBlock
+	answered      map[string]bool
+	outstanding   map[string]bool
+	summaries     map[string]bool
+	motion        *processTransition
+	Live          string
+	LiveHeader    string
+	arrival       string
+	arrivedAt     time.Time
+	completion    ReplyHandoff
+	paintedHeader string
+	paintedWidth  float32
+}
+
+func (p *ProcessState) Animating() bool { return p.motion != nil }
+
+func (p *ProcessState) Deferred() bool {
+	for _, b := range p.blocks {
+		if b.deferred {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *ProcessState) HasSummary(turn string) bool {
+	return p.summaries[turn]
+}
+
+func (m *processTransition) sample(now time.Time) (float32, bool) {
+	u := float32(now.Sub(m.start)) / float32(ProcessDuration)
+	if u >= 1 {
+		return m.to, false
+	}
+	return m.from + (m.to-m.from)*n.EaseOut(max(0, u)), true
+}
+
+func (p *ProcessState) Toggle(key string, now time.Time, reduced bool) {
+	b, ok := p.blocks[key]
+	if !ok {
+		return
+	}
+	from, to := float32(0), float32(1)
+	if b.open {
+		from, to = 1, 0
+	}
+	if m := p.motion; m != nil && m.key == key {
+		from, _ = m.sample(now)
+	}
+	b.manual, b.open, b.deferred = true, !b.open, false
+	p.blocks[key] = b
+	p.motion = nil
+	if !reduced && from != to {
+		p.motion = &processTransition{key: key, start: now, from: from, to: to}
+	}
+}
+
+// Bind uses indices in the final virtual list, after nested tools and history
+// controls have taken their slots. Offscreen rows never need a measurement.
+func (p *ProcessState) Bind(total int, keyAt func(int) string, inBody func(int) bool, height float32) {
+	m := p.motion
+	if m == nil {
+		return
+	}
+	for i := total - 1; i >= 0; i-- {
+		if keyAt(i) != m.key {
+			continue
+		}
+		m.first = i + 1
+		m.end = m.first
+		for m.end < total && inBody(m.end) {
+			m.end++
+		}
+		m.height = max(1, height)
+		return
+	}
+	m.first, m.end = 0, 0
+}
+
+// Resolve overlapping child animations at their natural size. ListReveal
+// requires disjoint ranges. Never multiply two heights for the same body.
+func (p *ProcessState) Reveal(base []n.ListReveal, now time.Time) []n.ListReveal {
+	m := p.motion
+	if m == nil || m.first >= m.end {
+		return base
+	}
+	progress, _ := m.sample(now)
+	r := n.ListReveal{First: m.first, End: m.end, Progress: progress, MaxHeight: m.height, FromEnd: m.automatic}
+	out := make([]n.ListReveal, 0, len(base)+1)
+	for _, child := range base {
+		if child.End <= r.First || child.First >= r.End {
+			out = append(out, child)
+		}
+	}
+	pos := 0
+	for pos < len(out) && out[pos].First < r.First {
+		pos++
+	}
+	return slices.Insert(out, pos, r)
+}
+
+func (p *ProcessState) Advance(now time.Time) bool {
+	if p.motion == nil {
+		return false
+	}
+	progress, active := p.motion.sample(now)
+	if p.motion.angle != nil {
+		p.motion.angle.Set(90 * (progress - 1))
+	}
+	if active {
+		return true
+	}
+	p.motion = nil
+	return false
+}
+
+func acceptedInput(it *domain.Item) bool {
+	return it.Kind == "user" && it.WorkID == "" && (it.Status == "sent" || it.Status == "")
+}
+
+// A question can use the same phase as prose. Keep the card actionable until
+// every answer is accepted, including while an answer is flying to its bubble.
+func (p *ProcessState) InProcess(item *domain.Item) bool {
+	if item.WorkID != "" || item.TurnID == "" {
+		return false
+	}
+	switch item.Kind {
+	case "user", "command", ProcessHeader:
+		return false
+	case "request":
+		if item.AutoApprovalReview == nil {
+			return item.Status == string(domain.RequestAnswered) || item.Status == string(domain.RequestResolved) || item.Status == string(domain.RequestInvalidated)
+		}
+	}
+	if item.PlanProposal != nil {
+		return item.PlanProposal.Status != "" && item.PlanProposal.Status != "pending"
+	}
+	if len(item.Questions) > 0 {
+		for _, q := range item.Questions {
+			if !p.answered[q.ID] {
+				return false
+			}
+		}
+		return true
+	}
+	return !answerProse(item, item.TurnID)
+}
+
+func answerProse(item *domain.Item, turn string) bool {
+	if item.Kind != "assistant" || item.TurnID != turn || item.WorkID != "" || len(item.Questions) > 0 {
+		return false
+	}
+	if item.PlanProposal != nil || item.McpApp != nil || item.SystemNotice != nil || item.AutoApprovalReview != nil ||
+		item.DelegationReport != nil || item.DelegationGroup != nil || len(item.Agents) > 0 {
+		return false
+	}
+	return (item.Phase == "final_answer" || item.Phase == "") && !domain.HistorySpacer(*item)
+}
+
+// Keep late records with their own process. For older unphased transcripts,
+// only the last prose reply in a segment is the answer. Never reorder across
+// an outstanding interaction, user message or turn boundary.
+func (p *ProcessState) processOrder(items []domain.Item) []domain.Item {
+	var out []domain.Item
+	cursor := 0
+	for i := 0; i < len(items); {
+		if !answerProse(&items[i], items[i].TurnID) {
+			i++
+			continue
+		}
+		start, turn := i, items[i].TurnID
+		last, explicit := i, false
+		for i < len(items) && items[i].TurnID == turn {
+			if answerProse(&items[i], turn) {
+				last = i
+				explicit = explicit || items[i].Phase == "final_answer"
+			} else if !p.InProcess(&items[i]) {
+				break
+			}
+			i++
+		}
+		if i == start+1 {
+			continue
+		}
+		if out == nil {
+			out = make([]domain.Item, 0, len(items))
+		}
+		out = append(out, items[cursor:start]...)
+		for j := start; j < i; j++ {
+			item := items[j]
+			if answerProse(&item, turn) {
+				if item.Phase == "final_answer" || (!explicit && j == last) {
+					continue
+				}
+				item.Phase = "commentary"
+			}
+			out = append(out, item)
+		}
+		if explicit {
+			for j := start; j < i; j++ {
+				if items[j].Phase == "final_answer" && answerProse(&items[j], turn) {
+					out = append(out, items[j])
+				}
+			}
+		} else {
+			out = append(out, items[last])
+		}
+		cursor = i
+	}
+	if out == nil {
+		return items
+	}
+	return append(out, items[cursor:]...)
+}
+
+func processStats(items []domain.Item, live bool) string {
+	var commands, reads, edits, other, failed int
+	var last *domain.Item
+	for i := range items {
+		it := &items[i]
+		if it.Kind != "tool" || it.NonExecutionKind != "" {
+			continue
+		}
+		last = it
+		if it.Status == "failed" || it.ExitCode != nil && *it.ExitCode != 0 {
+			failed++
+		}
+		switch it.Presentation {
+		case "command", "":
+			commands++
+		case "file-read", "search", "list-files":
+			reads++
+		case "file-edit", "files":
+			edits++
+		default:
+			other++
+		}
+	}
+	if live && last != nil && !last.Final {
+		title, _ := ToolTitle(*last)
+		if title != "" {
+			return title
+		}
+	}
+	var parts []string
+	for i, count := range []int{commands, reads, edits, other, failed} {
+		if count > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", count, []string{"条命令", "次查阅", "次编辑", "次工具调用", "项未成功"}[i]))
+		}
+	}
+	return strings.Join(parts, "  ")
+}
+
+func processDuration(turn domain.Turn, start, end *time.Time, first, last bool) string {
+	var ms int64
+	switch {
+	case first && last && turn.DurationMS != nil:
+		ms = *turn.DurationMS
+	case start != nil && end != nil && !end.Before(*start):
+		ms = end.Sub(*start).Milliseconds()
+	default:
+		return "查看过程"
+	}
+	if ms < 0 {
+		return "查看过程"
+	}
+	if ms < 1000 {
+		return "用时不足 1 秒"
+	}
+	if ms < 60000 {
+		return fmt.Sprintf("用时 %d 秒", ms/1000)
+	}
+	return fmt.Sprintf("用时 %d 分 %d 秒", ms/60000, ms/1000%60)
+}
+
+type ProcessOptions struct {
+	Answers                              *AsyncAnswers
+	Mode                                 app.ProcessMode
+	Now                                  time.Time
+	Following, Reduced, Reset, Connected bool
+}
+
+// Project groups turn content around user messages, outstanding interactions
+// and final prose. Final marks item completion, not the assistant answer phase.
+func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []domain.Item {
+	items := d.Items
+	baseline := p.mode != opt.Mode || opt.Reset
+	if baseline {
+		*p = ProcessState{mode: opt.Mode}
+	}
+	if (opt.Mode != app.ProcessFold && opt.Mode != app.ProcessFocus) || len(d.Turns) == 0 {
+		p.blocks = nil
+		clear(p.summaries)
+		p.motion = nil
+		p.Live, p.LiveHeader = "", ""
+		return items
+	}
+	if opt.Reduced {
+		p.motion = nil
+	}
+	if m := p.motion; m != nil {
+		if _, active := m.sample(opt.Now); !active {
+			p.motion = nil
+		}
+	}
+	// Attach delayed journal receipts before finding spans, so that a
+	// decision cannot split the process or leave a second row after prose.
+	items = ProjectRequestReceipts(d.Session.ID, items, d.Requests)
+	clear(p.answered)
+	for i := range items {
+		item := &items[i]
+		if item.ReplyTo != "" && item.WorkID == "" && item.Kind == "user" && item.Status == "sent" && (opt.Answers == nil || !opt.Answers.InFlight(item.ID, opt.Now, opt.Reduced)) {
+			if p.answered == nil {
+				p.answered = make(map[string]bool)
+			}
+			p.answered[item.ReplyTo] = true
+		}
+	}
+	items = p.processOrder(items)
+	turns := make(map[string]domain.Turn, len(d.Turns))
+	for _, t := range d.Turns {
+		turns[t.ID] = t
+	}
+	clear(p.summaries)
+	prev := p.blocks
+	outstanding := p.outstanding
+	p.outstanding = nil
+	p.blocks = nil
+	p.Live, p.LiveHeader = "", ""
+	var projected []domain.Item
+	cursor := 0
+	var inputTurn string
+	var started *time.Time
+	var inserted bool
+	for i := 0; i < len(items); {
+		it := &items[i]
+		if acceptedInput(it) {
+			inserted = inputTurn == it.TurnID
+			inputTurn, started = it.TurnID, it.SentAt
+		}
+		if !p.InProcess(it) {
+			if it.WorkID == "" && (len(it.Questions) > 0 || it.Kind == "request" || it.PlanProposal != nil) {
+				if p.outstanding == nil {
+					p.outstanding = make(map[string]bool)
+				}
+				p.outstanding[it.ID] = true
+			}
+			i++
+			continue
+		}
+		turn, ok := turns[it.TurnID]
+		start := i
+		released := -1
+		toolsOnly, visible := true, false
+		for i < len(items) && items[i].TurnID == it.TurnID && p.InProcess(&items[i]) {
+			if outstanding[items[i].ID] {
+				released = i
+			}
+			if items[i].Kind != "plan" && items[i].Kind != "delegation_group" && !ProcessHistorySpacer(items[i]) {
+				visible = true
+				toolsOnly = toolsOnly && domain.ToolGroupMember(items[i])
+			}
+			i++
+		}
+		if !ok || !visible || it.ID == "" {
+			continue
+		}
+		last := i == len(items)
+		var next *domain.Item
+		if !last {
+			next = &items[i]
+		}
+		answer := next != nil && answerProse(next, it.TurnID)
+		// With no accepted input or phase the page may be a fragment of a
+		// larger turn. Leave its existing tool disclosure intact.
+		if opt.Mode != app.ProcessFocus && toolsOnly && inputTurn != it.TurnID && !answer {
+			continue
+		}
+		key := "process:" + it.ID
+		b, known := prev[key]
+
+		// An accepted steer also closes the preceding process segment.
+		steer := next != nil && acceptedInput(next) && next.TurnID == it.TurnID
+		if steer && next.ReplyTo != "" && opt.Answers != nil && opt.Answers.InFlight(next.ID, opt.Now, opt.Reduced) {
+			steer = false
+		}
+		closeSegment := answer || steer || turn.Status == domain.ExecutionCompleted && (last || next.TurnID != it.TurnID)
+		if !b.manual {
+			alreadyVisible := b.ended
+			b.open = opt.Mode != app.ProcessFocus && !closeSegment
+			if closeSegment && (known || released >= 0) && (!b.ended || b.deferred) && opt.Mode != app.ProcessFocus {
+				b.deferred = !opt.Following
+				b.open = b.deferred
+				if !b.open && !opt.Reduced && p.motion == nil {
+					p.motion = &processTransition{key: key, start: opt.Now, from: 1, automatic: true, holdAnswer: answer && !alreadyVisible}
+				}
+			}
+		}
+		// The existing focus summary stays mounted while the one visible
+		// interaction retires. Never remount the hidden process to close it.
+		if opt.Mode == app.ProcessFocus && !b.open && released >= 0 && !opt.Reduced && p.motion == nil {
+			p.motion = &processTransition{key: key, start: opt.Now, from: 1, receipt: items[released].ID}
+		}
+		if m := p.motion; m != nil && m.key == key && !b.open && answer && !b.ended && m.receipt == "" {
+			// The user may already be closing this body when the answer starts.
+			m.holdAnswer = true
+		}
+		b.ended = closeSegment
+		if p.blocks == nil {
+			p.blocks = map[string]processBlock{}
+		}
+		// A lone tool group already has a disclosure and a live indicator.
+		// Keep its mounted row stable until a real answer needs a summary.
+		if opt.Mode != app.ProcessFocus && !closeSegment && toolsOnly && !b.manual {
+			p.blocks[key] = b
+			continue
+		}
+		moving := p.motion != nil && p.motion.key == key
+		live := turn.Status.Active() && opt.Connected && turn.StopReason == "" && turn.Retry == nil && (last || answer && i == len(items)-1)
+		if live {
+			for _, r := range d.Requests {
+				if r.WorkID == "" && (r.TurnID == turn.ID || r.TurnID == "") && r.State.AwaitingResolution() {
+					live = false
+					break
+				}
+			}
+		}
+		title := "查看过程"
+		showProgress := live && !b.open && (!moving || answer || p.motion.receipt != "")
+		if live && !b.shown && !baseline && !opt.Reduced {
+			p.arrival, p.arrivedAt = key, opt.Now
+		}
+		b.shown = true
+		p.blocks[key] = b
+		if showProgress {
+			p.Live, p.LiveHeader = turn.ID, key
+			title = "进行中"
+		} else if b.open {
+			title = "收起过程"
+		}
+		// A steer can follow the answer itself. Time the segment up to the
+		// accepted message, never up to a pending or unrelated input.
+		after := i
+		if answer {
+			after++
+			for after < len(items) && items[after].Phase == "final_answer" && answerProse(&items[after], turn.ID) {
+				after++
+			}
+		}
+		boundary := after < len(items) && items[after].TurnID == turn.ID && acceptedInput(&items[after])
+		if boundary || !turn.Status.Active() && (after == len(items) || items[after].TurnID != turn.ID) {
+			from, to := turn.StartedAt, turn.CompletedAt
+			segment := inputTurn == turn.ID && inserted
+			if inputTurn == turn.ID && (segment || from == nil) {
+				from = started
+			}
+			if boundary {
+				to = items[after].SentAt
+			}
+			title = processDuration(turn, from, to, !segment, !boundary)
+			if title != "查看过程" {
+				if p.summaries == nil {
+					p.summaries = make(map[string]bool)
+				}
+				p.summaries[turn.ID] = true
+			} else if b.open {
+				title = "收起过程"
+			}
+		}
+		header := domain.Item{Kind: ProcessHeader, ID: key, TurnID: turn.ID, Order: it.Order, Text: title, Final: true, Status: "closed"}
+		if b.open {
+			header.Status = "open"
+		} else if showProgress {
+			header.Status = "live"
+		}
+		if opt.Mode == app.ProcessFocus {
+			header.Name = processStats(items[start:i], live)
+			if !live && last && (turn.Status == domain.ExecutionInterrupted || turn.Status == domain.ExecutionFailed || turn.Status.NeedsRecovery() || !opt.Connected) && items[i-1].Kind == "tool" {
+				if name, _ := ToolTitle(items[i-1]); name != "" {
+					header.Name = name
+				}
+			}
+		}
+		projected = append(projected, items[cursor:start]...)
+		projected = append(projected, header)
+		if moving && p.motion.receipt != "" {
+			for j := start; j < i; j++ {
+				if items[j].ID == p.motion.receipt {
+					projected = append(projected, items[j])
+					break
+				}
+			}
+		} else if b.open || moving {
+			projected = append(projected, items[start:i]...)
+		}
+		cursor = i
+		if moving && p.motion.holdAnswer && answer {
+			// The worker can keep streaming while we close. Release the current
+			// authoritative answer on the first frame after the range retires.
+			cursor = after
+			i = cursor
+		}
+	}
+	if m := p.motion; m != nil {
+		if _, ok := p.blocks[m.key]; !ok {
+			p.motion = nil
+		}
+	}
+	if projected == nil {
+		return items
+	}
+	return append(projected, items[cursor:]...)
+}

@@ -702,6 +702,17 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		initTimeline = a.toolTimeline(session)
 	}
 	timelineTick := initTimeline.ensureTick()
+	var processBase []ui.ListReveal
+	processLoop := ui.OnFrame(func(f ui.Frame) bool {
+		if !state.process.Advance(f.Now) {
+			processBase = nil
+			a.bump(a.transcriptRev(sid))
+			return false
+		}
+		state.SetReveals(state.process.Reveal(processBase, f.Now))
+		return true
+	})
+	processLoop.Stop()
 	rowBounds := make(map[any]ui.Rect, 16)
 	var frameSeq uint64
 	var completion conversationui.ReplyHandoff
@@ -861,7 +872,16 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		if interactive && preview == nil {
 			detail.Items, answerMotion = a.asyncAnswers.Project(c, a.model, detail)
 		}
-		projection := a.transcriptProjection(session, detail, compaction, timeline, !newer, interactive || preview != nil,
+		processMode := a.model.Preferences.ProcessMode
+		if historyVisual != nil || find != nil || preview != nil {
+			processMode = app.ProcessFull
+		}
+		projectedDetail := detail
+		projectedDetail.Items = state.process.Project(detail, conversationui.ProcessOptions{
+			Answers: &a.asyncAnswers,
+			Mode: processMode, Now: c.Now(), Following: state.FollowingEnd(), Reduced: reduceMotion, Reset: reopening, Connected: presentConnected,
+		})
+		projection := a.transcriptProjection(session, projectedDetail, compaction, timeline, !newer, interactive || preview != nil,
 			!a.preview && preview == nil && historyVisual == nil && !stop.pending() && compaction.action(session) == nil, presentConnected)
 		items, transcript, groups := projection.items, projection.rows, projection.groups
 		liveCompaction := projection.liveCompaction
@@ -1004,7 +1024,11 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		for _, turn := range slices.Backward(detail.Turns) {
 			if turn.Status.Active() {
 				workTurn = turn
-				workCaption, workStart, workLive = a.liveTurnStatus(sid, turn, detail.Requests, items, presentConnected)
+				activityItems := items
+				if state.process.Live == turn.ID {
+					activityItems = detail.Items
+				}
+				workCaption, workStart, workLive = a.liveTurnStatus(sid, turn, detail.Requests, activityItems, presentConnected)
 				if workLive {
 					if empty, ok := liveEmptyReasoningItem(detail.Items, turn.ID); ok {
 						hiddenLiveReasoning, hasHiddenLiveReasoning = empty, true
@@ -1021,6 +1045,16 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			groupOpen[group.Key] = group.Open
 		}
 		localSteer := localSteerInput != "" || submission != nil && submission.operation != "" && draft.sendScroll.steer && !draft.sendScroll.queued
+		summaryLive := workTurn.ID != "" && state.process.Live == workTurn.ID
+		if summaryLive {
+			// The retiring group is still mounted for the height transition.
+			for first, group := range groups {
+				if group.Live {
+					group.Live = false
+					groups[first] = group
+				}
+			}
+		}
 		if workLive && workTurn.ID != "" && (submissionCaption == "" || localSteer) {
 			for first, group := range groups {
 				if group.Live && items[first].TurnID == workTurn.ID {
@@ -1081,7 +1115,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		}
 		standaloneLiveCompaction := liveCompaction != "" && !compactionGrouped
 		var liveReasoning string
-		if workLive && !standaloneLiveCompaction && !toolsShowProgress && workTurn.ID != "" && (submissionCaption == "" || localSteer) {
+		if workLive && !summaryLive && !standaloneLiveCompaction && !toolsShowProgress && workTurn.ID != "" && (submissionCaption == "" || localSteer) {
 			lastIdx := len(transcript) - 1
 			if lastIdx >= 0 && transcript[lastIdx].Footer == workTurn.ID && transcript[lastIdx].Receipt.BeforeInput == "" {
 				lastIdx--
@@ -1140,7 +1174,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			break
 		}
 		lastIsAssistant := lastItem.Kind == "assistant" && lastItem.TurnID == workTurn.ID
-		timeline.syncProgressHandoff(prevRunningGroup, prevRunningTurn, workTurn.ID, prevOwner, groups, toolsShowProgress, liveReasoning, lastIsAssistant, canAnimate && !stop.pending())
+		timeline.syncProgressHandoff(prevRunningGroup, prevRunningTurn, workTurn.ID, prevOwner, groups, toolsShowProgress, liveReasoning, lastIsAssistant, canAnimate && !stop.pending() && !summaryLive)
 		captionOwner := ""
 		if toolsShowProgress && liveToolGroupKey != "" {
 			captionOwner = "group:" + liveToolGroupKey
@@ -1448,6 +1482,11 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			for i, row := range transcript {
 				if row.Footer == "" {
 					reveals = a.asyncAnswers.ReserveRow(c, reveals, baseToDisplay[i]+offset, items[row.First])
+				} else if row.Receipt.BeforeInput != "" && i+1 < len(transcript) && transcript[i+1].Footer == "" {
+					item := items[transcript[i+1].First]
+					if item.ID == row.Receipt.BeforeInput {
+						reveals = a.asyncAnswers.ReserveRow(c, reveals, baseToDisplay[i]+offset, item)
+					}
 				}
 			}
 		}
@@ -1765,6 +1804,25 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			followAnim = nil
 		}
 		slices.SortFunc(reveals, func(a, b ui.ListReveal) int { return a.First - b.First })
+		if state.process.Animating() {
+			state.process.Bind(offset+len(displayRows), func(i int) string {
+				if i < offset {
+					return ""
+				}
+				r := displayRows[i-offset].row
+				if r.Footer != "" || r.First >= len(items) {
+					return ""
+				}
+				return items[r.First].ID
+			}, func(i int) bool {
+				d := displayRows[i-offset]
+				return d.kind != mobileRowNormal || d.row.Footer == "" && d.row.First < len(items) && state.process.InProcess(&items[d.row.First])
+			}, mobileToolRevealBudget(state, dock, ui.Rect{}, false, 0))
+			processBase = reveals
+			reveals = state.process.Reveal(processBase, c.Now())
+			processLoop.Start()
+			followAnim = nil
+		}
 		state.SetReveals(reveals)
 		state.SetFollowAnimation(followAnim)
 		if jump := a.forkMotionTarget; jump.session != "" && jump.turn != "" && jump.session == sid && jump.thread == session.ThreadID {
@@ -1863,6 +1921,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 					}
 				} else if entry.Footer != "" {
 					turn := turns[entry.Footer]
+					mWriteBool(rh, entry.Receipt.PendingAnswer)
+					mWriteBool(rh, state.process.Live == entry.Footer)
+					mWriteBool(rh, state.process.HasSummary(entry.Footer))
 					mWriteBool(rh, d.baseIndex == progressRow)
 					mWriteBool(rh, presentConnected)
 					mWriteBool(rh, !presentConnected && submissionCaption == "")
@@ -1916,7 +1977,13 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 					} else if !isReasoningWithBody && !streamedBody {
 						mWriteStr(rh, it.Status)
 					}
-					mWriteStr(rh, it.Name)
+					if it.Kind == conversationui.ProcessHeader {
+						if it.Status == "live" {
+							mWriteBool(rh, workLive)
+						}
+					} else {
+						mWriteStr(rh, it.Name)
+					}
 					mWriteStr(rh, it.Presentation)
 					if !isReasoningWithBody && !streamedBody {
 						mWriteBool(rh, it.Final)
@@ -2337,6 +2404,11 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 							})
 							return
 						}
+						if entry.Footer != "" && entry.Receipt.BeforeInput == "" && state.process.Live == entry.Footer && workCaption != waitingForRequest {
+							completion = conversationui.ReplyHandoff{}
+							ui.Column().Key(rowKeyAt(index)).Style(style.Height(0))
+							return
+						}
 						if entry.Footer != "" {
 							rowKey := rowKeyAt(index)
 							if baseIdx == foldedHandoffFooter {
@@ -2414,6 +2486,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 								}
 							}
 							footer := mobileContent(contentMaxWidth).Key(footerKey).Style(style.Padding(top, pageInset, bottom), fadeStyle)
+							if receipt.PendingAnswer {
+								footer.Style(style.Invisible(true)).IgnoreInput(true).AccessHidden(true)
+							}
 							if previewTail {
 								preview.fitTail(footer)
 							}
@@ -2555,6 +2630,21 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 							bottom = transcriptTurnGap - transcriptItemGap/2
 						}
 						content := mobileContent(contentMaxWidth).Key(rowKey).Style(style.Padding(transcriptItemGap/2, pageInset, bottom))
+						if item.Kind == conversationui.ProcessHeader {
+							content.Children(func() {
+								a.processHeader(sid, state, index, item, snap.turns[item.TurnID].Status == domain.ExecutionCompleted, liveSweepStart, footerStatusMemo.Get, func() string {
+									current := snapMemo.Get()
+									if pos, ok := current.rowIndex[rk]; ok && pos >= current.offset && pos-current.offset < len(current.displayRows) {
+										idx := current.displayRows[pos-current.offset].row.First
+										if idx >= 0 && idx < len(current.items) && current.items[idx].ID == item.ID {
+											return current.items[idx].Name
+										}
+									}
+									return item.Name
+								})
+							})
+							return
+						}
 						if item.Presentation == "compaction" || domain.ReasoningSummary(item) {
 							boundKey := any(item.ID)
 							if item.Presentation == "compaction" {

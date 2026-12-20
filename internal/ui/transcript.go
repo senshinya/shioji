@@ -34,6 +34,10 @@ type transcriptRow struct {
 	toolResult    string
 }
 
+func (r *transcriptRow) liveProcess() bool {
+	return r.item.Kind == conversationui.ProcessHeader && r.item.Status == "live"
+}
+
 func tailToolGroup(rows []transcriptRow, turnID string) string {
 	if len(rows) == 0 || rows[len(rows)-1].item.TurnID != turnID {
 		return ""
@@ -47,6 +51,7 @@ func tailToolGroup(rows []transcriptRow, turnID string) string {
 
 type replyBoundary struct {
 	inputID    string
+	pending    bool
 	after      string
 	start, end *time.Time
 }
@@ -295,7 +300,15 @@ func withTurnFooters(rows []transcriptRow, turns map[string]domain.Turn) []trans
 		if !seen {
 			tail.start = turn.StartedAt
 		}
-		if acceptedReplyInput(item) {
+		if item.Kind == "user" && item.ReplyTo != "" && item.Status == "dispatching" && tail.replied {
+			// Reserve the receipt's layout without treating a pending answer
+			// as an accepted input or restarting the elapsed clock.
+			if boundaries == nil {
+				boundaries = make(map[int]*replyBoundary)
+			}
+			boundaries[tail.index] = &replyBoundary{inputID: item.ID, after: tail.after, pending: true}
+			tail.after = item.ID
+		} else if acceptedReplyInput(item) {
 			if tail.replied {
 				if boundaries == nil {
 					boundaries = make(map[int]*replyBoundary)
@@ -307,7 +320,7 @@ func withTurnFooters(rows []transcriptRow, turns map[string]domain.Turn) []trans
 				tail.start = item.SentAt
 			}
 			tail.replied, tail.input = false, true
-		} else if item.Kind == "assistant" && item.WorkID == "" && !domain.HistorySpacer(item) {
+		} else if item.Kind == conversationui.ProcessHeader || item.Kind == "assistant" && item.WorkID == "" && !domain.HistorySpacer(item) {
 			tail.replied = true
 		}
 		tail.index = i
@@ -433,7 +446,16 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 	arrivals := v.toolArrivals
 	commands := arrivals.commands[:0]
 	commandsChanged := false
+	spacer := domain.HistorySpacer
+	var processTurn string
 	for _, item := range items {
+		// Process projection already removed receipts attached to requests.
+		// A receipt left on this page needs its own row until its anchor loads.
+		if item.Kind == conversationui.ProcessHeader {
+			processTurn = item.TurnID
+		} else if item.Kind == "request_result" && processTurn != "" && item.TurnID == processTurn {
+			spacer = conversationui.ProcessHistorySpacer
+		}
 		receipts.recordResult(item)
 		if commandItem(item) {
 			if len(commands) >= len(arrivals.commands) || arrivals.commands[len(commands)] != item.ID {
@@ -536,7 +558,7 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 	nextContent := arrivals.nextContent[:len(items)+1]
 	nextContent[len(items)] = len(items)
 	latestTool := -1
-	spans := app.ToolSpans(items, v.Model.Details[v.Model.SessionID].History, domain.HistorySpacer)
+	spans := app.ToolSpans(items, v.Model.Details[v.Model.SessionID].History, spacer)
 	if cap(arrivals.inToolSpan) < len(items) {
 		arrivals.inToolSpan = make([]bool, len(items))
 	}
@@ -550,10 +572,10 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 	for i := len(items) - 1; i >= 0; i-- {
 		item := items[i]
 		nextContent[i] = nextContent[i+1]
-		if !inToolSpan[i] && !domain.HistorySpacer(item) {
+		if !inToolSpan[i] && !spacer(item) {
 			nextContent[i] = i
 		}
-		if latestTool < 0 && inToolSpan[i] && !domain.HistorySpacer(item) {
+		if latestTool < 0 && inToolSpan[i] && !spacer(item) {
 			latestTool = i
 		}
 	}
@@ -675,7 +697,7 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 	for i := 0; i < len(items); {
 		item := items[i]
 		// A reply summary replaces the empty thinking slot in place.
-		if h := arrivals.steerFooter; h != nil && !h.direct && h.reasoning == item.ID && domain.HistorySpacer(item) {
+		if h := arrivals.steerFooter; h != nil && !h.direct && h.reasoning == item.ID && spacer(item) {
 			i++
 			continue
 		}
@@ -685,7 +707,7 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 		liveEmptyReasoning := liveReasoningID != "" && item.ID == liveReasoningID && !inToolSpan[i] &&
 			domain.ReasoningSummary(item) && !item.Final && item.WorkID == "" && item.TurnID == activeTurn &&
 			nextContent[i+1] == len(items) && latestTool < i && tailToolGroup(rows, activeTurn) == ""
-		if domain.HistorySpacer(item) && !liveEmptyReasoning && !outgoingReasoning {
+		if spacer(item) && !liveEmptyReasoning && !outgoingReasoning {
 			if len(rows) > 0 {
 				rows[len(rows)-1].end = i
 			}
@@ -695,9 +717,6 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 		span, grouped := spans[i]
 		if !grouped {
 			progress := float32(1)
-			if item.Kind == "user" {
-				seen[item.ID] = true
-			}
 			if prevID := absorbed[item.ID]; prevID != "" && arrivals.seen != nil && arrivals.seen[prevID] && !arrivals.seen[item.ID] {
 				arrivals.seen[item.ID] = true
 				if arrivals.reportKeys == nil {
@@ -741,7 +760,11 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 				} else {
 					seen[item.ID] = true
 				}
-			} else if item.Kind != "user" && item.Kind != "request" && item.Kind != "request_result" {
+			} else if item.Kind == "user" || item.Kind == conversationui.ProcessHeader {
+				// The header takes over an existing indicator. Only the
+				// process body should animate its height and opacity.
+				seen[item.ID] = true
+			} else if item.Kind != "request" && item.Kind != "request_result" {
 				progress = arrival(item.ID)
 			}
 			if domain.ReasoningSummary(item) {
@@ -902,7 +925,7 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 				origin, foundOrigin = arrivals.standalone[item.ID]
 			}
 			if !foundOrigin {
-				for k := i - 1; k >= 0 && items[k].TurnID == item.TurnID && domain.HistorySpacer(items[k]); k-- {
+				for k := i - 1; k >= 0 && items[k].TurnID == item.TurnID && spacer(items[k]); k-- {
 					if domain.ReasoningSummary(items[k]) {
 						if prev, ok := arrivals.standalone[items[k].ID]; ok {
 							origin, foundOrigin = prev, true
@@ -1019,7 +1042,7 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 					if !origin.wasOpen && willOpen {
 						v.toolMotions[key] = &toolDisclosureMotion{from: 0, to: 1, start: morphStart, duration: morphDur}
 						for _, call := range items[i:end] {
-							if !domain.HistorySpacer(call) {
+							if !spacer(call) {
 								arrivals.seen[call.ID] = true
 								delete(arrivals.motions, call.ID)
 							}
@@ -1027,7 +1050,7 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 					} else if origin.wasOpen && !willOpen {
 						v.toolMotions[key] = &toolDisclosureMotion{from: 1, to: 0, start: morphStart, duration: morphDur, ease: morphEase}
 						for _, call := range items[i:end] {
-							if !domain.HistorySpacer(call) {
+							if !spacer(call) {
 								arrivals.seen[call.ID] = true
 								delete(arrivals.motions, call.ID)
 							}
@@ -1072,7 +1095,7 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 		freshGroup := arrivals.seen != nil && !arrivals.seen[key] && !baseline && !collapseHistory && !v.reduceMotion
 		heading := transcriptRow{key: key, item: item, end: end - 1, group: key, count: count, toolTitle: true, opacity: arrival(key)}
 		for _, call := range items[i:end] {
-			if domain.HistorySpacer(call) {
+			if spacer(call) {
 				continue
 			}
 			if !show {
@@ -1098,7 +1121,7 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 			disambiguated = v.disambiguateToolTitles(key, items[i:end])
 		}
 		for j := i; show && j < end; j++ {
-			if domain.HistorySpacer(items[j]) || (liveTail && liveCompactionID != "" && items[j].ID == liveCompactionID) {
+			if spacer(items[j]) || (liveTail && liveCompactionID != "" && items[j].ID == liveCompactionID) {
 				if !rows[len(rows)-1].toolTitle {
 					rows[len(rows)-1].end = j
 				}
@@ -1355,7 +1378,8 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 		lastLive.started = elapsed
 		lastLive.phase = titleShimmerAt
 	}
-	hasExternalExit := steerH != nil || stoppingExtent > 0
+	list := v.lists[v.Model.SessionID]
+	hasExternalExit := steerH != nil || stoppingExtent > 0 || list != nil && list.process.Live != ""
 	liveTarget := float32(0)
 	if liveFolded {
 		liveTarget = 1

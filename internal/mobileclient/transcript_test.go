@@ -565,4 +565,37 @@ func TestWorkTranscriptRowsAndGroupsMatchSessionToolGrouping(t *testing.T) {
 	}
 }
 
+func TestProcessToolOnlyReceipts(t *testing.T) {
+	items := []domain.Item{
+		{ID: "user", Kind: "user", TurnID: "t", Status: "sent"},
+		{ID: "x", Kind: "tool", TurnID: "t", Text: "first"},
+		{ID: "steer", Kind: "user", TurnID: "t", Status: "sent"},
+		{ID: "other", Kind: "tool", TurnID: "u", Text: "unrelated"},
+		{ID: "y", Kind: "tool", TurnID: "t", Text: "second"},
+	}
+	for _, tc := range []struct{ before, id, text string }{{"steer", "x", "first"}, {"", "y", "second"}} {
+		r := ReplyReceipt{HasProcess: true, BeforeInput: tc.before}
+		r.RestoreToolOutput(items, "t")
+		if r.ToolItem != tc.id || len(r.ToolOutput) != 1 || r.ToolOutput[0] != tc.text {
+			t.Fatalf("wrong tools: %+v", r)
+		}
+	}
+}
 
+func TestInlineAnswerReservesReceiptUntilConfirmation(t *testing.T) {
+	turn := domain.Turn{ID: "turn", Status: domain.ExecutionRunning}
+	items := []domain.Item{
+		{ID: "ask", Kind: "assistant", TurnID: turn.ID, Text: "选择范围", Questions: []domain.Question{{ID: "q"}}},
+		{ID: "answer", Kind: "user", TurnID: turn.ID, ReplyTo: "q", Status: "dispatching", Text: "只保留错误"},
+	}
+	project := func() []TranscriptRow { return TranscriptRows(items, []domain.Turn{turn}, true, nil) }
+	pending := project()
+	if len(pending) != 4 || !pending[1].Receipt.PendingAnswer || pending[1].Receipt.BeforeInput != "answer" || pending[2].First != 1 || pending[3].Receipt.AfterInput != "" || pending[3].Footer != turn.ID {
+		t.Fatalf("pending answer changed the live segment or did not reserve the receipt: %+v", pending)
+	}
+	items[1].Status = "sent"
+	confirmed := project()
+	if len(confirmed) != len(pending) || confirmed[1].Receipt.PendingAnswer || confirmed[1].Receipt.BeforeInput != "answer" || confirmed[2].First != 1 || confirmed[3].Receipt.AfterInput != "answer" {
+		t.Fatalf("confirmation moved the answer or lost its receipt: %+v", confirmed)
+	}
+}

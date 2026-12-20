@@ -234,6 +234,11 @@ func (a *mobileApp) drawInputSettingsBody(host *mygo.Window, target *string, sho
 			})
 		}
 	}).Key("history-rounds"))
+	revealSetting(target, "process-mode", formChoice("会话显示方式", prefs.ProcessMode.Label(), func(menu *ui.Menu) {
+		for _, mode := range app.ProcessModes {
+			menuChoice(menu, mode.Label(), prefs.ProcessMode == mode, func() { prefs.ProcessMode = mode; _ = a.savePreferences(); a.refresh() })
+		}
+	}).Key("process-mode"))
 	showToolsSig := ui.NewSignal(!prefs.CollapseLatestTools)
 	revealSetting(target, "tools", mobileToggle("自动展开最新工具调用", showToolsSig, func() {
 		prefs.CollapseLatestTools = !showToolsSig.Peek()

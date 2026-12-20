@@ -485,14 +485,16 @@ func (m *Model) ApplyOperation(op domain.Operation) {
 		}
 		if op.State == domain.OperationRejected || m.UncertainSubmissions[op.ID] {
 			title := "消息未发送"
+			var questionID string
 			if op.State == domain.OperationAbandoned {
 				title = "发送结果仍无法确认"
 			} else if in.QuestionReply != nil {
 				title = "答案未提交"
+				questionID = in.QuestionReply.QuestionID
 			} else if op.SessionID != "" {
 				title = "消息未送达 Agent"
 			}
-			m.ReportFeedback(Feedback{ID: op.ID, ConnectionID: m.PendingDevices[op.ID], WorkspaceID: in.WorkspaceID, SessionID: in.SessionID, Kind: FeedbackSubmissionFailed, Title: title, Details: op.Error})
+			m.ReportFeedback(Feedback{ID: op.ID, ConnectionID: m.PendingDevices[op.ID], WorkspaceID: in.WorkspaceID, SessionID: in.SessionID, Kind: FeedbackSubmissionFailed, QuestionID: questionID, Title: title, Details: op.Error})
 		}
 		m.settleSubmission(op.ID)
 		m.Error = op.Error

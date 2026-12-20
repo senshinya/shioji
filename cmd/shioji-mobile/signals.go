@@ -29,6 +29,7 @@ type mobileAppearanceSnap struct {
 	ReplySize           int
 	InterfaceZoom       float32
 	ReduceMotion        bool
+	ProcessMode         app.ProcessMode
 	CollapseLatestTools bool
 }
 
@@ -474,6 +475,7 @@ func (a *mobileApp) appearanceSnapshot() mobileAppearanceSnap {
 		snap.InterfaceZoom = p.InterfaceZoom
 	}
 	snap.ReduceMotion = p.ReduceMotion
+	snap.ProcessMode = p.ProcessMode
 	snap.CollapseLatestTools = p.CollapseLatestTools
 	return snap
 }
@@ -1195,6 +1197,7 @@ func (a *mobileApp) hashMobileSettings() uint64 {
 	mWriteInt(h, p.ReplySize)
 	mWriteFloat32(h, p.InterfaceZoom)
 	mWriteBool(h, p.ReduceMotion)
+	mWriteStr(h, string(p.ProcessMode))
 	mWriteBool(h, p.CollapseLatestTools)
 	mWriteInt(h, p.HistoryPageRounds)
 	mWriteInt(h, a.connectionLimit())
