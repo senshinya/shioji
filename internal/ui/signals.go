@@ -431,6 +431,7 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 	if list := v.lists[sid]; list != nil && entry.footer != "" {
 		if list.process.Live == entry.footer {
 			writeStr(h, "process-live")
+			writeBool(h, list.process.LiveAnswer)
 		}
 		if list.process.HasSummary(entry.footer) {
 			writeStr(h, "process-summary")

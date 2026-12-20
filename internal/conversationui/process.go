@@ -18,17 +18,25 @@ const ProcessDuration = 180 * time.Millisecond
 
 type processBlock struct {
 	open, manual, ended, deferred, shown bool
+	arrivedAt                            time.Time
+	summary                              *processSummary
+}
+
+type processExit struct {
+	turn    string
+	summary *processSummary
+	start   time.Time
 }
 
 type processTransition struct {
-	key                   string
-	start                 time.Time
-	from, to              float32
-	automatic, holdAnswer bool
-	first, end            int
-	height                float32
-	angle                 *n.Signal[float32]
-	receipt               string
+	key                 string
+	start               time.Time
+	from, to            float32
+	fromEnd, holdAnswer bool
+	first, end          int
+	height              float32
+	angle               *n.Signal[float32]
+	receipt             string
 }
 
 // ProcessState belongs to one virtual list. No messages or native rows are
@@ -42,8 +50,8 @@ type ProcessState struct {
 	motion        *processTransition
 	Live          string
 	LiveHeader    string
-	arrival       string
-	arrivedAt     time.Time
+	LiveAnswer    bool
+	exit          *processExit
 	completion    ReplyHandoff
 	paintedHeader string
 	paintedWidth  float32
@@ -72,7 +80,7 @@ func (m *processTransition) sample(now time.Time) (float32, bool) {
 	return m.from + (m.to-m.from)*n.EaseOut(max(0, u)), true
 }
 
-func (p *ProcessState) Toggle(key string, now time.Time, reduced bool) {
+func (p *ProcessState) Toggle(key string, now time.Time, reduced, fromEnd bool) {
 	b, ok := p.blocks[key]
 	if !ok {
 		return
@@ -88,7 +96,7 @@ func (p *ProcessState) Toggle(key string, now time.Time, reduced bool) {
 	p.blocks[key] = b
 	p.motion = nil
 	if !reduced && from != to {
-		p.motion = &processTransition{key: key, start: now, from: from, to: to}
+		p.motion = &processTransition{key: key, start: now, from: from, to: to, fromEnd: fromEnd}
 	}
 }
 
@@ -122,7 +130,7 @@ func (p *ProcessState) Reveal(base []n.ListReveal, now time.Time) []n.ListReveal
 		return base
 	}
 	progress, _ := m.sample(now)
-	r := n.ListReveal{First: m.first, End: m.end, Progress: progress, MaxHeight: m.height, FromEnd: m.automatic}
+	r := n.ListReveal{First: m.first, End: m.end, Progress: progress, MaxHeight: m.height, FromEnd: m.fromEnd}
 	out := make([]n.ListReveal, 0, len(base)+1)
 	for _, child := range base {
 		if child.End <= r.First || child.First >= r.End {
@@ -250,17 +258,30 @@ func (p *ProcessState) processOrder(items []domain.Item) []domain.Item {
 	return append(out, items[cursor:]...)
 }
 
-func processStats(items []domain.Item, live bool) string {
-	var commands, reads, edits, other, failed int
-	var last *domain.Item
+// Each category owns its roll and reveal timestamps outside the mounted row.
+// New tool types must not restart the motion of existing counts.
+type processStat struct {
+	count    IndicatorCount
+	appeared time.Time
+}
+
+const processStatSeparator = "  "
+
+var processStatUnits = [...]string{"条命令", "次查阅", "次编辑", "次工具调用"}
+
+type processSummary struct {
+	name              string
+	groups            [len(processStatUnits)]processStat
+	visibilityChanged time.Time
+	settleAt          time.Time
+}
+
+func (b *processBlock) observeStats(items []domain.Item, now time.Time) string {
+	var commands, reads, edits, other int
 	for i := range items {
 		it := &items[i]
 		if it.Kind != "tool" || it.NonExecutionKind != "" {
 			continue
-		}
-		last = it
-		if it.Status == "failed" || it.ExitCode != nil && *it.ExitCode != 0 {
-			failed++
 		}
 		switch it.Presentation {
 		case "command", "":
@@ -273,19 +294,44 @@ func processStats(items []domain.Item, live bool) string {
 			other++
 		}
 	}
-	if live && last != nil && !last.Final {
-		title, _ := ToolTitle(*last)
-		if title != "" {
-			return title
+	if b.summary == nil {
+		if commands+reads+edits+other == 0 {
+			return ""
 		}
+		b.summary = &processSummary{}
+	}
+	summary := b.summary
+	if now.IsZero() {
+		summary.settleAt = time.Time{}
 	}
 	var parts []string
-	for i, count := range []int{commands, reads, edits, other, failed} {
-		if count > 0 {
-			parts = append(parts, fmt.Sprintf("%d %s", count, []string{"条命令", "次查阅", "次编辑", "次工具调用", "项未成功"}[i]))
+	for i, total := range [...]int{commands, reads, edits, other} {
+		group := &summary.groups[i]
+		label := ""
+		if total > 0 {
+			label = fmt.Sprintf("%d %s", total, processStatUnits[i])
+			parts = append(parts, label)
+		}
+		if now.IsZero() {
+			*group = processStat{count: IndicatorCount{current: label}}
+		} else if group.count.current != label {
+			duration := IndicatorHandoffDuration
+			if group.count.current == "" {
+				group.appeared = now
+			} else if label != "" {
+				duration = indicatorRollDuration
+			}
+			if end := now.Add(duration); end.After(summary.settleAt) {
+				summary.settleAt = end
+			}
+			group.count.Observe(label, now)
 		}
 	}
-	return strings.Join(parts, "  ")
+	if now.IsZero() || (summary.name == "") != (len(parts) == 0) {
+		summary.visibilityChanged = now
+	}
+	summary.name = strings.Join(parts, processStatSeparator)
+	return summary.name
 }
 
 func processDuration(turn domain.Turn, start, end *time.Time, first, last bool) string {
@@ -321,6 +367,7 @@ type ProcessOptions struct {
 // and final prose. Final marks item completion, not the assistant answer phase.
 func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []domain.Item {
 	items := d.Items
+	p.LiveAnswer = false
 	baseline := p.mode != opt.Mode || opt.Reset
 	if baseline {
 		*p = ProcessState{mode: opt.Mode}
@@ -360,6 +407,7 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 	}
 	clear(p.summaries)
 	prev := p.blocks
+	previousTurn, previousKey := p.Live, p.LiveHeader
 	outstanding := p.outstanding
 	p.outstanding = nil
 	p.blocks = nil
@@ -429,7 +477,7 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 				b.deferred = !opt.Following
 				b.open = b.deferred
 				if !b.open && !opt.Reduced && p.motion == nil {
-					p.motion = &processTransition{key: key, start: opt.Now, from: 1, automatic: true, holdAnswer: answer && !alreadyVisible}
+					p.motion = &processTransition{key: key, start: opt.Now, from: 1, fromEnd: true, holdAnswer: answer && !alreadyVisible}
 				}
 			}
 		}
@@ -464,13 +512,15 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 		}
 		title := "查看过程"
 		showProgress := live && !b.open && (!moving || answer || p.motion.receipt != "")
-		if live && !b.shown && !baseline && !opt.Reduced {
-			p.arrival, p.arrivedAt = key, opt.Now
+		if opt.Reduced {
+			b.arrivedAt = time.Time{}
+		} else if !b.shown && !baseline && (live || opt.Mode == app.ProcessFocus && turn.Status.Active() && opt.Connected) {
+			b.arrivedAt = opt.Now
 		}
 		b.shown = true
-		p.blocks[key] = b
 		if showProgress {
 			p.Live, p.LiveHeader = turn.ID, key
+			p.LiveAnswer = answer && !(moving && p.motion.holdAnswer)
 			title = "进行中"
 		} else if b.open {
 			title = "收起过程"
@@ -510,14 +560,18 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 		} else if showProgress {
 			header.Status = "live"
 		}
-		if opt.Mode == app.ProcessFocus {
-			header.Name = processStats(items[start:i], live)
-			if !live && last && (turn.Status == domain.ExecutionInterrupted || turn.Status == domain.ExecutionFailed || turn.Status.NeedsRecovery() || !opt.Connected) && items[i-1].Kind == "tool" {
-				if name, _ := ToolTitle(items[i-1]); name != "" {
-					header.Name = name
-				}
-			}
+		// The expanded fold already shows its tool groups. On collapse the
+		// same summary as focus takes over, including during a live answer.
+		var stats []domain.Item
+		if opt.Mode == app.ProcessFocus || !b.open {
+			stats = items[start:i]
 		}
+		now := opt.Now
+		if opt.Reduced || baseline || !known && b.arrivedAt.IsZero() {
+			now = time.Time{}
+		}
+		header.Name = b.observeStats(stats, now)
+		p.blocks[key] = b
 		projected = append(projected, items[cursor:start]...)
 		projected = append(projected, header)
 		if moving && p.motion.receipt != "" {
@@ -541,6 +595,16 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 	if m := p.motion; m != nil {
 		if _, ok := p.blocks[m.key]; !ok {
 			p.motion = nil
+		}
+	}
+	// If the live segment itself vanished, the ordinary footer takes
+	// over. Keep only its painted suffix, never a second indicator or button.
+	if p.Live != "" || opt.Reduced || !opt.Connected || p.exit != nil && opt.Now.Sub(p.exit.start) >= IndicatorHandoffDuration {
+		p.exit = nil
+	} else if previousKey != "" && previousKey == p.paintedHeader && turns[previousTurn].Status.Active() {
+		if _, kept := p.blocks[previousKey]; !kept {
+			p.exit = &processExit{turn: previousTurn, summary: prev[previousKey].summary, start: opt.Now}
+			p.paintedHeader = ""
 		}
 	}
 	if projected == nil {

@@ -446,9 +446,17 @@ func inlineIconText(icon *ui.SVG, labelText string, font ui.Font, size, gap floa
 const transcriptGlyphSlot = conversationui.ActivityGlyphSlot
 
 func transcriptGlyph(label string, font ui.Font, slot, size float32, draw func(*ui.Painter, ui.Rect)) ui.Element {
+	text, _ := transcriptGlyphWithBox(label, font, slot, size, draw)
+	return text
+}
+
+// A changing glyph must invalidate the inline drawing node. Repainting
+// RichText alone can reuse the previous frame's cached box.
+func transcriptGlyphWithBox(label string, font ui.Font, slot, size float32, draw func(*ui.Painter, ui.Rect)) (ui.Element, ui.Element) {
 	m := inlineGlyphReference(label, font)
-	return ui.RichText(func() {
-		ui.Box().Style(
+	var box ui.Element
+	text := ui.RichText(func() {
+		ui.Box().Ref(&box).Style(
 			s.Width(slot),
 			s.Height(m.ascent+m.descent),
 			s.BaselineShift(-m.descent),
@@ -466,6 +474,7 @@ func transcriptGlyph(label string, font ui.Font, slot, size float32, draw func(*
 		s.SingleLine(true),
 		s.NoShrink(true),
 	).Role(ui.RoleNone).PassThrough(true)
+	return text, box
 }
 
 func transcriptSymbol(icon *ui.SVG, label string, font ui.Font, size float32, ink s.Color) ui.Element {

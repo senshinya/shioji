@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,10 +62,8 @@ func TestProcessBeforeAnswer(t *testing.T) {
 			if visible != (mode != app.ProcessFocus) {
 				t.Fatal(ui.Texts())
 			}
-			if mode == app.ProcessFocus {
-				if _, ok := ui.Find("4 条命令"); !ok {
-					t.Fatal(ui.Texts())
-				}
+			if ui.HasText("4 条命令") != (mode == app.ProcessFocus) {
+				t.Fatal(ui.Texts())
 			}
 			addProcessAnswer(v, ui)
 			if mode == app.ProcessFold {
@@ -83,8 +82,8 @@ func TestProcessBeforeAnswer(t *testing.T) {
 			if mode == app.ProcessFull {
 				return
 			}
-			if _, ok := ui.Find("核对提交记录与启动时序，检查第 1 组。"); ok {
-				t.Fatal("process still visible")
+			if ui.HasText("核对提交记录与启动时序，检查第 1 组。") || !ui.HasText("4 条命令") {
+				t.Fatal("missing collapsed summary", ui.Texts())
 			}
 			if err := ui.Click("展开过程"); err != nil {
 				t.Fatal(err)
@@ -99,6 +98,9 @@ func TestProcessBeforeAnswer(t *testing.T) {
 			ui.Advance(time.Second)
 			if l.process.Animating() {
 				t.Fatal("reveal never settled")
+			}
+			if !ui.HasText("4 条命令") {
+				t.Fatal(ui.Texts())
 			}
 			if p := v.transcriptCache; p != nil {
 				for _, r := range p.rows {
@@ -195,7 +197,7 @@ func TestProcessIndicatorHandoff(t *testing.T) {
 			m.Sequence++
 			v.Sync()
 			ui.Advance(time.Second)
-			d.Items[5].Status = "completed"
+			d.Items[5].Status = "failed"
 			d.Items[5].Final = true
 			m.Details["s"] = d
 			addProcessAnswer(v, ui)
@@ -204,6 +206,9 @@ func TestProcessIndicatorHandoff(t *testing.T) {
 					t.Fatalf("frame %d: %v, %v", i, dots, ui.Texts())
 				}
 				ui.Frame()
+			}
+			if !ui.HasText("4 条命令") || ui.HasText("1 项未成功") || ui.HasText(d.Items[5].Name) {
+				t.Fatal(ui.Texts())
 			}
 		})
 	}
@@ -335,7 +340,7 @@ func TestFocusCommandKeepsQuestionAndIndicatorSteady(t *testing.T) {
 					t.Fatalf("status row changed on frame %d: %v -> %v", i, footer, got)
 				}
 			}
-			if !ui.HasText("正在执行命令") {
+			if !ui.HasText("正在执行命令") || !ui.HasText("1 条命令") || ui.HasText("git log") {
 				t.Fatal(ui.Texts())
 			}
 		})
@@ -454,7 +459,7 @@ func TestLiveProcessCaptionTransitions(t *testing.T) {
 	update(command)
 	ui.Frame()
 	ui.Advance(time.Second)
-	if !ui.HasText("正在执行命令") {
+	if !ui.HasText("正在执行命令") || !ui.HasText("1 条命令") || ui.HasText("git log") {
 		t.Fatal(ui.Texts())
 	}
 	check := func(item domain.Item, caption, summary string) {
@@ -479,7 +484,7 @@ func TestLiveProcessCaptionTransitions(t *testing.T) {
 	}
 	command.Status, command.Final = "completed", true
 	check(command, "进行中", "1 条命令")
-	check(domain.Item{ID: "tool", Kind: "tool", Name: "lookup", Presentation: "search", Order: 3, ActivityOrder: 3, Status: "running"}, "正在执行工具", "lookup")
+	check(domain.Item{ID: "tool", Kind: "tool", Name: "lookup", Presentation: "search", Order: 3, ActivityOrder: 3, Status: "running"}, "正在执行工具", "1 条命令  1 次查阅")
 	// Same-width captions must still crossfade, even if the summary changes
 	// on exactly the same frame. Sample at matching shimmer phases.
 	label, ok := ui.Find("正在执行工具")
@@ -510,88 +515,134 @@ func TestFocusSummaryEntersAndChangesInPlace(t *testing.T) {
 			ui.Advance(time.Second)
 			m := v.Model
 			d := m.Details["s"]
-			push := func(name string) {
-				order := int64(len(d.Items) + 1)
-				d.Items[len(d.Items)-1].Final = true
-				d.Items = append(d.Items, domain.Item{ID: name, Kind: "tool", Name: name, Presentation: "command", Status: "running", TurnID: "t", Order: order, ActivityOrder: order})
+			sync := func() {
 				m.Sequence++
 				d.Sequence = m.Sequence
 				m.Details["s"] = d
 				v.Sync()
+				ui.Frame()
 			}
-			const command = "git log -S mcp_startup"
-			push(command)
-			ui.Frame()
-			r, ok := ui.Find(command)
-			if !ok {
-				t.Fatal(ui.Texts())
+			find := func(label string) n.Rect {
+				t.Helper()
+				r, ok := ui.Find(label)
+				if !ok {
+					t.Fatal(label, ui.Texts())
+				}
+				return r
 			}
-			first := ui.Image()
-			ui.Advance(55 * time.Millisecond)
-			middle := ui.Image()
-			ui.Advance(80 * time.Millisecond)
-			end := ui.Image()
-			// Before the left caption starts growing, the new suffix has
-			// already passed through multiple distinct opacity levels.
-			if a, b := latestTextDifference(first, middle, r), latestTextDifference(middle, end, r); a < 500 || b < 500 {
-				t.Fatalf("first command snapped into place: %d %d", a, b)
+			// Keep the left caption and clock fixed. Measure the bare
+			// disclosure alone before any tools have arrived.
+			empty := ui.Image()
+			d.Items = append(d.Items, domain.Item{ID: "note", TurnID: "t", Kind: "assistant", Phase: "commentary", Text: "核对中", Final: true})
+			sync()
+			button := find("展开过程")
+			arrow := n.Rect{X: button.X + button.W - 14, Y: button.Y, W: 14, H: 20}
+			first := latestTextDifference(empty, ui.Image(), arrow)
+			ui.Advance(85 * time.Millisecond)
+			mid := latestTextDifference(empty, ui.Image(), arrow)
+			ui.Advance(200 * time.Millisecond)
+			end := latestTextDifference(empty, ui.Image(), arrow)
+			if end < 100 || first > end/10 || mid <= first || mid >= end {
+				t.Fatalf("instant disclosure: %d %d %d", first, mid, end)
 			}
-			ui.Advance(time.Second)
-			before, _ := ui.Find(command)
-			push("git status")
-			ui.Frame()
-			after, ok := ui.Find("git status")
-			if !ok || math.Abs(float64(before.X-after.X)) > 1 {
-				t.Fatalf("summary lost its origin: %v %v", before, after)
+			tool := func(id, kind string) {
+				d.Items = append(d.Items, domain.Item{ID: id, TurnID: "t", Kind: "tool", Presentation: kind, Name: "git status", Status: "completed", Final: true})
+				sync()
 			}
+			checkWidth := func(change func(), label string) {
+				t.Helper()
+				start := find("展开过程").W
+				change()
+				first := find("展开过程").W
+				ui.Advance(100 * time.Millisecond)
+				middle := find("展开过程").W
+				ui.Advance(220 * time.Millisecond)
+				end := find("展开过程").W
+				if math.Abs(float64(first-start)) > 1 || middle <= min(start, end)+1 || middle >= max(start, end)-1 {
+					t.Fatalf("summary %q jumped: %g -> %g -> %g -> %g", label, start, first, middle, end)
+				}
+				if label != "" {
+					find(label)
+				}
+				if ui.HasText("git status") {
+					t.Fatal("command in collapsed summary")
+				}
+			}
+			checkWidth(func() { tool("one", "command") }, "1 条命令")
+			r := find("1 条命令")
+			digit := n.Rect{X: r.X, Y: r.Y, W: 8, H: r.H}
+			old := ui.Image()
+			tool("two", "command")
 			start := ui.Image()
-			ui.Advance(55 * time.Millisecond)
-			changing := ui.Image()
-			ui.Advance(time.Second)
-			if a, b := latestTextDifference(start, changing, before), latestTextDifference(changing, ui.Image(), before); a < 500 || b < 500 {
-				t.Fatalf("command replaced without a transition: %d %d", a, b)
+			ui.Advance(110 * time.Millisecond)
+			moving := ui.Image()
+			ui.Advance(180 * time.Millisecond)
+			done := ui.Image()
+			if a, b, c := latestTextDifference(old, start, digit), latestTextDifference(start, moving, digit), latestTextDifference(moving, done, digit); a > 100 || b < 100 || c < 100 {
+				t.Fatalf("count skipped roll: %d %d %d", a, b, c)
+			}
+			find("2 条命令")
+			checkWidth(func() { tool("read", "search") }, "2 条命令  1 次查阅")
+			checkWidth(func() { d.Items = d.Items[:2]; sync() }, "")
+			d.Items = d.Items[:1]
+			sync()
+			outgoing := latestTextDifference(empty, ui.Image(), arrow)
+			ui.Advance(35 * time.Millisecond)
+			fading := latestTextDifference(empty, ui.Image(), arrow)
+			ui.Advance(220 * time.Millisecond)
+			gone := latestTextDifference(empty, ui.Image(), arrow)
+			if outgoing <= fading || fading <= gone || gone > 10 || ui.HasText("展开过程") {
+				t.Fatalf("disclosure exit: %d %d %d", outgoing, fading, gone)
 			}
 		})
 	}
 }
 
-func TestFocusSummaryFollowsCompletion(t *testing.T) {
-	v, ui := processFixture(app.ProcessFocus, 5)
-	defer ui.Close()
-	origin, ok := ui.Find("4 条命令")
-	if !ok {
-		t.Fatal(ui.Texts())
+func TestProcessSummaryFollowsCompletion(t *testing.T) {
+	for _, mode := range []app.ProcessMode{app.ProcessFold, app.ProcessFocus} {
+		t.Run(string(mode), func(t *testing.T) {
+			v, ui := processFixture(mode, 5)
+			if mode == app.ProcessFold {
+				addProcessAnswer(v, ui)
+				ui.Advance(time.Second)
+			}
+			defer ui.Close()
+			origin, ok := ui.Find("4 条命令")
+			if !ok {
+				t.Fatal(ui.Texts())
+			}
+			m := v.Model
+			d := m.Details["s"]
+			ms := int64(9000)
+			d.Turns[0].DurationMS = &ms
+			d.Turns[0].Status = domain.ExecutionCompleted
+			d.Session.Status = domain.ExecutionCompleted
+			m.Sequence++
+			d.Sequence = m.Sequence
+			m.Details["s"] = d
+			m.Snapshot.Sessions[0] = d.Session
+			v.Sync()
+			var samples []float32
+			for i := 0; i < 24; i++ {
+				ui.Frame()
+				if rect, ok := ui.Find("4 条命令"); ok {
+					samples = append(samples, rect.X)
+				} else {
+					t.Fatal(ui.Texts())
+				}
+			}
+			end := samples[len(samples)-1]
+			if math.Abs(float64(samples[0]-origin.X)) > 1 || !ui.HasText("用时 9 秒") {
+				t.Fatalf("completion moved the summary too early: %.1f -> %v, %v", origin.X, samples, ui.Texts())
+			}
+			for _, x := range samples {
+				if x < origin.X-1 && x > end+1 {
+					return
+				}
+			}
+			t.Fatalf("summary snapped to the receipt: %.1f -> %v", origin.X, samples)
+		})
 	}
-	m := v.Model
-	d := m.Details["s"]
-	ms := int64(9000)
-	d.Turns[0].DurationMS = &ms
-	d.Turns[0].Status = domain.ExecutionCompleted
-	d.Session.Status = domain.ExecutionCompleted
-	m.Sequence++
-	d.Sequence = m.Sequence
-	m.Details["s"] = d
-	m.Snapshot.Sessions[0] = d.Session
-	v.Sync()
-	var samples []float32
-	for i := 0; i < 24; i++ {
-		ui.Frame()
-		if rect, ok := ui.Find("4 条命令"); ok {
-			samples = append(samples, rect.X)
-		} else {
-			t.Fatal(ui.Texts())
-		}
-	}
-	end := samples[len(samples)-1]
-	if math.Abs(float64(samples[0]-origin.X)) > 1 || !ui.HasText("用时 9 秒") {
-		t.Fatalf("completion moved the summary too early: %.1f -> %v, %v", origin.X, samples, ui.Texts())
-	}
-	for _, x := range samples {
-		if x < origin.X-1 && x > end+1 {
-			return
-		}
-	}
-	t.Fatalf("summary snapped to the receipt: %.1f -> %v", origin.X, samples)
 }
 
 func TestProcessApprovalReceiptReopensWithDecision(t *testing.T) {
@@ -661,5 +712,167 @@ func TestProcessPagedReceipt(t *testing.T) {
 	ui.Advance(time.Second)
 	if !ui.HasText(decision) {
 		t.Fatal("receipt missing when the original request is on an earlier page", ui.Texts())
+	}
+}
+
+func TestProcessAnswerBottomAndReceipt(t *testing.T) {
+	var clearance, settled float32
+	check := func(t *testing.T, mode app.ProcessMode) {
+		v, ui := processFixture(mode, 5)
+		defer ui.Close()
+		m := v.Model
+		d := m.Details["s"]
+		d.Items = append(d.Items, domain.Item{ID: "answer", TurnID: "t", Kind: "assistant", Phase: "final_answer", Text: strings.Repeat("正文内容。\n\n", 30) + "最后一行。"})
+		update := func() {
+			m.Sequence++
+			d.Sequence = m.Sequence
+			m.Details["s"] = d
+			m.Snapshot.Sessions[0] = d.Session
+			v.Sync()
+		}
+		update()
+		ui.Frame()
+		ui.Advance(2 * time.Second)
+		find := func(label string) n.Rect {
+			t.Helper()
+			r, ok := ui.Find(label)
+			if !ok {
+				t.Fatalf("missing %q", label)
+			}
+			return r
+		}
+		gap := func(label string) float32 {
+			r := find(label)
+			return find("会话底部面板").Y - r.Y - r.H
+		}
+		list := v.lists["s"]
+		if before, _ := list.ScrollEdges(); before <= 0 || !list.FollowingEnd() {
+			t.Fatal("expected overflow and follow")
+		}
+		if mode == app.ProcessFull {
+			clearance = gap("正在回复")
+			settled = gap("最后一行。")
+			return
+		}
+		prev := gap("最后一行。")
+		if math.Abs(float64(prev-clearance)) > 1 {
+			t.Fatalf("answer gap %.1f, full status %.1f", prev, clearance)
+		}
+		now := ui.Now()
+		d.Items[len(d.Items)-1].Final = true
+		d.Turns[0].CompletedAt = &now
+		d.Turns[0].Status, d.Session.Status = domain.ExecutionCompleted, domain.ExecutionCompleted
+		update()
+		for frame := range 24 {
+			ui.Frame()
+			cur := gap("最后一行。")
+			if cur < prev-1 || cur > settled+1 || cur-prev > (settled-clearance)/3 || frame == 0 && cur > prev+1 || !list.FollowingEnd() {
+				t.Fatalf("frame %d: gap %.1f -> %.1f (target %.1f)", frame, prev, cur, settled)
+			}
+			prev = cur
+		}
+		if math.Abs(float64(prev-settled)) > 1 || math.Abs(float64(find("复制回复").X-find("最后一行。").X)) > 1 {
+			t.Fatal("misaligned receipt", prev, settled, find("复制回复"), find("最后一行。"))
+		}
+	}
+	check(t, app.ProcessFull)
+	for _, mode := range []app.ProcessMode{app.ProcessFocus, app.ProcessFold} {
+		t.Run(string(mode), func(t *testing.T) {
+			check(t, mode)
+		})
+	}
+}
+
+func TestProcessOpenFollowsLatest(t *testing.T) {
+	for _, mode := range []app.ProcessMode{app.ProcessFocus, app.ProcessFold} {
+		t.Run(string(mode), func(t *testing.T) {
+			v, ui := processFixture(mode, 200)
+			defer ui.Close()
+			list := v.lists["s"]
+			if mode == app.ProcessFold {
+				addProcessAnswer(v, ui)
+			} else {
+				// The latest header is already at the bottom of a long conversation.
+				d := v.Model.Details["s"]
+				d.Items = append([]domain.Item{{ID: "previous", Kind: "assistant", Text: strings.Repeat("上一轮。\n\n", 30), Final: true}}, d.Items...)
+				v.Model.Sequence++
+				d.Sequence = v.Model.Sequence
+				v.Model.Details["s"] = d
+				v.Sync()
+				ui.Frame()
+			}
+			ui.Advance(time.Second)
+			before, _ := list.ScrollEdges()
+			if (before > 0) != (mode == app.ProcessFocus) {
+				t.Fatal("unexpected initial scroll", before)
+			}
+			if err := ui.Click("展开过程"); err != nil {
+				t.Fatal(err)
+			}
+			for i := range 20 {
+				ui.Frame()
+				if i == 1 {
+					reveals := list.process.Reveal(nil, ui.Now())
+					if len(reveals) != 1 || reveals[0].FromEnd != (before > 0) {
+						t.Fatal("wrong reveal direction", reveals)
+					}
+				}
+				if !list.FollowingEnd() {
+					t.Fatalf("lost follow on frame %d", i)
+				}
+			}
+			if before, after := list.ScrollEdges(); before <= 0 || after > 1 {
+				t.Fatal("not at end", before, after)
+			}
+			if mode == app.ProcessFocus {
+				addProcessAnswer(v, ui)
+				ui.Advance(time.Second)
+			}
+			if _, ok := ui.Find("提示来自 6fd1de9c。"); !ok || !list.FollowingEnd() {
+				t.Fatal("lost live answer")
+			}
+		})
+	}
+}
+
+func TestProcessOpenKeepsReadingPosition(t *testing.T) {
+	for _, history := range []bool{false, true} {
+		t.Run(fmt.Sprintf("history=%t", history), func(t *testing.T) {
+			v, ui := processFixture(app.ProcessFocus, 100)
+			defer ui.Close()
+			m := v.Model
+			d := m.Details["s"]
+			if history {
+				d.Turns[0].Status = domain.ExecutionCompleted
+				d.Turns = append(d.Turns, domain.Turn{ID: "next", Status: domain.ExecutionRunning})
+				d.Items = append(d.Items, domain.Item{ID: "next-input", TurnID: "next", Kind: "user", Text: "下一轮", Status: "sent", Final: true})
+			} else {
+				d.Items = append(d.Items, domain.Item{ID: "answer", TurnID: "t", Kind: "assistant", Phase: "final_answer", Text: strings.Repeat("回答正文。\n\n", 40)})
+			}
+			m.Sequence++
+			d.Sequence = m.Sequence
+			m.Details["s"] = d
+			v.Sync()
+			ui.Frame()
+			ui.Advance(2 * time.Second)
+			list := v.lists["s"]
+			if !history {
+				list.ScrollTo(1, s.Start)
+				ui.Frame()
+				ui.Advance(time.Second)
+			}
+			before, ok := ui.Find("展开过程")
+			if !ok || list.FollowingEnd() != history {
+				t.Fatal("missing heading or wrong follow state", before, list.FollowingEnd())
+			}
+			if err := ui.Click("展开过程"); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(time.Second)
+			after, ok := ui.Find("收起过程")
+			if !ok || list.FollowingEnd() || math.Abs(float64(before.Y-after.Y)) > 1 {
+				t.Fatal("lost reading position", before, after, list.FollowingEnd())
+			}
+		})
 	}
 }

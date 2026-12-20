@@ -612,6 +612,15 @@ func (v *View) liveReplyFooter(t *n.Theme, completion *conversationui.ReplyHando
 	v.transcriptContentHeight(frame, func() bool { return true }, true, 180*time.Millisecond, func() {
 		row := replyFooterRow("running")
 		row.Children(func() {
+			if list := v.lists[v.Model.SessionID]; list != nil {
+				turn := n.Untrack(func() domain.Turn { turn, _ := readRow(); return turn })
+				style := v.processLineStyle(t)
+				if list.process.ClosingLine(turn.ID, style, func() { v.liveReplyIndicator(t, completion, readRow, "") }, func() {
+					inlineSymbolWithAnimation(transcriptChevron, "进行中", style.Font, conversationui.ActivityChevronSize, s.Palette.TextMuted, n.Animation{}, -90)
+				}) {
+					return
+				}
+			}
 			v.liveReplyIndicator(t, completion, readRow, reservedElapsedText)
 		})
 	})

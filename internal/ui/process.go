@@ -12,6 +12,13 @@ func (v *View) hasProcessSummary(turn string) bool {
 	return list != nil && list.process.HasSummary(turn)
 }
 
+func (v *View) processLineStyle(t *n.Theme) conversationui.ProcessLineStyle {
+	return conversationui.ProcessLineStyle{
+		Font: n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}, Height: 20, Ink: s.Palette.TextMuted, Measure: v.singleLineTextWidth,
+		Outgoing: func(caption, elapsed string, alpha float32) { outgoingReplyStatus(t, caption, elapsed, alpha) },
+	}
+}
+
 func (v *View) processHeader(t *n.Theme, list *transcriptList, row int, item domain.Item, completed bool, read func() (domain.Turn, string)) {
 	c := n.Current()
 	open := item.Status == "open"
@@ -19,7 +26,7 @@ func (v *View) processHeader(t *n.Theme, list *transcriptList, row int, item dom
 	if open {
 		label = "收起过程"
 	}
-	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
+	style := v.processLineStyle(t)
 	button := n.ButtonBase().Label(label).KeepFocus().Style(s.AlignSelf(s.Start), s.MaxWidth(s.Fill), s.Height(24), s.Justify(s.Center), textHoverStyle(s.Palette.TextMuted))
 	if item.Status == "live" {
 		// Match the top-aligned 20 DIP content in the ordinary 24 DIP footer.
@@ -29,10 +36,6 @@ func (v *View) processHeader(t *n.Theme, list *transcriptList, row int, item dom
 		button.Style(n.LiveOpacity(u))
 	}
 	button.Children(func() {
-		style := conversationui.ProcessLineStyle{
-			Font: font, Height: 20, Ink: s.Palette.TextMuted, Measure: v.singleLineTextWidth,
-			Outgoing: func(caption, elapsed string, alpha float32) { outgoingReplyStatus(t, caption, elapsed, alpha) },
-		}
 		list.process.HeaderLine(item, completed, style, func() string {
 			_, name := read()
 			return name
@@ -42,14 +45,15 @@ func (v *View) processHeader(t *n.Theme, list *transcriptList, row int, item dom
 				return turn, ""
 			}, "")
 		}, func(angle func() float32) {
-			inlineSymbolRotated(transcriptChevron, item.Text, font, conversationui.ActivityChevronSize, s.Palette.TextMuted, n.Animation{}, angle)
+			inlineSymbolRotated(transcriptChevron, item.Text, style.Font, conversationui.ActivityChevronSize, s.Palette.TextMuted, n.Animation{}, angle)
 		})
 	})
 	button.OnClick(func() {
-		if list.el != nil {
+		follow := item.ID == list.process.LiveHeader && list.FollowingEnd()
+		if list.el != nil && !follow {
 			list.el.KeepDisclosure(item.ID, row, button.Bounds().Y-list.el.Bounds().Y, !open, conversationui.ProcessDuration)
 		}
-		list.process.Toggle(item.ID, c.Now(), v.reduceMotion)
+		list.process.Toggle(item.ID, c.Now(), v.reduceMotion, follow && conversationui.TranscriptScrollable(list.ScrollState()))
 		v.bump(v.transcriptRev(v.Model.SessionID))
 	})
 }

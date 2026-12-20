@@ -1,7 +1,6 @@
 package conversationui
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -32,10 +31,10 @@ func TestProcessBoundaries(t *testing.T) {
 		if len(rows) != 6 || rows[1].Text != "用时 6 秒" || rows[2].ID != "a" || rows[3].ID != "s" || rows[4].Text != "用时 4 秒" || rows[5].ID != "b" || p.Animating() {
 			t.Fatalf("bad summaries: %+v", rows)
 		}
-		if mode == app.ProcessFocus && (rows[1].Name != "1 次查阅" || rows[4].Name != "1 条命令") {
+		if rows[1].Name != "1 次查阅" || rows[4].Name != "1 条命令" {
 			t.Fatal(rows)
 		}
-		p.Toggle(rows[1].ID, end, true)
+		p.Toggle(rows[1].ID, end, true, false)
 		rows = p.Project(d, opt)
 		if len(rows) != 8 || rows[2].ID != "c" || rows[3].ID != "r" || rows[6].Status != "closed" {
 			t.Fatal(rows)
@@ -88,11 +87,11 @@ func TestProcessHeightAndReverse(t *testing.T) {
 	opt := ProcessOptions{Mode: app.ProcessFocus, Following: true, Now: now, Connected: true}
 	d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}, Items: []domain.Item{{ID: "one", Kind: "tool", TurnID: "t", Presentation: "command", Name: "go test", Final: false}}}
 	rows := p.Project(d, opt)
-	if p.Live != "t" || !strings.Contains(rows[0].Name, "go test") {
+	if p.Live != "t" || rows[0].Name != "1 条命令" {
 		t.Fatal(rows)
 	}
 	key := rows[0].ID
-	p.Toggle(key, now, false)
+	p.Toggle(key, now, false, false)
 	bind := func() {
 		p.Bind(8, func(i int) string {
 			if i == 1 {
@@ -107,14 +106,14 @@ func TestProcessHeightAndReverse(t *testing.T) {
 	if len(rv) != 3 || rv[1].MaxHeight != 300 || rv[1].First != 2 || rv[1].End != 6 || rv[1].Progress <= 0 || rv[1].Progress >= 1 {
 		t.Fatal(rv)
 	}
-	p.Toggle(key, at, false)
+	p.Toggle(key, at, false, false)
 	bind()
 	if rev := p.Reveal(nil, at); rev[0].Progress != rv[1].Progress {
 		t.Fatal("jumped", rev)
 	}
 	opt.Now = now.Add(time.Second)
 	opt.Connected = false
-	if out := p.Project(d, opt); len(out) != 1 || p.Live != "" || p.Animating() {
+	if out := p.Project(d, opt); len(out) != 1 || out[0].Name != "1 条命令" || p.Live != "" || p.Animating() {
 		t.Fatal("disconnected", out)
 	}
 }
@@ -127,7 +126,7 @@ func TestProcessStreamingAndReducedMotion(t *testing.T) {
 	opt := ProcessOptions{Mode: app.ProcessFold, Now: time.Unix(3, 0), Following: true, Connected: true}
 	var p ProcessState
 	rows := p.Project(d, opt)
-	p.Toggle(rows[1].ID, opt.Now, false)
+	p.Toggle(rows[1].ID, opt.Now, false, false)
 	d.Items = append(d.Items, domain.Item{ID: "a", Kind: "assistant", TurnID: "t", Phase: "final_answer", Text: "one"})
 	opt.Now = opt.Now.Add(60 * time.Millisecond)
 	if got := p.Project(d, opt); got[len(got)-1].ID == "a" {
@@ -212,7 +211,7 @@ func TestApprovalReceiptsStayInTheirProcess(t *testing.T) {
 				if len(rows) != 3 || rows[1].ID != "process:c" || rows[2].ID != "a" {
 					t.Fatal("journal receipt split the process", rows)
 				}
-				p.Toggle(rows[1].ID, opt.Now, true)
+				p.Toggle(rows[1].ID, opt.Now, true, false)
 				rows = p.Project(d, opt)
 				if len(rows) != 5 || rows[3].ID != "request:r" || rows[3].Presentation != kind || len(rows[3].Parts) != 1 || rows[3].Parts[0].Text != "已拒绝" {
 					t.Fatal("missing or duplicated approval when expanded", rows)
@@ -271,7 +270,7 @@ func TestProcessKeepsOnlyFinalProseAndUserMessages(t *testing.T) {
 			if len(rows) != 6 || rows[0].ID != "input" || rows[1].Kind != ProcessHeader || rows[2].ID != "final" || rows[3].ID != "extra" || rows[4].Kind != ProcessHeader || rows[5].ID != "result" {
 				t.Fatalf("expected two segments, got %v", rows)
 			}
-			p.Toggle(rows[1].ID, opt.Now, true)
+			p.Toggle(rows[1].ID, opt.Now, true, false)
 			rows = p.Project(d, opt)
 			if len(rows) != 15 || rows[10].ID != "notice" || rows[11].ID != "final" || rows[12].ID != "extra" || d.Items[9].ID != "final" || d.Items[1].Phase != "" {
 				t.Fatal("expansion lost history or changed authoritative ordering", rows)
@@ -294,5 +293,90 @@ func TestProcessWaitsForAllAsyncAnswers(t *testing.T) {
 		if (rows[0].Kind == ProcessHeader) != (status == "sent") || len(rows) != 3 || rows[1].ID != "r1" || rows[2].ID != "r2" {
 			t.Fatalf("%s changed question or reply ownership: %v", status, rows)
 		}
+	}
+}
+
+func TestFocusCountsSurviveRapidUpdatesAndRemounts(t *testing.T) {
+	var p ProcessState
+	opt := ProcessOptions{Mode: app.ProcessFocus, Connected: true, Now: time.Unix(20, 0)}
+	d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}}
+	p.Project(d, opt)
+	d.Items = []domain.Item{{ID: "cmd", TurnID: "t", Kind: "tool", Name: "git status", Presentation: "command", Status: "running"}}
+	first := p.Project(d, opt)[0]
+	start := opt.Now
+	if first.Name != "1 条命令" || p.blocks[first.ID].arrivedAt != start {
+		t.Fatal(first)
+	}
+	opt.Now = opt.Now.Add(40 * time.Millisecond)
+	d.Items = append(d.Items, domain.Item{ID: "cmd2", TurnID: "t", Kind: "tool", Name: "git log", Presentation: "command", Status: "running"})
+	p.Project(d, opt)
+	second := opt.Now
+	opt.Now = opt.Now.Add(30 * time.Millisecond)
+	d.Items = append(d.Items, domain.Item{ID: "read", TurnID: "t", Kind: "tool", Name: "private.txt", Presentation: "file-read"})
+	mixed := p.Project(d, opt)[0]
+	g := p.blocks[first.ID].summary.groups
+	if mixed.Name != "2 条命令  1 次查阅" || g[0].appeared != start || g[0].count.changed != second || g[1].appeared != opt.Now {
+		t.Fatal(mixed, g)
+	}
+	d.Turns[0].Status = domain.ExecutionFailed
+	d.Items[2].Status = "failed"
+	if got := p.Project(d, opt)[0].Name; got != mixed.Name {
+		t.Fatal(got)
+	}
+	for _, reset := range []bool{false, true} {
+		opt.Reset, opt.Reduced = reset, !reset
+		p.Project(d, opt)
+		b := p.blocks[first.ID]
+		if !b.arrivedAt.IsZero() || !b.summary.visibilityChanged.IsZero() || b.summary.groups[0].count.moving(opt.Now) {
+			t.Fatal("replayed motion", reset)
+		}
+	}
+	p.Toggle(first.ID, opt.Now, true, false)
+	opt.Reset = false
+	if rows := p.Project(d, opt); len(rows) != 4 || rows[1].Name != "git status" {
+		t.Fatal("expanded details lost", rows)
+	}
+}
+
+func TestProcessCollapsedStatsKeepToolOutcomesInDetails(t *testing.T) {
+	exitCode := 1
+	detail := domain.SessionDetail{
+		Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}},
+		Items: []domain.Item{
+			{ID: "u", TurnID: "t", Kind: "user", Status: "sent"},
+			{ID: "c", TurnID: "t", Kind: "assistant", Phase: "commentary", Text: "检查中"},
+			{ID: "cmd", TurnID: "t", Kind: "tool", Presentation: "command", Name: "git diff --exit-code", Final: true, ExitCode: &exitCode},
+			{ID: "r", TurnID: "t", Kind: "tool", Presentation: "file-read", Name: "path", Final: true, Status: "failed"},
+			{ID: "e", TurnID: "t", Kind: "tool", Presentation: "file-edit", Final: true},
+			{ID: "m", TurnID: "t", Kind: "tool", Presentation: "mcp", Final: true},
+		},
+	}
+	const counts = "1 条命令  1 次查阅  1 次编辑  1 次工具调用"
+	for _, mode := range []app.ProcessMode{app.ProcessFold, app.ProcessFocus} {
+		t.Run(string(mode), func(t *testing.T) {
+			var p ProcessState
+			opt := ProcessOptions{Mode: mode, Now: time.Unix(200, 0), Connected: true, Following: true}
+			rows := p.Project(detail, opt)
+			key := rows[1].ID
+			if mode == app.ProcessFold {
+				if rows[1].Name != "" {
+					t.Fatal("expanded fold duplicated counts", rows[1])
+				}
+				p.Toggle(key, opt.Now, true, false)
+				rows = p.Project(detail, opt)
+			}
+			if len(rows) != 2 || rows[1].Name != counts || p.LiveHeader != key {
+				t.Fatal(rows)
+			}
+			p.Toggle(key, opt.Now, true, false)
+			rows = p.Project(detail, opt)
+			if len(rows) != len(detail.Items)+1 || rows[3].Name != "git diff --exit-code" || rows[3].ExitCode == nil || *rows[3].ExitCode != 1 || rows[4].Status != "failed" {
+				t.Fatal("missing tool details", rows)
+			}
+			opt.Now = opt.Now.Add(time.Second)
+			if mode == app.ProcessFold && p.Project(detail, opt)[1].Name != "" {
+				t.Fatal("expanded fold kept summary")
+			}
+		})
 	}
 }

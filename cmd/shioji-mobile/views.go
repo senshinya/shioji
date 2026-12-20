@@ -716,6 +716,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 	rowBounds := make(map[any]ui.Rect, 16)
 	var frameSeq uint64
 	var completion conversationui.ReplyHandoff
+	// A live progress row and the settled receipt use different list keys.
+	// Keep the turn while the last streamed characters catch up.
+	var processAnswer string
 
 	computeSnap := func() *mobileTranscriptSnap {
 		frameSeq++
@@ -879,7 +882,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		projectedDetail := detail
 		projectedDetail.Items = state.process.Project(detail, conversationui.ProcessOptions{
 			Answers: &a.asyncAnswers,
-			Mode: processMode, Now: c.Now(), Following: state.FollowingEnd(), Reduced: reduceMotion, Reset: reopening, Connected: presentConnected,
+			Mode:    processMode, Now: c.Now(), Following: state.FollowingEnd(), Reduced: reduceMotion, Reset: reopening, Connected: presentConnected,
 		})
 		projection := a.transcriptProjection(session, projectedDetail, compaction, timeline, !newer, interactive || preview != nil,
 			!a.preview && preview == nil && historyVisual == nil && !stop.pending() && compaction.action(session) == nil, presentConnected)
@@ -1923,6 +1926,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 					turn := turns[entry.Footer]
 					mWriteBool(rh, entry.Receipt.PendingAnswer)
 					mWriteBool(rh, state.process.Live == entry.Footer)
+					if state.process.Live == entry.Footer {
+						mWriteBool(rh, state.process.LiveAnswer)
+					}
 					mWriteBool(rh, state.process.HasSummary(entry.Footer))
 					mWriteBool(rh, d.baseIndex == progressRow)
 					mWriteBool(rh, presentConnected)
@@ -2406,6 +2412,10 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 						}
 						if entry.Footer != "" && entry.Receipt.BeforeInput == "" && state.process.Live == entry.Footer && workCaption != waitingForRequest {
 							completion = conversationui.ReplyHandoff{}
+							processAnswer = ""
+							if state.process.LiveAnswer {
+								processAnswer = entry.Footer
+							}
 							ui.Column().Key(rowKeyAt(index)).Style(style.Height(0))
 							return
 						}
@@ -2436,6 +2446,14 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 							receipt := entry.Receipt
 							intermediate := receipt.BeforeInput != ""
 							hold := !intermediate && turn.Status == domain.ExecutionCompleted && tail.holdReceipt(turn.ID, "")
+							fromProcess := !intermediate && processAnswer == entry.Footer
+							if fromProcess {
+								if hold {
+									ui.Column().Key(rowKey).Style(style.Height(0))
+									return
+								}
+								processAnswer = ""
+							}
 							settled := baseIdx != progressRow && !hold && (intermediate || !turn.Status.Active() && turn.Status != domain.ExecutionInterrupted)
 							bottom := float32(transcriptItemGap / 2)
 							if previewTail {
@@ -2457,7 +2475,10 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 								return
 							}
 							fadeStyle := style.Of()
-							if settled && canAnimate && !intermediate && atEnd && turn.Status == domain.ExecutionCompleted {
+							revealReceipt := fromProcess && settled && canAnimate && atEnd && turn.Status == domain.ExecutionCompleted
+							if revealReceipt {
+								fadeStyle = mobileFeedbackFade(conversationui.ReplyHandoffDuration)
+							} else if settled && canAnimate && !intermediate && atEnd && turn.Status == domain.ExecutionCompleted {
 								left := pageInset + max(0, listBounds().W-contentMaxWidth)/2
 								fadeStyle = completion.Crossfade(turn.ID, left, transcriptItemGap/2, drawOutgoingReplyStatus)
 							} else if settled && canAnimate {
@@ -2485,7 +2506,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 									top *= 1 - remaining
 								}
 							}
-							footer := mobileContent(contentMaxWidth).Key(footerKey).Style(style.Padding(top, pageInset, bottom), fadeStyle)
+							footer := mobileContent(contentMaxWidth).Key(footerKey).Style(fadeStyle)
 							if receipt.PendingAnswer {
 								footer.Style(style.Invisible(true)).IgnoreInput(true).AccessHidden(true)
 							}
@@ -2506,7 +2527,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 							if !intermediate && canReadReply && !hold {
 								a.observeReadCompletion(footer, state, session, turn, readVisit)
 							}
-							footer.Children(func() {
+							buildFooter := func() {
 								if baseIdx == progressRow {
 									runAnim := ui.Transition{
 										Animation: ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut},
@@ -2603,7 +2624,15 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 												return footerStatusMemo.Get()
 											}
 										}
-										mobileTranscriptProgressWithGlide(state, timeline, status, liveSweepStart, turnFooterKey, fh, fhU, glideOriginY, glideOriginScrollY, glideOriginX, glideFromLabel, glideU, read)
+										progress := func() {
+											mobileTranscriptProgressWithGlide(state, timeline, status, liveSweepStart, turnFooterKey, fh, fhU, glideOriginY, glideOriginScrollY, glideOriginX, glideFromLabel, glideU, read)
+										}
+										style := mobileProcessLineStyle()
+										if !state.process.ClosingLine(workTurn.ID, style, progress, func() {
+											paintMobileToolChevron("进行中", style.Font, -90, nil)
+										}) {
+											progress()
+										}
 									})
 									return
 								}
@@ -2616,7 +2645,20 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 								}
 								a.turnReceipt(parent, sid, turn, receipt, detail.Requests, items,
 									historyActions, hold, toolsShowProgress && turn.ID == workTurn.ID, previewTail, workCaption, liveSweepStart, presentConnected)
-							})
+							}
+							padding := style.Padding(top, pageInset, bottom)
+							if revealReceipt {
+								footer.Style(style.Overflow(style.Clip))
+								conversationui.AnimatedContentHeight(footer, nil, false, conversationui.ReplyHandoffDuration, func() {
+									ui.Column().Style(style.Width(style.Fill), padding).Children(buildFooter)
+								}).OnDelta(func(delta float32) {
+									if delta != 0 && state.el != nil {
+										state.el.ResetFollowBaseline()
+									}
+								})
+							} else {
+								footer.Style(padding).Children(buildFooter)
+							}
 							return
 						}
 						first, end := entry.First, entry.End

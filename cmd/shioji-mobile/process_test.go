@@ -7,12 +7,14 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	style "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
@@ -52,6 +54,9 @@ func TestMobileProcess(t *testing.T) {
 				if dots := detectMobileGreenDots2D(tt.Image(), 0, width, 0, 640, 2); len(dots) != 1 {
 					t.Fatal(dots, tt.Texts())
 				}
+				if mode == app.ProcessFocus && (!tt.HasText("1 条命令") || tt.HasText(d.Items[2].Name)) {
+					t.Fatal(tt.Texts())
+				}
 				folder := os.Getenv("SHIOJI_PROCESS_RECORDING")
 				capture := func(i int) {
 					if folder == "" {
@@ -68,7 +73,7 @@ func TestMobileProcess(t *testing.T) {
 				}
 				capture(0)
 				d.Items[2].Final = true
-				d.Items[2].Status = "completed"
+				d.Items[2].Status = "failed"
 				if mode == app.ProcessFocus {
 					clockX := func() float32 {
 						label := "本轮计时，开始于 " + d.Turns[0].StartedAt.Local().Format("15:04:05")
@@ -117,7 +122,7 @@ func TestMobileProcess(t *testing.T) {
 					tt.Frame()
 				}
 				tt.Advance(500 * time.Millisecond)
-				if _, ok := tt.Find("提示来自 6fd1de9c。"); !ok {
+				if !tt.HasText("提示来自 6fd1de9c。") || !tt.HasText("1 条命令") || tt.HasText("1 项未成功") || tt.HasText(d.Items[2].Name) {
 					t.Fatal(tt.Texts())
 				}
 				ms := int64(4500)
@@ -131,6 +136,38 @@ func TestMobileProcess(t *testing.T) {
 				tt.Frame()
 				tt.Advance(time.Second)
 				capture(19)
+				// The right-pointing chevron is taller than it is wide. The
+				// down-pointing chevron is wider, even in the Android test
+				// runner where the Java text painter is unavailable.
+				checkChevron := func(label string, open bool) {
+					t.Helper()
+					r, ok := tt.Find(label)
+					if !ok {
+						t.Fatal(label, tt.Texts())
+					}
+					img := tt.Image()
+					right, top := int((r.X+r.W)*2), int(r.Y*2)
+					left, bottom := right-2*conversationui.ActivityChevronSize, top+int(r.H*2)
+					bg := int(img.RGBAAt(left, top).R)
+					x0, x1, y0, y1 := right, left, bottom, top
+					for y := top; y < bottom; y++ {
+						for x := left; x < right; x++ {
+							delta := int(img.RGBAAt(x, y).R) - bg
+							if delta > 45 || delta < -45 {
+								x0, x1 = min(x0, x), max(x1, x)
+								y0, y1 = min(y0, y), max(y1, y)
+							}
+						}
+					}
+					w, h := x1-x0+1, y1-y0+1
+					if w <= 0 || h <= 0 || open && w <= h || !open && h <= w {
+						t.Fatalf("%s chevron ink %dx%d in %v", label, w, h, r)
+					}
+				}
+				checkChevron("展开过程", false)
+				if !tt.HasText("1 条命令") || !tt.HasText("用时 4 秒") || tt.HasText("1 项未成功") {
+					t.Fatal(tt.Texts())
+				}
 				if err := tt.Click("展开过程"); err != nil {
 					t.Fatal(err)
 				}
@@ -142,6 +179,7 @@ func TestMobileProcess(t *testing.T) {
 				if _, ok := tt.Find("我先检查最近的提交。"); !ok {
 					t.Fatal(tt.Texts())
 				}
+				checkChevron("收起过程", true)
 				if err := tt.Click("收起过程"); err != nil {
 					t.Fatal(err)
 				}
@@ -149,10 +187,169 @@ func TestMobileProcess(t *testing.T) {
 					capture(i)
 					tt.Frame()
 				}
-				if _, ok := tt.Find("我先检查最近的提交。"); ok {
+				checkChevron("展开过程", false)
+				if tt.HasText("我先检查最近的提交。") || !tt.HasText("1 条命令") {
 					t.Fatal(tt.Texts())
 				}
 			})
 		}
+	}
+}
+
+func TestMobileProcessSummaryMotion(t *testing.T) {
+	for _, mode := range []app.ProcessMode{app.ProcessFold, app.ProcessFocus} {
+		t.Run(string(mode), func(t *testing.T) {
+			a, sid, _ := newMobileIndicatorTestApp(true)
+			a.model.Preferences.ProcessMode = mode
+			d := a.model.Details[sid]
+			d.Items = append(d.Items, domain.Item{ID: "note", TurnID: "t1", Kind: "assistant", Order: 2, Phase: "commentary", Text: "核对中", Final: true})
+			d.History.Last = 2
+			a.model.Details[sid] = d
+			tt := ui.NewTester(func() {
+				a.capturePost()
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+				})
+			}, 360, 640)
+			defer tt.Close()
+			tt.Advance(time.Second)
+			if mode == app.ProcessFold {
+				if err := tt.Click("收起过程"); err != nil {
+					t.Fatal(err)
+				}
+				tt.Advance(500 * time.Millisecond)
+			}
+			width := func() float32 {
+				r, ok := tt.Find("展开过程")
+				if !ok {
+					t.Fatal(tt.Texts())
+				}
+				return r.W
+			}
+			sync := func() {
+				d.Sequence++
+				d.History.Last = int64(len(d.Items))
+				a.model.Details[sid] = d
+				a.Sync()
+				tt.Frame()
+			}
+			for _, add := range []bool{true, false} {
+				start := width()
+				if add {
+					d.Items = append(d.Items, domain.Item{ID: "run", TurnID: "t1", Kind: "tool", Order: 3, Presentation: "command", Name: "git status", Final: true, Status: "completed"})
+				} else {
+					d.Items = d.Items[:2]
+				}
+				sync()
+				tt.Advance(90 * time.Millisecond)
+				mid := width()
+				tt.Advance(200 * time.Millisecond)
+				end := width()
+				if mid <= min(start, end)+1 || mid >= max(start, end)-1 || tt.HasText("git status") || tt.HasText("1 条命令") != add {
+					t.Fatalf("summary add=%v width %g -> %g -> %g, %v", add, start, mid, end, tt.Texts())
+				}
+			}
+		})
+	}
+}
+
+func TestMobileProcessAnswerBottomAndReceipt(t *testing.T) {
+	for _, mode := range []app.ProcessMode{app.ProcessFocus, app.ProcessFold} {
+		t.Run(string(mode), func(t *testing.T) {
+			a, sid, _ := newMobileIndicatorTestApp(true)
+			m := a.model
+			m.Preferences.ProcessMode = mode
+			d := m.Details[sid]
+			d.Items = append(d.Items, domain.Item{ID: "progress", TurnID: "t1", Kind: "assistant", Order: 2, Text: "检查中。", Phase: "commentary", Final: true})
+			d.History.Last = 2
+			m.Details[sid] = d
+			editor := &mobileDraftEditor{model: m, target: mobileDraftTarget{key: m.DraftKey(), workspace: "w1", session: sid}}
+			editor.Sync(m, editor.target.key, nil)
+			width := float32(390)
+			if os.Getenv("SHIOJI_TEST_PAD") != "" {
+				width = 820
+			}
+			tt := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					a.conversationBody(nil, a.session(), m.Details[sid], nil, editor, false, firstSubmissionView{})
+				})
+			}, width, 640)
+			defer tt.Close()
+			tt.SetScale(2)
+			tt.Advance(time.Second)
+			d.Items = append(d.Items, domain.Item{ID: "body", TurnID: "t1", Kind: "assistant", Order: 3, Text: strings.Repeat("测试正文。\n\n", 30) + "最后一行。", Phase: "final_answer", Status: "running"})
+			d.History.Last = 3
+			d.Sequence++
+			m.Details[sid] = d
+			a.Sync()
+			tt.Frame()
+			tt.Advance(3 * time.Second)
+			list := a.history[sid]
+			gap := func() float32 {
+				t.Helper()
+				r, ok := tt.Find("最后一行。")
+				if !ok || !list.FollowingEnd() {
+					t.Fatal("not following answer")
+				}
+				return editor.sendScroll.composerBounds.Y - r.Y - r.H
+			}
+			prev := gap()
+			// Same clearance as the running status in TestFullTranscriptCompletion.
+			if prev < 13 || prev > 15 {
+				t.Fatal("gap above composer", prev)
+			}
+			now := tt.Now()
+			d.Items[2].Final = true
+			d.Items[2].Status = "completed"
+			d.Turns[0].CompletedAt = &now
+			d.Turns[0].Status, d.Session.Status = domain.ExecutionCompleted, domain.ExecutionCompleted
+			d.Sequence++
+			m.Snapshot.Sessions[0] = d.Session
+			m.Details[sid] = d
+			a.Sync()
+			for frame := range 24 {
+				tt.Frame()
+				cur := gap()
+				if cur < prev-1 || cur > prev+8 || frame == 0 && cur > prev+1 {
+					t.Fatalf("frame %d: gap %.1f -> %.1f", frame, prev, cur)
+				}
+				prev = cur
+			}
+			if _, ok := tt.Find("复制回复"); !ok || prev < 34 {
+				t.Fatal("receipt did not open", prev)
+			}
+		})
+	}
+}
+
+func TestMobileProcessOpenFollowsLatest(t *testing.T) {
+	a, sid, _ := newMobileIndicatorTestApp(true)
+	a.model.Preferences.ProcessMode = app.ProcessFocus
+	d := a.model.Details[sid]
+	for i := range 60 {
+		d.Items = append(d.Items, domain.Item{ID: fmt.Sprint("step-", i), TurnID: "t1", Kind: "assistant", Order: int64(i + 2), Text: "检查中。", Phase: "commentary", Final: true})
+	}
+	d.History.Last = int64(len(d.Items))
+	a.model.Details[sid] = d
+	tt := ui.NewTester(func() {
+		a.capturePost()
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 480)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	list := a.history[sid]
+	if err := tt.Click("展开过程"); err != nil {
+		t.Fatal(err)
+	}
+	for frame := range 20 {
+		tt.Frame()
+		if !list.FollowingEnd() {
+			t.Fatal("lost follow", frame)
+		}
+	}
+	if before, after := list.ScrollEdges(); before <= 0 || after > 1 {
+		t.Fatal("not at end", before, after)
 	}
 }

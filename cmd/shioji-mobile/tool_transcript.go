@@ -1931,7 +1931,7 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 				if effStart != nil && !effStart.IsZero() {
 					mobileClock(*effStart, nil, font, sweep)
 				}
-				chevronOpacity := ui.EaseOut(max(0, min(1, (u-0.25)/0.75)))
+				chevronOpacity := conversationui.IndicatorChevronOpacity(u)
 				ui.Row().Key("arrow-slot").Style(style.Opacity(chevronOpacity)).Children(func() {
 					paintMobileToolChevron(title, font, -90, sweep)
 				})
@@ -2101,7 +2101,7 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 			}
 			chevronOpacity := float32(1)
 			if fh != nil {
-				chevronOpacity = ui.EaseOut(max(0, min(1, (fhU-0.25)/0.75)))
+				chevronOpacity = conversationui.IndicatorChevronOpacity(fhU)
 			} else if originLive && morphP > 0 {
 				chevronOpacity = max(0, min(1, (.75-morphP)/.75))
 			}
@@ -2424,11 +2424,12 @@ func paintMobileToolChevron(title string, font ui.Font, angle float32, sweep *mo
 func mobileToolChevron(title string, font ui.Font, angle func() float32, sweep *mobileToolSweep) ui.Element {
 	const size = conversationui.ActivityChevronSize
 	ink := palette().secondary
-	return transcriptGlyph(title, font, size, size, func(p *ui.Painter, r ui.Rect) {
+	_, box := transcriptGlyphWithBox(title, font, size, size, func(p *ui.Painter, r ui.Rect) {
 		p.Transform(ui.Rotation(ui.Untrack(angle)).Around(r.X+size/2, r.Y+size/2), func() {
 			paintCenteredSymbol(p, toolChevronSymbol, r, sweep.color(p, r, ink))
 		})
 	})
+	return box
 }
 
 func mobileToolPhase(phase string, started *time.Time, size float32, sweep *mobileToolSweep) {

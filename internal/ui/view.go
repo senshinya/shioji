@@ -3181,6 +3181,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 
 		renderRow := func(it transcriptListItem, listRow n.ListRow) {
 			rk := it.key
+			var processInset float32
 			n.OnCleanup(func() {
 				delete(rowBounds, rk)
 			})
@@ -3246,9 +3247,19 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			}
 
 			entry := rows[row-1]
+			previousInset := processInset
+			processInset = 0
 			if entry.footer != "" && entry.replyBefore == nil && state.process.Live == entry.footer {
 				completion = conversationui.ReplyHandoff{}
-				n.Column().Style(style.Height(0))
+				if state.process.LiveAnswer {
+					// The process header has taken over from any earlier tool.
+					// Its receipt must not also replay the tool's height handoff.
+					delete(v.footerDelegation, entry.footer)
+					// The answer already includes its gap to metadata. Match the
+					// bottom edge of the top-aligned status in a full footer.
+					processInset = transcriptTurnGap + replyFooterHeight - conversationui.ActivityLineHeight - v.bodyMetadataGap()
+				}
+				n.Column().Style(style.Height(processInset))
 				return
 			}
 			if entry.toolGap {
@@ -3415,7 +3426,8 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				}
 			}
 
-			n.Column().Style(style.Width(style.Fill), style.Padding(0, 18, 0, 18), style.Align(style.Center)).Children(func() {
+			outer := n.Column().Style(style.Width(style.Fill), style.Padding(0, 18, 0, 18), style.Align(style.Center))
+			build := func() {
 				padAttr := style.Padding(closingStatusTop, 0, bottom, 0)
 				if entry.liveProcess() {
 					padAttr = style.Dynamic(func() style.Attr {
@@ -3596,7 +3608,16 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 						v.item(th, item)
 					}
 				})
-			})
+			}
+			if previousInset > 0 && turns[entry.footer].Status == domain.ExecutionCompleted && !v.reduceMotion && state.FollowingEnd() {
+				outer.Style(style.Overflow(style.Clip))
+				h := v.transcriptContentHeight(outer, nil, false, conversationui.ReplyHandoffDuration, func() {
+					n.Column().Style(style.Width(style.Fill), style.Align(style.Center)).Children(build)
+				})
+				h.Sync(previousInset, previousInset)
+			} else {
+				outer.Children(build)
+			}
 			})
 		}
 		history := n.List(listItemsFn, func(it transcriptListItem) string { return it.key }, func(it transcriptListItem, listRow n.ListRow) {
@@ -4405,7 +4426,8 @@ func (v *View) replyFooter(t *n.Theme, turn domain.Turn, preparing string) {
 }
 
 const (
-	steerSummaryHeight = 24
+	replyFooterHeight  = 24
+	steerSummaryHeight = replyFooterHeight
 	transcriptTurnGap  = 32
 )
 
@@ -4452,7 +4474,7 @@ func (v *View) replyBeforeInputFooter(t *n.Theme, turn domain.Turn, boundary *re
 }
 
 func replyFooterRow(state string) n.Element {
-	return n.Row().Key("state:"+state).Style(style.Width(style.Fill), style.Wrap(true), style.Gap(messageFooterGap), style.MinHeight(24), style.Align(style.Baseline))
+	return n.Row().Key("state:"+state).Style(style.Width(style.Fill), style.Wrap(true), style.Gap(messageFooterGap), style.MinHeight(replyFooterHeight), style.Align(style.Baseline))
 }
 
 func (v *View) replyFooterSummary(t *n.Theme, turn domain.Turn, boundary *replyBoundary, label string) {

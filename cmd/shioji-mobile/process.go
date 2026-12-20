@@ -11,6 +11,11 @@ import (
 	"shioji/internal/domain"
 )
 
+func mobileProcessLineStyle() conversationui.ProcessLineStyle {
+	font := mobileStatusFont(mobileToolTextSize)
+	return conversationui.ProcessLineStyle{Font: font, Height: mobileStatusLineHeight(font), Ink: mobilePalette.secondary, Measure: mobileSingleLineTextWidth, Outgoing: drawOutgoingReplyStatus}
+}
+
 func (a *mobileApp) processHeader(sid string, list *mobileTranscriptList, index int, item domain.Item, completed bool, phase time.Time, read func() mobileProgressStatus, summary func() string) {
 	c := ui.Current()
 	open := item.Status == "open"
@@ -20,8 +25,7 @@ func (a *mobileApp) processHeader(sid string, list *mobileTranscriptList, index 
 	}
 	button := ui.ButtonBase().KeepFocus().Label(label).Style(s.AlignSelf(s.Start), s.MaxWidth(s.Fill), s.MinHeight(24), s.Justify(s.Center))
 	button.Children(func() {
-		font := mobileStatusFont(mobileToolTextSize)
-		style := conversationui.ProcessLineStyle{Font: font, Height: mobileStatusLineHeight(font), Ink: mobilePalette.secondary, Measure: mobileSingleLineTextWidth, Outgoing: drawOutgoingReplyStatus}
+		style := mobileProcessLineStyle()
 		var live func(*conversationui.ReplyHandoff)
 		if status := ui.Untrack(read); item.Status == "live" && status.caption != "" && status.caption != waitingForRequest {
 			live = func(handoff *conversationui.ReplyHandoff) {
@@ -35,15 +39,16 @@ func (a *mobileApp) processHeader(sid string, list *mobileTranscriptList, index 
 			}
 		}
 		list.process.HeaderLine(item, completed, style, summary, live, func(angle func() float32) {
-			chevron := mobileToolChevron(item.Text, font, angle, nil)
+			chevron := mobileToolChevron(item.Text, style.Font, angle, nil)
 			ui.Effect(func() { angle(); chevron.Repaint() })
 		})
 	})
 	button.OnClick(func() {
-		if list.el != nil {
+		follow := item.ID == list.process.LiveHeader && list.FollowingEnd()
+		if list.el != nil && !follow {
 			list.el.KeepDisclosure(item.ID, index, button.Bounds().Y-list.el.Bounds().Y, !open, conversationui.ProcessDuration)
 		}
-		list.process.Toggle(item.ID, c.Now(), ui.Untrack(c.Preferences).ReduceMotion)
+		list.process.Toggle(item.ID, c.Now(), ui.Untrack(c.Preferences).ReduceMotion, follow && conversationui.TranscriptScrollable(list.ScrollState()))
 		a.bump(a.transcriptRev(sid))
 	})
 }

@@ -1529,7 +1529,7 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 				runningElapsed(elapsed, true)
 				inlineSymbolWithAnimation(transcriptChevron, label, font, conversationui.ActivityChevronSize, iconColor, n.Animation{}, -90).Style(
 					s.MarginStart(toolSummaryGap),
-					s.Opacity(func() float32 { return n.EaseOut(max(0, min(1, (uSig.Get()-0.25)/0.75))) }),
+					s.Opacity(func() float32 { return conversationui.IndicatorChevronOpacity(uSig.Get()) }),
 				)
 				return
 			}
@@ -1662,7 +1662,7 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 			}
 			chevronOpacityFn := func() float32 { return 1 }
 			if fh != nil {
-				chevronOpacityFn = func() float32 { return n.EaseOut(max(0, min(1, (fhLabelU()-0.25)/0.75))) }
+				chevronOpacityFn = func() float32 { return conversationui.IndicatorChevronOpacity(fhLabelU()) }
 			} else if originLive && morphProgress > 0 {
 				v := max(0, min(1, (.75-morphProgress)/.75))
 				chevronOpacityFn = func() float32 { return v }

@@ -97,34 +97,8 @@ func (p *persistentAnim) bind(c *n.Context, reduce bool) *n.Animated {
 	return a
 }
 
-// handoffProgressSignals returns reactive [0, 1] label and spatial glide
-// progress getters driven by n.OnFrame in the current component scope.
 func (v *View) handoffProgressSignals(fh *indicatorHandoff) (labelU func() float32, glideU func() float32) {
-	c := n.Current()
-	reduce := n.Untrack(c.Preferences).ReduceMotion
-	if fh == nil || reduce {
-		return func() float32 { return 1 }, func() float32 { return 1 }
-	}
-	now := c.Now()
-	lInit := fh.LabelFraction(now, false)
-	gInit := fh.GlideFraction(now, false)
-	lSig := n.NewSignal(lInit)
-	gSig := n.NewSignal(gInit)
-	if lInit < 1 || gInit < 1 {
-		n.OnFrame(func(f n.Frame) bool {
-			if n.Untrack(c.Preferences).ReduceMotion {
-				lSig.Set(1)
-				gSig.Set(1)
-				return false
-			}
-			lu := fh.LabelFraction(f.Now, false)
-			gu := fh.GlideFraction(f.Now, false)
-			lSig.Set(lu)
-			gSig.Set(gu)
-			return lu < 1 || gu < 1
-		})
-	}
-	return lSig.Get, gSig.Get
+	return fh.ProgressSignals()
 }
 
 func (v *View) activeIndicatorHandoff(key string) (*indicatorHandoff, float32) {
