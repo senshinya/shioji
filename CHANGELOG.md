@@ -5,6 +5,29 @@
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-20
+
+[源码](https://github.com/senshinya/shioji/tree/v0.29.0) · [与上一正式版 v0.28.0 比较](https://github.com/senshinya/shioji/compare/v0.28.0...v0.29.0)
+
+### Added
+
+- Mac、iPhone、iPad 和 Android 新增「会话显示方式」。默认「完整」保留全部过程。「折叠过程」在最终回复出现前收起过程。「专注」用一行显示当前进度和操作摘要，点击即可展开回看。
+- 折叠和专注模式下，待审批的操作和待回答的问题保持可见。处理后，审批决定、表单回执和已回答的问题归入过程，你发送的答案保留在会话中。
+
+### Changed
+
+- Codex 和 Claude Code 的模型列表支持定时刷新，也会在打开模型菜单时按需更新。可以在设备的 Agent 设置中手动刷新。检查可用模型无需发送测试消息。
+- 会话隐藏常规 MCP 启动通知，仍会显示启动失败。问题解决后，原来的警告会消失。
+
+### Fixed
+
+- 修复受管子会话长回复按不同方式读取时，中文内容截断位置不一致的问题。主 Agent 可以分段读完长回复。待发队列已满时，确认一批汇报腾出的空间会及时留给下一批。
+- Mac 发送消息后立即显示会话活动状态，发送失败时恢复原状态。修复关闭图片预览后会话图片短暂闪烁的问题。
+
+### 安装与更新
+
+Mac 和 Android 用户可在应用内检查更新，或下载 Apple Silicon DMG 和 Android 11 及以上版本的 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 114。本版提供 Linux x86_64 和 ARM64 执行服务。会话显示方式可在客户端直接切换。要使用模型刷新和子会话汇报修复，请同步更新对应设备的执行服务。沿用协议 2.79 和数据库 schema 19。
+
 ## [0.28.0] - 2026-12-18
 
 [源码](https://github.com/senshinya/shioji/tree/v0.28.0) · [与上一正式版 v0.27.6 比较](https://github.com/senshinya/shioji/compare/v0.27.6...v0.28.0)
@@ -1825,7 +1848,7 @@ GitHub Release 提供适用于 Apple Silicon 的 macOS 安装包。已安装支�
 - 新增独立执行 worker 和 Tailnet 网络服务；退出 App 不停止设备端执行或网络连接，运行中状态不明时保留人工核对入口。
 - 提供 Developer ID 签名、经 Apple 公证并附带公证票据的 DMG，以及 SHA-256 校验文件。
 
-[Unreleased]: https://github.com/senshinya/shioji/compare/v0.27.6...HEAD
+[Unreleased]: https://github.com/senshinya/shioji/compare/v0.29.0...HEAD
 [0.22.1]: https://github.com/senshinya/shioji/compare/v0.22.0...v0.22.1
 [0.3.2]: https://github.com/senshinya/shioji/compare/v0.3.0...v0.3.2
 [0.3.0]: https://github.com/senshinya/shioji/compare/v0.2.0...v0.3.0
