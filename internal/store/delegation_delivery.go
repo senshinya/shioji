@@ -96,8 +96,16 @@ func (s *Store) AcknowledgeDelegationResult(child domain.DelegatedChild) error {
 	if err = saveDelegationWatch(tx, w); err != nil {
 		return err
 	}
-	if _, err = reconcileDelegationQueue(tx, child.ParentSessionID, false); err != nil {
+	changed, err := reconcileDelegationQueue(tx, child.ParentSessionID, false)
+	if err != nil {
 		return err
+	}
+	// Rebuild first so a withdrawn batch no longer counts against the
+	// item and byte limits when another pending result claims its space.
+	if changed {
+		if err = retryPendingDelegations(tx, child.ParentSessionID); err != nil {
+			return err
+		}
 	}
 	return s.commit(tx)
 }
@@ -305,7 +313,7 @@ func delegationPrompt(tx *sql.Tx, watches []domain.DelegationWatch, results []do
 		ref := delegationDigest([]any{w.ID, w.ParentSessionID, w.ChildDeviceID, w.ChildSessionID, w.TurnID, w.ResultRevision})
 		snapshot := delegationSnapshot{Child: c, Detail: c.Latest}
 		if !c.Remote && w.TurnID != "" && c.State == domain.DelegatedStateCompleted {
-			answer, err := assistantSummary(tx, c.SessionID, w.TurnID, 65536)
+			answer, err := assistantSummary(tx, c.SessionID, w.TurnID, 0)
 			if err != nil {
 				return "", "", err
 			}

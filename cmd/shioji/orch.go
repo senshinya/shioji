@@ -40,6 +40,12 @@ func runOrchCLI(args []string) error {
 	permission := fs.String("permission", "", "Permission ceiling (<= parent)")
 	prompt := fs.String("prompt", "", "Task prompt")
 	childID := fs.String("child", "", "Child session ID")
+	var inspect domain.OrchestrationInspectQuery
+	if sub == "inspect" {
+		fs.StringVar(&inspect.ResultRef, "result-ref", "", "Read the specified child result snapshot")
+		fs.IntVar(&inspect.MaxBytes, "max-bytes", 0, "UTF-8 bytes per detail page (default 8192, maximum 65536)")
+		fs.StringVar(&inspect.Cursor, "cursor", "", "Continue from the previous nextCursor")
+	}
 	mode := fs.String("mode", "steer", "steer or queue")
 	text := fs.String("text", "", "Message text or summary")
 	kind := fs.String("kind", "progress", "Report kind: progress|interim|completed|blocked")
@@ -96,11 +102,8 @@ func runOrchCLI(args []string) error {
 		})
 		result = map[string]bool{"ok": err == nil}
 	case "inspect":
-		result, err = client.OrchestrationInspect(ctx, domain.OrchestrationInspectQuery{
-			ParentSessionID: *sessionID,
-			ChildSessionID:  *childID,
-			DeviceID:        *deviceID,
-		})
+		inspect.ParentSessionID, inspect.ChildSessionID, inspect.DeviceID = *sessionID, *childID, *deviceID
+		result, err = client.OrchestrationInspect(ctx, inspect)
 	case "stop":
 		result, err = client.OrchestrationStop(ctx, domain.OrchestrationStopInput{
 			ParentSessionID: *sessionID,

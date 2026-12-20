@@ -92,7 +92,7 @@ func OrchestrationToolSpecs() []ToolSpec {
 		},
 		{
 			Name:        ToolOrchInspect,
-			Description: "Read a forwarded message with messageRef alone, or list delegated sessions without acknowledging results. With childSessionId, retrieving a final result acknowledges that version and removes it from any unsent wake. For a wake-up, pass its resultRef, deviceId and childSessionId together to read that exact result. Avoid polling.",
+			Description: "Read a forwarded message with messageRef alone, or list delegated sessions without acknowledging results. With childSessionId, retrieving a final result acknowledges that version and removes it from any unsent wake. For a wake-up, pass its resultRef, deviceId and childSessionId together to read that exact result. If nextCursor is present, repeat the same query with cursor set to nextCursor and concatenate detail pages until no bytes remain. Avoid polling.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -100,7 +100,8 @@ func OrchestrationToolSpecs() []ToolSpec {
 					"deviceId":       map[string]any{"type": "string"},
 					"messageRef":     map[string]any{"type": "string"},
 					"resultRef":      map[string]any{"type": "string"},
-					"maxBytes":       map[string]any{"type": "integer"},
+					"maxBytes":       map[string]any{"type": "integer", "description": "UTF-8 byte limit per child detail page (default 8192, capped at 65536)."},
+					"cursor":         map[string]any{"type": "string", "description": "The nextCursor returned for the same child result."},
 				},
 				"additionalProperties": false,
 			},

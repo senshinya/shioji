@@ -631,3 +631,140 @@ func TestDeletingParentRemovesDelegationSnapshots(t *testing.T) {
 		t.Fatalf("%d snapshots after deletion: %v", count, err)
 	}
 }
+
+func TestDelegationACKRefillsFullQueue(t *testing.T) {
+	s, p := reviewParent(t)
+	for range 31 {
+		if _, err := s.Enqueue(domain.Submission{SessionID: p.ID, WorkspaceID: p.WorkspaceID, OperationID: domain.NewID(), Text: "user"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := reviewResult(t, s, p, "childA", "one", "A")
+	reviewResult(t, s, p, "childB", "two", "B")
+	if _, err := s.FlushDelegationResults(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	before := reviewQueue(t, s, p, 32)
+	if wakeResults(t, s, before.Items[31].Input) != "A" {
+		t.Fatal("A should occupy the last slot")
+	}
+	if err := s.AcknowledgeDelegationResult(a); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.Queue(p.ID)
+	if err != nil || len(after.Items) != 32 {
+		t.Fatalf("ACK left %d items, expected immediate refill: %v", len(after.Items), err)
+	}
+	if wakeResults(t, s, after.Items[31].Input) != "B" || after.Items[31].ID == before.Items[31].ID {
+		t.Fatal("B must have its own delivery")
+	}
+	for i := range 31 {
+		if after.Items[i].ID != before.Items[i].ID {
+			t.Fatal("reordered user input", i)
+		}
+	}
+	if err := s.AcknowledgeDelegationResult(a); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := s.FlushDelegationResults(p.ID); err != nil || changed {
+		t.Fatal("duplicate delivery", err)
+	}
+	if reviewQueue(t, s, p, 32).Revision != after.Revision {
+		t.Fatal("replayed ACK changed queue")
+	}
+}
+
+func TestDelegationDetailPages(t *testing.T) {
+	for _, answer := range []string{
+		strings.Repeat("验", 4000) + "末尾结论",
+		strings.Repeat("a", 65535) + "🌊\n\t中文 \"quote\" 结束",
+	} {
+		s, p := reviewParent(t)
+		op := delegatedInput(t, s, p)
+		turn := domain.Turn{ID: "result-turn", Status: domain.ExecutionCompleted}
+		item := domain.Item{ID: "reply", TurnID: turn.ID, Kind: "assistant", Text: answer, Final: true}
+		if _, err := s.Apply(op.SessionID, domain.Event{Type: "item.upsert", Item: &item}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Apply(op.SessionID, domain.Event{Type: "turn", Turn: &turn}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CompleteInput(op.ID, domain.DeliveryOutcome(false, false), "", turn.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.FlushDelegationResults(p.ID); err != nil {
+			t.Fatal(err)
+		}
+		in := reviewQueue(t, s, p, 1).Items[0].Input
+		var ref domain.OrchestrationInspectQuery
+		if err := json.Unmarshal([]byte(in.Text[strings.Index(in.Text, "{"):]), &ref); err != nil {
+			t.Fatal(err)
+		}
+		ref.ParentSessionID = p.ID
+		first := 8190
+		if len(answer) > 65536 {
+			ref.MaxBytes = 100000
+			first = 65535
+		}
+		direct := ref
+		direct.ResultRef = ""
+		for _, q := range []domain.OrchestrationInspectQuery{direct, ref} {
+			page, err := s.InspectDelegatedChild(q)
+			if err != nil || page.NextCursor == "" || page.Detail != answer[:first] || page.RemainingBytes != len(answer)-first {
+				t.Fatalf("snapshot=%t first=%d remaining=%d err=%v", q.ResultRef != "", len(page.Detail), page.RemainingBytes, err)
+			}
+			q.Cursor = page.NextCursor
+			last, err := s.InspectDelegatedChild(q)
+			if err != nil || last.NextCursor != "" || last.RemainingBytes != 0 || page.Detail+last.Detail != answer {
+				t.Fatal("second page lost or duplicated content", err)
+			}
+			if q.ResultRef != "" {
+				ref = q
+			} else {
+				direct = q
+			}
+		}
+		item.ID, item.Text = "late", "replacement"
+		if _, err := s.Apply(op.SessionID, domain.Event{Type: "item.upsert", Item: &item}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.InspectDelegatedChild(direct); err == nil {
+			t.Fatal("stale live cursor accepted")
+		}
+		if page, err := s.InspectDelegatedChild(ref); err != nil || page.Detail != answer[first:] {
+			t.Fatal("late update changed snapshot page", err)
+		}
+		ref.Cursor = direct.Cursor
+		if _, err := s.InspectDelegatedChild(ref); err == nil {
+			t.Fatal("cursor crossed result sources")
+		}
+	}
+}
+
+func TestInspectDetailPageRuneBoundaries(t *testing.T) {
+	child := domain.DelegatedChild{ID: "a", Revision: 1}
+	q := domain.OrchestrationInspectQuery{MaxBytes: 3}
+	const text = "中🌊 "
+	first, err := inspectDetailPage(q, child, text)
+	if err != nil || first.Detail != "中" || first.RemainingBytes != 5 {
+		t.Fatal(first, err)
+	}
+	q.Cursor = first.NextCursor
+	if _, err = inspectDetailPage(q, child, text); err == nil {
+		t.Fatal("limit cannot fit next rune")
+	}
+	q.MaxBytes = 4
+	next, err := inspectDetailPage(q, child, text)
+	if err != nil || next.Detail != "🌊" || next.RemainingBytes != 1 {
+		t.Fatal(next, err)
+	}
+	q.Cursor = next.NextCursor
+	last, err := inspectDetailPage(q, child, text)
+	if err != nil || last.Detail != " " || last.NextCursor != "" {
+		t.Fatal(last, err)
+	}
+	child.Revision++
+	if _, err = inspectDetailPage(q, child, text); err == nil {
+		t.Fatal("stale revision accepted")
+	}
+}

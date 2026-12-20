@@ -377,11 +377,14 @@ type OrchestrationInspectQuery struct {
 	ChildSessionID  string `json:"childSessionId,omitempty"`
 	DeviceID        string `json:"deviceId,omitempty"`
 	MaxBytes        int    `json:"maxBytes,omitempty"`
+	Cursor          string `json:"cursor,omitempty"`
 }
 
 type OrchestrationInspectResult struct {
-	Children []DelegatedChild `json:"children"`
-	Detail   string           `json:"detail,omitempty"`
+	Children       []DelegatedChild `json:"children"`
+	Detail         string           `json:"detail,omitempty"`
+	RemainingBytes int              `json:"remainingBytes,omitempty"`
+	NextCursor     string           `json:"nextCursor,omitempty"`
 }
 
 type OrchestrationStopInput struct {

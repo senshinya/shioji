@@ -314,10 +314,23 @@ func TestDelegationResultAcknowledgement(t *testing.T) {
 	if text := inspectWake(t, s, before.Items[1].Input); !strings.Contains(text, "FIRST") || !strings.Contains(text, "SECOND") {
 		t.Fatal(text)
 	}
-	inspect(a)
+	query := domain.OrchestrationInspectQuery{ChildSessionID: a, Cursor: "invalid", MaxBytes: 3}
+	if _, err := controller.Inspect(t.Context(), parent, query); err == nil || queue(2).Revision != before.Revision {
+		t.Fatal("invalid cursor consumed the result")
+	}
+	query.Cursor = ""
+	firstPage, err := controller.Inspect(t.Context(), parent, query)
+	if err != nil || firstPage.Detail != "FIR" || firstPage.NextCursor == "" || firstPage.RemainingBytes != 2 {
+		t.Fatal(firstPage, err)
+	}
 	partial := queue(2)
 	if text := inspectWake(t, s, partial.Items[1].Input); strings.Contains(text, "FIRST") || !strings.Contains(text, "SECOND") {
 		t.Fatalf("partial ACK did not rewrite wake: %s", text)
+	}
+	query.Cursor = firstPage.NextCursor
+	lastPage, err := controller.Inspect(t.Context(), parent, query)
+	if err != nil || lastPage.Detail != "ST" || lastPage.NextCursor != "" || lastPage.RemainingBytes != 0 {
+		t.Fatal(lastPage, err)
 	}
 	inspect(a)
 	if queue(2).Revision != partial.Revision {

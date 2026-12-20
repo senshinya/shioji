@@ -135,7 +135,7 @@ func (w *workerOrchestrationController) Send(ctx context.Context, callerSessionI
 func (w *workerOrchestrationController) Inspect(ctx context.Context, callerSessionID string, q domain.OrchestrationInspectQuery) (domain.OrchestrationInspectResult, error) {
 	q.ParentSessionID = callerSessionID
 	if q.MessageRef != "" {
-		if q.ResultRef != "" || q.ChildSessionID != "" || q.DeviceID != "" {
+		if q.ResultRef != "" || q.ChildSessionID != "" || q.DeviceID != "" || q.Cursor != "" {
 			return domain.OrchestrationInspectResult{}, errors.New("请单独指定消息引用")
 		}
 		text, err := w.s.store.FollowupMessage(callerSessionID, q.MessageRef)
@@ -545,6 +545,9 @@ func (s *Server) orchestrationSend(_ context.Context, in domain.OrchestrationSen
 }
 
 func (s *Server) orchestrationInspect(q domain.OrchestrationInspectQuery) (domain.OrchestrationInspectResult, error) {
+	if q.Cursor != "" && q.ChildSessionID == "" {
+		return domain.OrchestrationInspectResult{}, errors.New("续读时请指定上次读取的子会话")
+	}
 	if q.ResultRef != "" && (q.ChildSessionID == "" || q.DeviceID == "") {
 		return domain.OrchestrationInspectResult{}, errors.New("请指定结果对应的设备和子会话")
 	}

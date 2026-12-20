@@ -11,8 +11,9 @@ import (
 )
 
 type fakeOrchController struct {
-	lastCaller string
-	lastInput  domain.OrchestrationDelegateInput
+	lastCaller  string
+	lastInspect domain.OrchestrationInspectQuery
+	lastInput   domain.OrchestrationDelegateInput
 }
 
 func (f *fakeOrchController) ListDevices(_ context.Context, caller string) ([]domain.OrchestrationDeviceSummary, error) {
@@ -32,8 +33,9 @@ func (f *fakeOrchController) Send(_ context.Context, caller string, _ domain.Orc
 	f.lastCaller = caller
 	return nil
 }
-func (f *fakeOrchController) Inspect(_ context.Context, caller string, _ domain.OrchestrationInspectQuery) (domain.OrchestrationInspectResult, error) {
+func (f *fakeOrchController) Inspect(_ context.Context, caller string, q domain.OrchestrationInspectQuery) (domain.OrchestrationInspectResult, error) {
 	f.lastCaller = caller
+	f.lastInspect = q
 	return domain.OrchestrationInspectResult{}, nil
 }
 func (f *fakeOrchController) Stop(_ context.Context, caller string, _ domain.OrchestrationStopInput) (domain.OrchestrationStopResult, error) {
@@ -85,4 +87,20 @@ func TestOrchestrationServerBindsCallerIdentityAndAuth(t *testing.T) {
 	if !IsOrchestrationTool("mcp__shioji_orch__orch_delegate") || IsOrchestrationTool("orch_detach") {
 		t.Fatal("IsOrchestrationTool classification mismatch")
 	}
+}
+
+func TestOrchestrationInspectCursor(t *testing.T) {
+	ctrl := &fakeOrchController{}
+	args := json.RawMessage(`{"childSessionId":"child","deviceId":"device","resultRef":"result","cursor":"page2","maxBytes":8192}`)
+	_, handled, err := DispatchOrchestrationTool(t.Context(), ctrl, "parent", ToolOrchInspect, args)
+	want := domain.OrchestrationInspectQuery{ParentSessionID: "parent", ChildSessionID: "child", DeviceID: "device", ResultRef: "result", Cursor: "page2", MaxBytes: 8192}
+	if err != nil || !handled || ctrl.lastInspect != want {
+		t.Fatal(ctrl.lastInspect, err)
+	}
+	for _, spec := range OrchestrationToolSpecs() {
+		if spec.Name == ToolOrchInspect && spec.InputSchema["properties"].(map[string]any)["cursor"] != nil {
+			return
+		}
+	}
+	t.Fatal("cursor missing from inspect schema")
 }

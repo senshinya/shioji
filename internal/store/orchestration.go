@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"shioji/internal/domain"
 )
@@ -511,42 +513,75 @@ func (s *Store) InspectDelegatedChild(q domain.OrchestrationInspectQuery) (domai
 		if child.ParentSessionID != q.ParentSessionID || child.DeviceID != q.DeviceID || child.SessionID != q.ChildSessionID {
 			return out, errors.New("子会话结果引用不属于当前委派")
 		}
-		out.Children = []domain.DelegatedChild{child}
-		limit := q.MaxBytes
-		if limit <= 0 {
-			limit = 8192
-		}
-		out.Detail = domain.ClipDisplayText(snapshot.Detail, min(limit, 65536))
-		return out, nil
+		return inspectDetailPage(q, child, snapshot.Detail)
 	}
 	child, err := load[domain.DelegatedChild](s.db.QueryRow(`SELECT body FROM delegated_children
 		WHERE parent_session_id=? AND child_session_id=? AND (?='' OR child_device_id=?) ORDER BY rowid DESC LIMIT 1`,
 		q.ParentSessionID, q.ChildSessionID, q.DeviceID, q.DeviceID))
 	if errors.Is(err, sql.ErrNoRows) {
+		if q.Cursor != "" {
+			return out, errors.New("续读的子会话已不可用")
+		}
 		return out, nil
 	}
 	if err != nil {
 		return out, err
 	}
-	out.Children = []domain.DelegatedChild{child}
 	if child.Remote {
-		return out, nil
+		return inspectDetailPage(q, child, "")
 	}
 	var turn string
 	err = s.db.QueryRow(`SELECT COALESCE(json_extract(body,'$.turnId'),'') FROM delegation_watches
 		WHERE parent_session_id=? AND child_device_id=? AND child_session_id=? ORDER BY rowid DESC LIMIT 1`, child.ParentSessionID, child.DeviceID, child.SessionID).Scan(&turn)
-	if errors.Is(err, sql.ErrNoRows) {
-		return out, nil
-	}
-	if err != nil || turn == "" {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return out, err
 	}
-	limit := q.MaxBytes
+	if turn == "" {
+		return inspectDetailPage(q, child, "")
+	}
+	text, err := assistantSummary(s.db, child.SessionID, turn, 0)
+	if err != nil {
+		return out, err
+	}
+	return inspectDetailPage(q, child, text)
+}
+
+// Limit the UTF-8 body, not its JSON encoding. Keep page metadata out of the
+// text so concatenating pages preserves every byte, including whitespace.
+func inspectDetailPage(q domain.OrchestrationInspectQuery, child domain.DelegatedChild, text string) (domain.OrchestrationInspectResult, error) {
+	var out domain.OrchestrationInspectResult
+	limit := min(q.MaxBytes, 65536)
 	if limit <= 0 {
 		limit = 8192
 	}
-	out.Detail, err = assistantSummary(s.db, child.SessionID, turn, min(limit, 65536))
-	return out, err
+	start := 0
+	var version string
+	if q.Cursor != "" || len(text) > limit {
+		// A late item can replace the direct answer without a child revision.
+		version = delegationDigest([]any{child.ParentSessionID, child.DeviceID, child.SessionID, child.ID, child.Revision, q.ResultRef, text})
+	}
+	if q.Cursor != "" {
+		offset, token, ok := strings.Cut(q.Cursor, ".")
+		n, err := strconv.Atoi(offset)
+		if !ok || err != nil || token != version || n <= 0 || n >= len(text) || !utf8.RuneStart(text[n]) {
+			return out, errors.New("结果已变化或续读位置无效，请从头读取")
+		}
+		start = n
+	}
+	end := start + min(limit, len(text)-start)
+	for end < len(text) && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	if end < len(text) {
+		if end == start {
+			return out, errors.New("maxBytes 不足以读取下一个字符，请增大读取上限")
+		}
+		out.NextCursor = strconv.Itoa(end) + "." + version
+		out.RemainingBytes = len(text) - end
+	}
+	out.Children = []domain.DelegatedChild{child}
+	out.Detail = text[start:end]
+	return out, nil
 }
 
 func assistantSummary(q interface{ QueryRow(string, ...any) *sql.Row }, sid, turn string, maxRunes int) (string, error) {
@@ -560,8 +595,10 @@ func assistantSummary(q interface{ QueryRow(string, ...any) *sql.Row }, sid, tur
 		return "", err
 	}
 	text = strings.TrimSpace(text)
-	if runes := []rune(text); len(runes) > maxRunes {
-		return strings.TrimSpace(string(runes[:maxRunes])) + "…", nil
+	if maxRunes > 0 && len(text) > maxRunes {
+		if runes := []rune(text); len(runes) > maxRunes {
+			return strings.TrimSpace(string(runes[:maxRunes])) + "…", nil
+		}
 	}
 	return text, nil
 }
