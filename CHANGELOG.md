@@ -5,6 +5,25 @@
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-12-20
+
+[源码](https://github.com/senshinya/shioji/tree/v0.29.1) · [与上一正式版 v0.29.0 比较](https://github.com/senshinya/shioji/compare/v0.29.0...v0.29.1)
+
+### Changed
+
+- Mac、iPhone、iPad 和 Android 的「专注」和「折叠过程」在过程收起时只显示各类操作次数。展开后仍可查看具体命令和失败详情。
+- 跟随最新时，点击正在运行的最新进度展开过程，列表会继续跟随新内容。手动回看或展开历史过程时保留阅读位置。
+
+### Fixed
+
+- 修复过程摘要、分隔线和展开箭头突然出现或消失的问题。操作次数变化时，数字沿用工具组的滚动动画。
+- 修复 Mac 上过程收起后正文末行过于靠近输入区的问题。跟随最新时，末行留白与完整模式的状态行一致。
+- 修复各端长回复完成时正文位置跳变的问题。信息行会从已有留白平滑展开。
+
+### 安装与更新
+
+Mac 和 Android 用户可在应用内检查更新，或下载 Apple Silicon DMG 和 Android 11 及以上版本的 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 115。本版提供 Linux x86_64 和 ARM64 执行服务。已有设备无需更新执行服务，沿用协议 2.79 和数据库 schema 19。
+
 ## [0.29.0] - 2026-12-20
 
 [源码](https://github.com/senshinya/shioji/tree/v0.29.0) · [与上一正式版 v0.28.0 比较](https://github.com/senshinya/shioji/compare/v0.28.0...v0.29.0)
@@ -1848,7 +1867,8 @@ GitHub Release 提供适用于 Apple Silicon 的 macOS 安装包。已安装支�
 - 新增独立执行 worker 和 Tailnet 网络服务；退出 App 不停止设备端执行或网络连接，运行中状态不明时保留人工核对入口。
 - 提供 Developer ID 签名、经 Apple 公证并附带公证票据的 DMG，以及 SHA-256 校验文件。
 
-[Unreleased]: https://github.com/senshinya/shioji/compare/v0.29.0...HEAD
+[Unreleased]: https://github.com/senshinya/shioji/compare/v0.29.1...HEAD
+[0.29.1]: https://github.com/senshinya/shioji/compare/v0.29.0...v0.29.1
 [0.22.1]: https://github.com/senshinya/shioji/compare/v0.22.0...v0.22.1
 [0.3.2]: https://github.com/senshinya/shioji/compare/v0.3.0...v0.3.2
 [0.3.0]: https://github.com/senshinya/shioji/compare/v0.2.0...v0.3.0
