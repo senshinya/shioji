@@ -2181,7 +2181,10 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 							v.Sync()
 						})
 
-					permission := control().Disabled(waiting).Style(style.Height(28), style.Padding(0, 6, 0, 6), style.Radius(6)).Label("权限").Children(func() {
+					permission := control().Disabled(func() bool {
+						sig.queueRev.Get()
+						return waiting || m.ActiveQueueEdit(m.SessionID).ID != ""
+					}).Style(style.Height(28), style.Padding(0, 6, 0, 6), style.Radius(6)).Label("权限").Children(func() {
 						inlineIconTextDyn(shieldIcon, func() string {
 							sig.composerRev.Get()
 							if _, enabled := m.DisableAutoApprovalJob(m.SessionID); enabled {
@@ -2257,7 +2260,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 						iconKey := "primary-send-icon"
 						label := "发送"
 						editing := m.ActiveQueueEdit(m.SessionID).ID != ""
-						queuing := len(m.Queue().Items) > 0 || curActive && (!curStopped || !empty)
+						queuing := m.ShouldQueueMessage() && (!curActive || !curStopped || !empty || len(m.Queue().Items) > 0)
 						presentationConnected := v.currentPresentationConnected()
 						disconnected := !presentationConnected || (m.Connected && v.currentConnectionPhase() != app.ConnectionIdle)
 						disabled := disconnected || m.RunReadiness().State != "ready" || m.ModelUnavailable() || m.ReadOnlyConversationReason() != "" || empty || m.HasPendingInput() || v.persistenceModel().PermissionChangePending(m.SessionID) || v.homeSendPending() || m.ArchivedContext() != "" || v.preparingAttachments(m.DraftKey())
@@ -2474,6 +2477,9 @@ func (v *View) runControl(t *n.Theme, key string, waiting bool) {
 		}
 		missing := v.Model.ModelUnavailable()
 		tip := agent + " · " + summary
+		if v.Model.PendingSessionHarness(v.Model.SessionID) != "" && v.Model.ActiveQueueEdit(v.Model.SessionID).ID == "" {
+			tip = "下一轮使用 " + tip
+		}
 		description := tip
 		if missingHarness {
 			tip = "此会话关联的 Profile 已删除，请切换其他 Agent"
@@ -2521,7 +2527,10 @@ func (v *View) runControl(t *n.Theme, key string, waiting bool) {
 		style.Padding(0, 6, 0, 6),
 		style.Radius(6),
 	).Label("运行配置").
-		Disabled(waiting).
+		Disabled(func() bool {
+			sig.queueRev.Get()
+			return waiting || v.Model.ActiveQueueEdit(v.Model.SessionID).ID != ""
+		}).
 		Description(func() string {
 			return readRunMeta().description
 		}).
@@ -2631,7 +2640,7 @@ func (v *View) runControl(t *n.Theme, key string, waiting bool) {
 					phase = runMenuMain
 				}
 				meta := n.Untrack(readRunMeta)
-				ready, cfg, canChooseAgent, agent := meta.ready, meta.cfg, meta.canChooseAgent, meta.agent
+				ready, cfg := meta.ready, meta.cfg
 				if phase != runMenuMain {
 					ghost("‹  返回").Style(style.Width(style.Fill), style.Padding(0, 8), style.TextAlign(style.Start)).OnClick(func() {
 						v.runMenu = runMenuMain
@@ -2736,17 +2745,31 @@ func (v *View) runControl(t *n.Theme, key string, waiting bool) {
 					return
 				}
 
-				if canChooseAgent {
-					settingRow("Agent", agent+" ›").Disabled(v.Model.HasPendingInput()).OnClick(func() {
-						v.runMenu = runMenuHarnesses
-						phaseSig.Set(runMenuHarnesses)
-					})
-				} else {
-					n.Row().Style(style.Height(28), style.Padding(0, 8, 0, 8), style.Align(style.Center)).Children(func() {
-						n.Text("Agent").Style(style.Grow(1))
-						n.Text(agent).Style(style.SingleLine(true), style.MaxWidth(160)).TooltipTruncated()
-					})
+				// A turn can settle while this popover stays open. Rebuild only
+				// the Agent row when its actual choice or availability changes.
+				type agentRow struct {
+					caption          string
+					enabled, pending bool
 				}
+				n.DynamicOn(func() agentRow {
+					sig.queueRev.Get()
+					sig.requestsRev.Get()
+					sig.devicesRev.Get()
+					meta := readRunMeta()
+					return agentRow{meta.agent, meta.canChooseAgent, v.Model.HasPendingInput()}
+				}, func(row agentRow) {
+					if row.enabled {
+						settingRow("Agent", row.caption+" ›").Disabled(row.pending).OnClick(func() {
+							v.runMenu = runMenuHarnesses
+							phaseSig.Set(runMenuHarnesses)
+						})
+					} else {
+						n.Row().Style(style.Height(28), style.Padding(0, 8, 0, 8), style.Align(style.Center)).Children(func() {
+							n.Text("Agent").Style(style.Grow(1))
+							n.Text(row.caption).Style(style.SingleLine(true), style.MaxWidth(160)).TooltipTruncated()
+						})
+					}
+				})
 				settingRow("模型", cfg.Model+" ›").OnClick(func() {
 					if v.Model.Connected && ready.HarnessID != "" {
 						v.do(app.ModelRefreshJob(v.Model.ConnectionID(), ready.HarnessID))

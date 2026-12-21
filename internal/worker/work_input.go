@@ -113,6 +113,7 @@ func (s *Server) sendWork(in domain.WorkInput) (domain.WorkInputOperation, error
 	if err != nil {
 		message = err.Error()
 	}
+	defer s.wakeQueue()
 	if saveErr := s.store.SetWorkInput(in.OperationID, outcome.Operation, message); saveErr != nil {
 		return op, saveErr
 	}
@@ -160,6 +161,7 @@ func (s *Server) queryWorkInput(in domain.WorkInput) (domain.WorkInputOperation,
 		return op, err
 	}
 	if found {
+		defer s.wakeQueue()
 		if err = s.store.SetWorkInput(in.OperationID, "confirmed", ""); err != nil {
 			return op, err
 		}

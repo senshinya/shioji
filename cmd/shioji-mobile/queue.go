@@ -322,6 +322,7 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 		curSession := snap.session
 		q := snap.q
 		shown := snap.shown
+		agentLabels := a.model.QueueAgentLabels(shown)
 		present := snap.present
 		lifting := snap.lifting
 		arriving := snap.arriving
@@ -420,7 +421,14 @@ func (a *mobileApp) queueReactive(parent *mygo.Window, session domain.Session, e
 											motion.remember(entry, activeTurn, bounds)
 										}
 									}).Children(func() {
-										queueMessagePreview(entry.Input)
+										if agent := agentLabels[entry.ID]; agent != "" {
+											ui.Row().Style(s.Width(s.Fill), s.Align(s.Baseline), s.Gap(6)).Children(func() {
+												oneLine(agent, captionTextSize, mobilePalette.secondary).Style(s.MaxWidth(s.Percent(36)), s.Ellipsis("…"))
+												ui.Column().Style(s.MinWidth(0), s.Grow(1)).Children(func() { queueMessagePreview(entry.Input) })
+											})
+										} else {
+											queueMessagePreview(entry.Input)
+										}
 										var firstAttachment string
 										attachmentCount := 0
 										for _, attachment := range entry.Input.Attachments {
@@ -512,7 +520,7 @@ func (a *mobileApp) queueAvailability(session domain.Session, req *mobileRequest
 	}
 	if session.Status.Active() {
 		turn = m.ActiveTurnForSession(sid)
-		canSend = turn != "" && m.SessionReadiness(session).Capabilities.Steer
+		canSend = turn != "" && m.LiveSessionReadiness(session).Capabilities.Steer
 	} else {
 		canSend = session.Status.CanSubmit()
 	}
@@ -559,7 +567,7 @@ func (a *mobileApp) queueContextTarget(parent *mygo.Window, source domain.Sessio
 		})
 	}
 	in := protocol.QueueInput{SessionID: source.ID, Revision: q.Revision, ID: entry.ID}
-	if canSend {
+	if canSend && (turn == "" || m.CanSteerQueued(source.ID, entry.Input)) {
 		add("send", "立即发送", "arrow.up.circle", false, func() {
 			motion := &editor.queueMotion
 			presentation := motion.beginManual(entry, q.Revision, turn, m.ConversationGeneration(), &editor.sendScroll)

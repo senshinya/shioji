@@ -341,6 +341,11 @@ func (s *Store) reconcile(id string, revision int64, source domain.RecoveryHisto
 			continue
 		}
 		if op.State == "confirmed" {
+			if op.Kind == ordinarySubmissionKind {
+				if err = finalizeHarnessSwitch(tx, op.ID, tid, session); err != nil {
+					return none, err
+				}
+			}
 			if err = queueOutcome(tx, op); err != nil {
 				return none, err
 			}

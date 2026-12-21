@@ -83,6 +83,9 @@ func (s *Store) EnqueueWithDelegation(in domain.Submission, child *domain.Delega
 	}
 	isOrchWakeup := strings.HasPrefix(in.OperationID, domain.OrchestrationWakeupOperationPrefix)
 	input := in
+	if input.HarnessID == "" {
+		input.HarnessID = session.HarnessID
+	}
 	if isOrchWakeup {
 		input.OperationID = domain.OrchestrationWakeupOperationPrefix + domain.NewID()
 	} else {
@@ -385,7 +388,7 @@ func (s *Store) acceptSteerLocked(in domain.Submission, turn string, revision in
 	if err != nil {
 		return none, err
 	}
-	if session.WorkspaceID != in.WorkspaceID || session.Status != "running" || session.ContextChanged || active.Status != "running" {
+	if (in.HarnessID != "" && in.HarnessID != session.HarnessID) || session.WorkspaceID != in.WorkspaceID || session.Status != "running" || session.ContextChanged || active.Status != "running" {
 		return none, errors.New("turn is no longer active")
 	}
 	op = domain.Operation{ID: in.OperationID, SessionID: in.SessionID, State: "accepted", Digest: digest, Kind: steerSubmissionKind}
@@ -537,6 +540,8 @@ func (s *Store) ReadyQueueSessions() ([]string, error) {
 		AND COALESCE(json_extract(s.body,'$.archived'),0)=0
 		AND COALESCE(json_extract(s.body,'$.goal.state'),'') <>'active'
 		AND ` + automaticQueueHead + `
+		AND (COALESCE(json_extract(q.body,'$.items[0].input.harnessId'),'') IN ('',json_extract(s.body,'$.harnessId'))
+			OR (COALESCE(json_extract(s.body,'$.executionGuard'),'')='' AND NOT (` + activeSessionWorkSQL + `)))
 		AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.session_id=s.id AND o.state IN ('accepted','dispatched','indeterminate'))
 		AND NOT EXISTS(SELECT 1 FROM requests r WHERE r.session_id=s.id AND json_extract(r.body,'$.state') IN ('pending','submitting'))
 		ORDER BY s.rowid`)

@@ -42,6 +42,14 @@ func (s *Store) AcceptForHarnessSwitch(in domain.Submission, harnessID, fromHarn
 	return s.acceptLockedWithSwitch(in, 0, false, harnessID, false, nil, [2]string{fromHarnessName, toHarnessName}, nil, launch)
 }
 
+// AcceptQueuedHarnessSwitch claims the exact queued input and records the
+// reversible handoff in the same transaction.
+func (s *Store) AcceptQueuedHarnessSwitch(in domain.Submission, revision int64, immediate bool, fromName, toName string, launch domain.LaunchContext) (domain.Operation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.acceptLockedWithSwitch(in, revision, immediate, in.HarnessID, false, nil, [2]string{fromName, toName}, nil, launch)
+}
+
 func (s *Store) SessionHarnessBinding(sessionID, harnessID string) (domain.SessionHarnessBinding, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

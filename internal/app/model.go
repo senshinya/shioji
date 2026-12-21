@@ -181,6 +181,9 @@ func (m *Model) Config() domain.RunConfig {
 }
 
 func (m *Model) SessionConfig(s domain.Session) domain.RunConfig {
+	if input, ok := m.editingQueueInput(s.ID); ok {
+		return input.Config
+	}
 	d := m.sessionConfigDrafts[s.ID]
 	base := s.Config
 	if m.sessionDraftHarness(s) != s.HarnessID {
@@ -716,6 +719,7 @@ func (m *Model) applyEventMode(e domain.Event, live, coalesced bool) error {
 			if s.ID == e.Session.ID {
 				prev = s
 				if s.Revision <= e.Session.Revision {
+					m.preserveDraftOnHandoff(s, *e.Session)
 					m.Snapshot.Sessions[i] = *e.Session
 					m.reconcileSessionConfig(e.Session.ID, e.Session.HarnessID, e.Session.Config)
 					updated = true

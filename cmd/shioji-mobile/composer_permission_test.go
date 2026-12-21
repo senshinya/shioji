@@ -18,7 +18,7 @@ func TestRestorePromptButtonIsSeparateFromMobilePermissionChoices(t *testing.T) 
 	choices := []domain.OptionChoice{{ID: "default", Name: "默认"}, {ID: "yolo", Name: "YOLO"}}
 	test := ui.NewTester(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Justify(s.End), s.Align(s.Start)).Children(func() {
-			composerPermissionControl(choices, domain.RunConfig{Permission: "default"}, false, false,
+			composerPermissionControl(choices, domain.RunConfig{Permission: "default"}, false, false, false,
 				func() { revocations++ }, func(id string) { selected = id })
 		})
 	}, 375, 680)

@@ -1599,7 +1599,7 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 	if _, err = s.attachmentInputsOutsideDispatch(in); err != nil {
 		return domain.Operation{}, err
 	}
-	allowSwitch := in.SessionID != "" && queueRevision == 0 && !in.Continue && goal == nil && in.GoalObjective == ""
+	allowSwitch := in.SessionID != "" && !in.Continue && goal == nil && in.GoalObjective == ""
 	id, switching, fromHarnessID, err := s.submissionHarness(in, allowSwitch)
 	if err != nil {
 		return domain.Operation{}, err
@@ -1610,14 +1610,8 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 	}
 	defer release()
 	if switching {
-		if !s.agentEnabled(id) {
-			return domain.Operation{}, errors.New("目标 Agent 未启用")
-		}
-		if err = s.runtimeSettingError(id); err != nil {
+		if err = s.validateHandoffTarget(id, catalog); err != nil {
 			return domain.Operation{}, err
-		}
-		if !catalog.Readiness().Capabilities.AcceptsHandoff {
-			return domain.Operation{}, harness.Unsupported("accepts-handoff")
 		}
 		if in.QuestionReply != nil {
 			return domain.Operation{}, errors.New("切换 Agent 时无法回复原 Agent 的提问")
@@ -1754,7 +1748,9 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 		}
 	}
 	var op domain.Operation
-	if queueRevision > 0 && immediate {
+	if queueRevision > 0 && switching {
+		op, err = s.store.AcceptQueuedHarnessSwitch(in, queueRevision, immediate, s.harnessDisplayName(fromHarnessID), s.harnessDisplayName(id), launch)
+	} else if queueRevision > 0 && immediate {
 		op, err = s.store.AcceptQueuedNow(in, queueRevision)
 	} else if queueRevision > 0 {
 		op, err = s.store.AcceptQueued(in, queueRevision)
@@ -2139,6 +2135,9 @@ func (s *Server) onEvent(e domain.Event) error {
 	}
 	if err == nil && settled.ID != "" {
 		s.enqueueDelegationReport(settled, settled.State, "", settled.Latest)
+	}
+	if err == nil && e.Work != nil && !e.Work.Active() {
+		s.wakeQueue()
 	}
 	if err == nil && (e.Turn != nil || e.Type == "request.resolve" || e.Type == "goal") {
 		s.wakeRecovery()

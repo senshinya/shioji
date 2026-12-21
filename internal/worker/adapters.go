@@ -115,6 +115,19 @@ func (s *Server) harnessDisplayName(id string) string {
 	}
 	return id
 }
+func (s *Server) validateHandoffTarget(id string, catalog harness.Runtime) error {
+	if !s.agentEnabled(id) {
+		return errors.New("目标 Agent 未启用")
+	}
+	if err := s.runtimeSettingError(id); err != nil {
+		return err
+	}
+	if !catalog.Readiness().Capabilities.AcceptsHandoff {
+		return harness.Unsupported("accepts-handoff")
+	}
+	return nil
+}
+
 func (s *Server) inputHarness(in domain.Submission) (string, error) {
 	id, _, _, err := s.submissionHarness(in, false)
 	return id, err

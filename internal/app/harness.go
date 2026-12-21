@@ -62,36 +62,44 @@ func (m *Model) sessionCanCarrySwitchDraft(s domain.Session) bool {
 	if s.Archived || s.ReadOnlyHistory() || m.workspaceArchived(s.WorkspaceID) {
 		return false
 	}
-	if s.Status.Active() || s.Status == domain.ExecutionUnknown || s.ExecutionGuard != "" || s.Goal.Active() {
-		return false
-	}
 	if m.ActiveQueueEdit(s.ID).ID != "" {
 		return false
 	}
+	// New workers can wait for an idle boundary without discarding the draft.
+	return minor >= protocol.QueuedHarnessSwitchMinor || !m.handoffBlocked(s)
+}
+
+func (m *Model) handoffBlocked(s domain.Session) bool {
+	if s.Status.Active() || s.Status == domain.ExecutionUnknown || s.ExecutionGuard != "" || s.Goal.Active() {
+		return true
+	}
 	if d, ok := m.Details[s.ID]; ok {
 		if len(d.Queue.Items) > 0 {
-			return false
+			return true
 		}
 		for _, req := range d.Requests {
 			if req.State.AwaitingResolution() {
-				return false
+				return true
 			}
 		}
 		for _, w := range d.Works {
-			if w.State == "starting" || w.State == "running" || w.State == "waiting" {
-				return false
+			if w.Active() && (w.OriginRef == "" || w.OriginRef == s.ThreadID) {
+				return true
 			}
 		}
 	}
 	for _, req := range m.Snapshot.PendingRequests {
 		if req.SessionID == s.ID && req.State.AwaitingResolution() {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func (m *Model) sessionDraftHarness(s domain.Session) string {
+	if input, ok := m.editingQueueInput(s.ID); ok && input.HarnessID != "" {
+		return input.HarnessID
+	}
 	d := m.sessionConfigDrafts[s.ID]
 	if d.HarnessID == nil || *d.HarnessID == "" || *d.HarnessID == s.HarnessID {
 		return s.HarnessID
@@ -340,6 +348,22 @@ func (m *Model) recordRecentHarnessConfig(workspaceID, harnessID string, config 
 	m.RecentHarnessConfigs[key] = RecentHarnessConfig{Config: config, UpdatedAt: at}
 }
 
+// A queued handoff can arrive while another prompt is being composed. Keep
+// its model and permissions scoped to the Agent the draft was written for.
+func (m *Model) preserveDraftOnHandoff(prev, next domain.Session) {
+	if prev.HarnessID == "" || prev.HarnessID == next.HarnessID || next.HarnessID == "" {
+		return
+	}
+	d := m.sessionConfigDrafts[prev.ID]
+	if d.HarnessID != nil || (d == (sessionConfigDraft{}) && !m.HasDraftContent("session:"+prev.ID) && m.QueueEdits[prev.ID].ID == "") {
+		return
+	}
+	ready, minor := m.deviceReadinessAndMinor(prev.WorkspaceID)
+	if minor >= protocol.QueuedHarnessSwitchMinor {
+		m.storeSessionConfigDraft(prev.ID, sessionSwitchConfigDraft(prev.HarnessID, d.apply(prev.Config), true, selectReadiness(ready, prev.HarnessID, minor)))
+	}
+}
+
 func (m *Model) noteSessionConfigUpdate(prev domain.Session, existed bool, next domain.Session, live bool) {
 	prevEligible := existed && sessionContributesRecentConfig(prev)
 	if !sessionContributesRecentConfig(next) {
@@ -391,6 +415,7 @@ func (m *Model) reconcileRecentHarnessConfigsFromSnapshot(snapshot domain.Snapsh
 	}
 	for _, next := range snapshot.Sessions {
 		prev, existed := old[next.ID]
+		m.preserveDraftOnHandoff(prev, next)
 		prevEligible := existed && sessionContributesRecentConfig(prev)
 		nextEligible := sessionContributesRecentConfig(next)
 		nextHarness := m.effectiveSessionHarness(next)
@@ -524,32 +549,37 @@ func (m *Model) SetConfig(key string, config domain.RunConfig) {
 func (m *Model) SessionReadiness(s domain.Session) domain.Readiness {
 	ready, minor := m.deviceReadinessAndMinor(s.WorkspaceID)
 	effective := m.sessionDraftHarness(s)
-	selected := selectReadiness(ready, effective, minor)
-	// Next-turn model choices follow current availability; live control actions
-	// belong to the process actually executing this session.
 	if effective == s.HarnessID {
-		if own, ok := ready.Sessions[s.ID]; ok && own.ID == s.HarnessID && own.State == domain.RuntimeReady {
-			live := own.Capabilities
-			live.Skills = live.Skills && selected.Capabilities.Skills
-			live.Fork = live.Fork && selected.Capabilities.Fork
-			live.Restart = live.Restart && selected.Capabilities.Restart
-			live.Continue = live.Continue && selected.Capabilities.Continue
-			live.Reload = live.Reload && selected.Capabilities.Reload
-			selected.Capabilities = live
-		}
+		return liveSessionReadiness(ready, minor, s)
+	}
+	selected := selectReadiness(ready, effective, minor)
+	// Changing a draft must never route live controls to the next Agent.
+	selected.Capabilities.Interrupt = liveSessionReadiness(ready, minor, s).Capabilities.Interrupt
+	selected.Capabilities.Steer = false
+	return selected
+}
+
+func (m *Model) LiveSessionReadiness(s domain.Session) domain.Readiness {
+	ready, minor := m.deviceReadinessAndMinor(s.WorkspaceID)
+	return liveSessionReadiness(ready, minor, s)
+}
+
+func liveSessionReadiness(ready domain.Readiness, minor int, s domain.Session) domain.Readiness {
+	selected := selectReadiness(ready, s.HarnessID, minor)
+	if own, ok := ready.Sessions[s.ID]; ok && own.ID == s.HarnessID && own.State == domain.RuntimeReady {
+		live := own.Capabilities
+		live.Skills = live.Skills && selected.Capabilities.Skills
+		live.Fork = live.Fork && selected.Capabilities.Fork
+		live.Restart = live.Restart && selected.Capabilities.Restart
+		live.Continue = live.Continue && selected.Capabilities.Continue
+		live.Reload = live.Reload && selected.Capabilities.Reload
+		selected.Capabilities = live
 	}
 	return selected
 }
 func (m *Model) RunReadiness() domain.Readiness {
-	if m.SessionID != "" {
-		if d := m.Details[m.SessionID]; d.Session.ID != "" {
-			return m.SessionReadiness(d.Session)
-		}
-		for _, s := range m.Snapshot.Sessions {
-			if s.ID == m.SessionID {
-				return m.SessionReadiness(s)
-			}
-		}
+	if s, ok := m.sessionByID(m.SessionID); ok {
+		return m.SessionReadiness(s)
 	}
 	return m.selectReadiness(m.Readiness, m.HarnessID())
 }
@@ -601,6 +631,9 @@ func (m *Model) SelectSessionHarness(sessionID, id string) error {
 		}
 		if m.PermissionChangePending(sessionID) {
 			return errors.New("正在更改会话权限")
+		}
+		if m.ActiveQueueEdit(sessionID).ID != "" {
+			return errors.New("编辑待发消息时不能更换 Agent")
 		}
 		if id == s.HarnessID {
 			if d := m.sessionConfigDrafts[sessionID]; d.HarnessID != nil {

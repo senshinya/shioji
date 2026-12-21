@@ -626,9 +626,12 @@ func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64
 			session.Context = accepted
 			session.GitBranch, session.GitHead = accepted.Branch, accepted.Head
 		}
+		if queued != nil && in.HarnessID != "" && in.HarnessID != session.HarnessID && acceptedHarness != in.HarnessID {
+			return none, errors.New("待发消息需要先交接到指定 Agent")
+		}
 		switchingHarness := acceptedHarness != "" && session.HarnessID != "" && acceptedHarness != session.HarnessID
 		if switchingHarness {
-			if queued != nil || in.Continue || continuing || session.Goal.Active() || session.ExecutionGuard != "" {
+			if in.GoalObjective != "" || in.QuestionReply != nil || in.Continue || continuing || session.Goal.Active() || session.ExecutionGuard != "" {
 				return none, errors.New("当前状态不允许切换 Agent")
 			}
 			if busy, e := hasActiveWork(s.db, session.ID); e != nil {
@@ -643,18 +646,14 @@ func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64
 			if hasPendingReq {
 				return none, errors.New("存在待处理的审批或提问，暂不能切换 Agent")
 			}
-			q, e := s.queueLocked(session.ID)
-			if e != nil {
-				return none, e
-			}
-			if len(q.Items) > 0 {
-				return none, errors.New("存在待发队列，请先清空后再切换 Agent")
-			}
 		}
 		if queued == nil {
 			q, e := s.queueLocked(session.ID)
 			if e != nil {
 				return none, e
+			}
+			if switchingHarness && len(q.Items) > 0 {
+				return none, errors.New("存在待发队列，请将消息加入队列")
 			}
 			if strings.HasPrefix(in.OperationID, domain.RecoveryContinuationPrefix) &&
 				(!in.Continue || session.Status != domain.ExecutionInterrupted || session.ContextChanged || session.Config != in.Config ||
@@ -839,7 +838,13 @@ func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64
 		return none, err
 	}
 	if queued != nil {
-		if err = putItem(tx, session.ID, &domain.Item{InputOrigin: in.Origin, ID: "input:" + op.ID, Kind: "queued", ReferencePositions: in.ReferencePositions, Skills: in.Skills, Attachments: in.Attachments, Text: in.Text, Final: true}); err != nil {
+		queuedInput := &domain.Item{InputOrigin: in.Origin, ID: "input:" + op.ID, Kind: "queued", ReferencePositions: in.ReferencePositions, Skills: in.Skills, Attachments: in.Attachments, Text: in.Text, Final: true}
+		if switchPlan != nil {
+			err = putItemAt(tx, session.ID, queuedInput, switchPlan.NoticeOrder+1)
+		} else {
+			err = putItem(tx, session.ID, queuedInput)
+		}
+		if err != nil {
 			return none, err
 		}
 		if err = putQueue(tx, *queued); err != nil {

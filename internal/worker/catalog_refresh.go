@@ -203,12 +203,15 @@ func (s *Server) borrowCatalog(id string) (harness.Runtime, func(), error) {
 	return r, gate.RUnlock, nil
 }
 func (s *Server) borrowInputRuntime(in domain.Submission) (harness.Runtime, func(), error) {
-	id, err := s.inputHarness(in)
+	id, switching, _, err := s.submissionHarness(in, true)
 	if err != nil {
 		return nil, nil, err
 	}
-	if in.SessionID != "" {
-		if own := s.currentRuntime(in.SessionID); own != nil && !own.Stopped() {
+	if in.SessionID != "" && !switching {
+		s.runtimeMu.RLock()
+		own, owner := s.runtimes[in.SessionID], s.runtimeHarnesses[in.SessionID]
+		s.runtimeMu.RUnlock()
+		if own != nil && !own.Stopped() && (owner == "" || owner == id) {
 			return own, func() {}, nil
 		}
 	}

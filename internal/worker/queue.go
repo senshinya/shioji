@@ -84,7 +84,7 @@ func (s *Server) enqueueWithDelegationLocked(in domain.Submission, child *domain
 	if err := s.sessionMaintenanceAdmission(in.SessionID); err != nil {
 		return domain.Operation{}, err
 	}
-	id, err := s.inputHarness(in)
+	id, switching, _, err := s.submissionHarness(in, !in.Continue && in.GoalObjective == "" && in.QuestionReply == nil)
 	if err != nil {
 		return domain.Operation{}, err
 	}
@@ -93,6 +93,11 @@ func (s *Server) enqueueWithDelegationLocked(in domain.Submission, child *domain
 		return domain.Operation{}, err
 	}
 	defer release()
+	if switching {
+		if err := s.validateHandoffTarget(id, runtime); err != nil {
+			return domain.Operation{}, err
+		}
+	}
 	if _, err := s.attachmentInputsOutsideDispatch(in); err != nil {
 		return domain.Operation{}, err
 	}
@@ -109,6 +114,9 @@ func (s *Server) enqueueWithDelegationLocked(in domain.Submission, child *domain
 	return op, err
 }
 func (s *Server) changeQueue(method string, in protocol.QueueInput) (domain.QueueState, error) {
+	if method == "queue.remove" || method == "queue.reorder" {
+		defer s.wakeQueue()
+	}
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
 	switch method {
@@ -138,25 +146,23 @@ func (s *Server) changeQueue(method string, in protocol.QueueInput) (domain.Queu
 	case "queue.reorder":
 		return s.store.ReorderQueue(in.SessionID, in.ID, in.BeforeID, in.Revision)
 	case "queue.edit":
-		d, err := s.store.Session(in.SessionID, 0, 1)
+		q, err := s.store.Queue(in.SessionID)
 		if err != nil {
 			return domain.QueueState{}, err
 		}
-		validationSkills := in.Skills
-		if validationSkills == nil {
-			q, e := s.store.Queue(in.SessionID)
-			if e != nil {
-				return domain.QueueState{}, e
+		for _, item := range q.Items {
+			if item.ID != in.ID {
+				continue
 			}
-			for _, item := range q.Items {
-				if item.ID == in.ID {
-					validationSkills = item.Input.Skills
-					break
-				}
+			input := item.Input
+			input.Text, input.Attachments, input.ReferencePositions = in.Text, in.Attachments, in.ReferencePositions
+			if in.Skills != nil {
+				input.Skills = in.Skills
 			}
-		}
-		if _, err = s.attachmentInputsOutsideDispatch(domain.Submission{WorkspaceID: d.Session.WorkspaceID, SessionID: in.SessionID, Text: in.Text, Attachments: in.Attachments, Skills: validationSkills, ReferencePositions: in.ReferencePositions}); err != nil {
-			return domain.QueueState{}, err
+			if _, err = s.attachmentInputsOutsideDispatch(input); err != nil {
+				return domain.QueueState{}, err
+			}
+			break
 		}
 		return s.store.EditQueueContent(in.SessionID, in.ID, in.Revision, in.Text, in.Attachments, in.Skills, in.ReferencePositions)
 	case "queue.remove":
@@ -169,7 +175,11 @@ func (s *Server) changeQueue(method string, in protocol.QueueInput) (domain.Queu
 		if err != nil {
 			return domain.QueueState{}, err
 		}
-		if s.catalogRuntime(d.Session.HarnessID) == nil || s.ctx.Err() != nil || d.Session.ContextChanged || d.Session.Status == "unknown" {
+		target := d.Session.HarnessID
+		if len(d.Queue.Items) > 0 && d.Queue.Items[0].Input.HarnessID != "" {
+			target = d.Queue.Items[0].Input.HarnessID
+		}
+		if s.catalogRuntime(target) == nil || s.ctx.Err() != nil || d.Session.ContextChanged || d.Session.Status == "unknown" {
 			return domain.QueueState{}, errors.New("reconcile execution context before continuing")
 		}
 		q, err := s.store.ContinueQueue(in.SessionID, in.Revision)

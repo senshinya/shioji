@@ -179,9 +179,17 @@ func (s *Store) InvalidateWork() error {
 // Activity is execution ownership, including child inference with no OS tool.
 // Unknown observations are quarantined by the session's managed execution guard;
 // after a verified process stop they remain readable history, not live work.
+// activeSessionWorkSQL is correlated with the owning session row s.
+const activeSessionWorkSQL = `EXISTS(SELECT 1 FROM works w WHERE w.session_id=s.id
+	AND json_extract(w.body,'$.state') IN ('starting','running','waiting')
+	AND (COALESCE(json_extract(w.body,'$.originRef'),'')='' OR json_extract(w.body,'$.originRef')=json_extract(s.body,'$.threadId')))
+	OR EXISTS(SELECT 1 FROM work_inputs wi WHERE wi.session_id=s.id
+	AND json_extract(wi.body,'$.state') IN ('accepted','dispatched','indeterminate')
+	AND COALESCE(json_extract(wi.body,'$.executionStopped'),0)=0)`
+
 func hasActiveWork(q interface{ QueryRow(string, ...any) *sql.Row }, sid string) (bool, error) {
 	var busy bool
-	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM works w JOIN sessions s ON w.session_id=s.id WHERE s.id=? AND json_extract(w.body,'$.state') IN ('starting','running','waiting') AND (COALESCE(json_extract(w.body,'$.originRef'),'')='' OR json_extract(w.body,'$.originRef')=json_extract(s.body,'$.threadId'))) OR EXISTS(SELECT 1 FROM work_inputs WHERE session_id=? AND json_extract(body,'$.state') IN ('accepted','dispatched','indeterminate') AND COALESCE(json_extract(body,'$.executionStopped'),0)=0)`, sid, sid).Scan(&busy)
+	err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.id=? AND ("+activeSessionWorkSQL+"))", sid).Scan(&busy)
 	return busy, err
 }
 func (s *Store) HasActiveWork(sid string) (bool, error) {

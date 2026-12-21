@@ -84,7 +84,9 @@ const Major = 2
 // Minor 77 adds opt-in background context compaction per session.
 // Minor 78 adds revocable session-wide approval of permission requests.
 // Minor 79 supports a request-scoped deny-and-stop decision.
-const Minor = 79
+// Minor 80 allows each queued message to select its own handoff target.
+const Minor = 80
+const QueuedHarnessSwitchMinor = 80
 
 const CatalogMinor = 53
 const SubmissionReceiptMinor = 55

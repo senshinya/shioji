@@ -129,7 +129,8 @@ func (a *mobileApp) runControls(parent *mygo.Window, editor *mobileDraftEditor, 
 			}
 		}
 	}
-	composerPermissionControl(ready.PermissionChoices, config, right, m.PermissionChangePending(target.session), revoke, func(permission string) {
+	editingQueue := m.ActiveQueueEdit(target.session).ID != ""
+	composerPermissionControl(ready.PermissionChoices, config, right, m.PermissionChangePending(target.session), editingQueue, revoke, func(permission string) {
 		if current() {
 			m.SelectPermission(target.key, ready, config, permission, func(job app.Job) bool {
 				return a.controller != nil && a.controller.Do(job)
@@ -196,7 +197,7 @@ func (a *mobileApp) runControls(parent *mygo.Window, editor *mobileDraftEditor, 
 	if config.Fast {
 		modelName += " · Fast"
 	}
-	modelControl.Value(modelName).KeepFocus().Menu(func(menu *ui.Menu) {
+	modelControl.Value(modelName).KeepFocus().Disabled(editingQueue).Menu(func(menu *ui.Menu) {
 		if current() && m.Connected && a.controller != nil && !a.preview && ready.HarnessID != "" {
 			job := app.ModelRefreshJob("", ready.HarnessID)
 			job.ConnectionEpoch = m.ConnectionEpoch
@@ -328,7 +329,7 @@ func composerEffortName(effort string) string {
 	}
 }
 
-func composerPermissionControl(choices []domain.OptionChoice, config domain.RunConfig, right, changing bool, revoke func(), choose func(string)) {
+func composerPermissionControl(choices []domain.OptionChoice, config domain.RunConfig, right, changing, editingQueue bool, revoke func(), choose func(string)) {
 	name := "权限"
 	for _, choice := range choices {
 		if config.Permission == choice.ID {
@@ -352,7 +353,7 @@ func composerPermissionControl(choices []domain.OptionChoice, config domain.RunC
 		}
 		oneLine(name, captionTextSize, mobilePalette.secondary).Style(s.MinWidth(0), s.Shrink(1)).PassThrough(true)
 	})
-	control.Value(name).KeepFocus().Disabled(len(choices) == 0 && revoke == nil || changing)
+	control.Value(name).KeepFocus().Disabled(len(choices) == 0 && revoke == nil || changing || editingQueue)
 	if revoke != nil {
 		open := ui.NewSignal(false)
 		control.OnClick(func() { open.Set(!open.Peek()) })

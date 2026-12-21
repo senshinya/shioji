@@ -231,7 +231,7 @@ Codex adapter 为所属运行实例提供私有 Unix socket，兼容 Ryugi 1.58.
 | DeviceID | 稳定的执行设备身份；地址和连接方式另存 |
 | WorkspaceID | 一个设备上的目录集合，显式 primary folder 和 Git 默认 |
 | SessionID | Tahuna 自己的会话 ID，不等同于 wire thread ID |
-| HarnessID | 首期 `codex`；会话创建后固定，不跟随首页 picker 改变 |
+| HarnessID | 会话当前执行的 Agent 或 Profile。会话内交接保留 SessionID，首页选择独立 |
 | RuntimeInstanceID | 持有 harness 进程／连接的运行实例；重建时变化 |
 | SourceRef | adapter 保留的 source thread／turn／item 和不透明 request key |
 | OperationID | 用户操作的应用 ID，贯穿提交、确认、失败和核实 |
@@ -244,6 +244,14 @@ Workspace 的权威定义和 session 索引归 owning worker 保存。A 远程�
 添加 workspace folder 不自动授予 agent 访问；adapter 把已选择目录映射到该版 harness 的 roots、sandbox 和 permission 能力，回传实际接受的 context。不能用 workspace folder 数组替代权限模型。
 
 source identifiers 可以作为不透明值存在 domain；Codex 的 `ThreadItem`、`ServerRequest`、`SandboxPolicy` 等 wire 类型不得离开 adapter。JSON RPC 的 ID 必须保留原始类型，不能将数字 1 和字符串 `"1"` 合并；数字 0 是有效 ID，不能用真假值判断是否存在。
+
+### 跨 Agent 待发队列
+
+协议 2.80 起，回复期间可以预选下一条普通消息的 Agent。每条消息在所属 worker 入队时固定目标 `HarnessID`、模型、运行参数和权限。编辑正文、调整顺序和后续选择都保留已有消息的配置。停止、审批和回答仍归当前执行的 Agent。不同 Agent 的消息不能通过 Steer 插入当前轮。旧版执行服务沿用原有的空闲切换条件。
+
+待发送列表中的消息都交给会话当前 Agent 时，隐藏 Agent 名称。只要有一条交给其他 Agent，每条消息都显示目标 Agent。输入框预选的 Agent 不影响此判断。
+
+队首需要交接时，等待当前轮、进行中的 Goal、待处理请求和所属后台工作结束。派发时重新核验目标能力、运行配置、引用和执行目录，将队列版本核对、派发占用和交接计划一并提交。首次交接提供上下文，切回时优先恢复已有线程并补齐增量。若目标无法启动，保留消息并暂停队列。已经交付但未确认的输入只核对原操作，确认后完成线程绑定并消费对应消息，重启后的剩余队列仍等待用户恢复。
 
 ## 内容模型
 

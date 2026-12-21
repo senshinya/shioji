@@ -285,6 +285,7 @@ func (v *View) queuedSendStatusRows(rows []transcriptRow) []transcriptRow {
 
 type queueViewSnapshot struct {
 	q           domain.QueueState
+	agentLabels map[string]string
 	workerQueue domain.QueueState
 	edit        app.QueueEdit
 	pending     *queueCommandState
@@ -363,6 +364,7 @@ func (v *View) queueSnapshot(sid string, now time.Time) queueViewSnapshot {
 	}
 	return queueViewSnapshot{
 		q:           q,
+		agentLabels: m.QueueAgentLabels(q),
 		workerQueue: workerQueue,
 		edit:        edit,
 		pending:     pending,
@@ -1029,6 +1031,10 @@ func (v *View) queueDisclosure(t *n.Theme) {
 															text += "/" + skill.Name
 														}
 													}
+													if agent := sn.agentLabels[item.ID]; agent != "" {
+														text = agent + " · " + text
+														preview = agent + " · " + preview
+													}
 													return queueRowInfo{text: text, preview: preview, status: status, local: local}
 												})
 
@@ -1100,7 +1106,7 @@ func (v *View) queueDisclosure(t *n.Theme) {
 															sn := snap.Get()
 															item := itemVal()
 															locked := rowInfo.Get().local || !v.Model.Connected || sn.pending != nil || item.State.Reserved()
-															return locked || (v.Model.Active() && (v.Model.ActiveTurn() == "" || !v.Model.RunReadiness().Capabilities.Steer)) || item.State != ""
+															return locked || (v.Model.Active() && (v.Model.ActiveTurn() == "" || !v.Model.CanSteerQueued(sid, item.Input))) || item.State != ""
 														}).
 														OnClick(func() {
 															sn := snap.Peek()

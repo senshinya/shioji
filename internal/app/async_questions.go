@@ -43,12 +43,19 @@ func (m *Model) canReplyToQuestion(thread string) bool {
 		s.ContextChanged || s.ExecutionGuard != "" {
 		return false
 	}
-	ready := m.RunReadiness()
+	ready := m.LiveSessionReadiness(s)
 	if s.Status.Active() {
 		return m.ActiveTurn() != "" && ready.Capabilities.Steer
 	}
 	return s.Status.CanSubmit() && !s.Goal.Active() && len(m.Queue().Items) == 0 &&
-		ready.State == domain.RuntimeReady && !m.ModelUnavailable()
+		ready.State == domain.RuntimeReady && !ready.ModelUnavailable(m.questionConfig(s).Model)
+}
+
+func (m *Model) questionConfig(s domain.Session) domain.RunConfig {
+	if m.PendingSessionHarness(s.ID) != "" {
+		return s.Config
+	}
+	return m.SessionConfig(s)
 }
 
 func (m *Model) BeginQuestionReply(session, thread, item, question, text string) (domain.Submission, protocol.QuestionReplyInput, error) {
@@ -74,7 +81,7 @@ func (m *Model) BeginQuestionReply(session, thread, item, question, text string)
 		return domain.Submission{}, protocol.QuestionReplyInput{}, errors.New("问题已失效或不属于此会话")
 	}
 	in := domain.Submission{OperationID: domain.NewID(), SessionID: session, WorkspaceID: owner.WorkspaceID,
-		HarnessID: detail.Session.HarnessID, Config: owner.Config(), Text: text,
+		HarnessID: detail.Session.HarnessID, Config: owner.questionConfig(detail.Session), Text: text,
 		QuestionReply: &domain.QuestionReply{ItemID: item, QuestionID: question}}
 	m.Pending[in.OperationID] = in
 	m.PendingDevices[in.OperationID] = m.ConnectionID()

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
+	"slices"
 )
 
 type QueueEdit struct {
@@ -28,6 +29,49 @@ func (m *Model) ActiveQueueEdit(sid string) QueueEdit {
 		return QueueEdit{}
 	}
 	return edit
+}
+
+func (m *Model) editingQueueInput(sid string) (domain.Submission, bool) {
+	if id := m.ActiveQueueEdit(sid).ID; id != "" {
+		for _, item := range m.Details[sid].Queue.Items {
+			if item.ID == id {
+				return item.Input, true
+			}
+		}
+	}
+	return domain.Submission{}, false
+}
+
+// QueueAgentLabels labels every visible row only when a handoff is needed.
+// Compare with the live session, independent of the next draft's selection.
+func (m *Model) QueueAgentLabels(q domain.QueueState) map[string]string {
+	session, _ := m.sessionByID(q.SessionID)
+	if !slices.ContainsFunc(q.Items, func(item domain.QueueItem) bool {
+		return item.Input.HarnessID != "" && item.Input.HarnessID != session.HarnessID
+	}) {
+		return nil
+	}
+	ready, _ := m.deviceReadinessAndMinor(session.WorkspaceID)
+	labels := make(map[string]string, len(q.Items))
+	for _, item := range q.Items {
+		target := item.Input.HarnessID
+		if target == "" {
+			target = session.HarnessID
+		}
+		labels[item.ID] = "Agent 不可用"
+		for _, h := range ready.Harnesses {
+			if h.ID == target {
+				labels[item.ID] = h.Name
+				break
+			}
+		}
+	}
+	return labels
+}
+
+func (m *Model) CanSteerQueued(sid string, in domain.Submission) bool {
+	s, ok := m.sessionByID(sid)
+	return ok && (in.HarnessID == "" || in.HarnessID == s.HarnessID) && in.GoalObjective == "" && m.LiveSessionReadiness(s).Capabilities.Steer
 }
 
 func (m *Model) SuspendQueueEdit(sid string) {
@@ -103,23 +147,30 @@ func (m *Model) queueSession(id string) (*Model, error) {
 	return nil, errors.New("会话不属于当前执行设备")
 }
 
+func (m *Model) ShouldQueueMessage() bool {
+	if m.SessionID == "" {
+		return false
+	}
+	if len(m.Queue().Items) > 0 {
+		return true
+	}
+	s, ok := m.sessionByID(m.SessionID)
+	return ok && (s.Status.Active() || s.Goal.Active() || (m.sessionDraftHarness(s) != s.HarnessID && m.handoffBlocked(s)))
+}
+
 func (m *Model) BeginMessage(steer bool) (domain.Submission, string, string, error) {
 	method, turn := "session.submit", ""
 	_, goalCommand := domain.GoalCommand(m.Drafts[m.DraftKey()])
-	goalActive := false
-	for _, session := range m.Snapshot.Sessions {
-		if session.ID == m.SessionID {
-			goalActive = session.Goal.Active()
-			break
-		}
-	}
-	if m.SessionID != "" && (m.Active() || goalActive || len(m.Queue().Items) > 0) {
+	if m.ShouldQueueMessage() {
 		if m.WorkerMinor < 2 {
 			return domain.Submission{}, "", "", errors.New("请先升级 worker 以使用队列与 Steer")
 		}
 		method = "turn.enqueue"
 	}
 	if steer && m.Active() && !goalCommand {
+		if m.PendingSessionHarness(m.SessionID) != "" {
+			return domain.Submission{}, "", "", errors.New("不能用其他 Agent 介入当前轮，请加入队列")
+		}
 		if !m.RunReadiness().Capabilities.Steer {
 			return domain.Submission{}, "", "", errors.New("此 Agent 不支持引导当前执行")
 		}
