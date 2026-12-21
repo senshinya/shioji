@@ -1228,3 +1228,49 @@ func TestFocusOpenKeepsAnswerStreaming(t *testing.T) {
 		t.Fatal("answer did not finish")
 	}
 }
+
+func TestProcessAnswerEntranceFollowsMeasuredHeight(t *testing.T) {
+	for _, text := range []string{"普通正文。", "# 标题", "~~~go\nfmt.Println(42)\n~~~"} {
+		t.Run(text, func(t *testing.T) {
+			v, tt := processFixture(app.ProcessFocus, 5)
+			defer tt.Close()
+			m := v.Model
+			d := m.Details["s"]
+			d.Items = append([]domain.Item{{ID: "old", Kind: "assistant", Text: strings.Repeat("之前的回复。\n\n", 30), Final: true}}, d.Items...)
+			sync := func() {
+				m.Sequence++
+				d.Sequence = m.Sequence
+				m.Details["s"] = d
+				v.Sync()
+			}
+			sync()
+			tt.Advance(time.Second)
+			list := v.lists["s"]
+			start, _ := list.ScrollEdges()
+			header, ok := tt.Find("展开过程")
+			if !ok || start <= 0 {
+				t.Fatal("expected a collapsed process at the end of a long conversation")
+			}
+			d.Items = append(d.Items, domain.Item{ID: "answer", TurnID: "t", Kind: "assistant", Phase: "final_answer", Text: text})
+			sync()
+			// A change of ownership alone must not consume any space.
+			tt.Render()
+			prev := start
+			for frame := range 40 {
+				cur, gap := list.ScrollEdges()
+				r, ok := tt.Find("展开过程")
+				if !ok || !list.FollowingEnd() || gap > 1 || math.Abs(float64(r.Y-header.Y+cur-start)) > 1 {
+					t.Fatalf("frame %d: indicator and scroll diverged, y=%g scroll=%g gap=%g", frame, r.Y, cur, gap)
+				}
+				if cur < prev-.5 || cur > prev+10 || frame == 0 && cur > start+.5 {
+					t.Fatalf("frame %d: scroll jumped %g -> %g", frame, prev, cur)
+				}
+				prev = cur
+				tt.Frame()
+			}
+			if prev-start < 30 {
+				t.Fatal("answer failed to open")
+			}
+		})
+	}
+}

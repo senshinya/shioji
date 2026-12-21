@@ -474,7 +474,8 @@ func (s *replyTail) draw(item domain.Item, options *markdown.Options, list *mobi
 	// Unfinished rows mounted from history can receive deltas through sig
 	// without rebuilding the row or updating the captured stream.
 	live := stream.live || (s.motion.stream && sig != nil && !item.Final)
-	ch := conversationui.StreamingReplyHeight(frame, func() bool { return live }, func() {
+	entering := live && list != nil && list.process.StreamingAnswer(&item) && !s.arrivals[item.ID].IsZero() && entry != nil && entry.mounts == 0
+	ch := conversationui.StreamingReplyHeight(frame, func() bool { return live }, entering, func() {
 		if layout != nil {
 			// Markdown mounts its image blocks later, outside this builder.
 			layout.owner = conversationui.CurrentContentHeight()
@@ -515,7 +516,7 @@ func (s *replyTail) revealAssistant(item domain.Item) bool {
 		len(item.Questions) > 0 || item.Text == "" && len(item.Parts) > 0
 }
 
-func (s *replyTail) revealEvents(outReveals *[]ui.ListReveal, rows []mobileclient.TranscriptRow, items []domain.Item,
+func (s *replyTail) revealEvents(outReveals *[]ui.ListReveal, process *conversationui.ProcessState, rows []mobileclient.TranscriptRow, items []domain.Item,
 	displayRows []mobileTranscriptDisplayRow, baseToDisplay []int, offset int, skip ...func(mobileclient.TranscriptRow) bool) map[any]float32 {
 	c := ui.Current()
 	if !s.motion.arrivals || ui.Untrack(c.Preferences).ReduceMotion {
@@ -655,7 +656,7 @@ func (s *replyTail) revealEvents(outReveals *[]ui.ListReveal, rows []mobileclien
 			} else if outReveals != nil {
 				*outReveals = append(*outReveals, ui.ListReveal{First: listIdx, End: bodyEnd + offset, Progress: p})
 			}
-		} else if outReveals != nil {
+		} else if outReveals != nil && !process.StreamingAnswer(&item) {
 			*outReveals = append(*outReveals, ui.ListReveal{First: listIdx, End: listIdx + 1, Progress: p})
 		}
 		s.requestFrame()

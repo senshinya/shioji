@@ -1702,7 +1702,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			}
 			tail.arrivals[id] = c.Now()
 		}
-		rowArrival := tail.revealEvents(&reveals, transcript, items, displayRows, baseToDisplay, offset, func(row mobileclient.TranscriptRow) bool {
+		rowArrival := tail.revealEvents(&reveals, &state.process, transcript, items, displayRows, baseToDisplay, offset, func(row mobileclient.TranscriptRow) bool {
 			if row.Footer == "" {
 				if group, ok := groups[row.First]; ok {
 					if timeline.groupKeys[group.Key] != "" || timeline.motions[group.Key] != nil {
@@ -2743,7 +2743,17 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 								})
 							}
 						}
-						if arrivalP, arriving := rowArrival[rowKey]; arriving && !reduceMotion && item.Kind == "user" {
+						if arrivalP, arriving := rowArrival[rowKey]; arriving && !reduceMotion && state.process.StreamingAnswer(&item) {
+							// The Markdown spring owns the entire text height. Only
+							// the surrounding spacing uses the row entrance.
+							content.Style(style.Dynamic(func() style.Attr {
+								p, ok := snapMemo.Get().rowArrival[rowKey]
+								if !ok {
+									p = 1
+								}
+								return style.Padding(transcriptItemGap/2*p, pageInset, bottom*p)
+							}))
+						} else if arriving && !reduceMotion && item.Kind == "user" {
 							content.Style(ui.LiveOpacity(arrivalP), style.Y(12*(1-arrivalP)))
 						} else if arriving && !reduceMotion && item.Kind == "request" {
 							content.Style(ui.LiveOpacity(.25+.75*arrivalP), style.Y(4*(1-arrivalP)))

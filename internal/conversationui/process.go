@@ -64,6 +64,12 @@ type ProcessState struct {
 	expandedOwner  string
 }
 
+// StreamingAnswer identifies the prose below a collapsed live heading.
+// History and expanded processes retain their ordinary row entrances.
+func (p *ProcessState) StreamingAnswer(item *domain.Item) bool {
+	return p.LiveAnswer && p.Live != "" && answerProse(item, p.Live)
+}
+
 func (p *ProcessState) Animating() bool { return p.motion != nil }
 
 func (p *ProcessState) Deferred() bool {

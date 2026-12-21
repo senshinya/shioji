@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -624,4 +625,50 @@ func TestMobileFocusOpenShowsExistingProseAndStreamsOnlyAdditions(t *testing.T) 
 	sync()
 	tt.Advance(time.Second)
 	open()
+}
+
+func TestMobileProcessAnswerEntranceFollowsMeasuredHeight(t *testing.T) {
+	a, sid, _ := newMobileIndicatorTestApp(true)
+	m := a.model
+	m.Preferences.ProcessMode = app.ProcessFocus
+	d := m.Details[sid]
+	d.Items[0].Text = strings.Repeat("历史问题。\n", 40)
+	d.Items = append(d.Items, domain.Item{ID: "progress", TurnID: "t1", Kind: "assistant", Order: 2, Text: "检查中。", Phase: "commentary", Final: true})
+	d.History.Last = 2
+	m.Details[sid] = d
+	tt := ui.NewTester(func() {
+		a.capturePost()
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.renderTranscript(nil, a.session(), m.Details[sid], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 480)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	list := a.history[sid]
+	header, ok := tt.Find("展开过程")
+	start, _ := list.ScrollEdges()
+	if !ok || start <= 0 {
+		t.Fatal("missing process at the end of a long conversation")
+	}
+	d.Items = append(d.Items, domain.Item{ID: "answer", TurnID: "t1", Order: 3, Kind: "assistant", Phase: "final_answer", Text: strings.Repeat("这是一段连续文字。", 12)})
+	d.History.Last = 3
+	d.Sequence++
+	m.Details[sid] = d
+	a.Sync()
+	prev := start
+	for frame := range 40 {
+		tt.Frame()
+		cur, gap := list.ScrollEdges()
+		r, ok := tt.Find("展开过程")
+		if !ok || !list.FollowingEnd() || gap > 1 || math.Abs(float64(r.Y-header.Y+cur-start)) > 1 {
+			t.Fatalf("frame %d: indicator and scroll diverged, y=%g scroll=%g gap=%g", frame, r.Y, cur, gap)
+		}
+		if cur < prev-.5 || cur > prev+15 || frame == 0 && cur > start+3 {
+			t.Fatalf("frame %d: scroll jumped %g -> %g", frame, prev, cur)
+		}
+		prev = cur
+	}
+	if prev-start < 60 {
+		t.Fatal("answer failed to open")
+	}
 }

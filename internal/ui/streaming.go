@@ -471,7 +471,8 @@ func (v *View) assistantReply(item domain.Item) {
 	}
 	replySizeFn := func() float32 { return float32(v.signals().appearanceSig.Get().ReplySize) }
 	var childDelta float32
-	ch := conversationui.StreamingReplyHeight(root, isLive, func() {
+	entering := live && list != nil && list.process.StreamingAnswer(&item) && v.toolArrivals.motions[item.ID] != nil && stream.mounts == 0
+	ch := conversationui.StreamingReplyHeight(root, isLive, entering, func() {
 		if v.markdownImages != nil {
 			v.bindMarkdownImageCard(&opts, detail.Session)
 		}

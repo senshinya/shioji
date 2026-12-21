@@ -3024,6 +3024,12 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 					if row.opacity >= 1 || row.restarting || v.historySuffixRow(row) {
 						continue
 					}
+					if state.process.StreamingAnswer(&row.item) {
+						// The reply spring and spacing already move the tail,
+						// even while Markdown is waiting for its first block.
+						state.ClearFollowAnimation()
+						continue
+					}
 					owner := row.toolParent
 					if owner == "" {
 						owner = row.group
@@ -3271,6 +3277,18 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 					}
 					n.Column().Style(style.Height(func() style.Length {
 						return style.Px(from + (to-from)*n.EaseOut(progress()))
+					}))
+				} else if processInset > 0 && row > 1 && rows[row-2].opacity < 1 {
+					// The heading trades its turn gap for a normal item gap.
+					// Transfer the remaining space with the reply's entrance.
+					from := transcriptTurnGap - 8 - v.bodyMetadataGap()
+					to := processInset
+					n.Column().Style(style.Height(func() style.Length {
+						current := snapMemo.Get()
+						if i := current.rowByKey[rk]; i > 1 {
+							return style.Px(from + (to-from)*current.rows[i-2].opacity)
+						}
+						return style.Px(to)
 					}))
 				} else {
 					n.Column().Style(style.Height(processInset))

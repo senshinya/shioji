@@ -17,8 +17,10 @@ var TranscriptFollowAnimation = n.Animation{Spring: n.SpringOptions{Duration: 36
 // fills the viewport. FollowEnd then moves the text up by exactly the height
 // revealed in each frame, keeping the trailing status on the bottom edge.
 // The caller rebases list following on each delta to avoid a second glide.
-func StreamingReplyHeight(frame n.Element, live func() bool, build func()) *ContentHeight {
-	return AnimatedContentHeightWith(frame, nil, true, func() *n.Animation {
+// When entering, the first measured block grows from zero on the same
+// spring as subsequent lines, without an additional ListReveal clip.
+func StreamingReplyHeight(frame n.Element, live func() bool, entering bool, build func()) *ContentHeight {
+	return AnimatedContentHeightWith(frame, nil, !entering, func() *n.Animation {
 		if live() {
 			return &TranscriptFollowAnimation
 		}
