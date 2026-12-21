@@ -323,11 +323,25 @@ func TestMobileProcessAnswerBottomAndReceipt(t *testing.T) {
 }
 
 func TestMobileProcessOpenFollowsLatest(t *testing.T) {
+	t.Run("running", func(t *testing.T) { checkMobileProcessFollow(t, app.ProcessFocus, false) })
+	for _, mode := range []app.ProcessMode{app.ProcessFocus, app.ProcessFold} {
+		t.Run(string(mode)+"/completed", func(t *testing.T) { checkMobileProcessFollow(t, mode, true) })
+	}
+}
+
+func checkMobileProcessFollow(t *testing.T, mode app.ProcessMode, completed bool) {
 	a, sid, _ := newMobileIndicatorTestApp(true)
-	a.model.Preferences.ProcessMode = app.ProcessFocus
+	a.model.Preferences.ProcessMode = mode
 	d := a.model.Details[sid]
 	for i := range 60 {
 		d.Items = append(d.Items, domain.Item{ID: fmt.Sprint("step-", i), TurnID: "t1", Kind: "assistant", Order: int64(i + 2), Text: "检查中。", Phase: "commentary", Final: true})
+	}
+	if completed {
+		now := time.Now()
+		d.Turns[0].Status, d.Session.Status = domain.ExecutionCompleted, domain.ExecutionCompleted
+		d.Turns[0].CompletedAt = &now
+		d.Items = append(d.Items, domain.Item{ID: "answer", TurnID: "t1", Order: int64(len(d.Items) + 1), Kind: "assistant", Phase: "final_answer", Text: "检查完成。", Final: true})
+		a.model.Snapshot.Sessions[0] = d.Session
 	}
 	d.History.Last = int64(len(d.Items))
 	a.model.Details[sid] = d

@@ -556,3 +556,30 @@ func TestProcessUnphasedTextBeforeExecution(t *testing.T) {
 		}
 	}
 }
+
+func TestLatestProcessHeaderRequiresTranscriptEnd(t *testing.T) {
+	var p ProcessState
+	opt := ProcessOptions{Mode: app.ProcessFocus, Following: true}
+	d := domain.SessionDetail{
+		Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionInterrupted}},
+		Items: []domain.Item{{ID: "step", TurnID: "t", Kind: "tool", Presentation: "command", Final: true}},
+	}
+	rows := p.Project(d, opt)
+	if len(rows) != 1 || p.LatestHeader != rows[0].ID || p.LiveHeader != "" {
+		t.Fatal("the interrupted process should follow without a live indicator")
+	}
+	key := p.LatestHeader
+	d.Turns[0].Status = domain.ExecutionCompleted
+	d.Items = append(d.Items,
+		domain.Item{ID: "part1", TurnID: "t", Kind: "assistant", Phase: "final_answer", Text: "一", Final: true},
+		domain.Item{ID: "part2", TurnID: "t", Kind: "assistant", Phase: "final_answer", Text: "二", Final: true})
+	p.Project(d, opt)
+	if p.LatestHeader != key {
+		t.Fatal("multiple final answer items detached the latest process")
+	}
+	d.History = &domain.HistoryWindow{Newer: true}
+	p.Project(d, opt)
+	if p.LatestHeader != "" {
+		t.Fatal("the end of a partial history window is not the transcript end")
+	}
+}

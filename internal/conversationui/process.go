@@ -53,6 +53,7 @@ type ProcessState struct {
 	motion         *processTransition
 	Live           string // turn whose collapsed heading owns the indicator
 	LiveHeader     string // latest active heading, including while expanded
+	LatestHeader   string // process at the transcript end, regardless of execution state
 	LiveAnswer     bool
 	exit           *processExit
 	completion     ReplyHandoff
@@ -512,6 +513,7 @@ type ProcessOptions struct {
 func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []domain.Item {
 	items := d.Items
 	p.LiveAnswer = false
+	p.LatestHeader = ""
 	baseline := p.mode != opt.Mode || opt.Reset
 	if baseline {
 		*p = ProcessState{mode: opt.Mode}
@@ -698,6 +700,11 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 			for after < len(items) && items[after].Phase == "final_answer" && answerProse(&items[after], turn.ID) {
 				after++
 			}
+		}
+		// Final prose belongs to this segment. A later input or a newer
+		// history window means expanding it should keep the reading position.
+		if after == len(items) && (d.History == nil || !d.History.Newer) {
+			p.LatestHeader = key
 		}
 		boundary := after < len(items) && items[after].TurnID == turn.ID && acceptedInput(&items[after])
 		if boundary || !turn.Status.Active() && (after == len(items) || items[after].TurnID != turn.ID) {

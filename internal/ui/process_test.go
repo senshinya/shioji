@@ -784,8 +784,15 @@ func TestProcessAnswerBottomAndReceipt(t *testing.T) {
 }
 
 func TestProcessOpenFollowsLatest(t *testing.T) {
-	for _, mode := range []app.ProcessMode{app.ProcessFocus, app.ProcessFold} {
-		t.Run(string(mode), func(t *testing.T) {
+	for _, tc := range []struct {
+		mode      app.ProcessMode
+		completed bool
+	}{
+		{app.ProcessFocus, false}, {app.ProcessFold, false},
+		{app.ProcessFocus, true}, {app.ProcessFold, true},
+	} {
+		mode := tc.mode
+		t.Run(fmt.Sprintf("%s/completed=%t", mode, tc.completed), func(t *testing.T) {
 			v, ui := processFixture(mode, 200)
 			defer ui.Close()
 			list := v.lists["s"]
@@ -798,6 +805,23 @@ func TestProcessOpenFollowsLatest(t *testing.T) {
 				v.Model.Sequence++
 				d.Sequence = v.Model.Sequence
 				v.Model.Details["s"] = d
+				v.Sync()
+				ui.Frame()
+			}
+			if tc.completed {
+				m := v.Model
+				d := m.Details["s"]
+				if mode == app.ProcessFocus {
+					d.Items = append(d.Items, domain.Item{ID: "answer", Kind: "assistant", TurnID: "t", Phase: "final_answer", Text: "提示来自 6fd1de9c。"})
+				}
+				d.Items[len(d.Items)-1].Final = true
+				now := ui.Now()
+				d.Turns[0].CompletedAt = &now
+				d.Turns[0].Status, d.Session.Status = domain.ExecutionCompleted, domain.ExecutionCompleted
+				m.Snapshot.Sessions[0] = d.Session
+				m.Sequence++
+				d.Sequence = m.Sequence
+				m.Details["s"] = d
 				v.Sync()
 				ui.Frame()
 			}
@@ -824,12 +848,12 @@ func TestProcessOpenFollowsLatest(t *testing.T) {
 			if before, after := list.ScrollEdges(); before <= 0 || after > 1 {
 				t.Fatal("not at end", before, after)
 			}
-			if mode == app.ProcessFocus {
+			if mode == app.ProcessFocus && !tc.completed {
 				addProcessAnswer(v, ui)
 				ui.Advance(time.Second)
 			}
 			if _, ok := ui.Find("提示来自 6fd1de9c。"); !ok || !list.FollowingEnd() {
-				t.Fatal("lost live answer")
+				t.Fatal("lost latest answer")
 			}
 		})
 	}

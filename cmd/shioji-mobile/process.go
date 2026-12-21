@@ -44,7 +44,7 @@ func (a *mobileApp) processHeader(sid string, list *mobileTranscriptList, timeli
 		})
 	})
 	button.OnClick(func() {
-		follow := item.ID == list.process.LiveHeader && list.FollowingEnd()
+		follow := item.ID == list.process.LatestHeader && list.FollowingEnd()
 		if list.el != nil && !follow {
 			list.el.KeepDisclosure(item.ID, index, button.Bounds().Y-list.el.Bounds().Y, !open, conversationui.ProcessDuration)
 		}
