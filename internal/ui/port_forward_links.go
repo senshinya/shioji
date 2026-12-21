@@ -27,12 +27,16 @@ func (v *View) forwardLinkMenu(session domain.Session) func(*n.Menu, string) {
 		}
 		address, _ := url.Parse(dest)
 		web := address != nil && (address.Scheme == "http" || address.Scheme == "https") && address.Hostname() != "" && address.User == nil
-		path, fileErr := fileLinkPath(dest)
+		path, position, fileErr := fileLinkTarget(dest)
 		file := fileErr == nil && !n.SafeToOpen(dest) && !strings.HasPrefix(dest, "#")
 		if owned && (web || file || n.SafeToOpen(dest)) {
-			menu.Item("用默认应用打开").Disabled(file && (!defaultFileApplication(path) || v.Controller == nil || !v.Model.Connected)).OnClick(func() {
+			label := "用默认应用打开"
+			if file {
+				label = "打开方式…"
+			}
+			menu.Item(label).Disabled(file && (v.Controller == nil || !v.Model.Connected)).OnClick(func() {
 				if file {
-					v.startFileDestination(session, path, fileLinkOpen, fileLinkPosition{}, dest)
+					v.startFileDestination(session, path, fileLinkPreview, position, dest)
 				} else if _, err := portforward.URLTarget(dest); err == nil && connection != "" && connection != "local" {
 					v.openForwardedLink(session, dest)
 				} else {

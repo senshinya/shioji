@@ -42,7 +42,7 @@ func TestConversationGIFPlayback(t *testing.T) {
 				v.Sync()
 				waitNative(t, ui, func() bool {
 					entry := v.markdownImages.entries["docs/motion.gif"]
-					return entry != nil && entry.preview != nil
+					return entry != nil && entry.thumbnail.Image != nil
 				})
 				ui.Advance(time.Second)
 				if err := ui.Click("预览图片：动画"); err != nil {
@@ -56,6 +56,9 @@ func TestConversationGIFPlayback(t *testing.T) {
 					t.Fatal(err)
 				}
 				v.openAttachment(a, d.Session.WorkspaceID, n.Rect{})
+			}
+			if route != "attachment" {
+				chooseFileAction(t, ui, previewFileLabel)
 			}
 			waitNative(t, ui, func() bool {
 				p := v.attachmentPreview

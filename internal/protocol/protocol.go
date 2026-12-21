@@ -85,7 +85,8 @@ const Major = 2
 // Minor 78 adds revocable session-wide approval of permission requests.
 // Minor 79 supports a request-scoped deny-and-stop decision.
 // Minor 80 allows each queued message to select its own handoff target.
-const Minor = 80
+// Minor 81 adds explicit, single-file opening outside the session roots.
+const Minor = 81
 const QueuedHarnessSwitchMinor = 80
 
 const CatalogMinor = 53

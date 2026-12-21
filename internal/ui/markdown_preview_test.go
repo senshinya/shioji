@@ -151,6 +151,7 @@ func markdownWorkerPreview(t *testing.T, text string) (*View, *n.Tester, string)
 	v.Sync()
 	ui.Advance(time.Second)
 	v.startFileLink(detail.Session, path)
+	chooseFileAction(t, ui, previewFileLabel)
 	waitNative(t, ui, func() bool { return v.attachmentPreview != nil || v.fileLink != nil && !v.fileLink.loading })
 	if v.attachmentPreview == nil {
 		t.Fatalf("could not preview Markdown: %+v", v.fileLink)

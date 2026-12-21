@@ -127,6 +127,13 @@ func (c *AttachmentCache) LinkedAudio(ctx context.Context, target AttachmentTarg
 			a.MIME == "audio/mpeg" && strings.EqualFold(filepath.Ext(a.Name), ".mp3")) {
 		return LinkedFile{}, errors.New("无效的工具音频副本")
 	}
+	return c.LinkedSnapshot(ctx, target, originals, a, directory)
+}
+
+func (c *AttachmentCache) LinkedSnapshot(ctx context.Context, target AttachmentTarget, originals *attachments.Repository, a domain.Attachment, directory string) (LinkedFile, error) {
+	if a.Name == "" || a.Name == "." || a.Name == ".." || strings.ContainsAny(a.Name, "/\\\x00\r\n") || a.Kind == domain.PathAttachmentResource {
+		return LinkedFile{}, errors.New("无效的文件副本")
+	}
 	identity := sha256.Sum256([]byte(target.DeviceID + "\x00" + target.WorkspaceID + "\x00" + a.ID + "\x00" + a.SHA256))
 	folder := filepath.Join(directory, hex.EncodeToString(identity[:]))
 	out := LinkedFile{Resource: domain.FileResource{Name: a.Name, MIME: a.MIME, Size: a.Size},

@@ -87,6 +87,9 @@ func TestMarkdownVideoCard(t *testing.T) {
 				}
 			}
 			ui.ClickAt(n.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
+			if mode != "outside" {
+				chooseFileAction(t, ui, systemFileLabel)
+			}
 			waitNative(t, ui, func() bool { return len(ui.OpenedURLs()) > 0 || v.fileLink != nil && v.fileLink.error != "" })
 			if mode == "outside" {
 				if len(ui.OpenedURLs()) != 0 || v.fileLink == nil || v.fileLink.error == "" {

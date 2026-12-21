@@ -51,6 +51,7 @@ type EventsQuery = protocol.EventsQuery
 type EventPage = protocol.EventPage
 type AnswerInput = protocol.AnswerInput
 type Server struct {
+	fileChoices                    pendingFileChoices
 	inputReceiptMu                 sync.Mutex
 	inputReceipts                  map[string]int
 	orchCoalescer                  *orchestrationCoalescer
@@ -470,7 +471,7 @@ func (s *Server) serveConnection(conn net.Conn) {
 			s.serveAttachmentGetStream(conn, codec, f)
 			return
 		}
-		if f.Method == protocol.FileReadStreamMethod {
+		if f.Method == protocol.FileReadStreamMethod || f.Method == protocol.FileOpenOnceMethod {
 			s.serveFileReadStream(conn, codec, f)
 			return
 		}
@@ -827,7 +828,7 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return nil, err
 		}
 		return s.listSkills(q)
-	case "file.resolve", "file.read":
+	case "file.inspect", "file.resolve", "file.read":
 		q, err := decode[protocol.FileResourceQuery](body)
 		if err != nil {
 			return nil, err

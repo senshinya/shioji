@@ -102,6 +102,7 @@ func TestFileLinksRevealSourceLine(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			chooseFileAction(t, ui, previewFileLabel)
 			waitNative(t, ui, func() bool {
 				return v.attachmentPreview != nil && v.attachmentPreview.SourcePath == path || v.fileLink != nil && !v.fileLink.loading
 			})

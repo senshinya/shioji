@@ -23,10 +23,17 @@ import (
 	"shioji/internal/app"
 	"shioji/internal/attachments"
 	"shioji/internal/domain"
+	"shioji/internal/protocol"
 )
 
 type fileLinkState struct {
 	action                                 fileLinkAction
+	choice                                 *protocol.FileChoice
+	snapshot                               *domain.Attachment
+	previewSnapshot                        func()
+	connection                             string
+	origin                                 n.Rect
+	thumbnail                              n.ImageSource
 	session, workspace, epoch, path, error string
 	destination                            string
 	loading, saving, openPending           bool
@@ -59,7 +66,7 @@ func (v *View) fileLinkCurrent(s *fileLinkState) bool {
 	if v.parent != nil && v.parent.Model.SecondarySessionID != s.session {
 		return false
 	}
-	return v.fileLink == s && v.Model.SessionID == s.session && v.Model.ConnectionEpoch == s.epoch && v.Model.Details[s.session].Session.WorkspaceID == s.workspace
+	return v.fileLink == s && (s.connection == "" || s.connection == v.Model.WorkspaceConnection(s.workspace)) && v.Model.SessionID == s.session && v.Model.ConnectionEpoch == s.epoch && v.Model.Details[s.session].Session.WorkspaceID == s.workspace
 }
 func (v *View) bindMarkdownLinks(options *markdown.Options) {
 	bindMermaid(options, &v.mermaid, v.Model.SessionID+"|"+v.Model.ConnectionEpoch, true)
@@ -145,15 +152,17 @@ func (v *View) startFileDestination(source domain.Session, path string, action f
 	}
 	s := &fileLinkState{action: action, session: source.ID, workspace: source.WorkspaceID, epoch: v.Model.ConnectionEpoch, path: path, loading: true}
 	s.position, s.destination = position, dest
-	v.startLinkedFile(source, s, nil)
+	s.connection = v.Model.WorkspaceConnection(s.workspace)
+	v.cancelFileLink()
+	v.fileLink = s
+	v.startLinkedFile(source, s)
 }
 
-func (v *View) startLinkedFile(source domain.Session, s *fileLinkState, audio *domain.Attachment) {
+func (v *View) startLinkedFile(source domain.Session, s *fileLinkState) {
 	if v.attachmentPreview != nil {
 		v.attachmentPreview.close()
 	}
-	v.cancelFileLink()
-	v.fileLink = s
+	s.loading = true
 	v.bump(v.signals().overlayRev)
 	if v.Controller == nil || v.StatePath == "" || !v.Model.Connected {
 		s.loading = false
@@ -168,16 +177,21 @@ func (v *View) startLinkedFile(source domain.Session, s *fileLinkState, audio *d
 		v.bump(v.signals().overlayRev)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	inspect := s.choice == nil && s.action != fileLinkSave && !strings.HasPrefix(s.path, "http://") && !strings.HasPrefix(s.path, "https://")
+	timeout := 10 * time.Minute
+	if inspect {
+		timeout = 15 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	s.cancel = cancel
-	if s.action == fileLinkBrowser {
+	if !inspect && s.action == fileLinkBrowser {
 		v.openLinkedHTML(ctx, target, s)
 		return
 	}
 	directory, controller := v.linkedFileDirectory(), v.Controller
 	var cache *app.AttachmentCache
 	var originals *attachments.Repository
-	if audio != nil {
+	if s.snapshot != nil {
 		cache, originals = v.displayCache(), v.staging()
 	}
 	path, action := s.path, s.action
@@ -189,10 +203,34 @@ func (v *View) startLinkedFile(source domain.Session, s *fileLinkState, audio *d
 			routed, err = controller.TailnetSSH(routed)
 			target.SSH = &routed
 		}
+		if inspect {
+			var choice protocol.FileChoice
+			if err == nil {
+				choice, err = target.InspectFile(ctx, source.ID, path)
+			}
+			return func(*app.Model) {
+				if !v.fileLinkCurrent(s) {
+					return
+				}
+				s.loading = false
+				if err != nil {
+					s.error = err.Error()
+				} else {
+					s.choice = &choice
+				}
+				v.bump(v.signals().overlayRev)
+			}
+		}
 		if err == nil {
 			progress := func(meta domain.FileResource, done int64) { s.total.Store(meta.Size); s.bytes.Store(done) }
-			if audio != nil {
-				result, err = cache.LinkedAudio(ctx, target, originals, *audio, directory)
+			if s.snapshot != nil {
+				if s.snapshot.Kind == domain.ToolAudioResource {
+					result, err = cache.LinkedAudio(ctx, target, originals, *s.snapshot, directory)
+				} else {
+					result, err = cache.LinkedSnapshot(ctx, target, originals, *s.snapshot, directory)
+				}
+			} else if s.choice != nil {
+				result, err = target.FetchChosenFile(ctx, directory, source.ID, *s.choice, progress)
 			} else if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
 				result, err = target.FetchURL(ctx, directory, path, progress)
 			} else {
@@ -204,6 +242,10 @@ func (v *View) startLinkedFile(source domain.Session, s *fileLinkState, audio *d
 			preview, err = prepareLinkedPreview(result, source.WorkspaceID, source.ID, s.epoch)
 			if preview != nil {
 				preview.Position = s.position
+				if s.thumbnail != nil {
+					preview.Source, preview.Image, preview.Thumbnail = s.origin, s.thumbnail, s.thumbnail
+					preview.Origin = &attachmentPreviewOrigin{Radius: 8}
+				}
 				if preview.isMarkdown() && s.position.Line > 0 {
 					preview.Markdown = &markdownPreview{mode: "source"}
 				}
@@ -236,9 +278,8 @@ func (v *View) startLinkedFile(source domain.Session, s *fileLinkState, audio *d
 				v.attachmentPreview = preview
 				return
 			}
-			if systemFilePreview(result.Path) {
-				v.openLinkedFile(s)
-			}
+			s.error = "此文件无法在 Shioji 中预览"
+			v.bump(v.signals().overlayRev)
 		}
 	})
 }
@@ -368,7 +409,7 @@ func defaultFileApplication(path string) bool {
 	// Launch Services sees a cached file's extension, not the peer's MIME.
 	// Only explicit document/source types extend left-click's media preview.
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".txt", ".md", ".markdown", ".go", ".rs", ".c", ".h", ".cc", ".cpp", ".hpp", ".swift", ".css", ".html", ".htm", ".json", ".yaml", ".yml", ".toml", ".xml", ".csv", ".tsv", ".log", ".sql", ".tex":
+	case ".txt", ".thrift", ".proto", ".md", ".markdown", ".go", ".rs", ".c", ".h", ".cc", ".cpp", ".hpp", ".swift", ".css", ".html", ".htm", ".json", ".yaml", ".yml", ".toml", ".xml", ".csv", ".tsv", ".log", ".sql", ".tex":
 		return true
 	}
 	return false
@@ -416,6 +457,10 @@ func (v *View) fileLinkDialog(t *n.Theme) {
 				_ = v.signals().overlayRev.Get()
 				s := v.fileLink
 				if s == nil {
+					return
+				}
+				if s.choice != nil && !s.loading && s.result == nil && s.error == "" {
+					v.fileOpenChoice(t, s)
 					return
 				}
 				n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -481,8 +526,9 @@ func (v *View) fileLinkDialog(t *n.Theme) {
 				if s.result != nil {
 					n.Text(storageCapacity(s.result.Resource.Size)).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
 					n.Row().Style(style.AlignSelf(style.Stretch), style.Margin(0, -8, 0, -8), style.Wrap(true), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
-						if systemFilePreview(s.result.Path) || s.action == fileLinkOpen && defaultFileApplication(s.result.Path) {
-							configurationAction("用默认应用打开").OnClick(func() {
+						if defaultFileApplication(s.result.Path) {
+							configurationAction(systemFileLabel).OnClick(func() {
+								s.action = fileLinkOpen
 								v.openLinkedFile(s)
 							})
 						}
@@ -501,7 +547,11 @@ func (v *View) fileLinkDialog(t *n.Theme) {
 					})
 				} else {
 					configurationAction("重试").Style(style.MarginStart(-configurationHoverInset)).OnClick(func() {
-						v.startFileDestination(v.Model.Details[s.session].Session, s.path, s.action, s.position, s.destination)
+						if s.snapshot != nil {
+							v.chooseSnapshot(*s.snapshot, s.previewSnapshot)
+						} else {
+							v.startFileDestination(v.Model.Details[s.session].Session, s.path, s.action, s.position, s.destination)
+						}
 					})
 				}
 			})

@@ -12,6 +12,7 @@ import (
 	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/harness/antigravity"
+	"shioji/internal/protocol"
 )
 
 func resourceSession(t *testing.T) (*Server, domain.Workspace, domain.Session) {
@@ -200,5 +201,86 @@ func TestAntigravityFileResourcesStayInTheirNativeSession(t *testing.T) {
 	}
 	if _, err := target.FetchFile(context.Background(), t.TempDir(), agy.ID, report, nil); err == nil {
 		t.Fatal("preview accepted another thread through a symlinked session root")
+	}
+}
+
+func TestFileChoiceOpensExactlyOneUnchangedOutsideFile(t *testing.T) {
+	s, w, session := resourceSession(t)
+	go s.Serve()
+	target := app.AttachmentTarget{Directory: s.Directory(), DeviceID: s.store.DeviceID(), WorkspaceID: w.ID}
+	ctx := context.Background()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(home, ".shioji-choice-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "report.md")
+	sibling := filepath.Join(dir, "other.md")
+	for _, name := range []string{path, sibling} {
+		if err = os.WriteFile(name, []byte("report"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inspect := func() protocol.FileChoice {
+		t.Helper()
+		c, e := target.InspectFile(ctx, session.ID, path)
+		if e != nil || c.Challenge == "" || c.Resource.Path != path {
+			t.Fatal("missing outside choice", c.Resource, e)
+		}
+		return c
+	}
+	cache := t.TempDir()
+	choice := inspect()
+	if _, err = target.FetchFile(ctx, cache, session.ID, path, nil); err == nil {
+		t.Fatal("inspection authorized an ordinary read")
+	}
+	if _, err = target.InspectFile(ctx, session.ID, dir); err == nil {
+		t.Fatal("directory was offered")
+	}
+	result, err := target.FetchChosenFile(ctx, cache, session.ID, choice, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, e := os.ReadFile(result.Path); e != nil || string(b) != "report" {
+		t.Fatal(e, string(b))
+	}
+	if _, err = target.FetchChosenFile(ctx, cache, session.ID, choice, nil); err == nil {
+		t.Fatal("reused a consumed choice via cache")
+	}
+	if _, err = target.FetchFile(ctx, cache, session.ID, path, nil); err == nil {
+		t.Fatal("confirmation widened subsequent file reads")
+	}
+	for _, mode := range []string{"wrong-session", "sibling", "version", "no-challenge", "changed", "symlink"} {
+		c := inspect()
+		id := session.ID
+		switch mode {
+		case "wrong-session":
+			id = domain.NewID()
+		case "sibling":
+			c.Resource.Path = sibling
+			c.Resource.Name = filepath.Base(sibling)
+		case "version":
+			c.Resource.Version = "invalid"
+		case "no-challenge":
+			c.Challenge = ""
+		case "changed":
+			if err = os.WriteFile(path, []byte("new content"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		case "symlink":
+			if err = os.Rename(path, path+".old"); err != nil {
+				t.Fatal(err)
+			}
+			if err = os.Symlink(path+".old", path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err = target.FetchChosenFile(ctx, cache, id, c, nil); err == nil {
+			t.Fatal("accepted", mode)
+		}
 	}
 }

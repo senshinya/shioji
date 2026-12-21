@@ -110,7 +110,7 @@ func TestFileLinkUsesCachedFileAndReportsSystemOpenFailure(t *testing.T) {
 		t.Fatal("opened remote source path instead of downloaded cache", urls)
 	}
 	ui.FailOpenURL(nil)
-	if err := ui.Click("用默认应用打开"); err != nil {
+	if err := ui.Click(systemFileLabel); err != nil {
 		t.Fatal(err)
 	}
 	ui.Frame()
@@ -194,7 +194,7 @@ func TestLinkedFileCannotOpenExecutableThroughSpoofedMIME(t *testing.T) {
 			v.Sync()
 			ui.Frame()
 			ui.Advance(time.Second)
-			if len(ui.OpenedURLs()) != 0 || ui.HasText("用默认应用打开") {
+			if len(ui.OpenedURLs()) != 0 || ui.HasText(systemFileLabel) {
 				t.Fatal("peer MIME enabled an executable default handler", ui.OpenedURLs())
 			}
 		})

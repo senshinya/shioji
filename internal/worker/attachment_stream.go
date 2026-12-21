@@ -152,18 +152,21 @@ func (s *Server) serveAttachmentGetStream(conn net.Conn, codec *protocol.Codec, 
 }
 
 func (s *Server) serveFileReadStream(conn net.Conn, codec *protocol.Codec, f protocol.Frame) {
-	q, err := decode[protocol.FileResourceQuery](f.Body)
-	var of interface {
-		io.ReadSeeker
-		io.Closer
-		Stat() (os.FileInfo, error)
-	}
+	var q protocol.FileResourceQuery
+	var of *os.File
 	var meta domain.FileResource
-	if err == nil {
-		var opened *os.File
-		opened, meta, err = s.openFileResource(q)
+	var err error
+	if f.Method == protocol.FileOpenOnceMethod {
+		var req protocol.FileOpenOnce
+		req, err = decode[protocol.FileOpenOnce](f.Body)
 		if err == nil {
-			of = opened
+			of, meta, err = s.openOutsideFile(req)
+			q.Version = req.Version
+		}
+	} else {
+		q, err = decode[protocol.FileResourceQuery](f.Body)
+		if err == nil {
+			of, meta, err = s.openFileResource(q)
 		}
 	}
 	if err == nil {

@@ -19,8 +19,6 @@ import (
 type markdownImageEntry struct {
 	id        string
 	thumbnail attachmentImage
-	preview   *attachmentPreview
-	result    app.LinkedFile
 	rev       *n.Signal[uint64]
 }
 
@@ -109,30 +107,12 @@ func (v *View) bindMarkdownImageCard(options *markdown.Options, source domain.Se
 					a.ID = entry.id
 				}
 				v.outputImageCard(parent, a, entry.readThumbnail, func(rect n.Rect) {
-					if entry == nil || entry.preview == nil || v.markdownImages != cache {
+					if entry == nil || path == "" || v.markdownImages != cache {
 						return
 					}
-					p := *entry.preview
-					p.Source, p.Image, p.Thumbnail, p.presence = rect, entry.thumbnail.Image, entry.thumbnail.Image, previewOpening
-					p.Origin = &attachmentPreviewOrigin{Radius: 8}
-					v.attachmentPreview = &p
+					v.startFileLink(source, path)
+					v.fileLink.origin, v.fileLink.thumbnail = rect, entry.thumbnail.Image
 					v.Sync()
-					// Keep only 512px thumbnails in the gallery. Verify and
-					// decode the cached snapshot at viewer size on demand.
-					v.Controller.AttachmentTask(func() app.Update {
-						full, err := prepareLinkedPreview(entry.result, source.WorkspaceID, source.ID, p.SourceEpoch)
-						return func(*app.Model) {
-							if cache.ctx.Err() != nil || v.attachmentPreview != &p || !p.open() {
-								return
-							}
-							if err != nil {
-								p.Error = err.Error()
-							} else if full != nil {
-								p.LoadedImage, p.gif = full.LoadedImage, full.gif
-							}
-							v.bump(v.signals().overlayRev)
-						}
-					})
 				}, func() {
 					delete(cache.entries, dest)
 					cache.rev.Update(func(x uint64) uint64 { return x + 1 })
@@ -230,10 +210,9 @@ func (v *View) requestMarkdownImage(cache *markdownImageCache, source domain.Ses
 				bitmap.UpdateYUV(frame)
 				thumbnail = bitmap
 			} else if preview != nil {
-				preview.Attachment.ID = entry.id
 				thumbnail = preview.LoadedImage
 			}
-			entry.thumbnail.Image, entry.preview, entry.result = thumbnail, preview, result
+			entry.thumbnail.Image = thumbnail
 			if err != nil {
 				entry.thumbnail.phase, entry.thumbnail.Error = attachmentImageFailed, err.Error()
 			}

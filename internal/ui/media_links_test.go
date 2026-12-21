@@ -113,6 +113,11 @@ func TestMediaLinkAfterSwitchingSession(t *testing.T) {
 			if v.fileLink == nil || v.fileLink.session != sid {
 				t.Fatal("lost displayed session", v.fileLink)
 			}
+			if name == "pic.png" {
+				chooseFileAction(t, ui, previewFileLabel)
+			} else {
+				chooseFileAction(t, ui, systemFileLabel)
+			}
 			waitNative(t, ui, func() bool {
 				return v.attachmentPreview != nil || len(ui.OpenedURLs()) > 0 || v.fileLink != nil && v.fileLink.error != ""
 			})

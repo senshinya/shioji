@@ -71,10 +71,34 @@ func resolveLinkedFile(ctx context.Context, client *protocol.Client, q protocol.
 	if err := client.Call(ctx, "file.resolve", q, &meta); err != nil {
 		return meta, err
 	}
-	if !filepath.IsAbs(meta.Path) || meta.Version == "" || len(meta.Version) > 256 || meta.Size < 0 || meta.Name == "" || meta.Name == "." || meta.Name == ".." || len(meta.Name) > 256 || !utf8.ValidString(meta.Name) || strings.ContainsAny(meta.Name, "/\\\x00\r\n") {
-		return meta, errors.New("设备返回了无效的文件信息")
+	return meta, validateFileResource(meta)
+}
+
+func validateFileResource(meta domain.FileResource) error {
+	if !filepath.IsAbs(meta.Path) || meta.Version == "" || len(meta.Version) > 256 || meta.Size < 0 || filepath.Base(meta.Path) != meta.Name || strings.ContainsAny(meta.Path, "\x00\r\n") || meta.Name == "" || meta.Name == "." || meta.Name == ".." || len(meta.Name) > 256 || !utf8.ValidString(meta.Name) || strings.ContainsAny(meta.Name, "/\\\x00\r\n") {
+		return errors.New("设备返回了无效的文件信息")
 	}
-	return meta, nil
+	return nil
+}
+
+// InspectFile is only for an explicit file click. Background images and HTML
+// assets must keep using the ordinary, directory-confined resource API.
+func (t AttachmentTarget) InspectFile(ctx context.Context, session, path string) (protocol.FileChoice, error) {
+	var choice protocol.FileChoice
+	client, err := t.connect(ctx)
+	if err != nil {
+		return choice, err
+	}
+	defer client.Close()
+	q := protocol.FileResourceQuery{WorkspaceID: t.WorkspaceID, SessionID: session, Path: path}
+	if client.Minor < protocol.FileChoiceMinor {
+		choice.Resource, err = resolveLinkedFile(ctx, client, q)
+		return choice, err
+	}
+	if err = client.Call(ctx, "file.inspect", q, &choice); err != nil {
+		return choice, err
+	}
+	return choice, validateFileResource(choice.Resource)
 }
 
 func IsHTMLFile(path string) bool {
@@ -107,6 +131,14 @@ func (t AttachmentTarget) ResolveLocalHTML(ctx context.Context, session, path st
 // path is interpreted or opened on the controlling Mac. Download chunks use an
 // independent connection and bounded memory, separate from model attachments.
 func (t AttachmentTarget) FetchFile(ctx context.Context, directory, session, path string, progress func(domain.FileResource, int64)) (LinkedFile, error) {
+	return t.fetchLinkedFile(ctx, directory, session, path, nil, progress)
+}
+
+func (t AttachmentTarget) FetchChosenFile(ctx context.Context, directory, session string, choice protocol.FileChoice, progress func(domain.FileResource, int64)) (LinkedFile, error) {
+	return t.fetchLinkedFile(ctx, directory, session, choice.Resource.Path, &choice, progress)
+}
+
+func (t AttachmentTarget) fetchLinkedFile(ctx context.Context, directory, session, path string, choice *protocol.FileChoice, progress func(domain.FileResource, int64)) (LinkedFile, error) {
 	var result LinkedFile
 	if err := ctx.Err(); err != nil {
 		return result, err
@@ -116,15 +148,30 @@ func (t AttachmentTarget) FetchFile(ctx context.Context, directory, session, pat
 		return result, err
 	}
 	defer client.Close()
-	call := func(method string, q protocol.FileResourceQuery, out any) error {
+	call := func(method string, q any, out any) error {
 		next, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		return client.Call(next, method, q, out)
 	}
 	q := protocol.FileResourceQuery{WorkspaceID: t.WorkspaceID, SessionID: session, Path: path}
-	meta, err := resolveLinkedFile(ctx, client, q)
-	if err != nil {
-		return result, err
+	var meta domain.FileResource
+	outside := choice != nil && choice.Challenge != ""
+	if outside {
+		if client.Minor < protocol.FileChoiceMinor || client.AttachmentStreamVersion < protocol.AttachmentStreamVersion {
+			return result, errors.New("请更新此设备的执行服务后重新打开")
+		}
+		meta = choice.Resource
+		if err = validateFileResource(meta); err != nil {
+			return result, err
+		}
+	} else {
+		meta, err = resolveLinkedFile(ctx, client, q)
+		if err != nil {
+			return result, err
+		}
+		if choice != nil && choice.Resource != meta {
+			return result, errors.New("文件已改变，请重新打开")
+		}
 	}
 	if progress != nil {
 		progress(meta, 0)
@@ -138,15 +185,17 @@ func (t AttachmentTarget) FetchFile(ctx context.Context, directory, session, pat
 	if result.Path == manifest {
 		result.Path = filepath.Join(folder, "file-"+meta.Name)
 	}
-	if data, e := os.ReadFile(manifest); e == nil {
-		var saved LinkedFile
-		if json.Unmarshal(data, &saved) == nil && saved.Resource == meta {
-			if hash, e := hashLinkedFile(ctx, result.Path, meta.Size); e == nil && hash == saved.SHA256 {
-				result.SHA256 = hash
-				if progress != nil {
-					progress(meta, meta.Size)
+	if !outside {
+		if data, e := os.ReadFile(manifest); e == nil {
+			var saved LinkedFile
+			if json.Unmarshal(data, &saved) == nil && saved.Resource == meta {
+				if hash, e := hashLinkedFile(ctx, result.Path, meta.Size); e == nil && hash == saved.SHA256 {
+					result.SHA256 = hash
+					if progress != nil {
+						progress(meta, meta.Size)
+					}
+					return result, nil
 				}
-				return result, nil
 			}
 		}
 	}
@@ -166,7 +215,12 @@ func (t AttachmentTarget) FetchFile(ctx context.Context, directory, session, pat
 	q.Path, q.Version = meta.Path, meta.Version
 	if client.AttachmentStreamVersion >= protocol.AttachmentStreamVersion {
 		var resp protocol.FileReadStreamResponse
-		if err = call(protocol.FileReadStreamMethod, q, &resp); err != nil {
+		if outside {
+			err = call(protocol.FileOpenOnceMethod, protocol.FileOpenOnce{WorkspaceID: t.WorkspaceID, SessionID: session, Path: meta.Path, Version: meta.Version, Challenge: choice.Challenge}, &resp)
+		} else {
+			err = call(protocol.FileReadStreamMethod, q, &resp)
+		}
+		if err != nil {
 			return result, err
 		}
 		if resp.Resource != meta || resp.Offset != 0 {

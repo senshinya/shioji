@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"shioji/internal/attachments"
@@ -25,6 +27,9 @@ func fileResourceVersion(info os.FileInfo) string {
 	digest := sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%d:%d:%v:%v", st.Dev, st.Ino, info.Size(), info.Mode(), info.ModTime().UnixNano(), fileChangeTime(st))))
 	return hex.EncodeToString(digest[:])
 }
+
+var errOutsideSession = errors.New("文件不在本会话可预览的目录中")
+
 func (s *Server) openFileResource(q protocol.FileResourceQuery) (*os.File, domain.FileResource, error) {
 	var meta domain.FileResource
 	if q.SessionID == "" || len(q.Path) > 4096 || q.Path == "" || !utf8.ValidString(q.Path) || strings.ContainsAny(q.Path, "\x00\r\n\\") {
@@ -69,7 +74,7 @@ func (s *Server) openFileResource(q protocol.FileResourceQuery) (*os.File, domai
 		}
 	}
 	if f == nil {
-		return nil, meta, errors.New("文件不在本会话可预览的目录中")
+		return nil, domain.FileResource{Path: path}, errOutsideSession
 	}
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
@@ -107,11 +112,20 @@ func openResourcePath(roots []string, path string) (*os.File, error) {
 	return nil, nil
 }
 func (s *Server) fileResourceCommand(method string, q protocol.FileResourceQuery) (any, error) {
+	if method == "file.inspect" && (q.PreviewEntry != "" || q.PreviewReference) {
+		return nil, os.ErrPermission
+	}
 	file, meta, err := s.openFileResource(q)
+	if method == "file.inspect" && errors.Is(err, errOutsideSession) {
+		return s.inspectOutsideFile(q, meta.Path)
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
+	if method == "file.inspect" {
+		return protocol.FileChoice{Resource: meta}, nil
+	}
 	if method == "file.resolve" {
 		return meta, nil
 	}
@@ -132,4 +146,86 @@ func (s *Server) fileResourceCommand(method string, q protocol.FileResourceQuery
 	}
 	offset := q.Offset + int64(n)
 	return domain.FileResourceChunk{Resource: meta, Data: data, Offset: offset, Complete: offset == meta.Size}, nil
+}
+
+// Pending choices hold only metadata, not descriptors or a directory grant.
+type pendingFileChoices struct {
+	sync.Mutex
+	byID map[string]pendingFileChoice
+}
+type pendingFileChoice struct {
+	request  protocol.FileOpenOnce
+	resource domain.FileResource
+	expires  time.Time
+}
+
+func (s *Server) inspectOutsideFile(q protocol.FileResourceQuery, path string) (protocol.FileChoice, error) {
+	var choice protocol.FileChoice
+	// Display the actual target, then walk it without following any symlinks
+	// when the user confirms. Do not sniff or transfer its contents here.
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return choice, err
+	}
+	if !filepath.IsAbs(real) || !utf8.ValidString(real) || strings.ContainsAny(real, "\x00\r\n\\") {
+		return choice, os.ErrPermission
+	}
+	info, err := os.Lstat(real)
+	if err != nil {
+		return choice, err
+	}
+	if !info.Mode().IsRegular() {
+		return choice, errors.New("只能打开普通文件")
+	}
+	typ, _, _ := mime.ParseMediaType(mime.TypeByExtension(filepath.Ext(real)))
+	meta := domain.FileResource{Path: real, Name: filepath.Base(real), Size: info.Size(), MIME: typ, Version: fileResourceVersion(info)}
+	choice = protocol.FileChoice{Resource: meta, Challenge: domain.NewID()}
+	pending := &s.fileChoices
+	pending.Lock()
+	defer pending.Unlock()
+	if pending.byID == nil {
+		pending.byID = make(map[string]pendingFileChoice)
+	}
+	now := time.Now()
+	var oldest string
+	for id, p := range pending.byID {
+		if !p.expires.After(now) {
+			delete(pending.byID, id)
+			continue
+		}
+		if oldest == "" || p.expires.Before(pending.byID[oldest].expires) {
+			oldest = id
+		}
+	}
+	if len(pending.byID) >= 128 {
+		delete(pending.byID, oldest)
+	}
+	req := protocol.FileOpenOnce{WorkspaceID: q.WorkspaceID, SessionID: q.SessionID, Path: real, Version: meta.Version, Challenge: choice.Challenge}
+	pending.byID[choice.Challenge] = pendingFileChoice{req, meta, now.Add(5 * time.Minute)}
+	return choice, nil
+}
+
+func (s *Server) openOutsideFile(req protocol.FileOpenOnce) (*os.File, domain.FileResource, error) {
+	pending := &s.fileChoices
+	pending.Lock()
+	p, ok := pending.byID[req.Challenge]
+	delete(pending.byID, req.Challenge)
+	pending.Unlock()
+	var none domain.FileResource
+	if !ok || p.request != req || !p.expires.After(time.Now()) {
+		return nil, none, errors.New("本次确认已失效，请重新打开")
+	}
+	if _, _, err := s.referenceScope(protocol.GitQuery{WorkspaceID: req.WorkspaceID, SessionID: req.SessionID}); err != nil {
+		return nil, none, err
+	}
+	f, err := openPreviewPath("/", strings.TrimPrefix(req.Path, "/"))
+	if err != nil {
+		return nil, none, err
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || fileResourceVersion(info) != req.Version {
+		f.Close()
+		return nil, none, errors.New("文件已改变，请重新打开")
+	}
+	return f, p.resource, nil
 }

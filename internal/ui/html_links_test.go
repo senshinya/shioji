@@ -49,9 +49,7 @@ func TestConversationLocalHTMLUsesOriginalWorkerPath(t *testing.T) {
 	if v.fileLink == nil || v.fileLink.session != sid {
 		t.Fatal("click lost owning session", v.fileLink)
 	}
-	if _, ok := ui.Find("文件链接"); ok {
-		t.Fatal("opening a local page flashed the download dialog")
-	}
+	chooseFileAction(t, ui, systemFileLabel)
 	waitNative(t, ui, func() bool { return v.fileLink == nil || !v.fileLink.loading })
 	want := (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=dark", Fragment: "tools"}).String()
 	select {
@@ -84,6 +82,7 @@ func TestHTMLLinkReportsErrorsAndDropsStaleResults(t *testing.T) {
 		t.Fatal("missing relative link")
 	}
 	ui.ClickAt(n.Point{X: r.X + 4, Y: r.Y + r.H/2})
+	chooseFileAction(t, ui, systemFileLabel)
 	waitNative(t, ui, func() bool { return ui.HasText("无法打开网页：未找到浏览器") })
 	if len(calls) != 1 {
 		t.Fatal("browser not called once")

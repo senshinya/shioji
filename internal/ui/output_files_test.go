@@ -30,6 +30,7 @@ func TestToolFileOpensNativeReadOnlyPreviewFromItsOwnRow(t *testing.T) {
 		t.Fatal("file result has no preview entry", ui.Texts())
 	}
 	ui.Click("预览文件：hello.go")
+	chooseFileAction(t, ui, previewFileLabel)
 	if v.attachmentPreview == nil || v.attachmentPreview.Source.W != row.W {
 		t.Fatal("preview lost origin")
 	}
@@ -80,6 +81,7 @@ func TestFilePreviewBlendsItsCardContentsBeforeTheLastFrame(t *testing.T) {
 	ui.Click("生成文件")
 	ui.Advance(300 * time.Millisecond)
 	ui.Click("预览文件：result.go")
+	chooseFileAction(t, ui, previewFileLabel)
 	cardCopies := func() int {
 		count := 0
 		for _, text := range ui.Texts() {

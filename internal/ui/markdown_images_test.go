@@ -85,6 +85,7 @@ func TestMarkdownImagesOpenOwningWorkerPreview(t *testing.T) {
 				}
 				ui.Advance(250 * time.Millisecond)
 				ui.ClickAt(n.Point{X: r.X + 5, Y: r.Y + r.H/2})
+				chooseFileAction(t, ui, previewFileLabel)
 				waitNative(t, ui, func() bool {
 					return v.attachmentPreview != nil && v.attachmentPreview.SourcePath == path || v.fileLink != nil && !v.fileLink.loading
 				})
@@ -142,7 +143,7 @@ func TestMarkdownImageRetryAndSessionLifetime(t *testing.T) {
 	ui.Type("保留普通草稿")
 	waitNative(t, ui, func() bool {
 		entry := v.markdownImages.entries["docs/later.png"]
-		return entry != nil && entry.preview != nil
+		return entry != nil && entry.thumbnail.Image != nil
 	})
 	if ui.HasText("图片加载失败") || !ui.Focused("消息输入") || v.Model.Drafts[v.Model.DraftKey()] != "保留普通草稿" {
 		t.Fatal("image retry failed or stole the ordinary draft/focus", ui.Texts())

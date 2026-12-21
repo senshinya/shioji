@@ -13,7 +13,8 @@ func (v *View) outputImage(t *n.Theme, a domain.Attachment) float32 {
 	return v.outputImageCard(conversationui.CurrentContentHeight(), a, func() *attachmentImage {
 		return v.loadAttachmentImage(a, v.Model.WorkspaceID, 512)
 	}, func(source n.Rect) {
-		v.openAttachment(a, v.Model.WorkspaceID, source, attachmentPreviewOrigin{Radius: 8})
+		workspace := v.Model.WorkspaceID
+		v.chooseSnapshot(a, func() { v.openAttachment(a, workspace, source, attachmentPreviewOrigin{Radius: 8}) })
 	}, func() {
 		delete(v.attachmentImages, a.ID)
 		v.Sync()
@@ -72,7 +73,8 @@ func (v *View) outputImageCard(parentCH *conversationui.ContentHeight, a domain.
 			Label("预览图片：" + a.Name).Tooltip(a.Name).
 			Disabled(func() bool {
 				cached := readCached()
-				return cached == nil || cached.Image == nil
+				// A failed automatic thumbnail can still be opened explicitly.
+				return cached == nil || cached.Image == nil && cached.phase != attachmentImageFailed
 			})
 		button.Children(func() {
 			n.Show(func() bool {

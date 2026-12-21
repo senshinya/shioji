@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-func TestConversationFileLinkHasDirectSaveAndOpenActions(t *testing.T) {
-	for _, action := range []string{"另存为…", "用默认应用打开"} {
+func TestConversationFileLinkHasSaveAndOpenChoiceActions(t *testing.T) {
+	for _, action := range []string{"另存为…", "打开方式…"} {
 		t.Run(action, func(t *testing.T) {
 			m := layoutModel()
 			d := m.Details["s"]
@@ -24,7 +24,7 @@ func TestConversationFileLinkHasDirectSaveAndOpenActions(t *testing.T) {
 			ui.Advance(time.Second)
 			r, _ := ui.Find("项目文档")
 			ui.RightClickAt(n.Point{X: r.X + 4, Y: r.Y + r.H/2})
-			for _, label := range []string{"另存为…", "用默认应用打开", "复制链接"} {
+			for _, label := range []string{"另存为…", "打开方式…", "复制链接"} {
 				if _, ok := ui.Find(label); !ok && !slices.Contains(ui.Menu(), label) {
 					t.Fatal("missing link action", label, ui.Menu(), ui.Texts())
 				}

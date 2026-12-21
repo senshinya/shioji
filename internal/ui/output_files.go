@@ -36,17 +36,12 @@ func (v *View) outputFile(t *n.Theme, a domain.Attachment) {
 		p.Origin.Surface = surface
 	}
 	button.OnClick(func() {
-		if a.Kind == domain.ToolAudioResource {
-			source := v.Model.Details[v.Model.SessionID].Session
-			v.startLinkedFile(source, &fileLinkState{action: fileLinkOpen, path: a.Name, session: source.ID,
-				workspace: source.WorkspaceID, epoch: v.Model.ConnectionEpoch, loading: true}, &a)
-			v.Sync()
-			return
-		}
-		theme := *t
-		v.openAttachment(a, v.Model.WorkspaceID, button.Bounds(), attachmentPreviewOrigin{Surface: surface, Radius: 6, Content: func() {
-			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8, 10)).Children(func() { fileResultContents(&theme, a) })
-		}})
+		theme, rect, workspace := *t, button.Bounds(), v.Model.WorkspaceID
+		v.chooseSnapshot(a, func() {
+			v.openAttachment(a, workspace, rect, attachmentPreviewOrigin{Surface: surface, Radius: 6, Content: func() {
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8, 10)).Children(func() { fileResultContents(&theme, a) })
+			}})
+		})
 		v.Sync()
 	})
 }

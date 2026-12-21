@@ -51,6 +51,7 @@ func TestToolImageLoadsWithContinuousHeightAndUsesNativeZoom(t *testing.T) {
 		t.Fatal("image load changed focus or draft")
 	}
 	ui.Click("预览图片：result.png")
+	chooseFileAction(t, ui, previewFileLabel)
 	ui.Advance(60 * time.Millisecond)
 	zoom, ok := ui.Find("图片预览内容")
 	if !ok || v.attachmentPreview.Source.W != after.W || zoom.W <= after.W {
