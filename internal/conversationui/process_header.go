@@ -12,6 +12,7 @@ type ProcessLineStyle struct {
 	Font     n.Font
 	Height   float32
 	Ink      s.Color
+	Canvas   s.Color
 	Measure  func(string, n.Font) float32
 	Outgoing func(caption, elapsed string, alpha float32)
 }
@@ -24,13 +25,20 @@ func (p *ProcessState) HeaderLine(item domain.Item, completed bool, style Proces
 	entrance := n.LiveOpacity(func() float32 { return IndicatorChevronOpacity(arrival()) })
 	angle := p.chevronAngle(item.ID, item.Status == "open")
 	n.Row().Style(indicatorBaselineRow, s.Gap(ActivityGap), s.MinWidth(0)).Children(func() {
-		if item.Status == "live" && status != nil {
+		if (item.Status == "live" || p.Flying(item.ID)) && status != nil {
 			// A turn may have several summaries separated by user input.
-			n.Row().Style(indicatorBaselineRow, s.NoShrink(true)).DrawOver(func(_ *n.Painter, r n.Rect) {
-				if r.H > 0 {
-					p.paintedHeader, p.paintedWidth = item.ID, r.W
-				}
-			}).Children(func() { status(&p.completion) })
+			live := func() {
+				n.Row().Style(indicatorBaselineRow, s.NoShrink(true)).DrawOver(func(_ *n.Painter, r n.Rect) {
+					if r.H > 0 {
+						p.paintedHeader, p.paintedWidth = item.ID, r.W
+					}
+				}).Children(func() { status(&p.completion) })
+			}
+			if p.Flying(item.ID) {
+				p.disclosureStatus(style, live, chevron)
+			} else {
+				live()
+			}
 		} else {
 			p.processTitle(item, completed, entrance, style)
 		}
@@ -39,6 +47,152 @@ func (p *ProcessState) HeaderLine(item domain.Item, completed bool, style Proces
 				style.summarySlot(p.blocks[item.ID].summary)
 			})
 			n.Row().Style(indicatorBaselineRow, s.NoShrink(true), entrance).Children(func() { chevron(angle) })
+		})
+	})
+}
+
+// ExpandedIndicator records the painted origin before closing. While opening,
+// reserve the real destination without painting a second dot inside ListReveal.
+func (p *ProcessState) ExpandedIndicator(line n.Element, top float32, key, prefix string) {
+	if p.LiveHeader == "" || p.Live != "" {
+		return
+	}
+	if p.Flying(p.LiveHeader) {
+		m := p.motion
+		m.flight.destination = func() float32 { return line.LayoutBounds().Y + top }
+		m.flight.prefix.Set(prefix)
+		p.expandedOwner = key
+		u := m.clock()
+		line.Style(s.Invisible(func() bool { return u() < 1 }))
+	}
+	line.Draw(func(_ *n.Painter, _ n.Rect) {
+		p.expandedY, p.expandedOwner, p.expandedPrefix = line.Bounds().Y+top, key, prefix
+	})
+}
+
+// A standalone compacting or thinking row can also own the turn.
+func (p *ProcessState) StandaloneIndicator(line n.Element, top float32, key string, owner IndicatorOwner) {
+	if p.RetiringIndicator(key) {
+		line.Style(s.Invisible(true))
+	} else if owner.Key == key && (owner.Kind == IndicatorOwnerCompaction || owner.Kind == IndicatorOwnerEmptyReasoning) {
+		p.ExpandedIndicator(line, top, key, "")
+	}
+}
+
+// ToolPrefix slides only the additional tool count between the dot and the
+// caption. The elapsed clock stays attached to the unchanged caption.
+func (p *ProcessState) ToolPrefix(style ProcessLineStyle) {
+	m := p.motion
+	if !p.Flying(p.LiveHeader) {
+		return
+	}
+	clock := m.clock()
+	n.DynamicOn(m.flight.prefix.Get, func(prefix string) {
+		if prefix == "" {
+			return
+		}
+		w := style.Measure(prefix, style.Font)
+		box, gap := IndicatorPrefixRevealBox("process-prefix", style.Height, w, ActivityGap, func() float32 {
+			return m.position(clock())
+		}, func(alpha, x func() float32) {
+			n.Text(prefix).Style(style.summaryText(), s.MinWidth(w+1), s.Opacity(alpha), s.X(x))
+		})
+		box.Style(s.MarginEnd(func() float32 { return gap() - ActivityGap }))
+	})
+}
+
+func (p *ProcessState) disclosureStatus(style ProcessLineStyle, live func(), chevron func(func() float32)) {
+	const title = "收起过程"
+	m := p.motion
+	f := m.flight
+	clock := m.clock()
+	from := style.Measure(title, style.Font)
+	slot := n.Column().Style(s.NoShrink(true), s.Height(style.Height))
+	slot.Children(func() {
+		line := n.Row().Style(indicatorBaselineRow, s.NoShrink(true), s.AlignSelf(s.Start))
+		size := line.Size()
+		curves := n.NewMemo(func() crossfadeCurves {
+			w := size.Get().Width
+			u := clock()
+			natural := w
+			if label := f.prefix.Get(); label != "" {
+				v := m.position(u)
+				sw, gap, _, _ := IndicatorPrefixRevealCurves(style.Measure(label, style.Font), ActivityGap, v)
+				natural -= sw + gap
+			}
+			a, b := from, natural
+			if m.to == 1 {
+				a, b = b, a
+			}
+			width, out, in := IndicatorCrossfadeCurves(a, b, u)
+			if m.to == 1 {
+				out = in
+			}
+			return crossfadeCurves{width: width - w, outAlpha: out}
+		})
+		line.Style(s.MarginEnd(func() float32 { return curves.Get().width }))
+		line.TransformFunc(func(r n.Rect) s.Transform {
+			u := n.Untrack(clock)
+			// The heading moves with the list. Measure the pre-click separation
+			// once, so the list's own reveal isn't counted as a second scroll.
+			origin, target := f.originY, f.headerY
+			if m.to == 1 {
+				if f.destination == nil {
+					return s.Transform{}
+				}
+				target = f.destination()
+				if target <= 0 || !m.fromEnd && f.prefix.Peek() != "" && f.edge.Valid() {
+					// Follow the visible edge until the last tool row is laid out.
+					head, edge := f.header.LayoutBounds(), f.edge.LayoutBounds()
+					if edge.Y <= 0 {
+						return s.Transform{}
+					}
+					inset := head.Y + head.H - r.Y
+					trailing := style.Height + ActivityDetailGap/2
+					dy := edge.Y - r.Y - inset + (inset-trailing)*m.position(u)
+					p.expandedPrefix = f.prefix.Peek()
+					p.expandedY = r.Y + dy
+					return s.Transform{Y: dy}
+				}
+				origin = r.Y
+				if m.fromEnd || m.from > 0 {
+					origin = f.originY
+				}
+			}
+			_, dy, _ := IndicatorGlideOffset(origin, 0, 0, 0, target, 0, 0, u)
+			if m.to == 1 {
+				dy += target - r.Y
+			}
+
+			p.expandedY, p.expandedPrefix = r.Y+dy, m.flight.prefix.Peek()
+			return s.Transform{Y: dy}
+		})
+		// Keep crossing text behind the moving baseline, without covering
+		// the summary still sitting on the heading.
+		line.Draw(func(painter *n.Painter, r n.Rect) {
+			box, head := line.Bounds(), f.header.Bounds()
+			top := max(slot.Bounds().Y+style.Height-box.Y, -ActivityGap/2)
+			if top < r.H {
+				width := max(r.W, head.W-2*(box.X-head.X))
+				bottom := r.H + ActivityGap/2
+				if !m.fromEnd && f.edge.Valid() {
+					bottom = max(bottom, f.edge.LayoutBounds().Y-box.Y)
+				}
+				painter.Fill(n.Rect{X: r.X, Y: r.Y + top, W: width, H: bottom - top}, style.Canvas, 0)
+			}
+		})
+		n.Watch(clock, func(_, _ float32) { line.Repaint() })
+		line.Children(func() {
+			live()
+			n.Show(func() bool { return f.prefix.Get() != "" }, func() {
+				n.Row().Style(indicatorBaselineRow, s.MarginStart(ActivityGap),
+					s.MarginEnd(-ActivityGap-ActivityChevronSize),
+					n.LiveOpacity(func() float32 { return IndicatorChevronOpacity(m.position(clock())) }),
+				).Children(func() { chevron(func() float32 { return -90 }) })
+			})
+		})
+		n.Show(func() bool { return curves.Get().outAlpha > 0 }, func() {
+			n.Text(title).Style(style.summaryText(), indicatorAbsoluteTL, n.LiveOpacity(func() float32 { return curves.Get().outAlpha })).AccessHidden(true)
 		})
 	})
 }
@@ -80,11 +234,8 @@ func processHandoff(start time.Time) func() float32 {
 // reversals before a previous disclosure has settled.
 func (p *ProcessState) chevronAngle(key string, open bool) func() float32 {
 	if m := p.motion; m != nil && m.key == key && m.receipt == "" {
-		if m.angle == nil {
-			u, _ := m.sample(n.Current().Now())
-			m.angle = n.NewSignal(90 * (u - 1))
-		}
-		return m.angle.Get
+		clock := m.clock()
+		return func() float32 { return 90 * (m.position(clock()) - 1) }
 	}
 	if open {
 		return func() float32 { return 0 }

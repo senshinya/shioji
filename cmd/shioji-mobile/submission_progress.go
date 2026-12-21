@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 )
@@ -225,9 +226,13 @@ func mobileTranscriptProgressWithGlide(
 			phase = *started
 		}
 		gliding := glideU < 1 && originY > 0 && !reduce
+		moving := list != nil && handoffKey == conversationui.ProcessHeader && list.process.Flying(list.process.LiveHeader)
+		if list != nil && handoffKey != conversationui.ProcessHeader && read != nil {
+			list.process.ExpandedIndicator(row, 0, "", "")
+		}
 		var sweep *mobileToolSweep
 		if initial.sweeping {
-			sweep = mobileSmoothedToolSweep(row, timeline, phase, 1, gliding)
+			sweep = mobileSmoothedToolSweep(row, timeline, phase, 1, gliding || moving)
 		}
 		var dotGlideFn, metaGlideFn func(ui.Rect) style.Transform
 		if gliding {
@@ -253,6 +258,9 @@ func mobileTranscriptProgressWithGlide(
 				meta.TransformFunc(metaGlideFn)
 			}
 			meta.Children(func() {
+				if moving {
+					list.process.ToolPrefix(mobileProcessLineStyle())
+				}
 				effectiveFrom := ""
 				effectiveU := float32(1)
 				fromLabel := fh.FromLabel()

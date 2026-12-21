@@ -719,6 +719,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 	// A live progress row and the settled receipt use different list keys.
 	// Keep the turn while the last streamed characters catch up.
 	var processAnswer string
+	var liveFooterHeight float32
 
 	computeSnap := func() *mobileTranscriptSnap {
 		frameSeq++
@@ -1381,6 +1382,10 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			}
 		}
 		timeline.showingProgressRow = progressRow >= 0
+		if !summaryLive && progressRow < 0 {
+			// A tool group owns the progress line inside the revealed body.
+			liveFooterHeight = 0
+		}
 		if submissionCaption != "" || historyVisual.showRunning(c.Now(), a.reduceConversationMotion) {
 			if timeline.prepSweepStart.IsZero() {
 				timeline.prepSweepStart = c.Now()
@@ -1984,6 +1989,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 						mWriteStr(rh, it.Status)
 					}
 					if it.Kind == conversationui.ProcessHeader {
+						mWriteBool(rh, state.process.Flying(it.ID))
 						if it.Status == "live" {
 							mWriteBool(rh, workLive)
 						}
@@ -2056,6 +2062,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		}
 		state.SetRowKey(rowKeyAt)
 
+		if state.process.Flying(state.process.LiveHeader) && workLive && footerStatus.caption == "" {
+			footerStatus = mobileProgressStatus{caption: workCaption, started: workStart, live: true, sweeping: true}
+		}
 		latestCaption := workCaption
 		if !workLive {
 			latestCaption = "最新消息"
@@ -2228,7 +2237,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 				listItemsFn := func() []mobileTranscriptItem {
 					return snapMemo.Get().listItems
 				}
-				listEl := ui.List(listItemsFn, func(it mobileTranscriptItem) string { return it.key }, func(it mobileTranscriptItem, _ ui.ListRow) {
+				listEl := ui.List(listItemsFn, func(it mobileTranscriptItem) string { return it.key }, func(it mobileTranscriptItem, listRow ui.ListRow) {
 					rk := it.key
 					ui.DynamicOn(func() uint64 {
 						return snapMemo.Get().rowHash[rk]
@@ -2238,6 +2247,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 						if !ok {
 							return
 						}
+						state.process.TrackRow(index, listRow)
 						session := snap.session
 						detail := snap.detail
 						warningItem := snap.warningItem
@@ -2360,6 +2370,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 									rowBounds[groupKey] = ui.Rect{X: r.X, Y: r.Y + pad, W: r.W, H: r.H - pad}
 								})
 							} else if d.kind == mobileRowToolStatus {
+								if d.group.Live {
+									state.process.ExpandedIndicator(content, topPad, "", "")
+								}
 								statusKey := transcriptToolStatusKey(d.group.Key)
 								pad := topPad
 								content.DrawOver(func(_ *ui.Painter, r ui.Rect) {
@@ -2416,7 +2429,13 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 							if state.process.LiveAnswer {
 								processAnswer = entry.Footer
 							}
-							ui.Column().Key(rowKeyAt(index)).Style(style.Height(0))
+							slot := ui.Column().Key(rowKeyAt(index))
+							if progress := state.process.LiveCloseProgress(); progress != nil {
+								height := liveFooterHeight
+								slot.Style(style.Height(func() style.Length { return style.Px(height * (1 - ui.EaseOut(progress()))) }))
+							} else {
+								slot.Style(style.Height(0))
+							}
 							return
 						}
 						if entry.Footer != "" {
@@ -2507,6 +2526,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 								}
 							}
 							footer := mobileContent(contentMaxWidth).Key(footerKey).Style(fadeStyle)
+							if baseIdx == progressRow {
+								footer.DrawOver(func(_ *ui.Painter, r ui.Rect) { liveFooterHeight = r.H })
+							}
 							if receipt.PendingAnswer {
 								footer.Style(style.Invisible(true)).IgnoreInput(true).AccessHidden(true)
 							}
@@ -2674,7 +2696,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 						content := mobileContent(contentMaxWidth).Key(rowKey).Style(style.Padding(transcriptItemGap/2, pageInset, bottom))
 						if item.Kind == conversationui.ProcessHeader {
 							content.Children(func() {
-								a.processHeader(sid, state, index, item, snap.turns[item.TurnID].Status == domain.ExecutionCompleted, liveSweepStart, footerStatusMemo.Get, func() string {
+								a.processHeader(sid, state, timeline, index, item, snap.turns[item.TurnID].Status == domain.ExecutionCompleted, liveSweepStart, footerStatusMemo.Get, func() string {
 									current := snapMemo.Get()
 									if pos, ok := current.rowIndex[rk]; ok && pos >= current.offset && pos-current.offset < len(current.displayRows) {
 										idx := current.displayRows[pos-current.offset].row.First
@@ -2688,11 +2710,12 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 							return
 						}
 						if item.Presentation == "compaction" || domain.ReasoningSummary(item) {
-							boundKey := any(item.ID)
+							boundKey := item.ID
 							if item.Presentation == "compaction" {
 								boundKey = compaction.rowKey(item.ID)
 							}
 							const pad = float32(transcriptItemGap) / 2
+							state.process.StandaloneIndicator(content, pad, boundKey, timeline.indicatorState.PrevOwner)
 							content.DrawOver(func(_ *ui.Painter, r ui.Rect) {
 								rowBounds[boundKey] = ui.Rect{X: r.X, Y: r.Y + pad, W: r.W, H: r.H - pad}
 							})
@@ -3044,7 +3067,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 						})
 					})
 				})
-				listEl.FollowEnd()
+				listEl.Keep(state.process.IndicatorRows).FollowEnd()
 				if initSnap.newer || !initSnap.wasFollowingEnd {
 					listEl.HoldPlace()
 				}

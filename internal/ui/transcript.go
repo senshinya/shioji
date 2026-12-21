@@ -918,6 +918,12 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 			v.Model.SetToolDisclosure(key, disclosure)
 		}
 		liveTail := activeTurn != "" && item.TurnID == activeTurn && latestTool < end && !hasLaterContent
+		// Reopening an existing process already moves this group's live
+		// line. A second arrival here would reserve the footer height again.
+		if l := v.lists[v.Model.SessionID]; liveTail && arrivals.seen != nil && l != nil && l.process.Flying(l.process.LiveHeader) {
+			arrivals.seen[key] = true
+			delete(arrivals.motions, key)
+		}
 		if arrivals.seen != nil && !arrivals.seen[key] && !baseline && !collapseHistory && len(arrivals.standalone) > 0 {
 			var origin standaloneReasoningSnapshot
 			foundOrigin := false
@@ -1444,6 +1450,11 @@ func (v *View) toolGroupTitle(t *n.Theme, row transcriptRow, index int) {
 	iconColor := s.Palette.TextMuted
 	button.Children(func() {
 		line := n.Row().Key("heading-line").Style(s.Height(conversationui.ActivityLineHeight), s.Align(s.Baseline))
+		if liveFolded && list != nil {
+			list.process.ExpandedIndicator(line, 0, row.group, label)
+		} else if list != nil && list.process.RetiringIndicator(row.group) {
+			line.Style(s.Invisible(true))
+		}
 		shimmerWeight := dotWeight
 		if statusHandoff {
 			shimmerWeight = max(shimmerWeight, max(0, min(1, (14-morph.closingY(v.frameTime))/14)))

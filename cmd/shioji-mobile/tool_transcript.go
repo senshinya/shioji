@@ -1853,6 +1853,11 @@ func (a *mobileApp) toolGroupHeading(d mobileTranscriptDisplayRow, timeline *mob
 		}
 	}).Children(func() {
 		row := ui.Row().Key("line").Style(style.MinWidth(0), style.MinHeight(lineHeight), style.Shrink(1), style.Align(style.Baseline), style.Gap(mobileToolSummaryGap)).PassThrough(true)
+		if liveFolded && list != nil {
+			list.process.ExpandedIndicator(row, 0, group.Key, title)
+		} else if list != nil && list.process.RetiringIndicator(group.Key) {
+			row.Style(style.Invisible(true))
+		}
 		fhGlideU := fh.GlideFraction(c.Now(), reduce)
 		glidingIntoFold := fh != nil && fh.Glide != nil && fh.Glide.OriginY > 0 && fhGlideU < 1 && !reduce
 		var foldGlideFn func(ui.Rect) style.Transform

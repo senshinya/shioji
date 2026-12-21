@@ -615,20 +615,20 @@ func (v *View) liveReplyFooter(t *n.Theme, completion *conversationui.ReplyHando
 			if list := v.lists[v.Model.SessionID]; list != nil {
 				turn := n.Untrack(func() domain.Turn { turn, _ := readRow(); return turn })
 				style := v.processLineStyle(t)
-				if list.process.ClosingLine(turn.ID, style, func() { v.liveReplyIndicator(t, completion, readRow, "") }, func() {
+				if list.process.ClosingLine(turn.ID, style, func() { v.liveReplyIndicator(t, completion, readRow, "", nil) }, func() {
 					inlineSymbolWithAnimation(transcriptChevron, "进行中", style.Font, conversationui.ActivityChevronSize, s.Palette.TextMuted, n.Animation{}, -90)
 				}) {
 					return
 				}
 			}
-			v.liveReplyIndicator(t, completion, readRow, reservedElapsedText)
+			v.liveReplyIndicator(t, completion, readRow, reservedElapsedText, nil)
 		})
 	})
 }
 
 // Both the footer and process header keep this indicator mounted as the
 // activity changes. The header lets its summary follow the clock's natural width.
-func (v *View) liveReplyIndicator(t *n.Theme, completion *conversationui.ReplyHandoff, readRow func() (domain.Turn, string), reservedClock string) {
+func (v *View) liveReplyIndicator(t *n.Theme, completion *conversationui.ReplyHandoff, readRow func() (domain.Turn, string), reservedClock string, header *conversationui.ProcessState) {
 	c := n.Current()
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 
@@ -682,7 +682,13 @@ func (v *View) liveReplyIndicator(t *n.Theme, completion *conversationui.ReplyHa
 
 	initSnap := n.Untrack(readSnap)
 	statusRow := n.Row().Key("running-status").Style(s.Gap(6), s.Align(s.Baseline))
-	v.smoothedIndicatorShimmer(statusRow, initSnap.phase, 1, false)
+	moving := header != nil && header.Flying(header.LiveHeader)
+	if header == nil {
+		if l := v.lists[v.Model.SessionID]; l != nil {
+			l.process.ExpandedIndicator(statusRow, 0, "", "")
+		}
+	}
+	v.smoothedIndicatorShimmer(statusRow, initSnap.phase, 1, moving)
 	statusRow.Children(func() {
 		n.DynamicOn(func() bool { return readSnap().running }, func(isRunning bool) {
 			sn := n.Untrack(readSnap)
@@ -690,6 +696,9 @@ func (v *View) liveReplyIndicator(t *n.Theme, completion *conversationui.ReplyHa
 		})
 		metadata := n.Row().Key("activity-metadata").Style(s.Gap(6), s.Align(s.Baseline))
 		metadata.Children(func() {
+			if moving {
+				header.ToolPrefix(v.processLineStyle(t))
+			}
 			animDuration := 180 * time.Millisecond
 			curTarget := n.NewMemo(func() struct {
 				label string

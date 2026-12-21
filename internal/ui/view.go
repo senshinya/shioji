@@ -3247,6 +3247,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			}
 
 			entry := rows[row-1]
+			state.process.TrackRow(row, listRow)
 			previousInset := processInset
 			processInset = 0
 			if entry.footer != "" && entry.replyBefore == nil && state.process.Live == entry.footer {
@@ -3259,7 +3260,19 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 					// bottom edge of the top-aligned status in a full footer.
 					processInset = transcriptTurnGap + replyFooterHeight - conversationui.ActivityLineHeight - v.bodyMetadataGap()
 				}
-				n.Column().Style(style.Height(processInset))
+				if progress := state.process.LiveCloseProgress(); progress != nil {
+					from, to := rowBounds[entry.key].H, processInset
+					if !state.process.LiveAnswer {
+						// While the body is still mounted the header retains its
+						// normal 8 DIP gap. Transfer the rest on the last frame.
+						to = transcriptTurnGap - 8
+					}
+					n.Column().Style(style.Height(func() style.Length {
+						return style.Px(from + (to-from)*n.EaseOut(progress()))
+					}))
+				} else {
+					n.Column().Style(style.Height(processInset))
+				}
 				return
 			}
 			if entry.toolGap {
@@ -3336,6 +3349,9 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				if p := v.runningProgress; p != nil && p.handoff != nil && p.handoff.Group == entry.toolParent && p.handoffCollapse != nil {
 					bottom = 0
 				}
+			} else if entry.toolTitle && state.process.RetiringIndicator(entry.group) {
+				// The departing live title still owns its original row height.
+				bottom = 4
 			} else if entry.toolTitle && entry.group == v.runningGroup {
 				if morph, _ := v.activeToolGroupMorph(entry.group); morph != nil && morph.keepStatus {
 					if !v.Model.ToolDisclosure(entry.group).Closed() {
@@ -3427,6 +3443,9 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			}
 
 			outer := n.Column().Style(style.Width(style.Fill), style.Padding(0, 18, 0, 18), style.Align(style.Center))
+			if item.Presentation == "compaction" || domain.ReasoningSummary(item) {
+				state.process.StandaloneIndicator(outer, 0, entry.key, v.indicatorState.PrevOwner)
+			}
 			build := func() {
 				padAttr := style.Padding(closingStatusTop, 0, bottom, 0)
 				if entry.liveProcess() {
@@ -3601,6 +3620,9 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 					} else if entry.toolTitle {
 						v.toolGroupTitle(th, entry, row)
 					} else if entry.toolStatus {
+						if entry.toolParent == v.runningGroup {
+							state.process.ExpandedIndicator(outer, closingStatusTop, "", "")
+						}
 						v.toolGroupProgress(th, entry)
 					} else if entry.toolParent != "" {
 						v.toolTimelineItem(th, entry, toolTimelineInset)
@@ -3639,6 +3661,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				}
 			})
 		}).
+			Keep(state.process.IndicatorRows).
 			FollowEnd().
 			SkipAnchor(func(i int) bool {
 				snap := snapMemo.Peek()

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -35,26 +36,30 @@ type processTransition struct {
 	fromEnd, holdAnswer bool
 	first, end          int
 	height              float32
-	angle               *n.Signal[float32]
+	progress            *n.Signal[float32]
 	receipt             string
+	flight              *processFlight
 }
 
-// ProcessState belongs to one virtual list. No messages or native rows are
-// retained here. Only one range owns height animation at a time.
+// ProcessState belongs to one virtual list. Only the active transition
+// references its mounted rows. One range owns height animation at a time.
 type ProcessState struct {
-	mode          app.ProcessMode
-	blocks        map[string]processBlock
-	answered      map[string]bool
-	outstanding   map[string]bool
-	summaries     map[string]bool
-	motion        *processTransition
-	Live          string
-	LiveHeader    string
-	LiveAnswer    bool
-	exit          *processExit
-	completion    ReplyHandoff
-	paintedHeader string
-	paintedWidth  float32
+	mode           app.ProcessMode
+	blocks         map[string]processBlock
+	answered       map[string]bool
+	outstanding    map[string]bool
+	summaries      map[string]bool
+	motion         *processTransition
+	Live           string // turn whose collapsed heading owns the indicator
+	LiveHeader     string // latest active heading, including while expanded
+	LiveAnswer     bool
+	exit           *processExit
+	completion     ReplyHandoff
+	paintedHeader  string
+	paintedWidth   float32
+	expandedY      float32
+	expandedPrefix string
+	expandedOwner  string
 }
 
 func (p *ProcessState) Animating() bool { return p.motion != nil }
@@ -72,12 +77,86 @@ func (p *ProcessState) HasSummary(turn string) bool {
 	return p.summaries[turn]
 }
 
+func (m *processTransition) elapsed(now time.Time) float32 {
+	return max(0, min(1, float32(now.Sub(m.start))/float32(ProcessDuration)))
+}
+
+func (m *processTransition) position(u float32) float32 {
+	return m.from + (m.to-m.from)*n.EaseOut(u)
+}
+
 func (m *processTransition) sample(now time.Time) (float32, bool) {
-	u := float32(now.Sub(m.start)) / float32(ProcessDuration)
-	if u >= 1 {
-		return m.to, false
+	u := m.elapsed(now)
+	return m.position(u), u < 1
+}
+
+func (m *processTransition) clock() func() float32 {
+	if m.progress == nil {
+		m.progress = n.NewSignal(m.elapsed(n.Current().Now()))
 	}
-	return m.from + (m.to-m.from)*n.EaseOut(max(0, u)), true
+	return m.progress.Get
+}
+
+// The live footer yields to the heading at the start of a manual close.
+// Its remaining space and the disclosure share the list reveal's clock.
+func (p *ProcessState) LiveCloseProgress() func() float32 {
+	if m := p.motion; m != nil && m.key == p.LiveHeader && m.to == 0 && m.receipt == "" && p.blocks[m.key].manual {
+		return m.clock()
+	}
+	return nil
+}
+
+// A manual disclosure lifts one live line out of the clipped body. The
+// expanded row still participates in layout and supplies its true destination.
+type processFlight struct {
+	originY, headerY float32
+	destination      func() float32
+	header, edge     n.Element
+	prefix           *n.Signal[string]
+}
+
+func (p *ProcessState) Flying(key string) bool {
+	return p.motion != nil && p.motion.flight != nil && p.motion.key == key && p.LiveHeader == key
+}
+
+// Keep the two ends of a manual disclosure measurable, even when a
+// long reveal would normally recycle the clipped destination.
+func (p *ProcessState) IndicatorRows() []int {
+	m := p.motion
+	if m == nil || m.flight == nil || m.first >= m.end {
+		return nil
+	}
+	return []int{m.first - 1, m.end - 1, m.end}
+}
+
+// Bind only the two layout anchors for this disclosure. The row after
+// the reveal stays laid out while the destination is clipped to zero.
+func (p *ProcessState) TrackRow(index int, row n.ListRow) {
+	m := p.motion
+	if m == nil || m.flight == nil {
+		return
+	}
+	switch index {
+	case m.first - 1:
+		m.flight.header = row.Element()
+		m.flight.header.Style(s.ZIndex(1))
+	case m.end:
+		m.flight.edge = row.Element()
+	}
+}
+
+func (p *ProcessState) RetiringIndicator(key string) bool {
+	return key != "" && key == p.expandedOwner && p.Flying(p.LiveHeader) && p.motion.to == 0
+}
+
+func (p *ProcessState) ToggleHeader(key string, now time.Time, reduced, fromEnd bool, headerY float32) {
+	p.Toggle(key, now, reduced, fromEnd)
+	if m := p.motion; m != nil && key == p.LiveHeader {
+		if m.to == 1 && m.from == 0 {
+			p.expandedY, p.expandedOwner, p.expandedPrefix = headerY, "", ""
+		}
+		m.flight = &processFlight{originY: p.expandedY, headerY: headerY, prefix: n.NewSignal(p.expandedPrefix)}
+	}
 }
 
 func (p *ProcessState) Toggle(key string, now time.Time, reduced, fromEnd bool) {
@@ -90,7 +169,13 @@ func (p *ProcessState) Toggle(key string, now time.Time, reduced, fromEnd bool) 
 		from, to = 1, 0
 	}
 	if m := p.motion; m != nil && m.key == key {
-		from, _ = m.sample(now)
+		if m.flight != nil && m.progress != nil {
+			// A click can land between frames. Reverse from the displacement
+			// actually on screen, not the next unpainted sample.
+			from = m.position(m.progress.Peek())
+		} else {
+			from, _ = m.sample(now)
+		}
 	}
 	b.manual, b.open, b.deferred = true, !b.open, false
 	p.blocks[key] = b
@@ -148,11 +233,11 @@ func (p *ProcessState) Advance(now time.Time) bool {
 	if p.motion == nil {
 		return false
 	}
-	progress, active := p.motion.sample(now)
-	if p.motion.angle != nil {
-		p.motion.angle.Set(90 * (progress - 1))
+	progress := p.motion.elapsed(now)
+	if p.motion.progress != nil {
+		p.motion.progress.Set(progress)
 	}
-	if active {
+	if progress < 1 {
 		return true
 	}
 	p.motion = nil
@@ -511,15 +596,18 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 			}
 		}
 		title := "查看过程"
-		showProgress := live && !b.open && (!moving || answer || p.motion.receipt != "")
+		showProgress := live && !b.open
 		if opt.Reduced {
 			b.arrivedAt = time.Time{}
 		} else if !b.shown && !baseline && (live || opt.Mode == app.ProcessFocus && turn.Status.Active() && opt.Connected) {
 			b.arrivedAt = opt.Now
 		}
 		b.shown = true
+		if live {
+			p.LiveHeader = key
+		}
 		if showProgress {
-			p.Live, p.LiveHeader = turn.ID, key
+			p.Live = turn.ID
 			p.LiveAnswer = answer && !(moving && p.motion.holdAnswer)
 			title = "进行中"
 		} else if b.open {

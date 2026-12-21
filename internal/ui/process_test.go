@@ -876,3 +876,169 @@ func TestProcessOpenKeepsReadingPosition(t *testing.T) {
 		})
 	}
 }
+
+func TestFocusCloseLatestSettlesWithReveal(t *testing.T) {
+	for _, phase := range []string{"progress", "command", "answer"} {
+		t.Run(phase, func(t *testing.T) {
+			v, ui := processFixture(app.ProcessFocus, 5)
+			defer ui.Close()
+			ui.SetScale(2)
+			ui.SetDark(true)
+			m := v.Model
+			d := m.Details["s"]
+			d.Items = append([]domain.Item{{ID: "old", Kind: "assistant", Text: strings.Repeat("之前的回复。\n\n", 26), Final: true}}, d.Items...)
+			switch phase {
+			case "command":
+				last := &d.Items[len(d.Items)-1]
+				last.Status, last.Final = "running", false
+			case "answer":
+				d.Items = append(d.Items, domain.Item{ID: "answer", TurnID: "t", Kind: "assistant", Phase: "final_answer", Text: "正在输出正文。"})
+			}
+			m.Sequence++
+			d.Sequence = m.Sequence
+			m.Details["s"] = d
+			v.Sync()
+			ui.Frame()
+			ui.Advance(time.Second)
+			find := func(label string) n.Rect {
+				t.Helper()
+				r, ok := ui.Find(label)
+				if !ok {
+					t.Fatalf("missing %q", label)
+				}
+				return r
+			}
+			target := find("展开过程")
+			// Changing ownership must not restart the pulse, teleport the dot,
+			// or fade the whole line while an unrelated title disappears.
+			var lastY float32
+			var prevGreen int
+			checkDot := func(frame int) {
+				t.Helper()
+				dots := detectRenderedGreenDots(ui.Image(), 290, 720, 350, 658, 2)
+				if len(dots) != 1 || prevGreen-dots[0].peakGreen > 15 {
+					t.Fatalf("frame %d: expected one opaque live dot, got %v", frame, dots)
+				}
+				y := dots[0].yCenter
+				if lastY != 0 && (y < lastY-12 || y > lastY+12) {
+					t.Fatalf("frame %d: dot jumped %.1f -> %.1f", frame, lastY, y)
+				}
+				lastY, prevGreen = y, dots[0].peakGreen
+				clock := find("运行时长")
+				if math.Abs(float64(clock.Y+10-y)) > 1 {
+					t.Fatalf("frame %d: clock left dot %.1f vs %.1f", frame, clock.Y, y)
+				}
+			}
+			checkDot(-1)
+			if err := ui.Click("展开过程"); err != nil {
+				t.Fatal(err)
+			}
+			for frame := range 15 {
+				ui.Frame()
+				checkDot(frame)
+			}
+			ui.Advance(time.Second)
+			prevGreen = 0
+			checkDot(-1)
+			prev := find("收起过程").Y
+			startX := find("4 条命令").X
+			if err := ui.Click("收起过程"); err != nil {
+				t.Fatal(err)
+			}
+			list := v.lists["s"]
+			var moved bool
+			for frame := range 18 {
+				ui.Frame()
+				r := find("展开过程")
+				if !list.FollowingEnd() || ui.HasText("查看过程") || v.returnToLatestVisible {
+					t.Fatal("lost live state", frame, ui.Texts())
+				}
+				if r.Y < prev-1 || r.Y > target.Y+1 || frame >= 9 && math.Abs(float64(r.Y-target.Y)) > 1 {
+					t.Fatalf("frame %d: heading %.2f -> %.2f, target %.2f", frame, prev, r.Y, target.Y)
+				}
+				checkDot(frame)
+				x := find("4 条命令").X
+				if frame < 4 && x > startX+1 {
+					moved = true
+				}
+				prev = r.Y
+			}
+			if !moved || list.process.Animating() || ui.HasText("收起过程") {
+				t.Fatal("handoff did not settle")
+			}
+		})
+	}
+}
+
+func TestFocusDisclosureClippedToolKeepsMoving(t *testing.T) {
+	v, ui := processFixture(app.ProcessFocus, 12)
+	defer ui.Close()
+	ui.SetScale(2)
+	ui.SetDark(true)
+	d := v.Model.Details["s"]
+	last := &d.Items[len(d.Items)-1]
+	last.Status, last.Final = "running", false
+	v.Model.Sequence++
+	d.Sequence = v.Model.Sequence
+	v.Model.Details["s"] = d
+	v.Sync()
+	ui.Frame()
+	ui.Advance(time.Second)
+	var prev float32
+	var prevGreen int
+	for _, label := range []string{"展开过程", "收起过程"} {
+		if err := ui.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 15 {
+			ui.Frame()
+			dots := detectRenderedGreenDots(ui.Image(), 290, 720, 130, 440, 2)
+			if len(dots) != 1 || prevGreen-dots[0].peakGreen > 15 {
+				t.Fatal(label, i, dots)
+			}
+			y := dots[0].yCenter
+			if prev > 0 && (math.Abs(float64(y-prev)) > 50 || label == "展开过程" && y < prev-1 || label == "收起过程" && y > prev+1) {
+				t.Fatalf("%s frame %d: dot %.1f -> %.1f", label, i, prev, y)
+			}
+			prev, prevGreen = y, dots[0].peakGreen
+		}
+	}
+}
+
+func TestFocusLatestReversalKeepsPinnedToolIndicator(t *testing.T) {
+	v, ui := processFixture(app.ProcessFocus, 200)
+	defer ui.Close()
+	ui.SetDark(true)
+	ui.SetScale(2)
+	d := v.Model.Details["s"]
+	last := &d.Items[len(d.Items)-1]
+	last.Status, last.Final = "running", false
+	d.Items = append([]domain.Item{{ID: "old", Kind: "assistant", Text: strings.Repeat("之前的回复。\n\n", 26), Final: true}}, d.Items...)
+	v.Model.Sequence++
+	d.Sequence = v.Model.Sequence
+	v.Model.Details["s"] = d
+	v.Sync()
+	ui.Frame()
+	ui.Advance(time.Second)
+	start, ok := ui.Find("展开过程")
+	if !ok {
+		t.Fatal("missing latest progress")
+	}
+	for frame := range 22 {
+		switch frame {
+		case 0, 6:
+			if err := ui.Click("展开过程"); err != nil {
+				t.Fatal(err)
+			}
+		case 3:
+			if err := ui.Click("收起过程"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ui.Frame()
+		dots := detectRenderedGreenDots(ui.Image(), 290, 720, 48, 658, 2)
+		if len(dots) != 1 || math.Abs(float64(dots[0].yCenter-start.Y-10)) > 1 {
+			t.Fatalf("frame %d: pinned tool indicator left the bottom, heading %.2f, dots %v", frame, start.Y, dots)
+		}
+	}
+}

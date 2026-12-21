@@ -353,3 +353,78 @@ func TestMobileProcessOpenFollowsLatest(t *testing.T) {
 		t.Fatal("not at end", before, after)
 	}
 }
+
+func TestMobileFocusCloseLatestSettlesWithReveal(t *testing.T) {
+	for _, tool := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tool=%v", tool), func(t *testing.T) {
+			a, sid, _ := newMobileIndicatorTestApp(true)
+			a.model.Preferences.ProcessMode = app.ProcessFocus
+			d := a.model.Details[sid]
+			d.Items[0].Text = strings.Repeat("历史问题。\n", 40)
+			d.Items = append(d.Items, domain.Item{ID: "comment", TurnID: "t1", Order: 2, Kind: "assistant", Phase: "commentary", Text: "核对中。", Final: true})
+			if tool {
+				d.Items = append(d.Items, domain.Item{ID: "tool", TurnID: "t1", Kind: "tool", Order: 3, ActivityOrder: 3, Presentation: "command", Name: "git status", Status: "running"})
+			}
+			d.History.Last = int64(len(d.Items))
+			a.model.Details[sid] = d
+			tt := ui.NewTester(func() {
+				a.capturePost()
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#111113"))).Children(func() {
+					a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+				})
+			}, 390, 480)
+			defer tt.Close()
+			tt.SetDark(true)
+			tt.SetScale(2)
+			tt.Advance(time.Second)
+			target, ok := tt.Find("展开过程")
+			if !ok {
+				t.Fatal(tt.Texts())
+			}
+			// Changing ownership must not restart the pulse, teleport the dot,
+			// or fade the whole line while an unrelated title disappears.
+			var lastY float32
+			var prevGreen int
+			checkDot := func(frame int) {
+				t.Helper()
+				dots := detectMobileGreenDots2D(tt.Image(), 0, 360, 300, 480, 2)
+				if len(dots) != 1 || prevGreen-dots[0].peakGreen > 15 {
+					t.Fatalf("frame %d: expected one opaque live dot, got %v", frame, dots)
+				}
+				y := dots[0].yCenter
+				if lastY != 0 && (y < lastY-12 || y > lastY+12) {
+					t.Fatalf("frame %d: dot jumped %.1f -> %.1f", frame, lastY, y)
+				}
+				lastY, prevGreen = y, dots[0].peakGreen
+			}
+			checkDot(-1)
+			if err := tt.Click("展开过程"); err != nil {
+				t.Fatal(err)
+			}
+			for frame := range 15 {
+				tt.Frame()
+				checkDot(frame)
+			}
+			tt.Advance(time.Second)
+			prevGreen = 0
+			checkDot(-1)
+			start, _ := tt.Find("收起过程")
+			if err := tt.Click("收起过程"); err != nil {
+				t.Fatal(err)
+			}
+			prev := start.Y
+			for frame := range 18 {
+				tt.Frame()
+				r, ok := tt.Find("展开过程")
+				if !ok || !a.history[sid].FollowingEnd() || tt.HasText("查看过程") {
+					t.Fatal(frame, tt.Texts())
+				}
+				if r.Y < prev-1 || r.Y > target.Y+1 || frame >= 9 && r.Y < target.Y-1 || frame == 0 && r.Y-start.Y > (target.Y-start.Y)/2 {
+					t.Fatalf("frame %d: heading %.2f -> %.2f, target %.2f", frame, prev, r.Y, target.Y)
+				}
+				checkDot(frame)
+				prev = r.Y
+			}
+		})
+	}
+}
