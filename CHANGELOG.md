@@ -5,6 +5,24 @@
 
 ## [Unreleased]
 
+## [0.29.3] - 2026-12-21
+
+[源码](https://github.com/senshinya/shioji/tree/v0.29.3) · [与上一正式版 v0.29.2 比较](https://github.com/senshinya/shioji/compare/v0.29.2...v0.29.3)
+
+### Changed
+
+- 「专注」和「折叠过程」模式将受管子会话的通知、汇报、审批回执和上下文压缩记录收进过程。仍需操作的请求保持可见，迟到的汇报不再打断新一轮回复。
+- 跟随最新时，即使任务已结束，展开最新进度也会继续跟随。手动上滚或展开更早的过程时，保留当前阅读位置。
+
+### Fixed
+
+- 修复展开过程时已有正文重新逐字出现的问题。展开后只有新收到的内容播放流式动画。
+- 修复正文开始输出时指示器和列表位置突然跳动的问题，尤其是以标题、代码块或多行文字开头的回复。
+
+### 安装与更新
+
+Mac 和 Android 用户可在应用内检查更新，或下载 Apple Silicon DMG 和 Android 11 及以上版本的 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 117。本版提供 Linux x86_64 和 ARM64 执行服务。已有设备无需更新执行服务，沿用协议 2.79 和数据库 schema 19。
+
 ## [0.29.2] - 2026-12-21
 
 [源码](https://github.com/senshinya/shioji/tree/v0.29.2) · [与上一正式版 v0.29.1 比较](https://github.com/senshinya/shioji/compare/v0.29.1...v0.29.2)
@@ -1880,7 +1898,8 @@ GitHub Release 提供适用于 Apple Silicon 的 macOS 安装包。已安装支�
 - 新增独立执行 worker 和 Tailnet 网络服务；退出 App 不停止设备端执行或网络连接，运行中状态不明时保留人工核对入口。
 - 提供 Developer ID 签名、经 Apple 公证并附带公证票据的 DMG，以及 SHA-256 校验文件。
 
-[Unreleased]: https://github.com/senshinya/shioji/compare/v0.29.2...HEAD
+[Unreleased]: https://github.com/senshinya/shioji/compare/v0.29.3...HEAD
+[0.29.3]: https://github.com/senshinya/shioji/compare/v0.29.2...v0.29.3
 [0.29.2]: https://github.com/senshinya/shioji/compare/v0.29.1...v0.29.2
 [0.29.1]: https://github.com/senshinya/shioji/compare/v0.29.0...v0.29.1
 [0.22.1]: https://github.com/senshinya/shioji/compare/v0.22.0...v0.22.1
