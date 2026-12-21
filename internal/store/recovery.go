@@ -51,18 +51,7 @@ func (s *Store) GuardExecution(id, generation string) error {
 	if _, err = tx.Exec("UPDATE sessions SET body=? WHERE id=?", blob(session), id); err != nil {
 		return err
 	}
-	q, err := load[domain.QueueState](tx.QueryRow("SELECT body FROM queues WHERE session_id=?", id))
-	if errors.Is(err, sql.ErrNoRows) {
-		q = domain.QueueState{SessionID: id}
-		err = nil
-	}
-	if err == nil {
-		q.Paused, q.Reason = true, "恢复后等待确认"
-		q.Revision++
-		if err = putQueue(tx, q); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	if _, _, err = pauseQueue(tx, id, "恢复后等待确认"); err != nil {
 		return err
 	}
 	if _, err = journal(tx, domain.Event{Type: "session", SessionID: id, Session: &session}); err != nil {
@@ -465,8 +454,8 @@ func (s *Store) reconcile(id string, revision int64, source domain.RecoveryHisto
 			}
 		}
 	}
-	// Reconciliation never authorizes dispatch. Even an acknowledged queued input
-	// may have been consumed above, but all remaining inputs remain paused.
+	// Only restart-paused internal reports can resume after proof of completion.
+	// Reconciliation never releases user inputs or an uncertain receipt.
 	q, e := load[domain.QueueState](tx.QueryRow("SELECT body FROM queues WHERE session_id=?", id))
 	if errors.Is(e, sql.ErrNoRows) {
 		q = domain.QueueState{SessionID: id}
@@ -484,8 +473,12 @@ func (s *Store) reconcile(id string, revision int64, source domain.RecoveryHisto
 		if err = discardUnretryableWakes(tx, &q); err != nil {
 			return none, err
 		}
-		q.Paused = true
-		q.Reason = "恢复后等待确认"
+		if source.State == domain.SourceIdle && !source.ExplicitlyStopped &&
+			(!end || disconnected != nil && disconnected.cancelledTurn == "") && canResumeDelegations(session, q) {
+			q.Paused, q.Reason = false, ""
+		} else {
+			q.Paused, q.Reason = true, "恢复后等待确认"
+		}
 		q.Revision++
 		if err = putQueue(tx, q); err != nil {
 			return none, err

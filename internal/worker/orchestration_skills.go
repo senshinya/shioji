@@ -361,7 +361,8 @@ func (s *Server) expandTeamSkills(text string, refs []domain.SkillReference, wor
 	if len(playbooks) == 0 {
 		return text, passthrough
 	}
-	prefix := strings.Join(playbooks, "\n\n---\n\n")
+	const replacementRule = "替换或不再需要某个委派时，先用原 childSessionId 调用 orch_stop 撤销该任务及待发通知。只停止被替代的任务，保留其他并行评审。"
+	prefix := replacementRule + "\n\n" + strings.Join(playbooks, "\n\n---\n\n")
 	if strings.TrimSpace(text) == "" {
 		return prefix, passthrough
 	}

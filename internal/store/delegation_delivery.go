@@ -15,6 +15,39 @@ import (
 // the same database as the child revision. Timers only decide when to flush.
 const delegationBatchPrefix = domain.OrchestrationWakeupOperationPrefix + "batch-"
 
+// Only the original parent turn may receive a live result. The head must still
+// belong to a claimed batch; a normal queue item never becomes a Steer.
+type DelegationSteer struct {
+	TurnID   string
+	Revision int64
+	Input    domain.Submission
+}
+
+func (s *Store) ReadyDelegationSteers() ([]DelegationSteer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return rowsOf[DelegationSteer](s.db, `SELECT json_object(
+		'turnId', t.id, 'revision', json_extract(q.body,'$.revision'), 'input', json_extract(q.body,'$.items[0].input'))
+		FROM queues q JOIN sessions s ON q.session_id=s.id
+		JOIN workspaces ws ON ws.id=json_extract(s.body,'$.workspaceId')
+		JOIN turns t ON t.session_id=s.id AND t.id=(
+			SELECT json_extract(w.body,'$.parentTurnId') FROM delegation_watches w
+			WHERE w.parent_session_id=s.id AND json_extract(w.body,'$.delivery')='claimed'
+			AND json_extract(w.body,'$.queueId')=json_extract(q.body,'$.items[0].id')
+			GROUP BY json_extract(w.body,'$.parentTurnId')
+			HAVING max(coalesce(json_extract(w.body,'$.deferUntilIdle'),0))=0)
+		WHERE json_extract(s.body,'$.status')='running' AND json_extract(t.body,'$.status')='running'
+		AND COALESCE(json_extract(t.body,'$.presentation'),'')<>'compaction'
+		AND COALESCE(json_extract(ws.body,'$.archived'),0)=0 AND COALESCE(json_extract(s.body,'$.archived'),0)=0
+		AND COALESCE(json_extract(s.body,'$.contextChanged'),0)=0
+		AND `+automaticQueueHead+`
+		AND json_extract(q.body,'$.items[0].id') GLOB ?
+		AND json_extract(q.body,'$.items[0].input.origin')=?
+		AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.session_id=s.id AND o.state IN ('accepted','dispatched','indeterminate'))
+		AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.session_id=s.id AND json_extract(r.body,'$.state') IN ('pending','submitting'))`,
+		delegationBatchPrefix+"*", domain.InputAutomation)
+}
+
 func saveDelegationWatch(tx *sql.Tx, w domain.DelegationWatch) error {
 	w.UpdatedAt = time.Now().UTC()
 	_, err := tx.Exec("UPDATE delegation_watches SET state=?,body=? WHERE id=?", w.State, blob(w), w.ID)
@@ -47,7 +80,7 @@ func recordDelegationResult(tx *sql.Tx, child domain.DelegatedChild) error {
 	if w.ParentTurnID == "" {
 		w.ParentTurnID = child.ParentTurnID
 	}
-	w.ResultRevision, w.QueueID = child.Revision, ""
+	w.ResultRevision, w.QueueID, w.DeferUntilIdle = child.Revision, "", false
 	w.Delivery = "pending"
 	if suppressed || w.State == "cancelled" {
 		w.Delivery = "disposed"
@@ -64,7 +97,8 @@ func recordDelegationResult(tx *sql.Tx, child domain.DelegatedChild) error {
 }
 
 // AcknowledgeDelegationResult runs only for a targeted agent tool read. A
-// concurrent follow-up or dispatch wins over a stale acknowledgement.
+// reserved batch keeps its receipt, but a later rejection must not resend
+// a result that the parent already read.
 func (s *Store) AcknowledgeDelegationResult(child domain.DelegatedChild) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -88,8 +122,16 @@ func (s *Store) AcknowledgeDelegationResult(child domain.DelegatedChild) error {
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(q.Items, func(i domain.QueueItem) bool { return i.ID == w.QueueID && !i.State.Reserved() }) {
+		i := slices.IndexFunc(q.Items, func(i domain.QueueItem) bool { return i.ID == w.QueueID })
+		if i < 0 {
 			return nil
+		}
+		if q.Items[i].State.Reserved() {
+			w.Delivery = "acknowledged"
+			if err := saveDelegationWatch(tx, w); err != nil {
+				return err
+			}
+			return s.commit(tx)
 		}
 	}
 	w.Delivery, w.QueueID = "acknowledged", ""
@@ -118,11 +160,32 @@ func disposeDelegation(tx *sql.Tx, parent, child string) error {
 			WHERE parent_session_id=? AND (state IN ('watching','interim') OR json_extract(body,'$.delivery') IN ('pending','claimed'))`, parent)
 		return err
 	}
-	_, err := tx.Exec(`UPDATE delegation_watches SET state='cancelled',
+	// A live Steer can have reserved the batch without handing it to the
+	// adapter yet. Stop wins up to BeginInputHandoff, never after it.
+	var reserved string
+	err := tx.QueryRow(`SELECT o.id FROM delegation_watches w JOIN queues q ON q.session_id=w.parent_session_id
+		JOIN json_each(q.body,'$.items') i ON json_extract(i.value,'$.id')=json_extract(w.body,'$.queueId')
+		JOIN operations o ON o.id=json_extract(i.value,'$.input.operationId') AND o.session_id=q.session_id
+		WHERE w.parent_session_id=? AND w.child_session_id=?
+		AND o.state='accepted' AND o.kind='steer' AND o.id GLOB ?`, parent, child, domain.OrchestrationWakeupOperationPrefix+"*").Scan(&reserved)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE delegation_watches SET state='cancelled',
 		body=json_set(body,'$.state','cancelled','$.delivery','disposed','$.queueId','')
 		WHERE parent_session_id=? AND child_session_id=?
 		AND (state IN ('watching','interim') OR json_extract(body,'$.delivery') IN ('pending','claimed'))`, parent, child)
-	return err
+	if err != nil || reserved == "" {
+		return err
+	}
+	op, err := operation(tx, reserved)
+	if err != nil {
+		return err
+	}
+	if err := releaseDelegationSteer(tx, op, false); err != nil {
+		return err
+	}
+	return setOperation(tx, op, domain.OperationRejected, "委派已撤销，汇报未发送")
 }
 
 func (s *Store) FlushDelegationResults(parent string) (bool, error) {
@@ -147,6 +210,41 @@ func reconcileDelegationQueue(tx *sql.Tx, parentID string, flush bool) (bool, er
 	if err != nil {
 		return false, err
 	}
+	return rebuildDelegationQueue(tx, q, flush, blob(q))
+}
+
+// The old receipt is final. A stop only changes batch membership. A refusal
+// follows each unread result even if a later sibling changes the batch ID.
+func releaseDelegationSteer(tx *sql.Tx, op domain.Operation, declined bool) error {
+	q, err := readQueue(tx, op.SessionID)
+	if err != nil {
+		return err
+	}
+	for i, item := range q.Items {
+		if item.Input.OperationID != op.ID || item.State != domain.QueueItemDispatching || !strings.HasPrefix(item.ID, delegationBatchPrefix) {
+			continue
+		}
+		original := blob(q)
+		if _, err := tx.Exec(`UPDATE delegation_watches SET body=json_remove(body,'$.queueId')
+			WHERE parent_session_id=? AND json_extract(body,'$.queueId')=? AND json_extract(body,'$.delivery')='acknowledged'`, op.SessionID, item.ID); err != nil {
+			return err
+		}
+		if declined {
+			if _, err := tx.Exec(`UPDATE delegation_watches SET body=json_set(body,'$.deferUntilIdle',json('true'))
+				WHERE parent_session_id=? AND json_extract(body,'$.queueId')=? AND json_extract(body,'$.delivery')='claimed'`, op.SessionID, item.ID); err != nil {
+				return err
+			}
+		}
+		q.Items[i].State = domain.QueueItemWaiting
+		q.Items[i].Input.OperationID = domain.OrchestrationWakeupOperationPrefix + domain.NewID()
+		_, err = rebuildDelegationQueue(tx, q, false, original)
+		return err
+	}
+	return nil
+}
+
+func rebuildDelegationQueue(tx *sql.Tx, q domain.QueueState, flush bool, original []byte) (bool, error) {
+	parentID := q.SessionID
 	parent, err := load[domain.Session](tx.QueryRow("SELECT body FROM sessions WHERE id=?", parentID))
 	if err != nil {
 		return false, err
@@ -206,7 +304,6 @@ func reconcileDelegationQueue(tx *sql.Tx, parentID string, flush bool) (bool, er
 		b.members = append(b.members, w)
 		b.results = append(b.results, child)
 	}
-	original := blob(q)
 	keep := map[string]bool{}
 	for _, b := range ordered {
 		if b.remaining > 0 && !b.attention {
@@ -262,11 +359,7 @@ func reconcileDelegationQueue(tx *sql.Tx, parentID string, flush bool) (bool, er
 	q.Items = slices.DeleteFunc(q.Items, func(i domain.QueueItem) bool {
 		return strings.HasPrefix(i.ID, delegationBatchPrefix) && !i.State.Reserved() && !keep[i.ID]
 	})
-	if flush && q.Paused && q.Reason == "worker restarted" && len(q.Items) > 0 &&
-		(parent.Status == domain.ExecutionCompleted || parent.Status == domain.ExecutionIdle) &&
-		!parent.ContextChanged && parent.ExecutionGuard == "" && !slices.ContainsFunc(q.Items, func(i domain.QueueItem) bool {
-		return !strings.HasPrefix(i.ID, delegationBatchPrefix) || i.State != ""
-	}) {
+	if flush && canResumeDelegations(parent, q) {
 		q.Paused, q.Reason = false, ""
 	}
 	if string(original) == string(blob(q)) {
@@ -274,6 +367,15 @@ func reconcileDelegationQueue(tx *sql.Tx, parentID string, flush bool) (bool, er
 	}
 	q.Revision++
 	return true, putQueue(tx, q)
+}
+
+func canResumeDelegations(parent domain.Session, q domain.QueueState) bool {
+	return q.Paused && q.Reason == "worker restarted" && len(q.Items) > 0 &&
+		(parent.Status == domain.ExecutionCompleted || parent.Status == domain.ExecutionIdle) &&
+		!parent.Archived && !parent.ContextChanged && parent.ExecutionGuard == "" &&
+		!slices.ContainsFunc(q.Items, func(i domain.QueueItem) bool {
+			return !strings.HasPrefix(i.ID, delegationBatchPrefix) || i.State != domain.QueueItemWaiting
+		})
 }
 
 func releaseDelegationBatch(tx *sql.Tx, members []domain.DelegationWatch) error {

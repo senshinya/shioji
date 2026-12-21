@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"log"
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 	"shioji/internal/protocol"
@@ -32,6 +33,7 @@ func (s *Server) queueLoop() {
 		case <-s.queueWake:
 		}
 		s.dispatchManagedGoals()
+		s.steerDelegationResults()
 		ids, err := s.store.ReadyQueueSessions()
 		if err != nil {
 			continue
@@ -71,6 +73,28 @@ func (s *Server) queueLoop() {
 		s.dispatchMu.Unlock()
 	}
 }
+
+// Keep unsupported and busy parents out of the idle dispatch loop. Their
+// queued result stays in place until an ordinary queue wake can deliver it.
+func (s *Server) steerDelegationResults() {
+	batches, err := s.store.ReadyDelegationSteers()
+	if err != nil {
+		if s.ctx.Err() == nil {
+			log.Printf("load delegated results for steer: %v", err)
+		}
+		return
+	}
+	for _, batch := range batches {
+		s.dispatchMu.Lock()
+		if s.ctx.Err() == nil && s.sessionTransitions[batch.Input.SessionID] == nil {
+			// Admission rechecks the queue revision, active turn and live runtime.
+			// Losing a race to ACK, Stop or turn completion needs no queue mutation.
+			_, _ = s.steerLocked(protocol.SteerInput{Input: batch.Input, TurnID: batch.TurnID}, batch.Revision)
+		}
+		s.dispatchMu.Unlock()
+	}
+}
+
 func (s *Server) enqueue(in domain.Submission) (domain.Operation, error) {
 	defer s.beginInputReceipt(in.OperationID)()
 	s.dispatchMu.Lock()
@@ -353,7 +377,12 @@ func (s *Server) steerLocked(in protocol.SteerInput, revision int64) (domain.Ope
 		if errors.Is(err, errRuntimeRetired) || errors.Is(err, store.ErrInputHandoffRevoked) {
 			return
 		}
-		outcome := domain.DeliveryOutcome(err != nil, handed && harness.IsUncertain(err))
+		uncertain := handed && harness.IsUncertain(err)
+		if handed && err != nil && in.Input.Origin == domain.InputAutomation && !harness.IsRejected(err) {
+			// A generic transport error is not proof that the result can be sent again.
+			uncertain = true
+		}
+		outcome := domain.DeliveryOutcome(err != nil, uncertain)
 		message := ""
 		if err != nil {
 			message = err.Error()

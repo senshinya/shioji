@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -293,6 +294,57 @@ func TestWorkerOrchestrationOverProtocolRPC(t *testing.T) {
 	_ = protocol.OrchestrationMinor
 }
 
+func TestReadOnlyCodexChildReceivesFollowupWithoutMCPApproval(t *testing.T) {
+	_, client, provider := startServer(t)
+	var ready domain.Readiness
+	call(t, client, "readiness", nil, &ready)
+	if len(ready.Models) == 0 {
+		t.Fatalf("no models: %+v", ready)
+	}
+	var ws domain.Workspace
+	call(t, client, "workspace.create", protocol.WorkspaceInput{Name: "review", Folders: []string{t.TempDir()}}, &ws)
+	var parent domain.Operation
+	call(t, client, "session.submit", domain.Submission{
+		OperationID: "review-parent", WorkspaceID: ws.ID, Text: "coordinate review",
+		Config: domain.RunConfig{Model: ready.Models[0].ID, Permission: "default"},
+	}, &parent)
+	result, err := client.OrchestrationDelegate(t.Context(), domain.OrchestrationDelegateInput{
+		ParentSessionID: parent.SessionID, Title: "reviewer", HarnessID: "codex",
+		Isolation: domain.IsolationShared, Permission: "read-only", Prompt: "review the design",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := result.Child.SessionID
+	waitTurns := func(n int) {
+		t.Helper()
+		wait(t, func() bool {
+			var d domain.SessionDetail
+			call(t, client, "session", protocol.SessionQuery{ID: child}, &d)
+			return len(d.Turns) >= n && d.Session.Status == domain.ExecutionCompleted
+		})
+	}
+	waitTurns(1)
+	// Match the observed review question (394 bytes) and document (47,017 bytes).
+	for i, body := range []string{
+		strings.Repeat("复核", 58) + strings.Repeat("a", 46),
+		strings.Repeat("正文", 3459) + strings.Repeat("b", 26263),
+	} {
+		before := len(provider.Inputs())
+		if err := client.OrchestrationSend(t.Context(), domain.OrchestrationSendInput{
+			ParentSessionID: parent.SessionID, ChildSessionID: child, Mode: "queue", Text: body,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		waitTurns(i + 2)
+		// The worker transcript contains the original even when the model only gets a reference.
+		requests := strings.Join(provider.Inputs()[before:], "\n")
+		if !strings.Contains(requests, body) {
+			t.Errorf("Codex did not receive the %d-byte follow-up", len(body))
+		}
+	}
+}
+
 func TestWorkerOrchestrationAutoWakesParentOnceAllSiblingsSettle(t *testing.T) {
 	_, client, _ := startServer(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -419,5 +471,58 @@ func TestWorkerOrchestrationAutoWakesParentOnceAllSiblingsSettle(t *testing.T) {
 	afterR2 := waitParentIdle(turnsBeforeRound2 + 1)
 	if len(afterR2.Turns) <= turnsBeforeRound2 {
 		t.Fatalf("expected parent to auto-wake after child round 2 settled; turns=%d", len(afterR2.Turns))
+	}
+}
+
+func TestCodexDelegationResultSteersRunningParent(t *testing.T) {
+	_, c, p := startServer(t)
+	var w domain.Workspace
+	call(t, c, "workspace.create", protocol.WorkspaceInput{Name: "review", Folders: []string{t.TempDir()}}, &w)
+	var ready domain.Readiness
+	call(t, c, "readiness", nil, &ready)
+	var parent domain.Operation
+	call(t, c, "session.submit", domain.Submission{OperationID: "parent", WorkspaceID: w.ID, Text: "SHIOJI_SLOW", Config: domain.RunConfig{Model: ready.Models[0].ID, Permission: "default"}}, &parent)
+	select {
+	case <-p.Started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("parent not running")
+	}
+	release := sync.OnceFunc(func() { close(p.Release) })
+	defer release()
+	child, err := c.OrchestrationDelegate(t.Context(), domain.OrchestrationDelegateInput{
+		ParentSessionID: parent.SessionID, Title: "reviewer", HarnessID: "codex", Permission: "read-only", Isolation: domain.IsolationShared, Prompt: "review",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d domain.SessionDetail
+	wait(t, func() bool {
+		call(t, c, "session", protocol.SessionQuery{ID: parent.SessionID}, &d)
+		for _, item := range d.Items {
+			if domain.ContinuationMarker(item) && item.Status == "sent" && strings.Contains(item.Text, child.Child.SessionID) {
+				if len(d.Turns) != 1 || d.Turns[0].ID != item.TurnID || d.Turns[0].Status != domain.ExecutionRunning {
+					t.Fatal("not delivered in the active turn", d.Turns)
+				}
+				return true
+			}
+		}
+		return false
+	})
+	release()
+	wait(t, func() bool {
+		call(t, c, "session", protocol.SessionQuery{ID: parent.SessionID}, &d)
+		return d.Session.Status == domain.ExecutionCompleted
+	})
+	if len(d.Turns) != 1 || len(d.Queue.Items) != 0 {
+		t.Fatal(d.Turns, d.Queue)
+	}
+	found := false
+	for _, request := range p.Inputs() {
+		if strings.Contains(request, child.Child.SessionID) && strings.Contains(request, "resultRef") && strings.Contains(request, "SHIOJI_SLOW") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the parent model did not receive the delegated result reference")
 	}
 }

@@ -125,7 +125,8 @@ type DelegationWatch struct {
 	TurnID          string     `json:"turnId,omitempty"`
 	ParentTurnID    string     `json:"parentTurnId,omitempty"`
 	ResultRevision  int64      `json:"resultRevision,omitempty"`
-	Delivery        string     `json:"delivery,omitempty"` // pending, claimed, acknowledged, delivered, disposed
+	DeferUntilIdle  bool       `json:"deferUntilIdle,omitempty"` // Steer declined for this result revision
+	Delivery        string     `json:"delivery,omitempty"`       // pending, claimed, acknowledged, delivered, disposed
 	QueueID         string     `json:"queueId,omitempty"`
 	ID              string     `json:"id"`
 	ParentSessionID string     `json:"parentSessionId"`
@@ -142,6 +143,10 @@ type DelegationWatch struct {
 // OrchestrationWakeupOperationPrefix identifies worker-synthesized parent
 // auto-continuation submissions triggered after delegated children settle.
 const OrchestrationWakeupOperationPrefix = "orch-wakeup-"
+
+func IsDelegationSteer(op Operation) bool {
+	return op.Kind == "steer" && strings.HasPrefix(op.ID, OrchestrationWakeupOperationPrefix)
+}
 
 // IsOrchestrationWakeupQueueItem reports whether a queued entry is an internal
 // orchestration auto-continue wakeup rather than a user-authored queued prompt.

@@ -109,35 +109,45 @@ func TestLiveMCPStartupIsScopedAndRecoversInPlace(t *testing.T) {
 func TestOnlyLongForwardedMessagesUseReferences(t *testing.T) {
 	r := &adapterRuntime{Runtime: &Runtime{normalizer: NewNormalizer(), orchServer: &localmcp.OrchestrationServer{}}}
 	in := harness.TurnInput{Text: strings.Repeat("long body", 200), Origin: domain.InputFollowup}
-	ref := r.messageText("root", "op", in)
+	s := domain.Session{ThreadID: "root"}
+	for _, permission := range []string{"read-only", "auto-approve", "default"} {
+		s.Config.Permission = permission
+		if r.messageText(s, "op", in) != in.Text {
+			t.Errorf("%s follow-up depends on an MCP approval", permission)
+		}
+	}
+	s.Config.Permission = "yolo"
+	ref := r.messageText(s, "op", in)
 	if strings.Contains(ref, "long body") || !strings.Contains(ref, `"messageRef":"op"`) {
 		t.Fatal(ref)
 	}
 	for _, origin := range []domain.InputOrigin{"", domain.InputAgent, domain.InputAutomation} {
 		in.Origin = origin
-		if got := r.messageText("root", "op", in); got != in.Text {
+		if got := r.messageText(s, "op", in); got != in.Text {
 			t.Fatal(got)
 		}
 	}
 	in.Origin = domain.InputFollowup
-	for _, s := range []string{"short", "/skill " + in.Text, "$skill " + in.Text} {
-		in.Text = s
-		if got := r.messageText("root", "op", in); got != s {
+	for _, text := range []string{"short", "/skill " + in.Text, "$skill " + in.Text} {
+		in.Text = text
+		if got := r.messageText(s, "op", in); got != text {
 			t.Fatal(got)
 		}
 	}
 	in.Text = strings.Repeat("plain", 500)
 	failed := `{"method":"mcpServer/startupStatus/updated","params":{"threadId":"root","name":"` + localmcp.OrchestrationServiceName + `","status":"failed"}}`
 	workFeed(t, r.normalizer, failed)
-	if r.messageText("root", "op", in) != in.Text || r.messageText("other", "op", in) == in.Text {
+	other := s
+	other.ThreadID = "other"
+	if r.messageText(s, "op", in) != in.Text || r.messageText(other, "op", in) == in.Text {
 		t.Fatal("reader failure not scoped")
 	}
 	workFeed(t, r.normalizer, strings.Replace(failed, "failed", "ready", 1))
-	if r.messageText("root", "op", in) == in.Text {
+	if r.messageText(s, "op", in) == in.Text {
 		t.Fatal("reader did not recover")
 	}
 	r.orchServer = nil
-	if r.messageText("root", "op", in) != in.Text {
+	if r.messageText(s, "op", in) != in.Text {
 		t.Fatal("reference without reader")
 	}
 }

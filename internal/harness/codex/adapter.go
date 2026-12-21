@@ -288,10 +288,10 @@ func (r *adapterRuntime) SubmitWithHandoff(ctx context.Context, s domain.Session
 	if input.Handoff != nil && !input.Handoff.Empty() {
 		handoffText = input.Handoff.FormatText()
 	}
-	return r.submit(ctx, s, operation, input.Origin, handoffText, asyncQuestionInput(r.messageText(s.ThreadID, operation, input), input.QuestionReply), input.Attachments, input.Skills, beforeWrite)
+	return r.submit(ctx, s, operation, input.Origin, handoffText, asyncQuestionInput(r.messageText(s, operation, input), input.QuestionReply), input.Attachments, input.Skills, beforeWrite)
 }
 func (r *adapterRuntime) SteerWithHandoff(ctx context.Context, s domain.Session, turn, operation string, input harness.TurnInput, beforeWrite func() error) error {
-	return r.steer(ctx, s, turn, operation, asyncQuestionInput(r.messageText(s.ThreadID, operation, input), input.QuestionReply), input.Attachments, input.Skills, beforeWrite)
+	return r.steer(ctx, s, turn, operation, asyncQuestionInput(r.messageText(s, operation, input), input.QuestionReply), input.Attachments, input.Skills, beforeWrite)
 }
 
 func (a Adapter) environment(ctx context.Context) ([]string, error) {
@@ -325,16 +325,19 @@ func (r *adapterRuntime) PendingOperations() int {
 
 // Leave the accepted message intact in Shioji. Only replace plain follow-ups
 // on the wire, never the opening task, native command or explicit references.
-func (r *adapterRuntime) messageText(thread, operation string, input harness.TurnInput) string {
+func (r *adapterRuntime) messageText(s domain.Session, operation string, input harness.TurnInput) string {
 	text := input.Text
-	if input.Origin != domain.InputFollowup || r.orchServer == nil || operation == "" ||
+	// A ready MCP server does not mean a sandboxed turn can call it.
+	// In particular, read-only turns cannot request the approval to fetch the text.
+	if input.Origin != domain.InputFollowup || s.Config.Permission != "yolo" ||
+		r.orchServer == nil || operation == "" ||
 		input.QuestionReply != nil || len(input.Attachments)+len(input.Skills) > 0 ||
 		strings.HasPrefix(strings.TrimSpace(text), "/") || strings.Contains(text, "$") {
 		return text
 	}
 	args, _ := json.Marshal(domain.OrchestrationInspectQuery{MessageRef: operation})
 	ref := "父会话发来一条消息，请用 orch_inspect 读取全文：" + string(args)
-	if len(ref) >= len(text) || r.normalizer.messageReaderUnavailable(thread) {
+	if len(ref) >= len(text) || r.normalizer.messageReaderUnavailable(s.ThreadID) {
 		return text
 	}
 	return ref

@@ -221,6 +221,22 @@ func pauseArchiveQueue(tx *sql.Tx, id string) error {
 	if err != nil {
 		return err
 	}
+	// Archive and BeginInputHandoff share the store transaction boundary.
+	// Withdraw only live results that have not reached the runtime.
+	var revoked []domain.Operation
+	for i, item := range q.Items {
+		if item.State != domain.QueueItemDispatching || !domain.IsOrchestrationWakeupQueueItem(item) {
+			continue
+		}
+		op, err := operation(tx, item.Input.OperationID)
+		if err != nil {
+			return err
+		}
+		if op.State == domain.OperationAccepted && domain.IsDelegationSteer(op) {
+			q.Items[i].State = domain.QueueItemWaiting
+			revoked = append(revoked, op)
+		}
+	}
 	before := len(q.Items)
 	if err = stopDelegationDelivery(tx, &q); err != nil {
 		return err
@@ -230,5 +246,13 @@ func pauseArchiveQueue(tx *sql.Tx, id string) error {
 	}
 	q.Paused, q.Reason = true, "archived"
 	q.Revision++
-	return putQueue(tx, q)
+	if err = putQueue(tx, q); err != nil {
+		return err
+	}
+	for _, op := range revoked {
+		if err = setOperation(tx, op, domain.OperationRejected, "会话已归档，汇报未发送"); err != nil {
+			return err
+		}
+	}
+	return nil
 }

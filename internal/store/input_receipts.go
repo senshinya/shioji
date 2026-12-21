@@ -156,6 +156,11 @@ func (s *Store) completeInput(id string, outcome domain.Delivery, message, turn 
 			return err
 		}
 	}
+	if state == domain.OperationRejected && domain.IsDelegationSteer(op) {
+		if err = releaseDelegationSteer(tx, op, true); err != nil {
+			return err
+		}
+	}
 	if err = setOperation(tx, op, state, message); err != nil {
 		return err
 	}
@@ -257,6 +262,13 @@ func (s *Store) RejectUnhandedInput(id, message string) error {
 		return ErrInputHandoffRevoked
 	}
 	message = domain.ClipDisplayText(message, 32<<10)
+	// Runtime loss before handoff proves non-delivery. Explicit cancellation
+	// goes through CancelPreparedInputs instead.
+	if domain.IsDelegationSteer(op) {
+		if err := releaseDelegationSteer(tx, op, true); err != nil {
+			return err
+		}
+	}
 	if err := s.rejectUnhandedInput(tx, op, message, domain.ExecutionFailed); err != nil {
 		return err
 	}

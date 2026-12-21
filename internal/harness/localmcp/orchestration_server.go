@@ -54,7 +54,7 @@ func OrchestrationToolSpecs() []ToolSpec {
 		},
 		{
 			Name:        ToolOrchDelegate,
-			Description: "Asynchronously delegate a subtask to a managed child session (same or different harness, local or explicitly paired single-hop device). Only call when the user explicitly requests delegation, cross-model/cross-device collaboration, or invokes a Team Skill playbook; do not spawn child sessions unprompted for ordinary single-session tasks. Returns immediately. Unacknowledged results wake this session in a batch. For a wake-up, pass its resultRef, deviceId and childSessionId together to read that exact result. Avoid polling.",
+			Description: "Asynchronously delegate a subtask to a managed child session (same or different harness, local or explicitly paired single-hop device). Only call when the user explicitly requests delegation, cross-model/cross-device collaboration, or invokes a Team Skill playbook; do not spawn child sessions unprompted for ordinary single-session tasks. Returns immediately. When replacing a task or dropping it, call orch_stop with its original childSessionId. Unacknowledged results are sent to the current turn when possible, otherwise queued in a batch. For a wake-up, pass its resultRef, deviceId and childSessionId together to read that exact result. Avoid polling.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -108,7 +108,7 @@ func OrchestrationToolSpecs() []ToolSpec {
 		},
 		{
 			Name:        ToolOrchStop,
-			Description: "Stop a specific delegated child session or cascade-stop all active children.",
+			Description: "Stop a specific delegated child session and withdraw its unsent completion notice. Use the original childSessionId for a replaced or unneeded task. Use cascade only to stop all active children.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
