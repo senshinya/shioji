@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-21
+
+[源码](https://github.com/senshinya/shioji/tree/v0.31.0) · [与上一正式版 v0.30.0 比较](https://github.com/senshinya/shioji/compare/v0.30.0...v0.31.0)
+
+### Added
+
+- Mac 会话支持打开允许目录之外的单个文件。弹窗会显示警告、所属设备和完整路径。选择打开方式即确认本次访问，不会把所在目录加入工作区，也不会扩大 Agent 的权限。
+
+### Changed
+
+- 在 Mac 会话中点击文件链接、图片或工具生成的文件时，先选择打开方式。可以用系统默认应用打开，支持内置预览的文件还可以选「在 Shioji 中预览」。按 Esc 或点「取消」即可返回会话。
+- 打开远程文件前会提示文件将下载到这台 Mac。
+
+### Fixed
+
+- 修复专注模式下收起最新进度后，消息列表已回到底部却不再跟随新内容的问题。
+
+### 安装与更新
+
+Mac 和 Android 用户可在应用内检查更新，或下载 Apple Silicon DMG 和 Android 11 及以上版本的 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 119。本版提供 Linux x86_64 和 ARM64 执行服务。要打开允许目录之外的文件，请同时更新 Mac 客户端和文件所属设备的执行服务。协议升级到 2.81，数据库沿用 schema 19。
+
 ## [0.30.0] - 2026-12-21
 
 [源码](https://github.com/senshinya/shioji/tree/v0.30.0) · [与上一正式版 v0.29.3 比较](https://github.com/senshinya/shioji/compare/v0.29.3...v0.30.0)
