@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 	"slices"
@@ -388,6 +389,9 @@ func (v *View) contextRows(rows []transcriptRow) []transcriptRow {
 		commandAt = at
 	}
 	for i, row := range rows {
+		if row.item.Kind == conversationui.ProcessHeader && row.item.Status != "open" && row.item.ID == conversationui.CompactionProcessID(a) {
+			return rows
+		}
 		if !row.toolTitle && row.item.Presentation == "compaction" && row.item.TurnID == a.TurnID && a.TurnID != "" {
 			if row.toolParent == "" {
 				rows[i].key = key
@@ -397,7 +401,7 @@ func (v *View) contextRows(rows []transcriptRow) []transcriptRow {
 				rows[i].item.Status = string(a.State)
 				rows[i].item.Final = true
 				if !row.item.Final || row.item.Status != string(a.State) || row.item.Name == "" {
-					rows[i].item.Name = contextActionLabel(a.State)
+					rows[i].item.Name = conversationui.CompactionResultLabel(a.State)
 				}
 			}
 			if local && row.toolParent == "" {
@@ -415,7 +419,7 @@ func (v *View) contextRows(rows []transcriptRow) []transcriptRow {
 	if !a.State.Active() {
 		item.Status = string(a.State)
 		item.Final = true
-		item.Name = contextActionLabel(a.State)
+		item.Name = conversationui.CompactionResultLabel(a.State)
 		if item.Name == "" {
 			return rows
 		}
@@ -425,19 +429,6 @@ func (v *View) contextRows(rows []transcriptRow) []transcriptRow {
 		at = commandAt + 1
 	}
 	return slices.Insert(rows, at, transcriptRow{key: key, item: item, end: -1, opacity: progress})
-}
-func contextActionLabel(state domain.ExecutionState) string {
-	switch state {
-	case "completed":
-		return "压缩命令已结束"
-	case "failed":
-		return "上下文压缩失败"
-	case "interrupted":
-		return "上下文压缩已停止"
-	case "unknown":
-		return "压缩状态待核对"
-	}
-	return ""
 }
 
 // All compaction surfaces use the same current activity as tool summaries,
@@ -473,7 +464,7 @@ func (v *View) compactionItemLabel(item domain.Item, live bool) string {
 	if !item.Final && !live {
 		label = "压缩状态待确认"
 		if v.stoppingTurn(item.TurnID) {
-			label = contextActionLabel(domain.ExecutionInterrupted)
+			label = conversationui.CompactionResultLabel(domain.ExecutionInterrupted)
 		}
 	}
 	return label

@@ -251,7 +251,10 @@ func acceptedInput(it *domain.Item) bool {
 // A question can use the same phase as prose. Keep the card actionable until
 // every answer is accepted, including while an answer is flying to its bubble.
 func (p *ProcessState) InProcess(item *domain.Item) bool {
-	if item.WorkID != "" || item.TurnID == "" {
+	if item.WorkID != "" && item.Kind != "request" && item.Kind != "request_result" {
+		return false
+	}
+	if item.TurnID == "" && !processNotice(item) && !domain.ContextCompaction(*item) {
 		return false
 	}
 	switch item.Kind {
@@ -306,6 +309,13 @@ func (p *ProcessState) processOrder(items []domain.Item) []domain.Item {
 				explicit = explicit || items[i].Phase == "final_answer"
 			} else if !p.InProcess(&items[i]) {
 				break
+			} else if last >= 0 && (items[i].Kind == "tool" || domain.ReasoningSummary(items[i]) || items[i].Phase == "commentary") {
+				// Older runtimes don't label prose. Once execution resumes,
+				// the preceding text is commentary. A delayed result from
+				// a tool started before the reply doesn't invalidate it.
+				if items[i].ActivityOrder == 0 || items[last].ActivityOrder == 0 || items[i].ActivityOrder > items[last].ActivityOrder {
+					last = -1
+				}
 			}
 			i++
 		}
@@ -332,7 +342,7 @@ func (p *ProcessState) processOrder(items []domain.Item) []domain.Item {
 					out = append(out, items[j])
 				}
 			}
-		} else {
+		} else if last >= 0 {
 			out = append(out, items[last])
 		}
 		cursor = i
@@ -441,7 +451,52 @@ func processDuration(turn domain.Turn, start, end *time.Time, first, last bool) 
 	return fmt.Sprintf("用时 %d 分 %d 秒", ms/60000, ms/1000%60)
 }
 
+// A command may settle before its journal activity arrives. Keep a single
+// process identity across the fallback and the worker's authoritative row.
+func CompactionProcessID(action *domain.ContextAction) string {
+	return "process:context-compaction:" + action.OperationID
+}
+
+func CompactionResultLabel(state domain.ExecutionState) string {
+	switch state {
+	case "completed":
+		return "压缩命令已结束"
+	case "failed":
+		return "上下文压缩失败"
+	case "interrupted":
+		return "上下文压缩已停止"
+	case "unknown":
+		return "压缩状态待核对"
+	}
+	return ""
+}
+
+func processCompaction(items []domain.Item, action *domain.ContextAction) []domain.Item {
+	label := CompactionResultLabel(action.State)
+	if label == "" || action.State == domain.ExecutionUnknown {
+		return items
+	}
+	commandID := "context-command:" + action.OperationID
+	command := -1
+	for i := range items {
+		it := &items[i]
+		if it.ID == commandID {
+			command = i
+		}
+		if it.TurnID == action.TurnID && domain.ContextCompaction(*it) {
+			return items
+		}
+	}
+	if command < 0 {
+		return items
+	}
+	item := domain.Item{ID: "context-compaction:" + action.OperationID, Kind: "activity", Presentation: "compaction",
+		TurnID: action.TurnID, Status: string(action.State), Name: label, Final: true}
+	return slices.Insert(slices.Clone(items), command+1, item)
+}
+
 type ProcessOptions struct {
+	Compaction                           *domain.ContextAction
 	Answers                              *AsyncAnswers
 	Mode                                 app.ProcessMode
 	Now                                  time.Time
@@ -457,7 +512,7 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 	if baseline {
 		*p = ProcessState{mode: opt.Mode}
 	}
-	if (opt.Mode != app.ProcessFold && opt.Mode != app.ProcessFocus) || len(d.Turns) == 0 {
+	if opt.Mode != app.ProcessFold && opt.Mode != app.ProcessFocus {
 		p.blocks = nil
 		clear(p.summaries)
 		p.motion = nil
@@ -475,6 +530,12 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 	// Attach delayed journal receipts before finding spans, so that a
 	// decision cannot split the process or leave a second row after prose.
 	items = ProjectRequestReceipts(d.Session.ID, items, d.Requests)
+	items = processActivities(items)
+	if a := opt.Compaction; a != nil && (d.History == nil || !d.History.Newer) && !slices.ContainsFunc(d.Turns, func(t domain.Turn) bool {
+		return t.ID == a.TurnID && t.StopReason != ""
+	}) {
+		items = processCompaction(items, a)
+	}
 	clear(p.answered)
 	for i := range items {
 		item := &items[i]
@@ -504,12 +565,12 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 	var inserted bool
 	for i := 0; i < len(items); {
 		it := &items[i]
-		if acceptedInput(it) {
+		if acceptedInput(it) || it.Kind == "command" && it.Presentation == "compact" {
 			inserted = inputTurn == it.TurnID
 			inputTurn, started = it.TurnID, it.SentAt
 		}
 		if !p.InProcess(it) {
-			if it.WorkID == "" && (len(it.Questions) > 0 || it.Kind == "request" || it.PlanProposal != nil) {
+			if len(it.Questions) > 0 || it.Kind == "request" || it.PlanProposal != nil {
 				if p.outstanding == nil {
 					p.outstanding = make(map[string]bool)
 				}
@@ -521,18 +582,26 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 		turn, ok := turns[it.TurnID]
 		start := i
 		released := -1
-		toolsOnly, visible := true, false
+		toolsOnly, visible, compact := true, false, false
 		for i < len(items) && items[i].TurnID == it.TurnID && p.InProcess(&items[i]) {
 			if outstanding[items[i].ID] {
 				released = i
 			}
-			if items[i].Kind != "plan" && items[i].Kind != "delegation_group" && !ProcessHistorySpacer(items[i]) {
+			if items[i].Kind != "plan" && !ProcessHistorySpacer(items[i]) {
 				visible = true
+				compact = compact || domain.ContextCompaction(items[i])
 				toolsOnly = toolsOnly && domain.ToolGroupMember(items[i])
 			}
 			i++
 		}
-		if !ok || !visible || it.ID == "" {
+		// A report can arrive before its owning turn is loaded. It still
+		// has a disclosure, but no made-up timing or running status.
+		if !ok && (processNotice(it) || compact) {
+			turn.ID = it.TurnID
+		} else if !ok {
+			continue
+		}
+		if !visible || it.ID == "" {
 			continue
 		}
 		last := i == len(items)
@@ -543,10 +612,14 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 		answer := next != nil && answerProse(next, it.TurnID)
 		// With no accepted input or phase the page may be a fragment of a
 		// larger turn. Leave its existing tool disclosure intact.
-		if opt.Mode != app.ProcessFocus && toolsOnly && inputTurn != it.TurnID && !answer {
+		stopped := turn.Status == domain.ExecutionFailed || turn.Status == domain.ExecutionInterrupted || turn.Status == domain.ExecutionAbandoned
+		if opt.Mode != app.ProcessFocus && toolsOnly && inputTurn != it.TurnID && !answer && !stopped && !compact {
 			continue
 		}
 		key := "process:" + it.ID
+		if a := opt.Compaction; a != nil && a.TurnID == it.TurnID && compact {
+			key = CompactionProcessID(a)
+		}
 		b, known := prev[key]
 
 		// An accepted steer also closes the preceding process segment.
@@ -554,7 +627,7 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 		if steer && next.ReplyTo != "" && opt.Answers != nil && opt.Answers.InFlight(next.ID, opt.Now, opt.Reduced) {
 			steer = false
 		}
-		closeSegment := answer || steer || turn.Status == domain.ExecutionCompleted && (last || next.TurnID != it.TurnID)
+		closeSegment := answer || steer || !ok || (stopped || turn.Status == domain.ExecutionCompleted) && (last || next.TurnID != it.TurnID)
 		if !b.manual {
 			alreadyVisible := b.ended
 			b.open = opt.Mode != app.ProcessFocus && !closeSegment

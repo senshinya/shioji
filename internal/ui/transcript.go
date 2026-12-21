@@ -243,40 +243,7 @@ func (v *View) leadingReasoningMorphProgress(group, itemID string) float32 {
 // the continuation. Keep the marker at the start of its turn before grouping
 // tools, matching mobileclient.ConversationItems without changing persisted order.
 func withOrderedGoalContinuationItems(items []domain.Item) []domain.Item {
-	var markers map[string]int
-	for i, item := range items {
-		if domain.ContinuationPresentation(item.Presentation) && item.TurnID != "" {
-			if markers == nil {
-				markers = make(map[string]int)
-			}
-			markers[item.TurnID] = i
-		}
-	}
-	for i, item := range items {
-		if len(markers) == 0 {
-			return items
-		}
-		index, ok := markers[item.TurnID]
-		if !ok {
-			continue
-		}
-		if index == i {
-			delete(markers, item.TurnID)
-			continue
-		}
-		ordered := append(make([]domain.Item, 0, len(items)), items[:i]...)
-		for _, entry := range items[i:] {
-			if at, pending := markers[entry.TurnID]; pending {
-				ordered = append(ordered, items[at])
-				delete(markers, entry.TurnID)
-			}
-			if !domain.ContinuationPresentation(entry.Presentation) || entry.TurnID == "" {
-				ordered = append(ordered, entry)
-			}
-		}
-		return ordered
-	}
-	return items
+	return conversationui.OrderContinuationItems(items)
 }
 
 // A turn receipt is its own stable row below a disclosure, so it follows the

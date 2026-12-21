@@ -68,7 +68,7 @@ func TestProcessAttentionAndPartialAnswer(t *testing.T) {
 		for _, status := range []domain.ExecutionState{domain.ExecutionFailed, domain.ExecutionInterrupted, domain.ExecutionUnknown} {
 			tmp.Turns[0].Status = status
 			rows = p.Project(tmp, opt)
-			if (rows[1].Status == "open") != (mode == app.ProcessFold) || p.Live != "" {
+			if (rows[1].Status == "open") != (mode == app.ProcessFold && status == domain.ExecutionUnknown) || p.Live != "" {
 				t.Fatal("stopped without answer", status, rows)
 			}
 		}
@@ -232,7 +232,7 @@ func TestProcessApprovalBoundaries(t *testing.T) {
 		{Kind: "assistant", Phase: "final_answer", Text: "最终回复"},
 		{Kind: "assistant", PlanProposal: &domain.PlanProposal{Status: "pending"}},
 		{Kind: "assistant", Questions: []domain.Question{{ID: "open"}}},
-		{Kind: "request", Presentation: "approval", Status: "answered", WorkID: "child", Final: true},
+		{Kind: "request", Presentation: "approval", Status: "pending", WorkID: "child"},
 	} {
 		it.TurnID = "t"
 		if p.InProcess(&it) {
@@ -378,5 +378,181 @@ func TestProcessCollapsedStatsKeepToolOutcomesInDetails(t *testing.T) {
 				t.Fatal("expanded fold kept summary")
 			}
 		})
+	}
+}
+
+func TestProcessDelegationNotifications(t *testing.T) {
+	report := &domain.DelegationBatchReport{Events: []domain.DelegationReportEntry{{ChildSessionID: "child", ParentTurnID: "parent", State: domain.DelegatedStateCompleted}}}
+	group := &domain.DelegationGroup{Children: []domain.DelegatedChild{{SessionID: "child", ParentTurnID: "parent"}}}
+	d := domain.SessionDetail{Turns: []domain.Turn{{ID: "parent", Status: domain.ExecutionCompleted}}, Items: []domain.Item{
+		{ID: "user", Kind: "user", TurnID: "parent"},
+		{ID: "group", Kind: "delegation_group", TurnID: "parent", DelegationGroup: group},
+		{ID: "answer", Kind: "assistant", Phase: "final_answer", Text: "已委派", TurnID: "parent"},
+	}}
+	for _, mode := range []app.ProcessMode{app.ProcessFocus, app.ProcessFold} {
+		t.Run(string(mode), func(t *testing.T) {
+			d := d
+			var p ProcessState
+			opt := ProcessOptions{Mode: mode, Reduced: true, Following: true, Connected: true}
+			rows := p.Project(d, opt)
+			if len(rows) != 3 || rows[1].Kind != ProcessHeader || rows[2].ID != "answer" {
+				t.Fatal("standalone dispatch card escaped process", rows)
+			}
+			d.Items = append(d.Items, domain.Item{ID: "report", Kind: "delegation_batch_report", DelegationReport: report},
+				domain.Item{ID: "wake", Kind: "activity", Presentation: domain.WorkContinuationPresentation, Status: "dispatching"})
+			rows = p.Project(d, opt)
+			if len(rows) != 3 || rows[1].ID != "process:group" || rows[2].ID != "answer" {
+				t.Fatal("dispatching wakeup leaked into transcript", rows)
+			}
+			p.Toggle(rows[1].ID, opt.Now, true, false)
+			rows = p.Project(d, opt)
+			if len(rows) != 5 || rows[2].DelegationGroup != group || rows[3].DelegationReport != report || rows[4].ID != "answer" {
+				t.Fatal("missing report in parent process", rows)
+			}
+			d.Items[4].TurnID, d.Items[4].Status = "next", "sent"
+			d.Turns = append(d.Turns, domain.Turn{ID: "next", Status: domain.ExecutionCompleted})
+			d.Items = append(d.Items, domain.Item{ID: "final", Kind: "assistant", TurnID: "next", Phase: "final_answer", Text: "已汇总"})
+			rows = p.Project(d, opt)
+			if len(rows) != 6 || rows[3].ID != "answer" || rows[4].ID != "process:wake" || rows[5].ID != "final" {
+				t.Fatal("wake did not absorb report", rows)
+			}
+			p.Toggle(rows[4].ID, opt.Now, true, false)
+			rows = p.Project(d, opt)
+			if len(rows) != 7 || rows[5].ID != "wake" || rows[5].DelegationReport == nil || len(rows[5].DelegationReport.Events) != 1 {
+				t.Fatal("lost wakeup details", rows)
+			}
+			if d.Items[3].TurnID != "" || d.Items[4].DelegationReport != nil {
+				t.Fatal("changed worker history")
+			}
+		})
+	}
+}
+
+func TestProcessDelegationLateContinuation(t *testing.T) {
+	interim := &domain.DelegationBatchReport{Events: []domain.DelegationReportEntry{{ChildSessionID: "first", State: "interim"}}}
+	done := &domain.DelegationBatchReport{Events: []domain.DelegationReportEntry{{ChildSessionID: "second", State: domain.DelegatedStateCompleted}}}
+	d := domain.SessionDetail{Turns: []domain.Turn{{ID: "parent", Status: domain.ExecutionCompleted}, {ID: "next", Status: domain.ExecutionRunning}}, Items: []domain.Item{
+		{ID: "ask", Kind: "user", TurnID: "parent"},
+		{ID: "first", Kind: "delegation_batch_report", TurnID: "parent", DelegationReport: interim},
+		{ID: "second", Kind: "delegation_batch_report", TurnID: "parent", DelegationReport: done},
+		{ID: "compact", Kind: "activity", TurnID: "next", Presentation: "compaction"},
+		{ID: "wake", Kind: "activity", TurnID: "next", Presentation: domain.WorkContinuationPresentation},
+	}}
+	var p ProcessState
+	if full := p.Project(d, ProcessOptions{Mode: app.ProcessFull}); len(full) != 5 || full[2].ID != "second" || full[3].ID != "compact" {
+		t.Fatal("full projection changed")
+	}
+	opt := ProcessOptions{Mode: app.ProcessFocus, Following: true, Connected: true, Reduced: true}
+	rows := p.Project(d, opt)
+	if len(rows) != 3 || rows[1].ID != "process:first" || rows[2].ID != "process:wake" || p.Live != "next" {
+		t.Fatal("unexpected live process", rows)
+	}
+	p.Toggle(rows[1].ID, opt.Now, true, false)
+	p.Toggle(rows[2].ID, opt.Now, true, false)
+	rows, _ = MergeDelegationBatchReports(OrderContinuationItems(p.Project(d, opt)))
+	if len(rows) != 6 || rows[2].DelegationReport != interim || rows[3].ID != "process:wake" || rows[4].ID != "wake" || rows[4].DelegationReport != done || rows[5].ID != "compact" {
+		t.Fatal("reports or compaction moved outside the disclosure", rows)
+	}
+}
+
+func TestProcessChildReceiptsAndLooseNotices(t *testing.T) {
+	for _, mode := range []app.ProcessMode{app.ProcessFold, app.ProcessFocus} {
+		t.Run(string(mode), func(t *testing.T) {
+			d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionCompleted}}, Items: []domain.Item{
+				{ID: "u", TurnID: "t", Kind: "user"},
+				{ID: "step", TurnID: "t", Kind: "assistant", Text: "检查中", Phase: "commentary"},
+				{ID: "notice", Kind: "activity", SystemNotice: &domain.SystemNotice{Category: "config_warning"}},
+				{ID: "request:c", WorkID: "w", TurnID: "t", Kind: "request", Status: "answered"},
+				{ID: "request-result:c", WorkID: "w", TurnID: "t", Kind: "request_result", Presentation: "approval", Parts: []domain.ContentPart{{Text: "已批准"}}},
+				{ID: "ready", Kind: "activity", SystemNotice: &domain.SystemNotice{Category: "mcp_startup"}, Status: "completed"},
+				{ID: "tool", Kind: "tool", TurnID: "t"},
+				{ID: "a", Kind: "assistant", TurnID: "t", Text: "完成", Phase: "final_answer"},
+				{ID: "login", Kind: "activity", SystemNotice: &domain.SystemNotice{Category: "mcp_signin"}},
+				{ID: "moved", Kind: "system", SystemNotice: &domain.SystemNotice{Category: "session_migration"}},
+			}}
+			var p ProcessState
+			opt := ProcessOptions{Mode: mode, Connected: true, Following: true, Reduced: true}
+			rows := p.Project(d, opt)
+			if len(rows) != 4 || rows[1].ID != "process:step" || rows[2].ID != "a" || rows[3].ID != "moved" {
+				t.Fatalf("unexpected rows: %v", processIDs(rows))
+			}
+			p.Toggle(rows[1].ID, opt.Now, true, false)
+			rows = p.Project(d, opt)
+			if len(rows) != 9 || rows[3].ID != "notice" || rows[4].WorkID != "w" || len(rows[4].Parts) != 1 || rows[6].ID != "login" || rows[7].ID != "a" {
+				t.Fatal(processIDs(rows))
+			}
+			if d.Items[2].TurnID != "" || d.Items[3].Parts != nil {
+				t.Fatal("worker data modified")
+			}
+		})
+	}
+}
+
+func processIDs(rows []domain.Item) []string {
+	var ids []string
+	for _, item := range rows {
+		ids = append(ids, item.ID)
+	}
+	return ids
+}
+
+func TestProcessLateReportDoesNotSplitNewerTurn(t *testing.T) {
+	for _, mode := range []app.ProcessMode{app.ProcessFocus, app.ProcessFold} {
+		var p ProcessState
+		opt := ProcessOptions{Mode: mode, Connected: true, Following: true, Reduced: true}
+		d := domain.SessionDetail{Turns: []domain.Turn{{ID: "old", Status: domain.ExecutionCompleted}, {ID: "t", Status: domain.ExecutionCompleted}}, Items: []domain.Item{
+			{ID: "u1", Kind: "user", TurnID: "old"},
+			{ID: "start", Kind: "activity", TurnID: "old"},
+			{ID: "a1", Kind: "assistant", TurnID: "old", Text: "已委派"},
+			{ID: "u2", Kind: "user", TurnID: "t"},
+			{ID: "step", Kind: "tool", TurnID: "t"},
+			{ID: "report", Kind: "delegation_batch_report", TurnID: "old", DelegationReport: &domain.DelegationBatchReport{Events: []domain.DelegationReportEntry{{ParentTurnID: "old"}}}},
+			{ID: "step2", Kind: "tool", TurnID: "t"},
+			{ID: "a2", Kind: "assistant", TurnID: "t", Text: "已完成"},
+		}}
+		rows := p.Project(d, opt)
+		if len(rows) != 6 || rows[1].ID != "process:start" || rows[2].ID != "a1" || rows[4].ID != "process:step" {
+			t.Fatal(processIDs(rows))
+		}
+		p.Toggle(rows[1].ID, opt.Now, true, false)
+		rows = p.Project(d, opt)
+		if len(rows) != 8 || rows[3].ID != "report" || rows[4].ID != "a1" || d.Items[5].ID != "report" {
+			t.Fatal(processIDs(rows))
+		}
+		d.Items = d.Items[3:]
+		for _, turns := range [][]domain.Turn{d.Turns, d.Turns[1:]} {
+			d.Turns = turns
+			rows = p.Project(d, opt)
+			if len(rows) != 3 || rows[1].ID != "process:step" || rows[2].ID != "a2" {
+				t.Fatal("report split visible turn", processIDs(rows))
+			}
+			p.Toggle(rows[1].ID, opt.Now, true, false)
+			rows = p.Project(d, opt)
+			if len(rows) != 6 || rows[3].ID != "report" || d.Items[2].TurnID != "old" || rows[3].DelegationReport.Events[0].ParentTurnID != "old" {
+				t.Fatal(processIDs(rows))
+			}
+			p.Toggle(rows[1].ID, opt.Now, true, false)
+		}
+	}
+}
+
+func TestProcessUnphasedTextBeforeExecution(t *testing.T) {
+	for _, mode := range []app.ProcessMode{app.ProcessFocus, app.ProcessFold} {
+		var p ProcessState
+		opt := ProcessOptions{Mode: mode, Connected: true, Following: true, Reduced: true}
+		d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}, Items: []domain.Item{
+			{ID: "u", Kind: "user", TurnID: "t"},
+			{ID: "note", Kind: "assistant", TurnID: "t", Text: "我先检查", Final: true},
+			{ID: "tool", Kind: "tool", TurnID: "t", Status: "running"},
+		}}
+		rows := p.Project(d, opt)
+		if len(rows) < 2 || rows[1].ID != "process:note" || mode == app.ProcessFocus && len(rows) != 2 || mode == app.ProcessFold && (len(rows) != 4 || rows[2].Phase != "commentary" || rows[3].ID != "tool") {
+			t.Fatal(processIDs(rows))
+		}
+		d.Items = append(d.Items, domain.Item{Kind: "assistant", ID: "answer", TurnID: "t", Text: "结果"})
+		rows = p.Project(d, opt)
+		if len(rows) != 3 || rows[2].ID != "answer" || rows[1].Status == "open" || d.Items[1].Phase != "" {
+			t.Fatal(processIDs(rows))
+		}
 	}
 }

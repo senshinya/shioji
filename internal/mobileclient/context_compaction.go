@@ -3,6 +3,7 @@ package mobileclient
 import (
 	"slices"
 
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
@@ -33,6 +34,9 @@ func CompactionItems(items []domain.Item, action *domain.ContextAction, localAft
 	commandID := "context-command:" + action.OperationID
 	commandIndex, activityIndex := -1, -1
 	for i, item := range items {
+		if item.Kind == conversationui.ProcessHeader && item.Status != "open" && item.ID == conversationui.CompactionProcessID(action) {
+			return items
+		}
 		if item.ID == commandID {
 			commandIndex = i
 		}

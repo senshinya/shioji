@@ -1,6 +1,7 @@
 package conversationui
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -27,6 +28,51 @@ type DelegationReportSummary struct {
 // labels and font-metric measurements.
 func (s DelegationReportSummary) FullText() string {
 	return s.Prefix + s.Issue + s.Suffix
+}
+
+// OrderContinuationItems puts automatic continuation markers before hooks
+// and compaction records that arrived before the turn was confirmed.
+func OrderContinuationItems(items []domain.Item) []domain.Item {
+	var markers map[string]int
+	for i := range items {
+		item := &items[i]
+		// Process projection already ordered the entire page. Moving a
+		// marker again would lift it above its own disclosure.
+		if item.Kind == ProcessHeader {
+			return items
+		}
+		if domain.ContinuationPresentation(item.Presentation) && item.TurnID != "" {
+			if markers == nil {
+				markers = make(map[string]int)
+			}
+			markers[item.TurnID] = i
+		}
+	}
+	for i, item := range items {
+		if len(markers) == 0 {
+			return items
+		}
+		index, ok := markers[item.TurnID]
+		if !ok {
+			continue
+		}
+		if index == i {
+			delete(markers, item.TurnID)
+			continue
+		}
+		ordered := append(make([]domain.Item, 0, len(items)), items[:i]...)
+		for _, entry := range items[i:] {
+			if at, pending := markers[entry.TurnID]; pending {
+				ordered = append(ordered, items[at])
+				delete(markers, entry.TurnID)
+			}
+			if !domain.ContinuationPresentation(entry.Presentation) || entry.TurnID == "" {
+				ordered = append(ordered, entry)
+			}
+		}
+		return ordered
+	}
+	return items
 }
 
 // MergeDelegationBatchReports folds any delegation_batch_report item that is
@@ -56,7 +102,7 @@ func MergeDelegationBatchReports(items []domain.Item) ([]domain.Item, map[string
 			for j < len(items) && domain.HistorySpacer(items[j]) {
 				j++
 			}
-			if j < len(items) && domain.ContinuationMarker(items[j]) && items[j].Presentation == domain.WorkContinuationPresentation {
+			if j < len(items) && items[j].DelegationReport == nil && domain.ContinuationMarker(items[j]) && items[j].Presentation == domain.WorkContinuationPresentation {
 				if out == nil {
 					out = make([]domain.Item, 0, len(items)-1)
 					out = append(out, items[:i]...)
@@ -71,10 +117,7 @@ func MergeDelegationBatchReports(items []domain.Item) ([]domain.Item, map[string
 					skip[k] = true
 				}
 				merged := items[j]
-				if merged.DelegationReport == nil {
-					cp := *it.DelegationReport
-					merged.DelegationReport = &cp
-				}
+				merged.DelegationReport = it.DelegationReport
 				out = append(out, merged)
 				skip[j] = true
 				continue
@@ -187,4 +230,133 @@ func FormatDelegationReportSummary(rep *domain.DelegationBatchReport, wakesParen
 	}
 	s.Prefix = fmt.Sprintf("收到 %d 个子会话汇报", s.Count)
 	return s
+}
+
+// Only execution notices can borrow a nearby turn. Workspace migrations
+// and device handoffs remain independent events even between two replies.
+func processNotice(item *domain.Item) bool {
+	if item.DelegationReport != nil || item.DelegationGroup != nil {
+		return true
+	}
+	if item.SystemNotice != nil {
+		switch item.SystemNotice.Category {
+		case "config_warning", "mcp_signin", "mcp_startup", "model_rerouted", "informational", "persistence_warning", "compaction":
+			return true
+		}
+	}
+	return false
+}
+
+// Match reports to wakeups before a process heading can separate the pair.
+func processActivities(items []domain.Item) []domain.Item {
+	var out []domain.Item
+	var previous string
+	var continuation, late bool
+	cursor := 0
+	for i := range items {
+		item := &items[i]
+		if item.WorkID != "" {
+			continue
+		}
+		if domain.ContinuationPresentation(item.Presentation) {
+			continuation = true
+		}
+		// The worker links a dispatching wakeup to its turn on acceptance.
+		pending := item.Presentation == domain.WorkContinuationPresentation && item.TurnID == "" && item.Status == "dispatching"
+		drop := pending || domain.HiddenNotice(*item)
+		turn := item.TurnID
+		if !drop && processNotice(item) {
+			if turn == "" {
+				switch {
+				case item.DelegationReport != nil && len(item.DelegationReport.Events) > 0:
+					turn = item.DelegationReport.Events[0].ParentTurnID
+				case item.DelegationGroup != nil && len(item.DelegationGroup.Children) > 0:
+					turn = item.DelegationGroup.Children[0].ParentTurnID
+				}
+				turn = cmp.Or(turn, previous)
+			}
+			late = late || turn != "" && previous != "" && turn != previous
+		} else if !drop {
+			previous = turn
+		}
+		if !drop && turn == item.TurnID {
+			continue
+		}
+		if out == nil {
+			out = make([]domain.Item, 0, len(items))
+		}
+		out = append(out, items[cursor:i]...)
+		if !drop {
+			cp := *item
+			cp.TurnID = turn
+			out = append(out, cp)
+		}
+		cursor = i + 1
+	}
+	if out != nil {
+		items = append(out, items[cursor:]...)
+	}
+	if continuation {
+		items, _ = MergeDelegationBatchReports(OrderContinuationItems(items))
+	}
+	if late {
+		items = placeLateNotices(items)
+	}
+	return items
+}
+
+// Reunite a delayed report with the last loaded row of its own turn.
+// If that turn isn't on this page, keep the report inside the process
+// where it arrived. Only the display copy borrows that turn's ID.
+func placeLateNotices(items []domain.Item) []domain.Item {
+	tail := make(map[string]int)
+	for i := range items {
+		it := &items[i]
+		if it.TurnID != "" && it.WorkID == "" && (!processNotice(it) || domain.ContinuationMarker(*it)) {
+			tail[it.TurnID] = i
+		}
+	}
+	previous := -1
+	var after map[int][]int
+	var moved []bool
+	for i := range items {
+		it := &items[i]
+		if it.WorkID != "" {
+			continue
+		}
+		if !processNotice(it) || domain.ContinuationMarker(*it) {
+			previous = i
+			continue
+		}
+		if previous < 0 || items[previous].TurnID == "" || it.TurnID == items[previous].TurnID {
+			continue
+		}
+		at, loaded := tail[it.TurnID]
+		if !loaded {
+			at = previous
+		} else if at >= i {
+			continue
+		}
+		if after == nil {
+			after = make(map[int][]int)
+			moved = make([]bool, len(items))
+		}
+		after[at] = append(after[at], i)
+		moved[i] = true
+	}
+	if after == nil {
+		return items
+	}
+	out := make([]domain.Item, 0, len(items))
+	for i := range items {
+		if !moved[i] {
+			out = append(out, items[i])
+		}
+		for _, j := range after[i] {
+			notice := items[j]
+			notice.TurnID = items[i].TurnID
+			out = append(out, notice)
+		}
+	}
+	return out
 }

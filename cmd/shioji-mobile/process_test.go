@@ -428,3 +428,127 @@ func TestMobileFocusCloseLatestSettlesWithReveal(t *testing.T) {
 		})
 	}
 }
+
+func TestMobileProcessDelegationHandoff(t *testing.T) {
+	for _, mode := range []app.ProcessMode{app.ProcessFold, app.ProcessFocus} {
+		t.Run(string(mode), func(t *testing.T) {
+			a, sid, _ := newMobileIndicatorTestApp(true)
+			a.model.Preferences.ProcessMode = mode
+			d := a.model.Details[sid]
+			d.Items = []domain.Item{
+				{ID: "report", Kind: "delegation_batch_report", Order: 1, Final: true, DelegationReport: &domain.DelegationBatchReport{Events: []domain.DelegationReportEntry{{ChildSessionID: "child", Title: "审查", State: domain.DelegatedStateCompleted}}}},
+				{ID: "wake", Kind: "activity", TurnID: "t1", Order: 2, Presentation: domain.WorkContinuationPresentation, Status: "sent", Final: true},
+				{ID: "answer", Kind: "assistant", Phase: "final_answer", TurnID: "t1", Order: 3, Text: "汇总完成", Final: true},
+			}
+			d.History.Last = 3
+			d.Turns[0].Status = domain.ExecutionCompleted
+			d.Session.Status = domain.ExecutionCompleted
+			a.model.Snapshot.Sessions[0] = d.Session
+			a.model.Details[sid] = d
+			width := float32(390)
+			if os.Getenv("SHIOJI_TEST_PAD") != "" {
+				width = 820
+			}
+			tt := ui.NewTester(func() {
+				a.capturePost()
+				a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			}, width, 640)
+			defer tt.Close()
+			tt.Frame()
+			tt.Advance(time.Second)
+			const caption = "受管子会话已完成，自动继续 · 审查"
+			if tt.HasText(caption) || !tt.HasText("汇总完成") {
+				t.Fatal(tt.Texts())
+			}
+			if err := tt.Click("展开过程"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(time.Second)
+			header, ok := tt.Find("收起过程")
+			marker, shown := tt.Find(caption)
+			answer, visible := tt.Find("汇总完成")
+			if !ok || !shown || !visible || header.Y >= marker.Y || marker.Y >= answer.Y {
+				t.Fatalf("header=%v marker=%v answer=%v texts=%v", header, marker, answer, tt.Texts())
+			}
+			if err := tt.Click("收起过程"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(time.Second)
+			if tt.HasText(caption) || !tt.HasText("汇总完成") {
+				t.Fatal(tt.Texts())
+			}
+		})
+	}
+}
+
+func TestMobileProcessMaintenance(t *testing.T) {
+	for _, mode := range []app.ProcessMode{app.ProcessFold, app.ProcessFocus} {
+		t.Run(string(mode), func(t *testing.T) {
+			a, sid, _ := newMobileIndicatorTestApp(true)
+			a.model.Preferences.ProcessMode = mode
+			d := a.model.Details[sid]
+			d.Items = []domain.Item{
+				{ID: "context-command:op", TurnID: "t1", Kind: "command", Presentation: "compact", Order: 1, Final: true},
+				{ID: "result", TurnID: "t1", Kind: "activity", Presentation: "compaction", Name: "正在压缩上下文", Order: 2, ActivityOrder: 1, Status: "running"},
+			}
+			d.History.Last = 2
+			d.Turns[0].Presentation = "compaction"
+			d.Session.ContextAction = &domain.ContextAction{OperationID: "op", SourceRef: d.Session.ThreadID, TurnID: "t1", State: d.Session.Status}
+			a.model.Snapshot.Sessions[0] = d.Session
+			a.model.Details[sid] = d
+			tt := ui.NewTester(func() {
+				a.capturePost()
+				a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			}, 390, 640)
+			defer tt.Close()
+			tt.Frame()
+			tt.Advance(time.Second)
+			if !tt.HasText("正在压缩上下文") {
+				t.Fatal(tt.Texts())
+			}
+			d.Sequence++
+			d.Session.Status = domain.ExecutionCompleted
+			d.Turns[0].Status = d.Session.Status
+			d.Session.ContextAction = &domain.ContextAction{OperationID: "op", SourceRef: d.Session.ThreadID, TurnID: "t1", State: d.Session.Status}
+			d.Items[1].Status = "completed"
+			d.Items[1].Final = true
+			d.Items[1].Name = "上下文已压缩"
+			a.model.Snapshot.Sessions[0] = d.Session
+			a.model.Details[sid] = d
+			a.Sync()
+			tt.Frame()
+			tt.Advance(time.Second)
+			if tt.HasText("上下文已压缩") || tt.HasText("正在压缩上下文") {
+				t.Fatal(tt.Texts())
+			}
+			if err := tt.Click("展开过程"); err != nil {
+				t.Fatal(err, tt.Texts())
+			}
+			tt.Advance(time.Second)
+			if !tt.HasText("上下文已压缩") {
+				t.Fatal(tt.Texts())
+			}
+		})
+	}
+}
+
+func TestMobileProcessNoEmptyActivityDisclosure(t *testing.T) {
+	for _, mode := range []app.ProcessMode{app.ProcessFold, app.ProcessFocus} {
+		a, sid, _ := newMobileIndicatorTestApp(true)
+		a.model.Preferences.ProcessMode = mode
+		d := a.model.Details[sid]
+		d.Items = append(d.Items, domain.Item{Kind: "activity", Presentation: "agents", ID: "agent", TurnID: "t1", Order: 2, Final: true}, domain.Item{Kind: "assistant", TurnID: "t1", Text: "已完成检查", ID: "a", Order: 3, Phase: "final_answer", Final: true})
+		d.History.Last = 3
+		a.model.Details[sid] = d
+		tt := ui.NewTester(func() {
+			a.capturePost()
+			a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+		}, 390, 640)
+		tt.Frame()
+		tt.Advance(time.Second)
+		if _, ok := tt.Find("展开过程"); ok || !tt.HasText("已完成检查") {
+			t.Fatal(mode, tt.Texts())
+		}
+		tt.Close()
+	}
+}

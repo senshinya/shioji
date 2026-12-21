@@ -1042,3 +1042,88 @@ func TestFocusLatestReversalKeepsPinnedToolIndicator(t *testing.T) {
 		}
 	}
 }
+
+func TestProcessDelegationHandoff(t *testing.T) {
+	for _, mode := range []app.ProcessMode{app.ProcessFold, app.ProcessFocus} {
+		t.Run(string(mode), func(t *testing.T) {
+			v, ui := processFixture(mode, 0)
+			defer ui.Close()
+			m := v.Model
+			d := m.Details["s"]
+			d.Items = []domain.Item{
+				{ID: "report", Kind: "delegation_batch_report", Final: true, DelegationReport: &domain.DelegationBatchReport{Events: []domain.DelegationReportEntry{{ChildSessionID: "child", Title: "审查", State: domain.DelegatedStateCompleted}}}},
+				{ID: "wake", Kind: "activity", TurnID: "t", Presentation: domain.WorkContinuationPresentation, Status: "sent", Final: true},
+				{ID: "final", Kind: "assistant", Phase: "final_answer", TurnID: "t", Text: "汇总完成", Final: true},
+			}
+			d.Turns[0].Status = domain.ExecutionCompleted
+			d.Session.Status = domain.ExecutionCompleted
+			m.Snapshot.Sessions[0] = d.Session
+			m.Details["s"] = d
+			m.Sequence++
+			v.Sync()
+			ui.Advance(time.Second)
+			const caption = "受管子会话已完成，自动继续 · 审查"
+			if ui.HasText(caption) || !ui.HasText("汇总完成") {
+				t.Fatal(ui.Texts())
+			}
+			if err := ui.Click("展开过程"); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(time.Second)
+			header, ok := ui.Find("收起过程")
+			marker, shown := ui.Find(caption)
+			answer, visible := ui.Find("汇总完成")
+			if !ok || !shown || !visible || header.Y >= marker.Y || marker.Y >= answer.Y {
+				t.Fatalf("header=%v marker=%v answer=%v texts=%v", header, marker, answer, ui.Texts())
+			}
+			if err := ui.Click("收起过程"); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(time.Second)
+			if ui.HasText(caption) || !ui.HasText("汇总完成") {
+				t.Fatal(ui.Texts())
+			}
+		})
+	}
+}
+
+func TestProcessManualCompaction(t *testing.T) {
+	for _, mode := range []app.ProcessMode{app.ProcessFocus, app.ProcessFold} {
+		for _, source := range []bool{true, false} {
+			t.Run(fmt.Sprint(mode, source), func(t *testing.T) {
+				m := layoutModel()
+				m.Preferences.ProcessMode = mode
+				s := m.Snapshot.Sessions[0]
+				s.Status = domain.ExecutionCompleted
+				s.ThreadID = "source"
+				s.ContextAction = &domain.ContextAction{OperationID: "compact", SourceRef: s.ThreadID, TurnID: "ct", State: s.Status}
+				m.Snapshot.Sessions[0] = s
+				d := m.Details["s"]
+				d.Session = s
+				d.Turns = []domain.Turn{{ID: "ct", Status: s.Status, Presentation: "compaction"}}
+				d.Items = []domain.Item{{ID: "context-command:compact", TurnID: "ct", Kind: "command", Presentation: "compact", Name: "压缩上下文", Final: true}}
+				label := "压缩命令已结束"
+				if source {
+					label = "上下文已压缩"
+					d.Items = append(d.Items, domain.Item{ID: "result", TurnID: "ct", Kind: "activity", Presentation: "compaction", Name: label, Status: "completed", Final: true})
+				}
+				m.Details["s"] = d
+				v := New(m, nil, "")
+				ui := n.NewTester(v.View, 1160, 760)
+				defer ui.Close()
+				v.Sync()
+				ui.Advance(time.Second)
+				if ui.HasText("上下文已压缩") || ui.HasText("压缩命令已结束") {
+					t.Fatal(ui.Texts())
+				}
+				if err := ui.Click("展开过程"); err != nil {
+					t.Fatal(err, ui.Texts())
+				}
+				ui.Advance(time.Second)
+				if !ui.HasText(label) {
+					t.Fatal(ui.Texts())
+				}
+			})
+		}
+	}
+}

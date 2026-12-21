@@ -10,9 +10,9 @@ import (
 	"shioji/internal/domain"
 )
 
-// ConversationItems keeps work activity in its own detail pages. The
+// ConversationSources keeps work activity in its own detail pages. The
 // original items remain available to the activity list and request routing.
-func ConversationItems(detail domain.SessionDetail) []domain.Item {
+func ConversationSources(detail domain.SessionDetail) []domain.Item {
 	sources := make(map[string]bool, len(detail.Works))
 	for _, work := range detail.Works {
 		if work.SourceItemID != "" {
@@ -37,34 +37,12 @@ func ConversationItems(detail domain.SessionDetail) []domain.Item {
 	if items == nil {
 		items = detail.Items
 	}
-	items = conversationui.ProjectRequestReceipts(detail.Session.ID, items, detail.Requests)
-	// A hook or compaction may be reported before the runtime confirms that
-	// the turn was automatic. Keep that marker before the first visible item
-	// of its own turn, without changing the history window's persisted order.
-	var markers map[string]domain.Item
-	for _, item := range items {
-		if domain.ContinuationPresentation(item.Presentation) && item.TurnID != "" {
-			if markers == nil {
-				markers = make(map[string]domain.Item)
-			}
-			markers[item.TurnID] = item
-		}
-	}
-	if len(markers) == 0 {
-		merged, _ := conversationui.MergeDelegationBatchReports(items)
-		return merged
-	}
-	ordered := make([]domain.Item, 0, len(items))
-	for _, item := range items {
-		if marker, found := markers[item.TurnID]; found {
-			ordered = append(ordered, marker)
-			delete(markers, item.TurnID)
-		}
-		if !domain.ContinuationPresentation(item.Presentation) || item.TurnID == "" {
-			ordered = append(ordered, item)
-		}
-	}
-	merged, _ := conversationui.MergeDelegationBatchReports(ordered)
+	return items
+}
+
+func ConversationItems(detail domain.SessionDetail) []domain.Item {
+	items := conversationui.ProjectRequestReceipts(detail.Session.ID, ConversationSources(detail), detail.Requests)
+	merged, _ := conversationui.MergeDelegationBatchReports(conversationui.OrderContinuationItems(items))
 	return merged
 }
 

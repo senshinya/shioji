@@ -70,7 +70,7 @@ func ProjectRequestReceipts(session string, items []domain.Item, requests []doma
 // ProcessHistorySpacer treats remaining receipts as visible after projection
 // has removed all results that attach to a request on the loaded page.
 func ProcessHistorySpacer(item domain.Item) bool {
-	if item.WorkID == "" && item.TurnID != "" && item.Kind == "request_result" && len(item.Parts) > 0 {
+	if item.TurnID != "" && item.Kind == "request_result" && len(item.Parts) > 0 {
 		return false
 	}
 	return domain.HistorySpacer(item)

@@ -881,9 +881,15 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			processMode = app.ProcessFull
 		}
 		projectedDetail := detail
-		projectedDetail.Items = state.process.Project(detail, conversationui.ProcessOptions{
-			Answers: &a.asyncAnswers,
-			Mode:    processMode, Now: c.Now(), Following: state.FollowingEnd(), Reduced: reduceMotion, Reset: reopening, Connected: presentConnected,
+		if processMode == app.ProcessFocus || processMode == app.ProcessFold {
+			// A row available only in session activity must not split a
+			// process or leave a disclosure with no visible children.
+			projectedDetail.Items = mobileclient.ConversationSources(detail)
+		}
+		projectedDetail.Items = state.process.Project(projectedDetail, conversationui.ProcessOptions{
+			Compaction: compaction.action(session),
+			Answers:    &a.asyncAnswers,
+			Mode:       processMode, Now: c.Now(), Following: state.FollowingEnd(), Reduced: reduceMotion, Reset: reopening, Connected: presentConnected,
 		})
 		projection := a.transcriptProjection(session, projectedDetail, compaction, timeline, !newer, interactive || preview != nil,
 			!a.preview && preview == nil && historyVisual == nil && !stop.pending() && compaction.action(session) == nil, presentConnected)
@@ -2062,7 +2068,8 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		}
 		state.SetRowKey(rowKeyAt)
 
-		if state.process.Flying(state.process.LiveHeader) && workLive && footerStatus.caption == "" {
+		// Manual compaction has no reply footer to supply the live caption.
+		if (summaryLive || state.process.Flying(state.process.LiveHeader)) && workLive && footerStatus.caption == "" {
 			footerStatus = mobileProgressStatus{caption: workCaption, started: workStart, live: true, sweeping: true}
 		}
 		latestCaption := workCaption
