@@ -901,6 +901,28 @@ func TestProcessOpenKeepsReadingPosition(t *testing.T) {
 	}
 }
 
+func TestFocusLiveProcessHeaderBaseline(t *testing.T) {
+	_, ui := processFixture(app.ProcessFocus, 5)
+	defer ui.Close()
+	// The summary shares the title baseline and stays mounted in both states.
+	before, ok := ui.Find("4 条命令")
+	if !ok {
+		t.Fatal("missing process summary")
+	}
+	for _, label := range []string{"展开过程", "收起过程"} {
+		if err := ui.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		for frame := range 16 {
+			ui.Frame()
+			summary, ok := ui.Find("4 条命令")
+			if !ok || math.Abs(float64(summary.Y-before.Y)) > 1 {
+				t.Fatalf("%s frame %d: header jumped from %.1f to %.1f", label, frame, before.Y, summary.Y)
+			}
+		}
+	}
+}
+
 func TestFocusCloseLatestSettlesWithReveal(t *testing.T) {
 	for _, phase := range []string{"progress", "command", "answer"} {
 		t.Run(phase, func(t *testing.T) {

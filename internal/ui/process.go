@@ -28,8 +28,8 @@ func (v *View) processHeader(t *n.Theme, list *transcriptList, row int, item dom
 	}
 	style := v.processLineStyle(t)
 	button := n.ButtonBase().Label(label).KeepFocus().Style(s.AlignSelf(s.Start), s.MaxWidth(s.Fill), s.Height(24), s.Justify(s.Center), textHoverStyle(s.Palette.TextMuted))
-	if item.Status == "live" || list.process.Flying(item.ID) {
-		// Match the top-aligned 20 DIP content in the ordinary 24 DIP footer.
+	if item.ID == list.process.LiveHeader {
+		// Keep the footer baseline even while the expanded body owns the indicator.
 		button.Style(s.Align(s.Start))
 	} else if h := v.steerFooterTransition(); h != nil && h.direct && h.processHeader == item.ID {
 		u := h.bindFraction()

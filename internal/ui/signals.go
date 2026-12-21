@@ -439,6 +439,7 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 	}
 	if item.Kind == conversationui.ProcessHeader {
 		if l := v.lists[sid]; l != nil {
+			writeBool(h, item.ID == l.process.LiveHeader)
 			writeBool(h, l.process.Flying(item.ID))
 		}
 		writeStr(h, item.ID)
