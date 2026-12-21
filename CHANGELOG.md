@@ -5,6 +5,29 @@
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-21
+
+[源码](https://github.com/senshinya/shioji/tree/v0.30.0) · [与上一正式版 v0.29.3 比较](https://github.com/senshinya/shioji/compare/v0.29.3...v0.30.0)
+
+### Added
+
+- 回复期间可以为下一条消息选择其他 Agent。每条待发消息保留自己的 Agent、模型和权限。当前任务结束且可以交接时，下一位 Agent 会接着已有上下文工作。队列中有不同的 Agent 时，每条消息都会显示接收方。
+- Mac 图片预览支持播放动态 GIF。
+
+### Changed
+
+- 受管子会话完成时，如果主会话仍在原轮次运行且支持追加消息，会优先把汇报送进这一轮，减少为了接收结果而单独开启的新一轮回复。
+
+### Fixed
+
+- 修复只读 Codex 子会话可能因缺少工具审批权限而读不到续派消息的问题。
+- 修复主会话读过结果后仍被重复唤醒、执行服务重启时未送达的汇报丢失，以及撤销一个子任务影响其他汇报的问题。归档会话或工作区时，尚未交接的汇报也会撤回。
+- 修复 Mac 输入框中引用卡片闪烁、移除时突然消失，以及展开和收起进度时标题上下移动的问题。
+
+### 安装与更新
+
+Mac 和 Android 用户可在应用内检查更新，或下载 Apple Silicon DMG 和 Android 11 及以上版本的 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 118。本版提供 Linux x86_64 和 ARM64 执行服务。使用跨 Agent 待发队列和新版子会话汇报需要更新所属设备的执行服务。协议升级到 2.80，数据库沿用 schema 19。
+
 ## [0.29.3] - 2026-12-21
 
 [源码](https://github.com/senshinya/shioji/tree/v0.29.3) · [与上一正式版 v0.29.2 比较](https://github.com/senshinya/shioji/compare/v0.29.2...v0.29.3)
