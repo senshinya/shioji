@@ -334,6 +334,9 @@ func checkMobileProcessFollow(t *testing.T, mode app.ProcessMode, completed bool
 	a, sid, _ := newMobileIndicatorTestApp(true)
 	a.model.Preferences.ProcessMode = mode
 	d := a.model.Details[sid]
+	if mode == app.ProcessFocus {
+		d.Items[0].Text = strings.Repeat("历史问题。\n", 50)
+	}
 	for i := range 60 {
 		d.Items = append(d.Items, domain.Item{ID: fmt.Sprint("step-", i), TurnID: "t1", Kind: "assistant", Order: int64(i + 2), Text: "检查中。", Phase: "commentary", Final: true})
 	}
@@ -346,12 +349,18 @@ func checkMobileProcessFollow(t *testing.T, mode app.ProcessMode, completed bool
 	}
 	d.History.Last = int64(len(d.Items))
 	a.model.Details[sid] = d
+	width := float32(390)
+	if os.Getenv("SHIOJI_TEST_PAD") != "" {
+		width = 820
+	}
 	tt := ui.NewTester(func() {
 		a.capturePost()
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-			a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			dock := ui.Row().Style(style.Position(style.Absolute), style.Bottom(0), style.Width(style.Fill), style.Height(40))
+			latest := a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, nil, dock, firstSubmissionView{})
+			latest()
 		})
-	}, 390, 480)
+	}, width, 480)
 	defer tt.Close()
 	tt.Advance(time.Second)
 	list := a.history[sid]
@@ -366,6 +375,20 @@ func checkMobileProcessFollow(t *testing.T, mode app.ProcessMode, completed bool
 	}
 	if before, after := list.ScrollEdges(); before <= 0 || after > 1 {
 		t.Fatal("not at end", before, after)
+	}
+	// Read back to the heading of the expanded process before collapsing.
+	list.ScrollTo(2, style.Center)
+	tt.Advance(time.Second)
+	if list.FollowingEnd() || !tt.HasText("回到最新消息") {
+		t.Fatal("expected to be reading the expanded process")
+	}
+	if err := tt.Click("收起过程"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if !list.AtEnd() || !list.FollowingEnd() || tt.HasText("回到最新消息") {
+		before, after := list.ScrollEdges()
+		t.Fatalf("scroll=(%.1f,%.1f) end=%v follow=%v latest=%v", before, after, list.AtEnd(), list.FollowingEnd(), tt.HasText("回到最新消息"))
 	}
 }
 

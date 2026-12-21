@@ -44,10 +44,7 @@ func (a *mobileApp) processHeader(sid string, list *mobileTranscriptList, timeli
 		})
 	})
 	button.OnClick(func() {
-		follow := item.ID == list.process.LatestHeader && list.FollowingEnd()
-		if list.el != nil && !follow {
-			list.el.KeepDisclosure(item.ID, index, button.Bounds().Y-list.el.Bounds().Y, !open, conversationui.ProcessDuration)
-		}
+		follow := conversationui.AnchorProcessToggle(list.el, item, list.process.LatestHeader, index, button.Bounds().Y)
 		list.process.ToggleHeader(item.ID, c.Now(), ui.Untrack(c.Preferences).ReduceMotion, follow && conversationui.TranscriptScrollable(list.ScrollState()), button.Bounds().Y+(button.Bounds().H-mobileProcessLineStyle().Height)/2)
 		a.bump(a.transcriptRev(sid))
 	})

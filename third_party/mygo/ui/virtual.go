@@ -90,6 +90,7 @@ type listAnchorMode uint8
 const (
 	listAnchorNone listAnchorMode = iota
 	listAnchorFixed
+	listAnchorUntilEnd
 	listAnchorReadingPending
 	listAnchorReading
 	listAnchorRevealPending
@@ -2136,6 +2137,9 @@ func (v *virtual[T, K]) layout(full bool) {
 	v.wroteY = max(0, v.top(v.anchor)+v.off-lead)
 	v.content = v.total()
 	v.laid = true
+	if v.anchorMode == listAnchorUntilEnd && v.atEnd {
+		v.anchorMode = listAnchorNone
+	}
 	if d := v.disclosure; d != nil && d.settled && v.anchored() {
 		if v.atEnd {
 			v.anchorMode = listAnchorNone

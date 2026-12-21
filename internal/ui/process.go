@@ -49,10 +49,7 @@ func (v *View) processHeader(t *n.Theme, list *transcriptList, row int, item dom
 		})
 	})
 	button.OnClick(func() {
-		follow := item.ID == list.process.LatestHeader && list.FollowingEnd()
-		if list.el != nil && !follow {
-			list.el.KeepDisclosure(item.ID, row, button.Bounds().Y-list.el.Bounds().Y, !open, conversationui.ProcessDuration)
-		}
+		follow := conversationui.AnchorProcessToggle(list.el, item, list.process.LatestHeader, row, button.Bounds().Y)
 		list.process.ToggleHeader(item.ID, c.Now(), v.reduceMotion, follow && conversationui.TranscriptScrollable(list.ScrollState()), button.Bounds().Y)
 		v.bump(v.transcriptRev(v.Model.SessionID))
 	})

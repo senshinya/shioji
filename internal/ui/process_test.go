@@ -1296,3 +1296,62 @@ func TestProcessAnswerEntranceFollowsMeasuredHeight(t *testing.T) {
 		})
 	}
 }
+
+func TestFocusCollapseAfterReadingLatestProcess(t *testing.T) {
+	for _, phase := range []string{"running", "completed", "long answer"} {
+		t.Run(phase, func(t *testing.T) {
+			v, ui := processFixture(app.ProcessFocus, 100)
+			defer ui.Close()
+			m := v.Model
+			d := m.Details["s"]
+			d.Items[0].Text = strings.Repeat("历史问题。\n", 50)
+			if phase != "running" {
+				now := ui.Now()
+				d.Turns[0].CompletedAt = &now
+				d.Turns[0].Status, d.Session.Status = domain.ExecutionCompleted, domain.ExecutionCompleted
+				m.Snapshot.Sessions[0] = d.Session
+				answer := "检查完成。"
+				if phase == "long answer" {
+					answer = strings.Repeat("这里还有正文。\n\n", 48)
+				}
+				d.Items = append(d.Items, domain.Item{ID: "answer", TurnID: "t", Kind: "assistant", Phase: "final_answer", Text: answer, Final: true})
+			}
+			m.Sequence++
+			d.Sequence = m.Sequence
+			m.Details["s"] = d
+			v.Sync()
+			ui.Advance(time.Second)
+			list := v.lists["s"]
+			if phase == "long answer" {
+				list.ScrollTo(2, s.Center)
+				ui.Advance(time.Second)
+			}
+			if err := ui.Click("展开过程"); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(time.Second)
+			// The heading is now above the viewport. Scroll back to collapse it.
+			list.ScrollTo(2, s.Center)
+			ui.Advance(time.Second)
+			if list.FollowingEnd() || !ui.HasText("回到最新") {
+				t.Fatal("expected to be reading the expanded process")
+			}
+			if err := ui.Click("收起过程"); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(time.Second)
+			wantEnd := phase != "long answer"
+			before, after := list.ScrollEdges()
+			if list.AtEnd() != wantEnd || list.FollowingEnd() != wantEnd || ui.HasText("回到最新") == wantEnd {
+				t.Fatalf("scroll=(%.1f,%.1f) end=%v follow=%v latest=%v", before, after, list.AtEnd(), list.FollowingEnd(), ui.HasText("回到最新"))
+			}
+			if phase == "running" {
+				addProcessAnswer(v, ui)
+				ui.Advance(time.Second)
+				if !list.FollowingEnd() || !list.AtEnd() || ui.HasText("回到最新") {
+					t.Fatal("new output detached after collapse")
+				}
+			}
+		})
+	}
+}

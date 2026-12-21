@@ -157,6 +157,25 @@ func (p *ProcessState) RetiringIndicator(key string) bool {
 	return key != "" && key == p.expandedOwner && p.Flying(p.LiveHeader) && p.motion.to == 0
 }
 
+// AnchorProcessToggle returns whether to animate from the transcript end.
+// A long process may require scrolling up to reach its heading. On collapse,
+// keep that heading in place only until the actual end comes into view.
+func AnchorProcessToggle[T any](list *n.ListElement[T, string], item domain.Item, latest string, row int, headerY float32) bool {
+	if list == nil {
+		return item.ID == latest
+	}
+	if item.ID == latest && list.FollowingEnd() {
+		return true
+	}
+	y := headerY - list.Bounds().Y
+	if item.ID == latest && item.Status == "open" {
+		list.KeepRowUntilEnd(row, y)
+	} else {
+		list.KeepDisclosure(item.ID, row, y, item.Status != "open", ProcessDuration)
+	}
+	return false
+}
+
 func (p *ProcessState) ToggleHeader(key string, now time.Time, reduced, fromEnd bool, headerY float32) {
 	p.Toggle(key, now, reduced, fromEnd)
 	if m := p.motion; m != nil && key == p.LiveHeader {

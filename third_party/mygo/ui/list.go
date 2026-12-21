@@ -909,6 +909,16 @@ func (l *ListElement[T, K]) KeepRowWithinContent(row int, y float32) {
 	l.v.keepRowWithinContent(row, y)
 }
 
+// KeepRowUntilEnd holds the row within the content while it shrinks. If the
+// end comes into view, release the row and resume normal FollowEnd behavior.
+func (l *ListElement[T, K]) KeepRowUntilEnd(row int, y float32) {
+	if !l.Valid() {
+		return
+	}
+	l.v.keepRowWithinContent(row, y)
+	l.v.anchorMode = listAnchorUntilEnd
+}
+
 type disclosureAnchor struct {
 	key     string
 	opening bool
