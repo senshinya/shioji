@@ -142,6 +142,15 @@ func (h *ContentHeight) Pending() bool {
 	return !h.anim.Settled() || math.Abs(float64(nat-shown)) > .5
 }
 
+// ShownHeight lets an enclosing frame follow the same height signal before
+// layout. Reading LayoutBounds during an animation would lag by one frame.
+func (h *ContentHeight) ShownHeight() float32 {
+	if h.isNaturalFlow.Get() || h.fromNatural && !h.hasReported.Get() {
+		return h.frame.LayoutBounds().H
+	}
+	return max(0, h.anim.Get()+h.childOffset.Get())
+}
+
 // ShownFraction reports reactively the ratio of h's current animated height to
 // its measured natural height in [0, 1], returning 1 in natural flow.
 func (h *ContentHeight) ShownFraction() float32 {

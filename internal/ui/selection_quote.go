@@ -281,11 +281,11 @@ func (v *View) quoteExcerptToComposer(sel quoteSelectionState) {
 		if v.attachmentPreparing == nil {
 			v.attachmentPreparing = map[string]int{}
 		}
-		v.attachmentPreparing[token]++
+		v.attachmentPreparing["quote:"+token]++
 		v.Controller.AttachmentTask(func() app.Update {
 			a, err := store.SaveInlineReference(domain.QuotedExcerptResource, label, sourcePath, raw)
 			return func(m *app.Model) {
-				v.attachmentPreparing[token]--
+				v.attachmentPreparing["quote:"+token]--
 				if v.attachmentPreparationKey(key) != token {
 					return
 				}
@@ -416,32 +416,45 @@ var quoteCardBg = s.LightDark(s.Palette.Surface, colorCodeSurface)
 // and clear-all action so the composer never crowds out the transcript.
 func (v *View) draftQuoteTrayReactive(_ *n.Theme, key string) func() float32 {
 	sig := v.signals()
-	readQuotes := func() []app.DraftAttachment {
-		drafts := v.composerAttachments(key, v.composerDocuments[key])
+	// A receipt, upload or keystroke must not remount unchanged cards.
+	// Keep the last displayed quotes while the tray clips them on exit.
+	visible := n.NewSignal(false)
+	shown := n.NewSignalFunc([]app.DraftAttachment(nil), nil)
+	n.WatchFunc(func() []app.DraftAttachment {
+		sig.composerRev.Get()
 		var quotes []app.DraftAttachment
-		for _, d := range drafts {
+		for _, d := range v.composerAttachments(key, v.composerDocuments[key]) {
 			if isSelectionQuoteAttachment(d.Attachment) {
 				quotes = append(quotes, d)
 			}
 		}
 		return quotes
-	}
-	frame := n.Column().Key("draft-quote-tray:"+key).Style(s.Width(s.Fill), s.Overflow(s.Clip))
-	animatedContentHeight(frame, func() bool {
-		sig.composerRev.Get()
-		return len(readQuotes()) > 0
-	}, 180*time.Millisecond, func() {
-		n.Dynamic(func() {
-			sig.composerRev.Get()
-			quotes := readQuotes()
-			if len(quotes) == 0 {
-				return
+	}, func(quotes, _ []app.DraftAttachment) {
+		if len(quotes) > 0 {
+			shown.Set(quotes)
+		}
+		visible.Set(len(quotes) > 0)
+	}, func(a, b []app.DraftAttachment) bool {
+		return slices.EqualFunc(a, b, func(a, b app.DraftAttachment) bool {
+			return a.Attachment.ID == b.Attachment.ID
+		})
+	})
+
+	// Include the composer's gap in the same reveal as the card.
+	const gap = 4
+	frame := n.Column().Key("draft-quote-tray:"+key).Style(s.Width(s.Fill), s.Overflow(s.Clip), s.MarginBottom(-gap))
+	height := animatedContentHeight(frame, visible.Get, 180*time.Millisecond, func() {
+		n.DynamicOn(func() string {
+			if quotes := shown.Get(); len(quotes) == 1 {
+				return quotes[0].Attachment.ID
 			}
-			if len(quotes) == 1 {
-				q := quotes[0]
+			return ""
+		}, func(singleID string) {
+			if singleID != "" {
+				q := shown.Peek()[0]
 				itemID := strings.TrimPrefix(q.Attachment.SourcePath, "item:")
 				excerpt := v.quoteExcerptText(q.Attachment, q.WorkspaceID)
-				n.Column().Key("draft-quote-single").Style(s.Width(s.Fill), s.Padding(2, 9, 4, 9)).Label("引用片段").Children(func() {
+				n.Column().Key("draft-quote-single").Style(s.Width(s.Fill), s.Padding(2, 9, 4+gap, 9)).Label("引用片段").Children(func() {
 					card := n.Row().Key("cite-chip:"+q.Attachment.ID).Style(s.Width(s.Fill), s.Radius(8), s.Background(quoteCardBg), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Overflow(s.Clip), s.Align(s.Stretch))
 					card.Children(func() {
 						n.Box().Style(s.Width(2), s.NoShrink(true), s.Background(s.Palette.TextMuted))
@@ -471,10 +484,10 @@ func (v *View) draftQuoteTrayReactive(_ *n.Theme, key string) func() float32 {
 					})
 				})
 			} else {
-				n.Column().Key("draft-quote-multi").Style(s.Width(s.Fill), s.Padding(2, 9, 4, 9), s.Gap(5)).Label("引用片段列表").Children(func() {
+				n.Column().Key("draft-quote-multi").Style(s.Width(s.Fill), s.Padding(2, 9, 4+gap, 9), s.Gap(5)).Label("引用片段列表").Children(func() {
 					n.Row().Key("cite-tray-head").Style(s.Width(s.Fill), s.Padding(0, 2), s.Gap(6), s.Align(s.Center)).Children(func() {
 						n.Icon(inlineTagQuoteIcon).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-						n.Textf("已引用 %d 段回复", len(quotes)).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						n.Text(func() string { return fmt.Sprintf("已引用 %d 段回复", len(shown.Get())) }).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 						n.Spacer().Style(s.Grow(1))
 						clearBtn := control(4).Style(s.Height(20), s.Padding(0, 5, 0, 5), s.Radius(4), s.Align(s.Center)).Label("清空全部引用")
 						clearBtn.Children(func() {
@@ -489,8 +502,7 @@ func (v *View) draftQuoteTrayReactive(_ *n.Theme, key string) func() float32 {
 					})
 					n.ScrollView().Key("cite-tray-scroll").Style(s.Width(s.Fill), s.MaxHeight(104)).Children(func() {
 						n.Column().Key("cite-tray-list").Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-							for _, q := range quotes {
-								q := q
+							n.For(shown.Get, func(q app.DraftAttachment) string { return q.Attachment.ID }, func(q app.DraftAttachment) {
 								itemID := strings.TrimPrefix(q.Attachment.SourcePath, "item:")
 								excerpt := v.quoteExcerptText(q.Attachment, q.WorkspaceID)
 								row := n.Row().Key("cite-row:"+q.Attachment.ID).Style(
@@ -502,7 +514,7 @@ func (v *View) draftQuoteTrayReactive(_ *n.Theme, key string) func() float32 {
 									s.BorderColor(s.Palette.Border),
 									s.Overflow(s.Clip),
 									s.Align(s.Stretch),
-									disclosureStyle(160*time.Millisecond),
+									n.Animate(&n.Transition{Position: true, Animation: motionAnimation(180 * time.Millisecond)}),
 								)
 								row.Children(func() {
 									n.Box().Style(s.Width(2), s.NoShrink(true), s.Background(s.Palette.TextMuted))
@@ -522,7 +534,7 @@ func (v *View) draftQuoteTrayReactive(_ *n.Theme, key string) func() float32 {
 										})
 									})
 								})
-							}
+							})
 						})
 					})
 				})
@@ -534,7 +546,7 @@ func (v *View) draftQuoteTrayReactive(_ *n.Theme, key string) func() float32 {
 		if !frame.Valid() {
 			return 0
 		}
-		return max(0, frame.LayoutBounds().H)
+		return height.ShownHeight()
 	}
 }
 

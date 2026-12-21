@@ -1485,5 +1485,7 @@ func (v *View) attachmentPreparationKey(key string) string {
 	return key + "|" + edit.ID + "|" + edit.Token
 }
 func (v *View) preparingAttachments(key string) bool {
-	return v.attachmentPreparing[v.attachmentPreparationKey(key)] > 0 || len(v.pendingRemoteAttachments(key)) > 0
+	// Quotes block submission while staging, but never open the file strip.
+	token := v.attachmentPreparationKey(key)
+	return v.attachmentPreparing[token] > 0 || v.attachmentPreparing["quote:"+token] > 0 || len(v.pendingRemoteAttachments(key)) > 0
 }
