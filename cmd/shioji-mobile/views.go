@@ -887,6 +887,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			projectedDetail.Items = mobileclient.ConversationSources(detail)
 		}
 		projectedDetail.Items = state.process.Project(projectedDetail, conversationui.ProcessOptions{
+			OnExpand:   func(body []domain.Item) { a.restoreProcessText(sid, tail, body) },
 			Compaction: compaction.action(session),
 			Answers:    &a.asyncAnswers,
 			Mode:       processMode, Now: c.Now(), Following: state.FollowingEnd(), Reduced: reduceMotion, Reset: reopening, Connected: presentConnected,

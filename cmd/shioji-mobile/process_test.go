@@ -552,3 +552,62 @@ func TestMobileProcessNoEmptyActivityDisclosure(t *testing.T) {
 		tt.Close()
 	}
 }
+
+func TestMobileFocusOpenShowsExistingProseAndStreamsOnlyAdditions(t *testing.T) {
+	a, sid, _ := newMobileIndicatorTestApp(true)
+	a.model.Preferences.ProcessMode = app.ProcessFocus
+	tt := ui.NewTester(func() {
+		a.capturePost()
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.renderTranscript(nil, a.session(), a.model.Details[sid], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 640)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	d := a.model.Details[sid]
+	d.Items = append(d.Items,
+		domain.Item{ID: "first", TurnID: "t1", Kind: "assistant", Order: 2, Phase: "commentary", Text: "第一段已在折叠期间完成。", Final: true},
+		domain.Item{ID: "live", TurnID: "t1", Kind: "assistant", Order: 3, Phase: "commentary", Text: "第二段还有后续内容。"})
+	d.History.Last = 3
+	sync := func() {
+		d.Sequence++
+		a.model.Details[sid] = d
+		a.Sync()
+		tt.Frame()
+	}
+	sync()
+	tt.Advance(time.Second)
+	open := func() {
+		t.Helper()
+		if err := tt.Click("展开过程"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(65 * time.Millisecond)
+		tail := &a.transcriptRuntimeFor(sid).tail
+		for _, item := range d.Items[1:] {
+			entry := tail.streams[item.ID]
+			if entry == nil || entry.revealing || !tail.arrivals[item.ID].IsZero() || !tt.HasText(item.Text) {
+				t.Fatalf("replayed %s on expand: %v", item.ID, tt.Texts())
+			}
+		}
+	}
+	open()
+	prefix := d.Items[2].Text
+	d.Items[2].Text += strings.Repeat("继续输出。", 12) + "新增结尾。"
+	sync()
+	if !tt.HasText(prefix) || tt.HasText("新增结尾。") {
+		t.Fatal("new suffix did not stream separately", tt.Texts())
+	}
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("新增结尾。") {
+		t.Fatal("missing new suffix", tt.Texts())
+	}
+	if err := tt.Click("收起过程"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	d.Items[2].Text += "折叠时新增的内容。"
+	sync()
+	tt.Advance(time.Second)
+	open()
+}

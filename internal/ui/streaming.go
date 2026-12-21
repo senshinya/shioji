@@ -141,6 +141,25 @@ type replyHistorySource struct {
 	device, session, thread, generation string
 }
 
+func (v *View) restoreProcessText(items []domain.Item) {
+	for i := range items {
+		item := &items[i]
+		if domain.ReasoningSummary(*item) {
+			entry := v.reasoningStreamEntry(item.ID)
+			entry.presented = conversationui.ReasoningSummaryText(*item)
+			entry.fresh = entry.presented == ""
+			continue
+		}
+		s := v.replyStreams[item.ID]
+		if s == nil || s.mounts != 0 {
+			continue
+		}
+		s.phase, s.revealing = replyHistorical, false
+		s.presentedLen = len(s.text)
+		s.revealAfter, s.recoveredAt = time.Time{}, time.Time{}
+	}
+}
+
 func (v *View) syncReplyStreams(detail domain.SessionDetail) {
 	m := v.Model
 	v.replyFrame++

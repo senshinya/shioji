@@ -48,6 +48,7 @@ type replyTail struct {
 	arrivals             map[any]time.Time
 	seen                 map[string]bool
 	freshItems           map[string]bool
+	restored             map[string]bool
 	streams              map[string]*mobileReplyPresentation
 	reasoningFresh       map[string]bool
 	receipts             map[string]time.Time
@@ -120,7 +121,27 @@ type mobileReplyPresentation struct {
 
 const mobileReceiptEntrance = 200 * time.Millisecond
 
+func (a *mobileApp) restoreProcessText(sid string, s *replyTail, items []domain.Item) {
+	for i := range items {
+		item := &items[i]
+		if domain.ReasoningSummary(*item) {
+			if rs := mobileReasoningStates[mobileItemStateKey{app: a, key: sid + ":" + item.ID}]; rs != nil {
+				rs.presented, rs.partPresented, rs.wasEmptyLive = "", nil, false
+			}
+		} else if item.Kind != "assistant" {
+			continue
+		}
+		if s.restored == nil {
+			s.restored = make(map[string]bool)
+		}
+		s.restored[item.ID] = true
+		delete(s.arrivals, item.ID)
+	}
+}
+
 func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64, items []domain.Item, motion mobileReplyMotion, projection *mobileTranscriptProjection, held func(string) bool, turns ...map[string]domain.Turn) {
+	restored := s.restored
+	s.restored = nil
 	continuous := motion.stream && s.motion.stream && s.scope.sameTranscript(scope)
 	var turnMap map[string]domain.Turn
 	if len(turns) > 0 {
@@ -208,8 +229,9 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		if held != nil && held(item.ID) {
 			continue
 		}
+		animate := revealActive && !restored[item.ID]
 		if item.ID != "" {
-			if revealActive && !s.seen[item.ID] && (!catchup || item.Order > s.previousOrder) {
+			if animate && !s.seen[item.ID] && (!catchup || item.Order > s.previousOrder) {
 				if s.freshItems == nil {
 					s.freshItems = make(map[string]bool)
 				}
@@ -221,8 +243,8 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 			visibleOrder = item.Order
 		}
 		if domain.ReasoningSummary(item) && item.ID != "" {
-			if _, seen := s.reasoningFresh[item.ID]; !seen {
-				s.reasoningFresh[item.ID] = revealActive || conversationui.ReasoningSummaryText(item) == ""
+			if _, seen := s.reasoningFresh[item.ID]; !seen || restored[item.ID] {
+				s.reasoningFresh[item.ID] = animate || conversationui.ReasoningSummaryText(item) == ""
 			}
 			continue
 		}
@@ -249,7 +271,7 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		}
 		known[item.ID] = true
 		entry := s.streams[item.ID]
-		fresh := revealActive && item.Order > s.previousOrder
+		fresh := animate && item.Order > s.previousOrder
 		if entry == nil || entry.turn != item.TurnID {
 			entry = &mobileReplyPresentation{turn: item.TurnID}
 			if fresh && item.TurnID == receiptTurn && now.Before(receiptUntil) {
@@ -273,7 +295,7 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		}
 		deferred := !entry.revealAfter.IsZero()
 		entry.revealAfter = time.Time{}
-		itemContinuous := revealActive && (turnMap == nil || turnMap[item.TurnID].Status != domain.ExecutionInterrupted)
+		itemContinuous := animate && (turnMap == nil || turnMap[item.TurnID].Status != domain.ExecutionInterrupted)
 		entry.questions.Observe(len(item.Questions) > 0, itemContinuous && continuous && mounted && motion.arrivals)
 		// For a newly caught-up already-final reply, keep full text mounted on frame 0
 		// and fade it in instead of pacing characters.

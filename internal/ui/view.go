@@ -2991,6 +2991,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				mode = app.ProcessFull
 			}
 			detail.Items = state.process.Project(detail, conversationui.ProcessOptions{
+				OnExpand: v.restoreProcessText,
 				Compaction: v.contextAction(),
 				Answers: &v.asyncAnswers,
 				Mode: mode, Now: v.frameTime, Following: state.FollowingEnd(), Reduced: v.reduceMotion,

@@ -1127,3 +1127,80 @@ func TestProcessManualCompaction(t *testing.T) {
 		}
 	}
 }
+
+func TestFocusOpenShowsExistingProseAndStreamsOnlyAdditions(t *testing.T) {
+	v, tt := processFixture(app.ProcessFocus, 0)
+	defer tt.Close()
+	m := v.Model
+	d := m.Details["s"]
+	d.Items = append(d.Items,
+		domain.Item{ID: "first", TurnID: "t", Kind: "assistant", Order: 2, Phase: "commentary", Text: "第一段已在折叠期间完成。", Final: true},
+		domain.Item{ID: "live", TurnID: "t", Kind: "assistant", Order: 3, Phase: "commentary", Text: "第二段还有后续内容。"})
+	sync := func() {
+		m.Details["s"] = d
+		m.Sequence++
+		v.Sync()
+		tt.Frame()
+	}
+	sync()
+	tt.Advance(time.Second)
+	open := func() {
+		t.Helper()
+		if err := tt.Click("展开过程"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(65 * time.Millisecond)
+		for _, item := range d.Items[1:] {
+			if !tt.HasText(item.Text) || v.replyStreams[item.ID].revealing {
+				t.Fatalf("replayed %s on expand: %v", item.ID, tt.Texts())
+			}
+		}
+	}
+	open()
+	prefix := d.Items[2].Text
+	d.Items[2].Text += " " + replyBurst
+	sync()
+	if !tt.HasText(prefix) || tt.HasText("Stream tail.") {
+		t.Fatal("new suffix did not stream separately", tt.Texts())
+	}
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("Stream tail.") {
+		t.Fatal("missing new suffix", tt.Texts())
+	}
+	if err := tt.Click("收起过程"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	d.Items[2].Text += " 折叠时新增的内容。"
+	sync()
+	tt.Advance(time.Second)
+	open()
+}
+
+func TestFocusOpenKeepsAnswerStreaming(t *testing.T) {
+	v, tt := processFixture(app.ProcessFocus, 1)
+	defer tt.Close()
+	m := v.Model
+	d := m.Details["s"]
+	d.Items = append(d.Items, domain.Item{ID: "answer", TurnID: "t", Kind: "assistant", Phase: "final_answer", Text: strings.Repeat(replyBurst+" ", 3) + "最终结尾。"})
+	m.Details["s"] = d
+	m.Sequence++
+	v.Sync()
+	tt.Advance(90 * time.Millisecond)
+	answer := v.replyStreams["answer"]
+	before := answer.presentedLen
+	if before <= 0 || !answer.revealing {
+		t.Fatal("answer did not start streaming", before)
+	}
+	if err := tt.Click("展开过程"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(65 * time.Millisecond)
+	if answer.presentedLen < before || !answer.revealing || tt.HasText("最终结尾。") {
+		t.Fatalf("opening the process disrupted the answer: %d -> %d", before, answer.presentedLen)
+	}
+	tt.Advance(4 * time.Second)
+	if !tt.HasText("最终结尾。") {
+		t.Fatal("answer did not finish")
+	}
+}

@@ -19,6 +19,7 @@ const ProcessDuration = 180 * time.Millisecond
 
 type processBlock struct {
 	open, manual, ended, deferred, shown bool
+	hidden                               bool
 	arrivedAt                            time.Time
 	summary                              *processSummary
 }
@@ -496,6 +497,9 @@ func processCompaction(items []domain.Item, action *domain.ContextAction) []doma
 }
 
 type ProcessOptions struct {
+	// OnExpand runs once before previously hidden rows rejoin the list.
+	// The disclosure owns their entrance, including any buffered text.
+	OnExpand                             func([]domain.Item)
 	Compaction                           *domain.ContextAction
 	Answers                              *AsyncAnswers
 	Mode                                 app.ProcessMode
@@ -732,18 +736,23 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 			now = time.Time{}
 		}
 		header.Name = b.observeStats(stats, now)
+		showBody := b.open || moving && p.motion.receipt == ""
+		if b.hidden && showBody && opt.OnExpand != nil {
+			opt.OnExpand(items[start:i])
+		}
+		b.hidden = !showBody
 		p.blocks[key] = b
 		projected = append(projected, items[cursor:start]...)
 		projected = append(projected, header)
-		if moving && p.motion.receipt != "" {
+		if showBody {
+			projected = append(projected, items[start:i]...)
+		} else if moving {
 			for j := start; j < i; j++ {
 				if items[j].ID == p.motion.receipt {
 					projected = append(projected, items[j])
 					break
 				}
 			}
-		} else if b.open || moving {
-			projected = append(projected, items[start:i]...)
 		}
 		cursor = i
 		if moving && p.motion.holdAnswer && answer {
