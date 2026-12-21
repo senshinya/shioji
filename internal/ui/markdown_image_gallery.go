@@ -128,7 +128,7 @@ func (v *View) bindMarkdownImageCard(options *markdown.Options, source domain.Se
 							if err != nil {
 								p.Error = err.Error()
 							} else if full != nil {
-								p.LoadedImage = full.LoadedImage
+								p.LoadedImage, p.gif = full.LoadedImage, full.gif
 							}
 							v.bump(v.signals().overlayRev)
 						}
@@ -214,7 +214,7 @@ func (v *View) requestMarkdownImage(cache *markdownImageCache, source domain.Ses
 		if err == nil && isVideo {
 			frame, err = markdownVideoPoster(result.Path)
 		} else if err == nil {
-			preview, err = prepareLinkedPreviewSize(result, source.WorkspaceID, source.ID, epoch, 512)
+			preview, err = prepareLinkedFile(result, source.WorkspaceID, source.ID, epoch, true)
 			if err == nil && (preview == nil || preview.LoadedImage == nil) {
 				err = errors.New("此文件不能作为图片预览")
 			}

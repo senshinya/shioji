@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -303,10 +304,10 @@ func (v *View) openLinkedHTML(ctx context.Context, target app.AttachmentTarget, 
 }
 
 func prepareLinkedPreview(result app.LinkedFile, workspace, session, epoch string) (*attachmentPreview, error) {
-	return prepareLinkedPreviewSize(result, workspace, session, epoch, 1600)
+	return prepareLinkedFile(result, workspace, session, epoch, false)
 }
 
-func prepareLinkedPreviewSize(result app.LinkedFile, workspace, session, epoch string, imageMaximum int) (*attachmentPreview, error) {
+func prepareLinkedFile(result app.LinkedFile, workspace, session, epoch string, thumbnail bool) (*attachmentPreview, error) {
 	meta := result.Resource
 	if systemFilePreview(result.Path) && !strings.HasPrefix(meta.MIME, "image/") {
 		return nil, nil
@@ -332,7 +333,11 @@ func prepareLinkedPreviewSize(result app.LinkedFile, workspace, session, epoch s
 	}
 	p := &attachmentPreview{Attachment: a, WorkspaceID: workspace, LocalPath: result.Path, SourcePath: meta.Path, SourceSessionID: session, SourceEpoch: epoch, presence: previewOpening}
 	if strings.HasPrefix(a.MIME, "image/") {
-		p.LoadedImage, err = decodeAttachmentImage(result.Path, imageMaximum)
+		if thumbnail {
+			p.LoadedImage, err = decodeAttachmentBitmap(bytes.NewReader(data), 512)
+		} else {
+			p.LoadedImage, p.gif, err = decodePreviewImage(data, a.MIME)
+		}
 	} else {
 		p.Text = string(data)
 	}

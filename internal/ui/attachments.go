@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -32,6 +33,7 @@ type attachmentPreview struct {
 	Loading                                 bool
 	Image                                   n.ImageSource
 	Thumbnail, LoadedImage                  n.ImageSource
+	gif                                     n.VideoDecoder
 	imageView                               previewImageView
 	Text, Error                             string
 	NaturalHeight                           float32
@@ -717,13 +719,28 @@ func attachmentSize(size int64) string {
 var attachmentDecodeSlots = make(chan struct{}, 2)
 
 func decodeAttachmentImage(path string, maximum int) (n.ImageSource, error) {
-	attachmentDecodeSlots <- struct{}{}
-	defer func() { <-attachmentDecodeSlots }()
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	return decodeAttachmentBitmap(f, maximum)
+}
+
+// Only full previews decode animation. Keep a separate poster for the
+// thumbnail transition and use the same verified bytes for both.
+func decodePreviewImage(data []byte, mime string) (n.ImageSource, n.VideoDecoder, error) {
+	poster, err := decodeAttachmentBitmap(bytes.NewReader(data), 1600)
+	if err != nil || mime != "image/gif" {
+		return poster, nil, err
+	}
+	animation, err := previewGIF(data)
+	return poster, animation, err
+}
+
+func decodeAttachmentBitmap(f io.ReadSeeker, maximum int) (n.ImageSource, error) {
+	attachmentDecodeSlots <- struct{}{}
+	defer func() { <-attachmentDecodeSlots }()
 	cfg, _, err := image.DecodeConfig(f)
 	if err != nil {
 		return nil, err
@@ -881,27 +898,30 @@ func (v *View) openAttachment(a domain.Attachment, workspace string, source n.Re
 	cache := v.displayCache()
 	v.Controller.AttachmentTask(func() app.Update {
 		var img n.ImageSource
+		var animation n.VideoDecoder
 		var text string
 		if err == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			err = cache.Read(ctx, target, store, a, func(path string) error {
-				var e error
+				data, e := os.ReadFile(path)
+				if e != nil {
+					return e
+				}
 				if strings.HasPrefix(a.MIME, "image/") {
-					img, e = decodeAttachmentImage(path, 1600)
+					img, animation, e = decodePreviewImage(data, a.MIME)
 				} else {
-					var data []byte
-					data, e = os.ReadFile(path)
 					text = string(data)
 				}
 				return e
 			})
 		}
 		return func(*app.Model) {
-			if v.attachmentPreview != p {
+			if v.attachmentPreview != p || !p.open() {
 				return
 			}
 			p.Loading = false
+			p.gif = animation
 			p.LoadedImage = img
 			p.Text = text
 			if err != nil {
@@ -994,7 +1014,10 @@ func (v *View) attachmentDialog(t *n.Theme) {
 			v.bump(sig.overlayRev)
 		}
 		p.onClose = onCloseFn
-		n.OnCleanup(func() { cur().onClose = nil })
+		n.OnCleanup(func() {
+			p.onClose = nil
+			p.gif = nil
+		})
 
 		n.Watch(openSig.Get, func(on, was bool) {
 			if was && !on {
@@ -1218,6 +1241,14 @@ func (v *View) attachmentDialog(t *n.Theme) {
 				return cp.LoadedImage
 			}
 
+			// Keep the static poster for the thumbnail transition. The player
+			// exists only while the full-size preview is on screen.
+			playingGIF := func() bool {
+				sig.overlayRev.Get()
+				cp := cur()
+				return cp.gif != nil && cp.open() && progressAnim.Get() >= .999
+			}
+
 			var imageSlot n.Element
 			panel.Children(func() {
 				if cardMorph {
@@ -1331,8 +1362,9 @@ func (v *View) attachmentDialog(t *n.Theme) {
 									s.Width(s.Fill),
 									s.Height(func() s.Length { return s.Px(min(580, c.Size().Get().Height-160)) }),
 								).Children(func() {
+									n.Show(playingGIF, func() { cur().playGIF(imageViewRev) })
 									if !morph {
-										n.Show(func() bool { return previewImageOf() != nil }, func() {
+										n.Show(func() bool { return previewImageOf() != nil && !playingGIF() }, func() {
 											var imgEl n.Element
 											imgEl = n.Column().Ref(&imgEl).Key("image").Style(s.Width(s.Fill), s.Height(s.Fill)).
 												Role(n.RoleImage).Label("图片预览内容").
@@ -1393,7 +1425,7 @@ func (v *View) attachmentDialog(t *n.Theme) {
 			})
 
 			if morph {
-				n.Show(func() bool { return previewImageOf() != nil }, func() {
+				n.Show(func() bool { return previewImageOf() != nil && !playingGIF() }, func() {
 					n.Overlay(func() {
 						radius := float32(5)
 						if p.Origin != nil {

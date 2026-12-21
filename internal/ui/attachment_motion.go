@@ -27,6 +27,10 @@ func (v *previewImageView) scroll(delta float32) {
 // image layer rather than crossfading two differently sized images.
 func (v previewImageView) geometry(source, destination n.Rect, image n.ImageSource, progress float32) (n.Rect, n.Rect) {
 	w, h := n.ImageSize(image)
+	return v.fitGeometry(source, destination, w, h, progress)
+}
+
+func (v previewImageView) fitGeometry(source, destination n.Rect, w, h, progress float32) (n.Rect, n.Rect) {
 	if w <= 0 || h <= 0 {
 		return destination, destination
 	}
