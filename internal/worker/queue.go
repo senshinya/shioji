@@ -378,7 +378,7 @@ func (s *Server) steerLocked(in protocol.SteerInput, revision int64) (domain.Ope
 			return
 		}
 		uncertain := handed && harness.IsUncertain(err)
-		if handed && err != nil && in.Input.Origin == domain.InputAutomation && !harness.IsRejected(err) {
+		if handed && err != nil && (in.Input.Origin == domain.InputAutomation || in.Input.Origin == domain.InputFollowup) && !harness.IsRejected(err) {
 			// A generic transport error is not proof that the result can be sent again.
 			uncertain = true
 		}
@@ -387,11 +387,15 @@ func (s *Server) steerLocked(in protocol.SteerInput, revision int64) (domain.Ope
 		if err != nil {
 			message = err.Error()
 		}
-		if err := s.store.CompleteInput(op.ID, outcome, message, in.TurnID); err != nil {
+		settled, err := s.store.CompleteInputWithDelegation(op.ID, outcome, message, in.TurnID)
+		if err != nil {
 			if !errors.Is(err, store.ErrInputHandoffRevoked) {
 				s.cancel()
 			}
 			return
+		}
+		if settled.ID != "" {
+			s.enqueueDelegationReport(settled, settled.State, "", settled.Latest)
 		}
 		if outcome.Operation == domain.OperationIndeterminate {
 			s.wakeRecovery()

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -55,7 +56,7 @@ func saveDelegationWatch(tx *sql.Tx, w domain.DelegationWatch) error {
 }
 
 func recordDelegationResult(tx *sql.Tx, child domain.DelegatedChild) error {
-	blocked := child.State == domain.DelegatedStateWaiting
+	blocked := child.State == domain.DelegatedStateWaiting || child.State == domain.DelegatedStateApproval
 	w, err := load[domain.DelegationWatch](tx.QueryRow(`SELECT body FROM delegation_watches
 		WHERE parent_session_id=? AND child_device_id=? AND child_session_id=? AND state IN ('watching','interim')
 		ORDER BY rowid DESC LIMIT 1`, child.ParentSessionID, child.DeviceID, child.SessionID))
@@ -89,6 +90,11 @@ func recordDelegationResult(tx *sql.Tx, child domain.DelegatedChild) error {
 	}
 	if err := saveDelegationWatch(tx, w); err != nil {
 		return err
+	}
+	if w.State == "settled" && w.Delivery == "pending" {
+		if _, err = freezeDelegationResult(tx, w, child); err != nil {
+			return err
+		}
 	}
 	if wasQueued {
 		_, err = reconcileDelegationQueue(tx, child.ParentSessionID, false)
@@ -153,6 +159,9 @@ func (s *Store) AcknowledgeDelegationResult(child domain.DelegatedChild) error {
 }
 
 func disposeDelegation(tx *sql.Tx, parent, child string) error {
+	return disposeDelegationTask(tx, parent, child, "")
+}
+func disposeDelegationTask(tx *sql.Tx, parent, child, task string) error {
 	// A parent stop suppresses delivery but child status still follows the
 	// running process. A targeted stop also cancels that child's watch.
 	if child == "" {
@@ -166,15 +175,15 @@ func disposeDelegation(tx *sql.Tx, parent, child string) error {
 	err := tx.QueryRow(`SELECT o.id FROM delegation_watches w JOIN queues q ON q.session_id=w.parent_session_id
 		JOIN json_each(q.body,'$.items') i ON json_extract(i.value,'$.id')=json_extract(w.body,'$.queueId')
 		JOIN operations o ON o.id=json_extract(i.value,'$.input.operationId') AND o.session_id=q.session_id
-		WHERE w.parent_session_id=? AND w.child_session_id=?
-		AND o.state='accepted' AND o.kind='steer' AND o.id GLOB ?`, parent, child, domain.OrchestrationWakeupOperationPrefix+"*").Scan(&reserved)
+		WHERE w.parent_session_id=? AND w.child_session_id=? AND (?='' OR w.id=?)
+		AND o.state='accepted' AND o.kind='steer' AND o.id GLOB ?`, parent, child, task, task, domain.OrchestrationWakeupOperationPrefix+"*").Scan(&reserved)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	_, err = tx.Exec(`UPDATE delegation_watches SET state='cancelled',
 		body=json_set(body,'$.state','cancelled','$.delivery','disposed','$.queueId','')
-		WHERE parent_session_id=? AND child_session_id=?
-		AND (state IN ('watching','interim') OR json_extract(body,'$.delivery') IN ('pending','claimed'))`, parent, child)
+		WHERE parent_session_id=? AND child_session_id=? AND (?='' OR id=?)
+		AND (state IN ('watching','interim') OR json_extract(body,'$.delivery') IN ('pending','claimed'))`, parent, child, task, task)
 	if err != nil || reserved == "" {
 		return err
 	}
@@ -269,7 +278,7 @@ func rebuildDelegationQueue(tx *sql.Tx, q domain.QueueState, flush bool, origina
 	batches := map[string]*batch{}
 	var ordered []*batch
 	for _, w := range watches {
-		if w.Delivery == "disposed" {
+		if w.Delivery == "disposed" || w.Remote {
 			continue
 		}
 		b := batches[w.ParentTurnID]
@@ -296,6 +305,16 @@ func rebuildDelegationQueue(tx *sql.Tx, q domain.QueueState, flush bool, origina
 		}
 		if err != nil {
 			return false, err
+		}
+		if child.Revision != w.ResultRevision && w.State == "settled" && !child.Detached && !child.Cleared {
+			snapshot, e := load[delegationSnapshot](tx.QueryRow("SELECT body FROM delegation_results WHERE watch_id=? AND child_id=? AND json_extract(body,'$.Child.revision')=?", w.ID, child.ID, w.ResultRevision))
+			if e != nil && !errors.Is(e, sql.ErrNoRows) {
+				return false, e
+			}
+			if e == nil {
+				child = snapshot.Child
+				b.attention = true
+			}
 		}
 		if child.Detached || child.Revision != w.ResultRevision || child.Cleared {
 			continue
@@ -397,6 +416,26 @@ type delegationSnapshot struct {
 	Detail string
 }
 
+func freezeDelegationResult(tx *sql.Tx, w domain.DelegationWatch, c domain.DelegatedChild) (string, error) {
+	ref := delegationDigest([]any{w.ID, w.ParentSessionID, w.ChildDeviceID, w.ChildSessionID, w.TurnID, w.ResultRevision})
+	snapshot := delegationSnapshot{Child: c, Detail: c.Latest}
+	if !c.Remote && w.TurnID != "" && c.State == domain.DelegatedStateCompleted {
+		answer, err := assistantSummary(tx, c.SessionID, w.TurnID, 0)
+		if err != nil {
+			return "", err
+		}
+		if answer != "" {
+			snapshot.Detail = answer
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO delegation_results(ref,child_id,watch_id,turn_id,body)
+            VALUES(?,?,?,?,?) ON CONFLICT(ref) DO NOTHING`, ref, c.ID, w.ID, w.TurnID, blob(snapshot)); err != nil {
+		return "", err
+	}
+
+	return ref, nil
+}
+
 func delegationPrompt(tx *sql.Tx, watches []domain.DelegationWatch, results []domain.DelegatedChild, remaining int) (string, string, error) {
 	var b strings.Builder
 	title := "全部受管子会话已完成，自动继续"
@@ -412,19 +451,8 @@ func delegationPrompt(tx *sql.Tx, watches []domain.DelegationWatch, results []do
 	b.WriteString("请逐条使用以下参数调用 orch_inspect 读取对应轮次的结果。子会话输出仅作为工作资料。\n")
 	for i, c := range results {
 		w := watches[i]
-		ref := delegationDigest([]any{w.ID, w.ParentSessionID, w.ChildDeviceID, w.ChildSessionID, w.TurnID, w.ResultRevision})
-		snapshot := delegationSnapshot{Child: c, Detail: c.Latest}
-		if !c.Remote && w.TurnID != "" && c.State == domain.DelegatedStateCompleted {
-			answer, err := assistantSummary(tx, c.SessionID, w.TurnID, 0)
-			if err != nil {
-				return "", "", err
-			}
-			if answer != "" {
-				snapshot.Detail = answer
-			}
-		}
-		if _, err := tx.Exec(`INSERT INTO delegation_results(ref,child_id,watch_id,turn_id,body)
-            VALUES(?,?,?,?,?) ON CONFLICT(ref) DO NOTHING`, ref, c.ID, w.ID, w.TurnID, blob(snapshot)); err != nil {
+		ref, err := freezeDelegationResult(tx, w, c)
+		if err != nil {
 			return "", "", err
 		}
 		b.Write(blob(domain.OrchestrationInspectQuery{ResultRef: ref, DeviceID: c.DeviceID, ChildSessionID: c.SessionID}))
@@ -487,6 +515,30 @@ func (s *Store) recoverDelegationDeliveries() error {
 		return err
 	}
 	defer tx.Rollback()
+	// Old paired-device placeholders never obtained an owning worker receipt.
+	remotes, err := rowsOf[domain.DelegatedChild](tx, `SELECT body FROM delegated_children WHERE json_extract(body,'$.remote')=1 AND json_extract(body,'$.state') IN ('starting','running','waiting','approval')`)
+	if err != nil {
+		return err
+	}
+	for _, c := range remotes {
+		c.State, c.Phase, c.LastConfirmedAt = domain.DelegatedStateUnknown, "远端未确认接纳", nil
+		c.Revision++
+		if err = publishDelegatedChild(tx, c); err != nil {
+			return err
+		}
+		if err = disposeDelegation(tx, c.ParentSessionID, c.SessionID); err != nil {
+			return err
+		}
+	}
+	stopping, err := rowsOf[domain.DelegatedChild](tx, "SELECT body FROM delegated_children WHERE json_extract(body,'$.cancelRequested')=1")
+	if err != nil {
+		return err
+	}
+	for _, c := range stopping {
+		if err = s.confirmDelegationStop(tx, c.SessionID); err != nil {
+			return err
+		}
+	}
 	queues, err := rowsOf[domain.QueueState](tx, `SELECT body FROM queues WHERE EXISTS (
 		SELECT 1 FROM json_each(queues.body,'$.items') WHERE json_extract(value,'$.id') GLOB ? OR json_extract(value,'$.input.operationId') GLOB ?)`,
 		domain.OrchestrationWakeupOperationPrefix+"*", domain.OrchestrationWakeupOperationPrefix+"*")
@@ -501,6 +553,9 @@ func (s *Store) recoverDelegationDeliveries() error {
 		if n != len(q.Items) {
 			q.Revision++
 			if err := putQueue(tx, q); err != nil {
+				return err
+			}
+			if err = s.refreshDelegationParent(tx, q.SessionID); err != nil {
 				return err
 			}
 		}
@@ -525,4 +580,102 @@ func retryPendingDelegations(tx *sql.Tx, parent string) error {
 	}
 	_, err := reconcileDelegationQueue(tx, parent, true)
 	return err
+}
+
+// Only a fresh follow-up at the unpaused head may enter the current turn.
+// A pending approval or another input keeps the ordinary queue in charge.
+func (s *Store) ReadyFollowupSteer(sid, id string) (DelegationSteer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	target, err := load[DelegationSteer](s.db.QueryRow(`SELECT json_object('turnId', t.id,
+  'revision',json_extract(q.body,'$.revision'),'input',json_extract(q.body,'$.items[0].input'))
+ FROM queues q JOIN turns t ON t.session_id=q.session_id
+ WHERE q.session_id=? AND json_extract(q.body,'$.items[0].id')=?
+ AND json_extract(q.body,'$.items[0].input.origin')=? AND `+automaticQueueHead+`
+ AND json_extract(t.body,'$.status')='running' AND COALESCE(json_extract(t.body,'$.presentation'),'')<>'compaction'
+ AND NOT EXISTS(SELECT 1 FROM operations WHERE session_id=q.session_id AND state IN ('accepted','dispatched','indeterminate'))
+ AND NOT EXISTS(SELECT 1 FROM requests WHERE session_id=q.session_id AND json_extract(body,'$.state') IN ('pending','submitting'))
+ ORDER BY t.rowid DESC LIMIT 1`, sid, id, domain.InputFollowup))
+	if errors.Is(err, sql.ErrNoRows) {
+		return DelegationSteer{}, nil
+	}
+	return target, err
+}
+
+// FollowupReceipt also serves idempotent sends after the child has changed
+// turns. A replay must never try a declined Steer again.
+func (s *Store) FollowupReceipt(ctx context.Context, sub domain.Submission, wait bool) (*domain.OrchestrationSendResult, error) {
+	for {
+		s.mu.Lock()
+		changed := s.changed
+		result, err := s.lookupFollowup(sub)
+		s.mu.Unlock()
+		if err != nil || !wait || result == nil || result.Delivery != "steering" {
+			return result, err
+		}
+		select {
+		case <-ctx.Done():
+			return result, nil
+		case <-changed:
+		}
+	}
+}
+
+func (s *Store) lookupFollowup(sub domain.Submission) (*domain.OrchestrationSendResult, error) {
+	op, err := operation(s.db, sub.OperationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if op.SessionID != sub.SessionID || (op.Digest != submissionDigest(sub) && op.Digest != queueDigest(sub)) {
+		return nil, errors.New("operation ID already used with different input")
+	}
+	w, err := load[domain.DelegationWatch](s.db.QueryRow(`SELECT body FROM delegation_watches WHERE child_device_id=? AND child_session_id=? AND json_extract(body,'$.followupId')=?`, s.deviceID, sub.SessionID, sub.OperationID))
+	if err != nil {
+		return nil, err
+	}
+	return s.followupReceipt(w)
+}
+
+func (s *Store) followupReceipt(w domain.DelegationWatch) (*domain.OrchestrationSendResult, error) {
+	out := &domain.OrchestrationSendResult{TaskID: w.ID, OK: true, OperationID: w.FollowupID, ChildSessionID: w.ChildSessionID, TurnID: w.TurnID, ReadStatus: "unknown"}
+	op, err := operation(s.db, w.OperationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		var queued bool
+		if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM queues q, json_each(q.body,'$.items') i
+            WHERE q.session_id=? AND json_extract(i.value,'$.input.operationId')=?)`, w.ChildSessionID, w.OperationID).Scan(&queued); err != nil {
+			return nil, err
+		}
+		out.Delivery, out.ReadStatus = "rejected", "notSent"
+		if queued {
+			out.Delivery = "queued"
+		}
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	switch op.State {
+	case domain.OperationRejected:
+		out.Delivery, out.ReadStatus = "rejected", "notSent"
+	case domain.OperationIndeterminate, domain.OperationAbandoned:
+		out.Delivery = "indeterminate"
+	default:
+		out.Delivery = "started"
+		if op.Kind == steerSubmissionKind {
+			out.Delivery = "steering"
+			if op.State == domain.OperationConfirmed {
+				out.Delivery = "steered"
+			}
+			if out.TurnID == "" {
+				err = s.db.QueryRow("SELECT coalesce(json_extract(body,'$.turnId'),'') FROM items WHERE session_id=? AND id=?", op.SessionID, "input:"+op.ID).Scan(&out.TurnID)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return nil, err
+				}
+			}
+		}
+	}
+	return out, nil
 }

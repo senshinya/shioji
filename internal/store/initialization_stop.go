@@ -32,5 +32,8 @@ func (s *Store) StopInitializing(id string) error {
 	if _, err = journal(tx, domain.Event{Type: "session", SessionID: id, Session: &session}); err != nil {
 		return err
 	}
+	if err = s.confirmDelegationStop(tx, id); err != nil {
+		return err
+	}
 	return s.commit(tx)
 }

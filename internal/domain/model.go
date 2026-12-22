@@ -169,6 +169,7 @@ type Operation struct {
 	Error       string                `json:"error,omitempty"`
 }
 type Item struct {
+	ObservedAt         *time.Time          `json:"observedAt,omitempty"` // live delegated item, worker clock
 	InputOrigin        InputOrigin        `json:"inputOrigin,omitempty"`
 	Questions          []Question          `json:"questions,omitempty"`
 	ReplyTo            string              `json:"replyTo,omitempty"`

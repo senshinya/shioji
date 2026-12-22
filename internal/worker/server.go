@@ -1468,7 +1468,7 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		if err != nil {
 			return nil, err
 		}
-		return nil, s.orchestrationSend(s.ctx, in)
+		return s.orchestrationSend(s.ctx, in)
 	case "orchestration.inspect":
 		in, err := decode[domain.OrchestrationInspectQuery](body)
 		if err != nil {
@@ -1492,13 +1492,21 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		if err != nil {
 			return nil, err
 		}
-		return s.store.DetachDelegatedSession(in.SessionID, in.Revision)
+		session, e := s.store.DetachDelegatedSession(in.SessionID, in.Revision)
+		if e == nil {
+			s.wakeQueue()
+		}
+		return session, e
 	case "orchestration.reset_breaker":
 		in, err := decode[domain.OrchestrationResetBreakerInput](body)
 		if err != nil {
 			return nil, err
 		}
-		return s.store.ResetDelegatedChildBreaker(in.ParentSessionID, in.ChildSessionID, in.Abandon)
+		child, e := s.store.ResetDelegatedChildBreaker(in.ParentSessionID, in.ChildSessionID, in.Abandon)
+		if e == nil {
+			s.wakeQueue()
+		}
+		return child, e
 	case "orchestration.worktree.merge":
 		in, err := decode[domain.OrchestrationWorktreeActionInput](body)
 		if err != nil {
@@ -1560,7 +1568,7 @@ func (s *Server) submitLocked(in domain.Submission, queueRevision int64, immedia
 	return s.prepareSubmissionLocked(in, queueRevision, immediate, nil, nil, nil)
 }
 
-func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int64, immediate bool, received *domain.Workspace, goal *domain.Goal, child *domain.DelegatedChild) (_ domain.Operation, failure error) {
+func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int64, immediate bool, received *domain.Workspace, goal *domain.Goal, child *store.DelegatedInput) (_ domain.Operation, failure error) {
 	if err := s.waitSessionTransition(s.ctx, in.SessionID); err != nil {
 		return domain.Operation{}, err
 	}
@@ -1658,6 +1666,17 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 		return domain.Operation{}, errors.New("工作区在准备会话期间已变化，消息未发送")
 	}
 	paths := workspace.Folders
+	if child != nil && in.SessionID == "" {
+		parent, e := s.store.SessionRecord(child.Child.ParentSessionID)
+		if e != nil {
+			return domain.Operation{}, e
+		}
+		if parent.WorkspaceID != workspace.ID || parent.Archived || parent.ContextChanged {
+			return domain.Operation{}, errors.New("父会话执行上下文已变化")
+		}
+		paths = append([]string{parent.Context.CWD}, parent.Context.AdditionalDirectories...)
+		child.ParentContext = parent.Context
+	}
 	if in.Continue && in.SessionID == "" {
 		return domain.Operation{}, errors.New("继续需要原会话标识")
 	}
@@ -1758,7 +1777,7 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 		if e != nil {
 			return domain.Operation{}, e
 		}
-		if strings.Join(current.Folders, "\x00") != strings.Join(paths, "\x00") {
+		if strings.Join(current.Folders, "\x00") != strings.Join(workspace.Folders, "\x00") {
 			return domain.Operation{}, errors.New("工作区执行目录已改变，输入未发送")
 		}
 		if received != nil && current.Revision != received.Revision {
@@ -1782,7 +1801,7 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 		if goal != nil {
 			op, err = s.store.AcceptManagedGoalContinuation(in, goal, launch)
 		} else if child != nil {
-			op, err = s.store.AcceptDelegated(in, id, launch, *child)
+			op, err = s.store.AcceptDelegation(in, id, launch, *child)
 		} else if received == nil {
 			op, err = s.store.AcceptForHarness(in, id, launch)
 		} else {
@@ -2157,7 +2176,7 @@ func (s *Server) onEvent(e domain.Event) error {
 	if err == nil && settled.ID != "" {
 		s.enqueueDelegationReport(settled, settled.State, "", settled.Latest)
 	}
-	if err == nil && e.Work != nil && !e.Work.Active() {
+	if err == nil && (e.Work != nil && !e.Work.Active() || e.Type == "request.open" && committed.Session != nil && committed.Session.Lineage.IsDelegated()) {
 		s.wakeQueue()
 	}
 	if err == nil && (e.Turn != nil || e.Type == "request.resolve" || e.Type == "goal") {

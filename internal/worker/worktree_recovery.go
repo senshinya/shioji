@@ -136,6 +136,9 @@ func (s *Server) prepareOwnedWorktree(in domain.Submission, status domain.GitSta
 		return err
 	}
 	if owned == nil {
+		if in.Lineage.IsDelegated() && (status.Branch != baseBranch || heads[baseBranch] != status.Head) {
+			return errors.New("父会话检出已变化，未创建委派工作树")
+		}
 		if heads[baseBranch] == "" {
 			return errors.New("起始分支已不可用")
 		}

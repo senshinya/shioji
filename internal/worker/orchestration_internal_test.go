@@ -324,13 +324,17 @@ func TestDelegationResultAcknowledgement(t *testing.T) {
 		t.Fatal(firstPage, err)
 	}
 	partial := queue(2)
-	if text := inspectWake(t, s, partial.Items[1].Input); strings.Contains(text, "FIRST") || !strings.Contains(text, "SECOND") {
-		t.Fatalf("partial ACK did not rewrite wake: %s", text)
+	if text := inspectWake(t, s, partial.Items[1].Input); !strings.Contains(text, "FIRST") || !strings.Contains(text, "SECOND") {
+		t.Fatalf("incomplete read consumed wake: %s", text)
 	}
 	query.Cursor = firstPage.NextCursor
 	lastPage, err := controller.Inspect(t.Context(), parent, query)
 	if err != nil || lastPage.Detail != "ST" || lastPage.NextCursor != "" || lastPage.RemainingBytes != 0 {
 		t.Fatal(lastPage, err)
+	}
+	partial = queue(2)
+	if text := inspectWake(t, s, partial.Items[1].Input); strings.Contains(text, "FIRST") || !strings.Contains(text, "SECOND") {
+		t.Fatal(text)
 	}
 	inspect(a)
 	if queue(2).Revision != partial.Revision {
@@ -358,6 +362,10 @@ func TestDelegationResultAcknowledgement(t *testing.T) {
 	if _, err := s.orchestrationStop(context.Background(), domain.OrchestrationStopInput{ParentSessionID: parent, Cascade: true}); err != nil {
 		t.Fatal(err)
 	}
+	queue(2) // Cascading cancels active work only. Keep the completed report.
+	if _, err := s.orchestrationStop(t.Context(), domain.OrchestrationStopInput{ParentSessionID: parent, ChildSessionID: d}); err != nil {
+		t.Fatal(err)
+	}
 	queue(1)
 }
 
@@ -378,8 +386,48 @@ func TestDelegationQueuedFollowupIgnoresPreviousTurn(t *testing.T) {
 	}
 	awaitReceipt(t, s, "initial")
 	child := res.Child.SessionID
-	if err = s.orchestrationSend(context.Background(), domain.OrchestrationSendInput{ParentSessionID: parent, ChildSessionID: child, ClientOperationID: "followup", Mode: "queue", Text: "re-check"}); err != nil {
-		t.Fatal(err)
+	// A worker without live Steer queues the follow-up while the first
+	// review keeps producing tools and no assistant message.
+	sent, err := s.orchestrationSend(t.Context(), domain.OrchestrationSendInput{ParentSessionID: parent, ChildSessionID: child, ClientOperationID: "followup", Mode: "steer", Text: "re-check"})
+	if err != nil || sent.Delivery != "queued" || sent.ReadStatus != "notSent" {
+		t.Fatal(sent, err)
+	}
+	ctrl := s.orchestrationController()
+	for _, item := range []domain.Item{
+		{ID: "a", Kind: "tool", Name: "Read", Text: "private input", Status: "completed", Final: true},
+		{ID: "b", Kind: "tool", Presentation: "command", Name: "private command", Status: "running"},
+		{ID: "c", Kind: "reasoning", Text: "private reasoning", Status: "running"},
+	} {
+		item.TurnID = "turn/initial"
+		if err := s.onEvent(domain.Event{SessionID: child, Type: "item.upsert", Item: &item}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	activity := domain.OrchestrationInspectQuery{ChildSessionID: child, Activity: true}
+	got, err := ctrl.Inspect(t.Context(), parent, activity)
+	if err != nil || len(got.Children) != 1 || got.Children[0].State != domain.DelegatedStateRunning || got.Detail != "" {
+		t.Fatal(got, err)
+	}
+	p := got.Progress
+	if p == nil || p.TurnID != "turn/initial" || p.TurnStatus != "running" || p.QueuedCount != 1 || p.Followup == nil || *p.Followup != sent {
+		t.Fatalf("execution and queue: %+v", p)
+	}
+	if p.ToolCount != 2 || p.RunningTools != 1 || p.LastActivityAt == nil ||
+		len(p.RecentTools) != 2 || p.RecentTools[0].Name != "command" || p.RecentTools[1].Name != "Read" {
+		t.Fatalf("progress: %+v", p)
+	}
+	if body, _ := json.Marshal(got); strings.Contains(string(body), "private ") {
+		t.Fatalf("activity exposed content: %s", body)
+	}
+	if other, err := ctrl.Inspect(t.Context(), "another-parent", activity); err == nil && other.Progress != nil {
+		t.Fatal(other)
+	}
+	list, err := ctrl.Inspect(t.Context(), parent, domain.OrchestrationInspectQuery{})
+	if err != nil || len(list.Children) != 1 || list.Children[0].State != "running" {
+		t.Fatal(list, err)
+	}
+	if _, err := ctrl.Inspect(t.Context(), parent, domain.OrchestrationInspectQuery{ChildSessionID: child, ResultRef: "x", Activity: true}); err == nil {
+		t.Fatal("activity can't acknowledge a snapshot")
 	}
 	q, err := s.store.Queue(child)
 	if err != nil || len(q.Items) != 1 {
@@ -412,7 +460,6 @@ func TestDelegationQueuedFollowupIgnoresPreviousTurn(t *testing.T) {
 	}
 	second := q.Items[0].Input.OperationID
 	awaitReceipt(t, s, second)
-	ctrl := s.orchestrationController()
 	ref := domain.OrchestrationInspectQuery{MessageRef: second, ParentSessionID: child}
 	if got, err := ctrl.Inspect(t.Context(), child, ref); err != nil || got.Detail != "re-check" {
 		t.Fatalf("message lookup: %+v %v", got, err)
@@ -427,6 +474,10 @@ func TestDelegationQueuedFollowupIgnoresPreviousTurn(t *testing.T) {
 		t.Fatalf("follow-up exposed old result: %+v err=%v", detail, err)
 	}
 	complete(second, "new result")
+	got, err = ctrl.Inspect(t.Context(), parent, activity)
+	if err != nil || got.Detail != "" || got.Progress == nil || got.Progress.ToolCount != 0 || got.Progress.QueuedCount != 0 || got.Progress.TurnID != "turn/"+second {
+		t.Fatal(got, err)
+	}
 	pq, err := s.store.Queue(parent)
 	if err != nil || len(pq.Items) != 1 || !strings.Contains(inspectWake(t, s, pq.Items[0].Input), "new result") || strings.Contains(inspectWake(t, s, pq.Items[0].Input), "old result") {
 		t.Fatal(pq, err)

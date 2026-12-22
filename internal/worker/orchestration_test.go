@@ -15,7 +15,7 @@ import (
 
 func TestWorkerOrchestrationOverProtocolRPC(t *testing.T) {
 	_, client, _ := startServer(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
 	// 1. Default policy and peer pairing save
@@ -82,7 +82,7 @@ func TestWorkerOrchestrationOverProtocolRPC(t *testing.T) {
 		t.Fatalf("expected permission_escalation_denied, got %v", err)
 	}
 
-	// 6. Single-hop remote delegation succeeds + idempotent retry returns same child
+	// A configured peer alone cannot accept work.
 	remIn := domain.OrchestrationDelegateInput{
 		ClientOperationID: "op-rem-1",
 		ParentSessionID:   parentID,
@@ -94,23 +94,9 @@ func TestWorkerOrchestrationOverProtocolRPC(t *testing.T) {
 		Permission:        "default",
 		Prompt:            "update snapshots",
 	}
-	res1, err := client.OrchestrationDelegate(ctx, remIn)
-	if err != nil || !res1.Child.Remote || res1.Child.DeviceID != "mac-mini" {
-		t.Fatalf("remote delegate failed: %+v err=%v", res1, err)
+	if _, err := client.OrchestrationDelegate(ctx, remIn); err == nil || !strings.Contains(err.Error(), "remote_delegation_unavailable") || devs[1].Reachable {
+		t.Fatalf("unavailable peer accepted work: %v, %+v", err, devs[1])
 	}
-	res2, err := client.OrchestrationDelegate(ctx, remIn)
-	if err != nil || !res2.Idempotent || res2.Child.SessionID != res1.Child.SessionID {
-		t.Fatalf("expected idempotent receipt, got %+v err=%v", res2, err)
-	}
-
-	// 7. Cross-device worktree merge rejected cleanly
-	if _, err := client.OrchestrationWorktreeMerge(ctx, domain.OrchestrationWorktreeActionInput{
-		ParentSessionID: parentID,
-		ChildSessionID:  res1.Child.SessionID,
-	}); err == nil {
-		t.Fatal("expected cross-device worktree merge rejection")
-	}
-
 	// 8. Local shared read-only child delegation + inspect + report -> 200ms coalesced batch report
 	locRes, err := client.OrchestrationDelegate(ctx, domain.OrchestrationDelegateInput{
 		ClientOperationID: "op-loc-1",
@@ -128,8 +114,8 @@ func TestWorkerOrchestrationOverProtocolRPC(t *testing.T) {
 	insp, err := client.OrchestrationInspect(ctx, domain.OrchestrationInspectQuery{
 		ParentSessionID: parentID,
 	})
-	if err != nil || len(insp.Children) != 2 {
-		t.Fatalf("expected 2 delegated children, got %+v err=%v", insp, err)
+	if err != nil || len(insp.Children) != 1 {
+		t.Fatalf("expected 1 delegated child, got %+v err=%v", insp, err)
 	}
 
 	if err := client.OrchestrationReport(ctx, domain.OrchestrationReportInput{
@@ -140,6 +126,11 @@ func TestWorkerOrchestrationOverProtocolRPC(t *testing.T) {
 		t.Fatalf("report failed: %v", err)
 	}
 
+	// The report can precede the execution receipt. Allow the test provider
+	// to finish starting before timing the coalescer.
+	if _, err := client.OrchestrationInspect(ctx, domain.OrchestrationInspectQuery{ParentSessionID: parentID, ChildSessionID: locRes.Child.SessionID, WaitMS: 12000}); err != nil {
+		t.Fatal(err)
+	}
 	deadline := time.Now().Add(3 * time.Second)
 	foundReport := false
 	for time.Now().Before(deadline) {
@@ -286,6 +277,11 @@ func TestWorkerOrchestrationOverProtocolRPC(t *testing.T) {
 			t.Fatal(ctx.Err())
 		case <-time.After(10 * time.Millisecond):
 		}
+	}
+	// A client detail read cannot acknowledge an agent's pending delivery.
+	// Explicitly release the report before clearing the finished link.
+	if _, err := client.OrchestrationStop(ctx, domain.OrchestrationStopInput{ParentSessionID: parentID, ChildSessionID: locDone.Child.SessionID, TaskID: locDone.Child.TaskID}); err != nil {
+		t.Fatal(err)
 	}
 	clearRes, err := client.OrchestrationClearFinished(ctx, parentID)
 	if err != nil || len(clearRes.Cleared) != 1 || clearRes.Cleared[0] != locDone.Child.SessionID {

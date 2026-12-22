@@ -39,14 +39,17 @@ func runOrchCLI(args []string) error {
 	isolation := fs.String("isolation", "", "worktree or shared")
 	permission := fs.String("permission", "", "Permission ceiling (<= parent)")
 	prompt := fs.String("prompt", "", "Task prompt")
+	taskID := fs.String("task", "", "Expected current task ID for send or stop")
 	childID := fs.String("child", "", "Child session ID")
 	var inspect domain.OrchestrationInspectQuery
 	if sub == "inspect" {
+		fs.IntVar(&inspect.WaitMS, "wait-ms", 0, "Wait up to 30000 ms for the current task")
+		fs.BoolVar(&inspect.Activity, "activity", false, "Read local child activity without acknowledging results")
 		fs.StringVar(&inspect.ResultRef, "result-ref", "", "Read the specified child result snapshot")
 		fs.IntVar(&inspect.MaxBytes, "max-bytes", 0, "UTF-8 bytes per detail page (default 8192, maximum 65536)")
 		fs.StringVar(&inspect.Cursor, "cursor", "", "Continue from the previous nextCursor")
 	}
-	mode := fs.String("mode", "steer", "steer or queue")
+	mode := fs.String("mode", "steer", "steer, queue or task")
 	text := fs.String("text", "", "Message text or summary")
 	kind := fs.String("kind", "progress", "Report kind: progress|interim|completed|blocked")
 	pendingWork := fs.String("pending-work", "", "Optional pending background work description")
@@ -61,7 +64,7 @@ func runOrchCLI(args []string) error {
 	if err != nil {
 		return fmt.Errorf("无法连接本机 shioji-worker (%s): %w", sock, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	client, err := protocol.Connect(ctx, conn, "")
 	if err != nil {
@@ -92,7 +95,7 @@ func runOrchCLI(args []string) error {
 			Prompt:            *prompt,
 		})
 	case "send":
-		err = client.OrchestrationSend(ctx, domain.OrchestrationSendInput{
+		result, err = client.OrchestrationSendReceipt(ctx, domain.OrchestrationSendInput{TaskID: *taskID,
 			ClientOperationID: *idempotencyKey,
 			ParentSessionID:   *sessionID,
 			ChildSessionID:    *childID,
@@ -100,12 +103,11 @@ func runOrchCLI(args []string) error {
 			Mode:              *mode,
 			Text:              *text,
 		})
-		result = map[string]bool{"ok": err == nil}
 	case "inspect":
 		inspect.ParentSessionID, inspect.ChildSessionID, inspect.DeviceID = *sessionID, *childID, *deviceID
 		result, err = client.OrchestrationInspect(ctx, inspect)
 	case "stop":
-		result, err = client.OrchestrationStop(ctx, domain.OrchestrationStopInput{
+		result, err = client.OrchestrationStop(ctx, domain.OrchestrationStopInput{TaskID: *taskID,
 			ParentSessionID: *sessionID,
 			ChildSessionID:  *childID,
 			DeviceID:        *deviceID,

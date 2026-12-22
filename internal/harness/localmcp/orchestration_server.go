@@ -34,7 +34,7 @@ func OrchestrationToolSpecs() []ToolSpec {
 	return []ToolSpec{
 		{
 			Name:        ToolOrchDevices,
-			Description: "List this device and any explicitly paired single-hop remote devices available for delegation.",
+			Description: "List this device and configured peers. Remote delegation is unavailable.",
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"properties":           map[string]any{},
@@ -54,13 +54,13 @@ func OrchestrationToolSpecs() []ToolSpec {
 		},
 		{
 			Name:        ToolOrchDelegate,
-			Description: "Asynchronously delegate a subtask to a managed child session (same or different harness, local or explicitly paired single-hop device). Only call when the user explicitly requests delegation, cross-model/cross-device collaboration, or invokes a Team Skill playbook; do not spawn child sessions unprompted for ordinary single-session tasks. Returns immediately. When replacing a task or dropping it, call orch_stop with its original childSessionId. Unacknowledged results are sent to the current turn when possible, otherwise queued in a batch. For a wake-up, pass its resultRef, deviceId and childSessionId together to read that exact result. Avoid polling.",
+			Description: "Asynchronously delegate a subtask to a managed child session (same or different harness in this workspace, local only). Only call when the user explicitly requests delegation, cross-model/cross-device collaboration, or invokes a Team Skill playbook; do not spawn child sessions unprompted for ordinary single-session tasks. Returns immediately. When replacing a task or dropping it, call orch_stop with its original childSessionId. Unacknowledged results are sent to the current turn when possible, otherwise queued in a batch. For a wake-up, pass its resultRef, deviceId and childSessionId together to read that exact result. Avoid polling.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"clientOperationId": map[string]any{"type": "string", "description": "Idempotency key for safe retries."},
-					"deviceId":          map[string]any{"type": "string", "description": "Optional explicitly paired target device ID (single-hop only)."},
-					"workspaceId":       map[string]any{"type": "string", "description": "Optional workspace ID on target device (defaults to parent workspace on same device)."},
+					"deviceId":          map[string]any{"type": "string", "description": "Only the current execution device is supported."},
+					"workspaceId":       map[string]any{"type": "string", "description": "Must match the parent workspace."},
 					"title":             map[string]any{"type": "string", "description": "Concise task title for this child session."},
 					"harnessId":         map[string]any{"type": "string", "description": "Target harness ID (e.g. codex, claude, antigravity)."},
 					"profileId":         map[string]any{"type": "string", "description": "Optional Agent Profile ID from orch_runtimes."},
@@ -76,14 +76,15 @@ func OrchestrationToolSpecs() []ToolSpec {
 		},
 		{
 			Name:        ToolOrchSend,
-			Description: "Send a follow-up or steer message to an existing delegated child session.",
+			Description: "Send to a delegated child. Use task only for independent work after completion to preserve earlier pending reports. Steer and queue replace the prior watch. delivery describes this message only: started, queued, steering (awaiting receipt), steered (accepted), rejected, or indeterminate (do not resend). Queued does not mean the running turn stopped. Acceptance does not prove the model read it. Wait for completion.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"clientOperationId": map[string]any{"type": "string"},
+					"taskId":            map[string]any{"type": "string", "description": "Expected current taskId. Prevents acting on a replacement."},
 					"childSessionId":    map[string]any{"type": "string"},
 					"deviceId":          map[string]any{"type": "string"},
-					"mode":              map[string]any{"type": "string", "enum": []string{"steer", "queue"}},
+					"mode":              map[string]any{"type": "string", "enum": []string{"steer", "queue", "task"}},
 					"text":              map[string]any{"type": "string"},
 				},
 				"required":             []string{"childSessionId", "text"},
@@ -92,12 +93,14 @@ func OrchestrationToolSpecs() []ToolSpec {
 		},
 		{
 			Name:        ToolOrchInspect,
-			Description: "Read a forwarded message with messageRef alone, or list delegated sessions without acknowledging results. With childSessionId, retrieving a final result acknowledges that version and removes it from any unsent wake. For a wake-up, pass its resultRef, deviceId and childSessionId together to read that exact result. If nextCursor is present, repeat the same query with cursor set to nextCursor and concatenate detail pages until no bytes remain. Avoid polling.",
+			Description: "Use childSessionId = child.sessionId, not the delegation id. For a local child, activity:true reads recent tool activity and queue counts without acknowledging results. Do not stop or replace a running child just because it has no answer yet or a follow-up queued. Read a forwarded message with messageRef alone, or list delegated sessions without acknowledging results. With childSessionId, reading the last page of a final result acknowledges that version and removes it from any unsent wake. For a wake-up, pass its resultRef, deviceId and childSessionId together to read that exact result. If nextCursor is present, repeat the same query with cursor set to nextCursor and concatenate detail pages until no bytes remain. Avoid polling.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"childSessionId": map[string]any{"type": "string"},
 					"deviceId":       map[string]any{"type": "string"},
+					"waitMs":         map[string]any{"type": "integer", "minimum": 0, "maximum": 30000, "description": "Wait for completion or a blocking request. Timeout leaves work running."},
+					"activity":       map[string]any{"type": "boolean", "description": "Local child progress only. Requires childSessionId."},
 					"messageRef":     map[string]any{"type": "string"},
 					"resultRef":      map[string]any{"type": "string"},
 					"maxBytes":       map[string]any{"type": "integer", "description": "UTF-8 byte limit per child detail page (default 8192, capped at 65536)."},
@@ -108,10 +111,11 @@ func OrchestrationToolSpecs() []ToolSpec {
 		},
 		{
 			Name:        ToolOrchStop,
-			Description: "Stop a specific delegated child session and withdraw its unsent completion notice. Use the original childSessionId for a replaced or unneeded task. Use cascade only to stop all active children.",
+			Description: "Request interruption and withdraw the selected task’s unsent notice. Only stopped confirms termination. Check cancelRequested and unconfirmed before proceeding. Use the original childSessionId for a replaced or unneeded task. Use cascade only to stop all active children.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"taskId":         map[string]any{"type": "string", "description": "Expected current taskId. Prevents acting on a replacement."},
 					"childSessionId": map[string]any{"type": "string"},
 					"deviceId":       map[string]any{"type": "string"},
 					"cascade":        map[string]any{"type": "boolean"},
@@ -201,10 +205,12 @@ func DispatchOrchestrationTool(ctx context.Context, ctrl domain.OrchestrationCon
 			return "", true, errors.New("invalid arguments for orch_send")
 		}
 		in.ParentSessionID = callerSessionID
-		if err := ctrl.Send(ctx, callerSessionID, in); err != nil {
+		res, err := ctrl.Send(ctx, callerSessionID, in)
+		if err != nil {
 			return "", true, err
 		}
-		return `{"ok":true}`, true, nil
+		b, err := json.Marshal(res)
+		return string(b), true, err
 	case ToolOrchInspect:
 		var q domain.OrchestrationInspectQuery
 		if len(rawArgs) > 0 && string(rawArgs) != "null" {

@@ -494,8 +494,16 @@ func (s *Store) reconcile(id string, revision int64, source domain.RecoveryHisto
 		return none, err
 	}
 	if session.Lineage.IsDelegated() {
+		if err = s.confirmDelegationStop(tx, id); err != nil {
+			return none, err
+		}
 		if err = s.reconcileDelegatedTurn(tx, id, found); err != nil {
 			return none, err
+		}
+		if session.Status == domain.ExecutionCompleted && source.State == domain.SourceIdle {
+			if err = s.refreshDelegationParent(tx, id); err != nil {
+				return none, err
+			}
 		}
 	}
 	return session, s.commit(tx)

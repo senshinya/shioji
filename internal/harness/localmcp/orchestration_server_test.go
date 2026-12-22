@@ -29,9 +29,9 @@ func (f *fakeOrchController) Delegate(_ context.Context, caller string, in domai
 	f.lastInput = in
 	return domain.OrchestrationDelegateResult{Child: domain.DelegatedChild{SessionID: "ses-child", ParentSessionID: caller, Title: in.Title}}, nil
 }
-func (f *fakeOrchController) Send(_ context.Context, caller string, _ domain.OrchestrationSendInput) error {
+func (f *fakeOrchController) Send(_ context.Context, caller string, in domain.OrchestrationSendInput) (domain.OrchestrationSendResult, error) {
 	f.lastCaller = caller
-	return nil
+	return domain.OrchestrationSendResult{OK: true, ChildSessionID: in.ChildSessionID, OperationID: "followup", Delivery: "queued", ReadStatus: "notSent"}, nil
 }
 func (f *fakeOrchController) Inspect(_ context.Context, caller string, q domain.OrchestrationInspectQuery) (domain.OrchestrationInspectResult, error) {
 	f.lastCaller = caller
@@ -86,6 +86,19 @@ func TestOrchestrationServerBindsCallerIdentityAndAuth(t *testing.T) {
 	}
 	if !IsOrchestrationTool("mcp__shioji_orch__orch_delegate") || IsOrchestrationTool("orch_detach") {
 		t.Fatal("IsOrchestrationTool classification mismatch")
+	}
+}
+
+func TestOrchestrationSendAndActivity(t *testing.T) {
+	ctrl := &fakeOrchController{}
+	raw, handled, err := DispatchOrchestrationTool(t.Context(), ctrl, "parent", ToolOrchSend, json.RawMessage(`{"childSessionId":"child","text":"continue"}`))
+	var receipt domain.OrchestrationSendResult
+	if err != nil || !handled || json.Unmarshal([]byte(raw), &receipt) != nil || !receipt.OK || receipt.Delivery != "queued" || receipt.ChildSessionID != "child" || receipt.OperationID != "followup" {
+		t.Fatal(raw, err)
+	}
+	_, _, err = DispatchOrchestrationTool(t.Context(), ctrl, "parent", ToolOrchInspect, json.RawMessage(`{"childSessionId":"child","activity":true}`))
+	if err != nil || !ctrl.lastInspect.Activity || ctrl.lastInspect.ParentSessionID != "parent" {
+		t.Fatal(ctrl, err)
 	}
 }
 

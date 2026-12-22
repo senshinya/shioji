@@ -64,7 +64,14 @@ func (c *Client) OrchestrationDelegate(ctx context.Context, in domain.Orchestrat
 }
 
 func (c *Client) OrchestrationSend(ctx context.Context, in domain.OrchestrationSendInput) error {
-	return c.Call(ctx, "orchestration.send", in, nil)
+	_, err := c.OrchestrationSendReceipt(ctx, in)
+	return err
+}
+
+func (c *Client) OrchestrationSendReceipt(ctx context.Context, in domain.OrchestrationSendInput) (domain.OrchestrationSendResult, error) {
+	var out domain.OrchestrationSendResult
+	err := c.Call(ctx, "orchestration.send", in, &out)
+	return out, err
 }
 
 func (c *Client) OrchestrationInspect(ctx context.Context, q domain.OrchestrationInspectQuery) (domain.OrchestrationInspectResult, error) {

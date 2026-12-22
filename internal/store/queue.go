@@ -35,6 +35,13 @@ func putQueue(tx *sql.Tx, q domain.QueueState) error {
 	return err
 }
 func inputDigest(v any) string { h := sha256.Sum256(blob(v)); return hex.EncodeToString(h[:]) }
+func queueDigest(in domain.Submission) string {
+	return inputDigest(struct {
+		Kind  string
+		Input domain.Submission
+	}{"queue", in})
+}
+
 func validInput(in domain.Submission) bool {
 	return in.OperationID != "" && len(in.OperationID) <= 256 && in.SessionID != "" && in.ValidateContent() == nil
 }
@@ -49,10 +56,7 @@ func (s *Store) EnqueueWithDelegation(in domain.Submission, child *domain.Delega
 	if !validInput(in) {
 		return none, errors.New("queue requires a session and bounded nonempty text")
 	}
-	digest := inputDigest(struct {
-		Kind  string
-		Input domain.Submission
-	}{"queue", in})
+	digest := queueDigest(in)
 	op, err := operation(s.db, in.OperationID)
 	if err == nil {
 		if op.Digest != digest {
@@ -66,6 +70,11 @@ func (s *Store) EnqueueWithDelegation(in domain.Submission, child *domain.Delega
 	session, err := load[domain.Session](s.db.QueryRow("SELECT body FROM sessions WHERE id=?", in.SessionID))
 	if err != nil {
 		return none, err
+	}
+	if child != nil {
+		if err = s.checkFollowupLocked(*child, in.Config.Permission); err != nil {
+			return none, err
+		}
 	}
 	if session.WorkspaceID != in.WorkspaceID || session.ContextChanged || session.Status == "unknown" {
 		return none, errors.New("session context unavailable")
@@ -144,7 +153,14 @@ func (s *Store) EnqueueWithDelegation(in domain.Submission, child *domain.Delega
 	// The queue command has its own receipt. Only the nested operation
 	// will later be associated with a runtime turn.
 	if child != nil {
-		if _, err := writeDelegatedChild(tx, *child, true, input.OperationID); err != nil {
+		// The new watch owns the next answer. Its queue position does not
+		// describe the turn still executing in this session.
+		if session.Status.Active() {
+			child.State, child.Phase = domain.DelegatedStateRunning, "执行中"
+		} else {
+			child.State, child.Phase = domain.DelegatedStateWaiting, "已排队等待继续执行"
+		}
+		if _, err := writeDelegatedChild(tx, *child, &domain.DelegationWatch{OperationID: input.OperationID, FollowupID: op.ID}); err != nil {
 			return none, err
 		}
 	}
@@ -160,6 +176,7 @@ func (s *Store) changeQueue(sid string, revision int64, change func(*domain.Queu
 	if q.Revision != revision {
 		return q, errors.New("queue changed; refresh before editing")
 	}
+	before := append([]domain.QueueItem(nil), q.Items...)
 	oldLen := len(q.Items)
 	if err = change(&q); err != nil {
 		return q, err
@@ -174,6 +191,9 @@ func (s *Store) changeQueue(sid string, revision int64, change func(*domain.Queu
 	}
 	defer tx.Rollback()
 	if err = putQueue(tx, q); err != nil {
+		return q, err
+	}
+	if err = s.restoreRemovedFollowup(tx, q, before); err != nil {
 		return q, err
 	}
 	if len(q.Items) < oldLen {
@@ -213,7 +233,13 @@ func (s *Store) editQueue(sid, id string, revision int64, text string, attachmen
 						input.GoalObjective = objective
 					}
 				}
+				if domain.IsOrchestrationWakeupQueueItem(q.Items[i]) {
+					return errors.New("内部汇报不能修改，请查看或撤回对应任务")
+				}
 				if input.Origin == domain.InputFollowup {
+					// A human edit is a new input. It must not satisfy the original
+					// parent's operation receipt or inherit its result listener.
+					input.OperationID = domain.NewID()
 					input.Origin = ""
 				}
 				input.Text = text
@@ -238,7 +264,10 @@ func (s *Store) RemoveQueue(sid, id string, revision int64) (domain.QueueState, 
 	return s.changeQueue(sid, revision, func(q *domain.QueueState) error {
 		for i := range q.Items {
 			if q.Items[i].ID == id {
-				if q.Items[i].State == "dispatching" {
+				if domain.IsOrchestrationWakeupQueueItem(q.Items[i]) {
+					return errors.New("内部汇报不能直接移除，请查看或撤回对应任务")
+				}
+				if q.Items[i].State.Reserved() {
 					return errors.New("queued delivery is in flight")
 				}
 				q.Items = append(q.Items[:i], q.Items[i+1:]...)

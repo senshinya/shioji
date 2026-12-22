@@ -65,7 +65,7 @@ func (r *delegationSteerRuntime) Readiness() domain.Readiness {
 }
 
 func (r *delegationSteerRuntime) Steer(ctx context.Context, s domain.Session, turn, op string, in harness.TurnInput) error {
-	if turn != "turn/parent" {
+	if turn != "turn/parent" && turn != "turn/child" {
 		return errors.New("wrong parent turn")
 	}
 	select {
@@ -211,5 +211,105 @@ func TestTeamSkillInstructsReplacementCancellation(t *testing.T) {
 	prompt, _ := s.expandTeamSkills("review", []domain.SkillReference{{ID: "shioji:team:committee"}}, nil)
 	if !strings.Contains(prompt, "orch_stop") || !strings.Contains(prompt, "childSessionId") {
 		t.Fatal("missing targeted cancellation guidance")
+	}
+}
+
+func TestChildFollowupDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		receipt  error
+		delivery string
+	}{
+		{"accepted", nil, "steered"},
+		{"late receipt", nil, "steering"},
+		{"declined", &harness.DeliveryError{Message: "turn ending"}, "queued"},
+		{"unknown", errors.New("lost connection"), "indeterminate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := delegationSteerHarness{orchHoldHarness: orchHoldHarness{memoryHarness{id: "hold", hold: true}}, sent: make(chan domain.Submission, 2), receipt: make(chan error, 1)}
+			s, w := memoryWorker(t, a)
+			parent, err := s.submit(domain.Submission{OperationID: "parent", WorkspaceID: w.ID, HarnessID: "hold", Text: "review", Config: domain.RunConfig{Model: "hold-model", Permission: "default"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			awaitReceipt(t, s, parent.ID)
+			ctrl := s.orchestrationController()
+			delegated, err := ctrl.Delegate(t.Context(), parent.SessionID, domain.OrchestrationDelegateInput{ClientOperationID: "child", Title: "reviewer", HarnessID: "hold", Isolation: domain.IsolationShared, Permission: "read-only", Prompt: "inspect"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			awaitReceipt(t, s, "child")
+			child := delegated.Child.SessionID
+			if tc.delivery != "steering" {
+				a.receipt <- tc.receipt
+			}
+			in := domain.OrchestrationSendInput{ChildSessionID: child, Mode: "steer", Text: "check again", ClientOperationID: "check"}
+			got, err := ctrl.Send(t.Context(), parent.SessionID, in)
+			if err != nil || !got.OK || got.Delivery != tc.delivery || got.OperationID != "check" {
+				t.Fatal(got, err)
+			}
+			replayed, err := ctrl.Send(t.Context(), parent.SessionID, in)
+			if err != nil || replayed != got {
+				t.Fatal("duplicate send", replayed, got, err)
+			}
+			conflict := in
+			conflict.Text = "other"
+			if _, err := ctrl.Send(t.Context(), parent.SessionID, conflict); err == nil {
+				t.Fatal("different payload accepted with the same key")
+			}
+			var sent domain.Submission
+			select {
+			case sent = <-a.sent:
+				if sent.SessionID != child || sent.Origin != domain.InputFollowup || sent.Text != in.Text {
+					t.Fatal(sent)
+				}
+			default:
+				t.Fatal("no live steer")
+			}
+			if tc.delivery == "steering" {
+				if err := s.onEvent(domain.Event{SessionID: child, Type: "turn", Turn: &domain.Turn{ID: "turn/child", Status: domain.ExecutionCompleted}}); err != nil {
+					t.Fatal(err)
+				}
+				a.receipt <- nil
+				awaitReceipt(t, s, sent.OperationID)
+				updated, err := ctrl.Inspect(t.Context(), parent.SessionID, domain.OrchestrationInspectQuery{ChildSessionID: child, Activity: true})
+				if err != nil || updated.Progress == nil || updated.Progress.Followup == nil || updated.Progress.Followup.Delivery != "steered" || len(updated.Children) != 1 || updated.Children[0].State != "completed" {
+					t.Fatal(updated, err)
+				}
+				return
+			}
+			q, err := s.store.Queue(child)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.delivery == "indeterminate" {
+				if !q.Paused || len(q.Items) != 1 || q.Items[0].State != domain.QueueItemUnknown {
+					t.Fatal(q)
+				}
+				return
+			}
+			if tc.delivery == "steered" && (got.TurnID != "turn/child" || got.ReadStatus != "unknown" || len(q.Items) != 0) {
+				t.Fatal(got, q)
+			}
+			if tc.delivery == "queued" && (got.TurnID != "" || got.ReadStatus != "notSent" || len(q.Items) != 1 || q.Paused || q.Items[0].Input.OperationID == sent.OperationID) {
+				t.Fatal(got, q)
+			}
+			finish := func(turn string) {
+				t.Helper()
+				if err := s.onEvent(domain.Event{SessionID: child, Type: "turn", Turn: &domain.Turn{ID: turn, Status: domain.ExecutionCompleted}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			finish("turn/child")
+			if tc.delivery == "queued" {
+				next := q.Items[0].Input.OperationID
+				awaitReceipt(t, s, next)
+				finish("turn/" + next)
+			}
+			c, err := s.store.DelegatedChildBySession("", child)
+			if err != nil || c.State != domain.DelegatedStateCompleted {
+				t.Fatal(c, err)
+			}
+		})
 	}
 }

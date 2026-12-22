@@ -11,7 +11,18 @@ import (
 // An interrupt ACK is only request acceptance. The captured turn and native
 // requests must settle within the same five-second cancellation budget.
 func (s *Server) interruptTurn(id, turn string, operation ...string) error {
+	return s.interruptCurrentTurn(id, turn, nil, operation...)
+}
+
+func (s *Server) interruptCurrentTurn(id, turn string, expected *domain.DelegatedChild, operation ...string) error {
 	s.dispatchMu.Lock()
+	if expected != nil {
+		current, err := s.store.DelegatedChildBySession(expected.DeviceID, id)
+		if err != nil || current.ID != expected.ID || current.TaskID != expected.TaskID || !current.CancelRequested || current.Detached {
+			s.dispatchMu.Unlock()
+			return errors.New("停止目标已结束或发生变化")
+		}
+	}
 	target := ""
 	if len(operation) > 0 && turn == "" {
 		target = operation[0]
@@ -51,7 +62,7 @@ func (s *Server) interruptTurn(id, turn string, operation ...string) error {
 				target = transition.startupInput
 			}
 		}
-		if target != "" {
+		if target != "" || expected != nil && turn == "" {
 			revoked, err := s.revokePreparedInputs(id, target)
 			if err != nil || len(revoked) != 0 {
 				s.dispatchMu.Unlock()

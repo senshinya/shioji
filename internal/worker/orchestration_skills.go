@@ -361,7 +361,7 @@ func (s *Server) expandTeamSkills(text string, refs []domain.SkillReference, wor
 	if len(playbooks) == 0 {
 		return text, passthrough
 	}
-	const replacementRule = "替换或不再需要某个委派时，先用原 childSessionId 调用 orch_stop 撤销该任务及待发通知。只停止被替代的任务，保留其他并行评审。"
+	const replacementRule = "等待子会话完成通知。续派排队或暂无正文时，原轮次可能仍在运行，不要据此停止或重派。有疑问时用 orch_inspect 指定 childSessionId 和 activity:true 核对本机活动。替换或不再需要某个委派时，先用原 childSessionId 调用 orch_stop 撤销该任务及待发通知。有 taskId 时一并传入。cancelRequested 仍需等待确认，只有 stopped 表示已停止。只停止被替代的任务，保留其他并行评审。"
 	prefix := replacementRule + "\n\n" + strings.Join(playbooks, "\n\n---\n\n")
 	if strings.TrimSpace(text) == "" {
 		return prefix, passthrough

@@ -68,6 +68,8 @@ func (l *SessionLineage) IsDelegated() bool {
 // session (local or single-hop remote). For remote children, this is a read-only
 // mirror; mutations and approvals always route directly to the target device.
 type DelegatedChild struct {
+	TaskID              string     `json:"taskId,omitempty"`
+	CancelRequested     bool       `json:"cancelRequested,omitempty"`
 	ID                  string     `json:"id"` // stable dispatch/link ID
 	ParentSessionID     string     `json:"parentSessionId"`
 	ParentTurnID        string     `json:"parentTurnId,omitempty"`
@@ -120,6 +122,10 @@ func (c DelegatedChild) Active() bool {
 // process. State follows execution, Delivery follows the result notification.
 // OperationID identifies the actual dispatch, including for queued submissions.
 type DelegationWatch struct {
+	RestorePrevious bool       `json:"restorePrevious,omitempty"`
+	PreviousID      string     `json:"previousId,omitempty"`
+	Independent     bool       `json:"independent,omitempty"`
+	FollowupID      string     `json:"followupId,omitempty"` // stable parent command, independent of dispatch attempts
 	Background      bool       `json:"background,omitempty"`
 	OperationID     string     `json:"operationId,omitempty"`
 	TurnID          string     `json:"turnId,omitempty"`
@@ -162,6 +168,7 @@ type DelegationGroup struct {
 
 // DelegationReportEntry captures one child's status inside a coalesced wake-up.
 type DelegationReportEntry struct {
+	TaskID         string `json:"taskId,omitempty"`
 	ParentTurnID   string `json:"parentTurnId,omitempty"`
 	ChildSessionID string `json:"childSessionId"`
 	DeviceID       string `json:"deviceId"`
@@ -367,6 +374,7 @@ type OrchestrationDelegateResult struct {
 }
 
 type OrchestrationSendInput struct {
+	TaskID            string `json:"taskId,omitempty"`
 	ClientOperationID string `json:"clientOperationId,omitempty"`
 	ParentSessionID   string `json:"parentSessionId,omitempty"`
 	ChildSessionID    string `json:"childSessionId"`
@@ -375,7 +383,43 @@ type OrchestrationSendInput struct {
 	Text              string `json:"text"`
 }
 
+// Delivery describes this message, never the execution state of the whole child.
+// A confirmed handoff does not prove that the model read the message.
+type OrchestrationSendResult struct {
+	TaskID         string `json:"taskId,omitempty"`
+	OK             bool   `json:"ok"`
+	OperationID    string `json:"operationId"`
+	ChildSessionID string `json:"childSessionId"`
+	Delivery       string `json:"delivery"` // started, queued, steering, steered, rejected, indeterminate
+	TurnID         string `json:"turnId,omitempty"`
+	ReadStatus     string `json:"readStatus"` // unknown or notSent
+}
+
+type DelegationProgress struct {
+	WorkState        string                   `json:"workState"`
+	PendingChildren  int                      `json:"pendingChildren"`
+	PendingQuestions int                      `json:"pendingQuestions"`
+	PendingApprovals int                      `json:"pendingApprovals"`
+	Followup         *OrchestrationSendResult `json:"followup,omitempty"`
+	TurnID           string                   `json:"turnId,omitempty"`
+	TurnStatus       ExecutionState           `json:"turnStatus,omitempty"`
+	LastActivityAt   *time.Time               `json:"lastActivityAt,omitempty"`
+	QueuedCount      int                      `json:"queuedCount"`
+	QueuePaused      bool                     `json:"queuePaused,omitempty"`
+	ToolCount        int                      `json:"toolCount"`
+	RunningTools     int                      `json:"runningTools"`
+	RecentTools      []DelegationToolActivity `json:"recentTools,omitempty"`
+}
+
+type DelegationToolActivity struct {
+	Name       string     `json:"name"`
+	Status     string     `json:"status"`
+	ObservedAt *time.Time `json:"observedAt,omitempty"`
+}
+
 type OrchestrationInspectQuery struct {
+	WaitMS          int    `json:"waitMs,omitempty"`
+	Activity        bool   `json:"activity,omitempty"`
 	MessageRef      string `json:"messageRef,omitempty"`
 	ResultRef       string `json:"resultRef,omitempty"`
 	ParentSessionID string `json:"parentSessionId,omitempty"`
@@ -386,13 +430,16 @@ type OrchestrationInspectQuery struct {
 }
 
 type OrchestrationInspectResult struct {
-	Children       []DelegatedChild `json:"children"`
-	Detail         string           `json:"detail,omitempty"`
-	RemainingBytes int              `json:"remainingBytes,omitempty"`
-	NextCursor     string           `json:"nextCursor,omitempty"`
+	WaitTimedOut   bool                `json:"waitTimedOut,omitempty"`
+	Progress       *DelegationProgress `json:"progress,omitempty"`
+	Children       []DelegatedChild    `json:"children"`
+	Detail         string              `json:"detail,omitempty"`
+	RemainingBytes int                 `json:"remainingBytes,omitempty"`
+	NextCursor     string              `json:"nextCursor,omitempty"`
 }
 
 type OrchestrationStopInput struct {
+	TaskID          string `json:"taskId,omitempty"`
 	ParentSessionID string `json:"parentSessionId,omitempty"`
 	ChildSessionID  string `json:"childSessionId,omitempty"` // empty with Cascade=true stops all children
 	DeviceID        string `json:"deviceId,omitempty"`
@@ -400,7 +447,9 @@ type OrchestrationStopInput struct {
 }
 
 type OrchestrationStopResult struct {
-	Stopped []string `json:"stopped"`
+	CancelRequested []string          `json:"cancelRequested,omitempty"`
+	Unconfirmed     map[string]string `json:"unconfirmed,omitempty"`
+	Stopped         []string          `json:"stopped"`
 }
 
 // OrchestrationReportInput lets a child proactively emit a structured progress
@@ -478,7 +527,7 @@ type OrchestrationController interface {
 	ListDevices(ctx context.Context, callerSessionID string) ([]OrchestrationDeviceSummary, error)
 	ListRuntimes(ctx context.Context, callerSessionID, deviceID string) ([]OrchestrationRuntimeSummary, error)
 	Delegate(ctx context.Context, callerSessionID string, in OrchestrationDelegateInput) (OrchestrationDelegateResult, error)
-	Send(ctx context.Context, callerSessionID string, in OrchestrationSendInput) error
+	Send(ctx context.Context, callerSessionID string, in OrchestrationSendInput) (OrchestrationSendResult, error)
 	Inspect(ctx context.Context, callerSessionID string, q OrchestrationInspectQuery) (OrchestrationInspectResult, error)
 	Stop(ctx context.Context, callerSessionID string, in OrchestrationStopInput) (OrchestrationStopResult, error)
 	Report(ctx context.Context, callerSessionID string, in OrchestrationReportInput) error

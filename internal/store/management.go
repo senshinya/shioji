@@ -105,6 +105,9 @@ func (s *Store) saveSessionMetadataLocked(session domain.Session, retirements ..
 func (s *Store) SetSessionArchived(id string, revision int64, archived bool, generation ...string) (domain.Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.setSessionArchivedLocked(id, revision, archived, generation...)
+}
+func (s *Store) setSessionArchivedLocked(id string, revision int64, archived bool, generation ...string) (domain.Session, error) {
 	session, err := load[domain.Session](s.db.QueryRow("SELECT body FROM sessions WHERE id=?", id))
 	if err != nil {
 		return session, err

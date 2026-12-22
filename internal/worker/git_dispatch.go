@@ -36,8 +36,8 @@ func (s *Server) isGitAncestorOutsideDispatch(ctx context.Context, checkout, anc
 
 // All keys are acquired together under dispatchMu. Never wait while retaining
 // one key: a worktree and its shared Git directory must not deadlock each other.
-func (s *Server) beginGitTransition(checkout, common string) (func(), error) {
-	keys := []string{checkout}
+func (s *Server) beginGitTransition(checkout, common string, others ...string) (func(), error) {
+	keys := append([]string{checkout}, others...)
 	if common != "" && common != checkout {
 		keys = append(keys, common)
 	}

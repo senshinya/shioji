@@ -520,7 +520,17 @@ func (s *Store) AcceptForHarness(in domain.Submission, harnessID string, launch 
 	return s.acceptLocked(in, 0, false, harnessID, false, nil, launch)
 }
 
+type DelegatedInput struct {
+	Child         domain.DelegatedChild
+	Independent   bool
+	Command       *domain.OrchestrationDelegateInput
+	ParentContext domain.LaunchContext
+}
+
 func (s *Store) AcceptDelegated(in domain.Submission, harnessID string, launch domain.LaunchContext, child domain.DelegatedChild) (domain.Operation, error) {
+	return s.AcceptDelegation(in, harnessID, launch, DelegatedInput{Child: child})
+}
+func (s *Store) AcceptDelegation(in domain.Submission, harnessID string, launch domain.LaunchContext, child DelegatedInput) (domain.Operation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.acceptLockedWithSwitch(in, 0, false, harnessID, false, nil, [2]string{}, &child, launch)
@@ -548,7 +558,7 @@ func (s *Store) acceptLocked(in domain.Submission, queueRevision int64, immediat
 	return s.acceptLockedWithSwitch(in, queueRevision, immediate, acceptedHarness, received, managedGoal, [2]string{}, nil, launch...)
 }
 
-func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64, immediate bool, acceptedHarness string, received bool, managedGoal *domain.Goal, switchNames [2]string, delegation *domain.DelegatedChild, launch ...domain.LaunchContext) (domain.Operation, error) {
+func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64, immediate bool, acceptedHarness string, received bool, managedGoal *domain.Goal, switchNames [2]string, delegation *DelegatedInput, launch ...domain.LaunchContext) (domain.Operation, error) {
 	var none domain.Operation
 	if in.ValidateContent() != nil || in.OperationID == "" {
 		return none, errors.New("submission requires an operation ID and 1–131072 bytes of text")
@@ -565,6 +575,23 @@ func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return none, err
+	}
+	// The store writer lock spans revalidation and publication. Git preparation
+	// may have released dispatchMu while another child consumed the last slot.
+	if delegation != nil && in.Origin == domain.InputFollowup {
+		if err = s.checkFollowupLocked(delegation.Child, in.Config.Permission); err != nil {
+			return none, err
+		}
+	}
+	if delegation != nil && delegation.Command != nil {
+		c := delegation.Child
+		adm, e := s.checkDelegationAdmissionLocked(c.ParentSessionID, c.DeviceID, c.WorkspaceID, c.Permission, c.Isolation, delegation.ParentContext.CWD, nil, "")
+		if e != nil {
+			return none, e
+		}
+		if adm.Parent.WorkspaceID != c.WorkspaceID || adm.Parent.ContextChanged || adm.Depth != c.Depth || adm.RootID != c.RootSessionID || !slices.Equal(adm.Parent.Context.AdditionalDirectories, delegation.ParentContext.AdditionalDirectories) || adm.Parent.Context.CWD != delegation.ParentContext.CWD {
+			return none, errors.New("父会话执行上下文已改变")
+		}
 	}
 	var queued, emptyQueue *domain.QueueState
 	if queueRevision > 0 {
@@ -857,11 +884,22 @@ func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64
 		}
 	}
 	if delegation != nil {
-		child := *delegation
+		child := delegation.Child
+
 		child.SessionID = session.ID
 		child.Branch, child.WorktreePath = session.Context.Branch, session.Context.CWD
-		if _, err := writeDelegatedChild(tx, child, true, op.ID); err != nil {
-			return none, err
+		watch := &domain.DelegationWatch{OperationID: op.ID, Independent: delegation.Independent}
+		if in.Origin == domain.InputFollowup {
+			watch.FollowupID = op.ID
+		}
+		saved, e := writeDelegatedChild(tx, child, watch)
+		if e != nil {
+			return none, e
+		}
+		if cmd := delegation.Command; cmd != nil && cmd.ClientOperationID != "" {
+			if _, e = tx.Exec("INSERT INTO orchestration_operations(id,parent_session_id,digest,body) VALUES(?,?,?,?)", cmd.ClientOperationID, child.ParentSessionID, delegationDigest(*cmd), blob(saved)); e != nil {
+				return none, e
+			}
 		}
 	}
 	return op, s.commit(tx)
@@ -1146,6 +1184,10 @@ func (s *Store) applyWithDelegation(sid string, e domain.Event, settled *domain.
 			return e, nil
 		}
 		normalizeDelegationHistory(e.Item)
+		if session.Lineage.IsDelegated() {
+			now := time.Now().UTC()
+			e.Item.ObservedAt = &now
+		}
 		e.Item.ActivityOrder = previous.ActivityOrder
 		if e.ActivityStart && !e.Item.Final && errors.Is(readErr, sql.ErrNoRows) {
 			if err = tx.QueryRow("SELECT COALESCE(MAX(sequence),0)+1 FROM journal").Scan(&e.Item.ActivityOrder); err != nil {
@@ -1175,6 +1217,10 @@ func (s *Store) applyWithDelegation(sid string, e domain.Event, settled *domain.
 			return e, nil
 		}
 		item.Text += e.Text
+		if session.Lineage.IsDelegated() {
+			now := time.Now().UTC()
+			item.ObservedAt = &now
+		}
 		if clipped := domain.ClipDisplayText(item.Text, 160<<10); clipped != item.Text {
 			item.Text, item.Truncated, item.Final = clipped, true, true
 		}
@@ -1258,9 +1304,24 @@ func (s *Store) applyWithDelegation(sid string, e domain.Event, settled *domain.
 	if err != nil {
 		return e, err
 	}
+	if session.Lineage.IsDelegated() && (e.Type == "request.open" || e.Type == "request.resolve") {
+		if err = s.refreshDelegationAttention(tx, sid); err != nil {
+			return e, err
+		}
+	}
 	if e.Type == "turn" && e.Turn != nil && session.Lineage.IsDelegated() {
 		if err = s.observeDelegation(tx, sid, "", e.Turn.ID, settled); err != nil {
 			return e, err
+		}
+	}
+	if session.Lineage.IsDelegated() && (e.Type == "turn" || e.Type == "work.upsert" || e.Type == "request.resolve" || e.Type == "session") {
+		if err = s.confirmDelegationStop(tx, sid); err != nil {
+			return e, err
+		}
+		if e.Type == "work.upsert" || e.Type == "request.resolve" {
+			if err = s.recheckDelegation(tx, sid, settled); err != nil {
+				return e, err
+			}
 		}
 	}
 	return e, s.commit(tx)

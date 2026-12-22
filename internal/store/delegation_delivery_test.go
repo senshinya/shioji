@@ -768,3 +768,23 @@ func TestInspectDetailPageRuneBoundaries(t *testing.T) {
 		t.Fatal("stale revision accepted")
 	}
 }
+
+func TestDelegationRecoveryRetiresUnconfirmedRemoteMirror(t *testing.T) {
+	s, p := reviewParent(t)
+	remote, err := s.StartDelegation(domain.DelegatedChild{ID: "mirror", SessionID: "remote-sid", ParentSessionID: p.ID, ParentTurnID: "turn", DeviceID: "peer", Remote: true, State: domain.DelegatedStateStarting})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewResult(t, s, p, "local", "turn", "local answer")
+	if err = s.Recover(); err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.DelegatedChildBySession(remote.DeviceID, remote.SessionID)
+	if err != nil || c.State != domain.DelegatedStateUnknown || c.LastConfirmedAt != nil {
+		t.Fatal(c, err)
+	}
+	q := reviewQueue(t, s, p, 1)
+	if got := wakeResults(t, s, q.Items[0].Input); got != "local answer" {
+		t.Fatal(got)
+	}
+}

@@ -103,6 +103,13 @@ func (s *Store) BeginInputHandoff(id string) error {
 	if op.State != domain.OperationAccepted {
 		return ErrInputHandoffRevoked
 	}
+	var stopping bool
+	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM delegated_children WHERE child_session_id=? AND json_extract(body,'$.cancelRequested')=1 AND coalesce(json_extract(body,'$.detached'),0)=0)`, op.SessionID).Scan(&stopping); err != nil {
+		return err
+	}
+	if stopping {
+		return ErrInputHandoffRevoked
+	}
 	if err = setOperation(tx, op, domain.OperationDispatched, ""); err != nil {
 		return err
 	}
@@ -153,6 +160,11 @@ func (s *Store) completeInput(id string, outcome domain.Delivery, message, turn 
 	if item.Kind == "queued" && state == domain.OperationConfirmed && turn != "" {
 		item.TurnID = turn
 		if err = putItem(tx, op.SessionID, &item); err != nil {
+			return err
+		}
+	}
+	if state == domain.OperationRejected && op.Kind == steerSubmissionKind && item.Kind == "queued" && item.InputOrigin == domain.InputFollowup {
+		if err = releaseFollowupSteer(tx, op); err != nil {
 			return err
 		}
 	}
@@ -209,10 +221,13 @@ func (s *Store) completeInput(id string, outcome domain.Delivery, message, turn 
 			return err
 		}
 	}
-	if state == domain.OperationConfirmed && op.Kind == ordinarySubmissionKind {
+	if state == domain.OperationConfirmed && (op.Kind == ordinarySubmissionKind || op.Kind == steerSubmissionKind && item.InputOrigin == domain.InputFollowup) {
 		if err := s.observeDelegation(tx, op.SessionID, op.ID, turn, settled); err != nil {
 			return err
 		}
+	}
+	if err = s.confirmDelegationStop(tx, op.SessionID); err != nil {
+		return err
 	}
 	return s.commit(tx)
 }
@@ -269,6 +284,11 @@ func (s *Store) RejectUnhandedInput(id, message string) error {
 			return err
 		}
 	}
+	if op.Kind == steerSubmissionKind && !domain.IsDelegationSteer(op) {
+		if err = releaseFollowupSteer(tx, op); err != nil {
+			return err
+		}
+	}
 	if err := s.rejectUnhandedInput(tx, op, message, domain.ExecutionFailed); err != nil {
 		return err
 	}
@@ -302,7 +322,10 @@ func (s *Store) rejectUnhandedInput(tx *sql.Tx, op domain.Operation, message str
 			return err
 		}
 	}
-	return saveInputStatus(tx, op.SessionID, op.ID, "", "failed")
+	if err = saveInputStatus(tx, op.SessionID, op.ID, "", "failed"); err != nil {
+		return err
+	}
+	return s.confirmDelegationStop(tx, op.SessionID)
 }
 
 // CancelPreparedInputs revokes only submissions which have not crossed the
