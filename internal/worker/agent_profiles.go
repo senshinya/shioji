@@ -333,6 +333,7 @@ func (s *Server) deleteSystemAgentProfileLocked(id string) (protocol.AgentSetupR
 
 func (s *Server) createAgentProfile(in domain.AgentProfile) (protocol.AgentSetupResult, error) {
 	in.Name = strings.TrimSpace(in.Name)
+	in.PluginID = ""
 	in.Disabled, in.Authorized, in.Executable = false, false, ""
 	s.dispatchMu.Lock()
 	if err := s.updateAdmission(); err != nil {
@@ -341,6 +342,7 @@ func (s *Server) createAgentProfile(in domain.AgentProfile) (protocol.AgentSetup
 	}
 	if existing, ok := s.agentProfile(in.ID); ok {
 		s.dispatchMu.Unlock()
+		existing.PluginID = ""
 		existing.Disabled, existing.Authorized, existing.Executable = false, false, ""
 		if existing != in {
 			return protocol.AgentSetupResult{}, errors.New("Profile 标识已被使用")
@@ -425,13 +427,15 @@ func (s *Server) saveProfileMetadata(in protocol.ProfileMetadataInput) (domain.A
 }
 
 // Publish a binding only after the adapter confirms the native authorization.
-func (s *Server) bindAgentProfile(id string) error {
+func (s *Server) bindAgentProfile(id string) error { return s.bindProfileSource(id, "") }
+func (s *Server) bindProfileSource(id, pluginID string) error {
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
 	profile, managed := s.agentProfile(id)
 	if !managed || profile.Authorized {
 		return nil
 	}
+	profile.PluginID = pluginID
 	profile.Authorized = true
 	if err := s.writeAgentProfile(profile); err != nil {
 		return err

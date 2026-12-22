@@ -16,6 +16,9 @@ import (
 func (s *Server) managePlugin(q domain.PluginRequest) (out domain.PluginResult, err error) {
 	switch q.Action {
 	case "list":
+		if q.Operation != "" {
+			out.Receipt = s.plugins.Receipt(q.Operation)
+		}
 	case "inspect":
 		p, e := plugins.Inspect(q.Source)
 		if e != nil {
@@ -45,18 +48,12 @@ func (s *Server) managePlugin(q domain.PluginRequest) (out domain.PluginResult, 
 		}
 		out.Panel = &panel
 	default:
-		for _, id := range q.Config.Workspaces {
-			w, e := s.store.Workspace(id)
-			if e != nil || w.Archived {
-				return out, errors.New("工作区已不可用，请重新选择")
+		if q.Action == "save" || q.Action == "install" || q.Action == "update" {
+			if err = s.resolvePluginScopes(&q); err != nil {
+				return out, err
 			}
 		}
-		for _, id := range q.Config.Profiles {
-			if s.adapter(id) == nil {
-				return out, errors.New("Profile 已不可用，请重新选择")
-			}
-		}
-		if _, err = s.plugins.Change(s.ctx, q); err != nil {
+		if err = s.changePlugin(q); err != nil {
 			return out, err
 		}
 	}
@@ -72,9 +69,10 @@ func (s *Server) pluginEvent(e domain.Event) {
 		return
 	}
 	list, _ := s.plugins.List()
-	in := plugins.Invocation{Kind: "event", Workspace: w.ID, ID: "turn." + string(e.Turn.Status), EventID: domain.NewID(), At: time.Now().UnixMilli()}
+	in := plugins.Invocation{Kind: "event", Workspace: w.ID, Directory: e.Session.Context.CWD, ID: "turn." + string(e.Turn.Status), EventID: domain.NewID(), At: time.Now().UnixMilli()}
 	for _, p := range list {
 		if p.Allows(w.ID) && slices.Contains(p.Config.Events, in.ID) {
+			in.Revision = p.Revision
 			go s.plugins.Run(s.ctx, p.ID, in)
 		}
 	}
@@ -89,7 +87,7 @@ func (s *Server) pluginTools(session domain.Session) []harness.PluginTool {
 	list, _ := s.plugins.List()
 	var tools []harness.PluginTool
 	for _, p := range list {
-		if !p.Allows(session.WorkspaceID) || !slices.Contains(p.Config.Profiles, session.HarnessID) {
+		if !p.Allows(session.WorkspaceID) || p.Config.Directories[session.WorkspaceID] != session.Context.CWD || !slices.Contains(p.Config.Profiles, session.HarnessID) {
 			continue
 		}
 		for _, a := range p.Tools {
@@ -110,4 +108,111 @@ func (s *Server) pluginTools(session domain.Session) []harness.PluginTool {
 		}
 	}
 	return tools
+}
+
+// Pin the directory shown at grant time. A workspace ID alone does not
+// authorize a later replacement of the primary checkout.
+func (s *Server) resolvePluginScopes(q *domain.PluginRequest) error {
+	var old domain.PluginConfig
+	list, err := s.plugins.List()
+	if err != nil {
+		return err
+	}
+	for _, p := range list {
+		if p.ID == q.ID {
+			old = p.Config
+			break
+		}
+	}
+	next := q.Config
+	next.Workspaces = nil
+	next.Profiles = nil
+	next.Directories = map[string]string{}
+	for _, id := range q.Config.Workspaces {
+		w, e := s.store.Workspace(id)
+		if e != nil || w.Archived || len(w.Folders) == 0 {
+			if slices.Contains(old.Workspaces, id) {
+				continue
+			}
+			return errors.New("工作区已不可用，请重新选择")
+		}
+		dir := q.Config.Directories[id]
+		if dir == "" || dir != w.Folders[0] && dir != old.Directories[id] {
+			return errors.New("工作区目录已变化，请重新授权")
+		}
+		next.Workspaces = append(next.Workspaces, id)
+		next.Directories[id] = dir
+	}
+	for _, id := range q.Config.Profiles {
+		if s.adapter(id) == nil {
+			if slices.Contains(old.Profiles, id) {
+				continue
+			}
+			return errors.New("Profile 已不可用，请重新选择")
+		}
+		next.Profiles = append(next.Profiles, id)
+	}
+	q.Config = next
+	return nil
+}
+
+func (s *Server) changePlugin(q domain.PluginRequest) error {
+	var release func()
+	if q.Action == "remove" || q.Action == "update" || q.Action == "disable" || q.Action == "save" && !q.Config.Enabled {
+		release = s.plugins.HoldProvider(q.ID)
+	}
+	_, err := s.plugins.Change(s.ctx, q)
+	if err != nil || release == nil {
+		if release != nil {
+			release()
+		}
+		return err
+	}
+	// Serialize the census with acceptance. New turns see the disabled
+	// provider in borrowCatalog, and saved queues require explicit resumption.
+	s.dispatchMu.Lock()
+	snap, err := s.store.Snapshot()
+	var active []string
+	if err == nil {
+		for _, session := range snap.Sessions {
+			profile, ok := s.agentProfile(session.HarnessID)
+			if !ok || profile.PluginID != q.ID || session.Archived {
+				continue
+			}
+			if session.Status.Active() {
+				active = append(active, session.ID)
+			}
+			queue, e := s.store.Queue(session.ID)
+			if e == nil && len(queue.Items) > 0 && !queue.Paused {
+				_, e = s.store.PauseQueue(session.ID, "供应商配置已变化，请确认后继续")
+			}
+			if e != nil && err == nil {
+				err = e
+			}
+		}
+	}
+	s.dispatchMu.Unlock()
+	if len(active) == 0 {
+		release()
+	} else {
+		go s.finishPluginTurns(active, release)
+	}
+	s.wakeCatalog()
+	return err
+}
+func (s *Server) finishPluginTurns(ids []string, release func()) {
+	defer release()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for len(ids) > 0 {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			ids = slices.DeleteFunc(ids, func(id string) bool {
+				session, err := s.store.SessionRecord(id)
+				return err != nil || !session.Status.Active()
+			})
+		}
+	}
 }

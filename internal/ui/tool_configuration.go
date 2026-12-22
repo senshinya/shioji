@@ -217,7 +217,7 @@ func toolServiceRefreshButtonDyn(label string, loading, disabled func() bool) n.
 	})
 }
 
-func (v *View) toolServiceList(t *n.Theme, u *toolServicesUI, disabled bool) {
+func (v *View) toolServiceList(t *n.Theme, u *toolServicesUI, disabled, pluginTools bool) {
 	isPending := func() bool {
 		v.signals().toolsRev.Get()
 		return u.saving || u.phase == toolServiceLoading || u.authorization != nil && u.authorization.Phase.Active()
@@ -259,6 +259,9 @@ func (v *View) toolServiceList(t *n.Theme, u *toolServicesUI, disabled bool) {
 		}, func(_ [2]uint64) {
 			busy := u.saving || u.phase == toolServiceLoading || u.saved || (u.authorization != nil && u.authorization.Phase.Active())
 			n.Column().Style(s.Width(s.Fill)).Children(func() {
+				if pluginTools {
+					v.pluginGrants(u.key, u.harness, true, disabled || busy)
+				}
 				for _, service := range u.catalog.Services {
 					service := service
 					row := n.Row().Key(service.ID).Style(

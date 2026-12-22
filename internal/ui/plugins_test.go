@@ -15,13 +15,13 @@ func TestPluginDevicePages(t *testing.T) {
 		m := deviceUIModel()
 		state := m.DeviceStates["air"]
 		state.WorkerMinor = protocol.PluginMinor
-		state.Snapshot.Workspaces = []domain.Workspace{{ID: "a", Name: "Shioji"}, {ID: "b", Name: "Playground"}}
+		state.Snapshot.Workspaces = []domain.Workspace{{ID: "a", Name: "Shioji", Folders: []string{"/Users/dev/shioji"}}, {ID: "b", Name: "Playground", Folders: []string{"/Users/dev/playground"}}}
 		v := New(m, app.NewController(""), "")
 		v.devices, v.deviceSelected, v.deviceTab = true, "air", "plugins"
 		st := v.pluginsFor("air")
 		st.loaded = true
 		st.requested = true
-		st.list = []domain.Plugin{{PluginManifest: domain.PluginManifest{ID: "summary", Name: "变更摘要", Version: "1.0.0", Commands: []domain.PluginAction{{ID: "summary", Name: "生成摘要"}}, Settings: []domain.PluginField{{PluginAction: domain.PluginAction{ID: "format", Name: "摘要格式"}, Type: "text"}}, Events: []string{"turn.completed"}}, Source: "/Users/dev/plugins/summary", Revision: 1, Config: domain.PluginConfig{Enabled: true, Workspaces: []string{"a"}}}}
+		st.list = []domain.Plugin{{PluginManifest: domain.PluginManifest{ID: "summary", Name: "变更摘要", Version: "1.0.0", Commands: []domain.PluginAction{{ID: "summary", Name: "生成摘要"}}, Settings: []domain.PluginField{{PluginAction: domain.PluginAction{ID: "format", Name: "摘要格式"}, Type: "text"}}, Events: []string{"turn.completed"}}, Source: "/Users/dev/plugins/summary", Revision: 1, Config: domain.PluginConfig{Enabled: true, Workspaces: []string{"a"}, Directories: map[string]string{"a": "/Users/dev/shioji"}}}}
 		ui := n.NewTester(v.View, float32(width), 720)
 		ui.SetDark(width == 860)
 		v.Sync()

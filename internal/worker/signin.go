@@ -173,6 +173,7 @@ func (s *Server) runSignIn(ctx context.Context, in protocol.SignInInput, entry *
 	defer s.wg.Done()
 	defer entry.cancel()
 	adapter, err := s.signInAdapter(in)
+	var pluginID string
 	var login harness.SignIn
 	var challenge domain.SignInChallenge
 	var ready domain.Readiness
@@ -185,6 +186,7 @@ func (s *Server) runSignIn(ctx context.Context, in protocol.SignInInput, entry *
 	}
 	if err == nil && in.API != nil && in.API.PluginID != "" {
 		api := *in.API
+		pluginID = api.PluginID
 		api.Endpoint, api.Credential, err = s.plugins.Provider(s.ctx, api.PluginID)
 		in.API = &api
 	}
@@ -256,7 +258,7 @@ func (s *Server) runSignIn(ctx context.Context, in protocol.SignInInput, entry *
 		if !confirmedAccount(ready.Account) {
 			err = errors.New("Agent 未确认此 Profile 的登录")
 		} else {
-			err = s.bindAgentProfile(in.HarnessID)
+			err = s.bindProfileSource(in.HarnessID, pluginID)
 		}
 	}
 	if err == nil && ctx.Err() == nil && s.signInUsesSavedConfiguration(in) {

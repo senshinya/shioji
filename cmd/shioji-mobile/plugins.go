@@ -210,7 +210,7 @@ func (a *mobileApp) mobilePluginPage(parent *mygo.Window, st *mobilePlugins, ite
 					mobileGroupHeading("工作区")
 					for _, ws := range a.model.Snapshot.Workspaces {
 						if !ws.Archived {
-							scope(ws.Name, ws.ID, &p.Config.Workspaces)
+							toggle(ws.Name, app.PluginWorkspaceGranted(p.Config, ws), func(on bool) { app.SetPluginWorkspace(&p.Config, ws, on) })
 						}
 					}
 				}
@@ -306,7 +306,7 @@ func (a *mobileApp) mobilePluginCommands(parent *mygo.Window, st *mobilePlugins,
 	ui.DynamicOn(st.rev.Get, func(uint64) {
 		session := a.sessionByID(sid)
 		for _, p := range st.list {
-			if !p.Allows(session.WorkspaceID) || session.Archived {
+			if !p.Allows(session.WorkspaceID) || p.Config.Directories[session.WorkspaceID] != session.Context.CWD || session.Archived {
 				continue
 			}
 			for _, c := range p.Commands {

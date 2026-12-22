@@ -35,26 +35,38 @@ func (v *View) pluginGrants(key, id string, tools, disabled bool) {
 				}
 				deviceHeading(label, nil)
 				first = false
+			} else {
+				pluginHairline()
 			}
-			scope := p.Config.Workspaces
+			var ws domain.Workspace
+			for _, w := range v.deviceState(key).Snapshot.Workspaces {
+				if w.ID == id {
+					ws = w
+					break
+				}
+			}
+			granted := app.PluginWorkspaceGranted(p.Config, ws)
 			if tools {
-				scope = p.Config.Profiles
+				granted = slices.Contains(p.Config.Profiles, id)
 			}
 			hint := app.PluginStatus(p)
 			if tools {
 				hint += " · " + app.PluginCapabilities(p)
 			}
-			pluginToggle(p.Name, hint, slices.Contains(scope, id), disabled || st.busy || p.Pending != "" || !v.deviceState(key).Connected, func(on bool) {
+			pluginToggle(p.Name, hint, granted, disabled || st.busy || p.Pending != "" || !v.deviceState(key).Connected, func(on bool) {
 				copy := app.PluginDraft(p)
-				dest := &copy.Config.Workspaces
 				if tools {
-					dest = &copy.Config.Profiles
+					app.SetPluginScope(&copy.Config.Profiles, id, on)
+				} else {
+					app.SetPluginWorkspace(&copy.Config, ws, on)
 				}
-				app.SetPluginScope(dest, id, on)
 				v.pluginCall(key, app.PluginChange(copy, "save"), nil)
 			})
 		}
-		if !first && st.err != "" {
+		if first && !tools && st.loaded {
+			deviceInfo("暂无可授权的插件", "")
+		}
+		if (!first || !tools) && st.err != "" {
 			configurationFieldError(st.err)
 		}
 	})
@@ -130,7 +142,7 @@ func (v *View) pluginCommands(menu *n.Menu, session domain.Session) {
 	}
 	st := v.ensurePlugins(key)
 	for _, p := range st.list {
-		if !p.Allows(session.WorkspaceID) {
+		if !p.Allows(session.WorkspaceID) || p.Config.Directories[session.WorkspaceID] != session.Context.CWD {
 			continue
 		}
 		for _, a := range p.Commands {
@@ -185,12 +197,18 @@ func (v *View) pluginPanel(t *n.Theme) {
 	n.DialogBase(open, func(backdrop, panel n.Element) {
 		backdrop.Style(s.Align(s.End), s.Padding(8), s.Background(s.RGBA(0, 0, 0, dialogBackdropOpacity)))
 		dialogSurface(panel, t).Style(s.Height(s.Fill), s.Width(func() s.Length { return s.Px(min(400, max(0, size.Get().Width-2*compactDialogWindowInset))) }), s.Padding(18, 20), s.Gap(12), popupMotionStyle()).Label("插件结果").Children(func() {
-			n.DynamicOn(v.signals().overlayRev.Get, func(uint64) {
+			n.Dynamic(func() {
+				v.signals().overlayRev.Get()
+				v.signals().devicesRev.Get()
 				x := v.pluginResult
 				if x == nil {
 					return
 				}
 				deviceHeading(x.title, func() { configurationAction("关闭").OnClick(func() { open.Set(false) }) })
+				if v.deviceState(x.key).ConnectionEpoch != x.epoch {
+					configurationFieldError("设备连接已变化，请重新执行")
+					return
+				}
 				if x.message != "" {
 					n.Text(x.message).Style(s.FontSize(13))
 					return

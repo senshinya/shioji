@@ -38,9 +38,27 @@ func (m *Manager) Provider(ctx context.Context, id string) (string, string, erro
 func (m *Manager) RestoreProviders(ctx context.Context) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.db.Port != 0 && len(m.db.Keys) > 0 {
+	if m.db.Port != 0 {
 		_ = m.listen(ctx)
 	}
+}
+func (m *Manager) ProviderError(id string) error {
+	if id == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fault != nil || !m.serving {
+		return errors.New("供应商连接不可用，请检查设备端口后重启执行服务")
+	}
+	p := m.db.Installed[id]
+	if !p.Provider || m.db.Keys[id] == "" {
+		return errors.New("供应商插件已移除，请重新绑定 Profile")
+	}
+	if !p.Config.Enabled {
+		return errors.New("供应商插件已停用")
+	}
+	return nil
 }
 func (m *Manager) listen(ctx context.Context) error {
 	if m.serving {
@@ -58,7 +76,7 @@ func (m *Manager) listen(ctx context.Context) error {
 	}
 	m.serving = true
 	srv := &http.Server{Handler: http.HandlerFunc(m.serve), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute, ReadTimeout: time.Minute}
-	go srv.Serve(l)
+	go func() { _ = srv.Serve(l); m.mu.Lock(); m.serving = false; m.mu.Unlock() }()
 	go func() { <-ctx.Done(); srv.Close() }()
 	return nil
 }

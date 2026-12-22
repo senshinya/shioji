@@ -176,6 +176,13 @@ func (s *Server) startCatalogOutsideDispatch(ctx context.Context, id string, sto
 	return s.startCatalog(ctx, id, stop, revision, refresh)
 }
 func (s *Server) borrowCatalog(id string) (harness.Runtime, func(), error) {
+	if s.plugins != nil {
+		if p, ok := s.agentProfile(id); ok {
+			if e := s.plugins.ProviderError(p.PluginID); e != nil {
+				return nil, nil, e
+			}
+		}
+	}
 	gate := s.catalogGate(id)
 	if gate == nil || !gate.TryRLock() {
 		return nil, nil, errCatalogRefreshing

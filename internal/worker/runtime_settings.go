@@ -75,6 +75,11 @@ func (s *Server) loadRuntimeSettings() error {
 func (s *Server) runtimeSettingError(id string) error {
 	s.runtimeMu.RLock()
 	defer s.runtimeMu.RUnlock()
+	if s.plugins != nil {
+		if err := s.plugins.ProviderError(s.agentProfiles[id].PluginID); err != nil {
+			return err
+		}
+	}
 	return s.runtimeSettingErrors[id]
 }
 func (s *Server) applyRuntimeOptions(id string, next harness.Adapter, options *domain.RuntimeOptions) (harness.Adapter, error) {

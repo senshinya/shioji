@@ -20,6 +20,7 @@ type PluginManifest struct {
 	Settings []PluginField  `json:"settings,omitempty"`
 }
 type PluginConfig struct {
+	Directories                  map[string]string `json:",omitempty"`
 	Enabled                      bool
 	Workspaces, Profiles, Events []string
 	Settings                     map[string]string
@@ -53,6 +54,7 @@ type PluginPanel struct {
 	Models      []Model
 }
 type PluginResult struct {
+	Receipt string
 	Plugins []Plugin
 	Preview *Plugin
 	Panel   *PluginPanel

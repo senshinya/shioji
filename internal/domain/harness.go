@@ -120,6 +120,7 @@ const (
 // ID is also its catalog and session routing key. The original installation
 // keeps using its existing harness ID and native configuration.
 type AgentProfile struct {
+ PluginID string `json:"pluginId,omitempty"`
 	ID           string           `json:"id"`
 	HarnessID    string           `json:"harnessId"`
 	Name         string           `json:"name"`

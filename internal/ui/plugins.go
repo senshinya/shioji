@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 
 type pluginDevice struct {
 	epoch, device           string
+	operation               string
 	list                    []domain.Plugin
 	loaded, busy, requested bool
 	err                     string
@@ -69,16 +71,24 @@ func (v *View) ensurePlugins(key string) *pluginDevice {
 	ds := v.deviceState(key)
 	if !st.requested && ds.Connected && ds.WorkerMinor >= protocol.PluginMinor && v.Controller != nil {
 		st.requested = true
-		v.pluginCall(key, domain.PluginRequest{Action: "list"}, nil)
+		v.pluginCall(key, domain.PluginRequest{Action: "list", Operation: st.operation}, nil)
 	}
 	return st
 }
 func (v *View) pluginCall(key string, q domain.PluginRequest, done func(domain.PluginResult, error)) {
 	st := v.pluginsFor(key)
 	if st.busy {
+		if done != nil {
+			done(domain.PluginResult{}, errors.New("插件操作进行中，请稍后重试"))
+		}
 		return
 	}
 	epoch := st.epoch
+	if q.Action == "list" {
+		q.Operation = st.operation
+	} else if q.Operation != "" {
+		st.operation = q.Operation
+	}
 	st.busy = true
 	st.err = ""
 	st.bump()
@@ -96,6 +106,16 @@ func (v *View) pluginCall(key string, q domain.PluginRequest, done func(domain.P
 		} else {
 			st.list = result.Plugins
 			st.loaded = true
+			if q.Operation != "" {
+				if result.Receipt == "pending" || result.Receipt == "unknown" {
+					st.err = "操作尚未确认，请重新载入以核对"
+				} else {
+					st.operation = ""
+					if result.Receipt == "failed" {
+						st.err = "上次插件操作未完成"
+					}
+				}
+			}
 		}
 		if done != nil {
 			done(result, err)
@@ -104,6 +124,9 @@ func (v *View) pluginCall(key string, q domain.PluginRequest, done func(domain.P
 	}}) {
 		st.busy = false
 		st.err = "设备忙，请重新载入"
+		if done != nil {
+			done(domain.PluginResult{}, errors.New(st.err))
+		}
 		st.bump()
 	}
 }
@@ -287,6 +310,9 @@ func (v *View) pluginInstall(key string, st *pluginDevice, disabled bool) {
 		})
 	})
 }
+func pluginHairline() {
+	n.Column().Style(s.Width(s.Fill), s.Height(.5), s.Background(s.Palette.Border))
+}
 func pluginToggle(title, hint string, on, disabled bool, set func(bool)) {
 	sig := n.NewSignal(on)
 	n.Watch(sig.Get, func(x, prev bool) {
@@ -304,7 +330,9 @@ func (v *View) pluginDetail(key string, ds *app.DeviceState, st *pluginDevice, d
 		return
 	}
 	pluginToggle("启用插件", app.PluginCapabilities(*p), p.Config.Enabled, disabled, func(on bool) { p.Config.Enabled = on })
+	pluginHairline()
 	deviceMeta("版本", p.Version)
+	pluginHairline()
 	deviceMeta("来源", p.Source)
 	group := func(label string) { deviceDivider(); deviceHeading(label, nil) }
 	scope := func(label, hint, id string, ids *[]string) {
@@ -315,8 +343,19 @@ func (v *View) pluginDetail(key string, ds *app.DeviceState, st *pluginDevice, d
 		count := 0
 		for _, w := range ds.Snapshot.Workspaces {
 			if !w.Archived {
+				if count > 0 {
+					pluginHairline()
+				}
 				count++
-				scope(w.Name, "", w.ID, &p.Config.Workspaces)
+				hint := ""
+				if len(w.Folders) > 0 {
+					hint = w.Folders[0]
+				}
+				granted := app.PluginWorkspaceGranted(p.Config, w)
+				if !granted && slices.Contains(p.Config.Workspaces, w.ID) {
+					hint = "主目录已变化，需重新授权 · " + hint
+				}
+				pluginToggle(w.Name, hint, granted, disabled, func(x bool) { app.SetPluginWorkspace(&p.Config, w, x) })
 			}
 		}
 		if count == 0 {
@@ -325,21 +364,32 @@ func (v *View) pluginDetail(key string, ds *app.DeviceState, st *pluginDevice, d
 	}
 	if len(p.Tools) > 0 {
 		group("工具授权")
+		count := 0
 		for _, h := range ds.Readiness.Harnesses {
 			if h.Capabilities.PluginTools && !h.IsCustomProfileProvider() {
+				if count > 0 {
+					pluginHairline()
+				}
+				count++
 				scope(h.Name, "下次启动运行环境时加载", h.ID, &p.Config.Profiles)
 			}
 		}
 	}
 	if len(p.Events) > 0 {
 		group("自动化")
-		for _, id := range p.Events {
+		for i, id := range p.Events {
+			if i > 0 {
+				pluginHairline()
+			}
 			scope(app.PluginEventName(id), "仅发送事件标识、状态和时间", id, &p.Config.Events)
 		}
 	}
 	if len(p.Settings) > 0 {
 		group("设置")
-		for _, f := range p.Settings {
+		for i, f := range p.Settings {
+			if i > 0 {
+				pluginHairline()
+			}
 			if f.Type == "bool" {
 				pluginToggle(f.Name, "", p.Config.Settings[f.ID] == "true", disabled, func(on bool) { p.Config.Settings[f.ID] = strconv.FormatBool(on) })
 				continue
@@ -383,6 +433,7 @@ func (v *View) pluginDetail(key string, ds *app.DeviceState, st *pluginDevice, d
 	deviceSettingRow("更新插件", "更新后需重新授权并启用。", "", func() {
 		configurationAction("选择目录…").Disabled(disabled).OnClick(func() { st.install(p.Source) })
 	})
+	pluginHairline()
 	deviceSettingRow("移除插件", fmt.Sprintf("%d 个工作区 · %d 个工具授权 · %d 项运行中", len(p.Config.Workspaces), len(p.Config.Profiles), p.Active), "", func() {
 		configurationAction("移除…").Disabled(disabled).OnClick(func() { st.clean.Set(false); st.show("remove") })
 	})
@@ -390,7 +441,10 @@ func (v *View) pluginDetail(key string, ds *app.DeviceState, st *pluginDevice, d
 	if len(p.History) == 0 {
 		deviceInfo("暂无记录", "")
 	}
-	for _, r := range p.History {
+	for i, r := range p.History {
+		if i > 0 {
+			pluginHairline()
+		}
 		result := "成功"
 		if r.Failed {
 			result = "失败"

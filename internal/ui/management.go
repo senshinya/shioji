@@ -664,6 +664,9 @@ func (v *View) workspaceSettingsView(t *n.Theme) {
 			}
 			n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Grow(1)).Children(func() {
 				tabs := []configurationTabItem{{ID: "", Label: "常规"}, {ID: "Worktree", Label: "Worktree"}, {ID: "Skills", Label: "Skills"}, {ID: "MCP", Label: "MCP"}, {ID: "Hooks", Label: "Hooks"}}
+				if v.deviceState(e.Connection).WorkerMinor >= protocol.PluginMinor && e.Workspace.ID != "" {
+					tabs = append(tabs, configurationTabItem{ID: "plugins", Label: "插件"})
+				}
 				tabSig := v.stringSignal("ws-editor-tab:"+e.Workspace.ID, &e.Tab)
 				configurationTabs(tabSig, tabs, configurationUnderline, false).Key("ws-settings-tabs")
 				n.Column().Style(style.AlignSelf(style.Stretch), style.MarginEnd(-workspaceDirectoryScrollInset), style.Height(style.Fill), style.Grow(1), style.Padding(12, 0, 0, 0)).Children(func() {
@@ -681,6 +684,8 @@ func (v *View) workspaceSettingsView(t *n.Theme) {
 						}
 						n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, workspaceDirectoryScrollInset, 0, 0)).Children(func() {
 							switch tab {
+							case "plugins":
+								n.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { n.Column().Style(style.Width(style.Fill)).Children(func() { v.workspacePlugins(e.Workspace) }) })
 							case "Skills":
 								v.workspaceSkills(t, e)
 							case "Hooks":
@@ -720,7 +725,6 @@ func (v *View) workspaceSettingsForm(t *n.Theme) {
 					nameField := configurationTextField(nameSig)
 					nameField.Key("ws-name").Style(style.Height(32), style.FontSize(13)).Label("工作区名称").Disabled(busyFn)
 				})
-				v.workspacePlugins(e.Workspace)
 				n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 					n.Text("目录").Style(style.FontSize(13))
 					n.For(func() []string {

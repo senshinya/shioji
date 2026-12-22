@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,21 +27,23 @@ type state struct {
 	Revision  int64
 }
 type Manager struct {
-	serving bool
-	root    string
-	env     []string
-	mu      sync.Mutex
-	db      state
-	fault   error
-	active  map[string]int
-	slots   chan struct{}
+	serving   bool
+	draining  map[string]int
+	preparing map[string]string
+	root      string
+	env       []string
+	mu        sync.Mutex
+	db        state
+	fault     error
+	active    map[string]int
+	slots     chan struct{}
 }
 
 func New(root string, env []string) *Manager {
 	if env == nil {
 		env = os.Environ()
 	}
-	m := &Manager{root: root, env: env, active: map[string]int{}, slots: make(chan struct{}, 8)}
+	m := &Manager{draining: map[string]int{}, preparing: map[string]string{}, root: root, env: env, active: map[string]int{}, slots: make(chan struct{}, 8)}
 	m.db = state{Keys: map[string]string{}, Installed: map[string]domain.Plugin{}, Pending: map[string]domain.Plugin{}, Receipts: map[string]string{}}
 	b, err := os.ReadFile(filepath.Join(root, "catalog.json"))
 	if err == nil {
@@ -90,13 +93,15 @@ func (m *Manager) List() ([]domain.Plugin, error) {
 	}
 	out := make([]domain.Plugin, 0, len(m.db.Installed))
 	for _, p := range m.db.Installed {
-		p.Active = m.active[p.ID]
+		p.Active = m.active[p.ID] + m.draining[p.ID]
 		out = append(out, p)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
-func (m *Manager) data(id string) string      { return filepath.Join(m.root, "data", id) }
+func (m *Manager) data(id string) string {
+	return filepath.Join(m.root, "data", fmt.Sprintf("%x", []byte(id)))
+}
 func (m *Manager) dir(p domain.Plugin) string { return filepath.Join(m.root, "packages", p.Digest) }
 func (m *Manager) prepare(ctx context.Context, r domain.PluginRequest) (domain.Plugin, error) {
 	var empty domain.Plugin
@@ -131,13 +136,18 @@ func (m *Manager) prepare(ctx context.Context, r domain.PluginRequest) (domain.P
 			return empty, err
 		}
 	}
-	if err = m.invoke(ctx, tmp, p, Invocation{Kind: "check"}, nil, nil); err != nil {
-		return empty, err
-	}
+	fresh := true
 	if err = os.Rename(tmp, dest); err != nil {
+		fresh = false
 		if present, e := Inspect(dest); e != nil || present.Digest != p.Digest {
 			return empty, err
 		}
+	}
+	if err = m.invoke(ctx, dest, p, Invocation{Kind: "check"}, nil, nil); err != nil {
+		if fresh {
+			_ = os.RemoveAll(dest)
+		}
+		return empty, err
 	}
 	p.Config = r.Config
 	p.Config.Enabled = false
@@ -157,7 +167,7 @@ func (m *Manager) Change(ctx context.Context, r domain.PluginRequest) (domain.Pl
 		if m.fault != nil {
 			return empty, true, m.fault
 		}
-		if saved, ok := m.db.Receipts[r.Operation]; ok {
+		if saved, ok := m.db.Receipts[r.Operation]; ok && m.preparing[r.ID] != r.Operation {
 			if saved != fingerprint {
 				return empty, true, errors.New("操作标识重复")
 			}
@@ -172,9 +182,33 @@ func (m *Manager) Change(ctx context.Context, r domain.PluginRequest) (domain.Pl
 	if done {
 		return p, err
 	}
+	if m.preparing[r.ID] != "" {
+		return empty, errors.New("正在验证此插件，请稍后查询")
+	}
 	next := p
 	switch r.Action {
 	case "install", "update":
+		if !r.Trust {
+			return empty, errors.New("请先确认信任此插件")
+		}
+		// Reserve before importing trusted code. A lost response is resolved by
+		// querying this operation instead of running plugin initialization twice.
+		started := m.db.copy()
+		started.Receipts[r.Operation] = "pending:" + fingerprint
+		if err = m.commit(started); err != nil {
+			return empty, err
+		}
+		m.preparing[r.ID] = r.Operation
+		defer func() {
+			delete(m.preparing, r.ID)
+			if m.db.Receipts[r.Operation] == "pending:"+fingerprint {
+				failed := m.db.copy()
+				failed.Receipts[r.Operation] = "failed:" + fingerprint
+				if e := m.commit(failed); e != nil {
+					m.fault = e
+				}
+			}
+		}()
 		m.mu.Unlock()
 		next, err = m.prepare(ctx, r)
 		m.mu.Lock()
@@ -222,7 +256,7 @@ func (m *Manager) Change(ctx context.Context, r domain.PluginRequest) (domain.Pl
 }
 func (m *Manager) settle(id string) {
 	next, ok := m.db.Pending[id]
-	if !ok || m.active[id] > 0 {
+	if !ok || m.active[id] > 0 || m.draining[id] > 0 {
 		return
 	}
 	db := m.db.copy()
@@ -260,7 +294,7 @@ func permitted(p domain.Plugin, in Invocation) bool {
 	if in.Kind == "models" || in.Kind == "responses" {
 		return p.Provider
 	}
-	if !p.Allows(in.Workspace) {
+	if !p.Allows(in.Workspace) || p.Config.Directories != nil && (in.Directory == "" || p.Config.Directories[in.Workspace] != in.Directory) {
 		return false
 	}
 	matches := func(a domain.PluginAction) bool { return in.ID == a.ID }
@@ -278,6 +312,9 @@ func (m *Manager) begin(id string, in Invocation) (domain.Plugin, func(bool), er
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p := m.db.Installed[id]
+	if in.Kind == "responses" && m.draining[id] > 0 && p.Provider {
+		p.Config.Enabled = true
+	}
 	if m.fault != nil || !permitted(p, in) {
 		return p, nil, errors.New("插件未启用或未授权此操作")
 	}
@@ -304,4 +341,43 @@ func (m *Manager) begin(id string, in Invocation) (domain.Plugin, func(bool), er
 		}
 		m.settle(id)
 	}, nil
+}
+
+func (m *Manager) Receipt(operation string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	value := m.db.Receipts[operation]
+	switch {
+	case value == "":
+		return "unknown"
+	case strings.HasPrefix(value, "failed:"):
+		return "failed"
+	case strings.HasPrefix(value, "pending:"):
+		for _, op := range m.preparing {
+			if op == operation {
+				return "pending"
+			}
+		}
+		return "unknown"
+	default:
+		return "committed"
+	}
+}
+
+// HoldProvider keeps the current version available between HTTP calls in
+// already accepted turns. New submissions must still pass ProviderError.
+func (m *Manager) HoldProvider(id string) func() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.db.Installed[id]
+	if !p.Provider || !p.Config.Enabled {
+		return nil
+	}
+	m.draining[id]++
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.draining[id]--
+		m.settle(id)
+	}
 }

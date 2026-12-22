@@ -293,6 +293,13 @@ func (s *Server) runtimeProfiles(sessions []string, allAdapters bool) domain.Rea
 			info.Installation = &installation
 			applyProfileBinding(&info)
 		}
+		if s.plugins != nil && info.Profile != nil {
+			if failure := s.plugins.ProviderError(info.Profile.PluginID); failure != nil {
+				info.State = domain.RuntimeUnavailable
+				info.Error = failure.Error()
+				info.Models = nil
+			}
+		}
 		all = append(all, info)
 	}
 	result := domain.Readiness{HarnessID: s.config.DefaultHarnessID, Harnesses: all}

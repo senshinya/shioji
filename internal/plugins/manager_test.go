@@ -8,6 +8,7 @@ import (
 	"shioji/internal/domain"
 	"strings"
 	"testing"
+	"time"
 )
 
 func put(t *testing.T, path, body string) {
@@ -33,6 +34,12 @@ func install(t *testing.T, m *Manager, path string) domain.Plugin {
 		t.Fatal(err)
 	}
 	return got
+}
+func TestPluginDataIsolation(t *testing.T) {
+	m := New(t.TempDir(), nil)
+	if strings.EqualFold(m.data("Demo"), m.data("demo")) {
+		t.Fatal("conflicting paths on macOS")
+	}
 }
 func TestLifecycle(t *testing.T) {
 	root, dir := t.TempDir(), fixture(t)
@@ -127,6 +134,14 @@ func TestProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	conflict := New(m.root, nil)
+	conflict.RestoreProviders(t.Context())
+	if conflict.ProviderError(p.ID) == nil {
+		t.Fatal("port conflict did not block the profile")
+	}
+	if m.ProviderError(p.ID) != nil {
+		t.Fatal("live provider unavailable")
+	}
 	for _, auth := range []bool{false, true} {
 		req, _ := http.NewRequest("GET", endpoint+"/models", nil)
 		if auth {
@@ -141,6 +156,12 @@ func TestProvider(t *testing.T) {
 			t.Fatal(res.StatusCode)
 		}
 	}
+	release := m.HoldProvider(p.ID)
+	list, _ := m.List()
+	pending, err := m.Change(t.Context(), domain.PluginRequest{ID: p.ID, Action: "remove", Revision: list[0].Revision, Operation: "remove"})
+	if err != nil || pending.Pending != "remove" || m.ProviderError(p.ID) == nil {
+		t.Fatal("did not close admission", err)
+	}
 	var out strings.Builder
 	err = m.Stream(t.Context(), p.ID, []byte(`{"model":"m"}`), func(status int, typ string) {
 		if status != 200 || typ != "text/event-stream" {
@@ -149,6 +170,10 @@ func TestProvider(t *testing.T) {
 	}, &out)
 	if err != nil || !strings.Contains(out.String(), "data: m") {
 		t.Fatal(out.String(), err)
+	}
+	release()
+	if err = m.Stream(t.Context(), p.ID, nil, func(int, string) {}, &out); err == nil {
+		t.Fatal("removed provider still serving")
 	}
 }
 func TestUpdateAndDrain(t *testing.T) {
@@ -210,5 +235,37 @@ func TestPluginExample(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(m.data(p.ID), "last-event.json")); err != nil || !strings.Contains(string(b), "event") {
 		t.Fatal(string(b), err)
+	}
+}
+
+func TestPluginInstallReceipt(t *testing.T) {
+	dir := fixture(t)
+	m := New(t.TempDir(), nil)
+	marker := filepath.Join(t.TempDir(), "count")
+	put(t, filepath.Join(dir, "main.mjs"), "import fs from 'node:fs'; fs.appendFileSync('"+marker+"','x');await new Promise(r=>setTimeout(r,250));export default {commands:{run(){return {}}},event(){}}")
+	p, e := Inspect(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	q := domain.PluginRequest{Action: "install", ID: p.ID, Source: dir, Digest: p.Digest, Operation: "sample", Trust: true}
+	done := make(chan error, 1)
+	go func() { _, err := m.Change(t.Context(), q); done <- err }()
+	for i := 0; i < 200 && m.Receipt(q.Operation) == "unknown"; i++ {
+		time.Sleep(time.Millisecond)
+	}
+	if m.Receipt(q.Operation) != "pending" {
+		t.Fatal("missing reservation")
+	}
+	if _, err := m.Change(t.Context(), q); err == nil {
+		t.Fatal("accepted duplicate pending installation")
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if b, e := os.ReadFile(marker); e != nil || string(b) != "x" {
+		t.Fatal("duplicate entry")
+	}
+	if New(m.root, nil).Receipt(q.Operation) != "committed" {
+		t.Fatal("lost receipt")
 	}
 }

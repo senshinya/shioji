@@ -298,7 +298,8 @@ func executeJob(ctx context.Context, client *protocol.Client, job Job) (json.Raw
 	}
 	if client.Minor < protocol.PluginMinor {
 		in, _ := job.Input.(protocol.SignInInput)
-		if job.Method == "plugins.manage" || (in.API != nil && in.API.PluginID != "") {
+		models, _ := job.Input.(protocol.ProfileModelInput)
+		if job.Method == "plugins.manage" || models.API.PluginID != "" || (in.API != nil && in.API.PluginID != "") {
 			return nil, &protocol.RemoteError{Code: "notSent", Message: "更新设备执行服务后才能使用插件"}
 		}
 	}
