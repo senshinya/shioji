@@ -51,6 +51,7 @@ type runtime struct {
 	node, sdk             string
 	env                   []string
 	title                 bool
+	titleModels           apiTitleModels
 	mu                    sync.Mutex
 	writeMu               sync.Mutex
 	process               *exec.Cmd
@@ -1652,7 +1653,7 @@ func (r *runtime) processFrame(in frame) error {
 			}
 			if failure != "" || in.APIErrorStatus > 0 {
 				code := failure
-				if in.APIErrorStatus > 0 {
+				if in.APIErrorStatus > 0 && !r.title {
 					code = fmt.Sprintf("%d", in.APIErrorStatus)
 				}
 				class := claudeFailureClass(failure)

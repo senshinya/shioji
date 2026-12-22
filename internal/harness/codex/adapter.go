@@ -7,6 +7,7 @@ import (
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 	"shioji/internal/harness/managedagent"
+	"shioji/internal/harness/modelapi"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ type Adapter struct {
 	apiPreset              *apiPreset
 	responses              bool
 	modelProbe             bool
+	titleCatalog           *domain.Readiness
 	managedState           string
 }
 
@@ -135,7 +137,7 @@ func (a Adapter) startNative(ctx context.Context, opts harness.StartOptions) (*a
 			return nil, errors.Join(err, opts.Scope.Stop(ctx))
 		}
 	}
-	r, err := Start(ctx, Options{modelProbe: a.modelProbe, launchEnv: env, apiPreset: a.apiPreset, effortHome: a.effortHome(), Executable: a.Executable, Home: a.Home, Environment: a.runtimeOptions.Environment, Arguments: a.launchArguments(), Instructions: a.runtimeOptions.Instructions, Scope: opts.Scope, Executor: executor, PluginTools: opts.PluginTools, HistoryReader: opts.HistoryReader, Orchestration: opts.Orchestration, CallerSessionID: opts.CallerSessionID, OnStart: opts.OnStart, OnEvent: opts.OnEvent, OnMessage: opts.OnMessage, ImportResource: opts.ImportResource})
+	r, err := Start(ctx, Options{titleCatalog: a.titleCatalog, modelProbe: a.modelProbe, launchEnv: env, apiPreset: a.apiPreset, effortHome: a.effortHome(), Executable: a.Executable, Home: a.Home, Environment: a.runtimeOptions.Environment, Arguments: a.launchArguments(), Instructions: a.runtimeOptions.Instructions, Scope: opts.Scope, Executor: executor, PluginTools: opts.PluginTools, HistoryReader: opts.HistoryReader, Orchestration: opts.Orchestration, CallerSessionID: opts.CallerSessionID, OnStart: opts.OnStart, OnEvent: opts.OnEvent, OnMessage: opts.OnMessage, ImportResource: opts.ImportResource})
 	if err != nil {
 		if executor != nil {
 			executor.Close(ctx)
@@ -181,6 +183,7 @@ func (a Adapter) CatalogVersion() (string, error) {
 func (r *adapterRuntime) CatalogVersion() (string, error) { return r.version, nil }
 
 type adapterRuntime struct {
+	titles  modelapi.TitleSelector
 	version string
 	*Runtime
 	executor     *Executor

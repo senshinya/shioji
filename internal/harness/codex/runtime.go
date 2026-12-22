@@ -24,6 +24,7 @@ import (
 )
 
 type Options struct {
+	titleCatalog     *domain.Readiness
 	PluginTools      []harness.PluginTool
 	modelProbe       bool
 	launchEnv        []string
@@ -202,7 +203,7 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 		}
 		stdoutReader := ownedOut
 		r.cmd, r.stdin = cmd, stdin
-		return initializeRuntime(ctx, r, stdoutReader)
+		return initializeRuntime(ctx, r, stdoutReader, opts.titleCatalog)
 	}
 	if err = cmd.Start(); err != nil {
 		return nil, err
@@ -216,9 +217,9 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 		}
 	}
 	r.cmd, r.stdin = cmd, stdin
-	return initializeRuntime(ctx, r, stdout)
+	return initializeRuntime(ctx, r, stdout, opts.titleCatalog)
 }
-func initializeRuntime(ctx context.Context, r *Runtime, stdout io.Reader) (*Runtime, error) {
+func initializeRuntime(ctx context.Context, r *Runtime, stdout io.Reader, titleCatalog *domain.Readiness) (*Runtime, error) {
 	go r.read(stdout)
 	var init json.RawMessage
 	err := r.call(ctx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "shioji", "version": "0.1.0"}, "capabilities": map[string]bool{"experimentalApi": true}}, &init)
@@ -230,7 +231,19 @@ func initializeRuntime(ctx context.Context, r *Runtime, stdout io.Reader) (*Runt
 			err = r.call(ctx, "environment/add", map[string]any{"environmentId": r.executionEnvironmentID(), "execServerUrl": r.executor.URL(), "authBearerToken": r.executor.Token()}, &init)
 		}
 	}
-	if err == nil && r.loginEvents == nil {
+	if err == nil && titleCatalog != nil {
+		// The isolated API title probe needs fresh authentication and config,
+		// but must not rediscover every model for each new conversation.
+		err = r.checkAuthentication(ctx)
+		if err == nil {
+			old, now := titleCatalog.Account, r.account
+			if now == nil || now.Mode != "api" || now.Endpoint != old.Endpoint || now.Profile != old.Profile || now.Label != old.Label || now.Model != old.Model {
+				err = errors.New("标题模型所属的 API 配置已变化，请重新检测")
+			} else {
+				r.ready = *titleCatalog
+			}
+		}
+	} else if err == nil && r.loginEvents == nil {
 		err = r.catalog(ctx)
 	}
 	if err != nil {

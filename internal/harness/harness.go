@@ -136,8 +136,9 @@ type TitleGenerator interface {
 	GenerateTitle(context.Context, TitleInput) (string, error)
 }
 type TitleInput struct {
-	Prompt string
-	Scope  *managedexec.Scope
+	SessionModel string
+	Prompt       string
+	Scope        *managedexec.Scope
 }
 
 // SideChatRunner is an optional, ephemeral read-only auxiliary query capability

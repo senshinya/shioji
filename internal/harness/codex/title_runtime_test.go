@@ -14,6 +14,8 @@ import (
 	"shioji/internal/managedexec"
 	"shioji/internal/testutil"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -133,5 +135,100 @@ func TestAdapterRetainsUpgradeableAliasForFutureTitleTasks(t *testing.T) {
 	}
 	if _, err = exec.LookPath(r.titleAdapter.Executable); err != nil {
 		t.Fatal("upgraded executable unavailable", err)
+	}
+}
+
+func TestCodexAPITitleUsesCatalogAndHandlesExplicitRejection(t *testing.T) {
+	if _, err := exec.LookPath("codex"); err != nil {
+		t.Skip("requires Codex")
+	}
+	var lists atomic.Int32
+	var calls []string
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
+			lists.Add(1)
+			fmt.Fprint(w, `{"data":[{"id":"gpt-main"},{"id":"claude-opus"},{"id":"claude-haiku"},{"id":"gpt-5-nano"}]}`)
+			return
+		}
+		var body struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		mu.Lock()
+		calls = append(calls, body.Model)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		if body.Model == "claude-haiku" {
+			fmt.Fprint(w, `event: response.failed
+data: {"type":"response.failed","response":{"id":"test","status":"failed","error":{"code":"model_not_found","message":"The model 'claude-haiku' does not exist or you do not have access to it."}}}
+
+`)
+			return
+		}
+		fmt.Fprint(w, `event: response.created
+data: {"type":"response.created","response":{"id":"response"}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","item":{"type":"message","id":"title","role":"assistant","content":[{"type":"output_text","text":"{\"title\":\"成功\"}"}]}}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"response","usage":{"input_tokens":20,"output_tokens":5,"total_tokens":25}}}
+
+`)
+	}))
+	defer server.Close()
+	home := t.TempDir()
+	config := fmt.Sprintf(`model="gpt-main"
+model_provider="fixture"
+[model_providers.fixture]
+name="Fixture"
+base_url="%s/v1"
+wire_api="responses"
+requires_openai_auth=false
+supports_websockets=false
+request_max_retries=0
+stream_max_retries=0
+[features]
+plugins=false
+`, server.URL)
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	rt, err := (Adapter{Home: home}).Start(ctx, harness.StartOptions{CatalogOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close(context.Background())
+	catalog := rt.(*catalogRuntime)
+	initial := lists.Load()
+	manager, err := managedexec.New(t.TempDir(), os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		scope, err := manager.Begin(fmt.Sprintf("title-%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer scope.Stop(context.Background())
+		if err = scope.Bind("worker", os.Getpid()); err != nil {
+			t.Fatal(err)
+		}
+		if i == 2 {
+			catalog.adapter.runtimeOptions.TitleModel = "gpt-main"
+		}
+		title, err := catalog.GenerateTitle(ctx, harness.TitleInput{Scope: scope, Prompt: "测试", SessionModel: "claude-opus"})
+		if err != nil || title != "成功" {
+			t.Fatalf("attempt %d title %q, err %v", i, title, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if initial == 0 || initial != lists.Load() || strings.Join(calls, ",") != "claude-haiku,gpt-5-nano,gpt-5-nano,gpt-main" {
+		t.Fatalf("model lists %d → %d, attempts %v", initial, lists.Load(), calls)
 	}
 }

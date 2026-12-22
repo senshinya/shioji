@@ -196,7 +196,7 @@ func (s *Server) generateTitleWithError(manager *managedexec.Manager, job store.
 	if err = scope.Bind("worker", os.Getpid()); err != nil {
 		return "", "无法绑定标题生成执行范围"
 	}
-	title, err := generator.GenerateTitle(ctx, harness.TitleInput{Prompt: prompt, Scope: scope})
+	title, err := generator.GenerateTitle(ctx, harness.TitleInput{Prompt: prompt, SessionModel: job.Session.Config.Model, Scope: scope})
 	if err != nil {
 		log.Printf("automatic title generation failed for %s: %v", job.Session.ID, err)
 		if errors.Is(err, context.DeadlineExceeded) {

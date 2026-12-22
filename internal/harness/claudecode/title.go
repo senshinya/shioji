@@ -7,10 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/harness/modelapi"
 )
 
 func (r *runtime) GenerateTitle(ctx context.Context, input harness.TitleInput) (string, error) {
@@ -20,7 +22,61 @@ func (r *runtime) GenerateTitle(ctx context.Context, input harness.TitleInput) (
 	return r.generateTitle(ctx, input)
 }
 
+// API chat profiles expose just the configured model. Keep additional
+// naming candidates local to this catalog and out of normal validation.
+type apiTitleModels struct {
+	mu       sync.Mutex
+	expires  time.Time
+	models   []domain.Model
+	selector modelapi.TitleSelector
+}
+
 func (r *runtime) generateTitle(ctx context.Context, input harness.TitleInput) (string, error) {
+	if r.subscription {
+		model := r.titleModel()
+		if model == "" {
+			return "", errors.New("Claude Code 缺少可用于命名的模型")
+		}
+		return r.runTitle(ctx, input, domain.Model{ID: model})
+	}
+	models := r.apiTitleCandidates(ctx)
+	return r.titleModels.selector.Generate(ctx, models, r.config.Model, func(model domain.Model) (string, error) {
+		return r.runTitle(ctx, input, model)
+	})
+}
+
+func (r *runtime) apiTitleCandidates(ctx context.Context) []domain.Model {
+	catalog := &r.titleModels
+	catalog.mu.Lock()
+	defer catalog.mu.Unlock()
+	if time.Now().After(catalog.expires) {
+		lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		// A manually verified model remains usable on gateways without /models.
+		catalog.models, _ = modelapi.Models(lookup, domain.AgentAnthropic, r.config.input())
+		catalog.expires = time.Now().Add(10 * time.Minute)
+	}
+	current := modelapi.Model(r.config.input())
+	for _, m := range r.Readiness().Models {
+		if m.ID == current.ID {
+			current = m
+		}
+	}
+	models := make([]domain.Model, 0, len(catalog.models)+1)
+	for _, m := range catalog.models {
+		m.Efforts = claudeEffortLevels(m.Efforts)
+		if m.ID == current.ID {
+			if current.Efforts == nil {
+				current.Efforts = m.Efforts
+			}
+			continue
+		}
+		models = append(models, m)
+	}
+	return append(models, current)
+}
+
+func (r *runtime) runTitle(ctx context.Context, input harness.TitleInput, model domain.Model) (string, error) {
 	dir, err := os.MkdirTemp("", "shioji-claude-title-")
 	if err != nil {
 		return "", err
@@ -31,14 +87,7 @@ func (r *runtime) generateTitle(ctx context.Context, input harness.TitleInput) (
 		return "", err
 	}
 	var parts []string
-	outcome := make(chan domain.ExecutionState, 1)
-	model := r.config.Model
-	if r.subscription {
-		model = r.titleModel()
-		if model == "" {
-			return "", errors.New("Claude Code 缺少可用于命名的模型")
-		}
-	}
+	outcome := make(chan *domain.Turn, 1)
 	probe := &runtime{
 		subscription: r.subscription,
 		ready:        r.ready,
@@ -50,17 +99,21 @@ func (r *runtime) generateTitle(ctx context.Context, input harness.TitleInput) (
 				parts = append(parts, item.Text)
 			}
 			if event.Turn != nil && !event.Turn.Status.Active() {
-				outcome <- event.Turn.Status
+				outcome <- event.Turn
 			}
 			return nil
 		}},
+	}
+	if !r.subscription {
+		probe.config.Model = model.ID
+		probe.ready.Models = []domain.Model{model}
 	}
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = probe.Close(cleanup)
 	}()
-	session := domain.Session{ID: "claude-title", Context: domain.LaunchContext{CWD: cwd}, Config: domain.RunConfig{Model: model}}
+	session := domain.Session{ID: "claude-title", Context: domain.LaunchContext{CWD: cwd}, Config: domain.RunConfig{Model: model.ID, Effort: modelapi.TitleEffort(model)}}
 	session.ThreadID, err = probe.Create(ctx, session)
 	if err != nil {
 		return "", err
@@ -76,8 +129,19 @@ func (r *runtime) generateTitle(ctx context.Context, input harness.TitleInput) (
 		return "", err
 	}
 	select {
-	case status := <-outcome:
-		if status != domain.ExecutionCompleted {
+	case turn := <-outcome:
+		if turn.Status != domain.ExecutionCompleted {
+			if !r.subscription && turn.Failure != nil && titleModelDenied(turn.Failure.Code) {
+				// Close this bridge through EOF. Terminating the entire managed
+				// scope here would also fence the next title attempt.
+				_ = probe.input.Close()
+				select {
+				case <-probe.Done():
+					return "", modelapi.ErrTitleModelRejected
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+			}
 			return "", errors.New("Claude Code 命名请求失败")
 		}
 	case <-probe.Done():
@@ -94,6 +158,14 @@ func (r *runtime) generateTitle(ctx context.Context, input harness.TitleInput) (
 		return "", errors.New("Claude Code 未返回会话名称")
 	}
 	return string(name), nil
+}
+
+func titleModelDenied(code string) bool {
+	switch code {
+	case "model_not_found", "model_access_denied", "model_not_allowed":
+		return true
+	}
+	return false
 }
 
 func (r *runtime) titleModel() string {

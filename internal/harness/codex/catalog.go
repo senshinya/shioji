@@ -8,6 +8,7 @@ import (
 
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/harness/modelapi"
 )
 
 var errCatalogVersionChanged = errors.New("Agent 安装已变化，请重新检测")
@@ -15,6 +16,7 @@ var errCatalogVersionChanged = errors.New("Agent 安装已变化，请重新检�
 // A catalog owns cached discovery, never a resident Agent. Native service
 // operations get separate probes, retained here until physical cleanup succeeds.
 type catalogRuntime struct {
+	titles   modelapi.TitleSelector
 	adapter  Adapter
 	options  harness.StartOptions
 	ready    domain.Readiness
@@ -94,7 +96,7 @@ func (c *catalogRuntime) finishLocked() {
 func (c *catalogRuntime) CanRefreshModels() bool { return true }
 
 func (c *catalogRuntime) ProbeModels(ctx context.Context) (harness.ModelUpdate, error) {
-	p, err := c.acquireProbe(ctx, true)
+	p, err := c.acquireProbe(ctx, true, nil)
 	if err != nil {
 		return harness.ModelUpdate{}, err
 	}
@@ -117,10 +119,10 @@ func (c *catalogRuntime) ProbeModels(ctx context.Context) (harness.ModelUpdate, 
 }
 
 func (c *catalogRuntime) acquire(ctx context.Context) (*catalogProbe, error) {
-	return c.acquireProbe(ctx, false)
+	return c.acquireProbe(ctx, false, nil)
 }
 
-func (c *catalogRuntime) acquireProbe(ctx context.Context, models bool) (*catalogProbe, error) {
+func (c *catalogRuntime) acquireProbe(ctx context.Context, models bool, titleCatalog *domain.Readiness) (*catalogProbe, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -135,11 +137,12 @@ func (c *catalogRuntime) acquireProbe(ctx context.Context, models bool) (*catalo
 	stop := context.AfterFunc(c.ctx, cancel)
 	adapter := c.adapter
 	adapter.modelProbe = models
+	adapter.titleCatalog = titleCatalog
 	r, err := adapter.startNative(query, c.options)
 	c.mu.Lock()
 	c.starting--
 	if err != nil {
-		if !models && query.Err() == nil {
+		if !models && titleCatalog == nil && query.Err() == nil {
 			c.err = err
 		}
 		c.finishLocked()
@@ -291,7 +294,19 @@ func (c *catalogRuntime) PrepareHistory(ctx context.Context, s domain.Session, b
 	return catalogQuery(ctx, c, func(ctx context.Context, r *adapterRuntime) (string, error) { return r.PrepareHistory(ctx, s, b) })
 }
 func (c *catalogRuntime) GenerateTitle(ctx context.Context, in harness.TitleInput) (string, error) {
-	return catalogQuery(ctx, c, func(ctx context.Context, r *adapterRuntime) (string, error) { return r.GenerateTitle(ctx, in) })
+	ready := c.Readiness()
+	if ready.Account == nil || ready.Account.Mode != "api" {
+		return catalogQuery(ctx, c, func(ctx context.Context, r *adapterRuntime) (string, error) { return r.GenerateTitle(ctx, in) })
+	}
+	if ready.State != domain.RuntimeReady {
+		return "", errors.New("标题模型目录不可用")
+	}
+	p, err := c.acquireProbe(ctx, false, &ready)
+	if err != nil {
+		return "", err
+	}
+	title, err := p.runtime.generateTitle(p.ctx, in, &c.titles)
+	return title, errors.Join(err, c.release(p))
 }
 func (c *catalogRuntime) Skills(ctx context.Context, in domain.LaunchContext) (domain.SkillCatalog, error) {
 	return catalogQuery(ctx, c, func(ctx context.Context, r *adapterRuntime) (domain.SkillCatalog, error) { return r.Skills(ctx, in) })
