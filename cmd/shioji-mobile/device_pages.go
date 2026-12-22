@@ -213,6 +213,9 @@ func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
 				a.openDeviceArtideck(parent)
 			})
 		}
+		if a.model.WorkerMinor >= protocol.PluginMinor {
+			mobileRow("插件", "", "", layersSymbol, func() { a.openPlugins(parent) })
+		}
 		mobileGroupHeading("设备工具")
 		if endpoint.RelayID == "" {
 			terminalRouteLabel := "直连"

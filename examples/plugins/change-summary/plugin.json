@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "id": "change-summary",
+  "name": "变更摘要",
+  "version": "1.0.0",
+  "entry": "main.mjs",
+  "commands": [{"id": "summary", "name": "生成变更摘要"}],
+  "tools": [{"id": "summary", "name": "查看当前目录的 Git 变更统计"}],
+  "events": ["turn.completed", "turn.failed"],
+  "settings": [
+    {"id": "title", "name": "摘要标题", "type": "text"},
+    {"id": "staged", "name": "只看暂存区", "type": "bool"}
+  ]
+}

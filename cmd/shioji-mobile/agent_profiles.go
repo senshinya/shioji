@@ -198,6 +198,7 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 		}
 		return drafts[id]
 	}
+	plugins := a.loadPlugins()
 	var models []domain.Model
 	modelEndpoint, modelKey, modelAPI := "", "", ""
 	probeRequest := mobileRequest{}
@@ -385,16 +386,47 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 					plainFormRow("运行环境", func() { oneLine("Claude Code · 未安装", bodyTextSize, mobilePalette.secondary) })
 					return
 				}
-				placeholder := "https://api.example.com/v1"
-				if selectedAPI == domain.AgentAnthropic {
-					placeholder = "https://api.anthropic.com"
+				if selectedAPI == domain.AgentResponses && plugins != nil {
+					ui.DynamicOn(plugins.rev.Get, func(uint64) {
+						options := plugins.providers()
+						if len(options) == 0 && api.PluginID == "" {
+							return
+						}
+						options = append([]domain.PluginAction{{Name: "手动输入"}}, options...)
+						label := api.PluginID + "（不可用）"
+						for _, o := range options {
+							if api.PluginID == o.ID {
+								label = o.Name
+							}
+						}
+						profileFormChoice("来源", label, func(menu *ui.Menu) {
+							for _, o := range options {
+								menuChoice(menu, o.Name, api.PluginID == o.ID, func() {
+									if api.PluginID != o.ID {
+										api.PluginID = o.ID
+										api.Model = ""
+										apiModelSig.Set("")
+										models = nil
+										modelRequest.err = ""
+										bumpForm()
+									}
+								})
+							}
+						}).Disabled(busy || modelRequest.busy)
+					})
 				}
-				plainFormRow("API 地址", func() {
-					profileFormInput("API 地址", placeholder, apiEndpointSig).Autocorrect(false).Capitalize(ui.CapitalizeNone).Disabled(busy)
-				})
-				plainFormRow("API Key", func() {
-					profileFormInput("API Key", "输入 API Key", apiCredSig).Password(true).Autocorrect(false).Capitalize(ui.CapitalizeNone).Disabled(busy)
-				})
+				if api.PluginID == "" {
+					placeholder := "https://api.example.com/v1"
+					if selectedAPI == domain.AgentAnthropic {
+						placeholder = "https://api.anthropic.com"
+					}
+					plainFormRow("API 地址", func() {
+						profileFormInput("API 地址", placeholder, apiEndpointSig).Autocorrect(false).Capitalize(ui.CapitalizeNone).Disabled(busy)
+					})
+					plainFormRow("API Key", func() {
+						profileFormInput("API Key", "输入 API Key", apiCredSig).Password(true).Autocorrect(false).Capitalize(ui.CapitalizeNone).Disabled(busy)
+					})
+				}
 				plainFormRow("模型 ID", func() {
 					profileFormInput("模型 ID", "输入模型 ID", apiModelSig).Disabled(busy)
 				})
@@ -419,9 +451,9 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 					} else {
 						action("获取模型", func() {
 							modelAPI, modelEndpoint, modelKey = selectedAPI, api.Endpoint, api.Credential
-							input := protocol.ProfileModelInput{HarnessID: modelAPI, API: domain.APIConfiguration{Endpoint: modelEndpoint, Credential: modelKey}}
+							input := protocol.ProfileModelInput{HarnessID: modelAPI, API: mobilePluginAPI(*api)}
 							a.pageJob(w, &modelRequest, "runtime.profile.models", input, decodePage(func(out []domain.Model) error { models = out; bumpForm(); return nil }))
-						}).Style(s.AlignSelf(s.End)).Disabled(busy || modelRequest.busy || !a.model.Connected || strings.TrimSpace(ep) == "" || strings.TrimSpace(cr) == "")
+						}).Style(s.AlignSelf(s.End)).Disabled(busy || modelRequest.busy || !a.model.Connected || api.PluginID == "" && (strings.TrimSpace(ep) == "" || strings.TrimSpace(cr) == ""))
 					}
 				})
 				modelRequest.status()
@@ -529,7 +561,7 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 					connect := func(info domain.HarnessInfo) error {
 						configuration := domain.APIConfiguration{Credential: credential}
 						if custom {
-							configuration = *api
+							configuration = mobilePluginAPI(*api)
 							configuration.InstallRuntime = missing
 						}
 						if !a.startAgentSignIn(info, domain.SignInAPI, &configuration) {
@@ -580,7 +612,7 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 				}).Disabled(func() bool {
 					return busy || !a.model.Connected || (!systemMode && (keyOnly && strings.TrimSpace(credSig.Get()) == "" ||
 						!keyOnly && strings.TrimSpace(nameSig.Get()) == "" || custom && !repair &&
-						(strings.TrimSpace(apiEndpointSig.Get()) == "" || strings.TrimSpace(apiCredSig.Get()) == "" || strings.TrimSpace(apiModelSig.Get()) == "")))
+						(api.PluginID == "" && (strings.TrimSpace(apiEndpointSig.Get()) == "" || strings.TrimSpace(apiCredSig.Get()) == "") || strings.TrimSpace(apiModelSig.Get()) == "")))
 				})
 			})
 		})

@@ -24,6 +24,7 @@ import (
 
 func (a *mobileApp) openSessionActions(parent *mygo.Window, sid string) {
 	opened := a.sessionByID(sid)
+	plugins := a.loadPlugins()
 	nameSig := ui.NewSignal(opened.Title)
 	savedName, titleRevision := opened.Title, opened.TitleRevision
 	req := mobileRequest{}
@@ -197,6 +198,7 @@ func (a *mobileApp) openSessionActions(parent *mygo.Window, sid string) {
 							a.confirmArchiveDeletion(w, []mobileArchiveTarget{archiveSessionTarget(row)}, false, "")
 						}).Style(style.AlignSelf(style.Start), style.Padding(0, 0, 0, 0)).Disabled(req.busy || !a.canUseArchiveDevice(device, 40))
 					}
+					a.mobilePluginCommands(w, plugins, sid)
 					mobileGroupHeading("历史与执行")
 					mobileRow("打开旁聊（/btw）", "", "", sideChatSymbol, func() {
 						w.Pop()

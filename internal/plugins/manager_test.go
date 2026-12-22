@@ -181,3 +181,34 @@ func TestUpdateAndDrain(t *testing.T) {
 		t.Fatal(list, err)
 	}
 }
+func TestPluginExample(t *testing.T) {
+	dir, err := filepath.Abs("../../examples/plugins/change-summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(t.TempDir(), nil)
+	p := install(t, m, dir)
+	p, err = m.Change(t.Context(), domain.PluginRequest{Action: "save", ID: p.ID, Revision: p.Revision, Operation: "configure", Config: domain.PluginConfig{Enabled: true, Workspaces: []string{"a"}, Profiles: []string{"test"}, Events: []string{"turn.completed"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"tool", "command"} {
+		in := Invocation{Workspace: "a", ID: "summary", Kind: kind, Directory: dir}
+		if kind == "tool" {
+			if _, err = m.Run(t.Context(), p.ID, in); err == nil {
+				t.Fatal("missing Profile grant")
+			}
+			in.Profile = "test"
+		}
+		out, e := m.Run(t.Context(), p.ID, in)
+		if e != nil || out.Text == "" {
+			t.Fatal(out, e)
+		}
+	}
+	if _, err = m.Run(t.Context(), p.ID, Invocation{Workspace: "a", Kind: "event", ID: "turn.completed", EventID: "event"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(m.data(p.ID), "last-event.json")); err != nil || !strings.Contains(string(b), "event") {
+		t.Fatal(string(b), err)
+	}
+}
