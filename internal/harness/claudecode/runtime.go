@@ -26,6 +26,7 @@ import (
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 	"shioji/internal/harness/localmcp"
+	"shioji/internal/harness/modelapi"
 )
 
 //go:embed agent-sdk.mjs
@@ -35,6 +36,7 @@ type runtime struct {
 	opts                  harness.StartOptions
 	subscription          bool
 	catalogModels         atomic.Pointer[[]domain.Model]
+	apiCaps               modelapi.AnthropicCapabilities
 	accountKey            string
 	modelsRead            time.Time
 	ready                 domain.Readiness
@@ -296,54 +298,31 @@ func (r *runtime) Validate(c domain.RunConfig) error {
 	if !r.allowsPermission(normalizePermission(c.Permission)) {
 		return invalid
 	}
-	if r.subscription {
-		ready := r.Readiness()
-		if len(ready.Models) == 0 {
-			return invalid
-		}
-		var selected *domain.Model
-		if c.Model == "" {
-			selected = &ready.Models[0]
-		} else {
-			for i := range ready.Models {
-				if ready.Models[i].ID == c.Model {
-					selected = &ready.Models[i]
-					break
-				}
-			}
-		}
-		if selected == nil {
-			return invalid
-		}
-		if c.Fast && !selected.Fast {
-			return invalid
-		}
-		if c.Effort != "" && !slices.Contains(selected.Efforts, c.Effort) {
-			return invalid
-		}
+	id := r.resolvedModelID(c.Model)
+	models := r.Readiness().Models
+	if !r.subscription && len(models) == 0 && id == r.config.Model && !c.Fast && c.Effort == "" {
 		return nil
 	}
-	if c.Model != r.config.Model {
-		return invalid
-	}
-	if c.Fast || c.Effort != "" {
-		ready := r.Readiness()
-		if len(ready.Models) != 1 || c.Fast && !ready.Models[0].Fast ||
-			c.Effort != "" && !slices.Contains(ready.Models[0].Efforts, c.Effort) {
-			return invalid
+	for _, model := range models {
+		if model.ID == id && (!c.Fast || model.Fast) && (c.Effort == "" || slices.Contains(model.Efforts, c.Effort)) {
+			return nil
 		}
 	}
-	return nil
+	return invalid
 }
 func (r *runtime) resolvedModelID(model string) string {
-	if !r.subscription {
-		return r.config.Model
-	}
 	if model != "" {
 		return model
 	}
-	if len(r.ready.Models) > 0 {
-		return r.ready.Models[0].ID
+	if !r.subscription {
+		return r.config.Model
+	}
+	models := r.ready.Models
+	if current := r.catalogModels.Load(); current != nil {
+		models = *current
+	}
+	if len(models) > 0 {
+		return models[0].ID
 	}
 	return ""
 }
@@ -352,12 +331,13 @@ func (r *runtime) effectiveContextWindow(model string) int64 {
 }
 func (r *runtime) NeedsConfigReload(config domain.RunConfig) bool {
 	r.mu.Lock()
-	process, launched := r.process, r.launchedContextWindow
+	process, launched, launchedModel := r.process, r.launchedContextWindow, r.session.Config.Model
 	r.mu.Unlock()
 	if process == nil {
 		return false
 	}
-	return r.effectiveContextWindow(config.Model) != launched
+	// Custom aliases and subagent models are process environment values.
+	return !r.subscription && r.resolvedModelID(config.Model) != r.resolvedModelID(launchedModel) || r.effectiveContextWindow(config.Model) != launched
 }
 func (r *runtime) PermissionRequiresRestart(config domain.RunConfig) bool {
 	r.mu.Lock()
@@ -479,13 +459,13 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 		})
 		export = append(export, "CLAUDE_CONFIG_DIR="+r.home, "ANTHROPIC_BASE_URL="+endpoint, "ANTHROPIC_API_KEY="+token,
 			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0")
-		if r.config.Model != "" {
+		if model := r.resolvedModelID(s.Config.Model); model != "" {
 			export = append(export,
-				"ANTHROPIC_DEFAULT_OPUS_MODEL="+r.config.Model,
-				"ANTHROPIC_DEFAULT_SONNET_MODEL="+r.config.Model,
-				"ANTHROPIC_DEFAULT_HAIKU_MODEL="+r.config.Model,
-				"ANTHROPIC_SMALL_FAST_MODEL="+r.config.Model,
-				"CLAUDE_CODE_SUBAGENT_MODEL="+r.config.Model,
+				"ANTHROPIC_DEFAULT_OPUS_MODEL="+model,
+				"ANTHROPIC_DEFAULT_SONNET_MODEL="+model,
+				"ANTHROPIC_DEFAULT_HAIKU_MODEL="+model,
+				"ANTHROPIC_SMALL_FAST_MODEL="+model,
+				"CLAUDE_CODE_SUBAGENT_MODEL="+model,
 			)
 		}
 	}
@@ -629,13 +609,7 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 	tools = r.withHistoryMCPLocked(tools)
 	r.mu.Unlock()
 
-	model := r.config.Model
-	if r.subscription {
-		model = s.Config.Model
-		if model == "" && len(r.ready.Models) > 0 {
-			model = r.ready.Models[0].ID
-		}
-	}
+	model := r.resolvedModelID(s.Config.Model)
 	ready := make(chan error, 1)
 	go r.receive(output, ready)
 	if err = r.send(map[string]any{

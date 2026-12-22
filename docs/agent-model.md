@@ -30,7 +30,9 @@ Claude Code 会话级模型回退只更新实际运行模型并显示通知，�
 
 在设备 Profile 页通过 Agent 下拉菜单选择「自定义」。Responses API 使用 Codex App Server，Anthropic API 使用 Claude Code（`anthropic`）。API 类型固定所属执行引擎，Profile ID 独立路由会话。macOS、iOS 和 iPadOS 的模型查询、配置验证及运行环境安装均由所属 worker 执行。图标可以选择内置单色标记，或将客户机选取的 PNG、JPEG、WebP 缩小为独立的 PNG 图标。图标属于 Profile。
 
-「获取模型」查询所选协议的模型目录，无需启动或安装 CLI。兼容网关未提供模型目录时可以手填模型 ID。接入验证使用指定模型的小请求。凭据存放在所属设备的私有 Profile 配置目录。
+一个自定义 Profile 共用一组服务地址和凭据，可在会话的运行配置中切换模型。「获取模型」按所选协议读取目录，无需启动或安装 CLI。模型菜单初始全选，勾选结果按所属设备和 Profile 保存在当前客户端，其他客户端独立选择。菜单可见性不改变设备可用模型和已有会话配置。
+
+默认模型可留空，接入时按目录顺序使用第一个勾选的模型，未获取目录时由所属 worker 自动查询。也可以指定默认模型，网关未提供目录时需手填模型 ID。接入只验证默认模型，其他模型的实际调用权限由服务端决定。凭据存放在所属设备的私有 Profile 配置目录。
 
 已有兼容可执行文件时复用。「安装并连接」按需安装校验过的固定版本。缓存目录位于 worker 状态目录的 `agent-runtimes/<agent>/<version>/`。多个 Profile 可共享二进制。版本目录在下载校验和解包后发布。
 
@@ -38,7 +40,7 @@ Claude Code 会话级模型回退只更新实际运行模型并显示通知，�
 
 自定义 Anthropic API Profile 使用 Shioji 提供的回环凭据代理；订阅模式直连原生 Claude Code 凭据。受限模式限制工作目录，Shell 工具使用原生沙箱并保留人工审批。普通输入和同轮追加分别核对接纳，断线后读取所属会话的 SDK 回执。尚未确认的输入留待核对。原生压缩以 SDK 边界事件确认，历史分叉及原位修改使用已核对的独立原生线程。设备本机的 Claude CLI 历史通过只读目录导入，接续从核对过的副本开始。
 
-Anthropic Profile 支持结构化问题、Plan、上下文用量、标题、工具图像和会话附件快照。Goal 的暂停和接续由 Shioji 管理，Claude 通过专用工具回报所属轮次的进度。后台任务可按所属原生任务标识停止。MCP 配置限于 Profile，配置变更在下一轮采用。项目 Hooks 只读，Profile 的命令型 Hooks 需要逐项核对内容后授权，由空闲会话加载新版本。Skill 发现覆盖 Profile 私有目录、本机已安装的 Claude Code 用户目录（`~/.claude/skills`，支持限定在用户主目录内且隔离私有 Profile 目录的软链）及当前工作区目录，启停状态按 Profile 独立保存，动态命令或额外执行设置的 Skill 不出现在可发送目录。Profile 使用一个已验证的 API 模型。
+Anthropic Profile 支持结构化问题、Plan、上下文用量、标题、工具图像和会话附件快照。Goal 的暂停和接续由 Shioji 管理，Claude 通过专用工具回报所属轮次的进度。后台任务可按所属原生任务标识停止。MCP 配置限于 Profile，配置变更在下一轮采用。项目 Hooks 只读，Profile 的命令型 Hooks 需要逐项核对内容后授权，由空闲会话加载新版本。Skill 发现覆盖 Profile 私有目录、本机已安装的 Claude Code 用户目录（`~/.claude/skills`，支持限定在用户主目录内且隔离私有 Profile 目录的软链）及当前工作区目录，启停状态按 Profile 独立保存，动态命令或额外执行设置的 Skill 不出现在可发送目录。
 
 Claude 和 Codex 的推理档位按所选模型解析。Profile「模型」页的手工档位优先，其次使用网关目录的声明，缺少声明时使用 Claude SDK 或 Codex app-server 对该模型报告的档位。空的声明或手工列表隐藏档位控件，恢复自动会移除手工值。Claude SDK 使用选定模型初始化并读取能力，无需发送推理请求。Fast 独立检测。档位配置由所属 worker 保存，下一次提交按当前选项核对，正在执行的轮次继续运行。
 

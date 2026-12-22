@@ -36,3 +36,22 @@ func TestModelMenuPreferencesPersistByDeviceAndHarnessWithoutChangingAvailabilit
 		t.Fatal(err)
 	}
 }
+
+func TestProfileModelChoicesReload(t *testing.T) {
+	var choices ProfileModelChoices
+	choices.Refresh([]domain.Model{{ID: "a"}, {ID: "b"}, {ID: "c"}})
+	choices.SetVisible("a", false)
+	choices.SetVisible("b", false)
+	choices.SetVisible("c", false)
+	if choices.DefaultID("") != "c" || choices.DefaultID("manual") != "manual" {
+		t.Fatal("last choice or manual default lost", choices)
+	}
+	choices.Refresh([]domain.Model{{ID: "a"}, {ID: "d"}})
+	if choices.DefaultID("") != "d" || len(choices.Hidden) != 1 {
+		t.Fatal("refresh forgot hidden models or hid a new one", choices)
+	}
+	choices.Refresh([]domain.Model{{ID: "a"}})
+	if choices.DefaultID("") != "a" {
+		t.Fatal("all models hidden after refresh")
+	}
+}

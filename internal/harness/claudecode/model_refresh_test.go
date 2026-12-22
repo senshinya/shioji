@@ -2,14 +2,19 @@ package claudecode
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/harness/modelapi"
 )
 
 func TestModelCatalogSubscription(t *testing.T) {
@@ -82,5 +87,60 @@ func TestModelCatalogSDKOnlyReadsSupportedModels(t *testing.T) {
 	caps := probeAccountSDK(context.Background(), node, path, "fixture", os.Environ(), "modelsOnly")
 	if !caps.Probed || len(caps.Models) != 1 || caps.Models[0].Value != "new-model" {
 		t.Fatal("read-only SDK probe failed")
+	}
+}
+
+func TestCustomAPIProfileRefreshAndModelValidation(t *testing.T) {
+	var delisted atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v1/models" || r.Header.Get("x-api-key") != "fixture" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.Error(w, "error", 400)
+			return
+		}
+		if delisted.Load() {
+			fmt.Fprint(w, `{"data":[{"id":"other"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":[{"id":"other","supported_reasoning_levels":["low"],"context_window":256000},{"id":"primary","supported_reasoning_levels":["high"],"context_window":128000}]}`)
+	}))
+	defer server.Close()
+	cfg := configuration{Endpoint: server.URL, Model: "primary", Key: "fixture"}
+	r := &runtime{home: t.TempDir(), opts: harness.StartOptions{CatalogOnly: true}, config: cfg, ready: Adapter{id: "p"}.readiness(cfg), apiCaps: modelapi.AnthropicCapabilities{Fast: true, Probed: true}}
+	if !r.CanRefreshModels() {
+		t.Fatal("API Profile cannot refresh")
+	}
+	update, err := r.ProbeModels(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Readiness().Models) != 1 || len(update.Models) != 2 {
+		t.Fatal("probe published early")
+	}
+	update.Publish()
+	ready := r.Readiness()
+	if ready.Models[0].Default || !ready.Models[1].Default || r.effectiveContextWindow("other") != 256000 || r.effectiveContextWindow("") != 128000 {
+		t.Fatal(ready.Models)
+	}
+	if err := r.Validate(domain.RunConfig{Model: "other", Effort: "low"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []domain.RunConfig{{Model: "other", Fast: true}, {Model: "other", Effort: "high"}, {Model: "missing"}, {Model: "primary", Effort: "low"}} {
+		if r.Validate(bad) == nil {
+			t.Fatal("invalid model settings accepted", bad)
+		}
+	}
+	cached, ok := loadCapabilitiesCache(r.home, cfg.Endpoint, cfg.Model)
+	if !ok || len(cached.API.Models) != 2 {
+		t.Fatal("catalog did not survive runtime restart")
+	}
+	delisted.Store(true)
+	update, err = r.ProbeModels(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	update.Publish()
+	if len(r.Readiness().Models) != 1 || r.Validate(domain.RunConfig{Model: "primary"}) == nil || r.Validate(domain.RunConfig{}) == nil {
+		t.Fatal("delisted default remained available or silently changed", r.Readiness().Models)
 	}
 }

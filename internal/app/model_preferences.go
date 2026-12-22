@@ -66,3 +66,53 @@ func (m *Model) ConnectionDeviceID(key string) string {
 	}
 	return ""
 }
+
+// ProfileModelChoices holds the initial model menu preferences for one source.
+// A manual ID is independent of whether the gateway publishes a catalog.
+type ProfileModelChoices struct {
+	Models []domain.Model
+	Hidden []string
+}
+
+func (p ProfileModelChoices) DefaultID(requested string) string {
+	if requested != "" && !slices.Contains(p.Hidden, requested) {
+		return requested
+	}
+	for _, m := range p.Models {
+		if !slices.Contains(p.Hidden, m.ID) {
+			return m.ID
+		}
+	}
+	return ""
+}
+
+func (p *ProfileModelChoices) SetVisible(id string, visible bool) {
+	i := slices.Index(p.Hidden, id)
+	if visible && i >= 0 {
+		p.Hidden = slices.Delete(p.Hidden, i, i+1)
+	}
+	if !visible && i < 0 && len(p.Hidden)+1 < len(p.Models) {
+		p.Hidden = append(p.Hidden, id)
+	}
+}
+
+func (m *Model) ApplyProfileModelChoices(device, profile string, choices ProfileModelChoices, selected string) {
+	if device == "" || profile == "" || len(choices.Models) == 0 {
+		return
+	}
+	pref := m.ModelPreference(device, profile)
+	pref.Hidden = slices.DeleteFunc(slices.Clone(choices.Hidden), func(id string) bool { return id == selected })
+	m.SetModelPreferences(device, profile, pref)
+}
+
+func (p *ProfileModelChoices) Refresh(models []domain.Model) {
+	p.Models = models
+	known := make(map[string]bool, len(models))
+	for _, m := range models {
+		known[m.ID] = true
+	}
+	p.Hidden = slices.DeleteFunc(p.Hidden, func(id string) bool { return !known[id] })
+	if len(p.Hidden) == len(p.Models) {
+		p.Hidden = nil
+	}
+}

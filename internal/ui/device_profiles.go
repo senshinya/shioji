@@ -25,6 +25,7 @@ type deviceProfileEditor struct {
 	modelRequest                               uint64
 	loadingModels                              bool
 	models                                     []domain.Model
+	hiddenModels                               []string
 	modelError, modelEndpoint, modelCredential string
 	apiDrafts                                  map[string]runtimeOptionDraft
 	installRequested                           bool
@@ -121,6 +122,7 @@ func (v *View) openDeviceProfile(key string, info *domain.HarnessInfo) {
 
 func (p *deviceProfileEditor) selectAgent(info domain.HarnessInfo) {
 	p.apiDrafts = nil
+	p.models, p.hiddenModels = nil, nil
 	p.modelRequest++
 	p.loadingModels = false
 	p.modelError = ""
@@ -152,7 +154,6 @@ func (v *View) closeDeviceProfile(p *deviceProfileEditor) {
 	p.auth = runtimeOptionDraft{}
 	delete(v.menuOpen, "profile-method:"+p.key)
 	delete(v.menuOpen, "profile-agent:"+p.key)
-	delete(v.menuOpen, "profile-api-models:"+p.key)
 	delete(v.menuOpen, "profile-icon:"+p.key)
 	p.models, p.apiDrafts, p.modelCredential = nil, nil, ""
 	if v.deviceProfile == p {
@@ -422,13 +423,13 @@ func (v *View) submitDeviceProfile(key string, state *app.DeviceState, e *device
 		p.error = "请输入 API 地址"
 		return
 	}
-	if domain.IsCustomAgent(p.draft.HarnessID) {
-		if p.auth.pluginID != "" && strings.TrimSpace(p.auth.apiModel) == "" {
-			p.error = "请先获取并选择模型"
+	if domain.IsCustomAgent(p.draft.HarnessID) && p.auth.pluginID == "" {
+		if strings.TrimSpace(p.auth.apiEndpoint) == "" {
+			p.error = "请输入 API 地址"
 			return
 		}
-		if p.auth.pluginID == "" && (strings.TrimSpace(p.auth.apiModel) == "" || strings.TrimSpace(p.auth.apiCredential) == "") {
-			p.error = "请输入模型 ID 和 API Key"
+		if strings.TrimSpace(p.auth.apiCredential) == "" {
+			p.error = "请输入 API Key"
 			return
 		}
 	}
@@ -565,6 +566,9 @@ func (v *View) syncDeviceProfileSetup(state *app.DeviceState, e *deviceAgentEdit
 		info := op.status.Profile
 		system := p.info.HasExplicitSystemProfile()
 		if info != nil && info.ID == p.info.ID && (system && info.Profile == nil || !system && info.Profile != nil && info.Profile.ID == p.info.ID && info.Profile.Authorized) {
+			if !system && domain.IsCustomAgent(p.draft.HarnessID) {
+				v.Model.ApplyProfileModelChoices(p.device, info.ID, p.modelChoices(), p.profileAPI().Model)
+			}
 			updated := *info
 			updated.SystemProfile = system
 			e.refresh([]domain.HarnessInfo{updated})

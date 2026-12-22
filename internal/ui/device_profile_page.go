@@ -126,7 +126,7 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 				busy := p.working || active
 				leaveDisabled := busy && curState.Connected
 
-				cannotSubmit := disabled || p.working || active && (!waiting || op.status.Challenge.URL == "")
+				cannotSubmit := disabled || p.working || p.loadingModels || active && (!waiting || op.status.Challenge.URL == "")
 				triggerSubmit := func() {
 					if cannotSubmit {
 						return
@@ -236,6 +236,7 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 									}
 									p.apiDrafts[p.draft.HarnessID] = p.auth
 									p.draft.HarnessID, p.auth = next, p.apiDrafts[next]
+									p.models, p.hiddenModels = nil, nil
 									p.modelRequest++
 									p.loadingModels, p.modelError, p.error = false, "", ""
 									bumpProfile()

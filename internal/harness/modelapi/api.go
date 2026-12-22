@@ -95,6 +95,19 @@ func Models(ctx context.Context, id string, in domain.APIConfiguration) ([]domai
 	return nil, errors.New("模型列表未能完整读取，可直接输入模型 ID")
 }
 
+// ResolveDefault only selects a verification target. Manual IDs also work on
+// compatible gateways that do not implement model discovery.
+func ResolveDefault(ctx context.Context, id string, in domain.APIConfiguration) (string, error) {
+	if in.Model != "" {
+		return in.Model, nil
+	}
+	models, err := Models(ctx, id, in)
+	if err != nil {
+		return "", fmt.Errorf("无法自动选择默认模型，请手动输入模型 ID：%w", err)
+	}
+	return models[0].ID, nil
+}
+
 func Verify(ctx context.Context, id string, in domain.APIConfiguration) error {
 	payload := map[string]any{"model": in.Model}
 	var route string

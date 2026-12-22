@@ -251,7 +251,7 @@ func loadAccountCapabilitiesCache(home, accountKey, endpoint, model string) (cac
 	}
 	p := filepath.Join(home, capabilitiesCacheFile)
 	stat, err := os.Lstat(p)
-	if err != nil || !stat.Mode().IsRegular() || stat.Mode().Perm()&0077 != 0 || stat.Size() > 128<<10 {
+	if err != nil || !stat.Mode().IsRegular() || stat.Mode().Perm()&0077 != 0 || stat.Size() > 4<<20 {
 		return cache, false
 	}
 	raw, err := os.ReadFile(p)

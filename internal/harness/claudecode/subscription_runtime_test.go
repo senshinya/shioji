@@ -145,13 +145,13 @@ export function query({ options }) {
 		subscription: false,
 		config: configuration{
 			Endpoint: "https://gateway.example/v1",
-			Model:    "gemini-4-neon",
+			Model:    "default-model",
 			Key:      "sk-test",
 		},
 		ready: domain.Readiness{
 			HarnessID:   "profile-gemini",
 			State:       domain.RuntimeReady,
-			Models:      []domain.Model{{ID: "gemini-4-neon"}},
+			Models:      []domain.Model{{ID: "default-model", Default: true}, {ID: "gemini-4-neon"}},
 			Permissions: []string{permissionDefault},
 		},
 		binary:    "/usr/bin/true",
@@ -183,7 +183,11 @@ export function query({ options }) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
+	if !r.NeedsConfigReload(domain.RunConfig{Model: "default-model"}) {
+		t.Fatal("switching aliases must replace the idle process")
+	}
 	for _, key := range []string{
+		"model",
 		"ANTHROPIC_DEFAULT_OPUS_MODEL",
 		"ANTHROPIC_DEFAULT_SONNET_MODEL",
 		"ANTHROPIC_DEFAULT_HAIKU_MODEL",

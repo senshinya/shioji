@@ -18,6 +18,8 @@ func TestProbeAnthropicReadsGatewayEffortEvenWhenFastIsInconclusive(t *testing.T
 			t.Error("gateway request is unauthenticated")
 		}
 		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"claude-opus-4-6"},{"id":"other"}]}`)
 		case "GET /v1/models/claude-opus-4-6":
 			fmt.Fprint(w, `{"id":"claude-opus-4-6","supported_reasoning_levels":[{"effort":"low"},{"effort":"max"}]}`)
 		case "POST /v1/messages":
@@ -35,7 +37,7 @@ func TestProbeAnthropicReadsGatewayEffortEvenWhenFastIsInconclusive(t *testing.T
 	got := ProbeAnthropic(context.Background(), domain.APIConfiguration{
 		Endpoint: server.URL, Model: "claude-opus-4-6", Credential: "fixture",
 	})
-	if got.Probed || got.Fast || !slices.Equal(got.Efforts, []string{"low", "max"}) {
+	if len(got.Models) != 2 || got.Probed || got.Fast || !slices.Equal(got.Efforts, []string{"low", "max"}) {
 		t.Fatalf("gateway declaration was lost: %+v", got)
 	}
 }

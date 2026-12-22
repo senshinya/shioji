@@ -8,6 +8,7 @@ import (
 
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/harness/modelapi"
 )
 
 func subscriptionKey(cli cliAuthStatus, configDir string) string {
@@ -17,10 +18,46 @@ func subscriptionKey(cli cliAuthStatus, configDir string) string {
 func (r *runtime) InitialModelRead() time.Time { return r.modelsRead }
 
 func (r *runtime) CanRefreshModels() bool {
-	return r.opts.CatalogOnly && r.subscription && r.ready.Account != nil && r.ready.Account.Mode == "account"
+	if !r.opts.CatalogOnly || r.ready.Account == nil {
+		return false
+	}
+	if r.subscription {
+		return r.ready.Account.Mode == "account"
+	}
+	return r.ready.Account.Mode == "api" && r.config.Endpoint != ""
 }
 
 func (r *runtime) ProbeModels(ctx context.Context) (harness.ModelUpdate, error) {
+	if !r.subscription {
+		rows, err := modelapi.Models(ctx, domain.AgentAnthropic, r.config.input())
+		if err != nil {
+			return harness.ModelUpdate{}, err
+		}
+		r.mu.Lock()
+		caps := r.apiCaps
+		r.mu.Unlock()
+		caps.Models = rows
+		// A list refresh supersedes the default's previously advertised metadata.
+		for _, m := range rows {
+			if m.ID == r.config.Model {
+				caps.DefaultListed = true
+				if m.Efforts != nil {
+					caps.Efforts, caps.DefaultEffort = m.Efforts, m.DefaultEffort
+				}
+				if m.ContextWindow > 0 {
+					caps.ContextWindow = m.ContextWindow
+				}
+			}
+		}
+		models := applyCapabilities(r.ready, r.config, caps, r.sdkCaps).Models
+		return harness.ModelUpdate{Models: models, Publish: func() {
+			r.mu.Lock()
+			r.apiCaps = caps
+			r.mu.Unlock()
+			saveCapabilitiesCache(r.home, cachedCapabilities{Endpoint: r.config.Endpoint, Model: r.config.Model, RuntimeVersion: r.catalogVersion, API: caps, SDK: r.sdkCaps})
+			r.catalogModels.Store(&models)
+		}}, nil
+	}
 	env := buildSubscriptionEnv(r.env, r.configDir, true)
 	caps := probeAccountSDK(ctx, r.node, r.sdk, r.binary, env, "modelsOnly")
 	if r.accountKey != "" {

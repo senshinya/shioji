@@ -19,11 +19,13 @@ const (
 
 // AnthropicCapabilities carries declared effort and context window independently of the Fast probe.
 type AnthropicCapabilities struct {
-	Probed        bool     `json:"probed"`
-	Efforts       []string `json:"efforts"`
-	DefaultEffort string   `json:"defaultEffort,omitempty"`
-	Fast          bool     `json:"fast,omitempty"`
-	ContextWindow int64    `json:"contextWindow,omitempty"`
+	Models        []domain.Model `json:"models,omitempty"`
+	DefaultListed bool           `json:"defaultListed,omitempty"`
+	Probed        bool           `json:"probed"`
+	Efforts       []string       `json:"efforts"`
+	DefaultEffort string         `json:"defaultEffort,omitempty"`
+	Fast          bool           `json:"fast,omitempty"`
+	ContextWindow int64          `json:"contextWindow,omitempty"`
 }
 
 func ProbeAnthropic(ctx context.Context, in domain.APIConfiguration) AnthropicCapabilities {
@@ -39,10 +41,11 @@ func ProbeAnthropic(ctx context.Context, in domain.APIConfiguration) AnthropicCa
 	wg.Go(func() {
 		fast, fastConclusive = probeAnthropicFast(ctx, in)
 	})
-	gateway := findModelEfforts(ctx, domain.AgentAnthropic, in)
+	models, _ := Models(ctx, domain.AgentAnthropic, in)
+	gateway := findModelEfforts(ctx, domain.AgentAnthropic, in, models)
 	wg.Wait()
 	return AnthropicCapabilities{
-		Probed: fastConclusive, Fast: fast,
+		Models: models, Probed: fastConclusive, Fast: fast,
 		Efforts: gateway.Efforts, DefaultEffort: gateway.DefaultEffort,
 		ContextWindow: gateway.ContextWindow,
 	}

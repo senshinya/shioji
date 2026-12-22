@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -199,8 +200,14 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 		return drafts[id]
 	}
 	plugins := a.loadPlugins()
-	var models []domain.Model
+	var selection app.ProfileModelChoices
 	modelEndpoint, modelKey, modelAPI := "", "", ""
+	modelChoices := func(api *domain.APIConfiguration) app.ProfileModelChoices {
+		if modelAPI != selectedAPI || api.Endpoint != modelEndpoint || api.Credential != modelKey {
+			return app.ProfileModelChoices{}
+		}
+		return selection
+	}
 	probeRequest := mobileRequest{}
 	probedID := ""
 	var probedInfo *domain.HarnessInfo
@@ -229,6 +236,14 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 			authBusy := custom && attempt != nil && attempt.status.Phase.Active()
 			if custom && drafts != nil && attempt != nil && attempt.status.Phase == domain.SignInCompleted && attempt.status.Profile != nil &&
 				attempt.status.Profile.Profile != nil && attempt.status.Profile.Profile.Authorized && (!repair || completedRepairID != attempt.status.ID) {
+				if !repair && saved.ID != "" {
+					current := apiDraft(selectedAPI)
+					choices := modelChoices(current)
+					if len(choices.Models) > 0 {
+						a.model.ApplyProfileModelChoices(a.model.Snapshot.DeviceID, saved.ID, choices, choices.DefaultID(strings.TrimSpace(current.Model)))
+						a.save()
+					}
+				}
 				drafts = nil
 				mygo.RunOnMain(func() {
 					if a.pageCurrent(w) {
@@ -260,6 +275,12 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 			apiEndpointSig := a.stringSignal("profile-api-endpoint:"+selectedAPI, &api.Endpoint)
 			apiCredSig := a.stringSignal("profile-api-cred:"+selectedAPI, &api.Credential)
 			apiModelSig := a.stringSignal("profile-api-model:"+selectedAPI, &api.Model)
+			ui.Watch(apiModelSig.Get, func(next, _ string) {
+				if id := strings.TrimSpace(next); slices.Contains(modelChoices(api).Hidden, id) {
+					selection.SetVisible(id, true)
+					bumpForm()
+				}
+			})
 			installation := customProviders[selectedAPI].Installation
 			if saved.Installation != nil {
 				installation = saved.Installation
@@ -288,7 +309,7 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 								selectedAPI = domain.AgentAnthropic
 							}
 							drafts = map[string]*domain.APIConfiguration{}
-							models = nil
+							selection = app.ProfileModelChoices{}
 							modelRequest.err = ""
 							probedID = ""
 							probedInfo = nil
@@ -378,7 +399,7 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 				profileFormChoice("API 类型", mobileCustomAPILabel(selectedAPI), func(menu *ui.Menu) {
 					for _, id := range []string{domain.AgentResponses, domain.AgentAnthropic} {
 						if _, ok := customProviders[id]; ok {
-							menuChoice(menu, mobileCustomAPILabel(id), id == selectedAPI, func() { selectedAPI = id; models = nil; modelRequest.err = ""; bumpForm() })
+							menuChoice(menu, mobileCustomAPILabel(id), id == selectedAPI, func() { selectedAPI = id; selection = app.ProfileModelChoices{}; modelRequest.err = ""; bumpForm() })
 						}
 					}
 				}).Disabled(locked)
@@ -406,7 +427,7 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 										api.PluginID = o.ID
 										api.Model = ""
 										apiModelSig.Set("")
-										models = nil
+										selection = app.ProfileModelChoices{}
 										modelRequest.err = ""
 										bumpForm()
 									}
@@ -427,34 +448,59 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 						profileFormInput("API Key", "输入 API Key", apiCredSig).Password(true).Autocorrect(false).Capitalize(ui.CapitalizeNone).Disabled(busy)
 					})
 				}
-				plainFormRow("模型 ID", func() {
-					profileFormInput("模型 ID", "输入模型 ID", apiModelSig).Disabled(busy)
+				plainFormRow("默认模型", func() {
+					profileFormInput("模型 ID", "自动选择，或输入模型 ID", apiModelSig).Disabled(busy)
 				})
 				ui.Dynamic(func() {
-					ep := apiEndpointSig.Get()
-					cr := apiCredSig.Get()
-					if len(models) > 0 && selectedAPI == modelAPI && ep == modelEndpoint && cr == modelKey {
-						profileFormChoice("模型列表", "选择模型", func(menu *ui.Menu) {
-							for _, model := range models {
+					ep, cr := apiEndpointSig.Get(), apiCredSig.Get()
+					if len(selection.Models) > 0 && selectedAPI == modelAPI && ep == modelEndpoint && cr == modelKey {
+						selected := selection.DefaultID(strings.TrimSpace(apiModelSig.Get()))
+						profileFormChoice("选择默认模型", selected, func(menu *ui.Menu) {
+							for _, model := range selection.Models {
 								title := model.ID
 								if ctxLabel := domain.FormatContextWindow(model.ContextWindow); ctxLabel != "" {
 									title += " · " + ctxLabel
 								}
-								menuChoice(menu, title, model.ID == api.Model, func() {
+								menuChoice(menu, title, model.ID == selected, func() {
+									selection.SetVisible(model.ID, true)
 									api.Model = model.ID
 									apiModelSig.Set(model.ID)
-									models = nil
 									bumpForm()
 								})
 							}
 						}).Disabled(busy)
-					} else {
-						action("获取模型", func() {
-							modelAPI, modelEndpoint, modelKey = selectedAPI, api.Endpoint, api.Credential
-							input := protocol.ProfileModelInput{HarnessID: modelAPI, API: mobilePluginAPI(*api)}
-							a.pageJob(w, &modelRequest, "runtime.profile.models", input, decodePage(func(out []domain.Model) error { models = out; bumpForm(); return nil }))
-						}).Style(s.AlignSelf(s.End)).Disabled(busy || modelRequest.busy || !a.model.Connected || api.PluginID == "" && (strings.TrimSpace(ep) == "" || strings.TrimSpace(cr) == ""))
+						profileFormChoice("模型菜单", fmt.Sprintf("已选 %d / %d", len(selection.Models)-len(selection.Hidden), len(selection.Models)), func(menu *ui.Menu) {
+							menu.Item("全选").OnClick(func() { selection.Hidden = nil; bumpForm() })
+							for _, model := range selection.Models {
+								visible := !slices.Contains(selection.Hidden, model.ID)
+								menuChoice(menu, model.ID, visible, func() {
+									selection.SetVisible(model.ID, !visible)
+									if slices.Contains(selection.Hidden, model.ID) && strings.TrimSpace(api.Model) == model.ID {
+										api.Model = ""
+										apiModelSig.Set("")
+									}
+									bumpForm()
+								})
+							}
+						}).Disabled(busy)
 					}
+					action("获取模型", func() {
+						id, endpoint, key, plugin := selectedAPI, api.Endpoint, api.Credential, api.PluginID
+						input := protocol.ProfileModelInput{HarnessID: id, API: mobilePluginAPI(*api)}
+						a.pageJob(w, &modelRequest, "runtime.profile.models", input, decodePage(func(out []domain.Model) error {
+							if id != selectedAPI || drafts[id] != api || api.Endpoint != endpoint || api.Credential != key || api.PluginID != plugin {
+								return nil
+							}
+							if len(out) == 0 {
+								return errors.New("未获取到模型，可手动输入模型 ID")
+							}
+							selection = modelChoices(api)
+							selection.Refresh(out)
+							modelAPI, modelEndpoint, modelKey = id, endpoint, key
+							bumpForm()
+							return nil
+						}))
+					}).Style(s.AlignSelf(s.End)).Disabled(busy || modelRequest.busy || !a.model.Connected || api.PluginID == "" && (strings.TrimSpace(ep) == "" || strings.TrimSpace(cr) == ""))
 				})
 				modelRequest.status()
 				engine := "Codex"
@@ -562,6 +608,7 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 						configuration := domain.APIConfiguration{Credential: credential}
 						if custom {
 							configuration = mobilePluginAPI(*api)
+							configuration.Model = modelChoices(api).DefaultID(strings.TrimSpace(api.Model))
 							configuration.InstallRuntime = missing
 						}
 						if !a.startAgentSignIn(info, domain.SignInAPI, &configuration) {
@@ -612,7 +659,7 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 				}).Disabled(func() bool {
 					return busy || !a.model.Connected || (!systemMode && (keyOnly && strings.TrimSpace(credSig.Get()) == "" ||
 						!keyOnly && strings.TrimSpace(nameSig.Get()) == "" || custom && !repair &&
-						(api.PluginID == "" && (strings.TrimSpace(apiEndpointSig.Get()) == "" || strings.TrimSpace(apiCredSig.Get()) == "") || strings.TrimSpace(apiModelSig.Get()) == "")))
+						(api.PluginID == "" && (strings.TrimSpace(apiEndpointSig.Get()) == "" || strings.TrimSpace(apiCredSig.Get()) == "") || modelRequest.busy)))
 				})
 			})
 		})

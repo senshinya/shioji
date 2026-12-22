@@ -116,7 +116,7 @@ func appendEffortLevel(levels []string, level string) []string {
 // gateways expose capability metadata only on the individual model resource,
 // while others return 404 for single-model lookup and expose metadata only on
 // the models listing endpoint.
-func findModelEfforts(ctx context.Context, id string, in domain.APIConfiguration) domain.Model {
+func findModelEfforts(ctx context.Context, id string, in domain.APIConfiguration, models []domain.Model) domain.Model {
 	partial := Model(in)
 	if in.Model != "." && in.Model != ".." {
 		detail := endpoint(id, in.Endpoint, "models") + "/" + url.PathEscape(in.Model)
@@ -132,19 +132,9 @@ func findModelEfforts(ctx context.Context, id string, in domain.APIConfiguration
 			}
 		}
 	}
-	models, err := Models(ctx, id, in)
-	if err == nil {
-		for _, model := range models {
-			if model.ID == in.Model {
-				if partial.Efforts == nil && model.Efforts != nil {
-					partial.DefaultEffort = model.DefaultEffort
-					partial = partial.WithEfforts(model.Efforts)
-				}
-				if partial.ContextWindow == 0 && model.ContextWindow > 0 {
-					partial.ContextWindow = model.ContextWindow
-				}
-				return partial
-			}
+	for _, model := range models {
+		if model.ID == in.Model {
+			return model
 		}
 	}
 	return partial

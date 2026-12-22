@@ -69,7 +69,7 @@ func (v *View) pluginGrants(key, id string, tools, disabled bool) {
 	})
 }
 func (p *deviceProfileEditor) profileAPI() *domain.APIConfiguration {
-	api := &domain.APIConfiguration{Endpoint: strings.TrimSpace(p.auth.apiEndpoint), Credential: p.auth.apiCredential, Model: strings.TrimSpace(p.auth.apiModel), InstallRuntime: p.installRequested}
+	api := &domain.APIConfiguration{Endpoint: strings.TrimSpace(p.auth.apiEndpoint), Credential: p.auth.apiCredential, Model: p.modelChoices().DefaultID(strings.TrimSpace(p.auth.apiModel)), InstallRuntime: p.installRequested}
 	if p.auth.pluginID != "" {
 		api.PluginID = p.auth.pluginID
 		api.Endpoint = ""
@@ -113,7 +113,7 @@ func (v *View) pluginProfileSource(t *n.Theme, p *deviceProfileEditor, disabled 
 							}
 							p.auth.pluginID = a.ID
 							p.auth.apiModel = ""
-							p.models = nil
+							p.models, p.hiddenModels = nil, nil
 							p.modelError = ""
 							p.loadingModels = false
 							p.modelRequest++

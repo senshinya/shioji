@@ -50,3 +50,39 @@ func TestCustomResponsesUsesVerifiedManualModelWithoutCatalog(t *testing.T) {
 		t.Fatalf("verified manual model missing from catalog: %+v", ready.Models)
 	}
 }
+
+func TestCustomResponsesAutomaticDefaultKeepsOtherModels(t *testing.T) {
+	binary, err := exec.LookPath("codex")
+	if err != nil {
+		t.Skip("Codex app-server not installed")
+	}
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"first"},{"id":"other","context_window":128000}]}`)
+		case "POST /v1/responses":
+			var in struct{ Model string }
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Model != "first" {
+				t.Error("wrong verification target", in.Model)
+			}
+			fmt.Fprint(w, `{"object":"response","status":"completed"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer provider.Close()
+	a := NewResponsesAdapter(binary, t.TempDir())
+	p, err := a.WithAgentProfile("automatic", "Automatic", t.TempDir(), domain.AgentProfileAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	ready, err := p.(harness.APIConfigurationProvider).ConfigureAPI(ctx, domain.APIConfiguration{Endpoint: provider.URL + "/v1", Credential: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ready.Models) != 2 || !ready.Models[0].Default || ready.Models[1].Default || ready.Models[1].ID != "other" || ready.Models[1].ContextWindow != 128000 {
+		t.Fatalf("incomplete catalog: %+v", ready.Models)
+	}
+}

@@ -62,3 +62,16 @@ func TestModelCatalogPreservesDeclaredEffortAndMissingMetadata(t *testing.T) {
 		t.Fatalf("gateway declarations = %+v", models)
 	}
 }
+
+func TestResolveDefaultWithoutCatalog(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	in := domain.APIConfiguration{Endpoint: server.URL, Credential: "fixture"}
+	if id, err := ResolveDefault(t.Context(), domain.AgentAnthropic, in); err == nil || id != "" {
+		t.Fatal("missing catalog supplied an automatic model", id, err)
+	}
+	in.Model = "manual"
+	if id, err := ResolveDefault(t.Context(), domain.AgentAnthropic, in); err != nil || id != in.Model {
+		t.Fatal("manual model requires a catalog", id, err)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"shioji/internal/domain"
+	"shioji/internal/harness/modelapi"
 )
 
 // Only the adapter sees native layers and provider settings. The UI receives a
@@ -189,8 +190,12 @@ func (a Adapter) ConfigureAPIWithProgress(ctx context.Context, in domain.APIConf
 		return domain.Readiness{}, err
 	}
 	if a.responses {
-		if in.Model == "" || in.Credential == "" {
-			return domain.Readiness{}, apiSetupError("请输入模型 ID 和 API Key")
+		if in.Credential == "" {
+			return domain.Readiness{}, apiSetupError("请输入 API Key")
+		}
+		in.Model, err = modelapi.ResolveDefault(ctx, domain.AgentResponses, in)
+		if err != nil {
+			return domain.Readiness{}, apiSetupError(err.Error())
 		}
 		a.Executable, err = a.responsesExecutable(ctx, in.InstallRuntime, func(done, total int64) {
 			if progress != nil {

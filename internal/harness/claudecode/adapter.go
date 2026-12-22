@@ -283,8 +283,12 @@ func (a Adapter) ConfigureAPIWithProgress(ctx context.Context, in domain.APIConf
 	if err != nil {
 		return domain.Readiness{}, setupError(err.Error())
 	}
-	if in.Model == "" || in.Credential == "" {
-		return domain.Readiness{}, setupError("请输入模型 ID 和 API Key")
+	if in.Credential == "" {
+		return domain.Readiness{}, setupError("请输入 API Key")
+	}
+	in.Model, err = modelapi.ResolveDefault(ctx, domain.AgentAnthropic, in)
+	if err != nil {
+		return domain.Readiness{}, setupError(err.Error())
 	}
 	if in.InstallRuntime {
 		if err := a.ensureToolchain(ctx, progress); err != nil {
@@ -313,6 +317,8 @@ func (a Adapter) ConfigureAPIWithProgress(ctx context.Context, in domain.APIConf
 	if err != nil || savePrivate(filepath.Join(a.home, "settings-api.json"), raw) != nil {
 		return domain.Readiness{}, setupError("无法保存设备上的 API 配置")
 	}
+	// A new credential may expose a different catalog at the same endpoint.
+	_ = os.Remove(filepath.Join(a.home, capabilitiesCacheFile))
 	version, _ := profileVersion(a.home)
 	apiCaps, sdkCaps := a.resolveCapabilities(ctx, config, node, sdk, bin, a.runtimeVersion(version, env), true, true)
 	return applyCapabilities(a.readiness(config), config, apiCaps, sdkCaps), nil
@@ -386,20 +392,34 @@ func (a Adapter) subscriptionReadiness(account *domain.RuntimeAccount, sdkCaps s
 
 func applyCapabilities(ready domain.Readiness, config configuration, apiCaps modelapi.AnthropicCapabilities, sdkCaps sdkCapabilities) domain.Readiness {
 	ready.Permissions, ready.PermissionChoices = permissionChoices(sdkCaps.Permissions)
-	if len(ready.Models) > 0 {
-		model := mergeModelOptions(ready.Models[0], sdkCaps.Models)
-		model.Fast = apiCaps.Fast || !apiCaps.Probed && officialEndpoint(config.Endpoint) && model.Fast
-		if apiCaps.Efforts != nil {
-			if apiCaps.DefaultEffort != "" {
-				model.DefaultEffort = apiCaps.DefaultEffort
-			}
-			model = model.WithEfforts(claudeEffortLevels(apiCaps.Efforts))
-		}
-		if domain.ValidContextWindow(apiCaps.ContextWindow) {
-			model.ContextWindow = apiCaps.ContextWindow
-		}
-		ready.Models[0] = model
+	// Only the configured default was individually verified and probed for Fast.
+	// The remaining models keep their own gateway declarations and SDK options.
+	models := slices.Clone(apiCaps.Models)
+	if !apiCaps.DefaultListed && !slices.ContainsFunc(models, func(m domain.Model) bool { return m.ID == config.Model }) {
+		models = append(models, modelapi.Model(config.input()))
 	}
+	for i, declared := range models {
+		model := mergeModelOptions(declared, sdkCaps.Models)
+		model.Default = declared.ID == config.Model
+		model.Fast = officialEndpoint(config.Endpoint) && model.Fast
+		if model.Default {
+			if apiCaps.Probed || apiCaps.Fast {
+				model.Fast = apiCaps.Fast
+			}
+			if apiCaps.Efforts != nil {
+				declared.Efforts, declared.DefaultEffort = apiCaps.Efforts, apiCaps.DefaultEffort
+			}
+			if domain.ValidContextWindow(apiCaps.ContextWindow) {
+				model.ContextWindow = apiCaps.ContextWindow
+			}
+		}
+		if declared.Efforts != nil {
+			model.DefaultEffort = declared.DefaultEffort
+			model = model.WithEfforts(claudeEffortLevels(declared.Efforts))
+		}
+		models[i] = model
+	}
+	ready.Models = models
 	return ready
 }
 
@@ -408,7 +428,10 @@ func (a Adapter) resolveCapabilities(ctx context.Context, config configuration, 
 	apiCaps, sdkCaps := cache.API, cache.SDK
 	needSDK := forceRefresh || !hasCache || !sdkCaps.Probed || cache.RuntimeVersion != runtimeVer
 	needAPI := probeAPI && (forceRefresh || !hasCache || !apiCaps.Probed)
-	if !needSDK && !needAPI {
+	// An older cache may only contain the verified model. Read the list
+	// without repeating the Fast probe on gateways without a catalog.
+	needList := !needAPI && apiCaps.Models == nil && (probeAPI || !hasCache)
+	if !needSDK && !needAPI && !needList {
 		return apiCaps, sdkCaps
 	}
 	var wg sync.WaitGroup
@@ -420,14 +443,18 @@ func (a Adapter) resolveCapabilities(ctx context.Context, config configuration, 
 		}()
 	}
 	if needAPI {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			apiCaps = modelapi.ProbeAnthropic(ctx, config.input())
-		}()
+		next := modelapi.ProbeAnthropic(ctx, config.input())
+		if next.Models == nil {
+			next.Models = apiCaps.Models
+		}
+		next.DefaultListed = apiCaps.DefaultListed
+		apiCaps = next
+	} else if needList {
+		apiCaps.Models, _ = modelapi.Models(ctx, domain.AgentAnthropic, config.input())
 	}
+	apiCaps.DefaultListed = apiCaps.DefaultListed || slices.ContainsFunc(apiCaps.Models, func(m domain.Model) bool { return m.ID == config.Model })
 	wg.Wait()
-	if sdkCaps.Probed || apiCaps.Probed || apiCaps.Efforts != nil || apiCaps.ContextWindow > 0 {
+	if len(apiCaps.Models) > 0 || sdkCaps.Probed || apiCaps.Probed || apiCaps.Efforts != nil || apiCaps.ContextWindow > 0 {
 		saveCapabilitiesCache(a.home, cachedCapabilities{
 			Endpoint:       config.Endpoint,
 			Model:          config.Model,
@@ -481,7 +508,7 @@ func (a Adapter) Start(ctx context.Context, opts harness.StartOptions) (harness.
 	catalogVersion := a.runtimeVersion(version, env)
 	apiCaps, sdkCaps := a.resolveCapabilities(ctx, config, node, sdk, bin, catalogVersion, opts.CatalogOnly, opts.RefreshCatalog)
 	ready := applyCapabilities(a.readiness(config), config, apiCaps, sdkCaps)
-	return &runtime{ready: ready, config: config, sdkCaps: sdkCaps, opts: opts, binary: bin, node: node, sdk: sdk, env: env,
+	return &runtime{ready: ready, config: config, apiCaps: apiCaps, sdkCaps: sdkCaps, opts: opts, binary: bin, node: node, sdk: sdk, env: env,
 		home: a.home, configDir: a.home, sharedMCPDir: sharedMCPDir, privateProfiles: privateProfiles, version: version, catalogVersion: catalogVersion,
 		externalHome: externalHome, userHome: userHome, done: make(chan struct{}), approvals: map[string]approval{}}, nil
 }

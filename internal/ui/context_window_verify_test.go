@@ -198,8 +198,8 @@ func TestContextWindowNativeUIVerification(t *testing.T) {
 	}
 	saveShot("context-window-preset-dark.png", presetDark)
 
-	// 5. Create custom API profile with fetched models popover displaying detected context windows.
-	renderCreatePopover := func(dark bool) *n.Tester {
+	// 5. Create custom API profile with fetched model list displaying detected context windows.
+	renderCreateModels := func(dark bool) *n.Tester {
 		m := deviceUIModel()
 		state := m.DeviceStates["local"]
 		state.WorkerMinor = protocol.Minor
@@ -254,17 +254,16 @@ func TestContextWindowNativeUIVerification(t *testing.T) {
 		ui.SetScale(2)
 		ui.SetDark(dark)
 		v.Sync()
-		v.menuOpenSignal("profile-api-models:local").Set(true)
 		ui.Advance(time.Second)
 		return ui
 	}
 
-	createLight := renderCreatePopover(false)
+	createLight := renderCreateModels(false)
 	if !createLight.HasText("1.05M") || !createLight.HasText("200K") || !createLight.HasText("128K") {
-		t.Fatalf("expected detected context window labels in fetched models popover: %v", createLight.Texts())
+		t.Fatalf("expected detected context window labels in fetched model list: %v", createLight.Texts())
 	}
 	saveShot("create-profile-models-light.png", createLight)
 
-	createDark := renderCreatePopover(true)
+	createDark := renderCreateModels(true)
 	saveShot("create-profile-models-dark.png", createDark)
 }
