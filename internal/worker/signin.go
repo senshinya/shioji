@@ -102,6 +102,9 @@ func (s *Server) signInCommand(method string, in protocol.SignInInput) (domain.S
 		return domain.SignInStatus{}, errors.New("该 Agent 已有登录正在进行")
 	}
 	profile, isProfile := s.agentProfile(in.HarnessID)
+	if in.API != nil && in.API.PluginID != "" && (!isProfile || profile.HarnessID != domain.AgentResponses || in.API.Endpoint != "" || in.API.Credential != "") {
+		return domain.SignInStatus{}, errors.New("请选择支持 Responses API 的插件和 Profile")
+	}
 	if apiRuntimeRepair(in) {
 		_, supported := s.adapter(in.HarnessID).(harness.APIRuntimeRepairProvider)
 		allowed := supported && isProfile && profile.Authorized
@@ -179,6 +182,11 @@ func (s *Server) runSignIn(ctx context.Context, in protocol.SignInInput, entry *
 		if entry.status.Phase.Active() && ctx.Err() == nil {
 			entry.status.Setup = &value
 		}
+	}
+	if err == nil && in.API != nil && in.API.PluginID != "" {
+		api := *in.API
+		api.Endpoint, api.Credential, err = s.plugins.Provider(s.ctx, api.PluginID)
+		in.API = &api
 	}
 	if err == nil && in.Method == domain.SignInAPI {
 		if apiRuntimeRepair(in) {

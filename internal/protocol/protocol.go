@@ -86,7 +86,9 @@ const Major = 2
 // Minor 79 supports a request-scoped deny-and-stop decision.
 // Minor 80 allows each queued message to select its own handoff target.
 // Minor 81 adds explicit, single-file opening outside the session roots.
-const Minor = 81
+// Minor 82 supports device plugins and plugin-backed API setup.
+const Minor = 82
+const PluginMinor = 82
 const QueuedHarnessSwitchMinor = 80
 
 const CatalogMinor = 53

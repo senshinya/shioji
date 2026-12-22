@@ -1224,6 +1224,7 @@ func (s *Store) applyWithDelegation(sid string, e domain.Event, settled *domain.
 		if err = putTurn(tx, sid, e.Turn); err != nil {
 			return e, err
 		}
+		e.TurnEnded = previous.Status.Active() && (e.Turn.Status == "completed" || e.Turn.Status == "failed") && e.Turn.Presentation != "compaction" && e.Turn.StopReason == ""
 		settleManagedGoal(&session, e.Turn, e.GoalProgress)
 		e.GoalProgress = nil
 		if err = s.observeReplyCompletion(tx, &session, previous, *e.Turn); err != nil {

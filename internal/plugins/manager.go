@@ -18,19 +18,22 @@ import (
 )
 
 type state struct {
+	Port      int
+	Keys      map[string]string
 	Installed map[string]domain.Plugin
 	Pending   map[string]domain.Plugin
 	Receipts  map[string]string
 	Revision  int64
 }
 type Manager struct {
-	root   string
-	env    []string
-	mu     sync.Mutex
-	db     state
-	fault  error
-	active map[string]int
-	slots  chan struct{}
+	serving bool
+	root    string
+	env     []string
+	mu      sync.Mutex
+	db      state
+	fault   error
+	active  map[string]int
+	slots   chan struct{}
 }
 
 func New(root string, env []string) *Manager {
@@ -38,7 +41,7 @@ func New(root string, env []string) *Manager {
 		env = os.Environ()
 	}
 	m := &Manager{root: root, env: env, active: map[string]int{}, slots: make(chan struct{}, 8)}
-	m.db = state{Installed: map[string]domain.Plugin{}, Pending: map[string]domain.Plugin{}, Receipts: map[string]string{}}
+	m.db = state{Keys: map[string]string{}, Installed: map[string]domain.Plugin{}, Pending: map[string]domain.Plugin{}, Receipts: map[string]string{}}
 	b, err := os.ReadFile(filepath.Join(root, "catalog.json"))
 	if err == nil {
 		m.fault = json.Unmarshal(b, &m.db)
@@ -77,7 +80,7 @@ func (m *Manager) commit(db state) error {
 	return err
 }
 func (s state) copy() state {
-	return state{Installed: maps.Clone(s.Installed), Pending: maps.Clone(s.Pending), Receipts: maps.Clone(s.Receipts), Revision: s.Revision}
+	return state{Port: s.Port, Keys: maps.Clone(s.Keys), Installed: maps.Clone(s.Installed), Pending: maps.Clone(s.Pending), Receipts: maps.Clone(s.Receipts), Revision: s.Revision}
 }
 func (m *Manager) List() ([]domain.Plugin, error) {
 	m.mu.Lock()
@@ -233,6 +236,7 @@ func (m *Manager) settle(id string) {
 	}
 	if next.ID == "" {
 		delete(db.Installed, id)
+		delete(db.Keys, id)
 	} else {
 		next.History = old.History
 		db.Installed[id] = next
@@ -243,13 +247,14 @@ func (m *Manager) settle(id string) {
 }
 
 type Invocation struct {
+	Revision                                                int64
 	Kind, ID, Workspace, Profile, Directory, Input, EventID string
 	At                                                      int64
 	Body                                                    string
 }
 
 func permitted(p domain.Plugin, in Invocation) bool {
-	if !p.Config.Enabled {
+	if !p.Config.Enabled || in.Revision != 0 && p.Revision != in.Revision {
 		return false
 	}
 	if in.Kind == "models" || in.Kind == "responses" {

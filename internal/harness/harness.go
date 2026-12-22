@@ -171,7 +171,12 @@ type IncomingMessage struct {
 	OperationID, SessionID, SourceRef, Text string
 }
 
+type PluginTool struct {
+	Name, Description string
+	Call              func(context.Context, string) (string, error)
+}
 type StartOptions struct {
+	PluginTools []PluginTool
 	// CatalogOnly requests a cached catalog controller. Concrete adapters release
 	// discovery processes and acquire short-lived probes for later service calls.
 	// Accepted conversations always use a separate owned execution scope.

@@ -150,13 +150,20 @@ type HistoryServer struct {
 	Token    string
 	listener net.Listener
 	server   *http.Server
-	reader   domain.HistoryReader
+	name     string
+	specs    []ToolSpec
+	dispatch func(context.Context, string, json.RawMessage) (string, bool, error)
 }
 
 func StartHistoryServer(reader domain.HistoryReader) (*HistoryServer, error) {
 	if reader == nil {
 		return nil, errors.New("history reader is required")
 	}
+	return startServer(HistoryServiceName, HistoryToolSpecs(), func(_ context.Context, name string, args json.RawMessage) (string, bool, error) {
+		return DispatchHistoryTool(reader, name, args)
+	})
+}
+func startServer(name string, specs []ToolSpec, dispatch func(context.Context, string, json.RawMessage) (string, bool, error)) (*HistoryServer, error) {
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, err
@@ -170,7 +177,7 @@ func StartHistoryServer(reader domain.HistoryReader) (*HistoryServer, error) {
 		URL:      "http://" + listener.Addr().String() + "/mcp",
 		Token:    token,
 		listener: listener,
-		reader:   reader,
+		name:     name, specs: specs, dispatch: dispatch,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mcp", s.handle)
@@ -230,12 +237,12 @@ func (s *HistoryServer) handle(w http.ResponseWriter, req *http.Request) {
 		writeRPCResult(w, rpc.ID, map[string]any{
 			"protocolVersion": "2025-03-26",
 			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": HistoryServiceName, "version": "1.0.0"},
+			"serverInfo":      map[string]any{"name": s.name, "version": "1.0.0"},
 		})
 	case "ping":
 		writeRPCResult(w, rpc.ID, map[string]any{})
 	case "tools/list":
-		writeRPCResult(w, rpc.ID, map[string]any{"tools": HistoryToolSpecs()})
+		writeRPCResult(w, rpc.ID, map[string]any{"tools": s.specs})
 	case "tools/call":
 		var call struct {
 			Name      string          `json:"name"`
@@ -245,7 +252,7 @@ func (s *HistoryServer) handle(w http.ResponseWriter, req *http.Request) {
 			writeRPCError(w, rpc.ID, -32602, "invalid params")
 			return
 		}
-		text, found, err := DispatchHistoryTool(s.reader, call.Name, call.Arguments)
+		text, found, err := s.dispatch(req.Context(), call.Name, call.Arguments)
 		if !found {
 			writeRPCError(w, rpc.ID, -32601, "unknown tool")
 			return

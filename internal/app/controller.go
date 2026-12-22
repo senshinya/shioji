@@ -296,6 +296,12 @@ func executeJob(ctx context.Context, client *protocol.Client, job Job) (json.Raw
 	if (job.Method == "device.health" || job.Method == "device.keepAwake") && client.Minor < 38 {
 		return nil, &protocol.RemoteError{Code: "notSent", Message: "更新设备执行服务后才能查看负载和保持唤醒"}
 	}
+	if client.Minor < protocol.PluginMinor {
+		in, _ := job.Input.(protocol.SignInInput)
+		if job.Method == "plugins.manage" || (in.API != nil && in.API.PluginID != "") {
+			return nil, &protocol.RemoteError{Code: "notSent", Message: "更新设备执行服务后才能使用插件"}
+		}
+	}
 	if strings.HasPrefix(job.Method, "artideck.") && client.Minor < protocol.ArtideckMinor {
 		return nil, &protocol.RemoteError{Code: "notSent", Message: "更新设备执行服务后才能使用 Artideck"}
 	}

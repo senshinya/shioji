@@ -427,6 +427,8 @@ type Plan struct {
 	Steps       []PlanStep `json:"steps"`
 }
 type Event struct {
+	// TurnEnded marks a live terminal transition, never a replayed journal entry.
+	TurnEnded bool `json:"-"`
 	// AutomaticallyApproved is worker input for a resolved approval's transcript row.
 	AutomaticallyApproved bool `json:"-"`
 

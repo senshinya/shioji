@@ -24,6 +24,7 @@ import (
 )
 
 type Options struct {
+	PluginTools      []harness.PluginTool
 	modelProbe       bool
 	launchEnv        []string
 	authentication   bool
@@ -54,6 +55,7 @@ type Runtime struct {
 	apiPreset             *apiPreset
 	desktop               *desktopBridge
 	historyServer         *localmcp.HistoryServer
+	pluginServer          *localmcp.HistoryServer
 	orchServer            *localmcp.OrchestrationServer
 	cmd                   *exec.Cmd
 	stdin                 io.WriteCloser
@@ -114,6 +116,18 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 	r.normalizer.workContinue = r.supports("turn/start")
 	if opts.authentication {
 		r.loginEvents = make(chan json.RawMessage, 8)
+	}
+	if len(opts.PluginTools) > 0 {
+		srv, e := localmcp.StartPluginServer(opts.PluginTools)
+		if e != nil {
+			return nil, e
+		}
+		r.pluginServer = srv
+		defer func() {
+			if r.cmd == nil {
+				_ = srv.Close()
+			}
+		}()
 	}
 	if opts.HistoryReader != nil {
 		if srv, srvErr := localmcp.StartHistoryServer(opts.HistoryReader); srvErr == nil {
@@ -1027,6 +1041,9 @@ func (r *Runtime) close(ctx context.Context) error {
 	}
 	if r.desktop != nil {
 		r.desktop.close()
+	}
+	if r.pluginServer != nil {
+		_ = r.pluginServer.Close()
 	}
 	if r.historyServer != nil {
 		_ = r.historyServer.Close()

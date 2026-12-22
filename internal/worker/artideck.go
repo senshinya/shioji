@@ -242,7 +242,8 @@ func nvmNodeBinDir(nvmDir string) (string, bool) {
 
 var artideckCLINames = []string{"adeck", "artideck", "ryugi"}
 
-func buildArtideckEnv(base []string) []string {
+func buildArtideckEnv(base []string) []string { return buildDeviceNodeEnv(base) }
+func buildDeviceNodeEnv(base []string) []string {
 	home := strings.TrimSpace(systemexec.EnvironmentValue(base, "HOME"))
 	if home == "" {
 		home, _ = os.UserHomeDir()

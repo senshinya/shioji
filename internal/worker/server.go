@@ -20,6 +20,7 @@ import (
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 	"shioji/internal/managedexec"
+	"shioji/internal/plugins"
 	"shioji/internal/portforward"
 	"shioji/internal/protocol"
 	"shioji/internal/runtimebuild"
@@ -51,6 +52,7 @@ type EventsQuery = protocol.EventsQuery
 type EventPage = protocol.EventPage
 type AnswerInput = protocol.AnswerInput
 type Server struct {
+	plugins                        *plugins.Manager
 	fileChoices                    pendingFileChoices
 	inputReceiptMu                 sync.Mutex
 	inputReceipts                  map[string]int
@@ -259,6 +261,8 @@ func New(ctx context.Context, config Config) (*Server, error) {
 	}
 	workerCtx, cancel := context.WithCancel(context.Background())
 	s := &Server{attachments: attachments.New(filepath.Join(config.Directory, "attachments")), orchCoalescer: newOrchestrationCoalescer(), config: config, owner: owner, listener: listener, store: db, ctx: workerCtx, cancel: cancel, queueWake: make(chan struct{}, 1), recoveryWake: make(chan struct{}, 1), recoveryChecked: map[string]recoveryAttempt{}, bound: map[string]bool{}, conns: map[net.Conn]bool{}}
+	s.plugins = plugins.New(filepath.Join(config.Directory, "plugins"), buildDeviceNodeEnv(os.Environ()))
+	s.plugins.RestoreProviders(workerCtx)
 	s.ensureBuiltInTeamSkills()
 	s.restartRecovery = make(map[string]bool, len(recoverable))
 	for _, id := range recoverable {
@@ -735,6 +739,13 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		if !ok {
 			return nil, harness.Unsupported("custom-profile-models")
 		}
+		if in.API.PluginID != "" {
+			if in.HarnessID != domain.AgentResponses {
+				return nil, harness.Unsupported("plugin-provider")
+			}
+			result, err := s.plugins.Run(s.ctx, in.API.PluginID, plugins.Invocation{Kind: "models"})
+			return result.Models, err
+		}
 		return provider.APIModels(s.ctx, in.API)
 	case "runtime.profile.create":
 		in, err := decode[domain.AgentProfile](body)
@@ -840,6 +851,12 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return nil, err
 		}
 		return s.listWorkspaceFiles(q)
+	case "plugins.manage":
+		q, err := decode[domain.PluginRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.managePlugin(q)
 	case "artideck.status":
 		var q protocol.ArtideckStatusQuery
 		if len(body) > 0 && string(body) != "null" {
@@ -2131,6 +2148,9 @@ func (s *Server) onEvent(e domain.Event) error {
 		}
 	}
 	committed, settled, err := s.store.ApplyRuntimeEvent(e.SessionID, e)
+	if err == nil && committed.TurnEnded && s.plugins != nil {
+		go s.pluginEvent(committed)
+	}
 	if err == nil && e.Type == "request.open" && e.Request.State == domain.RequestPending && committed.Request.AutoApproving {
 		go s.autoApproveRequest(e.SessionID, committed.Session.AutoApprovalID, *committed.Request)
 	}

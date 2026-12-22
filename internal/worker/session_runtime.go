@@ -317,7 +317,7 @@ func (s *Server) openSessionRuntime(ctx context.Context, id string, startup *ses
 	}
 	orchCtrl := s.orchestrationController()
 	go func() {
-		r, err := adapter.Start(startCtx, harness.StartOptions{Scope: scope, InitialConfig: initial, SessionDirectory: dir, HistoryReader: historyReader, Orchestration: orchCtrl, CallerSessionID: id, ImportResource: func(image harness.OutputResource) (domain.Attachment, error) {
+		r, err := adapter.Start(startCtx, harness.StartOptions{Scope: scope, InitialConfig: initial, SessionDirectory: dir, PluginTools: s.pluginTools(latest.Session), HistoryReader: historyReader, Orchestration: orchCtrl, CallerSessionID: id, ImportResource: func(image harness.OutputResource) (domain.Attachment, error) {
 			return s.importOutputResource(d.Session.HarnessID, id, image)
 		}, OnMessage: func(ctx context.Context, input harness.IncomingMessage) error {
 			if !accepting.Load() {

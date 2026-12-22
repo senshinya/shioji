@@ -19,6 +19,11 @@ func (r *Runtime) executionEnvironment(s domain.Session) []wire.ExecutionEnviron
 	}
 	return []wire.ExecutionEnvironment{{EnvironmentID: r.executionEnvironmentID(), CWD: s.Context.CWD, RuntimeWorkspaceRoots: append([]string{s.Context.CWD}, s.Context.AdditionalDirectories...)}}
 }
+func (r *Runtime) mountPlugins(servers map[string]any) {
+	if srv := r.pluginServer; srv != nil {
+		servers[localmcp.PluginServiceName] = map[string]any{"url": srv.URL, "http_headers": map[string]string{"Authorization": srv.AuthHeader()}}
+	}
+}
 func (r *Runtime) historyServerConfig() map[string]any {
 	if r.historyServer == nil {
 		return nil
@@ -48,6 +53,7 @@ func (r *Runtime) executionConfig(ctx context.Context, s domain.Session) (map[st
 		if osrv := r.orchServerConfig(); osrv != nil {
 			servers[localmcp.OrchestrationServiceName] = osrv
 		}
+		r.mountPlugins(servers)
 		if len(servers) > 0 {
 			configuration = map[string]any{"mcp_servers": servers}
 		}
@@ -117,6 +123,7 @@ func (r *Runtime) executionConfig(ctx context.Context, s domain.Session) (map[st
 	if osrv := r.orchServerConfig(); osrv != nil {
 		overrides[localmcp.OrchestrationServiceName] = osrv
 	}
+	r.mountPlugins(overrides)
 	if len(overrides) > 0 {
 		configuration["mcp_servers"] = overrides
 	}

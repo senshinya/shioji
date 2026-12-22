@@ -153,6 +153,7 @@ type RuntimeAccount struct {
 
 // APIConfiguration is an explicit, transient setup input. The adapter owns credential storage. Setup inputs do not enter Profile metadata or the worker journal.
 type APIConfiguration struct {
+	PluginID       string `json:"pluginId,omitempty"`
 	InstallRuntime bool   `json:"installRuntime,omitempty"`
 	Endpoint       string `json:"endpoint"`
 	Model          string `json:"model"`

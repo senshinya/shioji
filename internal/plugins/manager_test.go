@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"shioji/internal/domain"
@@ -121,6 +122,24 @@ func TestProvider(t *testing.T) {
 	got, err := m.Run(t.Context(), p.ID, Invocation{Kind: "models"})
 	if err != nil || len(got.Models) != 1 || got.Models[0].ID != "m" || got.Models[0].ContextWindow != 131072 {
 		t.Fatal(got, err)
+	}
+	endpoint, key, err := m.Provider(t.Context(), p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, auth := range []bool{false, true} {
+		req, _ := http.NewRequest("GET", endpoint+"/models", nil)
+		if auth {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+		res, e := http.DefaultClient.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		res.Body.Close()
+		if auth != (res.StatusCode == 200) {
+			t.Fatal(res.StatusCode)
+		}
 	}
 	var out strings.Builder
 	err = m.Stream(t.Context(), p.ID, []byte(`{"model":"m"}`), func(status int, typ string) {
