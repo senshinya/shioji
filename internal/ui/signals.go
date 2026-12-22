@@ -1660,6 +1660,7 @@ func (v *View) hashSidebar() uint64 {
 			writeStr(h, s.ID)
 			writeStr(h, s.WorkspaceID)
 			writeBool(h, s.Archived)
+			writeBool(h, v.sessionTitleGenerating(s))
 			writeBool(h, v.sessionStops[s.ID] != nil)
 			if since := m.SendingSince(s); !since.IsZero() {
 				writeInt64(h, since.UnixNano())

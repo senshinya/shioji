@@ -59,6 +59,28 @@ func TestAutomaticTitleCrossfadesInPlaceWithoutLosingComposerFocus(t *testing.T)
 	}
 }
 
+func TestSidebarTitleSpinnerTracksWorkerWithUnchangedTitle(t *testing.T) {
+	model := layoutModel()
+	model.SessionID = "" // Only the sidebar displays this session.
+	v := New(model, nil, "")
+	ui := n.NewTester(v.View, 1240, 820)
+	t.Cleanup(ui.Close)
+	v.Sync()
+	ui.Advance(200 * time.Millisecond)
+
+	s := model.Snapshot.Sessions[0]
+	for _, generating := range []bool{true, false} {
+		s.TitleGenerating = generating
+		s.TitleRevision++
+		model.Snapshot.Sessions[0] = s
+		v.Sync()
+		ui.Frame()
+		if _, visible := ui.Find("正在重新生成标题"); visible != generating {
+			t.Fatalf("sidebar spinner visible=%t, worker generating=%t", visible, generating)
+		}
+	}
+}
+
 func TestRegenerateTitleShowsGeneratingSpinnerAndOutcomeFeedback(t *testing.T) {
 	model := layoutModel()
 	model.WorkerMinor = protocol.TitleRegenerateMinor
@@ -111,6 +133,9 @@ func TestRegenerateTitleShowsGeneratingSpinnerAndOutcomeFeedback(t *testing.T) {
 	if v.sessionTitleGenerating(done) {
 		t.Fatal("expected titleGenerating cleared after session.title event")
 	}
+	if rect, ok := ui.Find("正在重新生成标题"); ok {
+		t.Fatalf("title spinner still visible after completion at %+v", rect)
+	}
 	if !ui.HasText("指示器交接与侧栏按钮优化") || ui.HasText("已更新会话标题") {
 		t.Fatalf("expected updated title without redundant success toast: texts=%v", ui.Texts())
 	}
@@ -125,6 +150,9 @@ func TestRegenerateTitleShowsGeneratingSpinnerAndOutcomeFeedback(t *testing.T) {
 	ui.Advance(50 * time.Millisecond)
 	if v.sessionTitleGenerating(done) {
 		t.Fatal("expected titleGenerating cleared after RPC failure")
+	}
+	if rect, ok := ui.Find("正在重新生成标题"); ok {
+		t.Fatalf("title spinner still visible after RPC failure at %+v", rect)
 	}
 	if !ui.HasText("重新生成标题失败") || !ui.HasText("当前 Agent 未就绪") {
 		t.Fatalf("missing error feedback toast on regeneration failure: texts=%v", ui.Texts())
