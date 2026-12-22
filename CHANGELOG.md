@@ -5,6 +5,32 @@
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-22
+
+[源码](https://github.com/senshinya/shioji/tree/v0.32.0) · [与上一正式版 v0.31.0 比较](https://github.com/senshinya/shioji/compare/v0.31.0...v0.32.0)
+
+### Added
+
+- Mac、iPhone、iPad 和 Android 可在「设备 → 插件」安装和管理执行设备上的插件，按工作区、Profile 和事件授权，并查看运行记录。在会话中运行插件命令后，可将结果插入草稿，确认后再发送。
+- 插件可向支持的 Agent 提供工具，或订阅任务完成和失败事件。可用[变更摘要示例](https://github.com/senshinya/shioji/tree/v0.32.0/examples/plugins/change-summary)查看当前目录的 Git 变更。
+- 自定义 Responses API Profile 可选用[兼容的供应商插件](https://github.com/senshinya/shioji/blob/v0.32.0/docs/plugins.md)登录和获取模型。支持用量查询的插件可在详情页重新检测额度。插件操作或请求失败时会显示可用的原因和处理建议。
+
+### Changed
+
+- Codex 和 Claude Code 在 API 模式下自动生成会话标题时，优先选用同系列的轻量文本模型，保留主会话的模型和推理设置。手动指定的 Codex 标题模型仍优先使用。
+
+### Fixed
+
+- 修复 Mac 上使用 Chromium 画板时，自绘工具指针和系统光标同时显示的问题。
+
+### 安装与更新
+
+Mac 和 Android 可在应用内检查更新，或下载 Apple Silicon DMG 和 Android 11 及以上版本的 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 120。本版提供 Linux x86_64 和 ARM64 执行服务。
+
+使用插件和新版自动命名请更新工作区所属设备的执行服务。协议升级到 2.82，数据库沿用 schema 19。插件需要设备上的 Node.js，建议使用 22 或更高版本。插件以设备当前用户的身份运行，没有系统级沙箱，请仅安装已审阅且可信的代码。
+
+画板光标修复需要新版 Mac 客户端和本次发布的 Chromium 组件。已安装 158.0.8127.108 的用户不会收到同版本更新，可在「设备 → Artideck」卸载该组件，退出并重新打开 Shioji 后再安装。
+
 ## [0.31.0] - 2026-12-21
 
 [源码](https://github.com/senshinya/shioji/tree/v0.31.0) · [与上一正式版 v0.30.0 比较](https://github.com/senshinya/shioji/compare/v0.30.0...v0.31.0)
