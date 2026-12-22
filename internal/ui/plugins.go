@@ -420,10 +420,13 @@ func (v *View) pluginDetail(key string, ds *app.DeviceState, st *pluginDevice, d
 		deviceSettingRow("可用模型", "在自定义 Profile 的 Responses API 中选择此来源。", "", func() {
 			configurationAction("重新检测").Disabled(disabled).OnClick(func() {
 				st.panel = nil
-				v.pluginCall(key, domain.PluginRequest{Action: "models", ID: p.ID}, func(r domain.PluginResult, _ error) { st.panel = r.Panel })
+				v.pluginCall(key, domain.PluginRequest{Action: "probe", ID: p.ID, Revision: p.Revision}, func(r domain.PluginResult, _ error) { st.panel = r.Panel })
 			})
 		})
 		if st.panel != nil {
+			for _, row := range st.panel.Rows {
+				deviceMeta(row.ID, row.Name)
+			}
 			for _, model := range st.panel.Models {
 				deviceMeta(model.Name, model.ID)
 			}

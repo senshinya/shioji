@@ -116,7 +116,7 @@ func TestTrust(t *testing.T) {
 func TestProvider(t *testing.T) {
 	dir := t.TempDir()
 	put(t, filepath.Join(dir, "package.json"), `{"name":"sample","main":"./main.mjs","version":"1","keywords":["opencode-plugin"]}`)
-	put(t, filepath.Join(dir, "main.mjs"), `export default async()=>({config(c){c.provider={demo:{npm:"@ai-sdk/openai",api:"http://invalid"}}},auth:{provider:"demo",methods:[{type:"api",keyless:true,authorize:async()=>({type:"success",key:"private"})}],loader:async()=>({fetch:async(u,x)=>new Response('data: '+JSON.parse(x.body).model+'\\n\\n',{headers:{"content-type":"text/event-stream"}})})},provider:{id:"demo",models:async()=>({m:{id:"m",limit:{context:131072}}})}})`)
+	put(t, filepath.Join(dir, "main.mjs"), `export default async()=>({config(c){c.provider={demo:{npm:"@ai-sdk/openai",api:"http://invalid"}}},auth:{provider:"demo",usage:async()=>({windows:[{name:"本周期",used:25}]}),methods:[{type:"api",keyless:true,authorize:async()=>({type:"success",key:"private"})}],loader:async()=>({fetch:async(u,x)=>new Response('data: '+JSON.parse(x.body).model+'\\n\\n',{headers:{"content-type":"text/event-stream"}})})},provider:{id:"demo",models:async()=>({m:{id:"m",limit:{context:131072}}})}})`)
 	m := New(t.TempDir(), nil)
 	p := install(t, m, dir)
 	if !p.Provider {
@@ -129,6 +129,10 @@ func TestProvider(t *testing.T) {
 	got, err := m.Run(t.Context(), p.ID, Invocation{Kind: "models"})
 	if err != nil || len(got.Models) != 1 || got.Models[0].ID != "m" || got.Models[0].ContextWindow != 131072 {
 		t.Fatal(got, err)
+	}
+	details, e := m.Run(t.Context(), p.ID, Invocation{Kind: "probe"})
+	if e != nil || len(details.Rows) != 1 || details.Rows[0].Name != "已用 25%" {
+		t.Fatal(details, e)
 	}
 	endpoint, key, err := m.Provider(t.Context(), p.ID)
 	if err != nil {

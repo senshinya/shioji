@@ -291,7 +291,7 @@ func permitted(p domain.Plugin, in Invocation) bool {
 	if !p.Config.Enabled || in.Revision != 0 && p.Revision != in.Revision {
 		return false
 	}
-	if in.Kind == "models" || in.Kind == "responses" {
+	if in.Kind == "models" || in.Kind == "probe" || in.Kind == "responses" {
 		return p.Provider
 	}
 	if !p.Allows(in.Workspace) || p.Config.Directories != nil && (in.Directory == "" || p.Config.Directories[in.Workspace] != in.Directory) {

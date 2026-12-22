@@ -25,7 +25,7 @@ func (s *Server) managePlugin(q domain.PluginRequest) (out domain.PluginResult, 
 			return out, e
 		}
 		out.Preview = &p
-	case "models", "command":
+	case "models", "probe", "command":
 		in := plugins.Invocation{Kind: q.Action, ID: q.CommandID, Revision: q.Revision}
 		if q.Action == "command" {
 			w, e := s.store.Workspace(q.WorkspaceID)

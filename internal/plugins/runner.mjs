@@ -32,12 +32,28 @@ if (provider) {
     if (result.type !== 'success') throw Error()
     const getAuth = async () => ({type:'api', key:result.key})
     const loader = await auth.loader(getAuth,spec)
-    if (kind === 'models') {
+    if (kind === 'models' || kind === 'probe') {
       const rows = await source.models(spec,{auth:await getAuth(),signal})
       const models = Object.values(rows).filter(m=>m.id && m.status!=='disabled').map(m=>({
         id:m.id, name:m.name || m.id, contextWindow:m.limit?.context
       }))
-      send({models})
+      const details = []
+      if (kind === 'probe' && typeof auth.usage === 'function') {
+        try {
+          const usage = await auth.usage(getAuth, spec, {signal})
+          if (usage?.user) details.push({id:'账号',name:String(usage.user)})
+          if (usage?.plan) details.push({id:'方案',name:String(usage.plan)})
+          for (const window of usage?.windows ?? []) {
+            const fields = []
+            if (Number.isFinite(window.used)) fields.push('已用 ' + Number(window.used.toFixed(2)) + '%')
+            if (Number.isFinite(window.balance)) fields.push('余额 ' + window.balance + ' ' + (window.unit ?? ''))
+            if (Number.isFinite(window.resetsAt)) fields.push(new Date(window.resetsAt).toISOString() + ' 重置')
+            if (fields.length) details.push({id:String(window.name || '额度'),name:fields.join(' · ')})
+          }
+          if (usage?.error) details.push({id:'额度',name:'暂时无法读取'})
+        } catch { details.push({id:'额度',name:'暂时无法读取'}) }
+      }
+      send({models,rows:details})
     } else {
       const url = (loader.baseURL ?? spec.api).replace(/\/+$/, '') + '/responses'
       const res = await loader.fetch(url,{method:'POST',body:call.Body,signal:new AbortController().signal,

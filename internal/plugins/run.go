@@ -28,7 +28,7 @@ func (m *Manager) Run(ctx context.Context, id string, in Invocation) (out domain
 	}
 	defer func() { done(err != nil) }()
 	err = m.invoke(ctx, m.dir(p), p, in, nil, &out)
-	if err == nil && in.Kind == "models" && len(out.Models) == 0 {
+	if err == nil && (in.Kind == "models" || in.Kind == "probe") && len(out.Models) == 0 {
 		err = errors.New("供应商未返回可用模型")
 	}
 	return

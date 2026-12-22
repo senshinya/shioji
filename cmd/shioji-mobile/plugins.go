@@ -121,6 +121,7 @@ func (a *mobileApp) mobilePluginPage(parent *mygo.Window, st *mobilePlugins, ite
 	}
 	p := app.PluginDraft(item)
 	var preview *domain.Plugin
+	var probe *domain.PluginPanel
 	req := mobileRequest{}
 	source := ui.NewSignal(p.Source)
 	trust, clean := ui.NewSignal(false), ui.NewSignal(false)
@@ -135,6 +136,10 @@ func (a *mobileApp) mobilePluginPage(parent *mygo.Window, st *mobilePlugins, ite
 			}
 			st.list = r.Plugins
 			st.rev.Set(st.rev.Peek() + 1)
+			if q.Action == "probe" {
+				probe = r.Panel
+				return nil
+			}
 			if q.Action == "inspect" {
 				preview = r.Preview
 				trust.Set(false)
@@ -237,6 +242,18 @@ func (a *mobileApp) mobilePluginPage(parent *mygo.Window, st *mobilePlugins, ite
 							sig := ui.NewSignal(p.Config.Settings[f.ID])
 							ui.Watch(sig.Get, func(next, _ string) { p.Config.Settings[f.ID] = next })
 							formField(f.Name, "", sig).Disabled(req.busy)
+						}
+					}
+				}
+				if p.Provider {
+					mobileGroupHeading("供应商")
+					secondaryAction("重新检测", func() { probe = nil; call(domain.PluginRequest{Action: "probe", ID: item.ID, Revision: item.Revision}) }).Disabled(req.busy || !item.Config.Enabled)
+					if probe != nil {
+						for _, r := range probe.Rows {
+							mobileMetadataField(r.ID, r.Name, "")
+						}
+						for _, m := range probe.Models {
+							mobileMetadataField(m.Name, m.ID, "")
 						}
 					}
 				}
