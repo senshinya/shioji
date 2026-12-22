@@ -55,7 +55,7 @@ func (p *deviceProfileEditor) autoInstallRuntime(e *deviceAgentEditor) bool {
 	return install != nil && install.AutoInstall
 }
 
-func (v *View) customProfileFields(t *n.Theme, state *app.DeviceState, e *deviceAgentEditor, p *deviceProfileEditor, disabled bool, onSubmit func()) {
+func (v *View) customProfileFields(t *n.Theme, state *app.DeviceState, e *deviceAgentEditor, p *deviceProfileEditor, disabled bool, onSubmit func(), bump func()) {
 	fieldPrefix := "profile-auth:" + p.key + ":" + p.draft.HarnessID
 	endpointSig := v.stringSignal(fieldPrefix+":endpoint", &p.auth.apiEndpoint)
 	credSig := v.stringSignal(fieldPrefix+":cred", &p.auth.apiCredential)
@@ -63,19 +63,24 @@ func (v *View) customProfileFields(t *n.Theme, state *app.DeviceState, e *device
 	menuKey := "profile-api-models:" + p.key
 	openSig := v.menuOpenSignal(menuKey)
 
-	deviceProfileRow("API 地址", func() {
-		placeholder := "https://api.example.com/v1"
-		if p.draft.HarnessID == domain.AgentAnthropic {
-			placeholder = "https://api.anthropic.com"
-		}
-		var field *n.TextInputElement
-		field = setupField("输入 API 地址", endpointSig, placeholder, disabled).OnSubmit(func() {
-			if !field.Composing() && onSubmit != nil {
-				onSubmit()
+	if p.draft.HarnessID == domain.AgentResponses {
+		v.pluginProfileSource(t, p, disabled, bump)
+	}
+	if p.auth.pluginID == "" {
+		deviceProfileRow("API 地址", func() {
+			placeholder := "https://api.example.com/v1"
+			if p.draft.HarnessID == domain.AgentAnthropic {
+				placeholder = "https://api.anthropic.com"
 			}
+			var field *n.TextInputElement
+			field = setupField("输入 API 地址", endpointSig, placeholder, disabled).OnSubmit(func() {
+				if !field.Composing() && onSubmit != nil {
+					onSubmit()
+				}
+			})
 		})
-	})
-	v.agentAPIKeyField(fieldPrefix, deviceProfileRow, &p.auth, disabled, true, onSubmit)
+		v.agentAPIKeyField(fieldPrefix, deviceProfileRow, &p.auth, disabled, true, onSubmit)
+	}
 	deviceProfileRow("模型 ID", func() {
 		n.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center)).Children(func() {
 			var field *n.TextInputElement
@@ -93,7 +98,7 @@ func (v *View) customProfileFields(t *n.Theme, state *app.DeviceState, e *device
 			}
 			trigger := configurationAction(label).
 				Disabled(func() bool {
-					return disabled || p.loadingModels || strings.TrimSpace(endpointSig.Get()) == "" || strings.TrimSpace(credSig.Get()) == ""
+					return disabled || p.loadingModels || p.auth.pluginID == "" && (strings.TrimSpace(endpointSig.Get()) == "" || strings.TrimSpace(credSig.Get()) == "")
 				})
 			trigger.OnClick(func() {
 				if openSig.Peek() {
@@ -168,7 +173,7 @@ func (v *View) loadProfileModels(state *app.DeviceState, p *deviceProfileEditor)
 	p.loadingModels, p.modelError = true, ""
 	p.models = nil
 	v.bump(v.signals().devicesRev)
-	in := protocol.ProfileModelInput{HarnessID: id, API: domain.APIConfiguration{Endpoint: endpoint, Credential: key}}
+	in := protocol.ProfileModelInput{HarnessID: id, API: *p.profileAPI()}
 	if !v.do(app.Job{ConnectionID: p.key, Method: "runtime.profile.models", Input: in, Apply: func(m *app.Model, body json.RawMessage, err error) {
 		defer func() {
 			v.bump(v.signals().devicesRev)
@@ -179,7 +184,7 @@ func (v *View) loadProfileModels(state *app.DeviceState, p *deviceProfileEditor)
 		}
 		p.loadingModels = false
 		current := m.DeviceStates[p.key]
-		if current == nil || epoch != current.ConnectionEpoch || p.draft.HarnessID != id || p.auth.apiEndpoint != endpoint || p.auth.apiCredential != key {
+		if current == nil || epoch != current.ConnectionEpoch || p.draft.HarnessID != id || p.auth.pluginID != in.API.PluginID || p.auth.apiEndpoint != endpoint || p.auth.apiCredential != key {
 			return
 		}
 		if err == nil {

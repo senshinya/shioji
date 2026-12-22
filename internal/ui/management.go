@@ -223,6 +223,7 @@ func (v *View) workspaceMenu(menu *n.Menu, w domain.Workspace) {
 }
 func (v *View) sessionMenu(menu *n.Menu, s domain.Session, ref app.SessionLocation) {
 	v.navigationMenu(menu, s, ref)
+	v.pluginCommands(menu, s)
 	m := v.persistenceModel()
 	caps := m.SessionReadiness(s).Capabilities
 	menu.Item("分叉会话").Disabled(!v.historyReady(s) || !m.Details[s.ID].CanForkSession(caps) || v.historyBusy[s.ID]).OnClick(func() {
@@ -719,6 +720,7 @@ func (v *View) workspaceSettingsForm(t *n.Theme) {
 					nameField := configurationTextField(nameSig)
 					nameField.Key("ws-name").Style(style.Height(32), style.FontSize(13)).Label("工作区名称").Disabled(busyFn)
 				})
+				v.workspacePlugins(e.Workspace)
 				n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 					n.Text("目录").Style(style.FontSize(13))
 					n.For(func() []string {

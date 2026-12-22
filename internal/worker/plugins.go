@@ -23,7 +23,7 @@ func (s *Server) managePlugin(q domain.PluginRequest) (out domain.PluginResult, 
 		}
 		out.Preview = &p
 	case "models", "command":
-		in := plugins.Invocation{Kind: q.Action, ID: q.CommandID}
+		in := plugins.Invocation{Kind: q.Action, ID: q.CommandID, Revision: q.Revision}
 		if q.Action == "command" {
 			w, e := s.store.Workspace(q.WorkspaceID)
 			if e != nil || w.Archived || len(w.Folders) == 0 {

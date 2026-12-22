@@ -14,6 +14,7 @@ import (
 	"shioji/internal/app"
 	"shioji/internal/conversationui"
 	"shioji/internal/domain"
+	"shioji/internal/protocol"
 )
 
 type syncableWindow interface {
@@ -1045,6 +1046,13 @@ func (v *View) syncBody(s *viewSignals) {
 	}
 	s.inSync = true
 	defer func() { s.inSync = false }()
+	if v.Model != nil && v.Controller != nil && v.parent == nil {
+		for key, ds := range v.Model.DeviceStates {
+			if ds != nil && ds.Connected && ds.WorkerMinor >= protocol.PluginMinor && ds.ConnectionEpoch != "" {
+				v.ensurePlugins(key)
+			}
+		}
+	}
 	var wakeSettings, wakeTerminal bool
 
 	{

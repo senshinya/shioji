@@ -317,7 +317,7 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 							configurationTabPanel(func() (string, int) { return modeID, modeIndex }, configurationPanelFit, func(string) {
 								if !repair && api {
 									if custom {
-										v.customProfileFields(curTheme, curState, e, p, disabled || busy, triggerSubmit)
+										v.customProfileFields(curTheme, curState, e, p, disabled || busy, triggerSubmit, bumpProfile)
 									} else if keyOnly {
 										v.agentAPIKeyField("profile-auth:"+key, deviceProfileRow, &p.auth, disabled || busy, true, triggerSubmit)
 									} else {

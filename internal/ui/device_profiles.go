@@ -414,7 +414,7 @@ func (v *View) submitDeviceProfile(key string, state *app.DeviceState, e *device
 			break
 		}
 	}
-	if keyOnly && strings.TrimSpace(p.auth.apiCredential) == "" {
+	if keyOnly && p.auth.pluginID == "" && strings.TrimSpace(p.auth.apiCredential) == "" {
 		p.error = "请输入 API Key"
 		return
 	}
@@ -423,7 +423,11 @@ func (v *View) submitDeviceProfile(key string, state *app.DeviceState, e *device
 		return
 	}
 	if domain.IsCustomAgent(p.draft.HarnessID) {
-		if strings.TrimSpace(p.auth.apiModel) == "" || strings.TrimSpace(p.auth.apiCredential) == "" {
+		if p.auth.pluginID != "" && strings.TrimSpace(p.auth.apiModel) == "" {
+			p.error = "请先获取并选择模型"
+			return
+		}
+		if p.auth.pluginID == "" && (strings.TrimSpace(p.auth.apiModel) == "" || strings.TrimSpace(p.auth.apiCredential) == "") {
 			p.error = "请输入模型 ID 和 API Key"
 			return
 		}
@@ -540,7 +544,7 @@ func (v *View) connectDeviceProfile(p *deviceProfileEditor) {
 			return
 		}
 		in.Method = domain.SignInAPI
-		in.API = &domain.APIConfiguration{Endpoint: strings.TrimSpace(p.auth.apiEndpoint), Credential: p.auth.apiCredential, Model: strings.TrimSpace(p.auth.apiModel), InstallRuntime: p.installRequested}
+		in.API = p.profileAPI()
 	} else {
 		in.Method = agentSignInMethod(p.key, &deviceAgentEditor{signInMethod: p.method}, profileSignInMethods(info))
 		if in.Method == "" {

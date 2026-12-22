@@ -429,6 +429,9 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 				if minor >= protocol.ArtideckMinor {
 					tabs = append(tabs, configurationTabItem{ID: "artideck", Label: "Artideck"})
 				}
+				if minor >= protocol.PluginMinor {
+					tabs = append(tabs, configurationTabItem{ID: "plugins", Label: "插件"})
+				}
 				return tabs
 			}
 
@@ -442,7 +445,7 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 								v.deviceTab = "settings"
 								deviceTabSig.Set("settings")
 							}
-							if v.deviceTab == "artideck" && minor < protocol.ArtideckMinor {
+							if v.deviceTab == "artideck" && minor < protocol.ArtideckMinor || v.deviceTab == "plugins" && minor < protocol.PluginMinor {
 								v.deviceTab = "settings"
 								deviceTabSig.Set("settings")
 							}
@@ -456,6 +459,9 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 							}
 							if minor >= protocol.ArtideckMinor {
 								bucket |= 4
+							}
+							if minor >= protocol.PluginMinor {
+								bucket |= 8
 							}
 							return bucket
 						}, func(int) {
@@ -477,6 +483,8 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 					}) {
 						curState := v.deviceState(key)
 						switch snap.tab {
+						case "plugins":
+							v.pluginTabAction(key)
 						case "agents":
 							v.deviceProfileEntry(key, curState, *agentStatePtr)
 						case "workspaces":
@@ -563,6 +571,8 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 
 						n.Column().Style(s.Width(s.Fill), s.Gap(configurationSectionGap)).Children(func() {
 							switch tab {
+							case "plugins":
+								v.devicePlugins(key)
 							case "agents":
 								n.DynamicOn(detailRev.Get, func(uint64) {
 									curTheme := n.Untrack(c.Theme)

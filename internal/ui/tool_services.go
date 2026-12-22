@@ -345,6 +345,9 @@ func (v *View) agentToolServices(t *n.Theme, key string, e *deviceAgentEditor, i
 						v.toolConfigurationEditor(t, u, disabled)
 						return
 					}
+					if info.Capabilities.PluginTools {
+						v.pluginGrants(key, info.ID, true, disabled)
+					}
 					v.toolServiceList(t, u, disabled)
 				})
 			}, false).Key("tool-services-panel:" + u.device + ":" + u.harness)

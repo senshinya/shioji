@@ -3,6 +3,7 @@ package domain
 // These are Shioji operations. Adapters report actual support; absent support
 // never authorizes a substitute operation or a guessed configuration.
 type HarnessCapabilities struct {
+	PluginTools                bool `json:"pluginTools,omitempty"`
 	ExclusivePlan         bool `json:"exclusivePlan,omitempty"`
 	WorkerGoals           bool `json:"workerGoals,omitempty"`
 	Goals                 bool `json:"goals,omitempty"`

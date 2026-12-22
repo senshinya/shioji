@@ -32,6 +32,8 @@ type editBinding struct {
 }
 
 type View struct {
+	pluginDevices                    map[string]*pluginDevice
+	pluginResult                     *pluginPresentation
 	sig                              *viewSignals
 	postFn                           func(func())
 	goalActions                      map[app.WorkKey]bool
@@ -989,6 +991,7 @@ func (v *View) View() {
 			v.attachmentDialog(th)
 			v.imageMarkupDialog(th)
 			v.sessionMigrationDialog(th)
+			v.pluginPanel(th)
 			v.directoryDialog(th)
 			v.conversationImportDialog(th)
 			v.devicePathFeedback(th)

@@ -15,6 +15,7 @@ import (
 var modelEye = svg("M2 10c4-7 12-7 16 0-4 7-12 7-16 0zM12 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0")
 
 type runtimeOptionDraft struct {
+	pluginID                                       string
 	apiEndpoint, apiCredential, apiModel           string
 	arguments, directory, instructions, titleModel string
 	environment                                    []runtimeEnvironmentDraft
