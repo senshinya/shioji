@@ -28,15 +28,12 @@ func (v *View) pluginGrants(key, id string, tools, disabled bool) {
 				continue
 			}
 			if first {
-				deviceDivider()
 				label := "插件"
 				if tools {
 					label = "插件工具"
 				}
 				deviceHeading(label, nil)
 				first = false
-			} else {
-				pluginHairline()
 			}
 			var ws domain.Workspace
 			for _, w := range v.deviceState(key).Snapshot.Workspaces {

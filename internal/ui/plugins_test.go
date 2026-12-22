@@ -1,13 +1,16 @@
 package ui
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"testing"
+	"time"
+
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
-	"testing"
-	"time"
 )
 
 func TestPluginDevicePages(t *testing.T) {
@@ -21,49 +24,164 @@ func TestPluginDevicePages(t *testing.T) {
 		st := v.pluginsFor("air")
 		st.loaded = true
 		st.requested = true
-		st.list = []domain.Plugin{{PluginManifest: domain.PluginManifest{ID: "summary", Name: "变更摘要", Version: "1.0.0", Commands: []domain.PluginAction{{ID: "summary", Name: "生成摘要"}}, Settings: []domain.PluginField{{PluginAction: domain.PluginAction{ID: "format", Name: "摘要格式"}, Type: "text"}}, Events: []string{"turn.completed"}}, Source: "/Users/dev/plugins/summary", Revision: 1, Config: domain.PluginConfig{Enabled: true, Workspaces: []string{"a"}, Directories: map[string]string{"a": "/Users/dev/shioji"}}}}
+		manifest, err := os.ReadFile("../../examples/plugins/change-summary/plugin.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sample := domain.Plugin{Source: "/Users/dev/plugins/change-summary", Revision: 1, Config: domain.PluginConfig{Enabled: true, Workspaces: []string{"a"}, Directories: map[string]string{"a": "/Users/dev/shioji"}}}
+		if err := json.Unmarshal(manifest, &sample.PluginManifest); err != nil {
+			t.Fatal(err)
+		}
+		st.list = []domain.Plugin{sample}
+		state.Readiness.Harnesses = []domain.HarnessInfo{{ID: "custom", Name: "Custom Agent"}}
+		state.Readiness.Harnesses[0].Capabilities.PluginTools = true
 		ui := n.NewTester(v.View, float32(width), 720)
 		ui.SetDark(width == 860)
 		v.Sync()
 		ui.Advance(time.Second)
 		saveNativeSkillImage(t, ui, fmt.Sprintf("plugins-%d.png", width))
-		if err := ui.Click("管理"); err != nil {
-			t.Fatal(err, ui.Texts())
+		visit := func(target, shot string) {
+			t.Helper()
+			if err := ui.Click(target); err != nil {
+				t.Fatal(target, err, ui.Texts())
+			}
+			ui.MoveTo(n.Point{X: 1, Y: 1})
+			ui.Advance(time.Second)
+			if shot != "" {
+				saveNativeSkillImage(t, ui, fmt.Sprintf("plugin-%s-%d.png", shot, width))
+			}
 		}
-		ui.Advance(time.Second)
-		saveNativeSkillImage(t, ui, fmt.Sprintf("plugin-detail-%d.png", width))
-		if !ui.HasText("摘要格式") || !ui.HasText("Shioji") {
+		fullWidth := func(label string, reserved float32) {
+			t.Helper()
+			rect, ok := ui.Find(label)
+			left := float32(configurationInset)
+			if width >= 900 {
+				left += 232
+			}
+			if !ok || rect.X < left-4 || rect.X > left+4 || rect.W < float32(width)-left-configurationInset-reserved-4 {
+				t.Fatalf("%s did not fill device pane: %+v", label, rect)
+			}
+		}
+		visit("查看插件：变更摘要", "detail")
+		if !ui.HasText("插件详情") || !ui.HasText("扩展点") || !ui.HasText("生成变更摘要") || ui.HasText("摘要标题") || ui.HasText("Playground") || ui.HasText("Team Skills") {
 			t.Fatal(ui.Texts())
 		}
-		if err := ui.Click("允许 Playground"); err != nil {
-			t.Fatal(err)
+		fullWidth("插件详情内容", 0)
+		if r, ok := ui.Find("运行记录"); !ok || r.X+r.W > float32(width)-configurationInset+1 || r.X+r.W < float32(width)-configurationInset-1 {
+			t.Fatal("header action", r)
 		}
-		ui.Frame()
+		if r, ok := ui.Find("停用"); !ok || r.Y < 640 || r.X+r.W < float32(width)-configurationInset-2 {
+			t.Fatal("footer", r)
+		}
+		// The blank center of each overview row must remain the page surface.
+		body, _ := ui.Find("插件详情内容")
+		start, _ := ui.Find("工作区与权限")
+		end, _ := ui.Find("扩展点")
+		if start.H == 0 || end.Y <= start.Y {
+			t.Fatal("missing overview rows", start, end)
+		}
+		shot := ui.Image()
+		x := int(body.X + body.W/2)
+		for y := int(start.Y); y < int(end.Y); y++ {
+			if shot.RGBAAt(x, y) != shot.RGBAAt(x, int(start.Y)) {
+				t.Fatalf("unexpected divider at %d", y)
+			}
+		}
+		visit("工作区与权限", "rights")
+		visit("允许 Playground", "")
 		if !st.draft.Allows("b") || st.list[0].Allows("b") {
-			t.Fatal("draft isolation", st.draft.Config, st.list[0].Config, st.busy)
+			t.Fatal("draft isolation")
 		}
-		if err := ui.Click("返回插件列表"); err != nil {
-			t.Fatal(err)
+		visit("取消", "")
+		visit("插件设置", "settings")
+		if !ui.HasText("摘要标题") || ui.HasText("Playground") || st.draft.Allows("b") {
+			t.Fatal(ui.Texts())
 		}
-		ui.Advance(time.Second)
-		if err := ui.Click("安装插件"); err != nil {
-			t.Fatal(err)
-		}
-		ui.Advance(time.Second)
-		saveNativeSkillImage(t, ui, fmt.Sprintf("plugin-install-%d.png", width))
+		fullWidth("摘要标题", 0)
+		visit("取消", "")
+		visit("运行记录", "history")
+		visit("返回插件详情", "")
+		visit("停用", "pause")
+		visit("取消", "")
+		visit("移除", "remove")
+		visit("取消", "")
+		visit("选择更新包", "")
+		visit("返回插件详情", "")
+		visit("返回插件列表", "")
+		visit("安装插件", "install")
+		fullWidth("插件目录", 90)
 		st.source.Set(st.list[0].Source)
 		preview := st.list[0]
+		preview.Revision = 0
 		preview.Digest = "0580e6a0820f3599a6d177fdf67460ba937698f846333dd11a90d3e101c4cbff"
 		preview.Entry = "main.mjs"
-		st.preview = &preview
-		st.bump()
-		ui.Advance(time.Second)
-		saveNativeSkillImage(t, ui, fmt.Sprintf("plugin-trust-%d.png", width))
-		if !ui.HasText("信任此来源") || !ui.HasText("确认安装插件") {
+		preview.Config = domain.PluginConfig{}
+		reply := func(action string, res domain.PluginResult) domain.PluginRequest {
+			t.Helper()
+			job := welcomeJob(t, v.Controller, "plugins.manage")
+			q := job.Input.(domain.PluginRequest)
+			if job.ConnectionID != "air" || q.Action != action {
+				t.Fatal(job.ConnectionID, q.Action)
+			}
+			b, err := json.Marshal(res)
+			if err != nil {
+				t.Fatal(err)
+			}
+			job.Apply(m, b, nil)
+			ui.Advance(time.Second)
+			return q
+		}
+		visit("检查", "")
+		if q := reply("inspect", domain.PluginResult{Preview: &preview}); q.Source != preview.Source {
+			t.Fatal(q)
+		}
+
+		saveNativeSkillImage(t, ui, fmt.Sprintf("plugin-inspect-%d.png", width))
+		visit("继续", "trust")
+		if !ui.HasText("信任此来源") || !ui.HasText("信任并安装") {
 			t.Fatal(ui.Texts())
 		}
-		if !ui.HasText("插件目录") {
+		visit("允许 Playground", "")
+		visit("信任此来源", "")
+		if !st.trust.Peek() || !app.PluginWorkspaceGranted(st.draft.Config, state.Snapshot.Workspaces[1]) {
+			t.Fatal("missing grant")
+		}
+		visit("返回安装插件", "")
+		visit("继续", "")
+		if st.trust.Peek() {
+			t.Fatal("reused trust")
+		}
+		visit("信任此来源", "")
+		visit("信任并安装", "")
+		installed := preview
+		installed.Config = st.draft.Config
+		installed.Revision = 2
+		q := reply("install", domain.PluginResult{Plugins: []domain.Plugin{installed}})
+		if !q.Trust || q.Config.Enabled || !app.PluginWorkspaceGranted(q.Config, state.Snapshot.Workspaces[1]) || q.Digest != preview.Digest || q.Revision != 0 {
+			t.Fatal(q)
+		}
+
+		saveNativeSkillImage(t, ui, fmt.Sprintf("plugin-configure-%d.png", width))
+		if !ui.HasText("保存并启用") || !ui.HasText("摘要标题") {
 			t.Fatal(ui.Texts())
+		}
+		visit("允许 只看暂存区", "")
+		visit("保存并启用", "")
+		enabled := app.PluginDraft(installed)
+		enabled.Config.Enabled = true
+		enabled.Config.Settings["staged"] = "true"
+		enabled.Revision++
+		q = reply("save", domain.PluginResult{Plugins: []domain.Plugin{enabled}})
+		if !q.Config.Enabled || q.Config.Settings["staged"] != "true" || q.Revision != installed.Revision || !ui.HasText("已启用") || !ui.HasText("插件详情") {
+			t.Fatal(q, ui.Texts())
+		}
+		for i := 0; i < 30; i++ {
+			enabled.Commands = append(enabled.Commands, domain.PluginAction{ID: fmt.Sprint(i), Name: fmt.Sprintf("命令 %d", i)})
+		}
+		st.edit(enabled)
+		ui.Advance(time.Second)
+		if r, ok := ui.Find("停用"); !ok || r.Y < 640 || r.Y+r.H > 720 {
+			t.Fatal("footer moved with long content", r)
 		}
 	}
 }

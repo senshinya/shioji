@@ -197,7 +197,7 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 	scope.Children(func() {
 		configurationTabPanel(func() (string, int) {
 			v.signals().devicesRev.Get()
-			deviceTabSig.Get()
+			tab := deviceTabSig.Get()
 			_, _, _, state := reconcile()
 			profile := v.deviceProfile
 			if profile != nil {
@@ -212,6 +212,11 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 					return "agent:" + (*agentStatePtr).catalog[i].ID, 1
 				}
 			}
+			if tab == "plugins" && state.WorkerMinor >= protocol.PluginMinor {
+				if page := v.pluginsFor(key).page.Get(); page != "list" {
+					return "plugin:" + page, pluginPageDepth(page)
+				}
+			}
 			return "device", 0
 		}, configurationPanelFill, func(page string) {
 			var name, address, deviceID string
@@ -221,6 +226,10 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 				return true
 			})
 			theme := n.Untrack(c.Theme)
+			if subpage, ok := strings.CutPrefix(page, "plugin:"); ok {
+				v.pluginPage(key, name, subpage)
+				return
+			}
 			if page == "profile-setup" {
 				if profile := v.deviceProfile; profile != nil {
 					v.deviceProfilePage(theme, key, name, state, *agentStatePtr, profile)
@@ -511,9 +520,13 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 				tabs := buildTabs(v.deviceState(key).WorkerMinor)
 				return tab, configurationTabIndex(tabs, tab)
 			}, configurationPanelFill, func(tab string) {
-				if tab == "team-skills" {
-					n.Column().Key("device-body:team-skills").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.Padding(deviceTabContentInset+8, configurationInset, configurationSectionGap, configurationInset)).Children(func() {
-						v.deviceTeamSkills(n.Untrack(c.Theme), key)
+				if tab == "team-skills" || tab == "plugins" {
+					n.Column().Key("device-body:"+tab).Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.Padding(deviceTabContentInset+8, configurationInset, configurationSectionGap, configurationInset)).Children(func() {
+						if tab == "plugins" {
+							v.devicePlugins(key)
+						} else {
+							v.deviceTeamSkills(n.Untrack(c.Theme), key)
+						}
 					})
 					return
 				}
@@ -571,8 +584,6 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 
 						n.Column().Style(s.Width(s.Fill), s.Gap(configurationSectionGap)).Children(func() {
 							switch tab {
-							case "plugins":
-								v.devicePlugins(key)
 							case "agents":
 								n.DynamicOn(detailRev.Get, func(uint64) {
 									curTheme := n.Untrack(c.Theme)
