@@ -5,6 +5,28 @@
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-22
+
+[源码](https://github.com/senshinya/shioji/tree/v0.33.0) · [与上一正式版 v0.32.0 比较](https://github.com/senshinya/shioji/compare/v0.32.0...v0.33.0)
+
+### Added
+
+- Mac、iPhone、iPad 和 Android 上的自定义 Responses API 和 Anthropic Profile 支持多个模型。只需配置一次服务地址和凭据，就能在会话的运行配置中切换模型。
+- 「获取模型」后可指定默认模型，并勾选要在模型菜单中显示的项目。初始默认全选，每个客户端按设备和 Profile 分别保存选择，不影响其他客户端或已有会话。
+
+### Changed
+
+- 接入时可留空默认模型，Shioji 会按目录顺序选择第一个勾选的模型。未预先获取目录时，由执行设备自动查询。网关不提供目录时仍可手动填写模型 ID。接入只验证默认模型，其他模型的调用权限以服务商为准。
+
+### Fixed
+
+- 修复 Codex 同步共享 MCP 设置时可能误删自定义 Profile 服务商配置的问题。
+- 修复旧版执行服务留下的启动记录可能阻止 Claude Code 加载模型目录的问题。
+
+### 安装与更新
+
+Mac 和 Android 可在应用内检查更新，或下载 Apple Silicon DMG 和 Android 11 及以上版本的 arm64-v8a APK。iPhone 和 iPad 通过 TestFlight 内部分发，构建号为 121。本版提供 Linux x86_64 和 ARM64 执行服务。要使用多模型功能和上述修复，请同时更新客户端和工作区所属设备的执行服务。沿用协议 2.82 和数据库 schema 19。
+
 ## [0.32.0] - 2026-12-22
 
 [源码](https://github.com/senshinya/shioji/tree/v0.32.0) · [与上一正式版 v0.31.0 比较](https://github.com/senshinya/shioji/compare/v0.31.0...v0.32.0)
