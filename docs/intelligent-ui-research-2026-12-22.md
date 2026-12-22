@@ -71,6 +71,14 @@ estimate = Text("预计内存 " + ($n * 3) + " GB")
 - **状态和交互**。[示例与规则](https://github.com/thesysdev/open-intelligent-ui/blob/068982d3135664386641faab7f2c31feebb1969f/src/lib/prompt-options.ts#L5-L28)将局部计算留给变量和函数。表单需要继续推理时才发送请求。[聊天入口](https://github.com/thesysdev/open-intelligent-ui/blob/068982d3135664386641faab7f2c31feebb1969f/src/app/page.tsx#L44-L71)把组件库交给 AgentInterface，复制由[宿主动作](https://github.com/thesysdev/open-intelligent-ui/blob/068982d3135664386641faab7f2c31feebb1969f/src/lib/actions.ts)处理。[存储实现](https://github.com/thesysdev/open-intelligent-ui/blob/068982d3135664386641faab7f2c31feebb1969f/src/lib/chat-storage.tsx#L6-L18)按版本保存最近 50 个线程，旧版本数据可能被清理，不能照搬到设备持有的权威历史。
 - **执行边界**。目录也包含 [HtmlView](https://github.com/thesysdev/open-intelligent-ui/blob/068982d3135664386641faab7f2c31feebb1969f/src/generated/system-prompt.txt#L96)。锁定依赖 0.0.1 的 [实现](https://unpkg.com/@openuidev/intelligent-ui-library@0.0.1/dist/components/HtmlView/HtmlView.mjs)允许沙箱中的脚本，并按内容安全策略放行部分外部资源。选用声明式语言时仍需逐项决定开放哪些组件。上游 [OpenUI SDK](https://github.com/thesysdev/openui#readme)列有 TypeScript 核心和 SwiftUI 渲染器，本次未找到可直接用于 Go/MyGo 四端的官方渲染器。
 
+## 指引注入路径复核
+
+2026-12-22 再次检出两个项目的主线，重点核对一次正常发送时模型能得到哪些信息。
+
+- T3 Code [共用编排指令](https://github.com/pingdotgg/t3code/blob/afd267fbb567ecd8fc06bd70dcd31decf1f759dc/packages/provider-core/src/server/orchestrationInstructions.ts#L55-L64) 明确让模型为趋势和对比选择图表。其 [Codex 上下文](https://github.com/pingdotgg/t3code/blob/afd267fbb567ecd8fc06bd70dcd31decf1f759dc/apps/server/src/provider/CodexDeveloperInstructions.ts#L42-L65) 将编排信息分成应用条目，[提交适配器](https://github.com/pingdotgg/t3code/blob/afd267fbb567ecd8fc06bd70dcd31decf1f759dc/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts#L1027-L1064) 分开处理用户提供的额外内容。Shioji 借鉴触发规则与独立上下文，继续使用原生流式声明。
+- Lody [通过 MCP 发布 Skill](https://github.com/LodyAI/Lody/blob/5b1c488529e30f9f456ece7aea82d5c732dce63c/apps/cli/src/mcp/skills/server.ts#L16-L61)，[主文档](https://github.com/LodyAI/Lody/blob/5b1c488529e30f9f456ece7aea82d5c732dce63c/apps/cli/src/mcp/skills/genui/SKILL.md) 先讲选择，再列完整例子和按需读取的组件参考。[其兼容性记录](https://github.com/LodyAI/Lody/blob/5b1c488529e30f9f456ece7aea82d5c732dce63c/apps/cli/src/mcp/README.md#L186-L210) 区分资源可读和宿主主动发现。依照 [MCP Skills 扩展](https://skills.extensions.modelcontextprotocol.io/)，Shioji 同时提供清单与只读资源，并为缺少扩展的宿主保留工具入口。
+- 在隔离的 Codex 0.177.3 app-server 上对照原有路径和应用上下文路径。默认配置下原请求的短提示只出现在工具组与工具描述，追加应用条目后，本地模型端点收到了独立的 developer 消息，用户输入保持原样。此实验只验证请求传递。
+
 ## Shioji 的可行接入点
 
 以下是建议验证的范围，未实现。

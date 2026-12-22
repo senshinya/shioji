@@ -138,16 +138,22 @@ type SandboxPolicy struct {
 	WritableRoots []string `json:"writableRoots,omitempty"`
 	NetworkAccess bool     `json:"networkAccess,omitempty"`
 }
+type AdditionalContextEntry struct {
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
+}
+
 type TurnParams struct {
-	TurnTrigger         string                 `json:"turnTrigger,omitempty"`
-	Environments        []ExecutionEnvironment `json:"environments,omitempty"`
-	ThreadID            string                 `json:"threadId"`
-	Input               []Input                `json:"input"`
-	ClientUserMessageID string                 `json:"clientUserMessageId"`
-	Model               string                 `json:"model"`
-	Effort              string                 `json:"effort,omitempty"`
-	ApprovalPolicy      string                 `json:"approvalPolicy"`
-	SandboxPolicy       SandboxPolicy          `json:"sandboxPolicy"`
+	AdditionalContext   map[string]AdditionalContextEntry `json:"additionalContext,omitempty"`
+	TurnTrigger         string                            `json:"turnTrigger,omitempty"`
+	Environments        []ExecutionEnvironment            `json:"environments,omitempty"`
+	ThreadID            string                            `json:"threadId"`
+	Input               []Input                           `json:"input"`
+	ClientUserMessageID string                            `json:"clientUserMessageId"`
+	Model               string                            `json:"model"`
+	Effort              string                            `json:"effort,omitempty"`
+	ApprovalPolicy      string                            `json:"approvalPolicy"`
+	SandboxPolicy       SandboxPolicy                     `json:"sandboxPolicy"`
 	// A nil outer pointer omits the override; an inner nil explicitly clears it.
 	ServiceTier        **string           `json:"serviceTier,omitempty"`
 	ServiceTierForTurn *string            `json:"serviceTierForTurn,omitempty"`

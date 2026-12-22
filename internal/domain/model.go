@@ -126,23 +126,42 @@ const (
 	InputContinuation InputOrigin = "continuation"
 )
 
+// A renderer reports only a category and an immutable source identity.
+// Never promote a client-supplied error message to model instructions.
+type PresentationIssue string
+
+const (
+	PresentationSyntax    PresentationIssue = "syntax"
+	PresentationReference PresentationIssue = "reference"
+	PresentationData      PresentationIssue = "data"
+	PresentationLayout    PresentationIssue = "layout"
+)
+
+type PresentationFeedback struct {
+	ItemID   string            `json:"itemId"`
+	TurnID   string            `json:"turnId"`
+	Revision string            `json:"revision"`
+	Issue    PresentationIssue `json:"issue"`
+}
+
 type Submission struct {
-	Origin             InputOrigin         `json:"origin,omitempty"`
-	QuestionReply      *QuestionReply      `json:"questionReply,omitempty"`
-	GoalObjective      string              `json:"goalObjective,omitempty"`
-	ReferencePositions []ReferencePosition `json:"referencePositions,omitempty"`
-	Skills             []SkillReference    `json:"skills,omitempty"`
-	HarnessID          string              `json:"harnessId,omitempty"`
-	Continue           bool                `json:"continue,omitempty"`
-	Attachments        []Attachment        `json:"attachments,omitempty"`
-	OperationID        string              `json:"operationId"`
-	WorkspaceID        string              `json:"workspaceId"`
-	SessionID          string              `json:"sessionId,omitempty"`
-	Title              string              `json:"title,omitempty"`
-	Lineage            *SessionLineage     `json:"lineage,omitempty"`
-	Text               string              `json:"text"`
-	Config             RunConfig           `json:"config"`
-	Git                GitChoice           `json:"git,omitempty,omitzero"`
+	PresentationFeedback *PresentationFeedback `json:"presentationFeedback,omitempty"`
+	Origin               InputOrigin           `json:"origin,omitempty"`
+	QuestionReply        *QuestionReply        `json:"questionReply,omitempty"`
+	GoalObjective        string                `json:"goalObjective,omitempty"`
+	ReferencePositions   []ReferencePosition   `json:"referencePositions,omitempty"`
+	Skills               []SkillReference      `json:"skills,omitempty"`
+	HarnessID            string                `json:"harnessId,omitempty"`
+	Continue             bool                  `json:"continue,omitempty"`
+	Attachments          []Attachment          `json:"attachments,omitempty"`
+	OperationID          string                `json:"operationId"`
+	WorkspaceID          string                `json:"workspaceId"`
+	SessionID            string                `json:"sessionId,omitempty"`
+	Title                string                `json:"title,omitempty"`
+	Lineage              *SessionLineage       `json:"lineage,omitempty"`
+	Text                 string                `json:"text"`
+	Config               RunConfig             `json:"config"`
+	Git                  GitChoice             `json:"git,omitempty,omitzero"`
 }
 
 // QueueState is device-owned. Queued inputs are not sent conversation items.

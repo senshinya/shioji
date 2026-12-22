@@ -21,6 +21,7 @@ import (
 )
 
 type protocolSupport struct {
+	additionalContext      bool
 	turnTrigger            bool
 	threadSource           bool
 	scopedToolStatus       bool
@@ -35,6 +36,7 @@ type protocolSupport struct {
 	methods                map[string]bool
 }
 type requestShape struct {
+	Enum       json.RawMessage            `json:"enum,omitempty"`
 	OneOf      []requestShape             `json:"oneOf,omitempty"`
 	Properties map[string]json.RawMessage `json:"properties"`
 	Required   []string                   `json:"required"`
@@ -175,6 +177,7 @@ func protocolFromSchema(data []byte) (*protocolSupport, error) {
 		}
 		if method.Enum[0] == "turn/start" {
 			_, support.turnTrigger = params.Properties["turnTrigger"]
+			support.additionalContext = schema.supportsApplicationContext(params.Properties["additionalContext"])
 			_, support.collaborationMode = params.Properties["collaborationMode"]
 			_, support.serviceTier = params.Properties["serviceTier"]
 			_, support.serviceTierForTurn = params.Properties["serviceTierForTurn"]
@@ -189,6 +192,28 @@ func protocolFromSchema(data []byte) (*protocolSupport, error) {
 		support.browserLogin, support.deviceLogin = false, false
 	}
 	return support, nil
+}
+
+// Experimental app-server versions may expose only untrusted context.
+// Only send our application entry when its kind is explicitly supported.
+func (schema protocolSchema) supportsApplicationContext(raw json.RawMessage) bool {
+	var field struct{ AdditionalProperties requestShape }
+	if json.Unmarshal(raw, &field) != nil {
+		return false
+	}
+	entry := field.AdditionalProperties
+	if entry.Ref != "" {
+		entry = schema.Definitions[strings.TrimPrefix(entry.Ref, "#/definitions/")]
+	}
+	var kind requestShape
+	if json.Unmarshal(entry.Properties["kind"], &kind) != nil {
+		return false
+	}
+	if kind.Ref != "" {
+		kind = schema.Definitions[strings.TrimPrefix(kind.Ref, "#/definitions/")]
+	}
+	var kinds []string
+	return entry.Properties["value"] != nil && json.Unmarshal(kind.Enum, &kinds) == nil && slices.Contains(kinds, "application")
 }
 
 type executableImage struct{ path, version string }

@@ -2026,6 +2026,10 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 						}
 					}
 				}
+				if in.PresentationFeedback != nil && !hasSwitch && restartPrefix == nil && session.Origin == nil &&
+					origin == "" && in.GoalObjective == "" && in.QuestionReply == nil && runtime.Readiness().Capabilities.InteractiveGuideV1 {
+					input.PresentationIssue = s.presentationIssue(session.ID, *in.PresentationFeedback)
+				}
 				workerGoal := runtime.Readiness().Capabilities.WorkerGoals
 				firstGoal := workerGoal && in.GoalObjective != ""
 				continueGoal := workerGoal && session.Goal.Managed() && session.Goal.Active() && session.Goal.RunID == op.ID

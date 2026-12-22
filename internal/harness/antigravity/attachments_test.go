@@ -48,3 +48,19 @@ func TestPromptPreservesOwningDeviceReferences(t *testing.T) {
 		t.Fatal("comment was not preserved")
 	}
 }
+
+func TestGuideUsesSeparateEmbeddedResource(t *testing.T) {
+	r := &runtime{}
+	input := []contentBlock{{Type: "text", Text: "Compare"}}
+	blocks := r.withUIGuide(input, "")
+	if len(blocks) != 2 || blocks[0].Text != input[0].Text || blocks[1].Resource == nil || !strings.Contains(blocks[1].Resource.Text, "shioji_ui_guide") {
+		t.Fatal("guide must be separate from user text")
+	}
+	r.uiGuideSent = true
+	if blocks = r.withUIGuide(input, ""); len(blocks) != 1 {
+		t.Fatal("repeated guide")
+	}
+	if blocks = r.withUIGuide(input, domain.PresentationData); len(blocks) != 2 || !strings.Contains(blocks[1].Resource.Text, "renderer") {
+		t.Fatal("missing feedback")
+	}
+}

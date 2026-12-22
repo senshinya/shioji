@@ -68,6 +68,18 @@ type Frame struct {
 	Ready      bool
 }
 
+// Invalid declarations occur in Order but have no parsed node. A missing
+// forward reference, in contrast, never appeared as a declaration.
+func (p Program) ReferenceError() bool {
+	for _, reason := range p.Errors {
+		switch reason {
+		case "缺少声明", "引用缺失或循环", "声明未使用":
+			return true
+		}
+	}
+	return false
+}
+
 func (p Program) Snapshot() Program {
 	p.Nodes = maps.Clone(p.Nodes)
 	p.Order = slices.Clone(p.Order)
@@ -140,7 +152,7 @@ func (p Program) check(users map[string][]string) error {
 			return p.Errors[id] == ""
 		}
 		if _, ok := p.Nodes[id]; !ok {
-			if p.Closed && id != "" {
+			if p.Closed && id != "" && p.Errors[id] == "" {
 				p.Errors[id] = "缺少声明"
 			}
 			return !p.Closed

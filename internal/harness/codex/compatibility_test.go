@@ -140,3 +140,28 @@ func TestInputOriginsRequireAdvertisedProtocolFields(t *testing.T) {
 		}
 	}
 }
+
+func TestGuideContextIsOptional(t *testing.T) {
+	for _, kind := range []string{"", "untrusted", "application"} {
+		schema := compatibilityFixture(t)
+		changeRequest(t, &schema, "turn/start", func(s *requestShape) {
+			if kind != "" {
+				s.Properties["additionalContext"] = json.RawMessage(`{"additionalProperties":{"properties":{"kind":{"enum":["` + kind + `"]},"value":{"type":"string"}}}}`)
+			} else {
+				delete(s.Properties, "additionalContext")
+			}
+		})
+		data, _ := json.Marshal(schema)
+		support, err := protocolFromSchema(data)
+		if err != nil || support.additionalContext != (kind == "application") {
+			t.Fatalf("kind %q: %v", kind, err)
+		}
+	}
+	clean := uiContext("")["shioji_ui"]
+	if clean.Kind != "application" || clean.Value == "" || len(clean.Value) > 4000 || uiContext("injected text")["shioji_ui"] != clean {
+		t.Fatal("invalid application context")
+	}
+	if note := uiContext("syntax")["shioji_ui"]; note == clean || len(note.Value) > 4000 {
+		t.Fatal("missing or oversized diagnostic")
+	}
+}

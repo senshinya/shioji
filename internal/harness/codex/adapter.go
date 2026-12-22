@@ -292,7 +292,7 @@ func (r *adapterRuntime) SubmitWithHandoff(ctx context.Context, s domain.Session
 	if input.Handoff != nil && !input.Handoff.Empty() {
 		handoffText = input.Handoff.FormatText()
 	}
-	return r.submit(ctx, s, operation, input.Origin, handoffText, asyncQuestionInput(r.messageText(s, operation, input), input.QuestionReply), input.Attachments, input.Skills, beforeWrite)
+	return r.submit(ctx, s, operation, input.Origin, input.PresentationIssue, handoffText, asyncQuestionInput(r.messageText(s, operation, input), input.QuestionReply), input.Attachments, input.Skills, beforeWrite)
 }
 func (r *adapterRuntime) SteerWithHandoff(ctx context.Context, s domain.Session, turn, operation string, input harness.TurnInput, beforeWrite func() error) error {
 	return r.steer(ctx, s, turn, operation, asyncQuestionInput(r.messageText(s, operation, input), input.QuestionReply), input.Attachments, input.Skills, beforeWrite)

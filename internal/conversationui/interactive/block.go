@@ -17,6 +17,7 @@ import (
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/conversationui"
+	"shioji/internal/domain"
 	lang "shioji/internal/intelligentui"
 )
 
@@ -24,6 +25,7 @@ import (
 // Markdown segment, including fences, rather than the syntax highlighter's text.
 type Host struct {
 	Memory                 *Memory
+	Report                 func(segment string, offset int, issue domain.PresentationIssue)
 	reply                  *conversationui.ContentHeight
 	Key, Directory, Target string
 	Offset                 int
@@ -176,7 +178,7 @@ func mount(b *markdown.CodeBlockView, h Host, start int) {
 	ch := make(chan update, 1)
 	done := make(chan struct{})
 	var last, displayed string
-	var first, displayedFinal bool
+	var first, displayedFinal, streamed bool
 	var generation int
 	var edited bool
 	n.OnCleanup(func() { close(done) })
@@ -244,6 +246,7 @@ func mount(b *markdown.CodeBlockView, h Host, start int) {
 			case u = <-ch:
 			}
 			var f *lang.Frame
+			var parsed bool
 			if !strings.HasPrefix(u.code, prior) {
 				d = lang.Decoder{}
 				sources = map[string]lang.Table{}
@@ -256,6 +259,7 @@ func mount(b *markdown.CodeBlockView, h Host, start int) {
 			prior, priorClosed = u.code, u.closed
 			if u.valid {
 				if p, err := d.Feed(u.code, u.closed); err == nil {
+					parsed = true
 					if u.closed && u.final && !loaded {
 						// A live delta may have reached the view before its worker snapshot.
 						// Retry unavailable aliases once on finalization.
@@ -310,6 +314,9 @@ func mount(b *markdown.CodeBlockView, h Host, start int) {
 				v.pending.Set(false)
 				v.raw = u.raw
 				v.live = !u.final
+				if streamed && u.final && !u.edited && h.Report != nil && (f == nil || !f.Ready) {
+					h.Report(u.raw, h.Offset, renderIssue(f, parsed))
+				}
 				if f == nil {
 					v.problem.Set("交互内容不完整")
 					return
@@ -326,6 +333,7 @@ func mount(b *markdown.CodeBlockView, h Host, start int) {
 	}()
 	n.Effect(func() {
 		raw, final := h.Source()
+		streamed = streamed || !final
 		// A signal can run ahead of the Markdown reveal. Never commit an
 		// automatically padded last line as a real declaration.
 		shown := b.Code()
@@ -469,4 +477,17 @@ func writeState(h Host, code string, f *lang.Frame) error {
 		}
 	}
 	return err
+}
+
+func renderIssue(f *lang.Frame, parsed bool) domain.PresentationIssue {
+	switch {
+	case !parsed || f != nil && len(f.Order) != len(f.Nodes):
+		return domain.PresentationSyntax
+	case f == nil:
+		return domain.PresentationLayout
+	case f.ReferenceError():
+		return domain.PresentationReference
+	default:
+		return domain.PresentationData
+	}
 }

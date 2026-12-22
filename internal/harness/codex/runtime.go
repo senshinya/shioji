@@ -101,18 +101,6 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	argv := append([]string{binary}, opts.Arguments...)
-	if opts.Instructions != "" {
-		if opts.Orchestration != nil && opts.CallerSessionID != "" {
-			opts.Instructions += "\n\n" + localmcp.UIInstructions
-		}
-		encoded, _ := json.Marshal(opts.Instructions)
-		argv = append(argv, "-c", "developer_instructions="+string(encoded))
-	}
-	argv = append(argv, "app-server", "--listen", "stdio://")
-	if opts.Executor != nil {
-		argv = append(argv, "-c", "features.shell_snapshot=false", "-c", "features.shell_snapshot_v2=false")
-	}
 	r := &Runtime{modelProbe: opts.modelProbe, protocol: support, pending: map[string]chan wire.Message{}, done: make(chan struct{}), normalizer: NewNormalizer(), onEvent: opts.OnEvent, scope: opts.Scope, executor: opts.Executor, apiPreset: opts.apiPreset, effortHome: opts.effortHome}
 	r.normalizer.importResource = opts.ImportResource
 	r.normalizer.workControl = r.supports("turn/interrupt")
@@ -179,6 +167,18 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 		env = desktopEnvironment(env, nil, "")
 	}
 	r.processEnv = slices.Clone(env)
+	argv := append([]string{binary}, opts.Arguments...)
+	if opts.Instructions != "" {
+		if r.orchServer != nil && !support.additionalContext {
+			opts.Instructions += "\n\n" + localmcp.UIInstructions
+		}
+		encoded, _ := json.Marshal(opts.Instructions)
+		argv = append(argv, "-c", "developer_instructions="+string(encoded))
+	}
+	argv = append(argv, "app-server", "--listen", "stdio://")
+	if opts.Executor != nil {
+		argv = append(argv, "-c", "features.shell_snapshot=false", "-c", "features.shell_snapshot_v2=false")
+	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stderr = io.Discard
@@ -899,8 +899,19 @@ func (r *Runtime) bindThread(thread, session string, fresh bool, name *string) e
 	return r.emit([]domain.Event{{SessionID: session, Type: "session.title", Text: boundedTo(strings.TrimSpace(*name), 4<<10)}})
 }
 func (r *Runtime) Submit(ctx context.Context, s domain.Session, operationID, text string, attachments ...AttachmentInput) (string, error) {
-	return r.submit(ctx, s, operationID, "", "", text, attachments, nil, nil)
+	return r.submit(ctx, s, operationID, "", "", "", text, attachments, nil, nil)
 }
+
+// Pass the full set on each turn. Omitting additionalContext would retain
+// the previous turn's diagnostic. Never interpolate transcript text here.
+func uiContext(issue domain.PresentationIssue) map[string]wire.AdditionalContextEntry {
+	guidance := localmcp.UIInstructions
+	if note := localmcp.UIFeedback(issue); note != "" {
+		guidance += "\n" + note
+	}
+	return map[string]wire.AdditionalContextEntry{"shioji_ui": {Kind: "application", Value: guidance}}
+}
+
 func (r *Runtime) turnTrigger(origin domain.InputOrigin) string {
 	if r.protocol == nil || !r.protocol.turnTrigger {
 		return ""
@@ -916,7 +927,7 @@ func (r *Runtime) turnTrigger(origin domain.InputOrigin) string {
 		return ""
 	}
 }
-func (r *Runtime) submit(ctx context.Context, s domain.Session, operationID string, origin domain.InputOrigin, handoffText, text string, attachments []AttachmentInput, skills []domain.SkillReference, beforeWrite func() error) (string, error) {
+func (r *Runtime) submit(ctx context.Context, s domain.Session, operationID string, origin domain.InputOrigin, issue domain.PresentationIssue, handoffText, text string, attachments []AttachmentInput, skills []domain.SkillReference, beforeWrite func() error) (string, error) {
 	if err := r.Validate(s.Config); err != nil {
 		return "", err
 	}
@@ -970,6 +981,9 @@ func (r *Runtime) submit(ctx context.Context, s domain.Session, operationID stri
 	}
 	var out struct {
 		Turn wire.Turn `json:"turn"`
+	}
+	if r.orchServer != nil && r.protocol.additionalContext {
+		params.AdditionalContext = uiContext(issue)
 	}
 	if err := r.call(ctx, "turn/start", params, &out, beforeWrite); err != nil {
 		return "", err

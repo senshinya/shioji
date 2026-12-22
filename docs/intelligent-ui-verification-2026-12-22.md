@@ -81,9 +81,21 @@ go test ./internal/app ./internal/worker -run 'Test(Interactive|FollowupKeeps|Pr
 - [计算](../internal/intelligentui/engine.go)按同一份程序和数据修订建立反向依赖索引。修改并发数可复用筛选结果，重新计算派生列、统计和排名。48 组参数逐组与完整重算比对。新增声明或数据修订变化时重新准备计算，逐行表达式不跨行复用。
 - 运行 `go test ./internal/ui -run '^TestInteractiveWorkerTurn$' -count=1` 即可测试完整轮次。用 `SHIOJI_TURN_FRAMES` 指定新的空输出目录，`SHIOJI_TURN_DARK=1` 录制深色。`TestInteractiveMotionCapture` 使用 `SHIOJI_MOTION_FRAMES` 录制单侧可复核帧。
 
+## 模型如何获取指南
+
+在 `5a51a77f` 之后补充以下验证。原有录屏仍用于检查原生显示，未用它们证明模型自动选择界面的概率。
+
+| 检查 | 结果与边界 |
+| --- | --- |
+| [MCP 接口](../internal/harness/localmcp/ui_skill_test.go) | 经过带认证的本机 HTTP 入口，比较清单、摘要、长度与 11 个资源的实际内容。逐个对比工具查询，拒绝未知 URI、路径穿越和混合参数 |
+| [编写指南](../internal/intelligentui/guide_test.go) | 主文档与十份参考合计 14 个代码块。每个样例逐行解析、求值并检查完整状态。错误提示覆盖参数、引用、数据和语法，不回传敏感字面量 |
+| [Codex 三轮请求](../internal/worker/presentation_test.go) | 真实 Codex 0.177.3 app-server 和本地脚本端点。首轮检查 developer 指引和独立用户文本，第二轮传入上一轮的有效诊断，第三轮重放旧报告并确认它不再进入当前指引 |
+| [原生局部回退](../internal/ui/intelligent_ui_worker_test.go) | 在未支持的图表定稿后检查下次提交所带的错误类别。检查本身不发出第二次模型请求 |
+| [Claude Code](../internal/harness/claudecode/shared_config_test.go) 和 [Antigravity](../internal/harness/antigravity/attachments_test.go) | 分别用 SDK 替身核对预设、附加提示及 MCP 注册，用 ACP 内容块测试核对用户原文和首次资源。未验证线上模型是否自主选择或读取 Skill |
+
 ## 运行路径
 
-- 模型可通过会话绑定的本地 MCP 服务调用 `shioji_ui_guide`。无参数时返回说明，提供 `source` 时只校验无围栏声明，不读取文件或连接外部数据。Codex 已有附加指令时拼入规则，Claude Code 在 SDK 预设上追加，Antigravity 依赖 HTTP MCP 能力。`interactiveGuideV1` 表示运行时接入指引，不代表模型生成率或正文增量能力。
+- 模型可以读取 `skill://shioji-ui/SKILL.md` 或调用 `shioji_ui_guide`。空参数获取指南，`topic` 读取指定参考，`source` 校验无围栏声明。支持独立应用上下文的 Codex 通过 `turn/start` 接收指引。Claude Code 使用 SDK 预设追加，Antigravity 在有能力时附加嵌入资源。详见[指引与反馈设计](intelligent-ui-design-2026-12-22.md#指引参考资料与诊断)。`interactiveGuideV1` 只表示运行时接入指引。
 - [解析器与求值器](../internal/intelligentui/)接收累计源码，只提交有真实行尾的声明。八个正常样例和一个局部异常样例共用这套解释器。目录测试比对结构定义中的 81 个操作名和参数数量，没有对全部操作逐个做端到端测试。
 - [共享原生渲染](../internal/conversationui/interactive/)挂到受信任的助手 Markdown 选项。每块独立解码，在后台运行有界求值，前台按代次接纳结果。窗口内以消息归属、围栏偏移和已提交前缀恢复选择。完整块按源码摘要保存非自由文本状态。模型不能指定提交目标，动作执行时核对当前权威消息和成功轮次。
 - `presentation.read` 需要协议 2.83。数据来源限于同一会话同一轮中排在回答之前、历史中仍可核对的用户或工具附件。按文件名去扩展名绑定，只有一个合格附件时可用 `data`。支持矩形 CSV 或扁平 JSON 对象数组，最多 256 KiB、512 行、16 列。worker 核对所属工作区和修订，按每页最多 64 KiB 返回，控制端在解码前校验完整摘要。没有按路径读取、隐式执行命令或在线抓取。

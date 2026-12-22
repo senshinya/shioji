@@ -88,7 +88,9 @@ const Major = 2
 // Minor 81 adds explicit, single-file opening outside the session roots.
 // Minor 82 supports device plugins and plugin-backed API setup.
 // Minor 83 adds scoped reads of immutable presentation data.
-const Minor = 83
+// Minor 84 adds optional, source-bound native presentation feedback.
+const Minor = 84
+const PresentationFeedbackMinor = 84
 const PresentationMinor = 83
 const PluginMinor = 82
 const QueuedHarnessSwitchMinor = 80

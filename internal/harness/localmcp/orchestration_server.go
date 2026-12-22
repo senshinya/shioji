@@ -1,6 +1,7 @@
 package localmcp
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -37,10 +38,13 @@ func OrchestrationToolSpecs() []ToolSpec {
 	return []ToolSpec{
 		{
 			Name:        ToolUIGuide,
-			Description: "Read the native interactive answer syntax or validate a proposed unfenced body. " + UIInstructions,
+			Description: intelligentui.SkillDescription + " Call with {} for the guide, topic for a reference or source for validation. Use only non-sensitive unfenced source. No files are read.",
 			InputSchema: map[string]any{
 				"type": "object", "additionalProperties": false,
-				"properties": map[string]any{"source": map[string]any{"type": "string", "maxLength": intelligentui.MaxBytes}},
+				"properties": map[string]any{
+					"topic":  map[string]any{"type": "string", "enum": intelligentui.GuideTopics()},
+					"source": map[string]any{"type": "string", "maxLength": intelligentui.MaxBytes},
+				},
 			},
 		},
 		{
@@ -177,10 +181,22 @@ func DispatchOrchestrationTool(ctx context.Context, ctrl domain.OrchestrationCon
 	switch name {
 	case ToolUIGuide:
 		var args struct {
+			Topic  string `json:"topic"`
 			Source string `json:"source"`
 		}
-		if len(rawArgs) > 0 && json.Unmarshal(rawArgs, &args) != nil {
-			return "", true, errors.New("invalid guide request")
+		if len(rawArgs) > 0 {
+			decoder := json.NewDecoder(bytes.NewReader(rawArgs))
+			decoder.DisallowUnknownFields()
+			if !json.Valid(rawArgs) || decoder.Decode(&args) != nil || args.Topic != "" && args.Source != "" {
+				return "", true, errors.New("provide either topic or unfenced source")
+			}
+		}
+		if args.Topic != "" {
+			text, ok := intelligentui.Reference(args.Topic)
+			if !ok {
+				return "", true, errors.New("unknown guide topic")
+			}
+			return text, true, nil
 		}
 		if args.Source == "" {
 			return intelligentui.Guide(), true, nil
@@ -356,15 +372,20 @@ func (s *OrchestrationServer) handle(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	switch rpc.Method {
-	case "initialize":
+	case "initialize", "server/discover":
 		writeRPCResult(w, rpc.ID, map[string]any{
 			"protocolVersion": "2025-03-26",
-			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"instructions":    UIInstructions,
-			"serverInfo":      map[string]any{"name": OrchestrationServiceName, "version": "1.0.0"},
+			"capabilities": map[string]any{
+				"tools": map[string]any{}, "resources": map[string]any{},
+				"extensions": map[string]any{"io.modelcontextprotocol/skills": map[string]any{}},
+			},
+			"instructions": UIInstructions,
+			"serverInfo":   map[string]any{"name": OrchestrationServiceName, "version": "1.0.0"},
 		})
 	case "ping":
 		writeRPCResult(w, rpc.ID, map[string]any{})
+	case "skills/list", "skills/get", "resources/list", "resources/templates/list", "resources/read":
+		serveUISkill(w, rpc.ID, rpc.Method, rpc.Params)
 	case "tools/list":
 		writeRPCResult(w, rpc.ID, map[string]any{"tools": OrchestrationToolSpecs()})
 	case "tools/call":

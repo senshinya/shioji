@@ -29,6 +29,7 @@ type InspectorLayout struct {
 }
 
 type Model struct {
+	presentationReports        []presentationReport
 	stateEncoding              *clientStateEncoding
 	RemotePathUploads          map[string]bool
 	ArchivePolicyChanges       map[string]ArchivePolicyChange
@@ -360,6 +361,9 @@ func (m *Model) beginSubmission(method string, independentText *string) (domain.
 	}
 	if err := in.ValidateContent(); err != nil {
 		return domain.Submission{}, err
+	}
+	if method == "session.submit" && in.SessionID != "" && in.GoalObjective == "" && m.WorkerMinor >= protocol.PresentationFeedbackMinor {
+		in.PresentationFeedback = m.presentationFeedback(in.SessionID)
 	}
 	m.Pending[in.OperationID] = in
 	if method == "session.submit" && in.SessionID != "" {

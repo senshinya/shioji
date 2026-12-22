@@ -266,6 +266,9 @@ export function query({ prompt, options }) {
       if (!options.systemPrompt || options.systemPrompt.type !== "preset" || options.systemPrompt.preset !== "claude_code") {
         throw new Error("missing claude_code systemPrompt preset: " + JSON.stringify(options.systemPrompt));
       }
+      if (!options.systemPrompt.append?.includes("shioji_ui_guide") || !options.mcpServers.shioji_orch) {
+        throw new Error("missing native UI guidance or service");
+      }
       if (options.settings?.outputStyle !== "concise") {
         throw new Error("missing shared safe settings: " + JSON.stringify(options.settings));
       }
@@ -308,7 +311,7 @@ export function query({ prompt, options }) {
 			Models:      []domain.Model{{ID: "fixture-model"}},
 			Permissions: []string{"default"},
 		},
-		opts:      harness.StartOptions{SessionDirectory: t.TempDir()},
+		opts:      harness.StartOptions{SessionDirectory: t.TempDir(), CallerSessionID: "session", Orchestration: struct{ domain.OrchestrationController }{}},
 		done:      make(chan struct{}),
 		approvals: map[string]approval{},
 	}

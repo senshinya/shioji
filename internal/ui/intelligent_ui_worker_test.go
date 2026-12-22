@@ -334,6 +334,12 @@ func runInteractiveTurn(t *testing.T, tc turnCase) {
 			t.Fatal("follow-up or draft mismatch", follow, len(second.Turns), m.Drafts)
 		}
 	}
+	if tc.name == "fallback" {
+		next, err := m.BeginFollowup(m.SessionID, "请根据以下选择继续分析：\n分片数 3")
+		if err != nil || next.PresentationFeedback == nil || next.PresentationFeedback.Issue != domain.PresentationSyntax {
+			t.Fatalf("settled fallback diagnostic: %+v, %v", next.PresentationFeedback, err)
+		}
+	}
 	mark("最终状态")
 }
 

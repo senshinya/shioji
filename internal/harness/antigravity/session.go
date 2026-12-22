@@ -139,6 +139,7 @@ type runtime struct {
 	bridge        *goalBridge
 	historyServer *localmcp.HistoryServer
 	orchServer    *localmcp.OrchestrationServer
+	uiGuideSent   bool // guarded by direct
 	callback      *callbackBridge
 	nativeYOLO    bool
 	direct        sync.Mutex // Serialize native configuration and binding.
@@ -406,6 +407,7 @@ func (r *runtime) setBinding(s domain.Session, response sessionResponse) {
 	defer r.mu.Unlock()
 	s.ThreadID = response.SessionID
 	r.session, r.cfg = s, response
+	r.uiGuideSent = false
 	for id := range r.commandOffers {
 		if id != s.ThreadID {
 			delete(r.commandOffers, id)
@@ -710,6 +712,7 @@ func (r *runtime) ActivateHistory(ctx context.Context, s domain.Session, thread 
 	r.settledTurn, r.nativeTitle = "", ""
 	r.lateTools, r.lateToolIDs = nil, nil
 	r.session, r.cfg = s, r.replacement
+	r.uiGuideSent = false
 	r.session.ThreadID = thread
 	r.replacement = sessionResponse{}
 	r.ready = makeReadiness(s.HarnessID, r.cfg, r.capabilities())

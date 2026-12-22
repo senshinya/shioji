@@ -21,6 +21,11 @@ func SessionHost(m *app.Model, detail domain.SessionDetail, item domain.Item, ta
 	}
 	sid := session.ID
 	h := Host{Key: strings.Join([]string{device, session.WorkspaceID, sid, item.ID}, "\x00"), Target: session.Title + " · " + m.CurrentDeviceName()}
+	h.Report = func(segment string, offset int, issue domain.PresentationIssue) {
+		if m.ConnectionEpoch == epoch && m.Snapshot.DeviceID == device {
+			m.ReportPresentation(sid, item.ID, item.TurnID, segment, offset, issue)
+		}
+	}
 	if target.DeviceID == device && m.Connected {
 		h.Load = target.PresentationLoader(detail, item)
 	}

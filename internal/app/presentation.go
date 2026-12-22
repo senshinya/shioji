@@ -88,3 +88,58 @@ func (target AttachmentTarget) PresentationLoader(detail domain.SessionDetail, i
 		}
 	}
 }
+
+// Keep only recent failures in memory. History, parameter edits and draft
+// content must not become new instructions.
+type presentationReport struct {
+	device, session string
+	epoch           string
+	feedback        domain.PresentationFeedback
+}
+
+func (m *Model) ReportPresentation(sid, id, turn, segment string, offset int, issue domain.PresentationIssue) {
+	if turn == "" || id == "" || offset < 0 || segment == "" {
+		return
+	}
+	detail := m.Details[sid]
+	for i := len(detail.Items) - 1; i >= 0; i-- {
+		item := detail.Items[i]
+		if item.ID != id {
+			continue
+		}
+		if item.TurnID != turn || item.Kind != "assistant" || !item.Final || item.Truncated || offset > len(item.Text) || !strings.HasPrefix(item.Text[offset:], segment) {
+			return
+		}
+		report := presentationReport{m.Snapshot.DeviceID, sid, m.ConnectionEpoch, domain.PresentationFeedback{
+			ItemID: id, TurnID: turn, Revision: fmt.Sprintf("%x", sha256.Sum256([]byte(item.Text))), Issue: issue,
+		}}
+		for i, prev := range m.presentationReports {
+			if prev.device == report.device && prev.session == sid {
+				m.presentationReports[i] = report
+				return
+			}
+		}
+		if len(m.presentationReports) >= 32 {
+			m.presentationReports = m.presentationReports[1:]
+		}
+		m.presentationReports = append(m.presentationReports, report)
+		return
+	}
+}
+
+func (m *Model) presentationFeedback(sid string) *domain.PresentationFeedback {
+	for _, r := range m.presentationReports {
+		if r.device != m.Snapshot.DeviceID || r.session != sid || r.epoch != m.ConnectionEpoch {
+			continue
+		}
+		turns := m.Details[sid].Turns
+		if len(turns) == 0 {
+			return nil
+		}
+		last := turns[len(turns)-1]
+		if last.ID == r.feedback.TurnID && last.Status == domain.ExecutionCompleted {
+			return &r.feedback
+		}
+	}
+	return nil
+}

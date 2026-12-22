@@ -1,9 +1,12 @@
 package worker
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
+	"shioji/internal/domain"
 	"shioji/internal/intelligentui"
 	"shioji/internal/protocol"
 	"strings"
@@ -49,4 +52,19 @@ func (s *Server) readPresentation(q protocol.PresentationQuery) (protocol.Presen
 		return out, nil
 	}
 	return out, deny
+}
+
+// Feedback is advisory. Ignore stale reports after history edits, new turns
+// on another device or a changed answer. Never replay a submission for it.
+func (s *Server) presentationIssue(sid string, feedback domain.PresentationFeedback) domain.PresentationIssue {
+	if feedback.ItemID == "" || feedback.TurnID == "" || len(feedback.Revision) != 64 {
+		return ""
+	}
+	item, err := s.store.Item(sid, feedback.ItemID)
+	if err != nil || item.Kind != "assistant" || item.Truncated || !item.Final || item.TurnID != feedback.TurnID ||
+		!strings.Contains(item.Text, "```shioji-ui v1") || fmt.Sprintf("%x", sha256.Sum256([]byte(item.Text))) != feedback.Revision ||
+		!s.store.IsLatestCompletedTurn(sid, item.TurnID) {
+		return ""
+	}
+	return feedback.Issue
 }

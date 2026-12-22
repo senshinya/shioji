@@ -12,6 +12,7 @@ import (
 
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/harness/localmcp"
 )
 
 type contentBlock struct {
@@ -141,12 +142,32 @@ func (r *runtime) SubmitDeferred(ctx context.Context, session domain.Session, id
 		goal: goal, goalKey: goalKey,
 		primary: make(chan error, 1), tools: make(map[string]domain.Item),
 	}
+	sendGuide := goal == nil && r.orchServer != nil && r.native.AgentCapabilities.PromptCapabilities.EmbeddedContext
+	if sendGuide {
+		blocks = r.withUIGuide(blocks, input.PresentationIssue)
+	}
 	err = r.beginPrompt(ctx, session, turn, blocks, nil, claim)
+	if err == nil && sendGuide {
+		r.uiGuideSent = true
+	}
 	r.direct.Unlock()
 	if err != nil {
 		return "", nil, err
 	}
 	return turn.turn.ID, turn.primary, nil
+}
+
+// ACP has no developer message. Send an embedded resource on the first
+// ordinary prompt of a binding, leaving commands, steer and user text alone.
+func (r *runtime) withUIGuide(blocks []contentBlock, issue domain.PresentationIssue) []contentBlock {
+	text := localmcp.UIFeedback(issue)
+	if !r.uiGuideSent {
+		text = strings.TrimSpace(localmcp.UIInstructions + "\n" + text)
+	}
+	if text == "" {
+		return blocks
+	}
+	return append(blocks, contentBlock{Type: "resource", Resource: &textResource{URI: "shioji://presentation/guide", MIMEType: "text/plain", Text: text}})
 }
 
 func (r *runtime) hasActiveTurn() bool {

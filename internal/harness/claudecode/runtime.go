@@ -724,6 +724,9 @@ func (r *runtime) SubmitDeferred(ctx context.Context, s domain.Session, operatio
 	if r.session.ID != s.ID || r.session.ThreadID != s.ThreadID || r.process == nil {
 		return "", nil, &harness.DeliveryError{Message: "Claude Code 会话已变化，输入未发送"}
 	}
+	if note := localmcp.UIFeedback(in.PresentationIssue); note != "" && r.interactiveGuide.Load() && input.Command == "" {
+		input.Blocks = append(input.Blocks, map[string]any{"type": "text", "text": note})
+	}
 	return r.beginPrompt(ctx, operation, input, "", s.Config)
 }
 

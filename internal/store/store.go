@@ -1823,3 +1823,15 @@ func (s *Store) Recover() error {
 	}
 	return s.recoverDelegationDeliveries()
 }
+
+// IsLatestCompletedTurn deliberately selects the newest turn before checking
+// its status. A stopped or failed turn supersedes earlier feedback as well.
+func (s *Store) IsLatestCompletedTurn(sessionID, turnID string) bool {
+	reader, close, err := s.historySnapshot()
+	if err != nil {
+		return false
+	}
+	defer close()
+	turn, err := load[domain.Turn](reader.historyQueries().QueryRow("SELECT body FROM turns WHERE session_id=? ORDER BY json_extract(body,'$.order') DESC LIMIT 1", sessionID))
+	return err == nil && turn.ID == turnID && turn.Status == domain.ExecutionCompleted
+}

@@ -33,15 +33,16 @@ type HistoryBoundary struct {
 }
 
 type TurnInput struct {
-	Origin        domain.InputOrigin
-	ForkContext   *domain.ForkContext
-	Handoff       *domain.ContextHandoff
-	Goal          *domain.GoalProgress
-	Objective     string
-	Text          string
-	Attachments   []AttachmentInput
-	Skills        []domain.SkillReference
-	QuestionReply *domain.QuestionReply
+	PresentationIssue domain.PresentationIssue
+	Origin            domain.InputOrigin
+	ForkContext       *domain.ForkContext
+	Handoff           *domain.ContextHandoff
+	Goal              *domain.GoalProgress
+	Objective         string
+	Text              string
+	Attachments       []AttachmentInput
+	Skills            []domain.SkillReference
+	QuestionReply     *domain.QuestionReply
 }
 
 // InputHandoffRuntime can defer the worker's durable claim until the input
