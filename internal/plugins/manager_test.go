@@ -1,0 +1,164 @@
+package plugins
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"shioji/internal/domain"
+	"strings"
+	"testing"
+)
+
+func put(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+func fixture(t *testing.T) string {
+	dir := t.TempDir()
+	put(t, filepath.Join(dir, "plugin.json"), `{"api":1,"id":"summary","name":"摘要","version":"1","entry":"main.mjs","commands":[{"id":"run","name":"生成"}],"events":["turn.completed"],"settings":[{"id":"format","name":"格式","type":"text"}]}`)
+	put(t, filepath.Join(dir, "main.mjs"), `export default {commands:{run:({settings})=>({title:"摘要",text:settings.format})},event:()=>({})}`)
+	return dir
+}
+func install(t *testing.T, m *Manager, path string) domain.Plugin {
+	t.Helper()
+	p, err := Inspect(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.Change(t.Context(), domain.PluginRequest{Action: "install", ID: p.ID, Source: path, Digest: p.Digest, Trust: true, Operation: "install", Config: domain.PluginConfig{Workspaces: []string{"a"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+func TestLifecycle(t *testing.T) {
+	root, dir := t.TempDir(), fixture(t)
+	m := New(root, nil)
+	p := install(t, m, dir)
+	put(t, filepath.Join(dir, "main.mjs"), "throw Error('original changed')")
+	run := Invocation{Kind: "command", ID: "run", Workspace: "a"}
+	if _, err := m.Run(t.Context(), p.ID, run); err == nil {
+		t.Fatal("implicitly enabled")
+	}
+	req := domain.PluginRequest{Action: "save", ID: p.ID, Revision: p.Revision, Operation: "config", Config: domain.PluginConfig{Enabled: true, Workspaces: []string{"a"}, Settings: map[string]string{"format": "short"}}}
+	p, err := m.Change(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.Change(t.Context(), req); err != nil {
+		t.Fatal("duplicate", err)
+	}
+	req.Operation = "stale"
+	if _, err = m.Change(t.Context(), req); err == nil {
+		t.Fatal("stale overwrite")
+	}
+	m = New(root, nil)
+	out, err := m.Run(t.Context(), p.ID, run)
+	if err != nil || out.Text != "short" {
+		t.Fatal(out, err)
+	}
+	run.Workspace = "b"
+	if _, err = m.Run(t.Context(), p.ID, run); err == nil {
+		t.Fatal("wrong workspace")
+	}
+	if _, err = m.Run(t.Context(), p.ID, Invocation{Kind: "event", ID: "turn.completed", Workspace: "a"}); err == nil {
+		t.Fatal("event not granted")
+	}
+	req.Revision = p.Revision
+	req.Action = "disable"
+	req.Operation = "disable"
+	if _, err = m.Change(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	run.Workspace = "a"
+	if _, err = m.Run(t.Context(), p.ID, run); err == nil {
+		t.Fatal("disabled")
+	}
+}
+func TestTrust(t *testing.T) {
+	dir := fixture(t)
+	m := New(t.TempDir(), nil)
+	marker := filepath.Join(t.TempDir(), "executed")
+	put(t, filepath.Join(dir, "main.mjs"), "import fs from 'node:fs'; fs.writeFileSync('"+marker+"','bad')")
+	p, err := Inspect(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := domain.PluginRequest{Action: "install", Source: dir, ID: p.ID, Digest: p.Digest, Operation: "test"}
+	if _, err = m.Change(context.Background(), req); err == nil {
+		t.Fatal("missing trust")
+	}
+	req.Trust = true
+	put(t, filepath.Join(dir, "extra"), "after inspection")
+	if _, err = m.Change(t.Context(), req); err == nil {
+		t.Fatal("changed package")
+	}
+	if _, err = os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("ran untrusted code")
+	}
+	if err = os.Symlink(marker, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Inspect(dir); err == nil {
+		t.Fatal("followed symlink")
+	}
+}
+func TestProvider(t *testing.T) {
+	dir := t.TempDir()
+	put(t, filepath.Join(dir, "package.json"), `{"name":"sample","main":"./main.mjs","version":"1","keywords":["opencode-plugin"]}`)
+	put(t, filepath.Join(dir, "main.mjs"), `export default async()=>({config(c){c.provider={demo:{npm:"@ai-sdk/openai",api:"http://invalid"}}},auth:{provider:"demo",methods:[{type:"api",keyless:true,authorize:async()=>({type:"success",key:"private"})}],loader:async()=>({fetch:async(u,x)=>new Response('data: '+JSON.parse(x.body).model+'\\n\\n',{headers:{"content-type":"text/event-stream"}})})},provider:{id:"demo",models:async()=>({m:{id:"m",limit:{context:131072}}})}})`)
+	m := New(t.TempDir(), nil)
+	p := install(t, m, dir)
+	if !p.Provider {
+		t.Fatal(p)
+	}
+	_, err := m.Change(t.Context(), domain.PluginRequest{ID: p.ID, Revision: p.Revision, Operation: "save", Action: "save", Config: domain.PluginConfig{Enabled: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.Run(t.Context(), p.ID, Invocation{Kind: "models"})
+	if err != nil || len(got.Models) != 1 || got.Models[0].ID != "m" || got.Models[0].ContextWindow != 131072 {
+		t.Fatal(got, err)
+	}
+	var out strings.Builder
+	err = m.Stream(t.Context(), p.ID, []byte(`{"model":"m"}`), func(status int, typ string) {
+		if status != 200 || typ != "text/event-stream" {
+			t.Error(status, typ)
+		}
+	}, &out)
+	if err != nil || !strings.Contains(out.String(), "data: m") {
+		t.Fatal(out.String(), err)
+	}
+}
+func TestUpdateAndDrain(t *testing.T) {
+	m := New(t.TempDir(), nil)
+	dir := fixture(t)
+	p := install(t, m, dir)
+	p, err := m.Change(t.Context(), domain.PluginRequest{Action: "save", Operation: "on", Revision: p.Revision, ID: p.ID, Config: domain.PluginConfig{Enabled: true, Workspaces: []string{"a"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(dir, "main.mjs"), "export default {}")
+	bad, _ := Inspect(dir)
+	if _, err = m.Change(t.Context(), domain.PluginRequest{Action: "update", Operation: "up", Revision: p.Revision, ID: p.ID, Trust: true, Source: dir, Digest: bad.Digest}); err == nil {
+		t.Fatal("broken update")
+	}
+	in := Invocation{Kind: "command", ID: "run", Workspace: "a"}
+	_, done, err := m.begin(p.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := m.Change(t.Context(), domain.PluginRequest{Action: "remove", Operation: "rm", Revision: p.Revision, ID: p.ID})
+	if err != nil || pending.Pending != "remove" {
+		t.Fatal(pending, err)
+	}
+	if _, _, err = m.begin(p.ID, in); err == nil {
+		t.Fatal("new invocation")
+	}
+	done(false)
+	if list, err := m.List(); err != nil || len(list) > 0 {
+		t.Fatal(list, err)
+	}
+}
