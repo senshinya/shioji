@@ -8,6 +8,7 @@ import (
 
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/plugins"
 	"shioji/internal/protocol"
 )
 
@@ -120,11 +121,17 @@ func (s *Server) readQuota(in protocol.QuotaQuery) (protocol.QuotaResult, error)
 	if unsupported := s.quotaEligibilityError(id, adapter); unsupported != "" {
 		return protocol.QuotaResult{Error: unsupported, Unsupported: true}, nil
 	}
+	profile, _ := s.agentProfile(id)
+	pluginID := profile.PluginID
 	provider, hasProvider := adapter.(harness.QuotaProvider)
-	activeRuntimes := s.activeQuotaRuntimes(id)
-	catalogRuntime := s.catalogQuotaRuntime(id)
-	if !hasProvider && len(activeRuntimes) == 0 && catalogRuntime == nil {
-		return protocol.QuotaResult{Error: "此 Agent 不支持额度查询", Unsupported: true}, nil
+	var activeRuntimes []harness.QuotaRuntime
+	var catalogRuntime harness.QuotaRuntime
+	if pluginID == "" {
+		activeRuntimes = s.activeQuotaRuntimes(id)
+		catalogRuntime = s.catalogQuotaRuntime(id)
+		if !hasProvider && len(activeRuntimes) == 0 && catalogRuntime == nil {
+			return protocol.QuotaResult{Error: "此 Agent 不支持额度查询", Unsupported: true}, nil
+		}
 	}
 
 	s.quotaMu.Lock()
@@ -168,6 +175,17 @@ func (s *Server) readQuota(in protocol.QuotaQuery) (protocol.QuotaResult, error)
 		err    error
 		probed bool
 	)
+	if pluginID != "" {
+		panel, e := s.plugins.Run(ctx, pluginID, plugins.Invocation{Kind: "usage"})
+		if e != nil {
+			err = e
+		} else if panel.Quota == nil || len(panel.Quota.Windows) == 0 {
+			err = errors.New("供应商未返回额度数据")
+		} else {
+			snap = *panel.Quota
+		}
+		probed = true
+	}
 	for i, rt := range activeRuntimes {
 		if i >= maxActiveQuotaAttempts || ctx.Err() != nil {
 			break
@@ -181,7 +199,7 @@ func (s *Server) readQuota(in protocol.QuotaQuery) (protocol.QuotaResult, error)
 	// A long-lived session runtime may hold stale credentials after the device
 	// login was refreshed. Confirm the profile's current credentials via one
 	// fresh probe without interrupting any running session.
-	if (!probed || (ctx.Err() == nil && isQuotaAuthUnavailable(err))) && (catalogRuntime != nil || hasProvider) {
+	if pluginID == "" && (!probed || (ctx.Err() == nil && isQuotaAuthUnavailable(err))) && (catalogRuntime != nil || hasProvider) {
 		switch {
 		case catalogRuntime != nil:
 			snap, err = catalogRuntime.ReadQuota(ctx)
@@ -232,6 +250,12 @@ func (s *Server) quotaEligibilityError(id string, adapter harness.Adapter) strin
 	if isProfile {
 		if profile.Disabled {
 			return "此 Agent Profile 已停用"
+		}
+		if profile.PluginID != "" {
+			if !profile.Authorized || s.plugins == nil || !s.plugins.SupportsUsage(profile.PluginID) {
+				return "此供应商未提供可用的额度查询"
+			}
+			return ""
 		}
 		switch profile.HarnessID {
 		case domain.QuotaKindCodex:

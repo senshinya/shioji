@@ -34,6 +34,7 @@ type PluginRun struct {
 type Plugin struct {
 	PluginManifest
 	Provider       bool
+	HasUsage       bool `json:",omitempty"`
 	Pending        string
 	Source, Digest string
 	Config         PluginConfig
@@ -49,6 +50,8 @@ type PluginRequest struct {
 	CommandID, SessionID, WorkspaceID     string
 }
 type PluginPanel struct {
+	HasUsage    bool           `json:",omitempty"`
+	Quota       *QuotaSnapshot `json:",omitempty"`
 	Title, Text string
 	Rows        []PluginAction
 	Models      []Model

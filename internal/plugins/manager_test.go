@@ -26,6 +26,7 @@ func fixture(t *testing.T) string {
 }
 func install(t *testing.T, m *Manager, path string) domain.Plugin {
 	t.Helper()
+	t.Cleanup(m.Close)
 	p, err := Inspect(path)
 	if err != nil {
 		t.Fatal(err)

@@ -90,15 +90,13 @@ func fetchAPIModels(ctx context.Context, endpoint string, headers http.Header, k
 		Data       []struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
-			modelapi.EffortMetadata
-			modelapi.ContextWindowMetadata
+			modelapi.CatalogMetadata
 		} `json:"data"`
 		Models []struct {
 			ID         string `json:"slug"`
 			Name       string `json:"display_name"`
 			Visibility string `json:"visibility"`
-			modelapi.EffortMetadata
-			modelapi.ContextWindowMetadata
+			modelapi.CatalogMetadata
 		} `json:"models"`
 	}
 	if json.Unmarshal(data, &result) != nil || result.Data == nil && result.Models == nil || result.HasMore || result.More || result.Cursor != "" || result.NextCursor != "" || result.Next != "" || nextPageLink.MatchString(strings.Join(response.Header.Values("Link"), ",")) {
@@ -111,7 +109,7 @@ func fetchAPIModels(ctx context.Context, endpoint string, headers http.Header, k
 	models := []domain.Model{}
 	seen := map[string]bool{}
 	invalid := false
-	add := func(id, name string, effort modelapi.EffortMetadata, ctxWindow modelapi.ContextWindowMetadata) {
+	add := func(id, name string, declared modelapi.CatalogMetadata) {
 		if strings.TrimSpace(id) == "" || strings.ContainsAny(id, "\r\n\x00") || len(id) > 256 {
 			invalid = true
 			return
@@ -128,14 +126,14 @@ func fetchAPIModels(ctx context.Context, endpoint string, headers http.Header, k
 			model.Name = name
 		}
 		model.Default = false
-		models = append(models, ctxWindow.Apply(effort.Apply(model)))
+		models = append(models, declared.Apply(model))
 	}
 	for _, m := range result.Data {
-		add(m.ID, m.Name, m.EffortMetadata, m.ContextWindowMetadata)
+		add(m.ID, m.Name, m.CatalogMetadata)
 	}
 	for _, m := range result.Models {
 		if m.Visibility != "hide" {
-			add(m.ID, m.Name, m.EffortMetadata, m.ContextWindowMetadata)
+			add(m.ID, m.Name, m.CatalogMetadata)
 		}
 	}
 	if invalid {
@@ -213,6 +211,9 @@ func (r *Runtime) availableAPIModels(ctx context.Context, known []domain.Model) 
 		query.Set(key, value)
 	}
 	u.RawQuery = query.Encode()
+	if r.modelProbe && config.Config.Provider == responsesProvider && u.Hostname() == "127.0.0.1" {
+		headers.Set("Cache-Control", "no-cache")
+	}
 	models, err := fetchAPIModels(ctx, u.String(), headers, known)
 	if !r.modelProbe && config.Config.Provider == responsesProvider && config.Config.Model != "" {
 		if err != nil {
@@ -242,6 +243,16 @@ func (r *Runtime) availableAPIModels(ctx context.Context, known []domain.Model) 
 	}
 	for i := range models {
 		models[i].Default = models[i].ID == config.Config.Model
+		if models[i].Fast {
+			if !r.protocol.serviceTier && !r.protocol.serviceTierForTurn {
+				models[i].Fast = false
+			} else if r.fastServiceTiers[models[i].ID] == "" {
+				if r.fastServiceTiers == nil {
+					r.fastServiceTiers = map[string]string{}
+				}
+				r.fastServiceTiers[models[i].ID] = "priority"
+			}
+		}
 	}
 	return models, nil
 }

@@ -854,6 +854,9 @@ func quotaWindowRow(t *n.Theme, key string, w domain.QuotaWindow, now time.Time)
 		if hasPct {
 			quotaProgressBar(t, float32(rem/100), barColor)
 		}
+		if detail := w.AmountDetail(); detail != "" {
+			n.Text(detail).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…")).TooltipTruncated()
+		}
 	})
 }
 
@@ -962,7 +965,7 @@ func quotaHarnessDescriptor(desc app.QuotaProfileDescriptor) domain.HarnessDescr
 
 func quotaKindTag(kind string) string {
 	switch kind {
-	case domain.QuotaKindCodex, domain.QuotaKindClaude:
+	case domain.QuotaKindCodex, domain.QuotaKindClaude, domain.QuotaKindPlugin:
 		return "订阅"
 	case domain.QuotaKindAntigravity:
 		return "系统"

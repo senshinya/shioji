@@ -42,6 +42,13 @@ func (s *Server) attachmentInputs(in domain.Submission) ([]harness.AttachmentInp
 	if err := s.validateSkills(in); err != nil {
 		return nil, err
 	}
+	if len(in.Attachments) > 0 {
+		if r := s.catalogRuntime(in.HarnessID); r != nil {
+			if err := in.ValidateModelAttachments(r.Readiness().Models); err != nil {
+				return nil, err
+			}
+		}
+	}
 	var out []harness.AttachmentInput
 	for _, a := range in.Attachments {
 		path, err := s.attachments.Path(in.WorkspaceID, a)

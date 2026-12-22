@@ -9,6 +9,7 @@ import (
 	"shioji/internal/protocol"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -37,6 +38,32 @@ func modelOrderAt(models []domain.Model, from string, index int) []string {
 	index = max(0, min(index, len(order)))
 	return slices.Insert(order, index, from)
 }
+func modelCapabilityTip(m domain.Model) string {
+	var lines []string
+	if m.ID != modelName(m) {
+		lines = append(lines, m.ID)
+	}
+	if m.MaxInputTokens > 0 {
+		lines = append(lines, "最大输入 "+strconv.FormatInt(m.MaxInputTokens, 10)+" tokens")
+	}
+	if m.MaxOutputTokens > 0 {
+		lines = append(lines, "最大输出 "+strconv.FormatInt(m.MaxOutputTokens, 10)+" tokens")
+	}
+	for _, entry := range []struct {
+		name string
+		flag *bool
+	}{{"图片输入", m.ImageInput}, {"工具调用", m.ToolCalls}} {
+		if entry.flag != nil {
+			prefix := "支持"
+			if !*entry.flag {
+				prefix = "不支持"
+			}
+			lines = append(lines, prefix+entry.name)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 func modelName(m domain.Model) string {
 	if m.Name != "" {
 		return m.Name
@@ -224,8 +251,8 @@ func (v *View) deviceModelList(t *n.Theme, key string, infoFn func() domain.Harn
 							nameColor = s.Palette.TextMuted
 						}
 						name := n.Text(modelName(model)).Style(s.FontSize(12), s.FixedLineHeight(20), s.SingleLine(true), s.Grow(1), s.TextColor(nameColor))
-						if model.ID != modelName(model) {
-							name.Tooltip(model.ID)
+						if tip := modelCapabilityTip(model); tip != "" {
+							name.Tooltip(tip)
 						} else {
 							name.TooltipTruncated()
 						}

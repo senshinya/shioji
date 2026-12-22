@@ -12,6 +12,7 @@ const (
 	QuotaKindAntigravity = "antigravity"
 	QuotaKindDeepSeek    = "deepseek"
 	QuotaKindClaude      = "claude"
+	QuotaKindPlugin      = "plugin"
 )
 
 const (
@@ -22,12 +23,37 @@ const (
 // QuotaWindow represents one dynamically returned rate-limit window.
 // Labels and window durations are never hardcoded to fixed 5h/7d buckets.
 type QuotaWindow struct {
+	Amount           string     `json:"amount,omitempty"`
+	Limit            string     `json:"limit,omitempty"`
+	Balance          string     `json:"balance,omitempty"`
+	Unit             string     `json:"unit,omitempty"`
 	ID               string     `json:"id,omitempty"`
 	Label            string     `json:"label,omitempty"`
 	WindowMinutes    *int64     `json:"windowMinutes,omitempty"`
 	UsedPercent      *float64   `json:"usedPercent,omitempty"`
 	RemainingPercent *float64   `json:"remainingPercent,omitempty"`
 	ResetAt          *time.Time `json:"resetAt,omitempty"`
+}
+
+// AmountDetail keeps a reported zero distinct from an absent value.
+func (w QuotaWindow) AmountDetail() string {
+	var parts []string
+	if w.Amount != "" {
+		used := "已用 " + w.Amount
+		if w.Limit != "" {
+			used += " / " + w.Limit
+		}
+		parts = append(parts, strings.TrimSpace(used+" "+w.Unit))
+	} else if w.Limit != "" {
+		parts = append(parts, strings.TrimSpace("总额 "+w.Limit+" "+w.Unit))
+	}
+	if w.Balance != "" {
+		parts = append(parts, strings.TrimSpace("余额 "+w.Balance+" "+w.Unit))
+	}
+	if w.WindowMinutes != nil && *w.WindowMinutes > 0 && len(parts) > 0 {
+		parts = append(parts, FormatQuotaWindowMinutes(*w.WindowMinutes))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // DisplayLabel formats the window label strictly from reported metadata.
@@ -213,6 +239,9 @@ func QuotaSupportKind(h HarnessInfo) string {
 	if h.Profile != nil {
 		if h.Profile.Disabled {
 			return ""
+		}
+		if h.Profile.PluginID != "" && h.Profile.Authorized && h.PluginUsage {
+			return QuotaKindPlugin
 		}
 		switch h.Profile.HarnessID {
 		case QuotaKindCodex, QuotaKindAntigravity:

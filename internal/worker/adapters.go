@@ -294,6 +294,7 @@ func (s *Server) runtimeProfiles(sessions []string, allAdapters bool) domain.Rea
 			applyProfileBinding(&info)
 		}
 		if s.plugins != nil && info.Profile != nil {
+			info.PluginUsage = s.plugins.SupportsUsage(info.Profile.PluginID)
 			if failure := s.plugins.ProviderError(info.Profile.PluginID); failure != nil {
 				info.State = domain.RuntimeUnavailable
 				info.Error = failure.Error()

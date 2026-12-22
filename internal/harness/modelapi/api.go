@@ -37,6 +37,28 @@ func Model(in domain.APIConfiguration) domain.Model {
 	return domain.Model{ID: in.Model, Name: in.Model, Default: true}
 }
 
+// CatalogMetadata is shared by setup discovery and the live Responses catalog.
+// The plugin bridge declares Fast independently of similarly named native models.
+type CatalogMetadata struct {
+	EffortMetadata
+	ContextWindowMetadata
+	Features *domain.ModelFeatures `json:"shioji_features"`
+	Fast     *bool                 `json:"shioji_fast"`
+}
+
+func (m CatalogMetadata) Apply(model domain.Model) domain.Model {
+	if m.Features != nil {
+		model.ModelFeatures = *m.Features
+		if m.EffortMetadata.Levels != nil {
+			model.DefaultEffort = ""
+		}
+	}
+	if m.Fast != nil {
+		model.Fast = *m.Fast
+	}
+	return m.ContextWindowMetadata.Apply(m.EffortMetadata.Apply(model))
+}
+
 func Models(ctx context.Context, id string, in domain.APIConfiguration) ([]domain.Model, error) {
 	in, err := Normalize(in)
 	if err != nil {
@@ -58,8 +80,7 @@ func Models(ctx context.Context, id string, in domain.APIConfiguration) ([]domai
 				ID          string
 				Name        string
 				DisplayName string `json:"display_name"`
-				EffortMetadata
-				ContextWindowMetadata
+				CatalogMetadata
 			}
 			HasMore bool   `json:"has_more"`
 			LastID  string `json:"last_id"`
@@ -79,7 +100,7 @@ func Models(ctx context.Context, id string, in domain.APIConfiguration) ([]domai
 			if name == "" || len(name) > 256 || strings.ContainsAny(name, "\x00\r\n") {
 				name = row.ID
 			}
-			models = append(models, row.ContextWindowMetadata.Apply(row.EffortMetadata.Apply(domain.Model{ID: row.ID, Name: name})))
+			models = append(models, row.Apply(domain.Model{ID: row.ID, Name: name}))
 		}
 		if id != domain.AgentAnthropic || !listing.HasMore {
 			if len(models) == 0 {

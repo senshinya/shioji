@@ -118,3 +118,21 @@ func TestModelCatalogMultipleLinkHeaders(t *testing.T) {
 		t.Fatal("accepted first page")
 	}
 }
+
+func TestAPIModelProviderOverridesNativeCapabilities(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"data":[{"id":"shared","supported_reasoning_levels":["low","high"],"shioji_fast":false,
+			"shioji_features":{"imageInput":false,"toolCalls":true,"maxInputTokens":8192,"maxOutputTokens":2048}}]}`))
+	}))
+	defer server.Close()
+	known := []domain.Model{{ID: "shared", Fast: true, Efforts: []string{"high", "ultra"}, DefaultEffort: "high"}}
+	models, err := fetchAPIModels(t.Context(), server.URL, http.Header{}, known)
+	if err != nil || len(models) != 1 {
+		t.Fatal(models, err)
+	}
+	m := models[0]
+	if !slices.Equal(m.Efforts, []string{"low", "high"}) || m.DefaultEffort != "" || m.Fast ||
+		m.ImageInput == nil || *m.ImageInput || m.ToolCalls == nil || !*m.ToolCalls || m.MaxInputTokens != 8192 || m.MaxOutputTokens != 2048 {
+		t.Fatalf("unexpected catalog model: %+v", m)
+	}
+}

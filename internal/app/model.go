@@ -355,6 +355,9 @@ func (m *Model) beginSubmission(method string, independentText *string) (domain.
 	if m.SessionID == "" && m.GitStatuses["workspace:"+workspace].Applicable {
 		in.Git = m.GitDrafts[workspace]
 	}
+	if err := in.ValidateModelAttachments(ready.Models); err != nil {
+		return domain.Submission{}, err
+	}
 	if err := in.ValidateContent(); err != nil {
 		return domain.Submission{}, err
 	}

@@ -39,6 +39,30 @@
 
 ## 供应商兼容范围
 
-兼容包使用 package.json 的 `opencode-plugin` 关键词和 main 入口。默认导出的工厂或其 server 方法须支持无参数依赖的初始化。供应商需提供 config、auth.provider、keyless API authorize、auth.loader 返回的 fetch 以及 provider.models，使用 @ai-sdk/openai 的 Responses 接口。只支持单账号，登录和凭据刷新由插件在设备上处理。
+兼容包使用 `package.json` 的 `opencode-plugin` 关键词和 `main` 入口。默认导出的工厂或其 `server` 方法提供 `config`、`auth.provider`、keyless API 的 `authorize`、`auth.loader` 和 `provider.models`。当前支持单账号和 `@ai-sdk/openai` 的 Responses 接口。启用后可在自定义 Profile 的 Responses API 中选择插件来源、读取模型并绑定。
 
-启用后可在自定义 Profile 的 Responses API 中选择插件来源、读取模型并绑定。设备 Worker 提供带随机本地凭据的回环服务，转发 /v1/models 和 /v1/responses。客户端不接触供应商凭据。可用性取决于设备登录、模型权限与运行环境。插件声明 auth.usage 时，详情页「重新检测」可读取其返回的账号、方案、用量百分比、重置时间和余额。其他 OpenCode 钩子、任意中间件和新增 Agent 运行时不在此契约内。
+### 模型目录
+
+`provider.models` 返回以模型 ID 为键的对象。宿主跳过已停用、已弃用、不输出文本或使用其他 SDK 的模型。推理能力读取 `capabilities.reasoning`，缺失时读取顶层 `reasoning`。支持推理的模型通过 Magpie 的 `variants` 对象声明档位。例如：
+
+```json
+{
+  "capabilities": { "reasoning": true },
+  "variants": {
+    "low": { "reasoningEffort": "low" },
+    "high": { "reasoningEffort": "high" }
+  }
+}
+```
+
+宿主按键的原顺序读取有效、未禁用的档位名，不解释各档位的 SDK 参数。可选的 `defaultEffort` 仅在属于有效档位时生效。显式关闭推理会清空可选档位。缺少档位声明时保留运行环境提供的档位。Profile 的手工配置优先于自动发现。
+
+`limit.context`、`limit.input`、`limit.output` 分别表示上下文、输入和输出上限。输入与上下文均有上限时，使用两者中的较小值作为可用窗口。图片输入与工具调用读取 `capabilities.input.image` 和 `capabilities.toolcall`。Fast 需要模型明确声明 `fast` 或对应的 `serviceTiers`。宿主拒绝超出已声明能力的图片、工具、输出上限或 Fast 请求。
+
+### 请求与额度
+
+设备 Worker 通过带随机本地凭据的回环服务提供 `/v1/models` 和 `/v1/responses`。上游模型名取 `api.id`，缺省时使用目录键。地址按 `loader.baseURL`、`api.url`、供应商 `api` 的顺序选取。宿主应用 `loader.headers` 和 `chat.headers` 钩子，优先调用 `loader.fetch`，缺省时使用标准 fetch。客户端不接触供应商凭据。
+
+同一供应商的并发请求共享登录和加载结果，每条流独立取消。宿主收到 401 后在下次调用时重新登录，不重放当前输入。插件自身负责短期凭据的续期。没有进行中的调用或保留的会话轮次时，供应商进程空闲 10 分钟后退出。
+
+声明 `auth.usage` 的供应商可在插件详情中查询账号、方案和各周期额度。已授权且启用的 Profile 在侧栏额度面板显示方案、用量百分比、金额、上限、单位、周期、重置时间及余额。额度查询独立于模型发现。其他 OpenCode 钩子、任意中间件和新增 Agent 运行时不在此契约内。

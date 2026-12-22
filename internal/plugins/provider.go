@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -36,6 +37,7 @@ func (m *Manager) Provider(ctx context.Context, id string) (string, string, erro
 	return fmt.Sprintf("http://127.0.0.1:%d/v1", m.db.Port), m.db.Keys[id], nil
 }
 func (m *Manager) RestoreProviders(ctx context.Context) {
+	context.AfterFunc(ctx, m.Close)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.db.Port != 0 {
@@ -110,14 +112,23 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method + " " + strings.TrimSuffix(r.URL.Path, "/") {
 	case "GET /v1/models":
-		p, err := m.Run(r.Context(), id, Invocation{Kind: "models"})
+		p, err := m.Run(r.Context(), id, Invocation{Kind: "models", Refresh: r.Header.Get("Cache-Control") == "no-cache"})
 		if err != nil {
 			writeProviderError(w, err)
 			return
 		}
 		var rows []map[string]any
 		for _, model := range p.Models {
-			rows = append(rows, map[string]any{"id": model.ID, "name": model.Name, "context_window": model.ContextWindow, "object": "model", "owned_by": id})
+			row := map[string]any{"id": model.ID, "name": model.Name, "context_window": model.ContextWindow, "object": "model", "owned_by": id}
+			row["shioji_features"] = model.ModelFeatures
+			row["shioji_fast"] = model.Fast
+			if model.Efforts != nil {
+				row["supported_reasoning_levels"] = model.Efforts
+				if model.DefaultEffort != "" {
+					row["default_reasoning_level"] = model.DefaultEffort
+				}
+			}
+			rows = append(rows, row)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": rows})
@@ -144,6 +155,11 @@ func writeProviderError(w http.ResponseWriter, err error) {
 	var failure *invocationError
 	if errors.As(err, &failure) {
 		message = failure.message
+		if secs, e := strconv.ParseUint(failure.retryAfter, 10, 32); e == nil {
+			w.Header().Set("Retry-After", strconv.FormatUint(secs, 10))
+		} else if at, e := http.ParseTime(failure.retryAfter); e == nil {
+			w.Header().Set("Retry-After", at.UTC().Format(http.TimeFormat))
+		}
 		if failure.status >= 400 && failure.status < 600 {
 			status = failure.status
 		}

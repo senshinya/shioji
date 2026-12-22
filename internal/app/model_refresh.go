@@ -38,6 +38,18 @@ func WriteModelCatalog(h hash.Hash64, models []domain.Model, f *domain.ModelRefr
 		text(m.Name)
 		text(m.DefaultEffort)
 		number(m.ContextWindow)
+		number(m.MaxInputTokens)
+		number(m.MaxOutputTokens)
+		for _, flag := range []*bool{m.ImageInput, m.ToolCalls} {
+			switch {
+			case flag == nil:
+				number(0)
+			case *flag:
+				number(1)
+			default:
+				number(2)
+			}
+		}
 		var flags int64
 		if m.Default {
 			flags |= 1

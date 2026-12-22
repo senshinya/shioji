@@ -55,6 +55,7 @@ type ModelRefreshFailure struct {
 }
 
 type HarnessInfo struct {
+	PluginUsage            bool                 `json:"pluginUsage,omitempty"`
 	ModelRefresh           *ModelRefreshFailure `json:"modelRefresh,omitempty"`
 	EffortOverrides        map[string][]string  `json:"effortOverrides,omitempty"`
 	ContextWindowOverrides map[string]int64     `json:"contextWindowOverrides,omitempty"`

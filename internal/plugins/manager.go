@@ -27,6 +27,8 @@ type state struct {
 	Revision  int64
 }
 type Manager struct {
+	hosts     map[string]*providerHost
+	closed    bool
 	serving   bool
 	draining  map[string]int
 	preparing map[string]string
@@ -43,7 +45,7 @@ func New(root string, env []string) *Manager {
 	if env == nil {
 		env = os.Environ()
 	}
-	m := &Manager{draining: map[string]int{}, preparing: map[string]string{}, root: root, env: env, active: map[string]int{}, slots: make(chan struct{}, 8)}
+	m := &Manager{hosts: map[string]*providerHost{}, draining: map[string]int{}, preparing: map[string]string{}, root: root, env: env, active: map[string]int{}, slots: make(chan struct{}, 8)}
 	m.db = state{Keys: map[string]string{}, Installed: map[string]domain.Plugin{}, Pending: map[string]domain.Plugin{}, Receipts: map[string]string{}}
 	b, err := os.ReadFile(filepath.Join(root, "catalog.json"))
 	if err == nil {
@@ -143,12 +145,14 @@ func (m *Manager) prepare(ctx context.Context, r domain.PluginRequest) (domain.P
 			return empty, err
 		}
 	}
-	if err = m.invoke(ctx, dest, p, Invocation{Kind: "check"}, nil, nil); err != nil {
+	var check domain.PluginPanel
+	if err = m.invoke(ctx, dest, p, Invocation{Kind: "check"}, nil, &check); err != nil {
 		if fresh {
 			_ = os.RemoveAll(dest)
 		}
 		return empty, err
 	}
+	p.HasUsage = check.HasUsage
 	p.Config = r.Config
 	p.Config.Enabled = false
 	return p, nil
@@ -255,6 +259,7 @@ func (m *Manager) Change(ctx context.Context, r domain.PluginRequest) (domain.Pl
 	return m.db.Installed[r.ID], m.fault
 }
 func (m *Manager) settle(id string) {
+	m.idleHost(id)
 	next, ok := m.db.Pending[id]
 	if !ok || m.active[id] > 0 || m.draining[id] > 0 {
 		return
@@ -285,13 +290,14 @@ type Invocation struct {
 	Kind, ID, Workspace, Profile, Directory, Input, EventID string
 	At                                                      int64
 	Body                                                    string
+	Refresh                                                 bool
 }
 
 func permitted(p domain.Plugin, in Invocation) bool {
 	if !p.Config.Enabled || in.Revision != 0 && p.Revision != in.Revision {
 		return false
 	}
-	if in.Kind == "models" || in.Kind == "probe" || in.Kind == "responses" {
+	if in.Kind == "models" || in.Kind == "probe" || in.Kind == "usage" || in.Kind == "responses" {
 		return p.Provider
 	}
 	if !p.Allows(in.Workspace) || p.Config.Directories != nil && (in.Directory == "" || p.Config.Directories[in.Workspace] != in.Directory) {
@@ -315,7 +321,7 @@ func (m *Manager) begin(id string, in Invocation) (domain.Plugin, func(bool), er
 	if in.Kind == "responses" && m.draining[id] > 0 && p.Provider {
 		p.Config.Enabled = true
 	}
-	if m.fault != nil || !permitted(p, in) {
+	if m.closed || m.fault != nil || !permitted(p, in) {
 		return p, nil, errors.New("插件未启用或未授权此操作")
 	}
 	select {
@@ -341,6 +347,13 @@ func (m *Manager) begin(id string, in Invocation) (domain.Plugin, func(bool), er
 		}
 		m.settle(id)
 	}, nil
+}
+
+func (m *Manager) SupportsUsage(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.db.Installed[id]
+	return p.Config.Enabled && p.Provider && p.HasUsage
 }
 
 func (m *Manager) Receipt(operation string) string {

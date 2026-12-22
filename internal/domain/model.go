@@ -496,7 +496,16 @@ func (d SessionDetail) HasLoadedHistory() bool {
 	return d.HistoryLoaded || d.History != nil && !d.History.Invalidated
 }
 
+// ModelFeatures keeps unspecified capability flags distinct from explicit refusals.
+type ModelFeatures struct {
+	MaxInputTokens  int64 `json:"maxInputTokens,omitempty"`
+	MaxOutputTokens int64 `json:"maxOutputTokens,omitempty"`
+	ImageInput      *bool `json:"imageInput,omitempty"`
+	ToolCalls       *bool `json:"toolCalls,omitempty"`
+}
+
 type Model struct {
+	ModelFeatures
 	ID            string   `json:"id"`
 	Name          string   `json:"name"`
 	Default       bool     `json:"default"`

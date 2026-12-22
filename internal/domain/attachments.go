@@ -49,6 +49,20 @@ func (a Attachment) InlineReference() bool {
 		a.Kind == SessionReferenceResource
 }
 
+func (in Submission) ValidateModelAttachments(models []Model) error {
+	for _, m := range models {
+		if m.ID != in.Config.Model || m.ImageInput == nil || *m.ImageInput {
+			continue
+		}
+		for _, a := range in.Attachments {
+			if a.Kind == "" && strings.HasPrefix(a.MIME, "image/") {
+				return errors.New("所选模型不支持图片输入")
+			}
+		}
+	}
+	return nil
+}
+
 func (in Submission) ValidateContent() error {
 	if err := in.ValidateGoal(); err != nil {
 		return err

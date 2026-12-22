@@ -15,8 +15,9 @@ type diagnostic struct {
 }
 
 type invocationError struct {
-	status  int
-	message string
+	status     int
+	retryAfter string
+	message    string
 }
 
 func (e *invocationError) Error() string { return e.message }

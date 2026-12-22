@@ -505,3 +505,53 @@ func TestQuotaPanelClaudeSubscriptionTagAndWindows(t *testing.T) {
 		t.Fatalf("claude quota picker missing 订阅 tag: %v", ui.Texts())
 	}
 }
+
+func TestQuotaPanelProviderUsage(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		t.Run(fmt.Sprint(dark), func(t *testing.T) {
+			m := quotaTestModel()
+			target := app.QuotaTarget{ConnectionID: "local", ProfileID: "agent-plan"}
+			info := domain.HarnessInfo{ID: target.ProfileID, Name: "Agent Plan", Icon: "openai", State: domain.RuntimeReady, PluginUsage: true, Profile: &domain.AgentProfile{ID: target.ProfileID, Name: "Agent Plan", HarnessID: domain.AgentResponses, Mode: domain.AgentProfileAPI, PluginID: "plan", Authorized: true}}
+			m.DeviceStates["local"].Readiness.Harnesses = append(m.DeviceStates["local"].Readiness.Harnesses, info)
+			if m.ResolveQuotaProfile(target).Kind != domain.QuotaKindPlugin {
+				t.Fatal("missing quota provider")
+			}
+			m.ToggleQuotaTarget(target)
+			now := time.Now()
+			reset := now.Add(3 * time.Hour)
+			used, minutes := 20.0, int64(10080)
+			m.ApplyQuotaResult(target, domain.QuotaKindPlugin, protocol.QuotaResult{Snapshot: &domain.QuotaSnapshot{
+				HarnessID: target.ProfileID, Kind: domain.QuotaKindPlugin, PlanType: "Pro", FetchedAt: now,
+				Windows: []domain.QuotaWindow{
+					{Label: "本周期", Amount: "2", Limit: "10", Unit: "USD", WindowMinutes: &minutes, UsedPercent: &used, ResetAt: &reset},
+					{Label: "加量包", Balance: "0", Unit: "USD"},
+				},
+			}}, nil, now)
+			v := New(m, nil, "")
+			ui := n.NewTester(v.View, 1240, 820)
+			defer ui.Close()
+			ui.SetDark(dark)
+			ui.Advance(time.Second)
+			if err := ui.Click("额度"); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(time.Second)
+			for _, label := range []string{"Agent Plan", "已用 2 / 10 USD · 7d", "80%", "余额 0 USD"} {
+				if !ui.HasText(label) {
+					t.Fatal(label, ui.Texts())
+				}
+			}
+			if dir := os.Getenv("SHIOJI_QUOTA_VERIFY_DIR"); dir != "" {
+				im := ui.Image()
+				f, err := os.Create(filepath.Join(dir, fmt.Sprintf("plugin-%t.png", dark)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				if err = png.Encode(f, im.SubImage(image.Rect(0, im.Bounds().Dy()*2/5, im.Bounds().Dx()/4, im.Bounds().Dy()))); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
