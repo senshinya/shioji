@@ -52,6 +52,7 @@ type ProcessState struct {
 	summaries      map[string]bool
 	motion         *processTransition
 	Live           string // turn whose collapsed heading owns the indicator
+	OfflineSummary string // collapsed heading that would own progress if connected
 	LiveHeader     string // latest active heading, including while expanded
 	LatestHeader   string // process at the transcript end, regardless of execution state
 	LiveAnswer     bool
@@ -537,6 +538,7 @@ type ProcessOptions struct {
 // and final prose. Final marks item completion, not the assistant answer phase.
 func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []domain.Item {
 	items := d.Items
+	p.OfflineSummary = ""
 	p.LiveAnswer = false
 	p.LatestHeader = ""
 	baseline := p.mode != opt.Mode || opt.Reset
@@ -690,7 +692,7 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 			continue
 		}
 		moving := p.motion != nil && p.motion.key == key
-		live := turn.Status.Active() && opt.Connected && turn.StopReason == "" && turn.Retry == nil && (last || answer && i == len(items)-1)
+		live := turn.Status.Active() && turn.StopReason == "" && turn.Retry == nil && (last || answer && i == len(items)-1)
 		if live {
 			for _, r := range d.Requests {
 				if r.WorkID == "" && (r.TurnID == turn.ID || r.TurnID == "") && r.State.AwaitingResolution() {
@@ -698,6 +700,12 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 					break
 				}
 			}
+		}
+		if live && !opt.Connected {
+			if !b.open {
+				p.OfflineSummary = turn.ID
+			}
+			live = false
 		}
 		title := "查看过程"
 		showProgress := live && !b.open

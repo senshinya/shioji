@@ -105,6 +105,7 @@ func (s *replyTail) requestFrame() {
 
 type mobileReplyMotion struct {
 	stream, arrivals, recovering bool
+	resume                       bool // an unfinished row may receive live deltas after history mounts
 }
 
 type mobileReplyPresentation struct {
@@ -300,6 +301,11 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		// For a newly caught-up already-final reply, keep full text mounted on frame 0
 		// and fade it in instead of pacing characters.
 		streamFresh := (fresh && !(catchup && item.Final)) || deferred
+		// A virtual list can measure the new row on the next frame. Keep
+		// its first chunk pending only during the original entrance.
+		if entry.drawnAt.IsZero() && entry.stream.live && !s.arrivals[item.ID].IsZero() {
+			streamFresh = true
+		}
 		// Open the entire first visible row, including its padding. The worker
 		// may have sent an empty item earlier, without changing its order.
 		if itemContinuous && motion.arrivals && s.motion.stream && s.scope.connection == scope.connection &&
@@ -402,7 +408,7 @@ func (s *replyTail) draw(item domain.Item, options *markdown.Options, list *mobi
 		// scrolling start at the received text, even without a model update.
 		// Keep stream.live active for unfinished streams so subsequent deltas
 		// still animate smoothly after a single dropped/missed frame.
-		firstDelta := entry.drawnAt.IsZero() && entry.stream.appendedAt == c.Now()
+		firstDelta := entry.drawnAt.IsZero() && (entry.stream.appendedAt == c.Now() || entry.stream.live && !s.arrivals[item.ID].IsZero())
 		if entry.mounts == 0 && !firstDelta && entry.drawnAt != c.Now() && entry.drawnAt != s.previousFrame {
 			entry.stream.initialShown = len(item.Text)
 			entry.revealing = false
@@ -473,7 +479,8 @@ func (s *replyTail) draw(item domain.Item, options *markdown.Options, list *mobi
 	}
 	// Unfinished rows mounted from history can receive deltas through sig
 	// without rebuilding the row or updating the captured stream.
-	live := stream.live || (s.motion.stream && sig != nil && !item.Final)
+	allowStream := (s.motion.stream || s.motion.resume && sig != nil && !item.Final) && !ui.Untrack(c.Preferences).ReduceMotion
+	live := allowStream && (stream.live || sig != nil && !item.Final)
 	entering := live && list != nil && list.process.StreamingAnswer(&item) && !s.arrivals[item.ID].IsZero() && entry != nil && entry.mounts == 0
 	ch := conversationui.StreamingReplyHeight(frame, func() bool { return live }, entering, func() {
 		if layout != nil {
@@ -481,7 +488,7 @@ func (s *replyTail) draw(item domain.Item, options *markdown.Options, list *mobi
 			layout.owner = conversationui.CurrentContentHeight()
 			layout.diagramDelta = 0
 		}
-		md := stream.draw(item, options, s.motion.stream && !ui.Untrack(c.Preferences).ReduceMotion, sig)
+		md := stream.draw(item, options, allowStream, sig)
 		if md != nil {
 			watchRevealed(md)
 		} else if entry != nil && item.Text == "" {
@@ -724,7 +731,18 @@ func (s replyStream) draw(item domain.Item, options *markdown.Options, allowStre
 		sig := streamSig[0]
 		// streamItemSigSeeded supplies the initial value. Later corrections
 		// (including an empty or shorter final prefix) are authoritative.
-		md := markdown.Stream(sig.text, sig.done, &opts)
+		// As on Mac, give a complete first packet one streaming frame.
+		// Markdown then drains the unseen suffix on its own reveal clock.
+		done := sig.done.Get
+		if allowStream && s.live && sig.done.Peek() && s.initialShown < len(item.Text) {
+			hold := ui.NewSignal(true)
+			ui.OnFrame(func(ui.Frame) bool {
+				hold.Set(false)
+				return false
+			})
+			done = func() bool { return !hold.Get() && sig.done.Get() }
+		}
+		md := markdown.Stream(sig.text, done, &opts)
 		md.Key("text")
 		return md
 	}

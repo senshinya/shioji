@@ -994,9 +994,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		// Refreshing a window must not change the reader's follow intent.
 		wasFollowingEnd := state.FollowingEnd()
 		reading := a.model.HistoryReads[sid]
-		motionAllowed := !reopening && find == nil && !session.Archived && !session.ReadOnlyHistory() &&
-			a.model.Connected && detail.HasLoadedHistory() && (detail.History == nil || !detail.History.Invalidated && !newer) &&
-			(reading == nil || !reading.Pending) && front && initial.caption == "" && !reduceMotion
+		canStream := find == nil && !session.Archived && !session.ReadOnlyHistory() && !newer && !reduceMotion
+		motionAllowed := canStream && !reopening && a.model.Connected && detail.HasLoadedHistory() &&
+			(detail.History == nil || !detail.History.Invalidated) && (reading == nil || !reading.Pending) && front && initial.caption == ""
 		canAnimate := motionAllowed && wasFollowingEnd
 		animateArrivals := interactive && canAnimate
 		steer.onTick = func() { a.bump(a.transcriptRev(sid)) }
@@ -1313,7 +1313,11 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			if last.Footer == workTurn.ID && last.Receipt.BeforeInput == "" {
 				if _, _, wouldBeLive := a.liveTurnStatus(sid, workTurn, detail.Requests, items, true); wouldBeLive {
 					prev := transcript[len(transcript)-2]
-					if prev.Footer == "" {
+					if state.process.OfflineSummary == workTurn.ID {
+						// The collapsed header already reserves the status line,
+						// even when the final answer follows it.
+						recoveringDelegated = true
+					} else if prev.Footer == "" {
 						if group, ok := groups[prev.First]; ok && items[prev.First].TurnID == workTurn.ID {
 							if latest := mobileclient.LatestTurnActivity(items, workTurn.ID); latest != nil &&
 								slices.ContainsFunc(items[prev.First:prev.End], func(item domain.Item) bool { return item.ID == latest.ID }) {
@@ -1690,6 +1694,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		}
 		tail.observe(c.Now(), scope, replyOrder, items, mobileReplyMotion{
 			stream:   motionAllowed && preview == nil,
+			resume:   canStream && preview == nil,
 			arrivals: animateArrivals,
 			recovering: find == nil && !reduceMotion &&
 				(reconnecting || detail.History != nil && detail.History.Invalidated || reading != nil && reading.Pending),
