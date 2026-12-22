@@ -87,7 +87,9 @@ const Major = 2
 // Minor 80 allows each queued message to select its own handoff target.
 // Minor 81 adds explicit, single-file opening outside the session roots.
 // Minor 82 supports device plugins and plugin-backed API setup.
-const Minor = 82
+// Minor 83 adds scoped reads of immutable presentation data.
+const Minor = 83
+const PresentationMinor = 83
 const PluginMinor = 82
 const QueuedHarnessSwitchMinor = 80
 

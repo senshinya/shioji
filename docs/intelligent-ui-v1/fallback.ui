@@ -1,0 +1,7 @@
+root = Column([label,control,known,unknown,action])
+label = Heading("缓存容量试算")
+control = Slider($count,1,8,3,"分片数")
+known = Stat("总容量",size,"GB")
+size = Multiply($count,2)
+unknown = UnsupportedChart("缺少命中率数据")
+action = AppendDraft([control,known])

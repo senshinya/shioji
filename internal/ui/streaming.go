@@ -497,6 +497,9 @@ func (v *View) assistantReply(item domain.Item) {
 							}
 							segMD := cloneMarkdownOptions(&opts)
 							blkText := blk.Markdown
+							if text == item.Text {
+								v.bindInteractive(&segMD, detail, item, blk.StartOffset, func() (string, bool) { return blkText, item.Final })
+							}
 							segMD.DecorateRange = func() *markdown.RangeDecoration {
 								_ = v.signals().findRev.Get()
 								return v.findDecorationFor(item, blkText, c.Theme().Dark)
@@ -519,6 +522,9 @@ func (v *View) assistantReply(item domain.Item) {
 							md.Key(segKey).Style(style.Width(style.Fill), style.FontSize(replySizeFn), style.Opacity(opacitySig.Get))
 						}
 						return
+					}
+					if useLiveSig {
+						v.bindInteractive(&opts, detail, item, 0, func() (string, bool) { return streamSig.text.Get(), streamSig.done.Get() })
 					}
 					// Deltas bypass the row builder. Resume at the actual Markdown
 					// cursor, even when a following tool replaces the row mid-reveal.

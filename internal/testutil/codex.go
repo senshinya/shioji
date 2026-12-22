@@ -24,6 +24,8 @@ type Provider struct {
 	titleInputs []string
 	execCommand string
 	execTTY     bool
+	stream      <-chan string
+	streamTitle string
 }
 
 func NewProvider(t *testing.T) *Provider {
@@ -82,6 +84,7 @@ func (p *Provider) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	count := p.counts[kind]
 	command, tty := p.execCommand, p.execTTY
+	stream, titleText := p.stream, p.streamTitle
 	p.counts[kind]++
 	p.mu.Unlock()
 	if kind == "slow" {
@@ -96,8 +99,20 @@ func (p *Provider) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	item := map[string]any{"type": "message", "id": "message_" + kind + fmt.Sprint(count), "role": "assistant", "content": []any{map[string]string{"type": "output_text", "text": "SHIOJI_" + strings.ToUpper(kind) + "_DONE"}}}
+	if strings.Contains(string(encoded), "SHIOJI_INTERACTIVE_FIXTURE") {
+		item["content"] = []any{map[string]string{"type": "output_text", "text": "Summary\n\n```shioji-ui v1\nroot = Column([view])\nview = Table(data, [\"id\",\"cost\"], \"id\")\ndata = Snapshot(\"build\", [\"id\",\"cost\"])\n```"}}
+	}
+	if stream != nil && !titleRequest {
+		streamMessage(w, r, item, stream)
+		return
+	}
 	if titleRequest {
-		item["content"] = []any{map[string]string{"type": "output_text", "text": "{\"title\":\"夹具会话标题\"}"}}
+		title := "{\"title\":\"夹具会话标题\"}"
+		if stream != nil {
+			encoded, _ := json.Marshal(map[string]string{"title": titleText})
+			title = string(encoded)
+		}
+		item["content"] = []any{map[string]string{"type": "output_text", "text": title}}
 	}
 	if kind == "question" && count == 0 {
 		args := `{"questions":[{"id":"q","header":"Choice","question":"Continue?","options":[{"label":"Yes","description":"Continue"},{"label":"No","description":"Decline"}]}]}`
@@ -140,4 +155,48 @@ func (p *Provider) TitleInputs() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]string(nil), p.titleInputs...)
+}
+
+// StreamMessage lets a test control the cadence of the actual Responses SSE
+// connection. The app-server, worker and client still own the entire turn.
+func (p *Provider) StreamMessage(ch <-chan string, title string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stream = ch
+	p.streamTitle = title
+}
+
+func streamMessage(w http.ResponseWriter, r *http.Request, item map[string]any, stream <-chan string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	emit := func(kind string, fields map[string]any) {
+		fields["type"] = kind
+		data, _ := json.Marshal(fields)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, data)
+		w.(http.Flusher).Flush()
+	}
+	item["content"] = []any{}
+	item["status"] = "in_progress"
+	emit("response.created", map[string]any{"response": map[string]string{"id": "resp"}})
+	emit("response.output_item.added", map[string]any{"output_index": 0, "item": item})
+	emit("response.content_part.added", map[string]any{"item_id": item["id"], "output_index": 0, "content_index": 0, "part": map[string]any{"type": "output_text", "text": "", "annotations": []any{}}})
+	var text strings.Builder
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case delta, ok := <-stream:
+			if !ok {
+				part := map[string]any{"type": "output_text", "text": text.String(), "annotations": []any{}}
+				item["content"] = []any{part}
+				item["status"] = "completed"
+				emit("response.output_text.done", map[string]any{"output_index": 0, "content_index": 0, "item_id": item["id"], "text": text.String()})
+				emit("response.content_part.done", map[string]any{"output_index": 0, "content_index": 0, "item_id": item["id"], "part": part})
+				emit("response.output_item.done", map[string]any{"output_index": 0, "item": item})
+				emit("response.completed", map[string]any{"response": map[string]any{"id": "resp", "status": "completed", "output": []any{item}}})
+				return
+			}
+			text.WriteString(delta)
+			emit("response.output_text.delta", map[string]any{"item_id": item["id"], "output_index": 0, "content_index": 0, "delta": delta})
+		}
+	}
 }

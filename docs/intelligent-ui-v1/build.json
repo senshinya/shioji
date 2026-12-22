@@ -1,0 +1,463 @@
+{
+  "v": 1,
+  "statements": [
+    {
+      "id": "root",
+      "op": "Column",
+      "args": [
+        [
+          {
+            "ref": "header"
+          },
+          {
+            "ref": "summary"
+          },
+          {
+            "ref": "panels"
+          },
+          {
+            "ref": "inputs"
+          },
+          {
+            "ref": "actions"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "header",
+      "op": "Row",
+      "args": [
+        [
+          {
+            "ref": "title"
+          },
+          {
+            "ref": "scope"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "title",
+      "op": "Heading",
+      "args": [
+        "构建耗时"
+      ]
+    },
+    {
+      "id": "scope",
+      "op": "SegmentedControl",
+      "args": [
+        {
+          "state": "module"
+        },
+        [
+          "全部",
+          "客户端",
+          "执行服务",
+          "通信层"
+        ],
+        "全部"
+      ]
+    },
+    {
+      "id": "summary",
+      "op": "Grid",
+      "args": [
+        [
+          {
+            "ref": "actual"
+          },
+          {
+            "ref": "forecast"
+          },
+          {
+            "ref": "delta"
+          }
+        ],
+        3,
+        92
+      ]
+    },
+    {
+      "id": "actual",
+      "op": "Stat",
+      "args": [
+        "原耗时",
+        {
+          "ref": "baseline"
+        },
+        "秒"
+      ]
+    },
+    {
+      "id": "forecast",
+      "op": "Stat",
+      "args": [
+        "预计耗时",
+        {
+          "ref": "predicted"
+        },
+        "秒"
+      ]
+    },
+    {
+      "id": "delta",
+      "op": "Stat",
+      "args": [
+        "节省时间",
+        {
+          "ref": "saved"
+        },
+        "秒"
+      ]
+    },
+    {
+      "id": "panels",
+      "op": "Grid",
+      "args": [
+        [
+          {
+            "ref": "distribution"
+          },
+          {
+            "ref": "ranking"
+          }
+        ],
+        2,
+        304
+      ]
+    },
+    {
+      "id": "distribution",
+      "op": "Chart",
+      "args": [
+        "bar",
+        {
+          "ref": "stages"
+        },
+        "stage",
+        [
+          "base",
+          "estimate"
+        ],
+        "秒"
+      ]
+    },
+    {
+      "id": "ranking",
+      "op": "Table",
+      "args": [
+        {
+          "ref": "top"
+        },
+        [
+          "task",
+          "estimate"
+        ],
+        "id"
+      ]
+    },
+    {
+      "id": "inputs",
+      "op": "Row",
+      "args": [
+        [
+          {
+            "ref": "control"
+          },
+          {
+            "ref": "exact"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "control",
+      "op": "Slider",
+      "args": [
+        {
+          "state": "jobs"
+        },
+        1,
+        12,
+        8,
+        "并发数"
+      ]
+    },
+    {
+      "id": "exact",
+      "op": "NumberField",
+      "args": [
+        {
+          "state": "jobs"
+        },
+        "并发数"
+      ]
+    },
+    {
+      "id": "source",
+      "op": "Snapshot",
+      "args": [
+        "build",
+        [
+          "id",
+          "module",
+          "stage",
+          "task",
+          "base",
+          "parallel"
+        ]
+      ]
+    },
+    {
+      "id": "subset",
+      "op": "Filter",
+      "args": [
+        {
+          "ref": "source"
+        },
+        "module",
+        {
+          "state": "module"
+        },
+        "全部"
+      ]
+    },
+    {
+      "id": "base",
+      "op": "Field",
+      "args": [
+        "base"
+      ]
+    },
+    {
+      "id": "scalable",
+      "op": "Field",
+      "args": [
+        "parallel"
+      ]
+    },
+    {
+      "id": "work",
+      "op": "Multiply",
+      "args": [
+        {
+          "ref": "base"
+        },
+        4
+      ]
+    },
+    {
+      "id": "scaled",
+      "op": "Divide",
+      "args": [
+        {
+          "ref": "work"
+        },
+        {
+          "state": "jobs"
+        }
+      ]
+    },
+    {
+      "id": "cost",
+      "op": "If",
+      "args": [
+        {
+          "ref": "scalable"
+        },
+        {
+          "ref": "scaled"
+        },
+        {
+          "ref": "base"
+        }
+      ]
+    },
+    {
+      "id": "data",
+      "op": "MapColumn",
+      "args": [
+        {
+          "ref": "subset"
+        },
+        "estimate",
+        {
+          "ref": "cost"
+        }
+      ]
+    },
+    {
+      "id": "baseline",
+      "op": "Sum",
+      "args": [
+        {
+          "ref": "data"
+        },
+        "base"
+      ]
+    },
+    {
+      "id": "predicted",
+      "op": "Sum",
+      "args": [
+        {
+          "ref": "data"
+        },
+        "estimate"
+      ]
+    },
+    {
+      "id": "saved",
+      "op": "Subtract",
+      "args": [
+        {
+          "ref": "baseline"
+        },
+        {
+          "ref": "predicted"
+        }
+      ]
+    },
+    {
+      "id": "stages",
+      "op": "GroupSum",
+      "args": [
+        {
+          "ref": "data"
+        },
+        "stage",
+        [
+          "base",
+          "estimate"
+        ]
+      ]
+    },
+    {
+      "id": "ordered",
+      "op": "Sort",
+      "args": [
+        {
+          "ref": "data"
+        },
+        "estimate",
+        "desc"
+      ]
+    },
+    {
+      "id": "top",
+      "op": "Take",
+      "args": [
+        {
+          "ref": "ordered"
+        },
+        4
+      ]
+    },
+    {
+      "id": "actions",
+      "op": "Row",
+      "args": [
+        [
+          {
+            "ref": "reset"
+          },
+          {
+            "ref": "copy"
+          },
+          {
+            "ref": "append"
+          },
+          {
+            "ref": "ask"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "reset",
+      "op": "Reset",
+      "args": [
+        [
+          {
+            "ref": "scope"
+          },
+          {
+            "ref": "control"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "copy",
+      "op": "Copy",
+      "args": [
+        [
+          {
+            "ref": "scope"
+          },
+          {
+            "ref": "control"
+          },
+          {
+            "ref": "actual"
+          },
+          {
+            "ref": "forecast"
+          },
+          {
+            "ref": "delta"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "append",
+      "op": "AppendDraft",
+      "args": [
+        [
+          {
+            "ref": "scope"
+          },
+          {
+            "ref": "control"
+          },
+          {
+            "ref": "actual"
+          },
+          {
+            "ref": "forecast"
+          },
+          {
+            "ref": "delta"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "ask",
+      "op": "Ask",
+      "args": [
+        [
+          {
+            "ref": "scope"
+          },
+          {
+            "ref": "control"
+          },
+          {
+            "ref": "actual"
+          },
+          {
+            "ref": "forecast"
+          },
+          {
+            "ref": "delta"
+          }
+        ]
+      ]
+    }
+  ]
+}

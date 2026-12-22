@@ -965,6 +965,12 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return nil, err
 		}
 		return s.reconcile(in)
+	case "presentation.read":
+		q, err := decode[protocol.PresentationQuery](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.readPresentation(q)
 	case "attachment.put", "attachment.get":
 		return s.attachmentCommand(method, body)
 	case "session.completion.read":

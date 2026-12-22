@@ -1,0 +1,133 @@
+{
+  "v": 1,
+  "statements": [
+    {
+      "id": "root",
+      "op": "Column",
+      "args": [
+        [
+          {
+            "ref": "title"
+          },
+          {
+            "ref": "control"
+          },
+          {
+            "ref": "stats"
+          },
+          {
+            "ref": "bar"
+          },
+          {
+            "ref": "follow"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "title",
+      "op": "Heading",
+      "args": [
+        "并发与内存"
+      ]
+    },
+    {
+      "id": "control",
+      "op": "Slider",
+      "args": [
+        {
+          "state": "n"
+        },
+        1,
+        10,
+        7,
+        "并发任务"
+      ]
+    },
+    {
+      "id": "stats",
+      "op": "Row",
+      "args": [
+        [
+          {
+            "ref": "usedStat"
+          },
+          {
+            "ref": "freeStat"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "usedStat",
+      "op": "Stat",
+      "args": [
+        "任务占用",
+        {
+          "ref": "used"
+        },
+        "GB"
+      ]
+    },
+    {
+      "id": "freeStat",
+      "op": "Stat",
+      "args": [
+        "可用余量",
+        {
+          "ref": "free"
+        },
+        "GB"
+      ]
+    },
+    {
+      "id": "used",
+      "op": "Multiply",
+      "args": [
+        {
+          "state": "n"
+        },
+        3
+      ]
+    },
+    {
+      "id": "free",
+      "op": "Subtract",
+      "args": [
+        24,
+        {
+          "ref": "used"
+        }
+      ]
+    },
+    {
+      "id": "bar",
+      "op": "Meter",
+      "args": [
+        32,
+        8,
+        {
+          "ref": "used"
+        },
+        "GB"
+      ]
+    },
+    {
+      "id": "follow",
+      "op": "AppendDraft",
+      "args": [
+        [
+          {
+            "ref": "control"
+          },
+          {
+            "ref": "usedStat"
+          },
+          {
+            "ref": "freeStat"
+          }
+        ]
+      ]
+    }
+  ]
+}

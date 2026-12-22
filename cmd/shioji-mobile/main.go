@@ -24,6 +24,7 @@ import (
 
 	"shioji/internal/app"
 	"shioji/internal/conversationui"
+	"shioji/internal/conversationui/interactive"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 	"shioji/internal/portforward"
@@ -164,6 +165,7 @@ type mobileShared struct {
 }
 
 type mobileApp struct {
+	interactiveMemory interactive.Memory
 	*mobileShared
 	owner                   *mobileApp
 	closed                  bool

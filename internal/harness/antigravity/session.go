@@ -289,6 +289,7 @@ func (r *runtime) capabilities() domain.HarnessCapabilities {
 	restart := portable && r.native.AgentCapabilities.SessionCapabilities.Close != nil
 	goals := r.native.AgentCapabilities.MCPMethods.HTTP && (r.bridge != nil || r.options.CatalogOnly)
 	return domain.HarnessCapabilities{
+		InteractiveGuideV1: r.orchServer != nil,
 		// Even native /goal is a prompt, not a separately addressable goal.
 		// The worker owns pause/resume and binds the session before dispatch.
 		Goals: goals, WorkerGoals: goals || !r.options.CatalogOnly, ExclusivePlan: true, PathAttachments: true, Skills: true, SkillManagement: true,

@@ -117,3 +117,14 @@ func TestOrchestrationInspectCursor(t *testing.T) {
 	}
 	t.Fatal("cursor missing from inspect schema")
 }
+
+func TestInteractiveGuide(t *testing.T) {
+	ctrl := &fakeOrchController{}
+	for source, want := range map[string]string{"": "shioji-ui v1", "root = Column([x])\nx = Text(\"OK\")": "valid", "root = Column([x])\nx = Execute(\"secret\")": "invalid arguments"} {
+		args, _ := json.Marshal(map[string]string{"source": source})
+		got, ok, err := DispatchOrchestrationTool(t.Context(), ctrl, "sid", ToolUIGuide, args)
+		if !ok || err != nil || !bytes.Contains([]byte(got), []byte(want)) || bytes.Contains([]byte(got), []byte("secret")) {
+			t.Fatal(got, err)
+		}
+	}
+}

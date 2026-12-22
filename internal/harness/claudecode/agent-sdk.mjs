@@ -79,7 +79,7 @@ async function run() {
         ...(start.title
           ? { persistSession: false, maxTurns: 1 }
           : resume ? { resume: thread } : { sessionId: thread }),
-        ...(!start.title ? { systemPrompt: { type: "preset", preset: "claude_code" } } : {}),
+        ...(!start.title ? { systemPrompt: { type: "preset", preset: "claude_code", ...(start.uiGuide ? { append: start.uiGuide } : {}) } } : {}),
         model: config?.model || start.model,
         additionalDirectories: start.directories ?? [],
         settings: { ...start.settings, ...(config.effort ? { effortLevel: config.effort } : {}),

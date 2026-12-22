@@ -75,6 +75,7 @@ type runtime struct {
 	goalServer            *goalServer
 	historyServer         *localmcp.HistoryServer
 	orchServer            *localmcp.OrchestrationServer
+	interactiveGuide      atomic.Bool
 	callback              *artideckcallback.Bridge
 	work                  map[string]domain.WorkActivity
 	workRunIDs            map[string]string
@@ -272,6 +273,7 @@ func (r *runtime) Readiness() domain.Readiness {
 	if models := r.catalogModels.Load(); models != nil {
 		ready.Models = *models
 	}
+	ready.Capabilities.InteractiveGuideV1 = r.interactiveGuide.Load()
 	ready.Capabilities.Compact = r.canCompact.Load()
 	ready.Capabilities.BackgroundCompact = ready.Capabilities.Compact
 	return harness.ApplyProfileContextWindows(r.home, harness.ApplyProfileEfforts(r.home, ready))
@@ -607,6 +609,11 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 	}
 	r.process, r.input, r.session, r.launchedPermission, r.launchedContextWindow, r.stopProxy, r.callback = process, input, s, permission, ctxWindow, stopProxy, callback
 	tools = r.withHistoryMCPLocked(tools)
+	guide := ""
+	if !r.title && r.orchServer != nil {
+		guide = localmcp.UIInstructions
+	}
+	r.interactiveGuide.Store(guide != "")
 	r.mu.Unlock()
 
 	model := r.resolvedModelID(s.Config.Model)
@@ -614,7 +621,7 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 	go r.receive(output, ready)
 	if err = r.send(map[string]any{
 		"type": "start", "binary": r.binary, "thread": s.ThreadID, "resume": resume,
-		"title": r.title, "configuration": claudeTurnConfig(s.Config),
+		"title": r.title, "uiGuide": guide, "configuration": claudeTurnConfig(s.Config),
 		"accept_edits": r.sdkCaps.Permissions.AcceptEdits, "bypass_restricted": r.sdkCaps.Permissions.BypassRestricted,
 		"strict_mcp_config": !hasManagedMCPConfig(),
 		"model":             model, "directories": additional, "settings": settings,

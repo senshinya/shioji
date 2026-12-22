@@ -14,9 +14,12 @@ import (
 	"time"
 
 	"shioji/internal/domain"
+	"shioji/internal/intelligentui"
 )
 
 const (
+	ToolUIGuide              = "shioji_ui_guide"
+	UIInstructions           = intelligentui.Instructions
 	OrchestrationServiceName = "shioji_orch"
 	ToolOrchDevices          = "orch_devices"
 	ToolOrchRuntimes         = "orch_runtimes"
@@ -27,11 +30,19 @@ const (
 	ToolOrchReport           = "orch_report"
 )
 
-// OrchestrationToolSpecs returns the 7 canonical agent-callable orchestration
+// OrchestrationToolSpecs returns the canonical agent-callable orchestration
 // tools. Human-only actions (Detach, SavePolicy, WorktreeMerge) are omitted so
 // models can never bypass user authority.
 func OrchestrationToolSpecs() []ToolSpec {
 	return []ToolSpec{
+		{
+			Name:        ToolUIGuide,
+			Description: "Read the native interactive answer syntax or validate a proposed unfenced body. " + UIInstructions,
+			InputSchema: map[string]any{
+				"type": "object", "additionalProperties": false,
+				"properties": map[string]any{"source": map[string]any{"type": "string", "maxLength": intelligentui.MaxBytes}},
+			},
+		},
 		{
 			Name:        ToolOrchDevices,
 			Description: "List this device and configured peers. Remote delegation is unavailable.",
@@ -143,7 +154,7 @@ func OrchestrationToolSpecs() []ToolSpec {
 func IsOrchestrationTool(name string) bool {
 	check := func(s string) bool {
 		switch s {
-		case ToolOrchDevices, ToolOrchRuntimes, ToolOrchDelegate, ToolOrchSend, ToolOrchInspect, ToolOrchStop, ToolOrchReport:
+		case ToolUIGuide, ToolOrchDevices, ToolOrchRuntimes, ToolOrchDelegate, ToolOrchSend, ToolOrchInspect, ToolOrchStop, ToolOrchReport:
 			return true
 		default:
 			return false
@@ -164,6 +175,17 @@ func DispatchOrchestrationTool(ctx context.Context, ctrl domain.OrchestrationCon
 		return "", false, errors.New("orchestration controller unavailable")
 	}
 	switch name {
+	case ToolUIGuide:
+		var args struct {
+			Source string `json:"source"`
+		}
+		if len(rawArgs) > 0 && json.Unmarshal(rawArgs, &args) != nil {
+			return "", true, errors.New("invalid guide request")
+		}
+		if args.Source == "" {
+			return intelligentui.Guide(), true, nil
+		}
+		return intelligentui.Validate(args.Source), true, nil
 	case ToolOrchDevices:
 		devices, err := ctrl.ListDevices(ctx, callerSessionID)
 		if err != nil {
@@ -338,6 +360,7 @@ func (s *OrchestrationServer) handle(w http.ResponseWriter, req *http.Request) {
 		writeRPCResult(w, rpc.ID, map[string]any{
 			"protocolVersion": "2025-03-26",
 			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"instructions":    UIInstructions,
 			"serverInfo":      map[string]any{"name": OrchestrationServiceName, "version": "1.0.0"},
 		})
 	case "ping":

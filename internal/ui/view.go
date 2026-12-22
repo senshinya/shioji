@@ -19,6 +19,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/richtext"
 	"shioji/internal/app"
+	"shioji/internal/conversationui/interactive"
 	"shioji/internal/attachments"
 	"shioji/internal/conversationui"
 	"shioji/internal/domain"
@@ -32,6 +33,7 @@ type editBinding struct {
 }
 
 type View struct {
+	interactiveMemory interactive.Memory
 	pluginDevices                    map[string]*pluginDevice
 	pluginResult                     *pluginPresentation
 	sig                              *viewSignals

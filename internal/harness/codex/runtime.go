@@ -103,6 +103,9 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 	}
 	argv := append([]string{binary}, opts.Arguments...)
 	if opts.Instructions != "" {
+		if opts.Orchestration != nil && opts.CallerSessionID != "" {
+			opts.Instructions += "\n\n" + localmcp.UIInstructions
+		}
 		encoded, _ := json.Marshal(opts.Instructions)
 		argv = append(argv, "-c", "developer_instructions="+string(encoded))
 	}

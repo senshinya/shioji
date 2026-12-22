@@ -2953,16 +2953,30 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 													seg := reply
 													seg.Text = blk.Markdown
 													a.drawTranscriptMarkdown(parent, session, float32(a.model.Preferences.ReplySize), mark, func(options *markdown.Options) {
-														tail.draw(seg, options, state, &layout)
+														local := cloneMobileMarkdownOptions(options)
+														if interactive && preview == nil {
+															a.bindInteractive(parent, &local, detail, item, draft, blk.StartOffset, func() (string, bool) { return seg.Text, item.Final })
+														}
+														tail.draw(seg, &local, state, &layout)
 													}, &layout)
 												} else {
-													a.transcriptMarkdown(parent, session, blk.Markdown, float32(a.model.Preferences.ReplySize), mark, state)
+													a.drawTranscriptMarkdown(parent, session, float32(a.model.Preferences.ReplySize), mark, func(options *markdown.Options) {
+														local := cloneMobileMarkdownOptions(options)
+														if interactive && preview == nil && reply.Text == item.Text {
+															a.bindInteractive(parent, &local, detail, item, draft, blk.StartOffset, func() (string, bool) { return blk.Markdown, item.Final })
+														}
+														markdown.View(blk.Markdown, &local).Selectable()
+													}, &mobileEmbedLayout{list: state})
 												}
 											}
 											return
 										}
 										a.drawTranscriptMarkdown(parent, session, float32(a.model.Preferences.ReplySize), mark, func(options *markdown.Options) {
-											tail.draw(reply, options, state, &layout, streamSig)
+											local := cloneMobileMarkdownOptions(options)
+											if preview == nil && interactive && streamSig != nil {
+												a.bindInteractive(parent, &local, detail, item, draft, 0, func() (string, bool) { return streamSig.text.Get(), streamSig.done.Get() })
+											}
+											tail.draw(reply, &local, state, &layout, streamSig)
 										}, &layout)
 									})
 									if len(trailingArtideck) > 0 {

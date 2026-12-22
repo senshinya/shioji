@@ -1,0 +1,271 @@
+{
+  "v": 1,
+  "statements": [
+    {
+      "id": "root",
+      "op": "Column",
+      "args": [
+        [
+          {
+            "ref": "title"
+          },
+          {
+            "ref": "fields"
+          },
+          {
+            "ref": "visual"
+          },
+          {
+            "ref": "result"
+          },
+          {
+            "ref": "actions"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "title",
+      "op": "Heading",
+      "args": [
+        "复核重试策略"
+      ]
+    },
+    {
+      "id": "fields",
+      "op": "Form",
+      "args": [
+        [
+          {
+            "ref": "target"
+          },
+          {
+            "ref": "attempts"
+          },
+          {
+            "ref": "delay"
+          },
+          {
+            "ref": "note"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "target",
+      "op": "Select",
+      "args": [
+        {
+          "state": "target"
+        },
+        [
+          "构建",
+          "测试",
+          "打包"
+        ],
+        "测试",
+        "环节"
+      ]
+    },
+    {
+      "id": "attempts",
+      "op": "NumberInput",
+      "args": [
+        {
+          "state": "tries"
+        },
+        1,
+        5,
+        3,
+        "重试次数"
+      ]
+    },
+    {
+      "id": "delay",
+      "op": "NumberInput",
+      "args": [
+        {
+          "state": "wait"
+        },
+        1,
+        60,
+        10,
+        "间隔秒数"
+      ]
+    },
+    {
+      "id": "note",
+      "op": "TextInput",
+      "args": [
+        {
+          "state": "note"
+        },
+        "补充要求",
+        120,
+        false
+      ]
+    },
+    {
+      "id": "duration",
+      "op": "Multiply",
+      "args": [
+        {
+          "state": "tries"
+        },
+        {
+          "state": "wait"
+        }
+      ]
+    },
+    {
+      "id": "result",
+      "op": "Stat",
+      "args": [
+        "累计等待",
+        {
+          "ref": "duration"
+        },
+        "秒"
+      ]
+    },
+    {
+      "id": "visual",
+      "op": "Flow",
+      "args": [
+        [
+          {
+            "ref": "start"
+          },
+          {
+            "ref": "wait"
+          },
+          {
+            "ref": "end"
+          }
+        ],
+        [
+          [
+            {
+              "ref": "start"
+            },
+            {
+              "ref": "wait"
+            }
+          ],
+          [
+            {
+              "ref": "wait"
+            },
+            {
+              "ref": "end"
+            }
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "start",
+      "op": "Text",
+      "args": [
+        "失败"
+      ]
+    },
+    {
+      "id": "wait",
+      "op": "Format",
+      "args": [
+        "等待 {0} 秒",
+        [
+          {
+            "state": "wait"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "end",
+      "op": "Format",
+      "args": [
+        "最多重试 {0} 次",
+        [
+          {
+            "state": "tries"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "actions",
+      "op": "Row",
+      "args": [
+        [
+          {
+            "ref": "reset"
+          },
+          {
+            "ref": "copy"
+          },
+          {
+            "ref": "append"
+          },
+          {
+            "ref": "ask"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "reset",
+      "op": "Reset",
+      "args": [
+        [
+          {
+            "ref": "fields"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "copy",
+      "op": "Copy",
+      "args": [
+        [
+          {
+            "ref": "fields"
+          },
+          {
+            "ref": "result"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "append",
+      "op": "AppendDraft",
+      "args": [
+        [
+          {
+            "ref": "fields"
+          },
+          {
+            "ref": "result"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "ask",
+      "op": "Ask",
+      "args": [
+        [
+          {
+            "ref": "fields"
+          },
+          {
+            "ref": "result"
+          }
+        ]
+      ]
+    }
+  ]
+}

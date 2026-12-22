@@ -1,0 +1,152 @@
+{
+  "v": 1,
+  "statements": [
+    {
+      "id": "root",
+      "op": "Column",
+      "args": [
+        [
+          {
+            "ref": "header"
+          },
+          {
+            "ref": "cases"
+          },
+          {
+            "ref": "follow"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "header",
+      "op": "Row",
+      "args": [
+        [
+          {
+            "ref": "title"
+          },
+          {
+            "ref": "tabs"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "title",
+      "op": "Heading",
+      "args": [
+        "失败用例"
+      ]
+    },
+    {
+      "id": "tabs",
+      "op": "SegmentedControl",
+      "args": [
+        {
+          "state": "group"
+        },
+        [
+          "全部",
+          "重连",
+          "队列"
+        ],
+        "全部"
+      ]
+    },
+    {
+      "id": "cases",
+      "op": "CheckList",
+      "args": [
+        {
+          "state": "picked"
+        },
+        {
+          "state": "group"
+        },
+        5
+      ]
+    },
+    {
+      "id": "t0",
+      "op": "Item",
+      "args": [
+        {
+          "ref": "cases"
+        },
+        "TestResumeSession",
+        "重连",
+        "等待恢复超时",
+        5000,
+        true
+      ]
+    },
+    {
+      "id": "t1",
+      "op": "Item",
+      "args": [
+        {
+          "ref": "cases"
+        },
+        "TestReconnectStream",
+        "重连",
+        "等待事件超时",
+        3000,
+        true
+      ]
+    },
+    {
+      "id": "t2",
+      "op": "Item",
+      "args": [
+        {
+          "ref": "cases"
+        },
+        "TestRestorePending",
+        "重连",
+        "等待请求超时",
+        5000,
+        true
+      ]
+    },
+    {
+      "id": "t3",
+      "op": "Item",
+      "args": [
+        {
+          "ref": "cases"
+        },
+        "TestQueueOrder",
+        "队列",
+        "顺序不符",
+        200,
+        false
+      ]
+    },
+    {
+      "id": "t4",
+      "op": "Item",
+      "args": [
+        {
+          "ref": "cases"
+        },
+        "TestQueuePause",
+        "队列",
+        "暂停状态不符",
+        100,
+        false
+      ]
+    },
+    {
+      "id": "follow",
+      "op": "AppendDraft",
+      "args": [
+        [
+          {
+            "ref": "cases"
+          }
+        ]
+      ]
+    }
+  ]
+}
