@@ -4,7 +4,23 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"shioji/internal/domain"
+	"shioji/internal/harness/codex/wire"
 )
+
+func TestPluginTurnError(t *testing.T) {
+	var turn domain.Turn
+	applyTurnError(&turn, &wire.TurnError{Message: `{"error":{"type":"shioji_plugin_error","message":"请重新登录"}}` + "\n"})
+	if turn.Error != "请重新登录" {
+		t.Fatal(turn.Error)
+	}
+	plain := `{"error":{"type":"other","message":"plain"}}`
+	applyTurnError(&turn, &wire.TurnError{Message: plain})
+	if turn.Error != plain {
+		t.Fatal(turn.Error)
+	}
+}
 
 func TestUsageLimitTurnNormalizesProviderReset(t *testing.T) {
 	stamp := time.Date(2026, 11, 22, 15, 0, 0, 0, time.Local)

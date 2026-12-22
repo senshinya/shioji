@@ -83,29 +83,34 @@ func (m *Manager) invoke(ctx context.Context, dir string, p domain.Plugin, in In
 	}
 	rd := bufio.NewReaderSize(stdout, 512<<10)
 	line, err := rd.ReadSlice('\n')
-	if err == nil && s == nil {
-		var result domain.PluginPanel
-		err = json.Unmarshal(line, &result)
-		if err == nil && out != nil {
-			*out = result
-		}
-	} else if err == nil {
-		var h struct {
-			Status int
-			Type   string
-		}
-		if json.Unmarshal(line, &h) != nil || h.Status < 200 || h.Status >= 600 {
+	var frame struct {
+		domain.PluginPanel
+		Status            int
+		Type              string
+		Error, UsageError *diagnostic
+	}
+	if err == nil {
+		err = json.Unmarshal(line, &frame)
+	}
+	if err == nil {
+		switch {
+		case frame.Error != nil:
+			err = &invocationError{status: frame.Status, message: m.diagnosticText(*frame.Error, failed.Error())}
+		case s == nil:
+			if frame.UsageError != nil {
+				frame.Rows = append(frame.Rows, domain.PluginAction{ID: "额度", Name: m.diagnosticText(*frame.UsageError, "暂时无法读取")})
+			}
+			if out != nil {
+				*out = frame.PluginPanel
+			}
+		case frame.Status < 200 || frame.Status >= 300:
 			err = failed
-		} else {
-			if h.Type != "text/event-stream" {
-				h.Type = "application/json"
+		default:
+			if frame.Type != "text/event-stream" {
+				frame.Type = "application/json"
 			}
-			s.head(h.Status, h.Type)
-			if h.Status >= 300 {
-				err = failed
-			} else {
-				_, err = io.Copy(s.dst, rd)
-			}
+			s.head(frame.Status, frame.Type)
+			_, err = io.Copy(s.dst, rd)
 		}
 	}
 	if err != nil {
@@ -114,6 +119,9 @@ func (m *Manager) invoke(ctx context.Context, dir string, p domain.Plugin, in In
 	wait := cmd.Wait()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return errors.New("插件执行超时")
+	}
+	if _, ok := err.(*invocationError); ok {
+		return err
 	}
 	if wait != nil || err != nil {
 		return failed

@@ -64,7 +64,7 @@ func Models(ctx context.Context, id string, in domain.APIConfiguration) ([]domai
 			HasMore bool   `json:"has_more"`
 			LastID  string `json:"last_id"`
 		}
-		if err = request(ctx, id, in.Credential, http.MethodGet, u, nil, &listing); err != nil {
+		if err = request(ctx, id, in, http.MethodGet, u, nil, &listing); err != nil {
 			return nil, err
 		}
 		for _, row := range listing.Data {
@@ -118,7 +118,7 @@ func Verify(ctx context.Context, id string, in domain.APIConfiguration) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
-	if err := request(ctx, id, in.Credential, http.MethodPost, endpoint(id, in.Endpoint, route), payload, &reply); err != nil {
+	if err := request(ctx, id, in, http.MethodPost, endpoint(id, in.Endpoint, route), payload, &reply); err != nil {
 		return err
 	}
 	if id == domain.AgentResponses && reply.Object == "response" && (reply.Status == "completed" || reply.Status == "incomplete") ||
@@ -135,7 +135,20 @@ func endpoint(id, base, route string) string {
 	return base + "/" + route
 }
 
-func request(ctx context.Context, id, key, method, address string, body any, out any) error {
+// PluginErrorMessage unwraps the worker's error body, which can also reach
+// the adapter verbatim as the message of a failed turn.
+func PluginErrorMessage(data []byte) string {
+	var failure struct {
+		Error struct{ Type, Message string }
+	}
+	if len(data) > 8192 || json.Unmarshal(data, &failure) != nil || failure.Error.Type != "shioji_plugin_error" {
+		return ""
+	}
+	return strings.TrimSpace(failure.Error.Message)
+}
+
+func request(ctx context.Context, id string, in domain.APIConfiguration, method, address string, body any, out any) error {
+	key := in.Credential
 	var payload io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -166,6 +179,15 @@ func request(ctx context.Context, id, key, method, address string, body any, out
 		return errors.New("无法访问模型服务，请检查 API 地址和网络")
 	}
 	defer resp.Body.Close()
+	// Only the worker-owned plugin endpoint supplies display-safe errors.
+	// A manually configured provider may echo its credentials in the body.
+	if in.PluginID != "" && resp.StatusCode >= 400 {
+		if data, err := io.ReadAll(io.LimitReader(resp.Body, 8193)); err == nil {
+			if message := PluginErrorMessage(data); message != "" {
+				return errors.New(message)
+			}
+		}
+	}
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden:

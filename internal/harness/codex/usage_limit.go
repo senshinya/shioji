@@ -9,6 +9,7 @@ import (
 
 	"shioji/internal/domain"
 	"shioji/internal/harness/codex/wire"
+	"shioji/internal/harness/modelapi"
 )
 
 var (
@@ -21,7 +22,13 @@ func isUsageLimit(err *wire.TurnError) bool {
 }
 
 func applyTurnError(turn *domain.Turn, err *wire.TurnError) {
-	turn.Error = boundedJSONText(err.Message, turnErrorJSONLimit)
+	message := err.Message
+	if strings.HasPrefix(message, "{") {
+		if detail := modelapi.PluginErrorMessage([]byte(message)); detail != "" {
+			message = detail
+		}
+	}
+	turn.Error = boundedJSONText(message, turnErrorJSONLimit)
 	turn.UsageLimit = nil
 	turn.Failure = parseCodexTurnFailure(err)
 	if isUsageLimit(err) {

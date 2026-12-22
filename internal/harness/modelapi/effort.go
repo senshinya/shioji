@@ -125,7 +125,7 @@ func findModelEfforts(ctx context.Context, id string, in domain.APIConfiguration
 			EffortMetadata
 			ContextWindowMetadata
 		}
-		if request(ctx, id, in.Credential, http.MethodGet, detail, nil, &row) == nil && row.ID == in.Model {
+		if request(ctx, id, in, http.MethodGet, detail, nil, &row) == nil && row.ID == in.Model {
 			model := row.ContextWindowMetadata.Apply(row.EffortMetadata.Apply(partial))
 			if model.Efforts != nil || model.ContextWindow > 0 {
 				return model

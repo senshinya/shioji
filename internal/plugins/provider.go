@@ -112,7 +112,7 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 	case "GET /v1/models":
 		p, err := m.Run(r.Context(), id, Invocation{Kind: "models"})
 		if err != nil {
-			http.Error(w, "provider unavailable", 503)
+			writeProviderError(w, err)
 			return
 		}
 		var rows []map[string]any
@@ -130,9 +130,25 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 		started := false
 		err = m.Stream(r.Context(), id, body, func(code int, kind string) { started = true; w.Header().Set("Content-Type", kind); w.WriteHeader(code) }, flushWriter{w})
 		if err != nil && !started {
-			http.Error(w, "provider unavailable", 503)
+			writeProviderError(w, err)
 		}
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// Only relay structured, sanitized plugin failures. Process, filesystem and
+// transport errors are private to the worker.
+func writeProviderError(w http.ResponseWriter, err error) {
+	status, message := http.StatusServiceUnavailable, failed.Error()
+	var failure *invocationError
+	if errors.As(err, &failure) {
+		message = failure.message
+		if failure.status >= 400 && failure.status < 600 {
+			status = failure.status
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"type": "shioji_plugin_error", "message": message}})
 }
