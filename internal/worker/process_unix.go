@@ -67,6 +67,10 @@ func writeProcessRecord(dir string, record processRecord) error {
 	return directory.Sync()
 }
 func checkPreviousProcess(dir string) error {
+	return checkProcessRecord(dir, false)
+}
+
+func checkProcessRecord(dir string, allowEmptyCatalogStart bool) error {
 	path := filepath.Join(dir, "runtime-process.json")
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -78,6 +82,11 @@ func checkPreviousProcess(dir string) error {
 	var record processRecord
 	if err = json.Unmarshal(b, &record); err != nil {
 		return errors.New("previous runtime ownership record is unreadable; manual reconciliation required")
+	}
+	// Older workers wrote a launch placeholder even for in-process catalogs.
+	// Never discard a session binding, PID or recorded start time here.
+	if allowEmptyCatalogStart && record == (processRecord{Starting: true}) {
+		return os.Remove(path)
 	}
 	if record.Starting || record.PID <= 0 {
 		return errors.New("previous runtime launch was unconfirmed; manual reconciliation required")

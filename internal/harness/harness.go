@@ -266,6 +266,13 @@ type CatalogVersion interface {
 	CatalogVersion() (string, error)
 }
 
+// InProcessCatalog identifies adapters whose catalog never owns a runtime
+// process. They reap any discovery commands themselves. Session ownership
+// remains independent of how the catalog runs.
+type InProcessCatalog interface {
+	CatalogInProcess() bool
+}
+
 type Adapter interface {
 	Descriptor() domain.HarnessDescriptor
 	Start(context.Context, StartOptions) (Runtime, error)

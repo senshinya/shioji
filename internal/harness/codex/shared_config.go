@@ -111,7 +111,11 @@ func syncSharedMCPConfig(profileDir, sourceDir string) {
 		return
 	}
 	existing := string(existingRaw)
-	base, hadBlock := stripManagedMCPBlock(existing)
+	base, ok := stripManagedMCPBlock(existing)
+	if !ok {
+		return
+	}
+	hadBlock := base != existing
 
 	if len(sourceBlocks) == 0 && !hadBlock {
 		return
@@ -204,30 +208,42 @@ func writePrivateProfileConfig(profileDir, profilePath, content string) {
 	ok = true
 }
 
+// Codex can insert private tables before the trailing END comment when it
+// writes config.toml. Only mcp_servers tables inside a complete block belong
+// to sync. Leave the file untouched if the markers are unbalanced.
 func stripManagedMCPBlock(content string) (string, bool) {
-	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	lines := strings.Split(content, "\n")
 	var out []string
-	inBlock := false
-	found := false
+	inBlock, skipTable := false, false
+	multiline := ""
 	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if !inBlock && trimmed == sharedMCPBlockStart {
-			inBlock = true
-			found = true
-			continue
-		}
-		if inBlock {
-			if trimmed == sharedMCPBlockEnd {
-				inBlock = false
+		if multiline == "" {
+			switch strings.TrimSpace(line) {
+			case sharedMCPBlockStart:
+				if inBlock {
+					return content, false
+				}
+				inBlock = true
+				continue
+			case sharedMCPBlockEnd:
+				if !inBlock {
+					return content, false
+				}
+				inBlock, skipTable = false, false
+				continue
 			}
-			continue
+			if inBlock {
+				if header, ok := parseTOMLTableHeader(line); ok {
+					skipTable = header[0] == "mcp_servers"
+				}
+			}
 		}
-		out = append(out, line)
+		multiline = advanceTOMLMultilineState(line, multiline)
+		if !skipTable {
+			out = append(out, line)
+		}
 	}
-	if !found {
-		return content, false
-	}
-	return strings.Join(out, "\n"), true
+	return strings.Join(out, "\n"), !inBlock
 }
 
 type tomlTableBlock struct {

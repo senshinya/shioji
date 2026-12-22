@@ -466,6 +466,9 @@ func (a Adapter) resolveCapabilities(ctx context.Context, config configuration, 
 	return apiCaps, sdkCaps
 }
 
+// Discovery waits for the SDK probes. Only a session starts an owned runtime.
+func (Adapter) CatalogInProcess() bool { return true }
+
 func (a Adapter) Start(ctx context.Context, opts harness.StartOptions) (harness.Runtime, error) {
 	if a.subscription {
 		return a.startSubscription(ctx, opts)

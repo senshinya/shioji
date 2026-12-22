@@ -124,6 +124,74 @@ func TestDeepSeekProfileSyncKeepsSQLiteStatePrivate(t *testing.T) {
 	}
 }
 
+func TestSharedMCPResyncPreservesTablesInsertedByCodex(t *testing.T) {
+	profile, source := t.TempDir(), t.TempDir()
+	path := filepath.Join(profile, "config.toml")
+	// config/batchWrite appends the provider before the trailing END comment.
+	const root = `model_provider = "shioji-responses"
+model = "test-model"
+`
+	const private = `[model_providers.shioji-responses]
+name = "Custom API"
+experimental_bearer_token = "profile-only"
+
+[model_providers.shioji-responses.http_headers]
+Example = "private"
+`
+	const initial = root + sharedMCPBlockStart + `
+[mcp_servers.example]
+command = "old"
+
+` + private + `
+[mcp_servers.example.env]
+EXAMPLE = "old"
+` + sharedMCPBlockEnd + "\n"
+	if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, shared := range []string{"[mcp_servers.example]\ncommand = \"new\"\n", ""} {
+		if err := os.WriteFile(filepath.Join(source, "config.toml"), []byte(shared), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		want := root + private
+		if shared != "" {
+			want += "\n" + sharedMCPBlockStart + "\n" + shared + sharedMCPBlockEnd + "\n"
+		}
+		for range 2 {
+			syncSharedMCPConfig(profile, source)
+			got, err := os.ReadFile(path)
+			if err != nil || string(got) != want {
+				t.Fatalf("unexpected profile after sync: %v\n%s", err, got)
+			}
+		}
+	}
+}
+
+func TestSharedMCPMarkerBoundaries(t *testing.T) {
+	const instructions = `developer_instructions = """
+# BEGIN SHIOJI SHARED MCP
+[mcp_servers.example]
+# END SHIOJI SHARED MCP
+"""
+`
+	const shared = `# BEGIN SHIOJI SHARED MCP
+[mcp_servers.actual]
+args = ["""
+# END SHIOJI SHARED MCP
+[model_providers.fake]
+"""]
+# END SHIOJI SHARED MCP
+`
+	if got, ok := stripManagedMCPBlock(instructions + shared); !ok || got != instructions {
+		t.Fatalf("treated multiline text as TOML structure: %q", got)
+	}
+	for _, broken := range []string{sharedMCPBlockStart, sharedMCPBlockEnd, sharedMCPBlockStart + "\n" + shared} {
+		if _, ok := stripManagedMCPBlock(broken); ok {
+			t.Fatalf("accepted unbalanced markers: %q", broken)
+		}
+	}
+}
+
 func TestCodexAPIProfileKeepsPrivateConfigAndSyncsSharedMCP(t *testing.T) {
 	home := t.TempDir()
 	sharedCodex := filepath.Join(home, ".codex")

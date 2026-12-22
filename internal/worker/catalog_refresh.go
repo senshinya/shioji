@@ -110,16 +110,22 @@ func (s *Server) startCatalog(ctx context.Context, id string, stop bool, revisio
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	if stop {
+	provider, ok := a.(harness.InProcessCatalog)
+	inProcess := ok && provider.CatalogInProcess()
+	if stop && !inProcess {
 		if err = stopPreviousProcess(ctx, dir); err != nil {
 			return nil, err
 		}
 	}
-	if err = checkPreviousProcess(dir); err != nil {
+	// Only dedicated catalog directories can be distinguished from legacy
+	// session ownership records in the worker root.
+	if err = checkProcessRecord(dir, inProcess && id != s.rootCatalogID); err != nil {
 		return nil, err
 	}
-	if err = recordProcess(dir, 0); err != nil {
-		return nil, err
+	if !inProcess {
+		if err = recordProcess(dir, 0); err != nil {
+			return nil, err
+		}
 	}
 	attempted = true
 	next, err = a.Start(ctx, harness.StartOptions{CatalogOnly: true, CatalogDirectory: dir, RefreshCatalog: refresh, ImportResource: func(image harness.OutputResource) (domain.Attachment, error) {

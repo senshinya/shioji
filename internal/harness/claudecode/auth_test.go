@@ -45,6 +45,15 @@ func TestClaudeDualRoleDescriptorsAndProfiles(t *testing.T) {
 	if !slices.Equal(api.ProfileModes(), []domain.AgentProfileMode{domain.AgentProfileAPI}) {
 		t.Fatalf("unexpected API profile modes: %v", api.ProfileModes())
 	}
+	apiProfile, err := api.WithAgentProfile("p2", "API", filepath.Join(state, "p2"), domain.AgentProfileAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, adapter := range []harness.Adapter{sub, profile, apiProfile} {
+		if catalog, ok := adapter.(harness.InProcessCatalog); !ok || !catalog.CatalogInProcess() {
+			t.Errorf("%s should use an in-process catalog", adapter.Descriptor().ID)
+		}
+	}
 }
 
 func TestScrubSubscriptionEnvIsolatesConflictsAndPreservesHome(t *testing.T) {
