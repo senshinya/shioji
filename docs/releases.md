@@ -228,12 +228,16 @@ v0.1.0 及之后版本可通过 App 内更新；v0.0.1 没有自动更新入口�
 
 用户要求「push 双端」时，同步自建仓库 `origin` 与 GitHub `upstream`。用户要求「发 TF」时，向现有的 **Shioji Internal** 组分发 iPhone 和 iPad 的同一个构建。外部测试和 App Store 审核需要另外明确指定。
 
+**优先在本机发布。** 按[本机发布手册](local-release.md)在 Apple Silicon Mac 上构建、签名、公证和验收附件。本机条件不足时再使用 [GitHub Actions 自动打包](#自动发布)。两条路径都保留发布前的 main CI 检查。
+
 ### 确定发布提交
 
 1. 获取两个远端的最新引用，核对 `git status`、`git worktree list`、`git branch --no-merged main` 和 `git stash list`。检查本地改动的归属，避免把研究材料、临时构建或签名配置提交到 Git。保留用途不明的 stash。
 2. 将实现提交到 `main`，推送两个远端。比较上一正式标签到当前提交的变化，核对 GitHub 最新正式版和 App Store Connect 最新构建号。同步更新 `VERSION`、`cmd/shioji-mobile/mygo.json` 的版本和 iOS 构建号、`CHANGELOG.md` 和本页，提交后再推送两个远端。
 3. 本地运行 `go test ./...`、设计冻结、许可、发布脚本和凭据检查。用 `git ls-remote` 核对两个远端的 `refs/heads/main` 与本地 SHA 一致。发布前有修复时，重新验证最终提交。
-4. GitHub 发布前运行 `python3 scripts/require-successful-ci.py --repo senshinya/shioji --commit "$(git rev-parse HEAD)"`。通过后创建匹配 `VERSION` 的附注标签，分别推送该标签到两个远端。使用 `gh release create`，指定 `--repo senshinya/shioji --verify-tag`，正文复用变更日志。等待 macOS 和 Android 发布工作流完成。下载并核对 DMG 的校验和、公证票据、自动更新归档的长度、SHA-256 和清单双签名。按[Android 验收步骤](android-verification.md#发布签名)核对同一 Release 的 APK。
+4. GitHub 发布前运行 `python3 scripts/require-successful-ci.py --repo senshinya/shioji --commit "$(git rev-parse HEAD)"`。通过后创建匹配 `VERSION` 的附注标签，分别推送该标签到两个远端。使用 `gh release create`，指定 `--repo senshinya/shioji --verify-tag`，正文复用变更日志。
+5. 本机发布时先[上传附件到草稿并核对后公开](local-release.md#6-推送标签并发布)，取消该版本重复触发的打包任务，避免覆盖已验收的附件。选择自动打包时，等待 macOS 和 Android 发布工作流完成。
+6. 下载并核对 DMG 的校验和、公证票据、自动更新归档的长度、SHA-256 和清单双签名。按[Android 验收步骤](android-verification.md#发布签名)核对同一 Release 的 APK。
 
 ### TestFlight 内部分发
 
@@ -305,7 +309,7 @@ python3 scripts/configure-github-release.py updates
 
 脚本在 `~/Library/Application Support/Shioji/Release Signing/` 生成独立的 Ed25519 密钥对，私钥权限为 0600；私钥通过标准输入写入 GitHub `release` 环境的 `SHIOJI_UPDATE_PRIVATE_KEY` Secret，公钥写入 `SHIOJI_UPDATE_PUBLIC_KEY` variable。不会打印私钥或把它写入源码。重复执行复用原密钥，并核对 GitHub 已有的公钥；换电脑或丢失本地密钥时，会要求恢复原备份，不生成新身份覆盖远端。请安全备份该目录。**分发首个支持更新的 App 后不得重新生成密钥**，否则已安装客户端无法接受新签名。
 
-首次需要手动安装带更新能力的正式版。之后递增 `VERSION`、使 Release tag 与之匹配，在 GitHub 发布新正式 Release，等待 Release workflow 成功上传清单，客户端便能检查到更新。只推 tag、草稿、失败构建和 Actions 临时附件不会发布更新。更新说明使用该 Release 的正文。代码需要先进入 GitHub 发布所选 tag 对应的提交；仅推送另一个 Git remote 不会更新 GitHub 工作流。
+首次需要手动安装带更新能力的正式版。之后递增 `VERSION`，使 Release tag 与之匹配。GitHub 最新正式 Release 上的更新清单和对应归档公开后，客户端便能检查到更新。只推 tag、草稿、失败构建和 Actions 临时附件不会发布更新。更新说明使用该 Release 的正文。代码需要先进入 GitHub 发布所选 tag 对应的提交；仅推送另一个 Git remote 不会更新 GitHub 工作流。
 
 App 菜单和设置「关于」提供检查更新，自动检查默认开启、通常每日一次；下载后由用户选择稍后或立即重启。开发包无更新源；不可写的安装位置无法自动替换。更新包在 HTTPS 下载和 Ed25519 验证后，还核对 Developer ID team、Bundle ID、版本、Apple Silicon 架构与最低 macOS 版本。App 退出仍可被草稿保存失败阻止。
 
@@ -324,6 +328,8 @@ python3 scripts/configure-github-release.py android
 发布工作流用 JDK 17、SDK 36 和 NDK 28.2.13676358 构建非调试包。仅签名步骤接收 Android 密钥，使用 `apksigner` 替换中间包的调试签名。附件为 `Shioji-<版本>-android-arm64-v8a.apk` 和同名的 `.apk.sha256`，手机与平板共用。上传前复核签名、包标识、版本、调试标志和校验文件。签名失败或附件不完整时停止上传。手动触发工作流可在 Actions 临时附件中验收两端产物。
 
 ## 本机构建
+
+完整的正式发布流程见[在本机发布 Shioji](local-release.md)，包括 Android、Linux、Mac 更新归档、Chromium 和 TestFlight。以下是单独验证 Mac 构建的最短命令。
 
 发布前在 Apple Silicon Mac 上运行 Shioji 的 Go 测试。Codex CLI 需在 `PATH` 中，供真实 app-server 集成用例调用。
 

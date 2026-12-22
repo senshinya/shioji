@@ -33,6 +33,7 @@ The confirmed requirements are:
 
 ## 发布
 
+- 正式发布优先按[本机发布手册](docs/local-release.md)在 Apple Silicon Mac 上构建、签名、公证并验收附件。本机条件不足时再使用 GitHub Actions 打包。保留发布前的 main CI 检查，单次豁免不延续到下一版。
 - 发版前阅读 [双远端与 TestFlight 发布流程](docs/releases.md#双远端与-testflight-发布流程)。双端推送覆盖 `origin` 和 `upstream`。TF 使用项目专用签名库与 `altool`，优先复用已验证的非交互签名路径，避免请求 Mac 登录密码。核实 Shioji Internal 分组及 Apple 实际可测试状态后再报告完成。
 
 ## Implementation references
