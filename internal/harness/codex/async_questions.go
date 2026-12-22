@@ -9,30 +9,32 @@ import (
 	"shioji/internal/harness/codex/wire"
 )
 
-func asyncQuestions(item wire.Item) []domain.Question {
-	var delivery string
-	if json.Unmarshal(item.Fields["delivery"], &delivery) != nil || delivery != "async" {
-		return nil
-	}
-	raw := item.Fields["questions"]
+func normalizeAsyncMessage(item *domain.Item, message wire.Item) {
+	raw := message.Fields["questions"]
 	if len(raw) > 16<<10 {
-		return nil // The native readable text is still retained.
+		return // The native readable text is still retained.
 	}
 	var source []struct {
 		Title   string
 		Options []string
 	}
-	if json.Unmarshal(raw, &source) != nil {
-		return nil
+	if len(raw) != 0 && json.Unmarshal(raw, &source) != nil {
+		return
+	}
+	// Codex also labels non-interactive progress notices as final answers.
+	// Keep unreadable questionnaires visible through their original text.
+	if len(source) == 0 {
+		item.Phase = "commentary"
+		return
 	}
 	var questions []domain.Question
 	for index, q := range source {
 		if strings.TrimSpace(q.Title) == "" {
-			return nil
+			return
 		}
-		id, _ := json.Marshal([]any{"request_user_input_async", item.ID, index})
+		id, _ := json.Marshal([]any{"request_user_input_async", message.ID, index})
 		if len(id) > 512 {
-			return nil
+			return
 		}
 		question := domain.Question{ID: string(id), Text: q.Title, Custom: true}
 		for _, option := range q.Options {
@@ -40,7 +42,7 @@ func asyncQuestions(item wire.Item) []domain.Question {
 		}
 		questions = append(questions, question)
 	}
-	return questions
+	item.Questions = questions
 }
 
 func asyncQuestionInput(text string, reply *domain.QuestionReply) string {

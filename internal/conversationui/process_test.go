@@ -143,6 +143,30 @@ func TestProcessStreamingAndReducedMotion(t *testing.T) {
 	}
 }
 
+func TestFocusKeepsCompletedNoticesInsideLiveProcess(t *testing.T) {
+	var p ProcessState
+	opt := ProcessOptions{Mode: app.ProcessFocus, Connected: true, Following: true, Reduced: true, Now: time.Unix(1, 0)}
+	d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}, Items: []domain.Item{
+		{ID: "u", Kind: "user", TurnID: "t", Text: "检查任务"},
+		{ID: "first", Kind: "assistant", TurnID: "t", Phase: "commentary", Text: "正在检查", Final: true},
+		{ID: "cmd", Kind: "tool", TurnID: "t", Presentation: "command", Final: true},
+		{ID: "second", Kind: "assistant", TurnID: "t", Phase: "commentary", Text: "正在核对", Final: true},
+	}}
+	rows := p.Project(d, opt)
+	if len(rows) != 2 || rows[1].Text != "进行中" || p.LiveAnswer {
+		t.Fatalf("progress escaped the collapsed process: %+v", rows)
+	}
+	d.Items = append(d.Items, domain.Item{ID: "answer", Kind: "assistant", TurnID: "t", Phase: "final_answer", Text: "核对完成"})
+	rows = p.Project(d, opt)
+	if len(rows) != 3 || rows[2].ID != "answer" || !p.LiveAnswer {
+		t.Fatalf("lost streaming answer: %+v", rows)
+	}
+	p.Toggle(rows[1].ID, opt.Now, true, false)
+	if rows = p.Project(d, opt); len(rows) != 6 || rows[2].ID != "first" || rows[4].ID != "second" {
+		t.Fatalf("missing notices on expansion: %+v", rows)
+	}
+}
+
 func TestAsyncQuestionIsNotAnAnswerBoundary(t *testing.T) {
 	d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}, Items: []domain.Item{
 		{ID: "u", TurnID: "t", Kind: "user", Text: "检查启动通知"},

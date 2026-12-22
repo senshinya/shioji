@@ -5,7 +5,41 @@ import (
 	"testing"
 
 	"shioji/internal/domain"
+	"shioji/internal/harness/codex/wire"
 )
+
+func TestAsyncNoticeIsCommentaryThroughoutDelivery(t *testing.T) {
+	n := NewNormalizer()
+	n.Bind("thread", "session", true)
+	for _, stage := range []string{"started", "completed"} {
+		events, _, err := n.Feed([]byte(`{"method":"item/` + stage + `","params":{"threadId":"thread","turnId":"turn","item":{"id":"notice","type":"agentMessage","delivery":"async","phase":"final_answer","text":"Still checking."}}}`))
+		if err != nil || len(events) != 1 || events[0].Item == nil {
+			t.Fatalf("%s: %+v, %v", stage, events, err)
+		}
+		item := events[0].Item
+		if item.Phase != "commentary" || item.Final != (stage == "completed") || item.Text != "Still checking." || len(item.Questions) != 0 {
+			t.Fatalf("%s: %+v", stage, item)
+		}
+	}
+}
+
+func TestAgentMessageHistoryPhase(t *testing.T) {
+	for _, tc := range []struct{ fields, want string }{
+		{`"delivery":"async","phase":"final_answer","questions":null`, "commentary"},
+		{`"delivery":"async","questions":[]`, "commentary"},
+		{`"delivery":"async","phase":"final_answer","questions":[{"title":""}]`, "final_answer"},
+		{`"phase":"final_answer"`, "final_answer"},
+		{`"delivery":"default"`, ""},
+	} {
+		var source wire.Item
+		if err := json.Unmarshal([]byte(`{"type":"agentMessage","text":"Message",`+tc.fields+`}`), &source); err != nil {
+			t.Fatal(err)
+		}
+		if got := normalizeItem(source, true); got.Phase != tc.want || got.Text != "Message" {
+			t.Errorf("%s: got %+v, want phase %q", tc.fields, got, tc.want)
+		}
+	}
+}
 
 func TestAsyncCodexQuestionRetainsChoicesWithoutOpeningRequest(t *testing.T) {
 	n := NewNormalizer()

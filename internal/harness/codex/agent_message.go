@@ -1,12 +1,10 @@
 package codex
 
 import (
-	"encoding/json"
 	"strings"
 	"unicode"
 
 	"shioji/internal/domain"
-	"shioji/internal/harness/codex/wire"
 )
 
 const browserCompleteDirectivePrefix = "::browser-complete{"
@@ -16,14 +14,6 @@ type agentMessageStream struct {
 	clipped      bool
 	hasColon     bool
 	lastWasClean bool
-}
-
-func messagePhase(source wire.Item) string {
-	var phase string
-	if raw := source.Fields["phase"]; len(raw) > 0 {
-		_ = json.Unmarshal(raw, &phase)
-	}
-	return phase
 }
 
 func sanitizeAgentMessageText(text, phase string, final bool) string {
@@ -121,9 +111,9 @@ func sanitizeAgentMessage(raw string, final bool) string {
 	}
 
 	type lineEntry struct {
-		raw      string
-		content  string
-		blank    bool
+		raw        string
+		content    string
+		blank      bool
 		suppressed bool
 	}
 	var entries []lineEntry

@@ -527,7 +527,7 @@ func (n *Normalizer) FeedMessage(m wire.Message) ([]domain.Event, []byte, error)
 		i.ID, i.TurnID = key, p.TurnID
 		if p.Item.Type == "agentMessage" {
 			if m.Method == "item/started" {
-				if messagePhase(p.Item) != "final_answer" {
+				if i.Phase != "final_answer" {
 					n.startAgentStream(key, p.Item.Text)
 				} else {
 					delete(n.agentStreams, key)

@@ -349,7 +349,9 @@ draft key 是 `(SessionID, RequestKey, QuestionID)`，不是当前页面索引�
 
 请求至少有 pending／submitting／answered／invalidated／unknown 状态。离线可编辑 draft，不能发送。若服务端先 resolved，则 invalidated，即使表单本地已填写；已提交的 receipt 不能被迟到的 resolved 覆盖为空。resolved 若没有可确认的用户回答，只显示“已结束／已失效”等真实结果，不编造回答回执。
 
-Codex `agentMessage.delivery=async` 的 `questions` 属于原位会话问卷，异步消息继续执行，普通 composer 与待处理审批独立。答案由所属 worker 核对会话、问题和既有提交回执，当前有可引导轮次时使用同一轮输入，空闲时使用下一轮输入。Codex adapter 负责原生回答信封和问题标识。历史重新加载时，worker 可从同一 Codex 线程为身份与文本匹配的旧消息补回问卷。
+Codex 的 `agentMessage.delivery=async` 表示轮次可以继续执行。没有问题的异步提醒即使标记为 `final_answer`，适配器也将其归入 `commentary`。专注模式默认收起提醒，展开过程可查看原文。消息本身的完成状态与轮次结束相互独立。
+
+异步消息中的 `questions` 属于原位会话问卷，普通 composer 与待处理审批独立。答案由所属 worker 核对会话、问题和既有提交回执，当前有可引导轮次时使用同一轮输入，空闲时使用下一轮输入。Codex adapter 负责原生回答信封和问题标识。重新加载会话时，worker 可依据同一线程的历史为轮次、消息标识与正文均匹配的已完成消息补回问卷或修正过程分类。
 
 ## 操作接口草图
 

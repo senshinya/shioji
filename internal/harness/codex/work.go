@@ -415,7 +415,7 @@ func (n *Normalizer) feedChildWork(m wire.Message, p wire.Params) ([]domain.Even
 		i.ID, i.TurnID = itemKey(p.TurnID, p.Item.ID), binding.rootTurn
 		if p.Item.Type == "agentMessage" {
 			if m.Method == "item/started" {
-				if messagePhase(p.Item) != "final_answer" {
+				if i.Phase != "final_answer" {
 					n.startAgentStream(key, p.Item.Text)
 				} else {
 					delete(n.agentStreams, key)

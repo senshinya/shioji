@@ -137,7 +137,7 @@ func (s *Server) reloadSession(in domain.SessionReloadRequest, query bool) (doma
 					s.mu.Lock()
 					s.bound[in.SessionID] = true
 					s.mu.Unlock()
-					err = s.store.RestoreTranscriptQuestions(d.Session, history)
+					err = s.store.RestoreTranscriptMessages(d.Session, history)
 				}
 			}
 		}

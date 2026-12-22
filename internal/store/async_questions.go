@@ -52,9 +52,9 @@ func verifyQuestionReply(tx *sql.Tx, in domain.Submission) error {
 	return nil
 }
 
-// RestoreTranscriptQuestions upgrades older text-only rows from the owning
+// RestoreTranscriptMessages restores questions and commentary phases from the owning
 // harness's history. An item outside the current history cannot be inserted.
-func (s *Store) RestoreTranscriptQuestions(session domain.Session, source domain.RecoveryHistory) error {
+func (s *Store) RestoreTranscriptMessages(session domain.Session, source domain.RecoveryHistory) error {
 	if !source.Available {
 		return nil
 	}
@@ -74,7 +74,7 @@ func (s *Store) RestoreTranscriptQuestions(session domain.Session, source domain
 	}
 	updated := false
 	for _, item := range source.Items {
-		if len(item.Questions) == 0 || item.Kind != "assistant" || !item.Final {
+		if item.Kind != "assistant" || !item.Final || (len(item.Questions) == 0 && item.Phase != "commentary") {
 			continue
 		}
 		old, err := load[domain.Item](tx.QueryRow("SELECT body FROM items WHERE session_id=? AND id=?", session.ID, item.ID))
@@ -88,7 +88,14 @@ func (s *Store) RestoreTranscriptQuestions(session domain.Session, source domain
 			old.Text != item.Text || len(old.Questions) > 0 {
 			continue
 		}
-		old.Questions = item.Questions
+		switch {
+		case len(item.Questions) > 0:
+			old.Questions = item.Questions
+		case old.Phase == "final_answer":
+			old.Phase = item.Phase
+		default:
+			continue
+		}
 		if err := putItem(tx, session.ID, &old); err != nil {
 			return err
 		}
