@@ -5,11 +5,13 @@ import (
 	"path/filepath"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
+	"shioji/internal/testutil"
 	"shioji/internal/worker"
 	"testing"
 )
 
 func TestPluginDevice(t *testing.T) {
+	testutil.RequireNode(t)
 	_, c, _ := startServer(t)
 	dir := t.TempDir()
 	for file, src := range map[string]string{

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"shioji/internal/domain"
+	"shioji/internal/testutil"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +43,7 @@ func TestPluginDataIsolation(t *testing.T) {
 	}
 }
 func TestLifecycle(t *testing.T) {
+	testutil.RequireNode(t)
 	root, dir := t.TempDir(), fixture(t)
 	m := New(root, nil)
 	p := install(t, m, dir)
@@ -114,6 +116,7 @@ func TestTrust(t *testing.T) {
 	}
 }
 func TestProvider(t *testing.T) {
+	testutil.RequireNode(t)
 	dir := t.TempDir()
 	put(t, filepath.Join(dir, "package.json"), `{"name":"sample","main":"./main.mjs","version":"1","keywords":["opencode-plugin"]}`)
 	put(t, filepath.Join(dir, "main.mjs"), `export default async()=>({config(c){c.provider={demo:{npm:"@ai-sdk/openai",api:"http://invalid"}}},auth:{provider:"demo",usage:async()=>({windows:[{name:"本周期",used:25}]}),methods:[{type:"api",keyless:true,authorize:async()=>({type:"success",key:"private"})}],loader:async()=>({fetch:async(u,x)=>new Response('data: '+JSON.parse(x.body).model+'\\n\\n',{headers:{"content-type":"text/event-stream"}})})},provider:{id:"demo",models:async()=>({m:{id:"m",limit:{context:131072}}})}})`)
@@ -181,6 +184,7 @@ func TestProvider(t *testing.T) {
 	}
 }
 func TestUpdateAndDrain(t *testing.T) {
+	testutil.RequireNode(t)
 	m := New(t.TempDir(), nil)
 	dir := fixture(t)
 	p := install(t, m, dir)
@@ -211,6 +215,7 @@ func TestUpdateAndDrain(t *testing.T) {
 	}
 }
 func TestPluginExample(t *testing.T) {
+	testutil.RequireNode(t)
 	dir, err := filepath.Abs("../../examples/plugins/change-summary")
 	if err != nil {
 		t.Fatal(err)
@@ -243,6 +248,7 @@ func TestPluginExample(t *testing.T) {
 }
 
 func TestPluginInstallReceipt(t *testing.T) {
+	testutil.RequireNode(t)
 	dir := fixture(t)
 	m := New(t.TempDir(), nil)
 	marker := filepath.Join(t.TempDir(), "count")

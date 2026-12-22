@@ -34,4 +34,3 @@
 兼容包使用 package.json 的 `opencode-plugin` 关键词和 main 入口。默认导出的工厂或其 server 方法须支持无参数依赖的初始化。供应商需提供 config、auth.provider、keyless API authorize、auth.loader 返回的 fetch 以及 provider.models，使用 @ai-sdk/openai 的 Responses 接口。只支持单账号，登录和凭据刷新由插件在设备上处理。
 
 启用后可在自定义 Profile 的 Responses API 中选择插件来源、读取模型并绑定。设备 Worker 提供带随机本地凭据的回环服务，转发 /v1/models 和 /v1/responses。客户端不接触供应商凭据。可用性取决于设备登录、模型权限与运行环境。插件声明 auth.usage 时，详情页「重新检测」可读取其返回的账号、方案、用量百分比、重置时间和余额。其他 OpenCode 钩子、任意中间件和新增 Agent 运行时不在此契约内。
-
