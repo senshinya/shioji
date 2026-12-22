@@ -208,6 +208,18 @@ static int screenInfo(cef_render_handler_t *h, cef_browser_t *b, cef_screen_info
     drop(b);
     return 1;
 }
+// The off-screen renderer has no control over the host's pointer. Artideck
+// requests cursor: none only while it paints its own tool or hand.
+static int cursorChanged(cef_display_handler_t *self, cef_browser_t *b, cef_cursor_handle_t cursor,
+                         cef_cursor_type_t type, const cef_cursor_info_t *custom) {
+    static BOOL cursorHidden;
+    drop(b);
+    if (cursorHidden != (type == CT_NONE)) {
+        cursorHidden = type == CT_NONE;
+        transmit(connection, @[ @"cursorHidden", @(cursorHidden) ]);
+    }
+    return 1;
+}
 static void paint(cef_render_handler_t *h, cef_browser_t *b, cef_paint_element_type_t type, size_t count,
                   const cef_rect_t *rects, const void *data, int w, int hgt) {
     drop(b);
@@ -233,6 +245,7 @@ static int liveStatic(cef_base_ref_counted_t *p) { return 1; }
     }
 HANDLER(renderHandler, cef_render_handler_t, .get_view_rect = viewRect, .get_screen_info = screenInfo,
         .on_paint = paint)
+HANDLER(displayHandler, cef_display_handler_t, .on_cursor_change = cursorChanged)
 HANDLER(requestHandler, cef_request_handler_t, .on_before_browse = beforeBrowse,
         .on_render_process_terminated = rendererGone)
 HANDLER(lifeHandler, cef_life_span_handler_t, .on_before_popup = noPopup, .on_after_created = created,
@@ -242,6 +255,7 @@ HANDLER(downloadHandler, cef_download_handler_t, .can_download = noDownload)
 static cef_client_t client = {.base = BASE(cef_client_t),
                               .get_request_handler = requestHandler,
                               .get_render_handler = renderHandler,
+                              .get_display_handler = displayHandler,
                               .get_life_span_handler = lifeHandler,
                               .get_load_handler = loadHandler,
                               .get_download_handler = downloadHandler};

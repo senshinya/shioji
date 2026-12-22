@@ -16,6 +16,8 @@ static NSString *executable;
 @property(nonatomic) NSData *shot;
 @property(nonatomic) NSString *marked;
 @property(nonatomic) NSTrackingArea *tracking;
+@property(nonatomic) NSCursor *transparentCursor;
+@property(nonatomic) BOOL cursorHidden;
 @property(nonatomic) int buttons;
 @property(nonatomic) BOOL closed;
 @end
@@ -50,9 +52,12 @@ static NSString *executable;
 }
 - (void)viewDidMoveToWindow {
     [self resize];
+    if (!self.window)
+        [self restoreCursor];
 }
 - (void)viewDidHide {
     [super viewDidHide];
+    [self restoreCursor];
     transmit(_connection, @[ @"hidden", @YES ]);
 }
 - (void)viewDidUnhide {
@@ -65,10 +70,36 @@ static NSString *executable;
         [self removeTrackingArea:_tracking];
     _tracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
                                              options:NSTrackingInVisibleRect | NSTrackingActiveInKeyWindow |
-                                                     NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited
+                                                     NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited |
+                                                     NSTrackingCursorUpdate
                                                owner:self
                                             userInfo:nil];
     [self addTrackingArea:_tracking];
+}
+// A transparent cursor belongs to this view. NSCursor.hide would also
+// hide the pointer over the rest of Shioji until a matching unhide.
+- (void)restoreCursor {
+    if (_transparentCursor && NSCursor.currentCursor == _transparentCursor)
+        [NSCursor.arrowCursor set];
+}
+- (void)updateCanvasCursor {
+    NSWindow *window = self.window;
+    NSView *content = window.contentView;
+    // A renderer reply can arrive after exit or underneath a native popover.
+    if (!window.isKeyWindow || self.isHiddenOrHasHiddenAncestor ||
+        [content hitTest:[content.superview convertPoint:window.mouseLocationOutsideOfEventStream
+                                                fromView:nil]] != self)
+        return;
+    if (_cursorHidden && !_transparentCursor) {
+        NSImage *blank = [NSImage imageWithSize:NSMakeSize(1, 1) flipped:NO drawingHandler:^BOOL(NSRect r) {
+          return YES;
+        }];
+        _transparentCursor = [[NSCursor alloc] initWithImage:blank hotSpot:NSZeroPoint];
+    }
+    [(_cursorHidden ? _transparentCursor : NSCursor.arrowCursor) set];
+}
+- (void)cursorUpdate:(NSEvent *)event {
+    [self updateCanvasCursor];
 }
 - (BOOL)becomeFirstResponder {
     transmit(_connection, @[ @"focus", @YES ]);
@@ -108,8 +139,10 @@ static int mods(NSEvent *e) {
         b = (int)round(e.scrollingDeltaY * factor);
         if (e.hasPreciseScrollingDeltas)
             flags |= EVENTFLAG_PRECISION_SCROLLING_DELTA;
-    } else
-        a = e.type == NSEventTypeMouseExited;
+    } else if (e.type == NSEventTypeMouseExited) {
+        a = 1;
+        [self restoreCursor];
+    }
     transmit(_connection,
              @[ @"mouse", @((int)p.x), @((int)p.y), @(flags | _buttons), @(action), @(a), @(b) ]);
 }
@@ -175,6 +208,11 @@ MOUSE(mouseDown, 1)
 - (void)present:(NSArray *)message {
     if (_closed || message.count != 2)
         return;
+    if ([message.firstObject isEqual:@"cursorHidden"]) {
+        _cursorHidden = [message[1] boolValue];
+        [self updateCanvasCursor];
+        return;
+    }
     int w = [message[0] intValue], h = [message[1] intValue];
     if (!frameFits(w, h))
         return;

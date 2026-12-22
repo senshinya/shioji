@@ -17,7 +17,10 @@ class Page(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
-        self.wfile.write(b'<script>document.documentElement.style.background="#00ff00"</script>')
+        self.wfile.write(b"""<style>body { margin: 0 } #canvas { width: 50vw; height: 100vh }
+            [data-cursor-drawn] { cursor: none !important }</style>
+            <div id="canvas" onpointermove="this.dataset.cursorDrawn='tool'"></div>
+            <script>document.documentElement.style.background="#00ff00"</script>""")
 
     def log_message(self, *args):
         pass
@@ -62,6 +65,22 @@ def check_frame(proc, host, pixels, url):
                     raise RuntimeError("no prewarmed renderer survived navigation")
                 print(f"JavaScript frame {width}x{height} in {time.monotonic() - start:.3f}s")
                 break
+        # Artideck draws its own pointer over the canvas, leaving native
+        # controls visible. Cursor messages do not own the frame buffer.
+        for x, hidden in [(100, True), (400, False)]:
+            host.sendall((json.dumps(["mouse", x, 100, 0, 0, 0, 0]) + "\n").encode())
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                host.settimeout(max(0.01, deadline - time.monotonic()))
+                message = json.loads(frames.readline())
+                if message[0] == "cursorHidden":
+                    if message[1] is not hidden:
+                        raise RuntimeError(f"unexpected cursor state at x={x}: {message}")
+                    break
+                host.sendall(b'["frame"]\n')
+            else:
+                raise TimeoutError(f"no cursor update at x={x}")
+        print("Canvas hides the native cursor and restores it on exit")
 
 
 def verify(bundle):
