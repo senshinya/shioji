@@ -5,6 +5,29 @@
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-22
+
+[源码](https://github.com/senshinya/shioji/tree/v0.34.0) · [与上一正式版 v0.33.0 比较](https://github.com/senshinya/shioji/compare/v0.33.0...v0.34.0)
+
+### Added
+
+- Mac、iPhone、iPad 和 Android 的会话回复支持原生 Intelligent UI。图表、表格和控件可随回复逐步显示。你可以在回复中筛选数据、调整参数、查看计算结果，也可以把选中的内容带入追问。
+- Codex、Claude Code 和 Antigravity 可按运行时能力接收交互界面编写指引，通过 MCP 查阅语法和示例。界面渲染失败时，支持反馈的客户端可将错误类别交给 Agent，供下一轮修正。
+- 支持查询提供用量信息的插件账号额度。在插件详情和侧栏可查看套餐、用量和重置时间。
+
+### Changed
+
+- Magpie 模型菜单根据插件声明展示可用的推理档位。专注模式将 Codex 无需响应的异步提醒归入过程记录，移动端回复显示更连贯。
+
+### Fixed
+
+- 修复多 Agent 任务结束后状态更新不及时、停止子任务和处理隔离工作树时的校验问题。
+- 修复侧栏标题重新生成后仍显示加载状态，以及移动端恢复会话时底部间距变化的问题。
+
+### 安装与更新
+
+Mac 和 Android 可在应用内检查更新，或下载 Apple Silicon DMG 和 Android 11 及以上版本的 arm64-v8a APK。iPhone 和 iPad 使用 TestFlight 内部构建 122。本版提供 Linux x86_64 和 ARM64 执行服务。请同时更新客户端和工作区所属设备的执行服务，以使用交互界面指引、同轮数据读取和渲染反馈。协议升级至 2.84，数据库沿用 schema 19。
+
 ## [0.33.0] - 2026-12-22
 
 [源码](https://github.com/senshinya/shioji/tree/v0.33.0) · [与上一正式版 v0.32.0 比较](https://github.com/senshinya/shioji/compare/v0.32.0...v0.33.0)
@@ -1990,7 +2013,8 @@ GitHub Release 提供适用于 Apple Silicon 的 macOS 安装包。已安装支�
 - 新增独立执行 worker 和 Tailnet 网络服务；退出 App 不停止设备端执行或网络连接，运行中状态不明时保留人工核对入口。
 - 提供 Developer ID 签名、经 Apple 公证并附带公证票据的 DMG，以及 SHA-256 校验文件。
 
-[Unreleased]: https://github.com/senshinya/shioji/compare/v0.29.3...HEAD
+[Unreleased]: https://github.com/senshinya/shioji/compare/v0.34.0...HEAD
+[0.34.0]: https://github.com/senshinya/shioji/compare/v0.33.0...v0.34.0
 [0.29.3]: https://github.com/senshinya/shioji/compare/v0.29.2...v0.29.3
 [0.29.2]: https://github.com/senshinya/shioji/compare/v0.29.1...v0.29.2
 [0.29.1]: https://github.com/senshinya/shioji/compare/v0.29.0...v0.29.1
