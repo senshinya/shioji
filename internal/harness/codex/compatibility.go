@@ -52,6 +52,7 @@ type protocolSchema struct {
 // not silently fall back to the source's defaults.
 var requestContracts = map[string][]string{
 	"experimentalFeature/list": {"cursor", "limit", "threadId"},
+	"thread/sample":            {"threadId", "expectedTurnId", "turnTrigger", "effort", "prompt"},
 	"thread/goal/get":          {"threadId"},
 	"thread/goal/set":          {"threadId", "objective", "status", "origin"},
 	"thread/goal/clear":        {"threadId", "origin"},

@@ -1351,6 +1351,7 @@ func hashMobileComposerDevice(h hash.Hash64, dev *mobileApp) {
 	mWriteStr(h, m.Drafts[key])
 	mWriteInt(h, len(m.Attachments[key]))
 	mWriteInt(h, len(m.DraftSkills[key]))
+	mWriteBool(h, m.Preferences.DisablePromptSuggestions)
 	mWriteStr(h, m.PromptSuggestions[m.SessionID])
 	cfg := m.Config()
 	mWriteStr(h, cfg.Model)

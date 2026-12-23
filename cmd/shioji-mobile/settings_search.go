@@ -32,6 +32,7 @@ var mobileSettings = []mobileSetting{
 	{settingsAppearance, "history-rounds", "每次加载轮次"},
 	{settingsAppearance, "process-mode", "会话显示方式"},
 	{settingsAppearance, "tools", "自动展开最新工具调用"},
+	{settingsAppearance, "prompt-suggestions", "输入预测"},
 	{settingsAppearance, "send", "发送或加入队列"},
 	{settingsAppearance, "newline", "换行"},
 	{settingsAppearance, "steer", "立即介入当前轮"},

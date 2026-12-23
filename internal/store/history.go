@@ -160,7 +160,7 @@ func (s *Store) PrepareHistory(in domain.HistoryChange) (domain.HistoryOperation
 	target.ExecutionGuard = ""
 	op := domain.HistoryOperation{KeepOrder: keepOrder, ID: in.OperationID, Input: in, Source: source, Session: target, TurnID: turn, State: "prepared"}
 	if in.Restart {
-		op.Submission = domain.Submission{OperationID: in.OperationID, WorkspaceID: source.WorkspaceID, SessionID: source.ID, Text: in.Text, Config: in.Config, Attachments: selected.Attachments, Skills: selected.Skills}
+		op.Submission = domain.Submission{RequestPromptSuggestion: in.RequestPromptSuggestion, OperationID: in.OperationID, WorkspaceID: source.WorkspaceID, SessionID: source.ID, Text: in.Text, Config: in.Config, Attachments: selected.Attachments, Skills: selected.Skills}
 		if in.References != nil {
 			op.Submission.Attachments = in.References.Attachments
 			op.Submission.Skills = in.References.Skills

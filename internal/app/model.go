@@ -308,7 +308,7 @@ func (m *Model) beginSubmission(method string, independentText *string) (domain.
 	if !found {
 		return domain.Submission{}, errors.New("select a workspace")
 	}
-	in := domain.Submission{HarnessID: m.HarnessID(), OperationID: domain.NewID(), WorkspaceID: workspace, SessionID: m.SessionID, Config: m.Config()}
+	in := domain.Submission{RequestPromptSuggestion: !m.Preferences.DisablePromptSuggestions, HarnessID: m.HarnessID(), OperationID: domain.NewID(), WorkspaceID: workspace, SessionID: m.SessionID, Config: m.Config()}
 	if independentText != nil {
 		in.Text = *independentText
 	} else {
@@ -530,7 +530,16 @@ func (m *Model) ApplySnapshot(snapshot domain.Snapshot, requestedAt ...time.Time
 	m.reconcileCompletedReplies(snapshot, sampledAt)
 	m.pruneArchiveSnapshot(snapshot)
 	generationChanged := m.Snapshot.Generation != "" && m.Snapshot.Generation != snapshot.Generation
+	for _, s := range snapshot.Sessions {
+		if m.PromptSuggestions[s.ID] != "" {
+			prev, _ := m.sessionByID(s.ID)
+			if prev.Completion == nil || !s.CanSuggest(prev.Completion.TurnID) {
+				delete(m.PromptSuggestions, s.ID)
+			}
+		}
+	}
 	if generationChanged {
+		clear(m.PromptSuggestions)
 		present := make(map[string]bool, len(snapshot.Sessions))
 		for _, s := range snapshot.Sessions {
 			present[s.ID] = true
@@ -745,7 +754,16 @@ func (m *Model) applyEventMode(e domain.Event, live, coalesced bool) error {
 			m.noteSessionConfigUpdate(prev, found, *e.Session, live)
 		}
 	}
+	if e.Type == "history.reset" || e.Type == "runtime.lost" ||
+		e.Turn != nil && e.Turn.Status != domain.ExecutionCompleted ||
+		e.Session != nil && (e.Session.Archived || e.Session.ContextChanged || e.Session.Status.Active()) {
+		delete(m.PromptSuggestions, e.SessionID)
+	}
 	if e.Type == "prompt.suggestion" && live && e.SessionID != "" {
+		session, _ := m.sessionByID(e.SessionID)
+		if m.Preferences.DisablePromptSuggestions || !session.CanSuggest(e.SuggestionTurnID) {
+			return nil
+		}
 		if m.PromptSuggestions == nil {
 			m.PromptSuggestions = map[string]string{}
 		}

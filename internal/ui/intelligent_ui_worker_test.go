@@ -268,7 +268,20 @@ func runInteractiveTurn(t *testing.T, tc turnCase) {
 		return m.Details[m.SessionID].Session.Status == domain.ExecutionCompleted && (tc.name != "comparison" || u.HasText("调整后 140 ms"))
 	})
 	tick(38)
-	if tc.name != "comparison" {
+	if tc.name == "comparison" {
+		until("预测到达", func() bool {
+			_, visible := u.Find("按 Tab 采纳建议")
+			return visible && m.PromptSuggestions[m.SessionID] == "再跑一次测试"
+		})
+		tick(72)
+		click("消息输入")
+		u.Key(0, n.KeyTab)
+		mark("Tab 采纳")
+		tick(48)
+		if m.Drafts[m.DraftKey()] != "再跑一次测试" || m.HasPendingInput() || len(provider.SuggestionInputs()) != 1 {
+			t.Fatal("prediction should only populate the draft once")
+		}
+	} else {
 		runTurnActions(t, tc, v, u, click, see, slider, tick, mark)
 	}
 	tick(30)

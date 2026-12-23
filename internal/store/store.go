@@ -1255,10 +1255,20 @@ func (s *Store) applyWithDelegation(sid string, e domain.Event, settled *domain.
 			return e, err
 		}
 	case "prompt.suggestion":
-		e.PromptSuggestion = strings.TrimSpace(domain.ClipDisplayText(e.PromptSuggestion, 512))
-		if e.PromptSuggestion == "" {
-			return e, nil
+		// Suggestions are advisory. Never change the revision used for edits,
+		// forks and retries. An empty update explicitly withdraws a suggestion.
+		if !session.CanSuggest(e.SuggestionTurnID) {
+			if e.SuggestionUsage == nil {
+				return domain.Event{}, nil
+			}
+			e.PromptSuggestion = ""
 		}
+		e.PromptSuggestion = strings.TrimSpace(domain.ClipDisplayText(e.PromptSuggestion, 512))
+		e, err = journal(tx, e)
+		if err != nil {
+			return e, err
+		}
+		return e, s.commit(tx)
 	case "turn":
 		if e.Turn == nil {
 			return e, errors.New("missing turn")

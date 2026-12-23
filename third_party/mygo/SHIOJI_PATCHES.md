@@ -210,6 +210,9 @@ not expose the following appearance settings required by the frozen design:
 - `ui/richtext/input.go`: editable fields consume plain/Shift Space keydown
   before ancestor page scrolling; the separate text event inserts the space
   exactly once. Covered by Shioji's history editor regression test.
+- `ui/richtext.Document.RepaintPlaceholder` invalidates the cached paragraph
+  that paints an empty editor. Delayed prompt suggestions update without focus
+  or a caret blink. Covered by Shioji's `TestLivePromptSuggestionKeyboard`.
 - `ui/richtext.EditorOptions`: plain composer mode with pre-key/paste hooks,
   bounded content height and fixed line advance. Native attributed attachments
   retain selection, IME, wrapping and undo metadata; optional descent aligns

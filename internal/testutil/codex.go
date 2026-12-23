@@ -14,18 +14,19 @@ import (
 )
 
 type Provider struct {
-	Home        string
-	Release     chan struct{}
-	Started     chan struct{}
-	server      *httptest.Server
-	mu          sync.Mutex
-	counts      map[string]int
-	inputs      []string
-	titleInputs []string
-	execCommand string
-	execTTY     bool
-	stream      <-chan string
-	streamTitle string
+	Home             string
+	Release          chan struct{}
+	Started          chan struct{}
+	server           *httptest.Server
+	mu               sync.Mutex
+	counts           map[string]int
+	inputs           []string
+	titleInputs      []string
+	suggestionInputs []string
+	execCommand      string
+	execTTY          bool
+	stream           <-chan string
+	streamTitle      string
 }
 
 func NewProvider(t *testing.T) *Provider {
@@ -72,12 +73,17 @@ func (p *Provider) serve(w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(string(encoded), "SHIOJI_QUESTION") {
 		kind = "question"
 	}
-	if titleRequest {
+	suggestionRequest := strings.Contains(string(encoded), "This is an application-generated prediction")
+	if suggestionRequest {
+		kind = "suggestion"
+	} else if titleRequest {
 		kind = "title"
 	}
 	p.mu.Lock()
 	recorded, _ := json.Marshal(body)
-	if titleRequest {
+	if suggestionRequest {
+		p.suggestionInputs = append(p.suggestionInputs, string(recorded))
+	} else if titleRequest {
 		p.titleInputs = append(p.titleInputs, string(recorded))
 	} else {
 		p.inputs = append(p.inputs, string(recorded))
@@ -102,7 +108,9 @@ func (p *Provider) serve(w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(string(encoded), "SHIOJI_INTERACTIVE_FIXTURE") {
 		item["content"] = []any{map[string]string{"type": "output_text", "text": "Summary\n\n```shioji-ui v1\nroot = Column([view])\nview = Table(data, [\"id\",\"cost\"], \"id\")\ndata = Snapshot(\"build\", [\"id\",\"cost\"])\n```"}}
 	}
-	if stream != nil && !titleRequest {
+	if suggestionRequest {
+		item["content"] = []any{map[string]string{"type": "output_text", "text": "再跑一次测试"}}
+	} else if stream != nil && !titleRequest {
 		streamMessage(w, r, item, stream)
 		return
 	}
@@ -147,6 +155,13 @@ func (p *Provider) Inputs() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]string(nil), p.inputs...)
+}
+
+// SuggestionInputs records auxiliary samples separately from user turns.
+func (p *Provider) SuggestionInputs() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.suggestionInputs...)
 }
 
 // TitleInputs keeps auxiliary requests separate from conversation delivery,

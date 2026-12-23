@@ -76,6 +76,7 @@ async function run() {
       prompt: prompts,
       options: {
         pathToClaudeCodeExecutable: start.binary,
+        promptSuggestions: !start.title,
         ...(start.title
           ? { persistSession: false, maxTurns: 1 }
           : resume ? { resume: thread } : { sessionId: thread }),
@@ -517,6 +518,17 @@ async function run() {
             break;
           }
           const config = message.configuration ?? active.config;
+          // Keep using the same SDK query across turns. Reset the temporary
+          // override to the user's own setting when predictions are re-enabled.
+          const suppress = Boolean(message.disable_suggestions);
+          if (suppress !== Boolean(active.suppressSuggestions) && !start.title) {
+            try {
+              await active.session.applyFlagSettings({ promptSuggestionEnabled: suppress ? false : null });
+              active.suppressSuggestions = suppress;
+            } catch {
+              // Older SDKs may not support live flag changes. The adapter also gates delivery.
+            }
+          }
           const requestedModel = config.model || start.model;
           if (requestedModel && requestedModel !== active.liveModel) {
             try {

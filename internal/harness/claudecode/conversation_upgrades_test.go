@@ -25,8 +25,10 @@ func TestClaudeSystemNoticesRetryAndPromptSuggestion(t *testing.T) {
 		`{"type":"system","subtype":"api_retry","attempt":2,"max_retries":5,"retry_delay_ms":4000,"reason":"529 overloaded"}`,
 		`{"type":"system","subtype":"hook_started","hook_name":"format","summary":"Formatting Go files"}`,
 		`{"type":"system","subtype":"hook_response","hook_name":"format","status":"completed","summary":"Formatted 3 files"}`,
-		`{"type":"prompt_suggestion","suggestion":"Run go test ./... to verify"}`,
 		`{"type":"result","subtype":"success","total_cost_usd":0.0425,"model":"claude-sonnet-4-5","usage":{"input_tokens":1200,"output_tokens":300,"cache_read_input_tokens":500,"cache_creation_input_tokens":200}}`,
+		`{"type":"prompt_suggestion","session_id":"other","suggestion":"wrong thread"}`,
+		`{"type":"prompt_suggestion","session_id":"thread-1","suggestion":"Run go test ./... to verify"}`,
+		`{"type":"prompt_suggestion","session_id":"thread-1","suggestion":"duplicate"}`,
 	)
 
 	var (
@@ -48,6 +50,9 @@ func TestClaudeSystemNoticesRetryAndPromptSuggestion(t *testing.T) {
 			gotRetry = ev.Turn.Retry
 		}
 		if ev.Type == "prompt.suggestion" {
+			if gotFinalTurn == nil || ev.SuggestionTurnID != gotFinalTurn.ID || gotSuggestion != "" {
+				t.Fatal("prediction was unbound, early or duplicated")
+			}
 			gotSuggestion = ev.PromptSuggestion
 		}
 		if ev.Turn != nil && ev.Turn.Status == domain.ExecutionCompleted {

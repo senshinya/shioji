@@ -9,9 +9,18 @@ import (
 // checkmark draws the check of a task done.
 var checkmark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
 
-// draw paints paragraph id in r, its row's box: what its style shows
-// behind it, the selection, its text and attachments, its list's marker,
-// the composition and the caret.
+// RepaintPlaceholder refreshes a dynamic placeholder on the UI thread.
+// The paragraph row owns its own paint cache, independent of the editor.
+func (d *Document) RepaintPlaceholder() {
+	ed := d.shown
+	if ed == nil || ed.text.Len() != 0 {
+		return
+	}
+	if row := ed.rows[seqAt(ed.text.seq(), 0).id]; row != nil && row.el.Valid() {
+		row.el.Repaint()
+	}
+}
+
 func (ed *editor) placeholder() string {
 	if ed.opts.PlaceholderFunc != nil {
 		return ed.opts.PlaceholderFunc()
@@ -19,6 +28,9 @@ func (ed *editor) placeholder() string {
 	return ed.opts.Placeholder
 }
 
+// draw paints paragraph id in r, its row's box: what its style shows
+// behind it, the selection, its text and attachments, its list's marker,
+// the composition and the caret.
 func (ed *editor) draw(id uint64, p *ui.Painter, r ui.Rect) {
 	i, ok := ed.index(id)
 	if !ok {

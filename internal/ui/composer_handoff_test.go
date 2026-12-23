@@ -199,3 +199,80 @@ func TestFileDropAndPasteAfterHomeSend(t *testing.T) {
 		t.Fatalf("session has %d attachments after drop and paste", got)
 	}
 }
+
+func TestLivePromptSuggestionKeyboard(t *testing.T) {
+	for _, key := range []n.Key{n.KeyEscape, n.KeyTab} {
+		v, ui, job := sendFixture(t, true)
+		id := acceptSend(t, v, job, true)
+		ui.Advance(time.Second)
+		m := v.Model
+		session := m.Details[id].Session
+		session.Status = domain.ExecutionCompleted
+		ui.SetWindowActive(false)
+		session.Completion = &domain.ReplyCompletion{TurnID: "turn"}
+		session.Revision++
+		for _, e := range []domain.Event{
+			{Type: "item.upsert", Item: &domain.Item{ID: "reply", TurnID: "turn", Kind: "assistant", Text: "A tree rotation changes which node is the parent while preserving the in-order sequence.", Final: true}},
+			{Type: "turn", Session: &session, Turn: &domain.Turn{ID: "turn", Status: domain.ExecutionCompleted}},
+			{Type: "prompt.suggestion", SuggestionTurnID: "turn", PromptSuggestion: "再举个例子说明一下"},
+		} {
+			if e.Type == "prompt.suggestion" {
+				v.Sync()
+				ui.Advance(time.Second)
+			}
+			e.SessionID = id
+			e.Sequence = m.Sequence + 1
+			if err := m.ApplyEvent(e); err != nil {
+				t.Fatal(err)
+			}
+		}
+		v.Sync()
+		ui.Advance(time.Second)
+		saveNativeSkillImage(t, ui, "prompt-composer.png")
+		// Inspect the end of the prediction, past the shorter default
+		// placeholder and away from the caret and the Tab badge.
+		line := v.inputBounds
+		line.X += 66
+		line.W = 12
+		line.H = 22
+		if _, _, ok := testInkHorizontalMargins(ui.Image(), line, 1); !ok {
+			t.Fatalf("prediction has no visible ink after send: %+v", line)
+		}
+		if m.PromptSuggestions[id] == "" {
+			t.Fatal("live event missing")
+		}
+		ui.SetWindowActive(true)
+		if err := ui.Click("消息输入"); err != nil {
+			t.Fatal(err)
+		}
+		ui.Key(0, key)
+		ui.Advance(time.Second)
+		want := ""
+		if key == n.KeyTab {
+			want = "再举个例子说明一下"
+			saveNativeSkillImage(t, ui, "prompt-accepted.png")
+		}
+		if m.PromptSuggestions[id] != "" || m.Drafts[m.DraftKey()] != want || m.HasPendingInput() {
+			t.Fatalf("key %v left suggestion %q draft %q", key, m.PromptSuggestions[id], m.Drafts[m.DraftKey()])
+		}
+	}
+}
+
+func TestPromptSuggestionSetting(t *testing.T) {
+	m := layoutModel()
+	m.PromptSuggestions = map[string]string{"s": "继续"}
+	s := NewSettings(New(m, nil, ""))
+	s.selectPage("conversation")
+	ui := n.NewTester(s.View, 968, 756)
+	ui.Advance(time.Second)
+	if m.Preferences.DisablePromptSuggestions {
+		t.Fatal("must default on")
+	}
+	saveNativeSkillImage(t, ui, "prompt-preferences.png")
+	if err := ui.Click("输入预测开关"); err != nil {
+		t.Fatal(err)
+	}
+	if !m.Preferences.DisablePromptSuggestions || len(m.PromptSuggestions) != 0 {
+		t.Fatal("opt out did not clear suggestions")
+	}
+}

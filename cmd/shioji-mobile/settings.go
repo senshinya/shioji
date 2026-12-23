@@ -245,6 +245,12 @@ func (a *mobileApp) drawInputSettingsBody(host *mygo.Window, target *string, sho
 		_ = a.savePreferences()
 		a.refresh()
 	}).Key("tools"))
+	mobileGroupHeading("消息输入")
+	suggest := ui.NewSignal(!prefs.DisablePromptSuggestions)
+	revealSetting(target, "prompt-suggestions", mobileToggle("输入预测", suggest, func() {
+		prefs.DisablePromptSuggestions = !suggest.Peek()
+		commit()
+	}).Key("prompt-suggestions"))
 	mobileGroupHeading("硬件键盘")
 	bindings := prefs.MobileShortcuts()
 	for _, item := range []struct{ id, title, binding string }{

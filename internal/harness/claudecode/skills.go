@@ -497,11 +497,12 @@ func (r *runtime) ChangeSkill(ctx context.Context, launch domain.LaunchContext, 
 }
 
 type preparedInput struct {
-	Blocks  []map[string]any
-	Plugins []map[string]string
-	Command string
-	Goal    *domain.GoalProgress
-	GoalKey string
+	noSuggestions bool
+	Blocks        []map[string]any
+	Plugins       []map[string]string
+	Command       string
+	Goal          *domain.GoalProgress
+	GoalKey       string
 }
 
 func addSkillCommand(message map[string]any, input preparedInput) {

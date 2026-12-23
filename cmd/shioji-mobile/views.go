@@ -3787,7 +3787,8 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 					m := a.model
 					curSession := currentSession()
 					var suggestion string
-					if !curSession.Status.Active() && active.Get().VisibleText(m, key) == "" && m.PromptSuggestions != nil &&
+					if !m.Preferences.DisablePromptSuggestions && !curSession.Status.Active() && !m.HasPendingInputForSession(sid) &&
+						!active.Get().Doc.Composing() && active.Get().VisibleText(m, key) == "" && len(m.Attachments[key]) == 0 && len(m.DraftSkills[key]) == 0 &&
 						m.HistoryEdits[sid].ItemID == "" && a.activeHistoryVisual(sid) == nil {
 						suggestion = strings.TrimSpace(m.PromptSuggestions[sid])
 					}
@@ -3809,12 +3810,12 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 							return
 						}
 						mobileButton("填入建议："+text, func() {
-							if !editor.current(a, parent) {
+							if !editor.current(a, parent) || !suggestVisible() || a.model.PromptSuggestions[sid] != text || editor.Doc.Text().Len() != 0 {
 								return
 							}
-							prevLen := editor.Doc.Text().Len()
+							delete(a.model.PromptSuggestions, sid)
 							editor.Doc.Edit(func(edit *richtext.Edit) {
-								edit.ReplaceString(0, prevLen, text, richtext.Attributes{})
+								edit.ReplaceString(0, 0, text, richtext.Attributes{})
 								caret := utf8.RuneCountInString(text)
 								edit.Select(caret, caret)
 							})

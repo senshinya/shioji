@@ -69,6 +69,7 @@ type Runtime struct {
 	hookConfigKnown       bool
 	pending               map[string]chan wire.Message
 	pendingActivity       map[string]nativeCallActivity
+	suggestion            *suggestionSource
 	done                  chan struct{}
 	normalizer            *Normalizer
 	onEvent               func(domain.Event) error
@@ -537,6 +538,12 @@ func (r *Runtime) settleTurnActivity(m wire.Message) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if src := r.suggestion; src != nil && src.thread == p.ThreadID {
+		r.suggestion = nil
+		if p.Turn.Status == "completed" {
+			go r.sampleSuggestion(src, p.Turn.ID)
+		}
+	}
 	for id, activity := range r.pendingActivity {
 		turn := activity.TurnID
 		if turn == "" {
@@ -899,7 +906,7 @@ func (r *Runtime) bindThread(thread, session string, fresh bool, name *string) e
 	return r.emit([]domain.Event{{SessionID: session, Type: "session.title", Text: boundedTo(strings.TrimSpace(*name), 4<<10)}})
 }
 func (r *Runtime) Submit(ctx context.Context, s domain.Session, operationID, text string, attachments ...AttachmentInput) (string, error) {
-	return r.submit(ctx, s, operationID, "", "", "", text, attachments, nil, nil)
+	return r.submit(ctx, s, operationID, "", "", "", text, attachments, nil, false, nil)
 }
 
 // Pass the full set on each turn. Omitting additionalContext would retain
@@ -927,7 +934,7 @@ func (r *Runtime) turnTrigger(origin domain.InputOrigin) string {
 		return ""
 	}
 }
-func (r *Runtime) submit(ctx context.Context, s domain.Session, operationID string, origin domain.InputOrigin, issue domain.PresentationIssue, handoffText, text string, attachments []AttachmentInput, skills []domain.SkillReference, beforeWrite func() error) (string, error) {
+func (r *Runtime) submit(ctx context.Context, s domain.Session, operationID string, origin domain.InputOrigin, issue domain.PresentationIssue, handoffText, text string, attachments []AttachmentInput, skills []domain.SkillReference, suggest bool, beforeWrite func() error) (string, error) {
 	if err := r.Validate(s.Config); err != nil {
 		return "", err
 	}
@@ -985,11 +992,24 @@ func (r *Runtime) submit(ctx context.Context, s domain.Session, operationID stri
 	if r.orchServer != nil && r.protocol.additionalContext {
 		params.AdditionalContext = uiContext(issue)
 	}
+	// The read loop can observe completion before this goroutine resumes
+	// from turn/start. Join both identities without blocking the reader.
+	var source *suggestionSource
+	if suggest && r.supports("thread/sample") {
+		source = &suggestionSource{session: s.ID, thread: s.ThreadID, started: make(chan string, 1)}
+		defer close(source.started)
+	}
+	r.mu.Lock()
+	r.suggestion = source
+	r.mu.Unlock()
 	if err := r.call(ctx, "turn/start", params, &out, beforeWrite); err != nil {
 		return "", err
 	}
 	if out.Turn.ID == "" {
 		return "", &CallError{Uncertain: true, Message: "turn response omitted its source identity"}
+	}
+	if source != nil {
+		source.started <- out.Turn.ID
 	}
 	return out.Turn.ID, nil
 }

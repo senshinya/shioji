@@ -238,10 +238,16 @@ func (a *mobileApp) syncPreferences() {
 	root.preferences = prefs
 	if root.model != nil {
 		root.model.Preferences = prefs
+		if prefs.DisablePromptSuggestions {
+			clear(root.model.PromptSuggestions)
+		}
 	}
 	for _, dev := range root.poolDevices {
 		if dev != nil && dev.model != nil {
 			dev.model.Preferences = prefs
+			if prefs.DisablePromptSuggestions {
+				clear(dev.model.PromptSuggestions)
+			}
 		}
 	}
 }

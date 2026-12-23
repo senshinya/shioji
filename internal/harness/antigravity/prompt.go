@@ -32,6 +32,8 @@ type textResource struct {
 }
 
 type logicalTurn struct {
+	noSuggestions  bool
+	suggestion     string
 	goal           *domain.GoalProgress
 	goalKey        string
 	turn           domain.Turn
@@ -138,8 +140,9 @@ func (r *runtime) SubmitDeferred(ctx context.Context, session domain.Session, id
 	}
 	now := time.Now().UTC()
 	turn := &logicalTurn{
-		turn: domain.Turn{ID: "agy:" + domain.NewID(), StartedAt: &now, Status: domain.ExecutionRunning},
-		goal: goal, goalKey: goalKey,
+		noSuggestions: !input.AllowsPromptSuggestion(session),
+		turn:          domain.Turn{ID: "agy:" + domain.NewID(), StartedAt: &now, Status: domain.ExecutionRunning},
+		goal:          goal, goalKey: goalKey,
 		primary: make(chan error, 1), tools: make(map[string]domain.Item),
 	}
 	sendGuide := goal == nil && r.orchServer != nil && r.native.AgentCapabilities.PromptCapabilities.EmbeddedContext
@@ -501,7 +504,14 @@ func (r *runtime) finishIfSettled(t *logicalTurn) error {
 	r.rememberTools(t)
 	r.active = nil
 	r.settledTurn = terminal.ID
-	return r.emit(domain.Event{Type: "turn", Turn: &terminal, GoalProgress: t.goal})
+	r.canSuggest = !t.noSuggestions && !t.interrupted && terminal.Status == domain.ExecutionCompleted && terminal.Presentation == ""
+	if err := r.emit(domain.Event{Type: "turn", Turn: &terminal, GoalProgress: t.goal}); err != nil {
+		return err
+	}
+	if r.canSuggest && t.suggestion != "" {
+		return r.emit(domain.Event{Type: "prompt.suggestion", SuggestionTurnID: terminal.ID, PromptSuggestion: t.suggestion})
+	}
+	return nil
 }
 
 const antigravityDeltaCoalesceWindow = 33 * time.Millisecond

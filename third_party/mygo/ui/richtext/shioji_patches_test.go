@@ -386,13 +386,16 @@ func TestWrapWidthUsesFullRowWidthWithoutCaretInset(t *testing.T) {
 func TestEditorBaseOnFocusChainAndPlaceholderFunc(t *testing.T) {
 	doc := NewDocument(NewText(""))
 	externalFocus := false
+	var painted string
 	placeholderSig := ui.NewSignal("first placeholder")
-	var el ui.Element
 	tt := ui.NewTester(func() {
-		el = EditorBase(doc, EditorOptions{
-			Label:           "chained-editor",
-			PlainText:       true,
-			PlaceholderFunc: placeholderSig.Peek,
+		EditorBase(doc, EditorOptions{
+			Label:     "chained-editor",
+			PlainText: true,
+			PlaceholderFunc: func() string {
+				painted = placeholderSig.Peek()
+				return painted
+			},
 		}).Style(style.Width(style.Fill), style.Height(style.Fill)).OnFocus(func(in bool) {
 			externalFocus = in
 		})
@@ -409,9 +412,9 @@ func TestEditorBaseOnFocusChainAndPlaceholderFunc(t *testing.T) {
 		t.Fatal("expected EditorBase internal focused state to remain true when caller chains OnFocus")
 	}
 	placeholderSig.Set("second placeholder")
-	el.Repaint()
+	doc.RepaintPlaceholder()
 	tt.Frame()
-	if got := doc.shown.placeholder(); got != "second placeholder" {
+	if got := painted; got != "second placeholder" {
 		t.Fatalf("expected PlaceholderFunc to return updated placeholder, got %q", got)
 	}
 }

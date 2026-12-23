@@ -33,6 +33,8 @@ type HistoryBoundary struct {
 }
 
 type TurnInput struct {
+	RequestPromptSuggestion bool
+
 	PresentationIssue domain.PresentationIssue
 	Origin            domain.InputOrigin
 	ForkContext       *domain.ForkContext
@@ -43,6 +45,12 @@ type TurnInput struct {
 	Attachments       []AttachmentInput
 	Skills            []domain.SkillReference
 	QuestionReply     *domain.QuestionReply
+}
+
+// Only a human's normal conversational turn should predict a follow-up.
+func (in TurnInput) AllowsPromptSuggestion(s domain.Session) bool {
+	return in.RequestPromptSuggestion && in.Origin == "" && in.Goal == nil &&
+		in.QuestionReply == nil && !s.Config.Plan && !s.Lineage.IsDelegated()
 }
 
 // InputHandoffRuntime can defer the worker's durable claim until the input

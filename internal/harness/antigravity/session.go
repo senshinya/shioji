@@ -153,6 +153,7 @@ type runtime struct {
 	active         *logicalTurn
 	children       childMonitor
 	settledTurn    string
+	canSuggest     bool
 	lateTools      map[string]lateTool
 	lateToolIDs    []string
 	nativeTitle    string
@@ -235,6 +236,9 @@ func (a Adapter) Start(ctx context.Context, options harness.StartOptions) (harne
 		ProtocolVersion    int               `json:"protocolVersion"`
 		ClientInfo         map[string]string `json:"clientInfo"`
 		ClientCapabilities struct {
+			Session struct {
+				PromptSuggestions struct{} `json:"promptSuggestions"`
+			} `json:"session"`
 			Elicitation struct {
 				Form struct{} `json:"form"`
 			} `json:"elicitation"`

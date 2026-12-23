@@ -1739,6 +1739,7 @@ func (v *View) hashComposer() uint64 {
 			writeStr(h, att.Error)
 		}
 		writeInt(h, len(m.DraftSkills[key]))
+		writeBool(h, m.Preferences.DisablePromptSuggestions)
 		writeStr(h, m.PromptSuggestions[m.SessionID])
 		cfg := m.Config()
 		writeStr(h, cfg.Model)

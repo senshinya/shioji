@@ -102,6 +102,7 @@ var _ harness.LivePermissionRuntime = (*runtime)(nil)
 var _ harness.ConfigReloadRuntime = (*runtime)(nil)
 
 type activeTurn struct {
+	noSuggestions    bool
 	turn             domain.Turn
 	uuid             string
 	operation        string
@@ -135,6 +136,7 @@ type activeTurn struct {
 }
 
 type completedResult struct {
+	canSuggest       bool
 	nativeID, turnID string
 }
 
@@ -727,6 +729,7 @@ func (r *runtime) SubmitDeferred(ctx context.Context, s domain.Session, operatio
 	if note := localmcp.UIFeedback(in.PresentationIssue); note != "" && r.interactiveGuide.Load() && input.Command == "" {
 		input.Blocks = append(input.Blocks, map[string]any{"type": "text", "text": note})
 	}
+	input.noSuggestions = !in.AllowsPromptSuggestion(s)
 	return r.beginPrompt(ctx, operation, input, "", s.Config)
 }
 
@@ -766,11 +769,13 @@ func (r *runtime) beginPrompt(ctx context.Context, operation string, input prepa
 	inputID := nativeInputID(r.session.ThreadID, operation)
 	t := &activeTurn{turn: domain.Turn{ID: inputID, Status: domain.ExecutionRunning, StartedAt: &now, Presentation: presentation},
 		uuid: inputID, operation: operation, plan: config.Plan, permission: permission, receipt: make(chan error, 1), items: map[string]domain.Item{}, tools: map[string]string{}}
+	t.noSuggestions = input.noSuggestions || presentation != "" || config.Plan
 	t.goal, t.goalKey = input.Goal, input.GoalKey
 	if t.goal != nil && strings.HasPrefix(operation, domain.GoalContinuationPrefix) {
 		t.turn.Presentation = domain.GoalContinuationPresentation
 	}
 	event := map[string]any{"type": "prompt", "thread": r.session.ThreadID, "uuid": t.uuid, "content": input.Blocks, "configuration": claudeTurnConfig(config)}
+	event["disable_suggestions"] = t.noSuggestions
 	addSkillCommand(event, input)
 	if revision != "" {
 		event["mcp"], event["mcp_revision"] = tools, revision
@@ -1246,6 +1251,17 @@ func (r *runtime) processFrame(in frame) error {
 	if !r.title && in.SessionID != "" && in.SessionID != r.session.ThreadID {
 		return nil
 	}
+	// The SDK delivers at most one suggestion *after* result. Never attach
+	// a late message to a new turn, a child query or replayed history.
+	if in.Type == "prompt_suggestion" {
+		if t == nil && r.lastResult.canSuggest && !in.IsReplay && in.ParentToolUseID == "" && in.AgentID == "" {
+			r.lastResult.canSuggest = false
+			if suggestion := strings.TrimSpace(r.redact(in.PromptSuggestion)); suggestion != "" {
+				return r.emit(domain.Event{Type: "prompt.suggestion", SuggestionTurnID: r.lastResult.turnID, PromptSuggestion: boundedText(suggestion, 512)})
+			}
+		}
+		return nil
+	}
 	if in.Type == "system" && in.Subtype == "session_writes_lost" {
 		return r.writesLost(in)
 	}
@@ -1457,10 +1473,6 @@ func (r *runtime) processFrame(in frame) error {
 			turnSnapshot := t.turn
 			return r.emit(domain.Event{Type: "turn", Turn: &turnSnapshot})
 		}
-	case "prompt_suggestion":
-		if suggestion := strings.TrimSpace(r.redact(in.PromptSuggestion)); suggestion != "" {
-			return r.emit(domain.Event{Type: "prompt.suggestion", PromptSuggestion: boundedText(suggestion, 512)})
-		}
 	case "user":
 		if in.UUID == t.uuid && in.IsReplay {
 			r.confirm(t, nil)
@@ -1670,7 +1682,8 @@ func (r *runtime) processFrame(in frame) error {
 				return err
 			}
 		}
-		r.lastResult = completedResult{nativeID: in.UUID, turnID: t.turn.ID}
+		r.lastResult = completedResult{nativeID: in.UUID, turnID: t.turn.ID,
+			canSuggest: !r.title && !t.noSuggestions && !t.workContinuation && !t.plan && t.goal == nil && terminal.Status == domain.ExecutionCompleted}
 		r.recordReceipt(t.operation, terminal)
 		for _, operation := range t.acceptedSteer {
 			r.recordReceipt(operation, terminal)

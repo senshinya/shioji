@@ -1892,20 +1892,17 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 					style.Height(0),
 				).Children(func() {
 					const textInset = 15
-					inputKey := "input"
-					if editID != "" {
-						inputKey += ":edit:" + editID
-					}
 					currentSuggestion := func() string {
-						if home || editID != "" || waiting {
+						if home || m.SessionID == "" || m.ActiveQueueEdit(m.SessionID).ID != "" || m.Preferences.DisablePromptSuggestions || m.HasPendingInput() {
 							return ""
 						}
 						if m.Active() {
 							return ""
 						}
-						if binding != nil && strings.TrimSpace(binding.doc.Text().String()) != "" {
+						if binding != nil && (binding.doc.Composing() || binding.doc.Text().Len() != 0) {
 							return ""
 						}
+						key := curDraftKey()
 						if len(m.Attachments[key]) != 0 || len(m.DraftSkills[key]) != 0 {
 							return ""
 						}
@@ -1936,7 +1933,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 					options.ReadOnly = waiting || !home && n.Untrack(v.loadingBlocksComposer)
 					acceptSuggestion := func() bool {
 						sug := currentSuggestion()
-						if sug == "" || binding.doc.Composing() || strings.TrimSpace(binding.doc.Text().String()) != "" {
+						if sug == "" || binding == nil {
 							return false
 						}
 						prevLen := binding.doc.Text().Len()
@@ -1945,49 +1942,11 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 						})
 						end := binding.doc.Text().Len()
 						binding.doc.SetSelection(end, end)
+						key := curDraftKey()
 						m.Drafts[key] = sug
 						delete(m.PromptSuggestions, m.SessionID)
 						v.publishComposer(key, binding)
 						v.Sync()
-						return true
-					}
-					options.OnKey = func(keyCode n.Key, mods n.Modifiers) bool {
-						if keyCode == n.KeyV && mods == (n.Cmd|n.Shift) {
-							v.pastePlainOnce = true
-							return false
-						}
-						k := composerKey{Key: keyCode, Mods: mods, binding: binding}
-						v.publishComposer(key, binding)
-						if v.mentionKey(k) {
-							v.Sync()
-							return true
-						}
-						if keyCode == n.KeyTab && mods == 0 && acceptSuggestion() {
-							return true
-						}
-						if keyCode == n.KeyEscape && mods == 0 && editID != "" && v.pendingQueueCommand(m.SessionID) == nil && !binding.doc.Composing() {
-							v.cancelQueuedEdit()
-							v.Sync()
-							return true
-						}
-						if keyCode == n.KeyEscape && mods == 0 && !binding.doc.Composing() && v.findState().mode != findClosed {
-							v.closeConversationFind()
-							v.Sync()
-							return true
-						}
-						if keyCode != n.KeyEnter {
-							return false
-						}
-						bind := composerBinding(mods)
-						if bind == m.Preferences.Shortcuts.Newline {
-							return false
-						}
-						if bind == m.Preferences.Shortcuts.Send || bind == m.Preferences.Shortcuts.Steer {
-							if m.HasDraftContent(key) {
-								v.sendMessage(bind == m.Preferences.Shortcuts.Steer)
-								v.Sync()
-							}
-						}
 						return true
 					}
 					options.OnCommand = func(name string) bool {
@@ -2003,18 +1962,8 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 						}
 						return ok
 					}
-					if s := v.sent; s != nil && s.source.W > 0 && s.session == m.SessionID && !s.queued && !home && !n.Untrack(c.Preferences).ReduceMotion {
-						options.Theme.Muted = subtle(th).Alpha(s.progress())
-					}
 
 					var ed n.Element
-					options.OnChange = func() {
-						k := curDraftKey()
-						v.publishComposer(k, binding)
-						v.syncMention(composerInput{Element: ed, binding: binding}, binding.doc.Text().String())
-						v.bump(sig.composerRev, sig.mentionRev)
-					}
-
 					n.DynamicOn(func() string {
 						sig.activeSessionID.Get()
 						sig.composerRev.Get()
@@ -2054,6 +2003,11 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 							}
 							if keyCode == n.KeyEscape && mods == 0 && !activeBinding.doc.Composing() && v.findState().mode != findClosed {
 								v.closeConversationFind()
+								v.Sync()
+								return true
+							}
+							if keyCode == n.KeyEscape && mods == 0 && currentSuggestion() != "" {
+								delete(m.PromptSuggestions, m.SessionID)
 								v.Sync()
 								return true
 							}
@@ -2106,9 +2060,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 								v.transcriptRev(m.SessionID).Get()
 								return currentSuggestion()
 							}, func(_, _ string) {
-								if ed.Valid() {
-									ed.Repaint()
-								}
+								activeBinding.doc.RepaintPlaceholder()
 							})
 							n.Show(func() bool {
 								sig.composerRev.Get()

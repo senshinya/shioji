@@ -1990,7 +1990,7 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 				if in.Continue {
 					origin = domain.InputContinuation
 				}
-				input := harness.TurnInput{Origin: origin, Text: turnText, Attachments: inputs, Skills: turnSkills, QuestionReply: in.QuestionReply}
+				input := harness.TurnInput{RequestPromptSuggestion: in.RequestPromptSuggestion, Origin: origin, Text: turnText, Attachments: inputs, Skills: turnSkills, QuestionReply: in.QuestionReply}
 				if hasSwitch {
 					var handoff domain.ContextHandoff
 					handoff, err = s.store.ContextHandoff(session.ID, op.ID, fallbackFull, true)

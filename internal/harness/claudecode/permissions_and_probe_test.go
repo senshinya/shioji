@@ -311,7 +311,7 @@ if (!(options.settings.permissions?.deny ?? []).some((rule) => rule.startsWith("
 			body := `
 export function query({ options }) {
   return {
-    async initializationResult() {` + tc.assertJS + `},
+    async initializationResult() { if (options.promptSuggestions !== true) throw new Error("missing suggestions");` + tc.assertJS + `},
     async *[Symbol.asyncIterator]() { await new Promise(() => {}); },
     close() { process.stdin.destroy(); },
   };

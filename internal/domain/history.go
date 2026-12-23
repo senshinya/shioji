@@ -4,6 +4,8 @@ import "slices"
 
 // HistoryChange pins an explicit, device-owned conversation boundary.
 type HistoryChange struct {
+	RequestPromptSuggestion bool `json:"requestPromptSuggestion,omitempty"`
+
 	References  *HistoryReferences `json:"references,omitempty"`
 	OperationID string             `json:"operationId"`
 	SessionID   string             `json:"sessionId"`

@@ -22,6 +22,7 @@ type sessionUpdate struct {
 		Content           json.RawMessage
 		Used, Size        *int64
 		Title             *string
+		Suggestions       []struct{ Prompt []struct{ Type, Text string } }
 		AvailableCommands []struct{ Name string }
 		Entries           []struct{ Content, Status string }
 	} `json:"update"`
@@ -72,6 +73,30 @@ func (r *runtime) handle(msg packet) error {
 
 func (r *runtime) update(event sessionUpdate, raw json.RawMessage) error {
 	t, u := r.active, event.Update
+	if u.Kind == "prompt_suggestions_update" {
+		// Each update replaces all candidates. Never flatten attachments or
+		// resource references into a draft that accepts plain text only.
+		var text string
+		for _, choice := range u.Suggestions {
+			var line strings.Builder
+			for _, block := range choice.Prompt {
+				if block.Type != "text" {
+					line.Reset()
+					break
+				}
+				line.WriteString(block.Text)
+			}
+			if text = strings.TrimSpace(line.String()); text != "" {
+				break
+			}
+		}
+		if t != nil {
+			t.suggestion = text
+		} else if r.canSuggest && r.settledTurn != "" {
+			return r.emit(domain.Event{Type: "prompt.suggestion", SuggestionTurnID: r.settledTurn, PromptSuggestion: text})
+		}
+		return nil
+	}
 	if t != nil {
 		r.armProbe(t, u.Kind == "usage_update" && u.Used != nil)
 	}

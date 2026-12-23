@@ -1380,7 +1380,7 @@ func (a *mobileApp) submitHistoryEdit(parent *mygo.Window, s domain.Session, edi
 		}
 		req.completedUntil = time.Time{}
 		in = domain.HistoryChange{OperationID: domain.NewID(), SessionID: s.ID, Revision: s.Revision, ItemID: edit.ItemID,
-			Restart: true, Text: m.Drafts[key], Config: m.SessionConfig(s), References: refs}
+			Restart: true, RequestPromptSuggestion: !m.Preferences.DisablePromptSuggestions, Text: m.Drafts[key], Config: m.SessionConfig(s), References: refs}
 		input, prepare = in, a.stateWriter.FlushLatest
 	}
 	dispatch := func() {

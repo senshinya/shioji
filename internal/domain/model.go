@@ -145,6 +145,9 @@ type PresentationFeedback struct {
 }
 
 type Submission struct {
+	// Older clients and non-interactive callers must not trigger extra inference.
+	RequestPromptSuggestion bool `json:"requestPromptSuggestion,omitempty"`
+
 	PresentationFeedback *PresentationFeedback `json:"presentationFeedback,omitempty"`
 	Origin               InputOrigin           `json:"origin,omitempty"`
 	QuestionReply        *QuestionReply        `json:"questionReply,omitempty"`
@@ -446,7 +449,22 @@ type Plan struct {
 	Explanation string     `json:"explanation,omitempty"`
 	Steps       []PlanStep `json:"steps"`
 }
+// SuggestionUsage is separate from the billed turn and its context window.
+type SuggestionUsage struct {
+	InputTokens *int64 `json:"inputTokens,omitempty"`
+	CachedInputTokens *int64 `json:"cachedInputTokens,omitempty"`
+	OutputTokens *int64 `json:"outputTokens,omitempty"`
+}
+
+func (s Session) CanSuggest(turn string) bool {
+	c := s.Completion
+	return turn != "" && s.Status == ExecutionCompleted && !s.Archived && !s.ContextChanged &&
+		c != nil && c.HistoryRef == s.ThreadID && !c.Pending && !c.AutomaticContinuation && c.TurnID == turn
+}
+
 type Event struct {
+	SuggestionTurnID string `json:"suggestionTurnId,omitempty"`
+	SuggestionUsage *SuggestionUsage `json:"suggestionUsage,omitempty"`
 	// TurnEnded marks a live terminal transition, never a replayed journal entry.
 	TurnEnded bool `json:"-"`
 	// AutomaticallyApproved is worker input for a resolved approval's transcript row.

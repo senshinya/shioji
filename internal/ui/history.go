@@ -100,7 +100,7 @@ func (v *View) restartHistory() {
 		m.Error = err.Error()
 		return
 	}
-	in := domain.HistoryChange{References: refs, OperationID: domain.NewID(), SessionID: sid, Revision: source.Revision, ItemID: edit.ItemID, Restart: true, Text: text, Config: m.Config()}
+	in := domain.HistoryChange{RequestPromptSuggestion: !m.Preferences.DisablePromptSuggestions, References: refs, OperationID: domain.NewID(), SessionID: sid, Revision: source.Revision, ItemID: edit.ItemID, Restart: true, Text: text, Config: m.Config()}
 	v.beginHistoryMotion(in)
 	v.Sync()
 }

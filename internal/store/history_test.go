@@ -40,10 +40,13 @@ func TestHistoryRestartAtomicallyReplacesSuffixAndPreservesQueue(t *testing.T) {
 		}
 	}
 	d, _ = s.Session(sid, 0, 100)
-	in := domain.HistoryChange{OperationID: "restart", SessionID: sid, Revision: d.Session.Revision, ItemID: "input:two", Restart: true, Text: "new question", Config: d.Session.Config}
+	in := domain.HistoryChange{OperationID: "restart", SessionID: sid, Revision: d.Session.Revision, ItemID: "input:two", Restart: true, RequestPromptSuggestion: true, Text: "new question", Config: d.Session.Config}
 	op, err := s.PrepareHistory(in)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !op.Submission.RequestPromptSuggestion {
+		t.Fatal("restart lost prediction preference")
 	}
 	if _, err = s.PrepareHistory(in); err != nil {
 		t.Fatal("intent is not idempotent", err)

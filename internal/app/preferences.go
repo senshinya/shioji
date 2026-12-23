@@ -22,6 +22,8 @@ const (
 
 // ClientPreferences are local presentation and input choices, never worker policy.
 type ClientPreferences struct {
+	DisablePromptSuggestions bool `json:"disablePromptSuggestions,omitempty"`
+
 	ProcessMode             ProcessMode              `json:"processMode,omitempty"`
 	Appearance              string                   `json:"appearance"`
 	InterfaceFont           string                   `json:"interfaceFont"`

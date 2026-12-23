@@ -767,6 +767,19 @@ func (s *Settings) conversation(t *n.Theme) {
 				})
 			})
 		})
+		settingsHeading(t, "消息输入")
+		settingsGroup(t, func() {
+			s.row("输入预测", func() {
+				enabled := n.NewSignal(!p.DisablePromptSuggestions)
+				configurationSwitch(enabled).Label("输入预测开关").OnChange(func() {
+					p.DisablePromptSuggestions = !enabled.Peek()
+					if p.DisablePromptSuggestions {
+						clear(s.owner.Model.PromptSuggestions)
+					}
+					s.changed()
+				})
+			})
+		})
 	})
 }
 
@@ -1095,6 +1108,7 @@ func (s *Settings) search(t *n.Theme) {
 		{"appearance", "减少动态效果", "motion animation reduce 动画 动效"},
 		{"conversation", "每次加载轮次", "history rounds page 历史 对话 轮次"},
 		{"conversation", "会话显示方式", "完整 折叠过程 专注 focus"},
+		{"conversation", "输入预测", "prompt suggestions prediction autocomplete 消息输入 建议 补全"},
 		{"conversation", "自动展开最新工具调用", "tool expand collapse 工具 调用 展开"},
 		{"shortcuts", "发送或加入队列", "send submit enter keybind shortcut 按键 消息输入"},
 		{"shortcuts", "换行", "newline shift enter keybind shortcut 按键 消息输入"},
