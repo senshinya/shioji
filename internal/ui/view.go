@@ -2958,7 +2958,10 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			if reopening && state.el != nil {
 				state.el.ResetFollowBaseline()
 			}
-			if !v.reduceMotion && v.historyExit == nil && !answerMotion {
+			// A closing group starts at full height, before its first reveal
+			// range, and removes its children on the last frame. Keep the
+			// follow spring off for both layouts as well as the frames between.
+			if !v.reduceMotion && v.historyExit == nil && !answerMotion && len(v.toolMotions) == 0 {
 				state.SetFollowAnimation(&conversationFollowAnimation)
 			} else {
 				state.ClearFollowAnimation()

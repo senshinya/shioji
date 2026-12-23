@@ -1084,6 +1084,9 @@ func (v *View) syncBody(s *viewSignals) {
 			m := v.Model
 			if s.uiCtx != nil && (v.selected != m.SessionID || v.selectedDevice != m.ConnectionID()) {
 				v.closeConversationFindFor(v.selected)
+				// Only mounted groups can finish their disclosure on a later frame.
+				clear(v.toolMotions)
+				v.pendingToolReveal = nil
 				v.selected = m.SessionID
 				v.selectedDevice = m.ConnectionID()
 				if v.homeSend == nil || v.homeSend.session != m.SessionID {

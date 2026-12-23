@@ -661,8 +661,15 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 		}
 	}
 	rows = make([]transcriptRow, 0, max(16, rowCap))
+	list := v.lists[v.Model.SessionID]
+	var revealingProcess bool
 	for i := 0; i < len(items); {
 		item := items[i]
+		if item.Kind == conversationui.ProcessHeader {
+			revealingProcess = list != nil && list.process.Flying(item.ID)
+		} else if revealingProcess && !list.process.InProcess(&item) {
+			revealingProcess = false
+		}
 		// A reply summary replaces the empty thinking slot in place.
 		if h := arrivals.steerFooter; h != nil && !h.direct && h.reasoning == item.ID && spacer(item) {
 			i++
@@ -885,11 +892,18 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 			v.Model.SetToolDisclosure(key, disclosure)
 		}
 		liveTail := activeTurn != "" && item.TurnID == activeTurn && latestTool < end && !hasLaterContent
-		// Reopening an existing process already moves this group's live
-		// line. A second arrival here would reserve the footer height again.
-		if l := v.lists[v.Model.SessionID]; liveTail && arrivals.seen != nil && l != nil && l.process.Flying(l.process.LiveHeader) {
+		// The process reveal already moves every group in this segment.
+		// Replaying their arrivals would leave hundreds of separate reveal
+		// ranges when the shorter process animation ends.
+		if revealingProcess && arrivals.seen != nil {
 			arrivals.seen[key] = true
 			delete(arrivals.motions, key)
+			if !disclosure.Closed() {
+				for j := i; j < end; j++ {
+					arrivals.seen[items[j].ID] = true
+					delete(arrivals.motions, items[j].ID)
+				}
+			}
 		}
 		if arrivals.seen != nil && !arrivals.seen[key] && !baseline && !collapseHistory && len(arrivals.standalone) > 0 {
 			var origin standaloneReasoningSnapshot

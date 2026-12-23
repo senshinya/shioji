@@ -1433,3 +1433,105 @@ func TestFocusCollapseAfterReadingLatestProcess(t *testing.T) {
 		})
 	}
 }
+
+func TestFocusLiveToolCollapseKeepsClockAtEnd(t *testing.T) {
+	for _, streaming := range []bool{false, true} {
+		t.Run(fmt.Sprintf("streaming=%t", streaming), func(t *testing.T) {
+			v, ui := processFixture(app.ProcessFocus, 5)
+			defer ui.Close()
+			m := v.Model
+			d := m.Details["s"]
+			d.Items[5].Status, d.Items[5].Final = "running", false
+			d.Items[0].Text = strings.Repeat("历史问题。\n", 50)
+			update := func() {
+				m.Sequence++
+				d.Sequence = m.Sequence
+				m.Details["s"] = d
+				v.Sync()
+			}
+			update()
+			ui.Advance(time.Second)
+			click := func(label string) {
+				t.Helper()
+				if err := ui.Click(label); err != nil {
+					t.Fatal(err)
+				}
+			}
+			click("展开过程")
+			ui.Advance(time.Second)
+			const group = "4 次工具调用"
+			target, ok := ui.Find(group)
+			if !ok {
+				t.Fatal("missing collapsed live group")
+			}
+			click(group)
+			ui.Advance(time.Second)
+			clock, ok := ui.Find("运行时长")
+			if !ok || !v.lists["s"].FollowingEnd() {
+				t.Fatal("expanded group should be following live output")
+			}
+			click(group)
+			for frame := range 18 {
+				if streaming {
+					d.Items[5].Text += "."
+					update()
+				}
+				ui.Frame()
+				now, ok := ui.Find("运行时长")
+				if !ok || math.Abs(float64(now.Y-clock.Y)) > 1 {
+					t.Fatalf("frame %d: live clock %.1f, want %.1f", frame, now.Y, clock.Y)
+				}
+				if frame >= 9 {
+					if r, ok := ui.Find(group); !ok || math.Abs(float64(r.Y-target.Y)) > 1 {
+						t.Fatalf("frame %d: heading %.1f, want %.1f", frame, r.Y, target.Y)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestFocusReopeningLongProcessDoesNotAnimateOldTools(t *testing.T) {
+	v, ui := processFixture(app.ProcessFocus, 2000)
+	defer ui.Close()
+	if err := ui.Click("展开过程"); err != nil {
+		t.Fatal(err)
+	}
+	for frame := range 16 {
+		ui.Frame()
+		if n := len(v.historyRowBounds); n > 100 {
+			t.Errorf("frame %d: mounted %d rows while opening a single viewport", frame, n)
+		}
+		if n := len(v.toolArrivals.motions); n != 0 {
+			t.Fatalf("frame %d: replayed %d arrivals inside process disclosure", frame, n)
+		}
+	}
+}
+
+func TestFocusSwitchDuringDisclosureRetiresToolMotion(t *testing.T) {
+	v, ui := processFixture(app.ProcessFocus, 5)
+	defer ui.Close()
+	m := v.Model
+	other := domain.Session{ID: "other", WorkspaceID: m.Details["s"].Session.WorkspaceID, Title: "另一个会话"}
+	m.Snapshot.Sessions = append(m.Snapshot.Sessions, other)
+	m.Details[other.ID] = domain.SessionDetail{Session: other, Items: []domain.Item{{ID: "reply", Kind: "assistant", Text: "历史回复", Final: true}}}
+	if err := ui.Click("展开过程"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
+	if err := ui.Click("4 次工具调用"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Frame()
+	m.SessionID = other.ID
+	v.Sync()
+	ui.Advance(time.Second)
+	if !ui.HasText("历史回复") {
+		t.Fatal("session switch failed", ui.Texts())
+	}
+	rev := v.transcriptRev(other.ID).Peek()
+	ui.Frame()
+	if v.transcriptRev(other.ID).Peek() != rev || v.lists[other.ID].followAnim == nil {
+		t.Fatal("previous session's disclosure still drives the new transcript")
+	}
+}
