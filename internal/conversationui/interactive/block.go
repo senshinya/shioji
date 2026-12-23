@@ -26,6 +26,7 @@ import (
 type Host struct {
 	Memory                 *Memory
 	Report                 func(segment string, offset int, issue domain.PresentationIssue)
+	OnHistoryLayout        func()
 	reply                  *conversationui.ContentHeight
 	Key, Directory, Target string
 	Offset                 int
@@ -314,6 +315,11 @@ func mount(b *markdown.CodeBlockView, h Host, start int) {
 				v.pending.Set(false)
 				v.raw = u.raw
 				v.live = !u.final
+				// The first decoded frame replaces the historical placeholder,
+				// including when decoding falls back to an error notice.
+				if !streamed && v.frame.Peek() == nil && h.OnHistoryLayout != nil {
+					h.OnHistoryLayout()
+				}
 				if streamed && u.final && !u.edited && h.Report != nil && (f == nil || !f.Ready) {
 					h.Report(u.raw, h.Offset, renderIssue(f, parsed))
 				}

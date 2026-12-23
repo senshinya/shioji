@@ -135,6 +135,10 @@ func (v *view) render(x lang.Node, box n.Element) {
 			if cols == 0 {
 				return
 			}
+			// Columns mount in a separate pass once the box has a width.
+			if !v.live && !v.interacted && v.host.OnHistoryLayout != nil {
+				v.host.OnHistoryLayout()
+			}
 			refs := x.Layout()
 			for i := 0; i < len(refs); i += cols {
 				// Top alignment keeps previously rendered cells anchored when

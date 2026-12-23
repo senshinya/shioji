@@ -21,6 +21,13 @@ func (v *View) bindInteractive(opts *markdown.Options, detail domain.SessionDeta
 	h.Offset = offset
 	h.Memory = &v.interactiveMemory
 	h.Source = source
+	if list := v.lists[sid]; item.Final && list != nil {
+		h.OnHistoryLayout = func() {
+			if list.el != nil {
+				list.el.ResetFollowBaseline()
+			}
+		}
+	}
 	if v.StatePath != "" {
 		h.Directory = filepath.Dir(v.StatePath)
 	}
