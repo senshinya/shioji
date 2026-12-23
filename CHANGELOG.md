@@ -5,6 +5,25 @@
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-23
+
+[源码](https://github.com/senshinya/shioji/tree/v0.35.0) · [与上一正式版 v0.34.0 比较](https://github.com/senshinya/shioji/compare/v0.34.0...v0.35.0)
+
+### Added
+
+- 新增输入预测。Codex、Claude Code 和 Antigravity 在支持的环境中可于回复结束后提供下一条消息建议。Mac 上按 Tab 采纳、按 Esc 忽略，iPhone、iPad 和 Android 上轻点建议即可填入。采纳后仍可编辑，消息由你确认发送。
+- 输入预测默认开启，可在设置的「消息输入」中关闭。Codex 生成建议时会额外调用模型，可能消耗用量。
+
+### Fixed
+
+- 修复专注模式下手动展开最新进度后，历史刷新、缓存回填或较早的记录迟到导致过程立即折回的问题。
+- 修复展开动画结束时恰好收到工具输出，底部绿点、状态和计时一起消失的问题。
+- 修复 Mac 上首次选择或切换异步问题答案时，问题卡片高度跳动的问题。
+
+### 安装与更新
+
+Mac 和 Android 可在应用内检查更新，或下载 Apple Silicon DMG 和 Android 11 及以上版本的 arm64-v8a APK。iPhone 和 iPad 使用 TestFlight 内部构建 123。本版提供 Linux x86_64 和 ARM64 执行服务。使用输入预测请同时更新客户端和工作区所属设备的执行服务。沿用协议 2.84 和数据库 schema 19。
+
 ## [0.34.0] - 2026-12-22
 
 [源码](https://github.com/senshinya/shioji/tree/v0.34.0) · [与上一正式版 v0.33.0 比较](https://github.com/senshinya/shioji/compare/v0.33.0...v0.34.0)
@@ -2013,7 +2032,8 @@ GitHub Release 提供适用于 Apple Silicon 的 macOS 安装包。已安装支�
 - 新增独立执行 worker 和 Tailnet 网络服务；退出 App 不停止设备端执行或网络连接，运行中状态不明时保留人工核对入口。
 - 提供 Developer ID 签名、经 Apple 公证并附带公证票据的 DMG，以及 SHA-256 校验文件。
 
-[Unreleased]: https://github.com/senshinya/shioji/compare/v0.34.0...HEAD
+[Unreleased]: https://github.com/senshinya/shioji/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/senshinya/shioji/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/senshinya/shioji/compare/v0.33.0...v0.34.0
 [0.29.3]: https://github.com/senshinya/shioji/compare/v0.29.2...v0.29.3
 [0.29.2]: https://github.com/senshinya/shioji/compare/v0.29.1...v0.29.2
