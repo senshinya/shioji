@@ -2,7 +2,7 @@
 
 Shioji 正式发布优先在 Apple Silicon Mac 上完成构建、签名、公证和验收，再将同一批产物上传到 GitHub Release。构建不依赖 Actions runner，仍需联网访问 Apple 公证服务、GitHub 和构建依赖。本机缺少必要的工具或签名条件时，再使用 [GitHub Actions 自动打包](releases.md#自动发布)。
 
-**先区分构建和发布。** 仅生成安装包时，完成第 1 至 5 节即可。对外发布前仍按[双远端与 TestFlight 发布流程](releases.md#双远端与-testflight-发布流程)核对目标提交和 CI。远端排队超时不等于通过。若要改用本机验证代替远端检查，需要针对本次版本明确确认。
+**发布前优先跑本机 CI。** 本机检查通过且提交与两个远端的 main 一致时，无需等待 GitHub 运行器。测试失败应先排查修复，再验证最终提交。改用 [GitHub Actions 自动打包](releases.md#自动发布)时，仍须验证同一提交的远端 main CI 成功。
 
 [准备发布机](#1-准备发布机) → [固定源码](#2-固定源码和更新说明) → [Android](#3-核对公开配置并构建-android) → [Mac 签名与公证](#4-签名并公证-mac-应用chromium-和-dmg) → [验收附件](#5-验收并挑出-10-个附件) → [发布](#6-推送标签并发布) → [清理](#7-清理和故障恢复)
 
@@ -58,19 +58,11 @@ printf '%s  %s  %s\n' "$RELEASE_TAG" "$sha" "$base"
 检查 `notes.md` 的版本比较链接、安装指引、协议和升级条件。GitHub 正文与 Mac 更新清单共用此文件。发布日期用 UTC。以下测试失败时保留日志，修复后对最终提交重跑。
 
 ```bash
-python3 scripts/bundle-diagram.py
-go test -timeout 20m ./...
-swift test --package-path native/permission-flow --scratch-path build/native/permission-flow --force-resolved-versions
-(cd third_party/mygo && go test . ./plugins/updater)
-python3 scripts/verify-design-freeze.py --repository
-python3 scripts/generate-third-party-notices.py --check
-python3 -m unittest discover -s scripts -p 'test_*.py'
-bash scripts/scan-secrets.sh
-bash packaging/build-dev.sh
-test -z "$(git status --porcelain)"
+verified_sha=$(bash scripts/local-release-ci.sh)
+test "$verified_sha" = "$sha"
 ```
 
-干净工作树需要先准备 `usvg` 才能运行 Mermaid 测试。测试使用普通文件权限，密钥目录另行限制为仅本人可读。开发包仅验证构建链，后续只从 `build/release/` 取正式附件。
+[本机 CI 脚本](../scripts/local-release-ci.sh)先准备 Mermaid 测试依赖，再跑全量 Go 测试、Swift 权限桥、MyGo 更新器、设计冻结、许可、发布脚本、凭据扫描和开发包构建。检查输出写到标准错误，全部通过后才向标准输出写入本次提交 SHA。测试使用普通文件权限，密钥目录另行限制为仅本人可读。开发包仅验证构建链，后续只从 `build/release/` 取正式附件。
 
 ## 3. 核对公开配置并构建 Android
 
@@ -107,6 +99,14 @@ python3 scripts/android_signing.py --local
 `build/mobile/android/` 下的中间包使用调试签名。正式包由 [android_signing.py](../scripts/android_signing.py) 写入 `build/release/`。如需同时发 TestFlight，串行执行 [iOS 构建和分发](releases.md#testflight-内部分发)，两个移动目标会改写同一份许可资源。IPA 不上传到 GitHub。
 
 ## 4. 签名并公证 Mac 应用、Chromium 和 DMG
+
+**本机已有 Shioji 专用持久钥匙串时**，优先使用下方入口。它从登录钥匙串读取专用库的解锁凭据，核对签名和公证权限，调用仓库的 `packaging/build-release.sh`，结束时锁回专用库并恢复搜索列表。无需再次导入证书。完成后直接进入第 5 节。
+
+```bash
+mac="$HOME/Library/Application Support/Shioji/Release Signing/macOS"
+python3 "$mac/build-release.py" --check
+python3 "$mac/build-release.py"
+```
 
 **签名身份已就绪时**，用 `security find-identity -v -p codesigning` 找到与团队匹配的 Developer ID Application，设置 `CODE_SIGN_IDENTITY` 为其完整证书指纹。设置 `NOTARY_PROFILE` 为已验证的公证配置名。配置在独立钥匙串时还要设置 `NOTARY_KEYCHAIN` 为该库路径。
 
@@ -231,10 +231,12 @@ PY
 
 ## 6. 推送标签并发布
 
-**仅在获准发布且验收通过后执行。** 默认先运行下方 CI 检查。核对两端 `main` 仍是本次 SHA，且标签、同名草稿和正式版均不存在。已有部分结果时从实际状态接续，不强推、不移动标签、不覆盖已发布的附件。
+**仅在获准发布且验收通过后执行。** 核对第 2 节本机 CI 返回的提交号。核对两端 `main` 仍是本次 SHA，且标签、同名草稿和正式版均不存在。已有部分结果时从实际状态接续，不强推、不移动标签、不覆盖已发布的附件。
 
 ```bash
-python3 scripts/require-successful-ci.py --repo "$GH_REPO" --commit "$sha"
+test "$verified_sha" = "$sha"
+test "$(git rev-parse HEAD)" = "$sha"
+test -z "$(git status --porcelain)"
 for remote in origin upstream; do
   test "$(git ls-remote "$remote" refs/heads/main | cut -f1)" = "$sha"
   existing=$(git ls-remote "$remote" "refs/tags/$RELEASE_TAG")

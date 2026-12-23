@@ -230,14 +230,14 @@ v0.1.0 及之后版本可通过 App 内更新；v0.0.1 没有自动更新入口�
 
 用户要求「push 双端」时，同步自建仓库 `origin` 与 GitHub `upstream`。用户要求「发 TF」时，向现有的 **Shioji Internal** 组分发 iPhone 和 iPad 的同一个构建。外部测试和 App Store 审核需要另外明确指定。
 
-**优先在本机发布。** 按[本机发布手册](local-release.md)在 Apple Silicon Mac 上构建、签名、公证和验收附件。本机条件不足时再使用 [GitHub Actions 自动打包](#自动发布)。两条路径都保留发布前的 main CI 检查。
+**CI 和发布都优先使用本机。** 按[本机发布手册](local-release.md)在 Apple Silicon Mac 上验证发布提交、构建、签名、公证和验收附件。本机条件不足时再使用 [GitHub Actions 自动打包](#自动发布)。
 
 ### 确定发布提交
 
 1. 获取两个远端的最新引用，核对 `git status`、`git worktree list`、`git branch --no-merged main` 和 `git stash list`。检查本地改动的归属，避免把研究材料、临时构建或签名配置提交到 Git。保留用途不明的 stash。
 2. 将实现提交到 `main`，推送两个远端。比较上一正式标签到当前提交的变化，核对 GitHub 最新正式版和 App Store Connect 最新构建号。同步更新 `VERSION`、`cmd/shioji-mobile/mygo.json` 的版本和 iOS 构建号、`CHANGELOG.md` 和本页，提交后再推送两个远端。
-3. 本地运行 `go test ./...`、设计冻结、许可、发布脚本和凭据检查。用 `git ls-remote` 核对两个远端的 `refs/heads/main` 与本地 SHA 一致。发布前有修复时，重新验证最终提交。
-4. GitHub 发布前运行 `python3 scripts/require-successful-ci.py --repo senshinya/shioji --commit "$(git rev-parse HEAD)"`。通过后创建匹配 `VERSION` 的附注标签，分别推送该标签到两个远端。使用 `gh release create`，指定 `--repo senshinya/shioji --verify-tag`，正文复用变更日志。
+3. 在干净工作树运行 `bash scripts/local-release-ci.sh`。本机检查包含全量 Go 测试和远端 CI 的检查项。脚本通过后输出提交 SHA，使用 `git ls-remote` 核对该 SHA 与两个远端的 `refs/heads/main` 一致。提交变化后重新验证。
+4. 本机 CI 通过后即可走本机发布流程，无需等待远端队列。使用 GitHub Actions 打包时，先运行 `python3 scripts/require-successful-ci.py --repo senshinya/shioji --commit "$(git rev-parse HEAD)"`，确认远端 main CI 成功。按所选路径完成检查后，创建匹配 `VERSION` 的附注标签并推送到两个远端。使用 `gh release create`，指定 `--repo senshinya/shioji --verify-tag`，正文复用变更日志。
 5. 本机发布时先[上传附件到草稿并核对后公开](local-release.md#6-推送标签并发布)，取消该版本重复触发的打包任务，避免覆盖已验收的附件。选择自动打包时，等待 macOS 和 Android 发布工作流完成。
 6. 下载并核对 DMG 的校验和、公证票据、自动更新归档的长度、SHA-256 和清单双签名。按[Android 验收步骤](android-verification.md#发布签名)核对同一 Release 的 APK。
 
@@ -256,7 +256,7 @@ GitHub 仓库：`senshinya/shioji`，本地 remote 为 `upstream`。`origin` 保
 
 - CI 在 Apple Silicon macOS 上测试 Swift 权限桥、MyGo 原生更新器和发布脚本，校验设计冻结与第三方许可，扫描源码及完整 Git 历史中的凭据，并构建开发包。
 - `.github/workflows/release.yml` 在 GitHub Release **published** 时触发。只推 tag 不触发生产发布。手动触发会构建所选 commit 的版本，上传到该次 Actions 的临时构建附件；不创建或修改 GitHub Release。需要补建时，在最新工作流中将 `rebuild_tag` 设为已发布的原标签。工作流会核对该提交的主分支 CI，使用标签源码和原发布说明生成临时附件。下载并验证附件后，使用 `scripts/publish-app-update.py` 按原顺序上传。保留已有标签和已发布的二进制文件。
-- CI 按提交保存 Go 编译／测试缓存，并复用相同源码和 Xcode 版本的 Swift 权限桥缓存。正式 Release 要求发布提交在 `main` 上的最新 CI 成功，并重新进行源码校验、构建、签名、公证和打包。全量 Go 测试在发布前本机运行。
+- CI 按提交保存 Go 编译／测试缓存，并复用相同源码和 Xcode 版本的 Swift 权限桥缓存。GitHub Actions 自动打包要求发布提交在 `main` 上的最新远端 CI 成功，并重新进行源码校验、构建、签名、公证和打包。全量 Go 测试在发布前本机运行。
 - Tag 必须与 `VERSION` 对应。生产构建强制要求 Developer ID Application 签名、hardened runtime、Apple 接受公证以及 stapled tickets；没有降级到 ad-hoc / 未公证包的路径。
 - 先公证并 staple App，再生成全量自动更新归档，然后生成、公证并 staple DMG。正式版本将 DMG、签名的 Android APK、两份 SHA-256 校验文件与 `Shioji-<版本>-darwin-arm64-<SHA256>.tar.gz` 上传到原 Release，两个 macOS 归档都上传成功后，再上传 `update-darwin-arm64.json` 和 `update-chromium-darwin-arm64.json`。归档按内容摘要命名，同一 Release 重跑也保留旧清单对应的归档。不创建额外 Release。预发行仅上传 DMG、签名 APK 和各自的校验文件，不向正式客户端发布更新清单。
 - 正式打包检查 worker 的传递源码依赖与模块文件。输入沿用时，从 GitHub Release 复用同一 Go 版本构建的原始已签名 worker，以保留 BuildID。打包会核对归档摘要、Developer ID 和构建元数据，再将同一份 worker 放入两个 bundle，由 `cmp` 核验。
