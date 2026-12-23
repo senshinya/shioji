@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -920,6 +921,83 @@ func TestFocusLiveProcessHeaderBaseline(t *testing.T) {
 				t.Fatalf("%s frame %d: header jumped from %.1f to %.1f", label, frame, before.Y, summary.Y)
 			}
 		}
+	}
+}
+
+func TestFocusExpansionSurvivesHistoryDelivery(t *testing.T) {
+	for _, cached := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cached=%t", cached), func(t *testing.T) {
+			v, ui := processFixture(app.ProcessFocus, 5)
+			defer ui.Close()
+			m := v.Model
+			v.Controller = app.NewController("")
+			m.WorkerMinor = 37
+			d := m.Details["s"]
+			d.History = &domain.HistoryWindow{First: 1, Last: 6}
+			for i := range d.Items {
+				d.Items[i].Order = int64(i + 1)
+			}
+			m.Details["s"] = d
+			if cached {
+				m.HistoryReads["s"] = &app.HistoryRead{Pending: true}
+			}
+			v.Sync()
+			ui.Frame()
+			if !cached {
+				v.requestHistory(domain.HistoryQuery{}, true)
+			}
+			if err := ui.Click("展开过程"); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(80 * time.Millisecond)
+			if cached {
+				if err := m.MergeHistoryPage(d, m.HistoryReads["s"], true, domain.HistoryQuery{SessionID: "s"}); err != nil {
+					t.Fatal(err)
+				}
+				m.FoldToolHistory["s"], m.HistoryOpenings["s"] = true, true
+			} else {
+				body, err := json.Marshal(d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				historyJob(t, v, "session.history").Apply(m, body, nil)
+			}
+			v.Sync()
+			ui.Advance(time.Second)
+			if _, ok := ui.Find("收起过程"); !ok || !ui.HasText(d.Items[1].Text) {
+				t.Fatal("history delivery discarded manual expansion", ui.Texts())
+			}
+		})
+	}
+}
+
+func TestFocusIndicatorSurvivesUpdateBeforeLastFrame(t *testing.T) {
+	v, ui := processFixture(app.ProcessFocus, 5)
+	defer ui.Close()
+	if err := ui.Click("展开过程"); err != nil {
+		t.Fatal(err)
+	}
+	// Timers run before frame callbacks. Deliver tool output after the
+	// disclosure deadline but before the frame that settles its indicator.
+	updated := false
+	v.uiContext().After(180*time.Millisecond, func() {
+		m := v.Model
+		item := m.Details["s"].Items[5]
+		item.Text += "\nmore output"
+		if err := m.ApplyEvent(domain.Event{Type: "item.upsert", SessionID: "s", Sequence: m.Sequence + 1, Item: &item}); err != nil {
+			t.Fatal(err)
+		}
+		v.Sync()
+		updated = true
+	})
+	for frame := range 18 {
+		ui.Frame()
+		if dots := detectRenderedGreenDots(ui.Image(), 290, 720, 130, 480, 1); len(dots) != 1 {
+			t.Fatalf("frame %d: expected one live indicator, got %v", frame, dots)
+		}
+	}
+	if !updated || v.lists["s"].process.Animating() {
+		t.Fatal("did not exercise the end of the handoff")
 	}
 }
 

@@ -890,7 +890,8 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			OnExpand:   func(body []domain.Item) { a.restoreProcessText(sid, tail, body) },
 			Compaction: compaction.action(session),
 			Answers:    &a.asyncAnswers,
-			Mode:       processMode, Now: c.Now(), Following: state.FollowingEnd(), Reduced: reduceMotion, Reset: reopening, Connected: presentConnected,
+			Mode:       processMode, Now: c.Now(), Following: state.FollowingEnd(), Reduced: reduceMotion,
+			Reset: reopening && frameSeq == 1, HistoryRefresh: reopening, Connected: presentConnected,
 		})
 		projection := a.transcriptProjection(session, projectedDetail, compaction, timeline, !newer, interactive || preview != nil,
 			!a.preview && preview == nil && historyVisual == nil && !stop.pending() && compaction.action(session) == nil, presentConnected)

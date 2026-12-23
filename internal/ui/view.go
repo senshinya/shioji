@@ -2929,6 +2929,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			motionLoop.Start()
 		}
 
+		firstProjection := true
 		computeSnap := func() transcriptSnapshot {
 			sid := curSID()
 			v.transcriptRev(sid).Get()
@@ -2975,8 +2976,10 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				Compaction: v.contextAction(),
 				Answers: &v.asyncAnswers,
 				Mode: mode, Now: v.frameTime, Following: state.FollowingEnd(), Reduced: v.reduceMotion,
-				Reset: reopening || v.historyBaseline, Connected: v.currentPresentationConnected(),
+				Reset: reopening && firstProjection, HistoryRefresh: reopening || v.historyBaseline,
+				Connected: v.currentPresentationConnected(),
 			})
+			firstProjection = false
 			var rows []transcriptRow
 			var turns map[string]domain.Turn
 			var projection *transcriptProjection

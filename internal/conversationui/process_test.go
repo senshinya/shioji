@@ -81,6 +81,34 @@ func TestProcessAttentionAndPartialAnswer(t *testing.T) {
 	}
 }
 
+func TestFocusLatePrependKeepsOnlyTheExpandedSegment(t *testing.T) {
+	var p ProcessState
+	opt := ProcessOptions{Mode: app.ProcessFocus, Connected: true, Now: time.Unix(20, 0)}
+	d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}, Items: []domain.Item{
+		{ID: "first", TurnID: "t", Kind: "tool"},
+		{ID: "steer", TurnID: "t", Kind: "user", Status: "sent"},
+		{ID: "latest", TurnID: "t", Kind: "tool"},
+	}}
+	p.Project(d, opt)
+	p.Toggle(p.LatestHeader, opt.Now, false, false)
+	opt.Now = opt.Now.Add(80 * time.Millisecond)
+	d.Items = append(d.Items[:2:2],
+		domain.Item{ID: "earlier", TurnID: "t", Kind: "assistant", Phase: "commentary", Text: "checking"},
+		d.Items[2])
+	rows := p.Project(d, opt)
+	if len(rows) != 5 || rows[0].Status != "closed" || rows[2].Status != "open" || rows[3].ID != "earlier" || rows[4].ID != "latest" || !p.Animating() {
+		t.Fatal("late item changed manual disclosure", processIDs(rows))
+	}
+	opt.Now = opt.Now.Add(time.Second)
+	if rows := p.Project(d, opt); len(rows) != 5 || rows[2].Status != "open" || p.Animating() {
+		t.Fatal("expansion did not settle", processIDs(rows))
+	}
+	opt.Reset = true
+	if rows := p.Project(d, opt); len(rows) != 3 || rows[2].Status != "live" {
+		t.Fatal("session re-entry kept a previous disclosure", processIDs(rows))
+	}
+}
+
 func TestProcessHeightAndReverse(t *testing.T) {
 	now := time.Unix(60, 0)
 	var p ProcessState

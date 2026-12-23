@@ -532,6 +532,8 @@ type ProcessOptions struct {
 	Mode                                 app.ProcessMode
 	Now                                  time.Time
 	Following, Reduced, Reset, Connected bool
+	// HistoryRefresh suppresses arrivals when a page fills in the mounted list.
+	HistoryRefresh bool
 }
 
 // Project groups turn content around user messages, outstanding interactions
@@ -541,8 +543,9 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 	p.OfflineSummary = ""
 	p.LiveAnswer = false
 	p.LatestHeader = ""
-	baseline := p.mode != opt.Mode || opt.Reset
-	if baseline {
+	reset := p.mode != opt.Mode || opt.Reset
+	baseline := reset || opt.HistoryRefresh
+	if reset || opt.HistoryRefresh && opt.Mode != app.ProcessFocus {
 		*p = ProcessState{mode: opt.Mode}
 	}
 	if opt.Mode != app.ProcessFold && opt.Mode != app.ProcessFocus {
@@ -555,10 +558,10 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 	if opt.Reduced {
 		p.motion = nil
 	}
-	if m := p.motion; m != nil {
-		if _, active := m.sample(opt.Now); !active {
-			p.motion = nil
-		}
+	if m := p.motion; m != nil && m.elapsed(opt.Now) == 1 {
+		// A transcript update can beat the final frame. Release the mounted
+		// destination's visibility binding before retiring the moving header.
+		p.Advance(opt.Now)
 	}
 	// Attach delayed journal receipts before finding spans, so that a
 	// decision cannot split the process or leave a second row after prose.
@@ -650,10 +653,24 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 			continue
 		}
 		key := "process:" + it.ID
+		b, known := prev[key]
 		if a := opt.Compaction; a != nil && a.TurnID == it.TurnID && compact {
 			key = CompactionProcessID(a)
+			b, known = prev[key]
+		} else if !known && opt.Mode == app.ProcessFocus && len(prev) > 0 {
+			// A late record can precede the original first item. Transfer a
+			// manual choice only within this span, never across a user input.
+			for j := start + 1; j < i; j++ {
+				oldKey := "process:" + items[j].ID
+				if old := prev[oldKey]; old.manual {
+					b, known = old, true
+					if p.motion != nil && p.motion.key == oldKey {
+						p.motion.key = key
+					}
+					break
+				}
+			}
 		}
-		b, known := prev[key]
 
 		// An accepted steer also closes the preceding process segment.
 		steer := next != nil && acceptedInput(next) && next.TurnID == it.TurnID
