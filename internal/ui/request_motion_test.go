@@ -128,6 +128,37 @@ func requestMotionModel() *View {
 	return New(m, nil, "")
 }
 
+func TestQuestionSelectionKeepsPendingCardInPlace(t *testing.T) {
+	v := requestMotionModel()
+	d := v.Model.Details["s"]
+	long := strings.Repeat("保留所有手动添加的分类和排序规则", 6)
+	q := domain.Question{ID: "scope", Text: "如何更新？", Custom: true,
+		Options: []domain.Option{{Label: "只更新索引"}, {Label: long}}}
+	d.Requests[0].Questions = []domain.Question{q}
+	v.Model.Details["s"] = d
+	ui := n.NewTester(v.View, 980, 790)
+	defer ui.Close()
+	ui.Advance(time.Second)
+	card, ok := ui.Find("待处理请求卡片")
+	if !ok {
+		t.Fatal("missing pending question")
+	}
+	for _, choice := range []string{"只更新索引", long, "自定义答案", long, "使用自定义答案"} {
+		if err := ui.Click(choice); err != nil {
+			t.Fatal(err)
+		}
+		if choice == "自定义答案" {
+			ui.Type("只检查变更")
+		}
+		for frame := range 20 {
+			if got, _ := ui.Find("待处理请求卡片"); got != card {
+				t.Fatalf("selecting %q moved the card at frame %d: %+v -> %+v", choice, frame, card, got)
+			}
+			ui.Frame()
+		}
+	}
+}
+
 func TestRequestPagerSlidesContentWhileResizingItsHeight(t *testing.T) {
 	v := requestMotionModel()
 	ui := n.NewTester(v.View, 1440, 900)

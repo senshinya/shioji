@@ -576,11 +576,11 @@ func (v *View) questionChoices(t *n.Theme, r domain.PendingRequest, q domain.Que
 	}
 }
 
-func (v *View) questionSelectionControls(t *n.Theme, page requestPage, expandedOptions map[string]bool, expandedRev *n.Signal[uint64], position *n.ScrollState) {
+func (v *View) questionSelectionControls(t *n.Theme, page requestPage, expandedOptions map[string]bool, expandedRev *n.Signal[uint64], position *n.ScrollState) func() string {
 	sig := v.signals()
 	q := page.request.Questions[page.question]
 	if q.Secret {
-		return
+		return func() string { return "" }
 	}
 	key := requestKey(page.request, q.ID)
 	long := len(q.Options) > initialQuestionOptions
@@ -664,13 +664,17 @@ func (v *View) questionSelectionControls(t *n.Theme, page requestPage, expandedO
 			v.bump(sig.requestsRev)
 		})
 	})
-	n.Show(func() bool { return stateMemo.Get().status != "" }, func() {
-		n.Text(func() string { return stateMemo.Get().status }).Style(
-			style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted),
-			style.MinWidth(0), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"),
-		).TooltipTruncated().Role(n.RoleStatus)
-	})
+	return func() string { return stateMemo.Get().status }
 }
+
+// Answer feedback shares the action row without adding a line on selection.
+func questionStatusText(text func() string) n.Element {
+	return n.Text(text).Style(
+		style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted),
+		style.MinWidth(0), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"),
+	).TooltipTruncated().Role(n.RoleStatus)
+}
+
 func (v *View) formField(t *n.Theme, r domain.PendingRequest, f domain.FormField) {
 	sig := v.signals()
 	key := requestKey(r, f.ID)
@@ -867,7 +871,7 @@ func (v *View) requestActions(t *n.Theme, page requestPage, expandedOptions map[
 		st := v.requestAction(r)
 		return !v.Model.Connected || r.State != "pending" || st.busy
 	}
-	n.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(messageFooterGap), style.Align(style.Center)).Children(func() {
+	n.Row().Style(style.Width(style.Fill), style.Wrap(page.question < 0), style.Gap(messageFooterGap), style.Align(style.Center)).Children(func() {
 		action := func(label, decision string, primary bool, answersFn func() map[string][]string, extraDisabled func() bool) {
 			captionOf := func() string {
 				_ = sig.requestsRev.Get()
@@ -1007,18 +1011,24 @@ func (v *View) requestActions(t *n.Theme, page requestPage, expandedOptions map[
 				}
 				return ans
 			}
-			hasMissing := func() bool {
+			missing := n.NewMemo(func() int {
 				_ = sig.requestsRev.Get()
+				count := 0
 				for _, q := range r.Questions {
 					if len(v.questionValues(r, q)) == 0 {
-						return true
+						count++
 					}
 				}
-				return false
-			}
+				return count
+			})
+			hasMissing := func() bool { return missing.Get() > 0 }
 			action("提交答案", "", true, answersFn, hasMissing)
 			if page.question >= 0 {
-				v.questionSelectionControls(t, page, expandedOptions, expandedRev, position)
+				status := v.questionSelectionControls(t, page, expandedOptions, expandedRev, position)
+				n.Show(func() bool { return status() != "" }, func() { questionStatusText(status) })
+				n.Show(hasMissing, func() {
+					questionStatusText(func() string { return fmt.Sprintf("还有 %d 个问题未回答", missing.Get()) })
+				})
 			}
 		}
 	})

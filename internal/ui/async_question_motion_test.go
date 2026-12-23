@@ -103,6 +103,99 @@ func TestAsyncQuestionSelectionKeepsCardHeight(t *testing.T) {
 	}
 }
 
+func TestAsyncQuestionSelectionDuringArrivalKeepsNextQuestionInPlace(t *testing.T) {
+	m := app.NewModel()
+	detail := asyncMotionFixture(m)
+	detail.Items[0].Text = strings.Repeat("之前的对话\n", 36)
+	questions := detail.Items[1].Questions
+	questions = append(questions, domain.Question{ID: "next", Text: "还需要备份吗？", Custom: true})
+	detail.Items[1].Questions = questions
+	initial := detail
+	initial.Items = detail.Items[:1]
+	initial.History = &domain.HistoryWindow{First: 1, Last: 1}
+	m.Details["s"] = initial
+	v, tester := asyncMotionTester(t, m, app.NewController(""))
+	defer tester.Close()
+	tester.Advance(time.Second)
+	m.Details["s"] = detail
+	v.Sync()
+	tester.Advance(150 * time.Millisecond)
+	spacing := func() float32 {
+		first, ok := tester.Find(questions[0].Text)
+		next, visible := tester.Find(questions[1].Text)
+		if !ok || !visible {
+			t.Fatal("expected both question prompts")
+		}
+		return next.Y - first.Y
+	}
+	before := spacing()
+	if err := tester.Click(probeChoice); err != nil {
+		t.Fatal(err)
+	}
+	for frame := range 24 {
+		if got := spacing(); got < before-0.5 || got > before+0.5 {
+			t.Fatalf("question spacing changed at frame %d: %.2f -> %.2f", frame, before, got)
+		}
+		tester.Frame()
+	}
+}
+
+func TestRunningAsyncQuestionFirstChoiceKeepsBottomBorder(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		m := app.NewModel()
+		d := asyncMotionFixture(m)
+		m.Readiness.Harnesses[0].Capabilities.Steer = true
+		d.Session.Status = domain.ExecutionRunning
+		m.Snapshot.Sessions[0] = d.Session
+		d.Turns = []domain.Turn{{ID: "turn", Status: domain.ExecutionRunning}}
+		d.Items = d.Items[:2]
+		d.History.Last = 2
+		d.Items[0].Text = strings.Repeat("之前的对话\n", 36)
+		d.Items[0].TurnID, d.Items[1].TurnID = "turn", "turn"
+		d.Items[1].Questions[0].Options = []domain.Option{{Label: "继续"}, {Label: "稍后处理"}}
+		m.Details["s"] = d
+		_, ui := asyncMotionTester(t, m, app.NewController(""))
+		defer ui.Close()
+		ui.SetScale(2)
+		ui.SetDark(dark)
+		ui.Advance(time.Second)
+
+		submit, ok := ui.AccessNamed("提交答案")
+		if !ok || !submit.Disabled || !m.CanReplyToQuestion("s", "th") {
+			t.Fatal("expected a running turn waiting for a choice")
+		}
+		// Sample the painted edge below the 10 DIP inset, away from the button.
+		x := int(2 * (submit.Bounds.X - 20))
+		y := int(2 * (submit.Bounds.Y + submit.Bounds.H + 10))
+		before := ui.Image()
+		if before.RGBAAt(x, y) == before.RGBAAt(x, y-2) {
+			t.Fatal("missing bottom border")
+		}
+		for _, choice := range []string{"继续", "稍后处理"} {
+			if err := ui.Click(choice); err != nil {
+				t.Fatal(err)
+			}
+			status, visible := ui.Find("将提交预设「" + choice + "」")
+			if !visible || status.X+status.W != submit.Bounds.X-8 {
+				t.Fatalf("selection status did not fill the reserved space: %+v", status)
+			}
+			for frame := range 16 {
+				button, found := ui.AccessNamed("提交答案")
+				if !found || button.Disabled || button.Bounds != submit.Bounds {
+					t.Fatalf("unexpected submit button at frame %d: %+v", frame, button)
+				}
+				img := ui.Image()
+				for row := y - 2; row <= y+3; row++ {
+					if img.RGBAAt(x, row) != before.RGBAAt(x, row) {
+						t.Fatalf("bottom border changed at frame %d, dark=%v, choice=%s", frame, dark, choice)
+					}
+				}
+				ui.Frame()
+			}
+		}
+	}
+}
+
 func TestAsyncAnswerCollapseAtTranscriptEndDoesNotReverse(t *testing.T) {
 	for _, multi := range []bool{false, true} {
 		name := "single"

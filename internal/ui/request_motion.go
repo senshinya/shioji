@@ -302,44 +302,22 @@ func (v *View) pendingBody(
 			v.requestActions(t, page, expandedOptions, expandedRev, position, func() bool {
 				return !old && !collapsedFn() && content.Valid() && content.FocusWithin()
 			})
-			statusKind := func() (string, bool) {
+			errorText := func() string {
 				_ = sig.requestsRev.Get()
 				if msg := v.requestAction(page.request).err; msg != "" {
-					return msg, true
+					return msg
 				}
 				if page.request.Kind == "form" {
 					if _, err := domain.FormContent(page.request.Fields, v.formAnswers(page.request)); err != nil {
-						return err.Error(), true
-					}
-				} else if page.question >= 0 {
-					missing := 0
-					for _, q := range page.request.Questions {
-						if len(v.questionValues(page.request, q)) == 0 {
-							missing++
-						}
-					}
-					if missing > 0 {
-						return fmt.Sprintf("还有 %d 个问题未回答", missing), false
+						return err.Error()
 					}
 				}
-				return "", false
+				return ""
 			}
-			n.Show(func() bool {
-				msg, _ := statusKind()
-				return msg != ""
-			}, func() {
-				n.Text(func() string {
-					msg, _ := statusKind()
-					return msg
-				}).Style(
+			n.Show(func() bool { return errorText() != "" }, func() {
+				n.Text(errorText).Style(
 					style.FontSize(11),
-					style.TextColor(func() style.Color {
-						_, danger := statusKind()
-						if danger {
-							return style.Palette.Danger
-						}
-						return style.Palette.TextMuted
-					}),
+					style.TextColor(style.Palette.Danger),
 					liftFadeStyle(180*time.Millisecond, 140*time.Millisecond, 4, 4),
 				).Role(n.RoleStatus)
 			})
