@@ -226,6 +226,83 @@ func TestMobileTailnetOfflineAndPeerOfflineStayRecoveringDuringResumeWindow(t *t
 	}
 }
 
+func TestMobileResumeRetiresStaleOfflineProgressBeforeControllerUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		away    time.Duration
+		tailnet bool
+	}{
+		{"direct", time.Minute, false},
+		{"tailnet", time.Minute, true},
+		{"brief direct", time.Second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newTestPoolApp(t)
+			dev := attachTestPoolDevice(root, "dev", "Studio", false)
+			root.focusedDeviceID = dev.endpoint.DeviceID
+			if tc.tailnet {
+				dev.endpoint.TailnetPeerID = "peer"
+				root.savedDevices.Devices[0].Endpoint = dev.endpoint
+				root.tailnetStatus.State = "Offline"
+			}
+			dev.controller = app.NewController(t.TempDir())
+			m := dev.model
+			session := domain.Session{ID: "s", ThreadID: "thread", Status: domain.ExecutionRunning}
+			m.SessionID = session.ID
+			m.Snapshot.Sessions = []domain.Session{session}
+			m.Details[session.ID] = domain.SessionDetail{
+				Session: session, HistoryLoaded: true,
+				Turns: []domain.Turn{{ID: "turn", Status: domain.ExecutionRunning}},
+				Items: []domain.Item{{ID: "reply", TurnID: "turn", Kind: "assistant", Text: "Cached reply"}},
+			}
+			m.ConnectionPhase = app.ConnectionUnavailable
+			tester := ui.NewTester(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					dev.connectionNotice(nil)
+					dev.renderTranscript(nil, session, m.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+				})
+			}, 390, 640)
+			defer tester.Close()
+			root.Sync()
+			tester.Frame()
+			const offline = "暂时无法查看回复进度"
+			if !tester.HasText(offline) {
+				t.Fatalf("missing initial offline footer: %v", tester.Texts())
+			}
+			// No controller updates between the last background frame and the
+			// first foreground frame. Only the recovery deadline changes.
+			root.backgroundedAt = tester.Now().Add(-tc.away)
+			root.handleForegroundResume(tester.Now())
+			tester.Frame()
+			if tester.HasText(offline) || tester.HasText("连接不可用") || tester.HasText("网络离线") {
+				t.Fatalf("stale failure on first foreground frame: %v", tester.Texts())
+			}
+			tester.Advance(backgroundCatalogGrace + time.Second)
+			if tester.HasText(offline) || !(tester.HasText("正在重连") || tester.HasText(tailnetStartingLabel)) {
+				t.Fatalf("expected only recovery notice: %v", tester.Texts())
+			}
+			tester.Advance(sessionCatalogTimeout)
+			if !tester.HasText(offline) {
+				t.Fatalf("missing failure after recovery expired: %v", tester.Texts())
+			}
+			// An expired deadline must also be replaceable on the next resume.
+			root.backgroundedAt = tester.Now().Add(-tc.away)
+			root.handleForegroundResume(tester.Now())
+			tester.Frame()
+			if tester.HasText(offline) {
+				t.Fatalf("stale failure on repeated resume: %v", tester.Texts())
+			}
+			m.Connected, m.ConnectionEpoch, m.ConnectionPhase = true, "fresh", app.ConnectionIdle
+			dev.connectionPhaseChanged(app.ConnectionUnavailable)
+			root.Sync()
+			tester.Frame()
+			if !tester.HasText("正在回复") || tester.HasText(offline) {
+				t.Fatalf("live progress did not resume: %v", tester.Texts())
+			}
+		})
+	}
+}
+
 func TestMobileSyncRetiresOldReadsAndShowsFreshFailures(t *testing.T) {
 	session := domain.Session{ID: "s", WorkspaceID: "w", ThreadID: "thread"}
 	detail := domain.SessionDetail{

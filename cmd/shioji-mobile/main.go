@@ -311,6 +311,13 @@ func (a *mobileApp) handleForegroundResume(now time.Time) {
 		a.resyncPoolDevicesAfterBackground()
 		return
 	}
+	// A brief suspension keeps direct SSH sockets. Cover the first foreground
+	// frame before DidBecomeActive wakes any disconnected controllers.
+	for _, dev := range a.allPoolDevices() {
+		if !dev.preview && !dev.model.Connected && dev.endpoint.Address != "" {
+			dev.connectionRecoveryUntil = now.Add(sessionCatalogTimeout)
+		}
+	}
 	if a.tailnetNeedsBackgroundReset() {
 		a.backgroundResyncAt = now
 		a.cancelSessionCatalogRefreshes()

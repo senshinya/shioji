@@ -400,64 +400,64 @@ func (a *mobileApp) connectionNotice(parent *mygo.Window) {
 		notice.Set(a.resolveConnectionNotice(ui.Current()))
 	})
 
-	// All recovery stages share one mounted card and spinner. Only a change
-	// of actions or visibility should replay the panel transition.
+	// Replace stale failure content in place on resume. Animating the whole
+	// card on a phase change would keep the old warning painted over recovery.
 	type layout struct {
 		phase  app.ConnectionPhase
 		paused bool
 	}
-	ui.DynamicOn(func() layout {
+	noticeLayout := func() layout {
 		n := notice.Get()
 		if isMobileTransientPhase(n.phase) {
 			return layout{phase: app.ConnectionReconnecting}
 		}
 		return layout{phase: n.phase, paused: n.paused}
-	}, func(kind layout) {
-		phase := kind.phase
-		if phase == app.ConnectionIdle {
-			return
-		}
+	}
+	ui.Show(func() bool { return notice.Get().phase != app.ConnectionIdle }, func() {
 		mobileOverlayCardStyle(
 			ui.Row().Style(style.Margin(3, pageInset), style.Padding(0, 10, 0, 10), style.MinHeight(mobileTapSize), style.Gap(7), style.Align(style.Center)),
 			mobilePalette,
 		).Children(func() {
-			if phase == app.ConnectionWorkerUnavailable {
-				ui.Icon(serverSymbol).Style(style.Width(15), style.Height(15), style.TextColor(mobilePalette.warning)).PassThrough(true)
-			} else if phase == app.ConnectionUnavailable || phase == app.ConnectionSyncFailed {
-				ui.Icon(wifiOffSymbol).Style(style.Width(15), style.Height(15), style.TextColor(mobilePalette.secondary)).PassThrough(true)
-			} else {
-				ui.Spinner().Style(style.Width(15), style.Height(15), style.TextColor(mobilePalette.secondary)).PassThrough(true)
-			}
-			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2), style.Padding(5, 0, 5, 0)).Children(func() {
-				tint := mobilePalette.secondary
-				if phase == app.ConnectionUnavailable || phase == app.ConnectionWorkerUnavailable || phase == app.ConnectionSyncFailed {
-					tint = mobilePalette.warning
+			ui.DynamicOn(noticeLayout, func(kind layout) {
+				phase := kind.phase
+				if phase == app.ConnectionWorkerUnavailable {
+					ui.Icon(serverSymbol).Style(style.Width(15), style.Height(15), style.TextColor(mobilePalette.warning)).PassThrough(true)
+				} else if phase == app.ConnectionUnavailable || phase == app.ConnectionSyncFailed {
+					ui.Icon(wifiOffSymbol).Style(style.Width(15), style.Height(15), style.TextColor(mobilePalette.secondary)).PassThrough(true)
+				} else {
+					ui.Spinner().Style(style.Width(15), style.Height(15), style.TextColor(mobilePalette.secondary)).PassThrough(true)
 				}
-				labelDyn(func() string { return notice.Get().message }, captionTextSize, tint).Role(ui.RoleStatus)
-				ui.Show(func() bool { return notice.Get().detail != "" }, func() {
-					labelDyn(func() string { return notice.Get().detail }, captionTextSize, mobilePalette.secondary).Style(style.MaxLines(2), style.Ellipsis("…"))
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2), style.Padding(5, 0, 5, 0)).Children(func() {
+					tint := mobilePalette.secondary
+					if phase == app.ConnectionUnavailable || phase == app.ConnectionWorkerUnavailable || phase == app.ConnectionSyncFailed {
+						tint = mobilePalette.warning
+					}
+					labelDyn(func() string { return notice.Get().message }, captionTextSize, tint).Role(ui.RoleStatus)
+					ui.Show(func() bool { return notice.Get().detail != "" }, func() {
+						labelDyn(func() string { return notice.Get().detail }, captionTextSize, mobilePalette.secondary).Style(style.MaxLines(2), style.Ellipsis("…"))
+					})
 				})
+				if kind.paused {
+					if parent != nil {
+						action("Tailnet", func() { a.splitRoot().openTailnet(parent) }).Key("tailnet").Style(style.Padding(0, 2, 0, 2))
+					}
+				} else if phase == app.ConnectionWorkerUnavailable {
+					if parent != nil {
+						action("打开终端", func() { a.openRemoteTerminal(parent) }).Key("open-terminal").Style(style.Padding(0, 2, 0, 2))
+					}
+					action("检查服务", a.checkWorkerService).Key("check-worker").Style(style.Padding(0, 2, 0, 2))
+				} else if phase == app.ConnectionUnavailable {
+					action("重连", a.retryConnection).Key("retry").Style(style.Padding(0, 2, 0, 2))
+					if parent != nil {
+						action("设备详情", func() { a.openDevice(parent) }).Key("open-device").Style(style.Padding(0, 2, 0, 2))
+					}
+				} else if phase == app.ConnectionSyncFailed {
+					action("重试同步", a.retryConnection).Key("retry-sync").Style(style.Padding(0, 2, 0, 2))
+					if parent != nil {
+						action("设备详情", func() { a.openDevice(parent) }).Key("open-device").Style(style.Padding(0, 2, 0, 2))
+					}
+				}
 			})
-			if kind.paused {
-				if parent != nil {
-					action("Tailnet", func() { a.splitRoot().openTailnet(parent) }).Key("tailnet").Style(style.Padding(0, 2, 0, 2))
-				}
-			} else if phase == app.ConnectionWorkerUnavailable {
-				if parent != nil {
-					action("打开终端", func() { a.openRemoteTerminal(parent) }).Key("open-terminal").Style(style.Padding(0, 2, 0, 2))
-				}
-				action("检查服务", a.checkWorkerService).Key("check-worker").Style(style.Padding(0, 2, 0, 2))
-			} else if phase == app.ConnectionUnavailable {
-				action("重连", a.retryConnection).Key("retry").Style(style.Padding(0, 2, 0, 2))
-				if parent != nil {
-					action("设备详情", func() { a.openDevice(parent) }).Key("open-device").Style(style.Padding(0, 2, 0, 2))
-				}
-			} else if phase == app.ConnectionSyncFailed {
-				action("重试同步", a.retryConnection).Key("retry-sync").Style(style.Padding(0, 2, 0, 2))
-				if parent != nil {
-					action("设备详情", func() { a.openDevice(parent) }).Key("open-device").Style(style.Padding(0, 2, 0, 2))
-				}
-			}
 		})
 	})
 }

@@ -948,6 +948,9 @@ func (a *mobileApp) hashMobileTranscriptStructure(sid string, d *domain.SessionD
 			mWriteStr(h, rd.Error)
 		}
 	}
+	// A new recovery window can replace a hard disconnect without changing
+	// the controller phase or whether the live indicator is visible.
+	mWriteInt64(h, a.connectionRecoveryUntil.UnixNano())
 	mWriteBool(h, a.presentationConnected())
 	mWriteInt(h, len(a.compactions))
 	mWriteInt(h, len(a.sessionStops))
@@ -1100,6 +1103,7 @@ func (a *mobileApp) hashMobileDevices() mobileDeviceHashes {
 		m := dev.model
 		mWriteStr(h, dev.endpoint.DeviceID)
 		mWriteStr(h, m.ConnectionEpoch)
+		mWriteInt64(h, dev.connectionRecoveryUntil.UnixNano())
 		mWriteInt(h, m.WorkerMinor)
 		mWriteStr(h, m.Snapshot.DeviceID)
 		if service := m.WorkerService; service != nil {
