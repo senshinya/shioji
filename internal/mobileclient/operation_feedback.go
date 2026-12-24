@@ -2,12 +2,10 @@ package mobileclient
 
 import (
 	"cmp"
-	"net/url"
-	"regexp"
 	"slices"
-	"strings"
 
 	"shioji/internal/app"
+	"shioji/internal/diagnostics"
 	"shioji/internal/domain"
 )
 
@@ -146,21 +144,6 @@ func (entry RecentOperation) isSubmissionFailureFor(source app.SessionLocation) 
 		entry.DeviceID == source.DeviceID && entry.WorkspaceID == source.WorkspaceID && entry.SessionID == source.SessionID
 }
 
-var (
-	operationURL           = regexp.MustCompile(`(?i)https?://[^\s<>"']+`)
-	operationAuthorization = regexp.MustCompile(`(?i)((?:"|')?authorization(?:"|')?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n]+)`)
-	operationCredential    = regexp.MustCompile(`(?i)((?:"|')?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|(?:client[_-]?)?secret)(?:"|')?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)`)
-)
-
 func RedactOperationDiagnostics(text string) string {
-	text = operationURL.ReplaceAllStringFunc(text, func(value string) string {
-		address, err := url.Parse(value)
-		if err != nil || address.Host == "" {
-			return "[链接已隐藏]"
-		}
-		return address.Scheme + "://" + address.Host
-	})
-	text = operationAuthorization.ReplaceAllString(text, "${1}[已隐藏]")
-	text = operationCredential.ReplaceAllString(text, "${1}[已隐藏]")
-	return strings.TrimSpace(text)
+	return diagnostics.Redact(text)
 }

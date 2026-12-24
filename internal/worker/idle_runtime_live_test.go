@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"shioji/internal/hostproc"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -254,5 +255,74 @@ func TestIdleRuntimeRetiresRegisteredResidentDescendants(t *testing.T) {
 	}
 	if e = scope.VerifyStopped(); e != nil {
 		t.Fatal("resident survived retirement", e)
+	}
+}
+
+// The external owner shares only the isolated Codex home. It has no worker
+// registration and must remain untouched when a submission is rejected.
+func TestIdleRuntimeReleasesWriterAndRetainsExternalConflict(t *testing.T) {
+	p := testutil.NewProvider(t)
+	s, w := memoryWorker(t, codex.Adapter{Home: p.Home})
+	cfg := domain.RunConfig{Model: s.currentRuntime().Readiness().Models[0].ID, Permission: "read-only"}
+	submit := func(id, sid string) domain.Operation {
+		t.Helper()
+		op, err := s.submit(domain.Submission{OperationID: id, WorkspaceID: w.ID, SessionID: sid, Text: id, Config: cfg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return awaitReceipt(t, s, op.ID)
+	}
+	first := submit("initial", "")
+	if first.State != domain.OperationConfirmed {
+		t.Fatal(first)
+	}
+	sid := first.SessionID
+	var original domain.Session
+	awaitReloadLive(t, func() bool {
+		var err error
+		original, err = s.store.SessionRecord(sid)
+		return err == nil && original.Status == "completed" && original.SourceTitle != ""
+	})
+
+	func() {
+		ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+		defer cancel()
+		probe, err := codex.Start(ctx, codex.Options{Home: p.Home})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := probe.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		conflict := probe.Resume(ctx, original)
+		if !harness.IsRejected(conflict) || !strings.Contains(conflict.Error(), "active writer") {
+			t.Fatalf("expected a writer conflict, got %v", conflict)
+		}
+		t.Log("competing app-server:", conflict)
+		if _, err := s.currentRuntime(sid).Inspect(ctx, original); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		sweepIdle(t, s, now)
+		sweepIdle(t, s, now.Add(sessionRuntimeIdleTimeout))
+		if err := probe.Resume(ctx, original); err != nil {
+			t.Fatal("writer unavailable after idle retirement", err)
+		}
+		receipt := submit("must-not-reach-provider", sid)
+		if receipt.State != domain.OperationRejected || receipt.Error != conflict.Error() {
+			t.Fatalf("writer rejection missing from stored receipt: %+v", receipt)
+		}
+	}()
+	if op := submit("continue", sid); op.State != domain.OperationConfirmed {
+		t.Fatal(op)
+	}
+	awaitReloadLive(t, func() bool {
+		session, err := s.store.SessionRecord(sid)
+		return err == nil && session.ThreadID == original.ThreadID && session.Status == "completed"
+	})
+	if inputs := p.Inputs(); len(inputs) != 2 || strings.Contains(strings.Join(inputs, ""), "must-not-reach-provider") {
+		t.Fatal("rejected input reached the provider or was replayed", len(inputs))
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"shioji/internal/diagnostics"
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 	"shioji/internal/harness/codex/wire"
@@ -577,6 +578,7 @@ func (r *Runtime) call(ctx context.Context, method string, params, out any, befo
 	if err != nil {
 		return err
 	}
+	var activity nativeCallActivity
 	r.mu.Lock()
 	r.pending[key] = ch
 	switch method {
@@ -584,7 +586,6 @@ func (r *Runtime) call(ctx context.Context, method string, params, out any, befo
 		if r.pendingActivity == nil {
 			r.pendingActivity = map[string]nativeCallActivity{}
 		}
-		var activity nativeCallActivity
 		_ = json.Unmarshal(b, &activity)
 		r.pendingActivity[key] = activity
 	}
@@ -637,7 +638,19 @@ func (r *Runtime) call(ctx context.Context, method string, params, out any, befo
 			if issue != "" {
 				return &harness.SetupError{Issue: issue, Message: "登录已失效，请在该设备重新登录"}
 			}
-			return &CallError{Message: fmt.Sprintf("Codex rejected %s (code %d)", method, m.Error.Code)}
+			message := fmt.Sprintf("Codex rejected %s (code %d)", method, m.Error.Code)
+			// Only expose conversation diagnostics. Account and configuration
+			// errors can include private setup values or authorization payloads.
+			if strings.HasPrefix(method, "thread/") || strings.HasPrefix(method, "turn/") {
+				if detail := diagnostics.Redact(m.Error.Message); detail != "" {
+					message += ": " + boundedTo(detail, 4<<10)
+				}
+			}
+			// -32600 also covers missing or invalid history. Only an explicit
+			// refusal for this exact thread permits another resume attempt.
+			busy := method == "thread/resume" && m.Error.Code == -32600 && activity.ThreadID != "" &&
+				strings.TrimSpace(m.Error.Message) == "thread "+activity.ThreadID+" already has an active writer"
+			return &CallError{Message: message, HistoryInUse: busy}
 		}
 		if out != nil {
 			return json.Unmarshal(m.Result, out)
@@ -883,7 +896,26 @@ func (r *Runtime) Resume(ctx context.Context, s domain.Session) error {
 	if err != nil {
 		return err
 	}
-	if err := r.call(ctx, "thread/resume", map[string]any{"threadId": s.ThreadID, "excludeTurns": true, "config": configuration}, &out); err != nil {
+	params := map[string]any{"threadId": s.ThreadID, "excludeTurns": true, "config": configuration}
+	err = r.call(ctx, "thread/resume", params, &out)
+	// Allow a retiring writer to finish. This runs before any turn input
+	// handoff, and never retries a timeout or an ambiguous delivery.
+	for delay := 100 * time.Millisecond; delay <= 800*time.Millisecond && harness.IsHistoryInUse(err); delay *= 2 {
+		select {
+		case <-ctx.Done():
+			return err
+		case <-r.done:
+			return err
+		case <-time.After(delay):
+		}
+		next := r.call(ctx, "thread/resume", params, &out)
+		if next != nil && !harness.IsHistoryInUse(next) {
+			// Keep the original refusal, but classify the final outcome.
+			return fmt.Errorf("%v\n%w", err, next)
+		}
+		err = next
+	}
+	if err != nil {
 		return err
 	}
 	if sourceExecutionPath(out.CWD) != s.Context.CWD || out.Thread.ID != s.ThreadID {

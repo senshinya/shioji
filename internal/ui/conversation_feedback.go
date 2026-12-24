@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -14,6 +12,7 @@ import (
 	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
+	"shioji/internal/diagnostics"
 	"shioji/internal/domain"
 )
 
@@ -223,25 +222,8 @@ func (v *View) reportFeedback(f app.Feedback) {
 
 // Redact diagnostics before they are used in either the visible message or
 // the expandable details.
-var feedbackURL = regexp.MustCompile(`https?://[^\s<>"']+`)
-var feedbackAuthorization = regexp.MustCompile(`(?i)((?:"|')?authorization(?:"|')?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n]+)`)
-var feedbackCredential = regexp.MustCompile(`(?i)((?:"|')?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|(?:client[_-]?)?secret)(?:"|')?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)`)
-
 func feedbackDetails(message string) string {
-	message = feedbackURL.ReplaceAllStringFunc(message, func(raw string) string {
-		u, e := url.Parse(raw)
-		if e != nil {
-			return "[链接已隐藏]"
-		}
-		u.User = nil
-		u.Path = ""
-		u.RawPath = ""
-		u.RawQuery = ""
-		u.Fragment = ""
-		return u.String()
-	})
-	message = feedbackAuthorization.ReplaceAllString(message, "${1}[已隐藏]")
-	return feedbackCredential.ReplaceAllString(message, "${1}[已隐藏]")
+	return diagnostics.Redact(message)
 }
 
 // Keep the original feedback for identity, updates and replay. Both the popup

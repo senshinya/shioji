@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,10 +10,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"shioji/internal/domain"
+	"shioji/internal/harness"
+	"shioji/internal/harness/codex/wire"
 	"shioji/internal/testutil"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -145,5 +149,107 @@ func TestTurningPlanOffChangesActualNextTurnToDefaultMode(t *testing.T) {
 	inputs := p.Inputs()
 	if len(inputs) != 2 || !strings.Contains(inputs[0], "Plan Mode") || !strings.Contains(inputs[1], "# Collaboration Mode: Default") {
 		t.Fatal("turning Plan off did not produce explicit Default collaboration instructions")
+	}
+}
+
+func TestRejectedThreadCallPreservesSafeSourceMessage(t *testing.T) {
+	const reason = "no rollout found for thread id abc-123"
+	const prefix = "Codex rejected thread/resume (code -32600)"
+	for _, tc := range []struct {
+		name, method, message, want string
+	}{
+		{"missing history", "thread/resume", reason, prefix + ": " + reason},
+		{"empty", "thread/resume", "   ", prefix},
+		{"fork", "thread/fork", "source turn not found", "Codex rejected thread/fork (code -32600): source turn not found"},
+		{"turn", "turn/start", "thread not loaded", "Codex rejected turn/start (code -32600): thread not loaded"},
+		{"bearer", "thread/resume", "invalid Bearer example-token", prefix + ": invalid Bearer [已隐藏]"},
+		{"key", "thread/resume", "invalid sk-proj-example0123456789", prefix + ": invalid [已隐藏]"},
+		{"credentials", "thread/resume", "failed at https://name:pass@example.test/path?token=value\nAuthorization: Bearer hidden\napi_key=private", prefix + ": failed at https://example.test\nAuthorization: [已隐藏]\napi_key=[已隐藏]"},
+		{"login", "account/login/start", "do not expose login details", "Codex rejected account/login/start (code -32600)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Runtime{pending: map[string]chan wire.Message{}, done: make(chan struct{})}
+			r.stdin = workInputWriter{write: func(data []byte) (int, error) {
+				var req wire.Message
+				if err := json.Unmarshal(data, &req); err != nil {
+					return 0, err
+				}
+				r.deliverResponse(wire.Message{ID: req.ID, Error: &wire.RPCError{Code: -32600, Message: tc.message}})
+				return len(data), nil
+			}}
+			err := r.call(t.Context(), tc.method, nil, nil)
+			if !harness.IsRejected(err) || err.Error() != tc.want {
+				t.Fatalf("got %v, want explicit rejection %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestResumeRetriesOnlyContentionOnTheRequestedThread(t *testing.T) {
+	const busy = "thread abc already has an active writer"
+	for _, tc := range []struct {
+		name, reason string
+		code         int
+		secondReply  string
+		timeout      time.Duration
+		wantCalls    int
+	}{
+		{"handoff", busy, -32600, "success", 10 * time.Second, 2},
+		{"still owned", busy, -32600, "", 10 * time.Second, 5},
+		{"caller deadline", busy, -32600, "", 50 * time.Millisecond, 1},
+		{"retry timeout", busy, -32600, "timeout", time.Second, 2},
+		{"missing", "no rollout found for thread id abc", -32600, "", 10 * time.Second, 1},
+		{"unrelated thread", "thread other already has an active writer", -32600, "", 10 * time.Second, 1},
+		{"different code", busy, -32603, "", 10 * time.Second, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+				defer cancel()
+				r := &Runtime{
+					done: make(chan struct{}), pending: map[string]chan wire.Message{}, normalizer: NewNormalizer(),
+					ready: domain.Readiness{State: "ready", Permissions: []string{"read-only"}, Models: []domain.Model{{ID: "model"}}},
+				}
+				calls := 0
+				r.stdin = workInputWriter{write: func(b []byte) (int, error) {
+					var req wire.Message
+					var params nativeCallActivity
+					if json.Unmarshal(b, &req) != nil || req.Method != "thread/resume" || json.Unmarshal(req.Params, &params) != nil || params.ThreadID != "abc" {
+						t.Fatal("unexpected request while resuming", req.Method)
+					}
+					calls++
+					reply := wire.Message{ID: req.ID}
+					if tc.secondReply == "timeout" && calls > 1 {
+						return len(b), nil
+					}
+					if tc.secondReply == "success" && calls > 1 {
+						reply.Result = json.RawMessage(`{"thread":{"id":"abc"},"cwd":"/work"}`)
+					} else {
+						reply.Error = &wire.RPCError{Code: tc.code, Message: tc.reason}
+					}
+					r.deliverResponse(reply)
+					return len(b), nil
+				}}
+				started := time.Now()
+				err := r.Resume(ctx, domain.Session{ID: "s", ThreadID: "abc", Context: domain.LaunchContext{CWD: "/work"}, Config: domain.RunConfig{Model: "model", Permission: "read-only"}})
+				if calls != tc.wantCalls || calls > 1 && time.Since(started) == 0 {
+					t.Fatalf("resume called %d times in %s: %v", calls, time.Since(started), err)
+				}
+				switch tc.secondReply {
+				case "success":
+					if err != nil {
+						t.Fatal(err)
+					}
+				case "timeout":
+					if !harness.IsUncertain(err) || !strings.Contains(err.Error(), busy) || !strings.Contains(err.Error(), "timed out") {
+						t.Fatalf("lost first rejection or timeout: %v", err)
+					}
+				default:
+					if !harness.IsRejected(err) || !strings.Contains(err.Error(), tc.reason) {
+						t.Fatalf("lost explicit rejection: %v", err)
+					}
+				}
+			})
+		})
 	}
 }

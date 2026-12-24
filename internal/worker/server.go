@@ -2012,7 +2012,7 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 				resumeAt := time.Now()
 				err = runtime.Resume(ctx, session)
 				perf.Since("thread.resume", resumeAt, err)
-				if err != nil && hasSwitch && gate.Load() && ctx.Err() == nil {
+				if err != nil && hasSwitch && !harness.IsHistoryInUse(err) && !harness.IsUncertain(err) && gate.Load() && ctx.Err() == nil {
 					// Saved target thread could not be resumed (e.g. pruned externally).
 					// Fall back to creating a fresh thread and pushing a full handoff.
 					_ = s.store.MarkHarnessBindingInvalidated(session.ID, session.HarnessID)

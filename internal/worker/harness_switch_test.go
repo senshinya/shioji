@@ -21,6 +21,7 @@ type switchTestAdapter struct {
 	mu               sync.Mutex
 	failStart        bool
 	failResume       bool
+	historyInUse     bool
 	threadSeq        int
 	createdThreads   []string
 	resumedThreads   []string
@@ -68,10 +69,10 @@ func (r *switchTestRuntime) Readiness() domain.Readiness {
 	models := []domain.Model{{ID: r.adapter.id + "-model", Default: true}}
 	perms := []string{"default"}
 	return domain.Readiness{
-		State:       domain.RuntimeReady,
-		HarnessID:   r.adapter.id,
-		Models:      models,
-		Permissions: perms,
+		State:        domain.RuntimeReady,
+		HarnessID:    r.adapter.id,
+		Models:       models,
+		Permissions:  perms,
 		Capabilities: caps,
 		Harnesses: []domain.HarnessInfo{{
 			ID:           r.adapter.id,
@@ -103,8 +104,12 @@ func (r *switchTestRuntime) Create(_ context.Context, _ domain.Session) (string,
 func (r *switchTestRuntime) Resume(_ context.Context, s domain.Session) error {
 	r.adapter.mu.Lock()
 	fail := r.adapter.failResume
+	busy := r.adapter.historyInUse
 	r.adapter.resumedThreads = append(r.adapter.resumedThreads, s.ThreadID)
 	r.adapter.mu.Unlock()
+	if busy {
+		return &harness.DeliveryError{Message: "saved conversation in use", HistoryInUse: true}
+	}
 	if fail {
 		return errors.New("saved thread pruned externally")
 	}
@@ -279,8 +284,28 @@ func TestWorkerMidSessionHarnessSwitchLifecycle(t *testing.T) {
 	}
 	alpha.mu.Unlock()
 
+	// Contention does not invalidate a saved target or authorize a new one.
+	beta.mu.Lock()
+	beta.historyInUse = true
+	beta.mu.Unlock()
+	busy, err := srv.submit(domain.Submission{
+		OperationID: "op-busy", WorkspaceID: ws.ID, SessionID: sid, HarnessID: "beta", Text: "held by another writer",
+		Config: domain.RunConfig{Model: "beta-model", Permission: "default"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt := awaitReceipt(t, srv, busy.ID); receipt.State != domain.OperationRejected || receipt.Error != "saved conversation in use" {
+		t.Fatalf("expected original rejection without replacement: %+v", receipt)
+	}
+	previous := waitSwitchSessionStatus(t, srv, sid, domain.ExecutionFailed)
+	if previous.Session.HarnessID != "alpha" || previous.Session.ThreadID != "thr-alpha-1" {
+		t.Fatal("busy target replaced current binding")
+	}
+
 	// Turn 4: Switch Alpha -> Beta with simulated Resume failure -> must fall back to Create(thr-beta-2) + full handoff!
 	beta.mu.Lock()
+	beta.historyInUse = false
 	beta.failResume = true
 	beta.mu.Unlock()
 	op4, err := srv.submit(domain.Submission{
@@ -296,6 +321,9 @@ func TestWorkerMidSessionHarnessSwitchLifecycle(t *testing.T) {
 		t.Fatalf("expected fallback Create thr-beta-2, got %+v", d4.Session)
 	}
 	beta.mu.Lock()
+	if len(beta.resumedThreads) != 2 || beta.resumedThreads[1] != "thr-beta-1" {
+		t.Fatalf("contention discarded saved binding: %v", beta.resumedThreads)
+	}
 	if len(beta.receivedHandoffs) != 2 || beta.receivedHandoffs[1] == nil || beta.receivedHandoffs[1].Mode != domain.HandoffModeFull {
 		t.Fatalf("expected fallback full handoff on resume failure, got %+v", beta.receivedHandoffs)
 	}

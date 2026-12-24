@@ -334,6 +334,9 @@ type ManualShutdownRuntime interface {
 type DeliveryError struct {
 	Uncertain bool
 	Message   string
+	// HistoryInUse means another writer owns the saved conversation.
+	// The binding is still valid and must not be replaced.
+	HistoryInUse bool
 }
 
 func (e *DeliveryError) Error() string { return e.Message }
@@ -342,6 +345,11 @@ func IsUncertain(err error) bool       { var e *DeliveryError; return errors.As(
 func IsRejected(err error) bool {
 	var delivery *DeliveryError
 	return errors.As(err, &delivery) && !delivery.Uncertain
+}
+
+func IsHistoryInUse(err error) bool {
+	var delivery *DeliveryError
+	return errors.As(err, &delivery) && delivery.HistoryInUse
 }
 
 type UnsupportedError struct{ Capability string }
