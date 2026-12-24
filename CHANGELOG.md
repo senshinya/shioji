@@ -5,6 +5,20 @@
 
 ## [Unreleased]
 
+## [0.35.1] - 2026-12-24
+
+[源码](https://github.com/senshinya/shioji/tree/v0.35.1) · [与上一正式版 v0.35.0 比较](https://github.com/senshinya/shioji/compare/v0.35.0...v0.35.1)
+
+### Fixed
+
+- 修复 Mac 上打开或重新进入含交互卡片的会话时，回复末行先被输入框遮住、随后又自动滚动的问题。
+- 修复 Mac 专注模式下收起工具组时底部回弹、展开较长的执行过程时卡顿的问题。
+- 修复 Mac 上在工具组展开或收起期间切换会话，未结束的动画影响新会话滚动的问题。
+
+### 安装与更新
+
+Mac 可在应用内检查更新，或下载 Apple Silicon DMG。从 v0.35.0 升级只需更新 Mac 客户端。协议 2.84 和数据库 schema 19 保持不变。本版同时提供 Android 11 及以上版本的 arm64-v8a APK 和 Linux x86_64、ARM64 执行服务。iPhone 和 iPad 继续使用 v0.35.0 的 TestFlight 内部构建 123。
+
 ## [0.35.0] - 2026-12-23
 
 [源码](https://github.com/senshinya/shioji/tree/v0.35.0) · [与上一正式版 v0.34.0 比较](https://github.com/senshinya/shioji/compare/v0.34.0...v0.35.0)
@@ -2032,7 +2046,8 @@ GitHub Release 提供适用于 Apple Silicon 的 macOS 安装包。已安装支�
 - 新增独立执行 worker 和 Tailnet 网络服务；退出 App 不停止设备端执行或网络连接，运行中状态不明时保留人工核对入口。
 - 提供 Developer ID 签名、经 Apple 公证并附带公证票据的 DMG，以及 SHA-256 校验文件。
 
-[Unreleased]: https://github.com/senshinya/shioji/compare/v0.35.0...HEAD
+[Unreleased]: https://github.com/senshinya/shioji/compare/v0.35.1...HEAD
+[0.35.1]: https://github.com/senshinya/shioji/compare/v0.35.0...v0.35.1
 [0.35.0]: https://github.com/senshinya/shioji/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/senshinya/shioji/compare/v0.33.0...v0.34.0
 [0.29.3]: https://github.com/senshinya/shioji/compare/v0.29.2...v0.29.3
