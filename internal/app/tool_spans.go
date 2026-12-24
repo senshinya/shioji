@@ -23,6 +23,11 @@ func LatestTurnActivityIndex(items []domain.Item, turnID string, afterInput bool
 		if afterInput && item.Kind == "user" && (item.Status == "sent" || item.Status == "") {
 			break
 		}
+		// Scanning backwards already breaks ties in favor of the later row.
+		// Once a candidate wins, older starts cannot change the caption.
+		if latest >= 0 && item.ActivityOrder <= items[latest].ActivityOrder {
+			continue
+		}
 		// Finishing an empty reply does not undo its start. Older history
 		// without activity metadata falls back to visible text in display order.
 		if item.Kind == "assistant" {
@@ -32,9 +37,7 @@ func LatestTurnActivityIndex(items []domain.Item, turnID string, afterInput bool
 		} else if !domain.ToolGroupMember(*item) {
 			continue
 		}
-		if latest < 0 || item.ActivityOrder > items[latest].ActivityOrder {
-			latest = i
-		}
+		latest = i
 	}
 	return latest
 }
@@ -67,15 +70,15 @@ func ToolSpans(items []domain.Item, history *domain.HistoryWindow, spacer func(d
 	}
 	var spans map[int]ToolSpan
 	for i := 0; i < len(items); {
-		first := items[i]
-		if spacer(first) || !domain.ToolGroupMember(first) {
+		first := &items[i]
+		if !domain.ToolGroupMember(*first) || spacer(*first) {
 			i++
 			continue
 		}
 		span := ToolSpan{End: i}
 		for span.End < len(items) {
-			item := items[span.End]
-			if item.TurnID != first.TurnID || !domain.ToolGroupMember(item) && !spacer(item) {
+			item := &items[span.End]
+			if item.TurnID != first.TurnID || !domain.ToolGroupMember(*item) && !spacer(*item) {
 				break
 			}
 			if item.Kind == "tool" {
@@ -84,7 +87,7 @@ func ToolSpans(items []domain.Item, history *domain.HistoryWindow, spacer func(d
 				}
 				span.Loaded++
 			}
-			span.Unfinished = span.Unfinished || !spacer(item) && !item.Final
+			span.Unfinished = span.Unfinished || !item.Final && !spacer(*item)
 			span.End++
 		}
 		span.Count = span.Loaded

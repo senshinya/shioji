@@ -39,18 +39,7 @@ type transcriptItemSnap struct {
 	durationMS                         int64
 	hasSentAt                          bool
 	sentAt                             time.Time
-	hasAutoReview                      bool
-	autoReview                         domain.AutoApprovalReview
-	hasMcpApp                          bool
-	mcpApp                             domain.McpAppSurface
-	hasPlanProposal                    bool
-	planProposal                       domain.PlanProposal
-	hasSystemNotice                    bool
-	systemNotice                       domain.SystemNotice
-	hasBeforeTokens                    bool
-	beforeTokens                       int64
-	hasAfterTokens                     bool
-	afterTokens                        int64
+	cards                              *transcriptCards
 	parts                              []domain.ContentPart
 	files                              []domain.FileChange
 	agents                             []domain.AgentActivity
@@ -67,6 +56,23 @@ type transcriptItemSnap struct {
 	skillPtr                           *domain.SkillReference
 	delegationGroup                    *domain.DelegationGroup
 	delegationReport                   *domain.DelegationBatchReport
+}
+
+// Only card rows need the large optional metadata snapshots. Most rows
+// are prose or commands, even inside a very long expanded process.
+type transcriptCards struct {
+	hasAutoReview   bool
+	autoReview      domain.AutoApprovalReview
+	hasMcpApp       bool
+	mcpApp          domain.McpAppSurface
+	hasPlanProposal bool
+	planProposal    domain.PlanProposal
+	hasSystemNotice bool
+	systemNotice    domain.SystemNotice
+	hasBeforeTokens bool
+	beforeTokens    int64
+	hasAfterTokens  bool
+	afterTokens     int64
 }
 
 func makeTranscriptItemSnap(item domain.Item) transcriptItemSnap {
@@ -118,17 +124,21 @@ func makeTranscriptItemSnap(item domain.Item) transcriptItemSnap {
 		s.hasSentAt = true
 		s.sentAt = *item.SentAt
 	}
+	if item.AutoApprovalReview == nil && item.McpApp == nil && item.PlanProposal == nil && item.SystemNotice == nil {
+		return s
+	}
+	s.cards = &transcriptCards{}
 	if item.AutoApprovalReview != nil {
-		s.hasAutoReview = true
-		s.autoReview = *item.AutoApprovalReview
+		s.cards.hasAutoReview = true
+		s.cards.autoReview = *item.AutoApprovalReview
 	}
 	if item.McpApp != nil {
-		s.hasMcpApp = true
-		s.mcpApp = *item.McpApp
+		s.cards.hasMcpApp = true
+		s.cards.mcpApp = *item.McpApp
 	}
 	if item.PlanProposal != nil {
-		s.hasPlanProposal = true
-		s.planProposal = domain.PlanProposal{
+		s.cards.hasPlanProposal = true
+		s.cards.planProposal = domain.PlanProposal{
 			Title:  item.PlanProposal.Title,
 			Steps:  slices.Clone(item.PlanProposal.Steps),
 			Files:  slices.Clone(item.PlanProposal.Files),
@@ -136,39 +146,23 @@ func makeTranscriptItemSnap(item domain.Item) transcriptItemSnap {
 		}
 	}
 	if item.SystemNotice != nil {
-		s.hasSystemNotice = true
-		s.systemNotice = *item.SystemNotice
-		s.systemNotice.BeforeTokens = nil
-		s.systemNotice.AfterTokens = nil
+		s.cards.hasSystemNotice = true
+		s.cards.systemNotice = *item.SystemNotice
+		s.cards.systemNotice.BeforeTokens = nil
+		s.cards.systemNotice.AfterTokens = nil
 		if item.SystemNotice.BeforeTokens != nil {
-			s.hasBeforeTokens = true
-			s.beforeTokens = *item.SystemNotice.BeforeTokens
+			s.cards.hasBeforeTokens = true
+			s.cards.beforeTokens = *item.SystemNotice.BeforeTokens
 		}
 		if item.SystemNotice.AfterTokens != nil {
-			s.hasAfterTokens = true
-			s.afterTokens = *item.SystemNotice.AfterTokens
+			s.cards.hasAfterTokens = true
+			s.cards.afterTokens = *item.SystemNotice.AfterTokens
 		}
 	}
 	return s
 }
 
-func transcriptItemMatchesMeta(item domain.Item, s *transcriptItemSnap) bool {
-	if item.ID != s.id || item.TurnID != s.turnID || item.WorkID != s.workID || item.ReplyTo != s.replyTo ||
-		item.Kind != s.kind || item.Presentation != s.presentation || item.Name != s.name || item.Status != s.status ||
-		item.Phase != s.phase || item.Cwd != s.cwd || item.NonExecutionKind != s.nonExecutionKind ||
-		item.UserFeedback != s.userFeedback || item.Final != s.final ||
-		item.Order != s.order || item.ActivityOrder != s.activityOrder {
-		return false
-	}
-	if (item.ExitCode != nil) != s.hasExitCode || (s.hasExitCode && *item.ExitCode != s.exitCode) {
-		return false
-	}
-	if (item.DurationMS != nil) != s.hasDurationMS || (s.hasDurationMS && *item.DurationMS != s.durationMS) {
-		return false
-	}
-	if (item.SentAt != nil) != s.hasSentAt || (s.hasSentAt && !item.SentAt.Equal(s.sentAt)) {
-		return false
-	}
+func (s *transcriptCards) matches(item domain.Item) bool {
 	if (item.AutoApprovalReview != nil) != s.hasAutoReview || (s.hasAutoReview && *item.AutoApprovalReview != s.autoReview) {
 		return false
 	}
@@ -202,6 +196,33 @@ func transcriptItemMatchesMeta(item domain.Item, s *transcriptItemSnap) bool {
 		if (sn.AfterTokens != nil) != s.hasAfterTokens || (s.hasAfterTokens && *sn.AfterTokens != s.afterTokens) {
 			return false
 		}
+	}
+	return true
+}
+
+func transcriptItemMatchesMeta(item domain.Item, s *transcriptItemSnap) bool {
+	if item.ID != s.id || item.TurnID != s.turnID || item.WorkID != s.workID || item.ReplyTo != s.replyTo ||
+		item.Kind != s.kind || item.Presentation != s.presentation || item.Name != s.name || item.Status != s.status ||
+		item.Phase != s.phase || item.Cwd != s.cwd || item.NonExecutionKind != s.nonExecutionKind ||
+		item.UserFeedback != s.userFeedback || item.Final != s.final ||
+		item.Order != s.order || item.ActivityOrder != s.activityOrder {
+		return false
+	}
+	if (item.ExitCode != nil) != s.hasExitCode || (s.hasExitCode && *item.ExitCode != s.exitCode) {
+		return false
+	}
+	if (item.DurationMS != nil) != s.hasDurationMS || (s.hasDurationMS && *item.DurationMS != s.durationMS) {
+		return false
+	}
+	if (item.SentAt != nil) != s.hasSentAt || (s.hasSentAt && !item.SentAt.Equal(s.sentAt)) {
+		return false
+	}
+	if s.cards != nil {
+		if !s.cards.matches(item) {
+			return false
+		}
+	} else if item.AutoApprovalReview != nil || item.McpApp != nil || item.PlanProposal != nil || item.SystemNotice != nil {
+		return false
 	}
 	if item.DelegationGroup != s.delegationGroup || item.DelegationReport != s.delegationReport {
 		return false
@@ -306,6 +327,8 @@ type transcriptProjection struct {
 	groupSpans     []toolGroupRowSpan
 	animatingSpans []int
 	standalone     []standaloneOpenSnap
+	listItems      []transcriptListItem
+	rowByKey       map[string]int
 	orderedItems   []domain.Item
 	rows           []transcriptRow
 	turns          map[string]domain.Turn
@@ -479,9 +502,6 @@ func (p *transcriptProjection) advanceDisclosure(v *View, state *transcriptList)
 // tool group expand/collapse animations so frames 1..N (and collapse frame 0)
 // do not reallocate or rescan the full transcript row list.
 func (p *transcriptProjection) tryToolMotionUpdate(v *View, detail domain.SessionDetail, stamp transcriptProjectionStamp) bool {
-	if !p.matchesBase(v, detail, stamp) {
-		return false
-	}
 	if len(p.disclosures) != len(p.groupSpans) {
 		return false
 	}
@@ -516,7 +536,7 @@ func (p *transcriptProjection) tryToolMotionUpdate(v *View, detail domain.Sessio
 			}
 		}
 	}
-	if matchedMotions != len(v.toolMotions) {
+	if matchedMotions != len(v.toolMotions) || !p.matchesBase(v, detail, stamp) {
 		return false
 	}
 
@@ -862,23 +882,20 @@ func (v *View) buildTranscriptProjection(detail domain.SessionDetail, reopening 
 		}
 		if nonToolOpaque {
 			prev := v.transcriptCache
+			// The snapshots are private to the current cache. A process toggle
+			// can change just its header while the body remains mounted.
 			var itemSnaps []transcriptItemSnap
 			if prev != nil && len(prev.items) == len(rawItems) {
-				same := true
-				for i := len(rawItems) - 1; i >= 0; i-- {
-					if !transcriptItemMatches(rawItems[i], &prev.items[i]) {
-						same = false
-						break
+				itemSnaps = prev.items
+				for i := range rawItems {
+					if !transcriptItemMatches(rawItems[i], &itemSnaps[i]) {
+						itemSnaps[i] = makeTranscriptItemSnap(rawItems[i])
 					}
 				}
-				if same {
-					itemSnaps = prev.items
-				}
-			}
-			if itemSnaps == nil {
+			} else {
 				itemSnaps = make([]transcriptItemSnap, len(rawItems))
-				for i, item := range rawItems {
-					itemSnaps[i] = makeTranscriptItemSnap(item)
+				for i := range rawItems {
+					itemSnaps[i] = makeTranscriptItemSnap(rawItems[i])
 				}
 			}
 			var reqSnaps []transcriptRequestSnap

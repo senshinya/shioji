@@ -257,8 +257,9 @@ func withTurnFooters(rows []transcriptRow, turns map[string]domain.Turn) []trans
 	}
 	tails := make(map[string]turnTail, len(turns))
 	var boundaries map[int]*replyBoundary
-	for i, row := range rows {
-		item := row.item
+	for i := range rows {
+		row := &rows[i]
+		item := &row.item
 		turn, ok := turns[item.TurnID]
 		if !ok || item.TurnID == "" || row.end < 0 || turn.Presentation == "compaction" && turn.StopReason == "" {
 			continue
@@ -275,7 +276,7 @@ func withTurnFooters(rows []transcriptRow, turns map[string]domain.Turn) []trans
 			}
 			boundaries[tail.index] = &replyBoundary{inputID: item.ID, after: tail.after, pending: true}
 			tail.after = item.ID
-		} else if acceptedReplyInput(item) {
+		} else if acceptedReplyInput(*item) {
 			if tail.replied {
 				if boundaries == nil {
 					boundaries = make(map[int]*replyBoundary)
@@ -287,7 +288,7 @@ func withTurnFooters(rows []transcriptRow, turns map[string]domain.Turn) []trans
 				tail.start = item.SentAt
 			}
 			tail.replied, tail.input = false, true
-		} else if item.Kind == conversationui.ProcessHeader || item.Kind == "assistant" && item.WorkID == "" && !domain.HistorySpacer(item) {
+		} else if item.Kind == conversationui.ProcessHeader || item.Kind == "assistant" && item.WorkID == "" && !domain.HistorySpacer(*item) {
 			tail.replied = true
 		}
 		tail.index = i
@@ -311,7 +312,9 @@ func withTurnFooters(rows []transcriptRow, turns map[string]domain.Turn) []trans
 			delete(tails, id)
 		}
 	}
-	for i := length - 1; i >= 0; i-- {
+	for i := length - 1; i >= 0 && i < to; i-- {
+		// Once all remaining footers are inserted the prefix is already
+		// in place, including the common case of one trailing footer.
 		row := rows[i]
 		if tail, present := tails[row.item.TurnID]; present && tail.index == i {
 			rows[to] = transcriptRow{key: "turn-footer:" + row.item.TurnID, footer: row.item.TurnID, footerAfter: tail.after, end: -1, opacity: 1}
@@ -415,7 +418,8 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 	commandsChanged := false
 	spacer := domain.HistorySpacer
 	var processTurn string
-	for _, item := range items {
+	for i := range items {
+		item := &items[i]
 		// Process projection already removed receipts attached to requests.
 		// A receipt left on this page needs its own row until its anchor loads.
 		if item.Kind == conversationui.ProcessHeader {
@@ -423,8 +427,10 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 		} else if item.Kind == "request_result" && processTurn != "" && item.TurnID == processTurn {
 			spacer = conversationui.ProcessHistorySpacer
 		}
-		receipts.recordResult(item)
-		if commandItem(item) {
+		if item.Kind == "request_result" {
+			receipts.recordResult(*item)
+		}
+		if commandItem(*item) {
 			if len(commands) >= len(arrivals.commands) || arrivals.commands[len(commands)] != item.ID {
 				commandsChanged = true
 			}
@@ -479,6 +485,13 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 		arrivals.nextSeen = arrivals.seen
 		arrivals.seen = seen
 		arrivals.standalone = nextStandalone
+		// A process fold or history refresh can remove the heading before
+		// its final frame. No row remains to sample and retire that motion.
+		for key := range v.toolMotions {
+			if !seen[key] {
+				delete(v.toolMotions, key)
+			}
+		}
 		for key := range arrivals.motions {
 			if !seen[key] {
 				delete(arrivals.motions, key)
@@ -537,12 +550,11 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 		}
 	}
 	for i := len(items) - 1; i >= 0; i-- {
-		item := items[i]
 		nextContent[i] = nextContent[i+1]
-		if !inToolSpan[i] && !spacer(item) {
+		if !inToolSpan[i] && !spacer(items[i]) {
 			nextContent[i] = i
 		}
-		if latestTool < 0 && inToolSpan[i] && !spacer(item) {
+		if latestTool < 0 && inToolSpan[i] && !spacer(items[i]) {
 			latestTool = i
 		}
 	}
@@ -640,9 +652,12 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 	// Each tool run adds a title, optional trailing summary and gap.
 	// Subtract collapsed spans so collapsing a long tool group does not allocate
 	// a huge backing slice for a handful of visible rows.
-	rowCap := len(items) + 3*len(spans) + len(v.Model.Details[v.Model.SessionID].Turns)
+	rowCap := len(items) + len(spans) + len(v.Model.Details[v.Model.SessionID].Turns) + 1
 	if !collapseHistory {
 		for start, span := range spans {
+			if span.End < len(items) && items[span.End].Kind == "user" {
+				rowCap++
+			}
 			groupKey := "tool-group:" + v.Model.SessionID + "/" + span.ID
 			if !v.Model.ToolDisclosure(groupKey).Closed() {
 				continue
@@ -666,9 +681,13 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 	for i := 0; i < len(items); {
 		item := items[i]
 		if item.Kind == conversationui.ProcessHeader {
-			revealingProcess = list != nil && list.process.Flying(item.ID)
+			revealingProcess = list != nil && list.process.RevealingBody(item.ID)
 		} else if revealingProcess && !list.process.InProcess(&item) {
 			revealingProcess = false
+		}
+		if revealingProcess && arrivals.seen != nil {
+			arrivals.seen[item.ID] = true
+			delete(arrivals.motions, item.ID)
 		}
 		// A reply summary replaces the empty thinking slot in place.
 		if h := arrivals.steerFooter; h != nil && !h.direct && h.reasoning == item.ID && spacer(item) {
@@ -1081,11 +1100,12 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 		}
 		freshGroup := arrivals.seen != nil && !arrivals.seen[key] && !baseline && !collapseHistory && !v.reduceMotion
 		heading := transcriptRow{key: key, item: item, end: end - 1, group: key, count: count, toolTitle: true, opacity: arrival(key)}
-		for _, call := range items[i:end] {
-			if spacer(call) {
-				continue
-			}
-			if !show {
+		if !show {
+			for j := i; j < end; j++ {
+				call := &items[j]
+				if spacer(*call) {
+					continue
+				}
 				// Reopening an existing call uses only the group's reveal.
 				seen[call.ID] = true
 				delete(arrivals.motions, call.ID)
@@ -1104,7 +1124,7 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 		closingMorph := morph != nil && morph.wasOpen && disclosure.Closed()
 		statusMorph := morph != nil && morph.keepStatus && disclosure.Closed() && morphP > 0
 		var disambiguated map[string]*conversationui.ToolTitleInfo
-		if show {
+		if show && conversationui.NeedsGroupTitles(items[i:end]) {
 			disambiguated = v.disambiguateToolTitles(key, items[i:end])
 		}
 		for j := i; show && j < end; j++ {
@@ -2045,8 +2065,9 @@ func (v *View) toggleToolGroup(key string, index int, button n.Element, live boo
 		}
 	}
 	v.Model.SetToolDisclosure(key, v.Model.ToolDisclosure(key).Toggle())
+	// Only this pane changed. A full Sync would scan every loaded session
+	// on the click frame and schedule another transcript invalidation.
 	v.bump(v.transcriptRev(v.Model.SessionID))
-	v.Sync()
 	v.queueStateFrame()
 }
 
@@ -2148,14 +2169,15 @@ var rightChevron = svg("M8 5l5 5-5 5")
 // A tool receipt describes closed calls, never a guessed turn completion.
 func toolGroupResult(items []domain.Item) string {
 	result := "completed"
-	for _, item := range items {
+	for i := range items {
+		item := &items[i]
 		if item.Kind != "tool" {
 			continue
 		}
 		if !item.Final {
 			return ""
 		}
-		if toolIssueLabel(item) != "" || item.Status != "completed" {
+		if item.Status != "completed" || item.ExitCode != nil && *item.ExitCode != 0 {
 			result = "ended"
 		}
 	}
@@ -2214,7 +2236,7 @@ func (v *View) toolTimelineItem(t *n.Theme, row transcriptRow, inset float32) {
 			s.SingleLine(true),
 		).Selectable().ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
 	} else {
-		v.itemWithTitle(t, row.item, row.toolTitleInfo)
+		v.itemWithTitle(t, row.item, &info)
 	}
 	// The rail starts below the 20 DIP glyph slot, so the icon paints flat
 	// without an opaque mask or offscreen compositing layer during disclosure.

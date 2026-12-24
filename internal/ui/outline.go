@@ -39,7 +39,8 @@ var latestIcon = svg("M5 7.5l5 5 5-5")
 
 func outlineEntries(rows []transcriptRow) []outlineEntry {
 	entries := []outlineEntry{}
-	for i, row := range rows {
+	for i := range rows {
+		row := &rows[i]
 		if row.item.Kind == "user" && row.item.Status != "failed" && row.group == "" {
 			entries = append(entries, outlineEntry{ID: row.item.ID, Prompt: row.item.Text, Row: i + 1, Order: row.item.Order})
 		} else if row.item.Kind == "assistant" && len(entries) > 0 && entries[len(entries)-1].Reply == "" {

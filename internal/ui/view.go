@@ -2803,8 +2803,9 @@ func (v *View) tailRevealGap(tail []transcriptRow) float32 {
 		return gap
 	}
 	var progress float32
-	for _, r := range tail {
-		if r.opacity >= 1 || r.restarting || v.historySuffixRow(r) {
+	for i := range tail {
+		r := &tail[i]
+		if r.opacity >= 1 || r.restarting || v.historyExit != nil && v.historySuffixRow(*r) {
 			return gap
 		}
 		progress = max(progress, r.opacity)
@@ -3119,7 +3120,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				if hasNewer && i == len(rows)+1 {
 					return "history-newer"
 				}
-				row := rows[i-1]
+				row := &rows[i-1]
 				if row.footer != "" {
 					if row.replyBefore == nil {
 						if key := v.toolArrivals.footerKeys[row.footer]; key != "" {
@@ -3143,12 +3144,23 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				return row.key
 			}
 
-			items := make([]transcriptListItem, historyEndRow+1)
-			rowByKey := make(map[string]int, historyEndRow+1)
-			for i := range items {
-				rk := rowKeyFor(i)
-				items[i] = transcriptListItem{key: rk}
-				rowByKey[rk] = i
+			// A stable projection keeps row identities throughout the reveal.
+			// Only a structural rebuild needs a new virtual-list index.
+			var items []transcriptListItem
+			var rowByKey map[string]int
+			if projection != nil && projection.listItems != nil {
+				items, rowByKey = projection.listItems, projection.rowByKey
+			} else {
+				items = make([]transcriptListItem, historyEndRow+1)
+				rowByKey = make(map[string]int, historyEndRow+1)
+				for i := range items {
+					rk := rowKeyFor(i)
+					items[i] = transcriptListItem{key: rk}
+					rowByKey[rk] = i
+				}
+				if projection != nil {
+					projection.listItems, projection.rowByKey = items, rowByKey
+				}
 			}
 
 			v.positionHistoryTarget(state, rows)

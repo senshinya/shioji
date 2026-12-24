@@ -1,7 +1,9 @@
 package conversationui
 
 import (
+	"runtime"
 	"slices"
+	"sync"
 
 	"shioji/internal/domain"
 )
@@ -98,74 +100,95 @@ func toolTitleItemMatches(item domain.Item, sig *toolTitleItemSig) bool {
 	return true
 }
 
-type cachedToolItemTitle struct {
-	sig  toolTitleItemSig
-	info ToolTitleInfo
-}
-
 type cachedToolGroupTitles struct {
 	sigs   []toolTitleItemSig
+	parsed []ToolTitleInfo
 	titles map[string]*ToolTitleInfo
 }
 
-// ToolTitleCache caches parsed and disambiguated tool titles per session so
-// animations and streaming frames do not re-parse unchanged tool groups.
+// ToolTitleCache keeps the raw and disambiguated titles together. Replacing
+// a group also releases parses for calls removed from that group.
 type ToolTitleCache struct {
 	SessionID string
-	items     map[string]cachedToolItemTitle
 	groups    map[string]*cachedToolGroupTitles
 }
 
-// NewToolTitleCache constructs a session-scoped ToolTitleCache.
 func NewToolTitleCache(sessionID string) *ToolTitleCache {
-	return &ToolTitleCache{
-		SessionID: sessionID,
-		items:     map[string]cachedToolItemTitle{},
-		groups:    map[string]*cachedToolGroupTitles{},
-	}
+	return &ToolTitleCache{SessionID: sessionID, groups: make(map[string]*cachedToolGroupTitles)}
 }
 
-func (c *ToolTitleCache) parseItem(item domain.Item) ToolTitleInfo {
-	if cached, ok := c.items[item.ID]; ok && toolTitleItemMatches(item, &cached.sig) {
-		return cached.info
-	}
-	info := ParseToolTitle(item)
-	c.items[item.ID] = cachedToolItemTitle{
-		sig:  makeToolTitleItemSig(item),
-		info: info,
-	}
-	return info
-}
-
-// DisambiguateGroup returns cached disambiguated titles for groupKey when the
-// items' title-relevant fields are unchanged.
 func (c *ToolTitleCache) DisambiguateGroup(groupKey string, items []domain.Item) map[string]*ToolTitleInfo {
-	if cached := c.groups[groupKey]; cached != nil && len(cached.sigs) == len(items) {
-		same := true
-		for i := range items {
-			if !toolTitleItemMatches(items[i], &cached.sigs[i]) {
-				same = false
-				break
+	prev := c.groups[groupKey]
+	prefix := 0
+	if prev != nil {
+		for prefix < len(items) && prefix < len(prev.sigs) && toolTitleItemMatches(items[prefix], &prev.sigs[prefix]) {
+			prefix++
+		}
+		if prefix == len(items) && prefix == len(prev.sigs) {
+			return prev.titles
+		}
+	}
+	g := &cachedToolGroupTitles{
+		sigs:   make([]toolTitleItemSig, len(items)),
+		parsed: make([]ToolTitleInfo, len(items)),
+		titles: make(map[string]*ToolTitleInfo, len(items)),
+	}
+	if prev != nil {
+		copy(g.sigs, prev.sigs[:prefix])
+		copy(g.parsed, prev.parsed[:prefix])
+	}
+	// Parsing reads immutable item data. Keep small groups and tail appends
+	// serial, and divide large cold reads into disjoint slices. Only the
+	// calling goroutine touches the title maps or publishes a result.
+	parse := func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			if prev != nil && i < len(prev.sigs) && toolTitleItemMatches(items[i], &prev.sigs[i]) {
+				g.sigs[i], g.parsed[i] = prev.sigs[i], prev.parsed[i]
+				continue
 			}
-		}
-		if same {
-			return cached.titles
-		}
-	}
-	raw := DisambiguateToolTitlesWith(items, c.parseItem)
-	titles := make(map[string]*ToolTitleInfo, len(raw))
-	for id, info := range raw {
-		infoCopy := info
-		titles[id] = &infoCopy
-	}
-	sigs := make([]toolTitleItemSig, len(items))
-	for i, item := range items {
-		if cached, ok := c.items[item.ID]; ok && toolTitleItemMatches(item, &cached.sig) {
-			sigs[i] = cached.sig
-		} else {
-			sigs[i] = makeToolTitleItemSig(item)
+			g.sigs[i] = makeToolTitleItemSig(items[i])
+			g.parsed[i] = ParseToolTitle(items[i])
 		}
 	}
-	c.groups[groupKey] = &cachedToolGroupTitles{sigs: sigs, titles: titles}
-	return titles
+	count := len(items) - prefix
+	workers := min(4, runtime.GOMAXPROCS(0), count/256)
+	if workers <= 1 {
+		parse(prefix, len(items))
+	} else {
+		var wg sync.WaitGroup
+		for w := 1; w < workers; w++ {
+			wg.Go(func() { parse(prefix+count*w/workers, prefix+count*(w+1)/workers) })
+		}
+		parse(prefix, prefix+count/workers)
+		wg.Wait()
+	}
+	overrides := distinctToolPaths(g.parsed)
+	for i := range items {
+		info := &g.parsed[i]
+		if target, ok := overrides[i]; ok {
+			qualified := *info
+			qualified.Target = target
+			info = &qualified
+		}
+		g.titles[items[i].ID] = info
+	}
+	c.groups[groupKey] = g
+	return g.titles
+}
+
+// NeedsGroupTitles keeps path disambiguation eager, but lets a virtual
+// list parse ordinary command labels only when their rows mount. A read
+// action or a file tool can contribute an inline path to another title.
+func NeedsGroupTitles(items []domain.Item) bool {
+	for i := range items {
+		item := &items[i]
+		if item.Kind != "tool" || item.Presentation != "command" || len(item.CommandActions) != 0 || len(item.Files) != 0 {
+			return true
+		}
+		switch item.Name {
+		case "Read", "Edit", "Write", "MultiEdit", "NotebookEdit":
+			return true
+		}
+	}
+	return false
 }

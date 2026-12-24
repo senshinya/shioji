@@ -162,3 +162,20 @@ func TestToolSpansMergeAcrossPersistedBrowserCompleteDirectives(t *testing.T) {
 	}
 }
 
+func TestLatestTurnActivityRespectsInputAndActivityOrder(t *testing.T) {
+	items := []domain.Item{
+		{TurnID: "t", Kind: "tool", ActivityOrder: 9},
+		{TurnID: "t", Kind: "user", Status: "sent"},
+		{TurnID: "t", Kind: "assistant", ActivityOrder: 5},
+		{TurnID: "t", Kind: "tool", ActivityOrder: 5},
+		{TurnID: "t", Kind: "tool", ActivityOrder: 2},
+		{TurnID: "t", Kind: "tool", WorkID: "child", ActivityOrder: 17},
+		{TurnID: "t", Kind: "assistant"},
+	}
+	if got := LatestTurnActivityIndex(items, "t", false); got != 0 {
+		t.Fatal("later completion replaced newer activity", got)
+	}
+	if got := LatestTurnActivityIndex(items, "t", true); got != 3 {
+		t.Fatal("did not stop at input or lost tie break", got)
+	}
+}

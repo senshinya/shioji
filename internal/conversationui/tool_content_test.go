@@ -1,6 +1,7 @@
 package conversationui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -1137,3 +1138,38 @@ func BenchmarkParseToolTitleLargeEdit(b *testing.B) {
 	}
 }
 
+func TestLongGroupTitleCacheKeepsCollisionsAcrossChunks(t *testing.T) {
+	items := make([]domain.Item, 1031)
+	for i := range items {
+		items[i] = domain.Item{ID: fmt.Sprint(i), Kind: "tool", Presentation: "command", Name: "Bash", Text: `{"command":"go test ./..."}`}
+	}
+	if NeedsGroupTitles(items) {
+		t.Fatal("plain commands should mount lazily")
+	}
+	items[0].Name = "Read"
+	items[0].Text = `{"file_path":"/repo/app/main.go"}`
+	items[1030].Name = "Edit"
+	items[1030].Text = `{"file_path":"/repo/cmd/main.go"}`
+	if !NeedsGroupTitles(items) {
+		t.Fatal("file actions require path resolution")
+	}
+	cache := NewToolTitleCache("s")
+	first := cache.DisambiguateGroup("group", items)
+	if first["0"].Target != "app/main.go" || first["1030"].Target != "cmd/main.go" || first["777"].Command != "go test ./..." {
+		t.Fatal("lost path or command", first["0"], first["1030"], first["777"])
+	}
+	items[0].Text = `{"file_path":"/repo/app/build.go"}`
+	second := cache.DisambiguateGroup("group", items)
+	if second["0"].Target != "build.go" || second["1030"].Target != "main.go" || first["1030"].Target != "cmd/main.go" {
+		t.Fatal("changed path did not remove ambiguity, or mutated previous titles")
+	}
+	items[1029].CommandActions = []domain.CommandAction{{Type: "read", Name: "main.go", Path: "/repo/test/main.go"}}
+	items[1029].Name = "cat main.go"
+	if !NeedsGroupTitles(items[1029:1030]) {
+		t.Fatal("command read skipped disambiguation")
+	}
+	third := cache.DisambiguateGroup("group", items)
+	if third["1030"].Target != "cmd/main.go" || third["1029"].Target != "test/main.go" {
+		t.Fatal("new command action did not requalify titles", third["1029"], third["1030"])
+	}
+}

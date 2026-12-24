@@ -124,6 +124,12 @@ type processFlight struct {
 	prefix           *n.Signal[string]
 }
 
+// RevealingBody identifies the single range whose disclosure owns the
+// child rows. Completed turns have no live indicator flight.
+func (p *ProcessState) RevealingBody(key string) bool {
+	return p.motion != nil && p.motion.key == key && p.motion.receipt == ""
+}
+
 func (p *ProcessState) Flying(key string) bool {
 	return p.motion != nil && p.motion.flight != nil && p.motion.key == key && p.LiveHeader == key
 }

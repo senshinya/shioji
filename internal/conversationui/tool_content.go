@@ -211,53 +211,69 @@ func DisambiguateToolTitlesWith(items []domain.Item, parse func(domain.Item) Too
 	if parse == nil {
 		parse = ParseToolTitle
 	}
+	parsed := make([]ToolTitleInfo, len(items))
+	for i := range items {
+		parsed[i] = parse(items[i])
+	}
+	overrides := distinctToolPaths(parsed)
 	result := make(map[string]ToolTitleInfo, len(items))
-	var byBase map[string]map[string]struct{}
-	var cleanByID map[string]string
-	for _, item := range items {
-		info := parse(item)
-		result[item.ID] = info
-		if info.InlinePath != "" && info.Target != "" {
-			clean := cleanSlashPath(info.InlinePath)
-			if byBase == nil {
-				byBase = map[string]map[string]struct{}{}
-				cleanByID = map[string]string{}
-			}
-			cleanByID[item.ID] = clean
-			paths := byBase[info.Target]
-			if paths == nil {
-				paths = map[string]struct{}{}
-				byBase[info.Target] = paths
-			}
-			paths[clean] = struct{}{}
+	for i, info := range parsed {
+		if target, ok := overrides[i]; ok {
+			info.Target = target
 		}
-	}
-	if len(byBase) == 0 {
-		return result
-	}
-	var resolvedByBase map[string]map[string]string
-	for base, paths := range byBase {
-		if len(paths) < 2 {
-			continue
-		}
-		if resolvedByBase == nil {
-			resolvedByBase = map[string]map[string]string{}
-		}
-		resolvedByBase[base] = disambiguatePathSuffixes(paths)
-	}
-	if len(resolvedByBase) == 0 {
-		return result
-	}
-	for id, clean := range cleanByID {
-		info := result[id]
-		if resolved := resolvedByBase[info.Target]; resolved != nil {
-			if suffix, ok := resolved[clean]; ok {
-				info.Target = suffix
-				result[id] = info
-			}
-		}
+		result[items[i].ID] = info
 	}
 	return result
+}
+
+// Only duplicate basenames need a set of paths. Keep the original titles
+// intact so removing a conflicting file restores the unqualified name.
+func distinctToolPaths(parsed []ToolTitleInfo) map[int]string {
+	var first map[string]string
+	var duplicates map[string]map[string]struct{}
+	for i := range parsed {
+		info := &parsed[i]
+		if info.InlinePath == "" || info.Target == "" {
+			continue
+		}
+		if first == nil {
+			first = make(map[string]string)
+		}
+		base := info.Target
+		path := cleanSlashPath(info.InlinePath)
+		prior, ok := first[base]
+		if !ok {
+			first[base] = path
+			continue
+		}
+		if prior == path {
+			continue
+		}
+		if duplicates == nil {
+			duplicates = make(map[string]map[string]struct{})
+		}
+		if duplicates[base] == nil {
+			duplicates[base] = map[string]struct{}{prior: {}}
+		}
+		duplicates[base][path] = struct{}{}
+	}
+	if len(duplicates) == 0 {
+		return nil
+	}
+	resolved := make(map[string]map[string]string, len(duplicates))
+	for base, paths := range duplicates {
+		resolved[base] = disambiguatePathSuffixes(paths)
+	}
+	overrides := make(map[int]string)
+	for i := range parsed {
+		info := &parsed[i]
+		if paths := resolved[info.Target]; paths != nil && info.InlinePath != "" {
+			if suffix, ok := paths[cleanSlashPath(info.InlinePath)]; ok {
+				overrides[i] = suffix
+			}
+		}
+	}
+	return overrides
 }
 
 // ToolTitle returns the single-line heading text and any inline file path that

@@ -137,3 +137,25 @@ go test -count=1 -run '^TestProgressiveHistory' -v ./internal/ui
 go test -run '^$' -bench '^BenchmarkOlderHistoryPageWithinLongSession$' -benchtime=30x -count=2 ./internal/store
 go test -run '^$' -bench '^BenchmarkLargeToolDisclosure$/10000' -benchmem -benchtime=25x -count=3 ./internal/ui
 ```
+
+### macOS 专注模式与工具组开合复测
+
+已完成的过程没有进行中指示器。原先用指示器的飞行动画判断过程是否正在展开，漏掉了已完成的轮次。2,000 项样本在展开首帧重播了 400 个工具组的入场动画，外层展开结束后还有子动画在刷新列表。仅优化列表计算时，展开最慢帧的 P95 仍达 33.92 毫秒。改用过程本身的开合状态后，同一轮对照为 2.14 毫秒。工具组在动画期间被历史刷新移除时，也会清理对应动画，避免空转。
+
+工具组点击只更新当前会话。动画期间复用列表索引，普通命令只解析可见行标题，含文件的组仍按全组区分同名文件。专注模式和工具组的时长分别保持 180 和 160 毫秒。
+
+本机 Apple M5 上用 MyGo Tester 交替测试 ceda1b5b 和本次改动，各两组，每组开合 35 次。每次取点击处理（含首帧）与随后 18 帧中最慢的一次，再按展开和收起分别取 P95。表中为两组结果的范围，单位为毫秒。
+
+| 场景 | 展开前值 | 展开优化后 | 收起前值 | 收起优化后 |
+| --- | ---: | ---: | ---: | ---: |
+| 已完成的专注过程，2,000 项 | 33.70–33.93 | 2.11–2.24 | 2.26–2.45 | 1.63–1.68 |
+| 进行中的专注过程，10,000 项 | 10.55–10.76 | 7.76–7.81 | 10.72–10.81 | 6.79–7.12 |
+| 普通命令工具组，10,000 项 | 9.27–10.59 | 4.91–5.01 | 3.06–3.30 | 1.36–1.37 |
+
+另用 20 个独立视图测首次展开。10,000 项混合工具组（读写、编辑、命令）点击处理含首帧的 P95 从 25.51 降至 10.76 毫秒，仍超过 120 Hz 的 8.33 毫秒单帧预算。以上是合成会话的界面处理耗时，未测 GPU 合成或屏幕实际呈现间隔。
+
+可用[开合回归测试和基准](../internal/ui/disclosure_perf_test.go)复测重复开合。
+
+```sh
+go test ./internal/ui -run '^Test(Disclosure|FocusCompletedProcess|RemovedGroup)' -bench '^BenchmarkDisclosureFrames$' -benchtime=35x -count=2
+```
