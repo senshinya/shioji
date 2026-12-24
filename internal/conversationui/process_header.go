@@ -29,8 +29,19 @@ func (p *ProcessState) HeaderLine(item domain.Item, completed bool, style Proces
 			// A turn may have several summaries separated by user input.
 			live := func() {
 				n.Row().Style(indicatorBaselineRow, s.NoShrink(true)).DrawOver(func(_ *n.Painter, r n.Rect) {
-					if r.H > 0 {
-						p.paintedHeader, p.paintedWidth = item.ID, r.W
+					if r.H <= 0 {
+						return
+					}
+					p.paintedHeader, p.paintedWidth = item.ID, r.W
+					// The tool count travels with the indicator, but never occupies
+					// space in the heading. Measure both on the same painted frame.
+					if p.Flying(item.ID) {
+						m := p.motion
+						if label := m.flight.prefix.Peek(); label != "" {
+							v := m.position(m.progress.Peek())
+							sw, gap, _, _ := IndicatorPrefixRevealCurves(style.Measure(label, style.Font), ActivityGap, v)
+							p.paintedWidth -= sw + gap
+						}
 					}
 				}).Children(func() { status(&p.completion) })
 			}
@@ -106,31 +117,20 @@ func (p *ProcessState) disclosureStatus(style ProcessLineStyle, live func(), che
 	m := p.motion
 	f := m.flight
 	clock := m.clock()
-	from := style.Measure(title, style.Font)
-	slot := n.Column().Style(s.NoShrink(true), s.Height(style.Height))
+	titleWidth := style.Measure(title, style.Font)
+	// Reserve the heading independently of the moving line. Its Size reader
+	// would be zero on mount and one frame behind during a prefix reveal.
+	curves := n.NewMemo(func() crossfadeCurves {
+		v := m.position(clock())
+		// As the indicator clears the heading, bring in the title with
+		// the chevron. Reversing the disclosure retraces the same curve.
+		width := p.paintedWidth + (titleWidth-p.paintedWidth)*smoothstep(.25, 1, v)
+		return crossfadeCurves{width: width, inAlpha: IndicatorChevronOpacity(v)}
+	})
+	slot := n.Column().Style(s.NoShrink(true), s.Height(style.Height),
+		s.Width(func() s.Length { return s.Px(curves.Get().width) }))
 	slot.Children(func() {
 		line := n.Row().Style(indicatorBaselineRow, s.NoShrink(true), s.AlignSelf(s.Start))
-		size := line.Size()
-		curves := n.NewMemo(func() crossfadeCurves {
-			w := size.Get().Width
-			u := clock()
-			natural := w
-			if label := f.prefix.Get(); label != "" {
-				v := m.position(u)
-				sw, gap, _, _ := IndicatorPrefixRevealCurves(style.Measure(label, style.Font), ActivityGap, v)
-				natural -= sw + gap
-			}
-			a, b := from, natural
-			if m.to == 1 {
-				a, b = b, a
-			}
-			width, out, in := IndicatorCrossfadeCurves(a, b, u)
-			if m.to == 1 {
-				out = in
-			}
-			return crossfadeCurves{width: width - w, outAlpha: out}
-		})
-		line.Style(s.MarginEnd(func() float32 { return curves.Get().width }))
 		line.TransformFunc(func(r n.Rect) s.Transform {
 			u := n.Untrack(clock)
 			// The heading moves with the list. Measure the pre-click separation
@@ -191,8 +191,8 @@ func (p *ProcessState) disclosureStatus(style ProcessLineStyle, live func(), che
 				).Children(func() { chevron(func() float32 { return -90 }) })
 			})
 		})
-		n.Show(func() bool { return curves.Get().outAlpha > 0 }, func() {
-			n.Text(title).Style(style.summaryText(), indicatorAbsoluteTL, n.LiveOpacity(func() float32 { return curves.Get().outAlpha })).AccessHidden(true)
+		n.Show(func() bool { return curves.Get().inAlpha > 0 }, func() {
+			n.Text(title).Style(style.summaryText(), indicatorAbsoluteTL, n.LiveOpacity(func() float32 { return curves.Get().inAlpha })).AccessHidden(true)
 		})
 	})
 }
