@@ -70,3 +70,5 @@ require (
 
 // Vendored MyGo with Shioji patches documented in third_party/mygo/SHIOJI_PATCHES.md.
 replace github.com/egoist/mygo => ./third_party/mygo
+
+ignore ./out
