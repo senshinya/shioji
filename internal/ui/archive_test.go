@@ -60,6 +60,47 @@ func archiveViewFixture() (*View, *n.Tester) {
 	return v, n.NewTester(v.View, 1240, 820)
 }
 
+func TestArchiveReceiptSyncDoesNotRollBackQueuedDeviceEvents(t *testing.T) {
+	m := layoutModel()
+	m.Snapshot.DeviceID = "mbp"
+	m.Snapshot.Workspaces[0].DeviceID = "mbp"
+	m.Snapshot.Sessions[0].Archived = true
+	m.Snapshot.Sequence = 10
+	m.LocalDeviceID = "mbp"
+	m.DeviceStates["local"] = &app.DeviceState{Snapshot: m.Snapshot, Sequence: 10, Connected: true, WorkerMinor: 44}
+	m.RefreshDevices()
+	c := app.NewController("")
+	v := New(m, c, "")
+	v.deleteArchive(&archiveDeleteUI{connection: "local", session: m.Snapshot.Sessions[0]})
+	job := <-c.Jobs
+	if job.Method != "session.delete" {
+		t.Fatalf("unexpected job %q", job.Method)
+	}
+	deletion := domain.ArchiveDeletion{DeviceID: "mbp", SessionIDs: []string{"s"}}
+	body, _ := json.Marshal(deletion)
+	// The reply calls Sync while ApplyDeviceUpdate still holds a private
+	// projection. The journal can already be waiting on the same UI queue.
+	c.Updates <- func(root *app.Model) {
+		root.ApplyDeviceUpdate("local", func(p *app.Model) { job.Apply(p, body, nil) })
+	}
+	enqueue := func(e domain.Event) {
+		c.Updates <- func(root *app.Model) {
+			root.ApplyDeviceUpdate("local", func(p *app.Model) {
+				if err := p.ApplyEvent(e); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+	enqueue(domain.Event{Sequence: 11, Type: "archive.deleted", Deletion: &deletion})
+	v.pumpUpdates()
+	enqueue(domain.Event{Sequence: 12, Type: "archive.redacted"})
+	v.pumpUpdates()
+	if !m.Connected || m.Sequence != 12 || len(m.Snapshot.Sessions) != 0 {
+		t.Fatalf("after deletion: connected=%t sequence=%d sessions=%d", m.Connected, m.Sequence, len(m.Snapshot.Sessions))
+	}
+}
+
 func TestArchiveLastRowRemainsReachableAfterResize(t *testing.T) {
 	v, ui := archiveViewFixture()
 	for i := 2; i <= 14; i++ {

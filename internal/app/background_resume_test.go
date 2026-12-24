@@ -148,6 +148,56 @@ func TestSameJournalReconnectFallsBackToSnapshotWhenBacklogExceedsPage(t *testin
 	}
 }
 
+func TestEventWatchRefreshesLaggingModelWithoutDisconnect(t *testing.T) {
+	for _, coalesced := range []bool{false, true} {
+		name := "continuous"
+		if coalesced {
+			name = "coalesced"
+		}
+		t.Run(name, func(t *testing.T) {
+			var snapshots atomic.Int32
+			_, _, m, wait := auditController(t, func(codec *protocol.Codec, f protocol.Frame) bool {
+				switch f.Method {
+				case "snapshot":
+					if snapshots.Add(1) == 1 {
+						result(codec, f, baseBackgroundSnapshot(10, 1, domain.ExecutionRunning, nil))
+					} else {
+						result(codec, f, baseBackgroundSnapshot(12, 3, domain.ExecutionIdle, nil))
+					}
+				case "readiness":
+					result(codec, f, domain.Readiness{State: "ready"})
+				case "events.watch":
+					var q protocol.EventsQuery
+					if json.Unmarshal(f.Body, &q) != nil {
+						return false
+					}
+					if q.After == 10 || q.After == 12 {
+						seq := q.After + 1
+						result(codec, f, protocol.EventPage{Generation: "audit-journal", FromSequence: q.After,
+							Coalesced: coalesced, Sequence: seq, Events: []domain.Event{{Sequence: seq, Type: "archive.redacted"}}})
+					}
+				}
+				return true
+			}, nil)
+			epoch := m.ConnectionEpoch
+			// The watch has the right cursor, but the UI lost the last commit.
+			m.Sequence, m.Snapshot.Sequence = 9, 9
+			wait(func() bool {
+				if !m.Connected || m.ConnectionEpoch != epoch {
+					t.Fatalf("lost healthy command channel: %s", m.ConnectionError)
+				}
+				if m.Sequence == 11 {
+					t.Fatal("applied an event over a missing page")
+				}
+				return m.Sequence == 13
+			})
+			if snapshots.Load() != 2 || m.Snapshot.Sessions[0].Revision != 3 {
+				t.Fatalf("expected one snapshot refresh, got %d total snapshots", snapshots.Load())
+			}
+		})
+	}
+}
+
 func TestEventWatchBacklogSwitchesToSnapshotWithoutNotifications(t *testing.T) {
 	var snapshots atomic.Int32
 	var watchCalls atomic.Int32

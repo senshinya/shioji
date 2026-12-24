@@ -40,24 +40,39 @@ func (v *View) AttachWindow(window *mygo.Window, settings *Settings) {
 	}
 }
 
-func (v *View) pumpUpdates() {
+// A command reply can call Sync before ApplyDeviceUpdate commits its device
+// projection. Draining the next event there would let the reply overwrite it.
+func (v *View) drainControllerUpdates(s *viewSignals) bool {
+	if v.Controller == nil || v.parent != nil || v.Model == nil {
+		return false
+	}
+	s.drainingUpdates = true
+	defer func() { s.drainingUpdates = false }()
 	updated := false
-	if v.Controller != nil {
-		for {
-			select {
-			case update := <-v.Controller.Updates:
-				update(v.Model)
-				updated = true
-			default:
-				goto drained
+	for {
+		select {
+		case update := <-v.Controller.Updates:
+			if update == nil {
+				return updated
 			}
+			update(v.Model)
+			updated = true
+		default:
+			return updated
 		}
 	}
-drained:
+}
+
+func (v *View) pumpUpdates() {
+	s := v.signals()
+	if s.drainingUpdates {
+		return
+	}
+	updated := v.drainControllerUpdates(s)
 	v.syncArchivePolicies()
 	// Sync can drain the queue before the window wake arrives. A queued
 	// native notification still needs delivery, even on a minimized window.
-	if !updated && v.signals().initialized && len(v.Model.Notifications) == 0 {
+	if !updated && s.initialized && len(v.Model.Notifications) == 0 {
 		return
 	}
 	v.readVisibleCompletedReplies()

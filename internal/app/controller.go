@@ -478,6 +478,7 @@ func (c *Controller) Run(ctx context.Context) {
 		err         error
 	}
 	var catalogResults <-chan catalogResult
+	var modelGap chan struct{}
 	catalogReady := false
 	var catalogKnown, requireSnapshot, catalogResumed, catalogControls bool
 	catalogRetry, eventRetry := time.Second, time.Second
@@ -1302,6 +1303,7 @@ func (c *Controller) Run(ctx context.Context) {
 				}
 			}
 		}
+		from, gap := sequence, modelGap
 		sequence = events[len(events)-1].Sequence
 		for _, e := range events {
 			if client != nil && client.Minor < 37 && e.Type == "history.reset" {
@@ -1323,6 +1325,17 @@ func (c *Controller) Run(ctx context.Context) {
 			historicalThrough = sequence
 		}
 		c.post(func(m *Model) {
+			// The watch validates its own cursor before posting. A coalesced
+			// page may skip events within the page, never before its start.
+			if m.Sequence < from {
+				if m.Connected {
+					select {
+					case gap <- struct{}{}:
+					default:
+					}
+				}
+				return
+			}
 			for _, e := range events {
 				if err := m.applyEventMode(e, e.Sequence > historicalThrough, coalesced); err != nil {
 					m.scopeFailure(err)
@@ -2303,6 +2316,12 @@ func (c *Controller) Run(ctx context.Context) {
 					finishWorkerJob(*requested.job, errors.New("连接已变化，请重新核对后台服务"))
 				}
 			}
+		case <-modelGap:
+			modelGap = nil
+			requireSnapshot = true
+			if catalogReady {
+				refreshCatalog()
+			}
 		case result := <-catalogResults:
 			catalogResults = nil
 			if time.Now().Round(0).Sub(selectStart) >= suspendDetectThreshold {
@@ -2356,12 +2375,20 @@ func (c *Controller) Run(ctx context.Context) {
 				nextDialAt = time.Now().Add(time.Second)
 				continue
 			}
+			if requireSnapshot && result.resume != nil {
+				// The model reported a gap while a reconnect was reading deltas.
+				startCatalog()
+				continue
+			}
 			snapshot := result.snapshot
 			c.ExpectedDeviceID = client.DeviceID
 			if logicalEpoch == "" || generation != snapshot.Generation {
 				logicalEpoch = client.Epoch
 			}
 			if result.resume == nil {
+				// Queued UI callbacks from the previous snapshot can no longer
+				// trigger another refresh once this one has superseded them.
+				modelGap = make(chan struct{}, 1)
 				generation, sequence = snapshot.Generation, snapshot.Sequence
 			}
 			catalogReady, catalogKnown, requireSnapshot, catalogControls = true, true, false, false

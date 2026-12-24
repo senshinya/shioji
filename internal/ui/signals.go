@@ -154,6 +154,7 @@ type viewSignals struct {
 	// Previous fingerprints for selective invalidation in View.Sync
 	initialized          bool
 	inSync               bool
+	drainingUpdates      bool
 	lastSidebarHash      uint64
 	lastTranscript       map[string]transcriptFingerprint
 	lastComposerHash     uint64
@@ -1047,7 +1048,7 @@ func (v *View) Sync() {
 }
 
 func (v *View) syncBody(s *viewSignals) {
-	if s.inSync {
+	if s.inSync || s.drainingUpdates {
 		return
 	}
 	if perf.Enabled {
@@ -1069,19 +1070,7 @@ func (v *View) syncBody(s *viewSignals) {
 
 	{
 		if v.Model != nil {
-			if v.parent == nil && v.Controller != nil {
-				for {
-					select {
-					case update := <-v.Controller.Updates:
-						if update != nil {
-							update(v.Model)
-						}
-					default:
-						goto drainedUpdates
-					}
-				}
-			}
-		drainedUpdates:
+			v.drainControllerUpdates(s)
 			// Publish the confirmed archive and retire its pending state in
 			// the same sidebar revision, before computing the catalog hash.
 			v.syncArchiveChanges()
