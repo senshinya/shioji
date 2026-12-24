@@ -11,8 +11,89 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"shioji/internal/app"
 	"shioji/internal/domain"
 )
+
+func TestMobileSendKeepsPositionWhenActivityTakesOverProgress(t *testing.T) {
+	for _, tc := range []struct {
+		mode     app.ProcessMode
+		activity domain.Item
+		together bool
+	}{
+		{app.ProcessFull, domain.Item{Kind: "activity", Presentation: "reasoning"}, true},
+		{app.ProcessFull, domain.Item{Kind: "tool", Presentation: "command", Name: "go test"}, true},
+		{app.ProcessFold, domain.Item{Kind: "activity", Presentation: "compaction"}, true},
+		{app.ProcessFocus, domain.Item{Kind: "assistant", Phase: "commentary", Text: "我先检查一下。"}, true},
+		{app.ProcessFocus, domain.Item{Kind: "tool", Presentation: "command", Name: "go test"}, false},
+	} {
+		t.Run(fmt.Sprint(tc.mode, "/", tc.activity.Kind, "/", tc.activity.Presentation), func(t *testing.T) {
+			const sid, op = "send-position", "message"
+			d := makeFilledAuditDetail(sid, 6, false)
+			a, draft := newAuditMobileApp(sid, d)
+			m := a.model
+			m.Preferences.ProcessMode = tc.mode
+			tt := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					a.conversationBody(nil, a.session(), m.Details[sid], nil, draft, false, firstSubmissionView{})
+				})
+			}, 390, 720)
+			defer tt.Close()
+			tt.Advance(400 * time.Millisecond)
+			in := domain.Submission{OperationID: op, SessionID: sid, WorkspaceID: "work", Text: "再检查一次"}
+			m.Pending[op] = in
+			item := domain.Item{ID: "input:" + op, Kind: "user", Text: in.Text, Status: "dispatching", Final: true}
+			draft.sendScroll.begin(op, m.ConversationGeneration(), draft.inputBounds, false, false)
+			draft.sendScroll.setProvisional(&item, m.ConversationGeneration())
+			a.Sync()
+			tt.Advance(600 * time.Millisecond)
+			marker := d.Items[len(d.Items)-2].Text
+			position := func(text string) float32 {
+				t.Helper()
+				r, ok := tt.Find(text)
+				if !ok {
+					t.Fatalf("missing %q in %v", text, tt.Texts())
+				}
+				return r.Y
+			}
+			historyY, bubbleY := position(marker), position(item.Text)
+			check := func() {
+				t.Helper()
+				if y, b := position(marker), position(item.Text); y > historyY+1 || b > bubbleY+1 {
+					t.Fatalf("progress handoff moved history %.1f -> %.1f and bubble %.1f -> %.1f", historyY, y, bubbleY, b)
+				}
+			}
+			publish := func() {
+				d.Sequence++
+				m.Details[sid], m.Snapshot.Sessions[0] = d, d.Session
+				a.Sync()
+				tt.Render()
+				check()
+			}
+			now := tt.Now()
+			m.Accepted(in, domain.Operation{ID: op, SessionID: sid, State: domain.OperationConfirmed})
+			d.Session.Status = domain.ExecutionRunning
+			d.Turns = append(d.Turns, domain.Turn{ID: "next", Status: domain.ExecutionRunning, StartedAt: &now})
+			d.History.Last++
+			item.Order, item.TurnID, item.Status = d.History.Last, "next", "sent"
+			d.Items = append(d.Items, item)
+			if !tc.together {
+				publish()
+				tt.Advance(300 * time.Millisecond)
+				check()
+			}
+			d.History.Last++
+			activity := tc.activity
+			activity.ID, activity.TurnID, activity.Order, activity.Status = "first", "next", d.History.Last, "running"
+			d.Items = append(d.Items, activity)
+			publish()
+			for range 20 {
+				tt.Frame()
+				check()
+			}
+		})
+	}
+}
 
 func TestMobileRunningStatusHandoffToOpenToolGroupIsContinuous(t *testing.T) {
 	sid := "s-handoff-open"

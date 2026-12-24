@@ -1248,6 +1248,15 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		// A batch may include both the first prose and the next live activity.
 		// Transfer directly from the last owner, without an intermediate footer.
 		var handoffSuppressKey any
+		// The turn and its first activity can arrive together. The submission
+		// footer already occupies this line even though it has no turn ID yet.
+		// Expanded groups keep the status separate and reveal only their body.
+		if prevActiveTurn == "" && prevShowingProgressRow && workLive {
+			switch currentOwner.Kind {
+			case conversationui.IndicatorOwnerEmptyReasoning, conversationui.IndicatorOwnerFoldedTool, conversationui.IndicatorOwnerCompaction:
+				handoffSuppressKey = currentOwner.Key
+			}
+		}
 		if canAnimate && !reduceMotion && prevActiveTurn == workTurn.ID && currentOwner.Key != "" &&
 			prevOwner.Key != "" && prevOwner.Key != currentOwner.Key {
 			var h *mobileIndicatorHandoff
@@ -1726,6 +1735,11 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 					}
 				}
 				itemID := items[row.First].ID
+				// A live process header replaces the footer at full height.
+				// HeaderLine animates just the new summary and chevron.
+				if summaryLive && itemID == state.process.LiveHeader {
+					return true
+				}
 				if handoffSuppressKey == itemID || handoffSuppressKey == compaction.rowKey(itemID) {
 					return true
 				}
@@ -2522,7 +2536,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 							} else if settled && canAnimate && !intermediate && atEnd && turn.Status == domain.ExecutionCompleted {
 								left := pageInset + max(0, listBounds().W-contentMaxWidth)/2
 								fadeStyle = completion.Crossfade(turn.ID, left, transcriptItemGap/2, drawOutgoingReplyStatus)
-							} else if settled && canAnimate {
+							} else if settled && canAnimate && (atEnd || intermediate) {
 								if delay := sendMotion.replyFooterDelay(receipt.BeforeInput); delay > 0 {
 									// Give the expanding row room to paint its full status line.
 									fadeStyle = style.Of(
