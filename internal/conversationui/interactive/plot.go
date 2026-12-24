@@ -55,7 +55,11 @@ func (v *view) plot(x lang.Node) {
 			if len(t.Rows) == 0 {
 				return "暂无数据"
 			}
-			return strings.Join(a[3].Strings(), " / ") + " · " + a[4].S
+			label := strings.Join(a[3].Strings(), " / ")
+			if a[4].S != "" {
+				label += " · " + a[4].S
+			}
+			return label
 		}
 	}
 	el.Label(read)
@@ -170,6 +174,10 @@ func (v *view) plot(x lang.Node) {
 			graph(p, r, ink, a[0].S, vals, len(vals), axis, progress)
 		}
 	})
+	if x.Op == "Chart" && a[0].S == "bar" {
+		v.barLabels(x, width)
+		return
+	}
 	changingText(muted(read))
 	if x.Op == "Chart" {
 		rows := func() []lang.Row { return v.frame.Get().Tables[a[1].S].Rows }

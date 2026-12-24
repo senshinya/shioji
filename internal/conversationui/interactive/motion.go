@@ -201,17 +201,26 @@ func gridLines(p *n.Painter, r n.Rect, ink s.Color) {
 	}
 }
 
+const (
+	barInset      = 5
+	barGroupWidth = .8
+)
+
+func barShade(index, count int) float32 {
+	return .24 + .76*float32(index+1)/float32(count)
+}
+
 func (m *barMotion) paint(p *n.Painter, r n.Rect, ink s.Color) {
 	if len(m.rows) == 0 {
 		return
 	}
-	r = n.Rect{X: r.X + 5, Y: r.Y + 6, W: r.W - 10, H: r.H - 12}
+	r = n.Rect{X: r.X + barInset, Y: r.Y + 6, W: r.W - 2*barInset, H: r.H - 12}
 	now := p.Now()
 	base, _ := m.zero.sample(now)
 	moving := m.zero.moving(now)
 	step := r.W / float32(len(m.rows))
 	for i, row := range m.rows {
-		width := step * .8 / float32(len(row))
+		width := step * barGroupWidth / float32(len(row))
 		for j, bar := range row {
 			value, _ := bar.sample(now)
 			moving = moving || bar.moving(now)
@@ -219,8 +228,10 @@ func (m *barMotion) paint(p *n.Painter, r n.Rect, ink s.Color) {
 			if height == 0 {
 				continue
 			}
-			color := ink.Alpha(.24 + .76*float32(j+1)/float32(len(row)))
-			p.Fill(n.Rect{X: r.X + step*(float32(i)+.1) + float32(j)*width, Y: r.Y + r.H*float32(1-max(value, base)), W: width * .92, H: height}, color, 2)
+			color := ink.Alpha(barShade(j, len(row)))
+			center := r.X + step*(float32(i)+(1-barGroupWidth)/2) + (float32(j)+.5)*width
+			barWidth := width * .92
+			p.Fill(n.Rect{X: center - barWidth/2, Y: r.Y + r.H*float32(1-max(value, base)), W: barWidth, H: height}, color, 2)
 		}
 	}
 	if moving {

@@ -14,6 +14,7 @@ import (
 
 // The chart and its neighbour resolve after the control below them. Measure
 // the clipped accessibility bounds as well as the bar in the rendered image.
+// A long label keeps this fixture in the multi-row layout during the reveal.
 func TestInteractiveLateBarChart(t *testing.T) {
 	const start = "```shioji-ui v1\n" + `root = Column([panels,control])
 panels = Grid([chart,table],2,200)
@@ -25,7 +26,7 @@ control = NumberInput($jobs,1,12,8,"并发数")
 a = Record(events,["准备",12])
 b = Record(events,["编译",60])
 c = Record(events,["测试",24])
-d = Record(events,["链接",24])
+d = Record(events,["链接全部构建产物并验证",24])
 `
 	for _, reduce := range []bool{false, true} {
 		source := n.NewSignal(start)
@@ -276,5 +277,75 @@ func TestInteractiveFenceHeight(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestInteractiveBarLabels(t *testing.T) {
+	const chart = "```shioji-ui v1\n" + `root = Column([bars])
+bars = Chart("bar", times, "操作", ["当前","优化实验"], "ms")
+times = Data(["操作","当前","优化实验"], "操作", 3)
+history = Record(times, ["历史翻页",26.90,1.44])
+session = Record(times, ["读取一条记录",23.96,0.118])
+search = Record(times, ["会话内查找",32.12,8.98])
+` + "```\n"
+	for _, dark := range []bool{false, true} {
+		source := n.NewSignal(chart)
+		u := n.NewTester(func() {
+			opts := markdown.Options{}
+			native.Bind(&opts, native.Host{Key: "bar-labels", Source: func() (string, bool) { return source.Get(), true }})
+			n.Column().Style(s.Width(s.Fill), s.Background(s.Palette.Background)).Children(func() { markdown.Stream(source, true, &opts) })
+		}, 760, 520)
+		defer u.Close()
+		u.SetDark(dark)
+		interactiveWait(t, u, "当前 / 优化实验 · ms")
+		find := func(label string) n.Rect {
+			t.Helper()
+			r, ok := u.Find(label)
+			if !ok || r.W <= 0 || r.H <= 0 {
+				t.Fatalf("missing %q in %v", label, u.Texts())
+			}
+			return r
+		}
+		for _, width := range []float32{760, 255, 640} {
+			u.Resize(width, 520)
+			u.Advance(500 * time.Millisecond)
+			plot := find("当前 / 优化实验 · ms")
+			category, left, right := find("读取一条记录"), find("23.96"), find("0.118")
+			if left.X+left.W > right.X+1 || left.Y != right.Y || right.X+right.W > width+1 || left.Y < plot.Y+plot.H {
+				t.Fatal("overlapping or clipped values", plot, left, right)
+			}
+			if width == 255 {
+				if category.Y != left.Y || category.X+category.W > left.X+1 {
+					t.Fatal("narrow chart must keep each category next to its values", category, left)
+				}
+				continue
+			}
+			// Measure the two painted bars in the last group, independent
+			// of the layout formula. Both cross this scanline.
+			img := u.Image()
+			y := int(plot.Y + plot.H - 12)
+			center := func(r n.Rect) float32 { return r.X + r.W/2 }
+			for _, name := range []string{"32.12", "8.98"} {
+				r := find(name)
+				ink := func(x int) bool {
+					red := img.RGBAAt(x, y).R
+					return dark && red > 100 || !dark && red < 180
+				}
+				l, h := int(center(r)), int(center(r))
+				for l > 0 && ink(l-1) {
+					l--
+				}
+				for h < int(width) && ink(h) {
+					h++
+				}
+				delta := center(r) - float32(l+h)/2
+				if h-l < 10 || delta < -1 || delta > 1 {
+					t.Fatalf("%s center %.1f, painted bar [%d,%d)", name, center(r), l, h)
+				}
+			}
+			if delta := center(category) - (center(left)+center(right))/2; delta < -1 || delta > 1 {
+				t.Fatal("category off center", category, left, right)
+			}
+		}
 	}
 }
