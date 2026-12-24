@@ -1,12 +1,14 @@
 # Shioji 发布
 
-当前正式版为 `v0.35.1`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.36.0`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
 完整变更见 [CHANGELOG.md](../CHANGELOG.md)。每次发布前比较上一正式标签与待发布代码的实际差异，核对面向用户的行为、兼容性和升级要求；不能只根据 commit message 生成说明。
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
+
+v0.36.0 支持在 Mac 上为自定义 Profile 选择可执行文件和编辑配置，修复路径保存失败、旧版执行服务缺少删除提示和 Retina 屏幕上 Artideck 侧栏模糊的问题。使用新功能请同时更新 Mac 客户端和所属设备的执行服务。协议 2.85，schema 19。GitHub Release 提供 Apple Silicon DMG、可选 Chromium 组件、Android arm64-v8a APK 和两种 Linux 执行服务。iPhone 和 iPad 继续使用 v0.35.0 的 TestFlight 内部构建 123。
 
 v0.35.1 修复 Mac 打开含交互卡片的会话时二次滚动、专注模式下收起工具组时回弹、展开长进度时卡顿及切换会话时动画残留的问题。从 v0.35.0 升级只需更新 Mac 客户端。沿用协议 2.84 和 schema 19。GitHub Release 提供 Apple Silicon DMG、可选 Chromium 组件、Android arm64-v8a APK 和两种 Linux 执行服务。iPhone 和 iPad 继续使用 v0.35.0 的 TestFlight 内部构建 123。
 

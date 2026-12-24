@@ -5,6 +5,25 @@
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-24
+
+[源码](https://github.com/senshinya/shioji/tree/v0.36.0) · [与上一正式版 v0.35.1 比较](https://github.com/senshinya/shioji/compare/v0.35.1...v0.36.0)
+
+### Added
+
+- Mac 上新增自定义 Profile 时，可以手动输入路径或在所属设备上选择可执行文件。留空时自动检测。
+- 右键自定义 Profile 或从「常规」进入「编辑 Profile」，可修改名称、可执行文件、适用场景和编排系统提示词，保留已绑定的账号和服务。
+
+### Fixed
+
+- 修复其他 Agent 尚未登录时，保存当前 Profile 的可执行路径失败、重新打开后路径丢失的问题。保存失败时保留输入并显示错误。
+- 连接旧版执行服务时，右键 Antigravity 等系统 Profile 可看到删除所需的更新入口。更新后可直接从右键菜单确认删除。
+- 修复 Mac 上 Artideck 侧栏在 Retina 屏幕部分窗口尺寸下显示模糊的问题。
+
+### 安装与更新
+
+Mac 可在应用内检查更新，或下载 Apple Silicon DMG。使用自定义 Profile 的路径选择和编辑功能，请同时更新 Mac 客户端和所属设备的执行服务。协议升至 2.85，数据库 schema 仍为 19。本版同时提供 Android 11 及以上版本的 arm64-v8a APK 和 Linux x86_64、ARM64 执行服务。iPhone 和 iPad 继续使用 v0.35.0 的 TestFlight 内部构建 123。
+
 ## [0.35.1] - 2026-12-24
 
 [源码](https://github.com/senshinya/shioji/tree/v0.35.1) · [与上一正式版 v0.35.0 比较](https://github.com/senshinya/shioji/compare/v0.35.0...v0.35.1)
