@@ -5,6 +5,26 @@
 
 ## [Unreleased]
 
+## [0.36.1] - 2026-12-24
+
+[源码](https://github.com/senshinya/shioji/tree/v0.36.1) · [与上一正式版 v0.36.0 比较](https://github.com/senshinya/shioji/compare/v0.36.0...v0.36.1)
+
+### Changed
+
+- 缩短执行服务升级后设备重新就绪的等待，减少升级期间反复显示断连的情况。优先检查当前使用的 Profile，其他 Profile 在后台继续准备。
+- 打开长会话时优先显示最近的消息，再分批补齐较早的历史，尽量保持当前阅读位置。
+- 优化 Mac 专注模式进度、工具组和面板展开与收起时的流畅度，保留原有动画效果。
+
+### Fixed
+
+- 修复 Mac 和 Android 打开会话时加载页闪现、正文上下跳动的问题。Mac 左侧会话跳转条随历史加载平滑伸展。
+- 修复 Mac 补载历史时重播动画、部分动画结束后仍持续刷新的问题。
+- 修正会话中柱状图标签的对齐，保留数值精度。
+
+### 安装与更新
+
+Mac 可在应用内检查更新，或下载 Apple Silicon DMG。建议同时更新客户端和所属设备的执行服务，以获得完整的就绪和历史加载优化。协议仍为 2.85，数据库 schema 仍为 19。本版同时提供可选 Chromium 组件、Android 11 及以上版本的 arm64-v8a APK 和 Linux x86_64、ARM64 执行服务。iPhone 和 iPad 继续使用 v0.35.0 的 TestFlight 内部构建 123。
+
 ## [0.36.0] - 2026-12-24
 
 [源码](https://github.com/senshinya/shioji/tree/v0.36.0) · [与上一正式版 v0.35.1 比较](https://github.com/senshinya/shioji/compare/v0.35.1...v0.36.0)
