@@ -120,6 +120,8 @@ func (e *engine) setSize(w, h, scale float32) {
 	}
 	if scale != e.scale {
 		e.scale = scale
+		// Pixel-snapped native view placements change even at the same size.
+		e.moved++
 		e.markAll(dirtyPaint)
 	}
 	if w == e.width && h == e.height {
@@ -234,24 +236,20 @@ func (e *engine) windowInput(s platform.TextInputState) platform.TextInputState 
 	return s
 }
 
-// windowWebViews maps where the frame shows its web views to the window's
-// DIPs, in place.
-func (e *engine) windowWebViews(list []platform.WebViewPlacement) {
+// windowWebView maps a placement to the window's DIPs, in place.
+func (e *engine) windowWebView(p *platform.WebViewPlacement) {
 	if !e.zoomed() {
 		return
 	}
 	z := float64(e.zoom.z)
-	for i := range list {
-		p := &list[i]
-		p.Frame, p.Clip = e.toWindow(p.Frame), e.toWindow(p.Clip)
-		// The page lays out at the window's DIPs, unscaled by the zoom.
-		p.Width, p.Height = p.Width*z, p.Height*z
-		for j := range p.Radii {
-			p.Radii[j] *= z
-		}
-		for j := range p.Covers {
-			p.Covers[j] = e.toWindow(p.Covers[j])
-		}
+	p.Frame, p.Clip = e.toWindow(p.Frame), e.toWindow(p.Clip)
+	// The page lays out at the window's DIPs, unscaled by the zoom.
+	p.Width, p.Height = p.Width*z, p.Height*z
+	for j := range p.Radii {
+		p.Radii[j] *= z
+	}
+	for j := range p.Covers {
+		p.Covers[j] = e.toWindow(p.Covers[j])
 	}
 }
 

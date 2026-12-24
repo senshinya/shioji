@@ -46,6 +46,9 @@ type Board struct{ view uintptr }
 
 func (b *Board) NativeView() uintptr { return b.view }
 
+// The CEF bridge rounds its viewport to whole points before rendering.
+func (*Board) NativeViewRequiresIntegralSize() bool { return true }
+
 var api struct {
 	capture func(uintptr) int32
 	read    func(uintptr, int32, *byte, int32) int32

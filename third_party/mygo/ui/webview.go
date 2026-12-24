@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"slices"
 
 	"github.com/egoist/mygo/internal/platform"
@@ -96,6 +97,9 @@ func NativeView(v PlatformView) Element {
 	}
 	if pv == nil {
 		pv = &platformView{h: h, w: w}
+		if sizing, ok := v.(interface{ NativeViewRequiresIntegralSize() bool }); ok {
+			pv.integralSize = sizing.NativeViewRequiresIntegralSize()
+		}
 		w.views = append(w.views, pv)
 	}
 	w.show(el.id, pv)
@@ -104,6 +108,9 @@ func NativeView(v PlatformView) Element {
 
 // PlatformView is a view of the platform, which NativeView shows: a value
 // of a native module's interface that embeds native.View.
+// A bitmap renderer with an integer viewport can implement
+// NativeViewRequiresIntegralSize() bool and return true to clip excess
+// pixels instead of stretching its frame into fractional window DIPs.
 type PlatformView interface {
 	// NativeView returns the view, an NSView* on macOS, or 0 once it is
 	// closed. On Windows it is content DirectComposition shows (what
@@ -399,6 +406,7 @@ func (w *webViews) place() {
 			covers[i] = rectF(posed(Rect{float32(c.X), float32(c.Y), float32(c.W), float32(c.H)}))
 		}
 		b, clip = posed(b), posed(clip)
+		unscaled := b.W == lw && b.H == lh
 		// On whole pixels, as the hole is.
 		s := e.scale
 		px := func(r Rect) Rect {
@@ -411,11 +419,20 @@ func (w *webViews) place() {
 			p.Radii[i] = float64(r / s)
 		}
 		p.Covers = covers
+		e.windowWebView(&p)
+		if pv, ok := we.v.(*platformView); ok && pv.integralSize && unscaled {
+			// Round in backing pixels first to remove zoom conversion error.
+			// Keep the original clip and origin for painting and hit testing.
+			_, _, scale := e.windowSize()
+			d := float64(scale)
+			p.Frame.W = math.Ceil(math.Round(p.Frame.W*d) / d)
+			p.Frame.H = math.Ceil(math.Round(p.Frame.H*d) / d)
+			p.Width, p.Height = p.Frame.W, p.Frame.H
+		}
 		list = append(list, p)
 		shown = append(shown, we)
 	}
 	w.shown = shown
-	e.windowWebViews(list)
 	if slices.EqualFunc(list, w.placed, samePlacement) {
 		return
 	}
@@ -542,10 +559,11 @@ func (w *webViews) tabOut(ev platform.SurfaceEvent) bool {
 // view by its handle, not the Go value: a view the app lets go of is
 // released, which tells the window (gone).
 type platformView struct {
-	h    uintptr
-	w    *webViews
-	n    platform.WebView
-	gone bool
+	integralSize bool
+	h            uintptr
+	w            *webViews
+	n            platform.WebView
+	gone         bool
 }
 
 // SurfaceWebView is that of surface.WebView, which a platformView is only

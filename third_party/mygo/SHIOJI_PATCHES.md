@@ -403,6 +403,9 @@ following 1.0-specific adjustments are carried:
   Regenerate protocol files from internal/mobile/wire with go run ./gen.
 
 For Artideck, native.DetachView releases a manually hosted NSView on
-close. DownloadComponent reuses the update transport, signature checks
+close. Chromium opts into integral native view sizing. Its backing frame
+rounds out to whole window points while the visible clip stays on the
+original pixel boundaries, including after a display scale change.
+DownloadComponent reuses the update transport, signature checks
 and rooted archive extraction for a separate runtime. Its signature
 kind is distinct from GUI updates and it never stages an app replacement.
