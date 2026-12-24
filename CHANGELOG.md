@@ -5,6 +5,22 @@
 
 ## [Unreleased]
 
+## [0.36.2] - 2026-12-24
+
+[源码](https://github.com/senshinya/shioji/tree/v0.36.2) · [与上一正式版 v0.36.1 比较](https://github.com/senshinya/shioji/compare/v0.36.1...v0.36.2)
+
+### Fixed
+
+- 修复移动端发送消息后，首条活动接替进度指示器时会话突然下跳的问题。上一轮的完成状态也不再重复淡入。
+- 修复移动端回到前台时短暂显示过期的离线提示、回复进度闪烁的问题。
+- 修复专注模式展开和收起过程时标题闪烁、宽度突变的问题。
+- 修复界面刷新时设备事件进度可能回退的问题。检测到缺失事件时，客户端会重新同步设备快照。
+- 恢复 Codex 会话时，如果原线程仍被即将退出的进程占用，执行服务会短暂等待并重试。恢复失败时显示脱敏后的拒绝原因。
+
+### 安装与更新
+
+Mac 可在应用内检查更新，或下载 Apple Silicon DMG。建议同时更新客户端和所属设备的执行服务，以获得 Codex 会话恢复修复。协议仍为 2.85，数据库 schema 仍为 19。本版同时提供可选 Chromium 组件、Android 11 及以上版本的 arm64-v8a APK 和 Linux x86_64、ARM64 执行服务。iPhone 和 iPad 通过 TestFlight 内部构建 127 分发。
+
 ## [0.36.1] - 2026-12-24
 
 [源码](https://github.com/senshinya/shioji/tree/v0.36.1) · [与上一正式版 v0.36.0 比较](https://github.com/senshinya/shioji/compare/v0.36.0...v0.36.1)

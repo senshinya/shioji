@@ -1,12 +1,14 @@
 # Shioji 发布
 
-当前正式版为 `v0.36.1`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.36.2`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
 完整变更见 [CHANGELOG.md](../CHANGELOG.md)。每次发布前比较上一正式标签与待发布代码的实际差异，核对面向用户的行为、兼容性和升级要求；不能只根据 commit message 生成说明。
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
+
+v0.36.2 修复移动端发送后会话下跳、回到前台时离线提示残留、专注模式标题闪烁和设备事件进度回退。执行服务在 Codex 原线程短暂被占用时重试恢复。建议同时更新客户端和所属设备的执行服务。协议 2.85，schema 19。GitHub Release 提供 Apple Silicon DMG、可选 Chromium 组件、Android APK 和 Linux 执行服务。iPhone 和 iPad 使用 TestFlight 内部构建 127。
 
 v0.36.1 缩短执行服务升级后设备与 Profile 的就绪等待，优先显示长会话的最新消息，减少打开会话时的闪烁和滚动跳动，优化 Mac 展开和收起动画的流畅度。建议同时更新客户端和所属设备的执行服务。协议 2.85，schema 19。GitHub Release 提供 Apple Silicon DMG、可选 Chromium 组件、Android APK 和 Linux 执行服务。iPhone 和 iPad 沿用 v0.35.0 的 TestFlight 内部构建 123。
 
