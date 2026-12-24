@@ -845,3 +845,42 @@ func TestFirstLiveRequestRespectsReaderAndComposer(t *testing.T) {
 		})
 	}
 }
+
+func TestMeasuredPanelHeightPreservesDisclosureTrace(t *testing.T) {
+	// Feed measurements from both opening and reversing a disclosure.
+	// The outer geometry must match the original native EaseOut response.
+	for _, duration := range []time.Duration{180 * time.Millisecond, 240 * time.Millisecond} {
+		t.Run(duration.String(), func(t *testing.T) {
+			size := n.NewSignal(float32(80))
+			var panel *measuredPanelHeight
+			var reference *n.Animated
+			ui := n.NewTester(func() {
+				panel = newMeasuredPanelHeight(80, duration)
+				reference = n.NewAnimated(80, motionAnimation(duration))
+				n.Watch(size.Get, func(h, _ float32) {
+					panel.measure(h)
+					reference.Set(h)
+				})
+			}, 240, 200)
+			defer ui.Close()
+			for _, h := range []float32{115, 144, 166, 145, 110, 99, 134, 157, 180} {
+				size.Set(h)
+				ui.Frame()
+				if diff := panel.shown.Peek() - reference.Peek(); math.Abs(float64(diff)) > .01 {
+					t.Fatalf("panel diverged from native geometry by %.3f DIP", diff)
+				}
+			}
+			ui.Advance(duration)
+			if panel.shown.Peek() != 180 || panel.loop.Running() {
+				t.Fatal("measurement loop did not settle")
+			}
+			ui.SetPreferences(n.Preferences{ReduceMotion: true})
+			ui.Frame()
+			size.Set(80)
+			ui.Frame()
+			if panel.shown.Peek() != 80 || panel.loop.Running() {
+				t.Fatal("reduced motion retained a resize")
+			}
+		})
+	}
+}

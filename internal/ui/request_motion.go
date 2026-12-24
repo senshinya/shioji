@@ -161,7 +161,7 @@ func requestStatusText(text n.Element, progress func() float32) {
 
 func (v *View) pendingBody(
 	t *n.Theme,
-	heightAnim *n.Animated,
+	heightAnim *measuredPanelHeight,
 	presenceAnim *n.Animated,
 	bodyMeasured *n.Signal[bool],
 	currentFn func() (requestPage, int),
@@ -195,7 +195,7 @@ func (v *View) pendingBody(
 			if useAuto() {
 				return style.Auto
 			}
-			return style.Px(heightAnim.Get())
+			return style.Px(heightAnim.shown.Get())
 		}),
 	).Label("请求内容区域").IgnoreInput(collapsedFn).Disabled(collapsedFn)
 
@@ -241,11 +241,11 @@ func (v *View) pendingBody(
 			immediateFirst = false
 			bodyMeasured.Set(true)
 			if !collapsedFn() {
-				heightAnim.Jump(target)
+				heightAnim.jump(target)
 				return
 			}
 		}
-		heightAnim.Animate(target, motionAnimation(240*time.Millisecond))
+		heightAnim.measure(target)
 	}
 	n.Watch(measuredH.Get, func(_, _ float32) {
 		if !pendingSlide {
@@ -337,7 +337,7 @@ func (v *View) pendingBody(
 					if collapsedFn() {
 						target = 0
 					}
-					heightAnim.Animate(target, anim)
+					heightAnim.measure(target)
 					return
 				}
 				if math.Abs(float64(sz.Height-measuredH.Peek())) > .5 {
@@ -458,7 +458,7 @@ func (v *View) pending(t *n.Theme, detail domain.SessionDetail) {
 			initPad = processingPanelFoldedDisclosureInset
 		}
 		paddingAnim := n.NewAnimated(initPad, motionAnimation(240*time.Millisecond))
-		heightAnim := n.NewAnimated(float32(0), motionAnimation(240*time.Millisecond))
+		heightAnim := newMeasuredPanelHeight(0, 240*time.Millisecond)
 		bodyMeasured := n.NewSignal(false)
 
 		var noticeCancel func()
@@ -597,7 +597,7 @@ func (v *View) pending(t *n.Theme, detail domain.SessionDetail) {
 			if hid && !activeSig.Peek() {
 				state.pages = nil
 				state.presence = requestCardHidden
-				heightAnim.Jump(0)
+				heightAnim.jump(0)
 				bodyMeasured.Set(false)
 				stateRev.Set(stateRev.Peek() + 1)
 			}
@@ -635,7 +635,7 @@ func (v *View) pending(t *n.Theme, detail domain.SessionDetail) {
 					if !bodyMeasured.Get() && !v.Model.Collapsed[sid] && presenceAnim.Get() >= 0.999 {
 						return style.Auto
 					}
-					return style.Px((2*processingPanelBorder + processingPanelHeadingRow + 2*paddingAnim.Get() + heightAnim.Get()) * presenceAnim.Get())
+					return style.Px((2*processingPanelBorder + processingPanelHeadingRow + 2*paddingAnim.Get() + heightAnim.shown.Get()) * presenceAnim.Get())
 				}),
 			)
 

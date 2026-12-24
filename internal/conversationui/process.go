@@ -73,6 +73,10 @@ func (p *ProcessState) StreamingAnswer(item *domain.Item) bool {
 
 func (p *ProcessState) Animating() bool { return p.motion != nil }
 
+// Mode reports the effective mode of the last projection, including temporary
+// full-history views such as conversation search.
+func (p *ProcessState) Mode() app.ProcessMode { return p.mode }
+
 func (p *ProcessState) Deferred() bool {
 	for _, b := range p.blocks {
 		if b.deferred {

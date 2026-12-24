@@ -463,7 +463,7 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 	var proseAfterCollapse string
 	arrival := func(key string) float32 {
 		seen[key] = true
-		if arrivals.seen != nil && !arrivals.seen[key] && !v.reduceMotion {
+		if !baseline && arrivals.seen != nil && !arrivals.seen[key] && !v.reduceMotion {
 			if arrivals.motions[key] == nil {
 				arrivals.motions[key] = &toolDisclosureMotion{to: 1, start: v.frameTime, duration: 200 * time.Millisecond}
 			}
@@ -492,8 +492,10 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 				delete(v.toolMotions, key)
 			}
 		}
-		for key := range arrivals.motions {
-			if !seen[key] {
+		for key, motion := range arrivals.motions {
+			// Rows can change presentation without changing identity. An
+			// arrival no longer sampled by its row must still expire.
+			if !seen[key] || v.reduceMotion || v.frameTime.Sub(motion.start) >= motion.duration {
 				delete(arrivals.motions, key)
 			}
 		}
@@ -752,6 +754,8 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 					}
 				} else {
 					seen[item.ID] = true
+					// Stop, a question or a plan now owns the same reply row.
+					delete(arrivals.motions, item.ID)
 				}
 			} else if item.Kind == "user" || item.Kind == conversationui.ProcessHeader {
 				// The header takes over an existing indicator. Only the

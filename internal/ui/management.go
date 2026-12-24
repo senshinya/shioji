@@ -487,18 +487,18 @@ func (v *View) managementDialogs(t *n.Theme) {
 		if r.NaturalHeight > 0 {
 			initH = r.NaturalHeight + compactDialogVerticalChrome
 		}
-		heightAnim := n.NewAnimated(initH, motionAnimation(180*time.Millisecond))
+		heightAnim := newMeasuredPanelHeight(initH, 180*time.Millisecond)
 		n.Watch(naturalHeight.Get, func(h, prev float32) {
 			if h <= 0 {
-				heightAnim.Jump(0)
+				heightAnim.jump(0)
 				return
 			}
 			target := h + compactDialogVerticalChrome
 			if prev <= 0 {
-				heightAnim.Jump(target)
+				heightAnim.jump(target)
 				return
 			}
-			heightAnim.Animate(target, motionAnimation(180*time.Millisecond))
+			heightAnim.measure(target)
 		})
 		n.Watch(openSig.Get, func(on, was bool) {
 			if was && !on {
@@ -512,7 +512,7 @@ func (v *View) managementDialogs(t *n.Theme) {
 				if naturalHeight.Get() <= 0 {
 					return style.Of()
 				}
-				return style.Height(heightAnim.Get())
+				return style.Height(heightAnim.shown.Get())
 			}))
 			panel.Children(func() {
 				content := compactDialogContent("重命名会话", func() {

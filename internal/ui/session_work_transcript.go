@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -92,6 +93,7 @@ func (v *View) projectChildWorkRows(w domain.WorkActivity, u *workDetailUI, entr
 	now := c.Now()
 	reduce := n.Untrack(c.Preferences).ReduceMotion
 	rows := make([]childTranscriptRow, 0, len(raw)+2*len(spans)+1)
+	activeGroups := 0
 	delegatedLive := false
 	for i := 0; i < len(raw); {
 		item := raw[i]
@@ -140,6 +142,7 @@ func (v *View) projectChildWorkRows(w domain.WorkActivity, u *workDetailUI, entr
 			var active bool
 			opacity, active = motion.sample(now)
 			if active {
+				activeGroups++
 				show = true
 			} else {
 				delete(u.toolMotions, groupKey)
@@ -190,6 +193,15 @@ func (v *View) projectChildWorkRows(w domain.WorkActivity, u *workDetailUI, entr
 			}
 		}
 		i = end
+	}
+	// A page refresh can remove or re-key an animating group. Its heading
+	// can no longer sample the last frame and stop the panel's frame loop.
+	if activeGroups != len(u.toolMotions) {
+		for key := range u.toolMotions {
+			if !slices.ContainsFunc(rows, func(row childTranscriptRow) bool { return row.group == key }) {
+				delete(u.toolMotions, key)
+			}
+		}
 	}
 	if liveWork && !delegatedLive && len(raw) > 0 {
 		rows = append(rows, childTranscriptRow{

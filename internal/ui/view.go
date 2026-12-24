@@ -2963,17 +2963,26 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				state.preview = nil
 				state.previewInset = 0
 				v.historyBaseline = true
-				if state.el != nil {
-					state.el.ResetFollowBaseline()
-				}
 			}
 			if read != nil && read.Preview {
 				state.preview = read
 			}
 			reopening := m.FoldToolHistory[sid]
-			// Projection consumes the opening flag before layout. A second sync
-			// in this frame must not animate the difference from cached history.
-			if reopening && state.el != nil {
+			mode := m.Preferences.ProcessMode
+			if v.historyExit != nil || v.finds[sid] != nil && v.finds[sid].mode != findClosed {
+				mode = app.ProcessFull
+			}
+			modeChanged := state.process.Mode() != mode
+			if modeChanged && v.toolArrivals != nil {
+				// Search and history actions can expose hundreds of existing
+				// groups. Seed their keys from the new projection, preserving
+				// manual disclosures and any transitions already in progress.
+				v.toolArrivals.seen = nil
+				v.transcriptCache = nil
+			}
+			// Historical rows are not tail growth. Reset the measurement before
+			// projection consumes the flags, without moving a detached reader.
+			if (reopening || v.historyBaseline || modeChanged) && state.el != nil {
 				state.el.ResetFollowBaseline()
 			}
 			// A closing group starts at full height, before its first reveal
@@ -2988,10 +2997,6 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			var heldSteer *domain.Item
 			v.syncToolStopMotion()
 			detail.Items, heldSteer = v.holdSteerMessage(detail)
-			mode := m.Preferences.ProcessMode
-			if v.historyExit != nil || v.finds[sid] != nil && v.finds[sid].mode != findClosed {
-				mode = app.ProcessFull
-			}
 			detail.Items = state.process.Project(detail, conversationui.ProcessOptions{
 				OnExpand: v.restoreProcessText,
 				Compaction: v.contextAction(),
