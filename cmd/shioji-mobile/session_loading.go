@@ -226,7 +226,7 @@ func mobileSessionLoadingPanel(composer bool, read func() mobileLoadingStatus) {
 func mobileLoadingSkeleton(status ui.Reader[mobileLoadingStatus], composer bool) {
 	c := ui.Current()
 	p := mobilePalette
-	const delay = 200 * time.Millisecond
+	const delay = 320 * time.Millisecond
 	visibleAt := c.Now().Add(delay)
 	ready := ui.NewSignal(false)
 	ui.OnCleanup(c.After(delay, func() { ready.Set(true) }))

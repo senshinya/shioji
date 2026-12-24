@@ -599,6 +599,7 @@ type mobileTranscriptSnap struct {
 	timeline            *mobileToolTimeline
 	compaction          *mobileCompaction
 	older, newer        bool
+	historyPreview      bool
 	recovering          bool
 	emerging            bool
 	reduceMotion        bool
@@ -720,6 +721,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 	// Keep the turn while the last streamed characters catch up.
 	var processAnswer string
 	var liveFooterHeight float32
+	var wasHistoryPreview bool
 
 	computeSnap := func() *mobileTranscriptSnap {
 		frameSeq++
@@ -851,13 +853,19 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 				}
 			}
 		}
+		reading := a.model.HistoryReads[sid]
+		historyPreview := preview == nil && reading != nil && reading.Preview && reading.Pending
+		// The first chunk and its prefix belong to one read. Don't animate
+		// the prefix as newly arriving messages or reset tool disclosures.
+		filledHistory := wasHistoryPreview && !historyPreview
+		wasHistoryPreview = historyPreview
 		reopening := preview == nil && a.model.FoldToolHistory[sid]
+		// Another sync can run before layout. Reset only the growth baseline,
+		// keeping the visible row if the reader has already scrolled away.
+		if (reopening || filledHistory) && state.el != nil {
+			state.el.ResetFollowBaseline()
+		}
 		if reopening && (detail.HasLoadedHistory() || len(detail.Items) > 0) {
-			// Another sync can run before layout. Start measuring growth from
-			// the loaded history while preserving the reader's anchor.
-			if state.el != nil {
-				state.el.ResetFollowBaseline()
-			}
 			delete(a.model.FoldToolHistory, sid)
 			timeline.ResetDisclosures()
 			clear(timeline.lastOpen)
@@ -891,7 +899,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			Compaction: compaction.action(session),
 			Answers:    &a.asyncAnswers,
 			Mode:       processMode, Now: c.Now(), Following: state.FollowingEnd(), Reduced: reduceMotion,
-			Reset: reopening && frameSeq == 1, HistoryRefresh: reopening, Connected: presentConnected,
+			Reset: reopening && frameSeq == 1, HistoryRefresh: reopening || filledHistory, Connected: presentConnected,
 		})
 		projection := a.transcriptProjection(session, projectedDetail, compaction, timeline, !newer, interactive || preview != nil,
 			!a.preview && preview == nil && historyVisual == nil && !stop.pending() && compaction.action(session) == nil, presentConnected)
@@ -994,9 +1002,8 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		reconnecting := !a.model.Connected || a.connectionPhase() == app.ConnectionSyncing
 		// Refreshing a window must not change the reader's follow intent.
 		wasFollowingEnd := state.FollowingEnd()
-		reading := a.model.HistoryReads[sid]
 		canStream := find == nil && !session.Archived && !session.ReadOnlyHistory() && !newer && !reduceMotion
-		motionAllowed := canStream && !reopening && a.model.Connected && detail.HasLoadedHistory() &&
+		motionAllowed := canStream && !reopening && !filledHistory && a.model.Connected && detail.HasLoadedHistory() &&
 			(detail.History == nil || !detail.History.Invalidated) && (reading == nil || !reading.Pending) && front && initial.caption == ""
 		canAnimate := motionAllowed && wasFollowingEnd
 		animateArrivals := interactive && canAnimate
@@ -2095,6 +2102,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			timeline:            timeline,
 			compaction:          compaction,
 			older:               older,
+			historyPreview:      historyPreview,
 			newer:               newer,
 			recovering:          recovering,
 			emerging:            emerging,
@@ -3112,6 +3120,11 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 				state.attach(listEl)
 				state.SetEndOverlay(dock)
 				list := listEl.Key(viewKey).Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0), style.Padding(initSnap.startGap, 0, initSnap.endGap))
+				// Keep the initial alignment for this mount. Even the completed
+				// window may fit above the dock after tool groups are folded.
+				if initSnap.historyPreview {
+					list.Style(style.Justify(style.End))
+				}
 				list.DrawOver(func(_ *ui.Painter, r ui.Rect) {
 					snap := snapMemo.Peek()
 					if snap != nil && snap.timeline != nil {

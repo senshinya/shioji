@@ -21,7 +21,9 @@ import (
 type transcriptEdge uint8
 
 const (
-	transcriptOlder transcriptEdge = iota
+	// An opening read also sets HistoryRead.Pending, but owns neither edge.
+	transcriptIdle transcriptEdge = iota
+	transcriptOlder
 	transcriptNewer
 	transcriptRefresh
 )
@@ -43,6 +45,7 @@ func (p *transcriptPrefetch) stop() {
 	if p.cancel != nil {
 		p.cancel()
 		p.cancel = nil
+		p.edge = transcriptIdle
 	}
 }
 
@@ -155,7 +158,12 @@ func (a *mobileApp) startTranscriptPage(p *transcriptPrefetch, parent *mygo.Wind
 			query.After = detail.History.Last
 		}
 	}
-	p.cancel = a.beginTranscriptHistory(detail.Session.ID, detail, query, parent, current, func(error) { p.cancel = nil })
+	p.cancel = a.beginTranscriptHistory(detail.Session.ID, detail, query, parent, current, func(err error) {
+		p.cancel = nil
+		if err == nil {
+			p.edge = transcriptIdle
+		}
+	})
 }
 
 func (a *mobileApp) transcriptHistoryControl(parent *mygo.Window, detail domain.SessionDetail,
@@ -165,7 +173,7 @@ func (a *mobileApp) transcriptHistoryControl(parent *mygo.Window, detail domain.
 	failedEdge := p.edge
 	if !detail.History.Older {
 		failedEdge = transcriptNewer
-	} else if !detail.History.Newer {
+	} else if !detail.History.Newer || failedEdge == transcriptIdle {
 		failedEdge = transcriptOlder
 	}
 	if read != nil && read.Pending && edge == p.edge {

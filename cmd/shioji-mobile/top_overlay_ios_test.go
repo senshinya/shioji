@@ -85,7 +85,7 @@ func TestMobileParallelHistoryShowsOneLoadingOrFailureNotice(t *testing.T) {
 			a.conversationTopOverlay(page, session, domain.SessionDetail{}, nil, true, false, false)
 		})
 	}, 390, 640)
-	tester.Advance(250 * time.Millisecond)
+	tester.Advance(360 * time.Millisecond)
 	if texts := tester.Texts(); !slices.Contains(texts, "正在读取会话") || slices.Contains(texts, "正在读取历史…") {
 		t.Fatalf("expected one loading notice in the right pane: %v", texts)
 	}

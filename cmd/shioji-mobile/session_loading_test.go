@@ -54,9 +54,9 @@ func TestMobileSessionLoadingSurvivesRefresh(t *testing.T) {
 			m.HistoryReads[s.ID] = &app.HistoryRead{Pending: true}
 			a.Sync()
 			tt.Frame()
-			tt.Advance(90 * time.Millisecond)
+			tt.Advance(210 * time.Millisecond)
 			if !tt.HasText("正在读取会话") && !tt.HasText("等待设备连接后读取会话") {
-				t.Fatalf("refresh restarted the 200ms delay: %v", tt.Texts())
+				t.Fatalf("refresh restarted the 320ms delay: %v", tt.Texts())
 			}
 			tt.Advance(180 * time.Millisecond)
 			if opening {

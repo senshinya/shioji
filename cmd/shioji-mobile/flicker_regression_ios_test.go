@@ -437,7 +437,7 @@ func TestDisconnectedSessionEntryShowsRetryWhenUnavailableOrTimedOut(t *testing.
 	}, 390, 640)
 
 	// Initially connecting -> shows waiting caption without error.
-	tester.Advance(250 * time.Millisecond)
+	tester.Advance(360 * time.Millisecond)
 	if !tester.HasText("等待设备连接后读取会话") || tester.HasText("暂时连不上所属设备") {
 		t.Fatalf("expected waiting caption while connecting, got %v", tester.Texts())
 	}
