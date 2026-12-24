@@ -33,6 +33,10 @@ type RuntimeHostHealth struct {
 	RunningPID                                             int
 }
 
+// Linux services are not hosted by a macOS application bundle.
+func CheckLocalRuntimeHost(context.Context, string, string) RuntimeHostHealth {
+	return RuntimeHostHealth{}
+}
 func CheckCurrentWorkerRuntimeHost(context.Context) RuntimeHostHealth { return RuntimeHostHealth{} }
 func IsCurrentProcessInsideAppHost(context.Context) bool              { return false }
 

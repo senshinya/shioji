@@ -29,6 +29,7 @@ type workerUpgradeRecord struct {
 }
 type workerUpgradeClient struct {
 	directory, device      string
+	localDirectory         string
 	knownBuild             *domain.WorkerBuild
 	runtimeHandoffRequired bool
 	runtimeHandoffReason   string
@@ -47,8 +48,32 @@ func (u workerUpgradeClient) baseService(current, available *domain.WorkerBuild)
 	return state
 }
 
+func (u workerUpgradeClient) sameTarget(r *workerUpgradeRecord, candidate *domain.WorkerBuild) bool {
+	if candidate == nil {
+		return true
+	}
+	if candidate.BuildID != r.Input.BuildID {
+		return false
+	}
+	if !u.runtimeHandoffRequired {
+		return true
+	}
+	if u.runtimeHostTarget == "" {
+		return r.Input.RuntimeHandoff
+	}
+	if r.Operation != nil && r.Operation.Installation != "" {
+		digest := sha256.Sum256([]byte(u.runtimeHostTarget))
+		return r.Operation.Installation == hex.EncodeToString(digest[:])
+	}
+	return r.RuntimeHostTarget == u.runtimeHostTarget
+}
+
 func (u workerUpgradeClient) upgradeService(current, available *domain.WorkerBuild, r *workerUpgradeRecord) *WorkerService {
 	state := upgradeService(current, available, r)
+	if state.Phase == WorkerUpdateFailed && current != nil && r != nil && r.Input.RuntimeHandoff && !r.Input.SchemaMigration &&
+		current.BuildID == r.Input.ExpectedBuildID && (r.Rejected || r.Operation != nil && r.Operation.Terminal() && r.Operation.ExecutionRegistration == "") && !u.sameTarget(r, available) {
+		return u.baseService(current, available)
+	}
 	if u.runtimeHandoffRequired && (r == nil || r.Operation != nil && r.Operation.Phase == "applied" && current != nil) {
 		state.requireRuntimeHandoff(u.runtimeHandoffReason)
 	}
@@ -147,6 +172,9 @@ func upgradeService(current, available *domain.WorkerBuild, r *workerUpgradeReco
 	case "failed", "blocked":
 		state.Phase = WorkerUpdateFailed
 		state.Message = op.Error
+		if op.ReasonCode == "drain_unconfirmed" {
+			state.Message = "未能确认旧服务安全退出，已暂停自动更新。请检查后重试。"
+		}
 	default:
 		state.Phase = WorkerUpdating
 		state.Message = "正在准备、切换或核对执行服务"
@@ -165,6 +193,11 @@ func (u workerUpgradeClient) observe(ctx context.Context, client *protocol.Clien
 	query := func(id string) (supervisor.Operation, error) {
 		var op supervisor.Operation
 		var e error
+		if id == "" && u.localDirectory != "" {
+			if active, ok := supervisor.RuntimeHandoffStatus(u.localDirectory, u.device); ok {
+				return active, nil
+			}
+		}
 		useControl := u.control != nil && (client == nil || r != nil && (r.Input.SchemaMigration || r.Input.RuntimeHandoff))
 		if useControl {
 			op, e = u.control(ctx, "status", id)
@@ -187,6 +220,9 @@ func (u workerUpgradeClient) observe(ctx context.Context, client *protocol.Clien
 	followLatest := func(actual supervisor.Operation) (*WorkerService, error) {
 		if client == nil || client.DeviceID != u.device || actual.DeviceID != u.device ||
 			actual.Input.ID == "" || r != nil && actual.Input.ID == r.Input.ID {
+			return nil, nil
+		}
+		if r != nil && r.Operation != nil && !r.Operation.Created.IsZero() && actual.Created.Before(r.Operation.Created) {
 			return nil, nil
 		}
 		switch actual.Phase {
@@ -276,6 +312,13 @@ func (u workerUpgradeClient) observe(ctx context.Context, client *protocol.Clien
 	}
 	if op.Input != r.Input || op.DeviceID != u.device {
 		return u.upgradeService(current, candidate, r), errors.New("更新回执不属于原设备和操作")
+	}
+	// Query conservatively projects "observing" when only the on-disk
+	// receipt is readable. Never downgrade a previously confirmed result
+	// just because the service socket disappeared later.
+	if client == nil && op.Phase == "observing" && r.Operation != nil &&
+		(r.Operation.Phase == "applied" || r.Operation.Phase == "rolled-back") {
+		op = *r.Operation
 	}
 	if r.Operation == nil || *r.Operation != op {
 		r.Operation = &op
@@ -418,6 +461,11 @@ func (c *Controller) upgradeObserver(device string, known *domain.WorkerBuild) w
 			return ssh.WorkerServiceControl(ctx, c.WorkerBinary, action, id, device)
 		}
 		if action == "status" {
+			if id == "" {
+				if op, ok := supervisor.RuntimeHandoffStatus(c.Directory, device); ok && !op.Terminal() {
+					return op, nil
+				}
+			}
 			return supervisor.Query(ctx, c.Directory, id)
 		}
 		if action == "cancel" {
@@ -496,10 +544,9 @@ func (u workerUpgradeClient) update(ctx context.Context, client *protocol.Client
 		if !repairing && !r.Rejected && (r.Operation == nil || !r.Operation.Terminal()) {
 			return u.observe(ctx, client, candidate)
 		}
-		sameAutoTarget := candidate == nil || candidate.BuildID == r.Input.BuildID &&
-			(!u.runtimeHandoffRequired || u.runtimeHostTarget != "" && r.RuntimeHostTarget == u.runtimeHostTarget ||
-				u.runtimeHostTarget == "" && r.Input.RuntimeHandoff)
-		if !repairing && (r.Operation != nil && r.Operation.Phase == "blocked" || !explicit && sameAutoTarget) {
+		sameAutoTarget := u.sameTarget(r, candidate)
+		bootstrapFailure := r.Operation != nil && r.Operation.Legacy && r.Input.RuntimeHandoff && !r.Input.SchemaMigration && r.Operation.ExecutionRegistration == "" && client != nil && client.DeviceID == u.device && current != nil && current.BuildID == r.Input.ExpectedBuildID
+		if !repairing && (r.Operation != nil && r.Operation.Phase == "blocked" && !bootstrapFailure || !explicit && sameAutoTarget) {
 			return u.upgradeService(current, candidate, r), nil
 		}
 	}
@@ -571,7 +618,7 @@ func (u workerUpgradeClient) update(ctx context.Context, client *protocol.Client
 	if result.OperationID != r.Input.ID {
 		var active supervisor.Operation
 		var e error
-		if client != nil && current.Lifecycle == 1 {
+		if client != nil && current.Lifecycle == 1 && (!r.Input.RuntimeHandoff || u.control == nil) {
 			e = client.Call(ctx, "worker.update.status", struct {
 				ID string `json:"id"`
 			}{result.OperationID}, &active)

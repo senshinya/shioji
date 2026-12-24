@@ -206,7 +206,9 @@ func Run(ctx context.Context, o Options) error {
 				candidate, err = h.launch(path, build, true, opID)
 				if err == nil {
 					var ready Ready
+					end := Measure(h.options.Directory, opID, "candidate-ready")
 					ready, err = h.ready(ctx, candidate, true)
+					end(err)
 					if err == nil && ready.DeviceID != recovered.DeviceID {
 						err = errors.New("installed candidate device identity changed")
 					}
@@ -522,7 +524,7 @@ func (h *host) control(req Request) (Operation, error) {
 			return prior, err
 		}
 		if active, e := h.journal.current(); e == nil && active.Input.ID != "" && active.Input.ExpectedBuildID == req.Input.ExpectedBuildID && active.Input.BuildID == req.Input.BuildID &&
-			active.Input.Policy == req.Input.Policy && active.Input.SchemaMigration == req.Input.SchemaMigration && (!active.Terminal() || active.Phase == "applied") {
+			active.Input.Policy == req.Input.Policy && active.Input.RuntimeHandoff == req.Input.RuntimeHandoff && active.Input.SchemaMigration == req.Input.SchemaMigration && (!active.Terminal() || active.Phase == "applied") {
 			if h.updating && (active.Phase == "applied" || active.Phase == "rolled-back") {
 				active.Phase = "observing"
 			}
@@ -536,6 +538,9 @@ func (h *host) control(req Request) (Operation, error) {
 		}
 		o, err := h.journal.accept(req.Input, h.instance, h.device)
 		if err != nil {
+			if errors.Is(err, errAutomaticHeld) {
+				return o, &protocol.RemoteError{Code: "notSent", Message: err.Error()}
+			}
 			return o, err
 		}
 		o.SourceInstance = h.child.instance
@@ -943,6 +948,7 @@ waitForIdle:
 			goto waitForIdle
 		}
 		if errors.Is(err, errDrainReceiptMissing) && ctx.Err() == nil {
+			o.ReasonCode = "drain_unconfirmed"
 			o.Error = err.Error()
 			if recoveryErr := h.restoreSourceWithoutDrain(ctx, &o, old); recoveryErr == nil {
 				return
@@ -962,6 +968,9 @@ waitForIdle:
 
 func (h *host) failUpdate(o Operation, cause error, blocked bool) {
 	phase := "failed"
+	if errors.Is(cause, context.Canceled) && h.ctx.Err() == nil {
+		o.ReasonCode = "cancelled"
+	}
 	if blocked {
 		phase = "blocked"
 	}
@@ -1002,11 +1011,15 @@ func (h *host) finishUpdate(ctx context.Context, o Operation, path string, b dom
 		}
 	}
 	if err == nil {
+		end := Measure(h.options.Directory, o.Input.ID, "candidate-start")
 		candidate, err = h.launch(path, b, true, o.Input.ID)
+		end(err)
 	}
 	if err == nil {
 		var ready Ready
+		end := Measure(h.options.Directory, o.Input.ID, "candidate-ready")
 		ready, err = h.ready(ctx, candidate, true)
+		end(err)
 		if err == nil && (ready.DeviceID != o.DeviceID || o.SourceSchema > 0 && ready.Build.Schema != o.TargetSchema) {
 			err = errors.New("candidate device identity changed")
 		}

@@ -14,6 +14,9 @@ func runtimeSetupLabel(info domain.HarnessInfo, connected bool) string {
 		return "未连接"
 	}
 	if info.State == domain.RuntimeRefreshing {
+		if info.ProbeQueued {
+			return "等待检测"
+		}
 		return "正在检测"
 	}
 	if info.Installation != nil {
@@ -30,6 +33,9 @@ func runtimeSetupLabel(info domain.HarnessInfo, connected bool) string {
 	}
 	if info.State == domain.RuntimeReady {
 		return "已就绪"
+	}
+	if info.ProbeRetryAt > 0 {
+		return "等待重试"
 	}
 	return "未就绪"
 }

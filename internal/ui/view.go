@@ -2246,7 +2246,7 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 							icon:     icon,
 							iconKey:  iconKey,
 							label:    label,
-							disabled: disabled,
+							disabled: disabled || v.localHandoff() != "",
 							canStop:  canStop,
 							stopped:  curStopped,
 							reason:   m.ReadOnlyConversationReason(),
@@ -4730,7 +4730,7 @@ func (v *View) respond(r domain.PendingRequest, answer domain.Answer) {
 func (v *View) submit() { v.sendMessage(false) }
 
 func (v *View) sendMessage(steer bool) {
-	if phase := v.currentConnectionPhase(); phase != app.ConnectionIdle {
+	if phase := v.currentConnectionPhase(); phase != app.ConnectionIdle || v.localHandoff() != "" {
 		return
 	}
 	if v.parent != nil && v.parent.Model.SecondarySessionID != v.Model.SessionID {

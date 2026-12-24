@@ -9,6 +9,10 @@ const RuntimeHostRegistrationRefresh = 3
 // WorkerBuild identifies the running service independently of harness readiness
 // and protocol compatibility. BuildID is captured before replacing any file.
 type WorkerBuild struct {
+	// WriterID is public and ephemeral. It is not the private service control instance.
+	WriterID          string `json:"writerId,omitempty"`
+	ReadinessEvents   bool   `json:"readinessEvents,omitempty"`
+	ReadinessHints    bool   `json:"readinessHints,omitempty"`
 	OS                string `json:"os,omitempty"`
 	Arch              string `json:"arch,omitempty"`
 	RuntimeHost       int    `json:"runtimeHost,omitempty"`

@@ -9,8 +9,9 @@ import (
 )
 
 type eventResult struct {
-	page protocol.EventPage
-	err  error
+	readinessChanged bool
+	page             protocol.EventPage
+	err              error
 }
 
 // Event observation has its own authenticated connection so a parked watch
@@ -49,9 +50,18 @@ func (c *Controller) observeEvents(ctx context.Context, device, generation strin
 			return
 		}
 		var afterQuota int64
+		watch := c.Directory != "" && c.paths == nil && c.configuredSSH() == nil && client.Worker != nil && client.Worker.ReadinessEvents
+		var revision uint64
+		deliver := func(page protocol.EventPage, err error) bool {
+			changed := watch && page.ReadinessVersion > revision
+			if changed {
+				revision = page.ReadinessVersion
+			}
+			return send(eventResult{page: page, err: err, readinessChanged: changed})
+		}
 		if client.EventStreamVersion >= protocol.EventStreamVersion {
 			openCtx, openDone := context.WithTimeout(ctx, max(15*time.Second, c.adaptiveHandshakeTimeout()))
-			stream, sErr := client.OpenEventStream(openCtx, protocol.EventsQuery{After: after, AfterQuota: afterQuota, Generation: generation, WaitMS: 15_000, Coalesce: true})
+			stream, sErr := client.OpenEventStream(openCtx, protocol.EventsQuery{WatchReadiness: watch, AfterReadiness: revision, After: after, AfterQuota: afterQuota, Generation: generation, WaitMS: 15_000, Coalesce: true})
 			openDone()
 			if sErr != nil {
 				send(eventResult{err: sErr})
@@ -61,7 +71,7 @@ func (c *Controller) observeEvents(ctx context.Context, device, generation strin
 				readCtx, readDone := context.WithTimeout(ctx, c.adaptiveEventReadTimeout())
 				page, nextErr := stream.Next(readCtx)
 				readDone()
-				if !send(eventResult{page: page, err: nextErr}) || nextErr != nil {
+				if !deliver(page, nextErr) || nextErr != nil {
 					return
 				}
 			}
@@ -70,9 +80,9 @@ func (c *Controller) observeEvents(ctx context.Context, device, generation strin
 		for ctx.Err() == nil {
 			var page protocol.EventPage
 			callCtx, done := context.WithTimeout(ctx, 20*time.Second)
-			err = client.Call(callCtx, "events.watch", protocol.EventsQuery{After: after, AfterQuota: afterQuota, Generation: generation, WaitMS: 15_000}, &page)
+			err = client.Call(callCtx, "events.watch", protocol.EventsQuery{WatchReadiness: watch, AfterReadiness: revision, After: after, AfterQuota: afterQuota, Generation: generation, WaitMS: 15_000}, &page)
 			done()
-			if !send(eventResult{page: page, err: err}) || err != nil {
+			if !deliver(page, err) || err != nil {
 				return
 			}
 			if len(page.Events) > 0 {

@@ -30,6 +30,18 @@ func (s *Server) agentProfile(id string) (domain.AgentProfile, bool) {
 	return profile, ok
 }
 
+// Keep an unsupported saved binding visible and editable. Never open it
+// with a different provider or rewrite its original settings on startup.
+type unavailableProfile struct {
+	descriptor domain.HarnessDescriptor
+	err        error
+}
+
+func (p unavailableProfile) Descriptor() domain.HarnessDescriptor { return p.descriptor }
+func (p unavailableProfile) Start(context.Context, harness.StartOptions) (harness.Runtime, error) {
+	return nil, p.err
+}
+
 func (s *Server) loadAgentProfiles() error {
 	s.agentProfiles = map[string]domain.AgentProfile{}
 	data, err := os.ReadFile(filepath.Join(s.config.Directory, agentProfilesFile))
@@ -49,10 +61,15 @@ func (s *Server) loadAgentProfiles() error {
 	for _, profile := range profiles {
 		adapter, err := s.prepareAgentProfile(profile)
 		if err != nil {
-			return err
+			if !agentProfileID.MatchString(profile.ID) || s.adapter(profile.ID) != nil {
+				return err
+			}
+			adapter = unavailableProfile{domain.HarnessDescriptor{ID: profile.ID, Name: profile.Name}, err}
+		} else {
+			err = s.checkAgentProfileHome(profile.ID, false)
 		}
 		s.registerAgentProfile(profile, adapter)
-		if err = s.checkAgentProfileHome(profile.ID, false); err != nil {
+		if err != nil {
 			s.runtimeSettingErrors[profile.ID] = err
 			s.catalogErrors[profile.ID] = err
 			s.catalogStates[profile.ID] = catalogState{phase: domain.RuntimeUnavailable}
@@ -199,7 +216,10 @@ func (s *Server) deleteAgentProfile(in protocol.ProfileDeleteInput) (protocol.Ag
 		}
 	}
 	if gate := s.catalogGate(id); gate != nil {
-		gate.Lock()
+		// A catalog probe takes dispatchMu again to publish its result.
+		if !gate.TryLock() {
+			return protocol.AgentSetupResult{}, errCatalogRefreshing
+		}
 		defer gate.Unlock()
 	}
 	if isSystem {
@@ -216,6 +236,7 @@ func (s *Server) deleteAgentProfile(in protocol.ProfileDeleteInput) (protocol.Ag
 	delete(s.catalogGates, id)
 	delete(s.catalogs, id)
 	delete(s.catalogStates, id)
+	s.readinessChangedLocked()
 	delete(s.catalogErrors, id)
 	delete(s.installations, id)
 	delete(s.runtimeSettingErrors, id)
@@ -302,6 +323,7 @@ func (s *Server) deleteSystemAgentProfileLocked(id string) (protocol.AgentSetupR
 	}
 	delete(s.catalogs, id)
 	delete(s.catalogStates, id)
+	s.readinessChangedLocked()
 	delete(s.catalogErrors, id)
 	delete(s.runtimeSettingErrors, id)
 	s.runtimeMu.Unlock()

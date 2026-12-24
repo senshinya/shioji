@@ -372,4 +372,43 @@ func TestEnsureWorkerWaitsWithoutSpawningWhenSupervisorLeaseIsOwned(t *testing.T
 	}
 }
 
+func TestBootstrapFailureSurvivesOlderFixedHostReceipt(t *testing.T) {
+	current := &domain.WorkerBuild{BuildID: "build", Lifecycle: 1, SafeUpdate: true, RuntimeHost: 3}
+	client := &protocol.Client{Worker: current, DeviceID: "device"}
+	u := workerUpgradeClient{directory: t.TempDir(), device: "device", runtimeHandoffRequired: true, runtimeHostTarget: "first"}
+	old := supervisor.Operation{DeviceID: "device", Input: domain.WorkerReplacement{ID: "previous", BuildID: "build"}, Phase: "applied", Created: time.Now().Add(-time.Hour)}
+	blocked := supervisor.Operation{DeviceID: "device", Legacy: true, Input: domain.WorkerReplacement{ID: "bootstrap", ExpectedBuildID: "build", BuildID: "build", RuntimeHandoff: true}, Phase: "blocked", Created: time.Now()}
+	u.control = func(_ context.Context, _, id string) (supervisor.Operation, error) {
+		if id == blocked.Input.ID {
+			return blocked, nil
+		}
+		return old, nil
+	}
+	if err := u.save(&workerUpgradeRecord{DeviceID: u.device, Input: blocked.Input, Operation: &blocked, RuntimeHostTarget: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := u.observe(t.Context(), client, current)
+	if err != nil || state.Phase != WorkerUpdateFailed || state.OperationID != "bootstrap" {
+		t.Fatal(state, err)
+	}
+	u.runtimeHostTarget = "second"
+	state, err = u.observe(t.Context(), client, current)
+	if err != nil || !state.Automatic() {
+		t.Fatal("changed installation still blocked", state, err)
+	}
+}
 
+func TestLostSupervisorDoesNotReopenCompletedReceipt(t *testing.T) {
+	u := workerUpgradeClient{directory: t.TempDir(), device: "device"}
+	op := supervisor.Operation{DeviceID: u.device, Phase: "applied", Input: domain.WorkerReplacement{ID: "done", BuildID: "current"}}
+	if err := u.save(&workerUpgradeRecord{DeviceID: u.device, Input: op.Input, Operation: &op}); err != nil {
+		t.Fatal(err)
+	}
+	op.Phase = "observing" // Query's fallback when the fixed host has no socket.
+	u.control = func(context.Context, string, string) (supervisor.Operation, error) { return op, nil }
+	state, err := u.observe(t.Context(), nil, nil)
+	prior, e := u.load()
+	if err != nil || e != nil || state.OperationPhase != "applied" || prior.Operation.Phase != "applied" {
+		t.Fatal("lost supervisor reopened terminal receipt", state, err, e)
+	}
+}

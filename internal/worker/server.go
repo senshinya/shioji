@@ -52,6 +52,11 @@ type EventsQuery = protocol.EventsQuery
 type EventPage = protocol.EventPage
 type AnswerInput = protocol.AnswerInput
 type Server struct {
+	readinessRevision              uint64
+	readinessWake                  chan struct{}
+	catalogPriority                string
+	probeWake                      chan struct{}
+	probeSlots                     chan struct{}
 	plugins                        *plugins.Manager
 	fileChoices                    pendingFileChoices
 	inputReceiptMu                 sync.Mutex
@@ -280,6 +285,9 @@ func New(ctx context.Context, config Config) (*Server, error) {
 		s.build.Lifecycle = 1
 	}
 	s.build.Maintenance = config.ReplaceWorker != nil && config.VerifyReplacement != nil
+	s.build.WriterID = domain.NewID()
+	s.build.ReadinessHints = true
+	s.build.ReadinessEvents = true
 	s.build.ContextUsage = true
 	s.build.OutputFiles = true
 	s.build.RecoveryHelper = runtime.GOOS == "darwin"
@@ -315,7 +323,9 @@ func New(ctx context.Context, config Config) (*Server, error) {
 		return nil, err
 	}
 	cleanupCtx, cancelCleanup := context.WithTimeout(ctx, 20*time.Second)
+	endRecovery := supervisor.Measure(config.Directory, config.ServiceOperation, "recover-scopes")
 	cleanupErr := s.recoverManagedScopes(cleanupCtx)
+	endRecovery(cleanupErr)
 	cancelCleanup()
 	if cleanupErr != nil {
 		s.cancel()
@@ -331,6 +341,35 @@ func New(ctx context.Context, config Config) (*Server, error) {
 		owner.Close()
 		return nil, err
 	}
+	s.probeSlots = make(chan struct{}, 2)
+	s.probeWake = make(chan struct{}, 1)
+	if config.StartPaused || config.ServiceInstance != "" {
+		for i, id := range s.adapterOrder {
+			if s.agentEnabled(id) && s.runtimeSettingError(id) == nil {
+				s.catalogStates[id] = catalogState{phase: domain.RuntimeRefreshing, queued: true, startupOrdinal: i + 1}
+				s.catalogErrors[id] = errCatalogRefreshing
+			}
+		}
+	} else {
+		for _, id := range s.adapterOrder {
+			if !s.agentEnabled(id) {
+				continue
+			}
+			startup, cancelStartup := context.WithTimeout(ctx, 20*time.Second)
+			_, _ = s.openCatalog(startup, id, false)
+			cancelStartup()
+		}
+		// Catalog startup already discovers enabled installations. Keep metadata
+		// available for disabled/invalid configurations without probing twice.
+		for _, id := range s.adapterOrder {
+			s.runtimeMu.RLock()
+			_, discovered := s.installations[id]
+			s.runtimeMu.RUnlock()
+			if !discovered {
+				s.refreshInstallation(id, s.adapter(id))
+			}
+		}
+	}
 	s.wg.Add(1)
 	go s.reapExecutions()
 	s.wg.Add(1)
@@ -339,24 +378,6 @@ func New(ctx context.Context, config Config) (*Server, error) {
 	go s.detachedRuntimeLoop()
 	s.wg.Add(1)
 	go s.watchRecoveryTools()
-	for _, id := range s.adapterOrder {
-		if !s.agentEnabled(id) {
-			continue
-		}
-		startup, cancelStartup := context.WithTimeout(ctx, 20*time.Second)
-		_, _ = s.openCatalog(startup, id, false)
-		cancelStartup()
-	}
-	// Catalog startup already discovers enabled installations. Keep metadata
-	// available for disabled/invalid configurations without probing twice.
-	for _, id := range s.adapterOrder {
-		s.runtimeMu.RLock()
-		_, discovered := s.installations[id]
-		s.runtimeMu.RUnlock()
-		if !discovered {
-			s.refreshInstallation(id, s.adapter(id))
-		}
-	}
 	if !config.StartPaused {
 		if err := s.migrateLegacySavedSystemProfiles(); err != nil {
 			return nil, errors.Join(err, s.Close())
@@ -374,6 +395,9 @@ func New(ctx context.Context, config Config) (*Server, error) {
 	s.catalogWake = make(chan struct{}, 1)
 	s.wg.Add(1)
 	go s.catalogLoop()
+	if config.ServiceInstance != "" && !config.StartPaused {
+		s.wakeCatalog()
+	}
 	s.wg.Add(1)
 	go s.queueLoop()
 	s.wg.Add(1)
@@ -702,6 +726,20 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		}
 		return s.toolAuthorizationCommand(method, in)
 	case "runtime.catalog":
+		if !s.updating.Load() {
+			for _, id := range s.adapterIDs() {
+				s.runtimeMu.RLock()
+				_, known := s.installations[id]
+				s.runtimeMu.RUnlock()
+				if known || s.agentEnabled(id) && s.runtimeSettingError(id) == nil {
+					continue
+				}
+				if gate := s.catalogGate(id); gate != nil && gate.TryLock() {
+					s.refreshInstallation(id, s.adapter(id))
+					gate.Unlock()
+				}
+			}
+		}
 		return s.runtimeProfiles(nil, true), nil
 	case "runtime.quota":
 		in, err := decode[protocol.QuotaQuery](body)
@@ -1079,7 +1117,14 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		if query.RefreshModels != "" {
 			_, _ = s.refreshModels(query.RefreshModels, modelOnDemand, time.Now())
 		}
-		s.wakeCatalog()
+		if id := query.PriorityHarness; id != "" && s.adapter(id) != nil && s.agentEnabled(id) {
+			s.runtimeMu.Lock()
+			s.catalogPriority = id
+			s.runtimeMu.Unlock()
+		}
+		if !query.StatusOnly {
+			s.wakeCatalog()
+		}
 		return s.runtimeReadiness(query.SessionIDs...), nil
 	case "session.work.send", "session.work.operation":
 		in, err := decode[domain.WorkInput](body)
@@ -1234,7 +1279,7 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		if method == "events.watch" {
 			wait = time.Duration(max(1, min(q.WaitMS, 15_000))) * time.Millisecond
 		}
-		if err := s.waitForEventsOrQuota(s.ctx, q.After, q.AfterQuota, q.Generation, wait); err != nil {
+		if err := s.waitForActivity(s.ctx, q, wait); err != nil {
 			return nil, err
 		}
 		if method == "events.watch" && wait > 0 {
@@ -1248,7 +1293,11 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			case <-timer.C:
 			}
 		}
-		return s.buildEventPage(q.After, q.AfterQuota, q.Generation, q.Coalesce)
+		page, err := s.buildEventPage(q.After, q.AfterQuota, q.Generation, q.Coalesce)
+		if q.WatchReadiness {
+			page.ReadinessVersion = s.readinessVersion()
+		}
+		return page, err
 	case "workspace.create":
 		in, err := decode[WorkspaceInput](body)
 		if err != nil {

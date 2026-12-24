@@ -25,6 +25,8 @@ const (
 )
 
 type Operation struct {
+	Installation                                             string `json:"installation,omitempty"`
+	RetryOf                                                  string `json:"retryOf,omitempty"`
 	Legacy                                                   bool
 	Input                                                    domain.WorkerReplacement `json:"input"`
 	Phase                                                    string                   `json:"phase"`
@@ -74,3 +76,10 @@ func PendingInstallation(string) (Operation, bool, error) {
 func Query(context.Context, string, string) (Operation, error) {
 	return Operation{}, errUnsupported
 }
+
+func RuntimeHandoffStatus(string, string) (Operation, bool) { return Operation{}, false }
+
+func Measure(string, string, string) func(error) { return func(error) {} }
+
+func RecordProfileReady(string, string, int)                 {}
+func LocalUpdateInProgress(string, string) (Operation, bool) { return Operation{}, false }

@@ -155,18 +155,25 @@ func (s *Server) buildEventPage(after, afterQuota int64, generation string, allo
 	return page, nil
 }
 
-func (s *Server) waitForEventsOrQuota(ctx context.Context, after, afterQuota int64, generation string, wait time.Duration) error {
+func (s *Server) waitForActivity(ctx context.Context, q EventsQuery, wait time.Duration) error {
 	waitCtx := ctx
 	var cancelWait context.CancelFunc
 	var stopQuotaWatch func()
 	if wait > 0 {
-		if wake, already := s.quotaWatchChannel(afterQuota); already {
+		wake, already := s.quotaWatchChannel(q.AfterQuota)
+		var ready <-chan struct{}
+		if q.WatchReadiness && !already {
+			ready, already = s.readinessWatch(q.AfterReadiness)
+		}
+		if already {
 			wait = 0
 		} else if wake != nil {
 			waitCtx, cancelWait = context.WithCancel(ctx)
 			done := make(chan struct{})
 			go func() {
 				select {
+				case <-ready:
+					cancelWait()
 				case <-wake:
 					cancelWait()
 				case <-done:
@@ -178,7 +185,7 @@ func (s *Server) waitForEventsOrQuota(ctx context.Context, after, afterQuota int
 			}
 		}
 	}
-	waitErr := s.store.WaitEvents(waitCtx, after, generation, wait)
+	waitErr := s.store.WaitEvents(waitCtx, q.After, q.Generation, wait)
 	if stopQuotaWatch != nil {
 		stopQuotaWatch()
 	}
@@ -220,7 +227,8 @@ func (s *Server) serveEventStream(conn net.Conn, codec *protocol.Codec, f protoc
 	generation := q.Generation
 
 	for streamCtx.Err() == nil {
-		if waitErr := s.waitForEventsOrQuota(streamCtx, after, afterQuota, generation, wait); waitErr != nil {
+		q.After, q.AfterQuota = after, afterQuota
+		if waitErr := s.waitForActivity(streamCtx, q, wait); waitErr != nil {
 			if streamCtx.Err() != nil {
 				return
 			}
@@ -246,6 +254,10 @@ func (s *Server) serveEventStream(conn net.Conn, codec *protocol.Codec, f protoc
 			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			_ = codec.Write(errFrame)
 			return
+		}
+		if q.WatchReadiness {
+			page.ReadinessVersion = s.readinessVersion()
+			q.AfterReadiness = page.ReadinessVersion
 		}
 		body, mErr := json.Marshal(page)
 		if mErr != nil {

@@ -616,7 +616,12 @@ func (v *View) quickDevices(t *n.Theme) {
 				}
 			}
 			availability := quickRowOffline
-			if state != nil && state.Connected {
+			if state != nil && key == "local" && state.WorkerService.LocalProgress() != "" && (state.Connected || state.WorkerService.Phase == app.WorkerUpdating) && state.ConnectionPhase != app.ConnectionSyncFailed && state.ConnectionPhase != app.ConnectionUnavailable {
+				method = "本机 · " + state.WorkerService.LocalProgress()
+				if state.Connected {
+					availability = quickRowOnline
+				}
+			} else if state != nil && state.Connected {
 				availability = quickRowOnline
 			} else if state != nil && state.WorkerUnavailable() {
 				availability = quickRowWorkerUnavailable

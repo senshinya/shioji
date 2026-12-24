@@ -56,7 +56,10 @@ func WriteDrained(directory string, d Drained) error {
 	if !safeID(d.OperationID) || !safeID(d.Instance) {
 		return errors.New("invalid drain identity")
 	}
-	return atomicJSON(drainPath(directory, d.OperationID, d.Instance), d)
+	end := Measure(directory, d.OperationID, "drained")
+	err := atomicJSON(drainPath(directory, d.OperationID, d.Instance), d)
+	end(err)
+	return err
 }
 func Call(ctx context.Context, directory string, in Request) (Operation, error) {
 	out, err := exchange(ctx, directory, in)

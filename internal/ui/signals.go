@@ -1047,6 +1047,9 @@ func (v *View) syncBody(s *viewSignals) {
 	s.inSync = true
 	defer func() { s.inSync = false }()
 	if v.Model != nil && v.Controller != nil && v.parent == nil {
+		if v.Model.ConnectionID() == "local" {
+			v.Controller.PreferLocalProfile(v.Model.HarnessID())
+		}
 		for key, ds := range v.Model.DeviceStates {
 			if ds != nil && ds.Connected && ds.WorkerMinor >= protocol.PluginMinor && ds.ConnectionEpoch != "" {
 				v.ensurePlugins(key)
@@ -2284,6 +2287,9 @@ func writeDeviceState(h hash.Hash64, st *app.DeviceState) {
 	for _, hInfo := range st.Readiness.Harnesses {
 		writeStr(h, hInfo.ID)
 		writeStr(h, string(hInfo.State))
+		writeBool(h, hInfo.ProbeQueued)
+		writeInt64(h, hInfo.ProbeRetryAt)
+		writeStr(h, hInfo.Error)
 		writeBool(h, hInfo.Configured)
 		writeBool(h, hInfo.Capabilities.ToolServices)
 		app.WriteModelCatalog(h, hInfo.Models, hInfo.ModelRefresh)
@@ -2298,6 +2304,7 @@ func writeDeviceState(h hash.Hash64, st *app.DeviceState) {
 	if ws := st.WorkerService; ws != nil {
 		writeStr(h, ws.OperationID)
 		writeStr(h, ws.OperationPhase)
+		writeInt(h, ws.WaitSeconds)
 		writeStr(h, string(ws.Phase))
 		writeStr(h, ws.Message)
 		writeBool(h, ws.Build != nil)

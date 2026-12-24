@@ -13,6 +13,7 @@ import (
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 	"shioji/internal/systemexec"
+
 	"slices"
 	"strings"
 	"sync"
@@ -217,7 +218,7 @@ func (schema protocolSchema) supportsApplicationContext(raw json.RawMessage) boo
 	return entry.Properties["value"] != nil && json.Unmarshal(kind.Enum, &kinds) == nil && slices.Contains(kinds, "application")
 }
 
-type executableImage struct{ path, version string }
+type executableImage struct{ path, version, payload string }
 
 func installedExecutable(binary string, environments ...[]string) (executableImage, error) {
 	if binary == "" {
@@ -261,13 +262,29 @@ func installedExecutable(binary string, environments ...[]string) (executableIma
 			}
 		}
 	}
-	return executableImage{path: path, version: fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))}, nil
+	payload := profilePayload(path, env)
+	if payload != "" {
+		if key := payloadIdentity(payload); key != "" {
+			identity += "\x00payload:" + key
+		} else {
+			payload = ""
+		}
+	}
+	return executableImage{path: path, payload: payload, version: fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))}, nil
 }
 
 var installedProtocol struct {
 	sync.Mutex
-	version string
-	support *protocolSupport
+	entries map[string]*protocolSupport
+	order   []string
+	pending map[string]*protocolProbe
+}
+
+type protocolProbe struct {
+	done      chan struct{}
+	support   *protocolSupport
+	err       error
+	abandoned bool
 }
 
 // Preserve the invoked name for version-manager shims; real-file identity is
@@ -292,17 +309,99 @@ func compatibleExecutable(ctx context.Context, binary string, environments ...[]
 			return "", nil, &harness.SetupError{Issue: domain.RuntimeUnavailableIssue, Message: "已找到 Codex 启动器，但当前环境找不到 Node.js；请检查该设备的 Shell 配置或 Agent PATH"}
 		}
 	}
-	sorted := append([]string(nil), env...)
-	slices.Sort(sorted)
-	key := image.version + fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(sorted, "\x00"))))
-	installedProtocol.Lock()
-	defer installedProtocol.Unlock()
-	if installedProtocol.version == key && installedProtocol.support != nil {
-		return path, installedProtocol.support, nil
+	return cachedProtocol(ctx, image, env, sharedProfileProtocol(image, env))
+}
+
+func cachedProtocol(ctx context.Context, image executableImage, env []string, shared bool) (string, *protocolSupport, error) {
+	path := image.path
+	key := protocolKey(image.version, env, shared)
+	var isolated string
+	if shared {
+		isolated = protocolKey(image.version, env, false)
+	}
+	cache := &installedProtocol
+	for {
+		cache.Lock()
+		// Signature verification can finish between discovery and launch.
+		// Keep the exact profile's completed or in-flight probe in that case.
+		if isolated != "" && (cache.entries[isolated] != nil || cache.pending[isolated] != nil) {
+			key, shared = isolated, false
+		}
+		if support := cache.entries[key]; support != nil {
+			cache.Unlock()
+			return path, support, nil
+		}
+		if flight := cache.pending[key]; flight != nil {
+			cache.Unlock()
+			select {
+			case <-ctx.Done():
+				return "", nil, ctx.Err()
+			case <-flight.done:
+				if flight.abandoned {
+					continue
+				}
+				if flight.err != nil {
+					return "", nil, flight.err
+				}
+				return path, flight.support, nil
+			}
+		}
+		if cache.entries == nil {
+			cache.entries = make(map[string]*protocolSupport)
+			cache.pending = make(map[string]*protocolProbe)
+		}
+		flight := &protocolProbe{done: make(chan struct{})}
+		cache.pending[key] = flight
+		cache.Unlock()
+
+		_, support, err := probeProtocol(ctx, image, env, shared)
+		cache.Lock()
+		delete(cache.pending, key)
+		flight.support, flight.err, flight.abandoned = support, err, ctx.Err() != nil
+		if err == nil && !flight.abandoned {
+			if len(cache.order) >= 16 {
+				delete(cache.entries, cache.order[0])
+				cache.order = cache.order[1:]
+			}
+			cache.entries[key] = support
+			cache.order = append(cache.order, key)
+		}
+		close(flight.done)
+		cache.Unlock()
+		if ctx.Err() != nil {
+			return "", nil, ctx.Err()
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		return path, support, nil
+	}
+}
+
+func probeProtocol(ctx context.Context, image executableImage, env []string, shared bool) (string, *protocolSupport, error) {
+	path := image.path
+	var err error
+	probeEnv := env
+	var cached string
+	if shared {
+		cached = schemaCachePath(image.version, env)
+		if support := cachedSchema(cached); support != nil {
+			after, e := installedExecutable(path, env)
+			if e != nil || after.version != image.version {
+				return "", nil, errors.New("Codex 安装正在变化，请稍后重试")
+			}
+			return path, support, nil
+		}
+		dir, e := os.MkdirTemp("", "shioji-schema-home-")
+		if e != nil {
+			return "", nil, e
+		}
+		defer os.RemoveAll(dir)
+		probeEnv = neutralProbeEnv(env, dir)
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if err = runDetectionCommand(probeCtx, path, env, "--version"); err != nil {
+	if err = runDetectionCommand(probeCtx, path, probeEnv, "--version"); err != nil {
 		if probeCtx.Err() != nil {
 			return "", nil, &harness.SetupError{Issue: domain.RuntimeUnavailableIssue, Message: "检测 Codex 版本超时，请检查启动器和 Shell 配置"}
 		}
@@ -313,7 +412,7 @@ func compatibleExecutable(ctx context.Context, binary string, environments ...[]
 		return "", nil, err
 	}
 	defer os.RemoveAll(dir)
-	if err = runDetectionCommand(probeCtx, path, env, "app-server", "generate-json-schema", "--experimental", "--out", dir); err != nil {
+	if err = runDetectionCommand(probeCtx, path, probeEnv, "app-server", "generate-json-schema", "--experimental", "--out", dir); err != nil {
 		if probeCtx.Err() != nil {
 			return "", nil, &harness.SetupError{Issue: domain.RuntimeUnavailableIssue, Message: "读取 Codex 协议超时，请检查启动器和运行依赖"}
 		}
@@ -336,7 +435,10 @@ func compatibleExecutable(ctx context.Context, binary string, environments ...[]
 	if err != nil || after.version != image.version {
 		return "", nil, errors.New("Codex 安装正在变化，请稍后重试")
 	}
-	installedProtocol.version, installedProtocol.support = key, support
+
+	if cached != "" && ctx.Err() == nil {
+		saveSchema(cached, data)
+	}
 	return path, support, nil
 }
 func (r *Runtime) supports(method string) bool {

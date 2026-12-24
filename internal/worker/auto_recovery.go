@@ -42,6 +42,9 @@ func (s *Server) watchRuntime(r harness.Runtime, sessionIDs ...string) {
 				}
 				s.dispatchMu.Unlock()
 			}
+			if len(sessionIDs) == 0 {
+				s.wakeCatalog()
+			}
 			s.wakeRecovery()
 		}
 	}()
@@ -78,24 +81,6 @@ func (s *Server) recoveryLoop() {
 		}
 		if s.updating.Load() || s.backgroundStopping.Load() || s.ctx.Err() != nil {
 			continue
-		}
-		for _, id := range s.adapterIDs() {
-			if !s.agentEnabled(id) {
-				continue
-			}
-			if catalog := s.catalogRuntime(id); catalog != nil && !catalog.Stopped() {
-				continue
-			}
-			launch("catalog:"+id, 2, func() {
-				ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
-				defer cancel()
-				s.dispatchMu.Lock()
-				_, err := s.recoveryRuntime(ctx, false, id)
-				s.dispatchMu.Unlock()
-				if err == nil {
-					s.wakeRecovery()
-				}
-			})
 		}
 		ids, err := s.store.RecoverableSessionIDs()
 		if err != nil {

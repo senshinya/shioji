@@ -13,6 +13,8 @@ import (
 )
 
 type Operation struct {
+	Installation                                             string `json:"installation,omitempty"`
+	RetryOf                                                  string `json:"retryOf,omitempty"`
 	Legacy                                                   bool
 	Input                                                    domain.WorkerReplacement `json:"input"`
 	Phase                                                    string                   `json:"phase"`
@@ -59,6 +61,8 @@ func (o Operation) Terminal() bool {
 	}
 	return false
 }
+
+var errAutomaticHeld = errors.New("自动更新已暂停，请明确重试")
 
 type journal struct{ directory string }
 
@@ -159,13 +163,19 @@ func (j journal) accept(in domain.WorkerReplacement, instance, device string) (O
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Operation{}, err
 	}
+	var retryOf string
 	if current, err := j.current(); err != nil {
 		return Operation{}, err
 	} else if current.Input.ID != "" && (!current.Terminal() || current.Phase == "blocked") {
 		return Operation{}, errors.New("previous update remains active or blocked")
+	} else if current.Input.ID != "" && current.DeviceID == device && current.Phase == "failed" && current.Input.BuildID == in.BuildID && current.Input.ExpectedBuildID == in.ExpectedBuildID && current.Input.RuntimeHandoff == in.RuntimeHandoff && current.Input.SchemaMigration == in.SchemaMigration {
+		if !in.Explicit && (current.ReasonCode == "drain_unconfirmed" || current.ReasonCode == "cancelled") {
+			return Operation{}, errAutomaticHeld
+		}
+		retryOf = current.Input.ID
 	}
 	created := time.Now().UTC()
-	o := Operation{Input: in, Phase: "preparing", Instance: instance, DeviceID: device, PreviousBuild: in.ExpectedBuildID, Created: created, ExpiresAt: created.Add(24 * time.Hour)}
+	o := Operation{RetryOf: retryOf, Input: in, Phase: "preparing", Instance: instance, DeviceID: device, PreviousBuild: in.ExpectedBuildID, Created: created, ExpiresAt: created.Add(24 * time.Hour)}
 	return o, j.save(o)
 }
 func (j journal) recover() (Operation, error) {

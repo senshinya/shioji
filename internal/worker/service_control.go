@@ -53,7 +53,7 @@ func (s *Server) serviceControl(method string, body []byte) (any, error) {
 
 // ResumeService opens acceptance only for this captured candidate operation.
 // Both public RPC and inherited lifecycle control use the same idempotent path.
-func (s *Server) ResumeService(in supervisor.Control) error {
+func (s *Server) ResumeService(in supervisor.Control) (err error) {
 	if s.config.ServiceInstance == "" || in.Instance != s.config.ServiceInstance {
 		return errors.New("service instance authentication failed")
 	}
@@ -65,6 +65,8 @@ func (s *Server) ResumeService(in supervisor.Control) error {
 	if in.OperationID == "" || in.OperationID != s.config.ServiceOperation {
 		return errors.New("candidate operation mismatch")
 	}
+	end := supervisor.Measure(s.config.Directory, in.OperationID, "resume")
+	defer func() { end(err) }()
 	intent, e := supervisor.ReadDrainIntent(s.config.Directory, in.OperationID)
 	if e != nil {
 		return e

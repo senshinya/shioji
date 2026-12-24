@@ -164,6 +164,7 @@ func (s *Server) finishModelRefresh(ctx context.Context, id string, done chan st
 		s.wakeQueue()
 	}
 	s.catalogStates[id] = state
+	s.readinessChangedLocked()
 }
 
 func (m *modelRefreshState) accept(now time.Time, count int, err error) bool {

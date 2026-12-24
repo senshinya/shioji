@@ -169,6 +169,11 @@ func (v *View) currentDeviceControl(t *n.Theme) {
 			if v.agentCheckPending() {
 				status = "正在检查 Agent"
 			}
+			if progress := v.localHandoff(); progress != "" {
+				status = progress
+				phase = app.ConnectionSyncing
+				presentationConnected = false
+			}
 			return name, status, phase, presentationConnected
 		}
 

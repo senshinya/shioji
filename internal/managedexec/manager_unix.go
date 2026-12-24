@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"shioji/internal/hostproc"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -56,6 +57,7 @@ const (
 )
 
 type scopeState struct {
+	Closed        string           `json:",omitempty"`
 	Detached      bool             `json:",omitempty"`
 	Retirement    string           `json:",omitempty"`
 	CancelledTurn string           `json:",omitempty"`
@@ -115,7 +117,10 @@ func (s *Scope) Phase() (ScopePhase, error) {
 	return state.phase(), nil
 }
 
+func (m *Manager) TicketReads() uint64 { return m.ticketReads.Load() }
+
 type Manager struct {
+	ticketReads           atomic.Uint64
 	Directory, Executable string
 	mu                    sync.Mutex
 	live                  map[string]liveLaunch
@@ -544,6 +549,9 @@ func (s *Scope) Fence() error {
 	if err != nil {
 		return err
 	}
+	if !state.Active && !state.Maintenance {
+		return nil
+	}
 	state.fence()
 	return s.writeState(state)
 }
@@ -560,8 +568,12 @@ func (s *Scope) tickets() ([]Ticket, error) {
 	seen := map[string]bool{}
 	for _, path := range paths {
 		var t Ticket
+		s.manager.ticketReads.Add(1)
 		if err = readJSON(path, &t); err != nil {
 			return nil, err
+		}
+		if !safeID(t.ID) || s.launchPath(t.ID) != path || (t.State != LaunchPrepared && t.State != LaunchRegistered && t.State != LaunchStopped) {
+			return nil, errors.New("invalid managed launch record")
 		}
 		if t.State == LaunchRegistered || t.State == LaunchStopped {
 			if t.State == LaunchRegistered {
@@ -606,6 +618,9 @@ func (s *Scope) verifyStopped() error {
 	if err != nil {
 		return err
 	}
+	return verifyGroupsStopped(records)
+}
+func verifyGroupsStopped(records []Ticket) error {
 	for _, t := range records {
 		if t.Group <= 1 || t.Group == unix.Getpgrp() {
 			return errors.New("refusing to signal controlling worker group")
@@ -678,7 +693,7 @@ func (s *Scope) Stop(ctx context.Context) error {
 	if err := s.Fence(); err != nil {
 		return err
 	}
-	records, err := s.tickets()
+	records, st, err := s.retirementTickets()
 	if err != nil {
 		return err
 	}
@@ -742,7 +757,10 @@ func (s *Scope) Stop(ctx context.Context) error {
 			return err
 		}
 	}
-	return s.VerifyStopped()
+	if err = verifyGroupsStopped(records); err != nil {
+		return err
+	}
+	return s.finishRetirement(st, records)
 }
 
 func knownMemberStayedInGroup(t Ticket) error {

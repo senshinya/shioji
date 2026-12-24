@@ -717,8 +717,10 @@ func welcome(conn net.Conn, deviceID, generation string, build []domain.WorkerBu
 
 // ReadinessQuery scopes live runtime profiles to the client's two visible sessions.
 type ReadinessQuery struct {
-	RefreshModels string   `json:"refreshModels,omitempty"`
-	SessionIDs    []string `json:"sessionIds,omitempty"`
+	StatusOnly      bool     `json:"statusOnly,omitempty"`
+	PriorityHarness string   `json:"priorityHarness,omitempty"`
+	RefreshModels   string   `json:"refreshModels,omitempty"`
+	SessionIDs      []string `json:"sessionIds,omitempty"`
 }
 
 type OperationQuery struct {

@@ -35,6 +35,8 @@ type Job struct {
 	connectSeq      uint64
 }
 type Controller struct {
+	preferredProfile             string
+	profileWake                  chan struct{}
 	forwardSnapshot              []portforward.Mapping
 	forwardsStarted              bool
 	forwards                     *portforward.Manager
@@ -91,6 +93,7 @@ var (
 func NewController(dir string) *Controller {
 	return &Controller{
 		Directory:             dir,
+		profileWake:           make(chan struct{}, 1),
 		workerUpdateDirectory: dir,
 		Jobs:                  make(chan Job, 64),
 		priorityJobs:          make(chan Job, 16),
@@ -495,6 +498,9 @@ func (c *Controller) Run(ctx context.Context) {
 	history := map[string]historyLoadPhase{}
 	visible := []string{}
 	var lastReadiness time.Time
+	var lastProfile string
+	var lastReady domain.Readiness
+	local := c.Directory != "" && c.paths == nil && c.configuredSSH() == nil
 	type readinessObservation struct {
 		client *protocol.Client
 		query  protocol.ReadinessQuery
@@ -590,7 +596,12 @@ func (c *Controller) Run(ctx context.Context) {
 				break
 			}
 		}
-		return protocol.ReadinessQuery{SessionIDs: ids}
+		query := protocol.ReadinessQuery{SessionIDs: ids}
+		if local && client != nil && client.Worker != nil && client.Worker.ReadinessHints {
+			query.StatusOnly = true
+			query.PriorityHarness = c.localProfile()
+		}
+		return query
 	}
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
@@ -656,6 +667,9 @@ func (c *Controller) Run(ctx context.Context) {
 	}
 	observerFor := func(device string, known *domain.WorkerBuild) workerUpgradeClient {
 		u := c.upgradeObserver(device, known)
+		if local {
+			u.localDirectory = c.Directory
+		}
 		if health := effectiveRuntimeHostHealth(known); health.NeedsHandoff {
 			u.runtimeHandoffRequired = true
 			u.runtimeHandoffReason = health.Reason
@@ -679,6 +693,13 @@ func (c *Controller) Run(ctx context.Context) {
 	uploadResults := make(chan uploadResult)
 	publishService := func(state *WorkerService) {
 		state.Background = background
+		if state.OperationID != "" && (state.Phase == WorkerUpdating || state.Phase == WorkerWaiting) {
+			state.ProgressSince = time.Now()
+			if service != nil && service.OperationID == state.OperationID && service.OperationPhase == state.OperationPhase && !service.ProgressSince.IsZero() {
+				state.ProgressSince = service.ProgressSince
+				state.WaitSeconds = int(time.Since(state.ProgressSince) / time.Second)
+			}
+		}
 		service = state
 		copy := *state
 		c.post(func(m *Model) { m.WorkerService = &copy })
@@ -980,17 +1001,57 @@ func (c *Controller) Run(ctx context.Context) {
 		publishService(state)
 	}
 	lastDetachedService := time.Time{}
+	// A handoff can be initiated by the worker itself or another controller.
+	// Capture it before posting a disconnect so presentation never infers an
+	// update from socket loss alone.
+	adoptLocalUpdate := func(device string) string {
+		active, ok := supervisor.LocalUpdateInProgress(c.Directory, device)
+		if !ok {
+			return device
+		}
+		device = active.DeviceID
+		u := c.upgradeObserver(device, nil)
+		prior, e := u.load()
+		if e != nil || prior != nil && prior.Input.ID != active.Input.ID && (prior.Operation == nil || !prior.Operation.Created.Before(active.Created)) {
+			return device
+		}
+		if prior == nil || prior.Input.ID != active.Input.ID {
+			prior = &workerUpgradeRecord{DeviceID: device, Input: active.Input}
+		}
+		if prior.Input != active.Input {
+			return device
+		}
+		if prior.Operation == nil || *prior.Operation != active {
+			prior.Operation = &active
+			if u.save(prior) != nil {
+				return device
+			}
+		}
+		var known *domain.WorkerBuild
+		if service != nil {
+			known = service.Build
+		}
+		publishService(u.upgradeService(known, candidate, prior))
+		return device
+	}
 	observeDetachedService := func() {
 		if upload != nil || stagingWorker {
 			return
 		}
-		if time.Since(lastDetachedService) < 3*time.Second {
+		interval := 3 * time.Second
+		if local && service != nil && service.OperationID != "" && (service.Phase == WorkerUpdating || service.Phase == WorkerWaiting) {
+			interval = 500 * time.Millisecond
+		}
+		if time.Since(lastDetachedService) < interval {
 			return
 		}
 		lastDetachedService = time.Now()
 		call, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		device := c.ExpectedDeviceID
+		if local {
+			device = adoptLocalUpdate(device)
+		}
 		if device == "" && c.currentSSH() == nil {
 			if op, e := supervisor.Query(call, c.Directory, ""); e == nil {
 				device = op.DeviceID
@@ -1011,6 +1072,8 @@ func (c *Controller) Run(ctx context.Context) {
 		state, e := observer.observe(call, nil, candidate)
 		if state != nil {
 			switch {
+			case local && e == nil && state.OperationPhase == "applied" && service != nil && service.OperationID == state.OperationID && service.Phase == WorkerUpdating:
+				state.Phase, state.Message = WorkerUpdating, "正在恢复会话"
 			case state.OperationPhase == "applied" && state.Phase != WorkerUpdateFailed:
 				// Keep the completed receipt without projecting activity for a disconnected worker.
 				state.Phase, state.Message = "", ""
@@ -1087,6 +1150,10 @@ func (c *Controller) Run(ctx context.Context) {
 		cancelReadEpoch()
 		readEpochCtx, cancelReadEpoch = context.WithCancel(ctx)
 		connectionPhase = ConnectionReconnecting
+		if local {
+			lastDetachedService = time.Time{}
+			adoptLocalUpdate(c.ExpectedDeviceID)
+		}
 		c.post(func(m *Model) {
 			m.Connected = false
 			m.ConnectionEpoch = ""
@@ -1405,6 +1472,13 @@ func (c *Controller) Run(ctx context.Context) {
 		dial := c.activeWorkerDial()
 		next, err := connectWorkerGenerationWithTimeout(call, func(context.Context) (net.Conn, error) { return dial(ctx) }, client.DeviceID, generation, handshakeTimeout)
 		if err != nil {
+			return false
+		}
+		// Journal continuity does not imply the same worker process. A fresh
+		// writer must complete business sync before prior callbacks can be admitted.
+		if local && client.Worker != nil && next.Worker != nil && (next.Worker.BuildID != client.Worker.BuildID || next.Worker.WriterID != client.Worker.WriterID) {
+			next.Close()
+			requireSnapshot = true
 			return false
 		}
 		previousMinor := client.Minor
@@ -1754,6 +1828,7 @@ func (c *Controller) Run(ctx context.Context) {
 		result := make(chan catalogResult, 1)
 		catalogResults = result
 		current, query := client, readinessQuery()
+		lastProfile = query.PriorityHarness
 		device := current.DeviceID
 		gen, cursor := generation, sequence
 		canResume := catalogKnown && !requireSnapshot && current.Generation == gen && current.Minor >= 1
@@ -1964,6 +2039,26 @@ func (c *Controller) Run(ctx context.Context) {
 		}()
 	}
 	checkBackground("status", nil)
+	readinessDirty := false
+	pollReadiness := func() {
+		readinessDirty = false
+		lastReadiness = time.Now()
+		pending := make(chan readinessObservation, 1)
+		readinessResults = pending
+		current, query := client, readinessQuery()
+		lastProfile = query.PriorityHarness
+		c.networkWG.Add(1)
+		go func() {
+			defer c.networkWG.Done()
+			started := time.Now()
+			call, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			observed := readinessObservation{client: current, query: query}
+			observed.err = current.Call(call, "readiness", query, &observed.ready)
+			observed.timing = &DeviceTiming{Milliseconds: float64(time.Since(started)) / float64(time.Millisecond), ObservedAt: time.Now()}
+			pending <- observed
+		}()
+	}
 	commandJobs := c.commandJobs(ctx)
 	for {
 		if preparedPath != nil && commandReplies == nil && readinessResults == nil {
@@ -1972,6 +2067,9 @@ func (c *Controller) Run(ctx context.Context) {
 		}
 		if upload != nil && upload.staged != nil && (client != nil || time.Now().After(upload.reconnectUntil)) {
 			finishUpload(*upload.staged)
+		}
+		if readinessDirty && local && catalogReady && client != nil && commandReplies == nil && readinessResults == nil && len(waitingJobs) == 0 {
+			pollReadiness()
 		}
 		jobs := commandJobs
 		if catalogReady && commandReplies == nil && readinessResults == nil && len(waitingJobs) > 0 {
@@ -1987,6 +2085,10 @@ func (c *Controller) Run(ctx context.Context) {
 				preparedPath.next.Close()
 			}
 			return
+		case <-c.profileWake:
+			if local && client != nil && client.Worker != nil && client.Worker.ReadinessHints && c.localProfile() != lastProfile {
+				readinessDirty = true
+			}
 		case <-c.resumeSignals:
 			resumeAfterSuspend()
 			continue
@@ -2269,6 +2371,7 @@ func (c *Controller) Run(ctx context.Context) {
 			c.epoch = logicalEpoch
 			c.mu.Unlock()
 			stageCandidate(false)
+			beforeSync := service
 			observeWorkerBuild()
 			checkBackground("status", nil)
 			minor, epoch := client.Minor, logicalEpoch
@@ -2281,7 +2384,11 @@ func (c *Controller) Run(ctx context.Context) {
 				m.Connected = true
 				m.ConnectionEpoch = epoch
 				m.ConnectionPhase, m.ConnectionError = ConnectionIdle, ""
-				m.Readiness = result.ready
+				if local {
+					m.Readiness = localCatalogPreview(m.Snapshot.DeviceID, snapshot.DeviceID, m.Readiness, result.ready)
+				} else {
+					m.Readiness = result.ready
+				}
 				if result.resume == nil {
 					m.ApplySnapshot(snapshot, result.requestedAt)
 				}
@@ -2305,6 +2412,10 @@ func (c *Controller) Run(ctx context.Context) {
 				}
 			}
 			lastReadiness = time.Now()
+			lastReady = result.ready
+			if local && service != nil && service.OperationPhase == "applied" && service.Phase == WorkerCurrent && beforeSync != nil && beforeSync.OperationID == service.OperationID && beforeSync.Phase == WorkerUpdating {
+				supervisor.Measure(c.Directory, service.OperationID, "client-sync")(nil)
+			}
 			if commandReplies == nil || client.Minor >= 37 {
 				if err := fetchDetail(); err != nil {
 					disconnected()
@@ -2316,6 +2427,9 @@ func (c *Controller) Run(ctx context.Context) {
 				continue
 			}
 			if result.err == nil {
+				if local && result.readinessChanged && result.page.Generation == generation {
+					readinessDirty = true
+				}
 				last := sequence
 				if len(result.page.Events) > 0 {
 					last = result.page.Events[len(result.page.Events)-1].Sequence
@@ -2347,6 +2461,9 @@ func (c *Controller) Run(ctx context.Context) {
 				stopEvents()
 			}
 			eventResults, stopEvents = nil, nil
+			if local && !eventsReconnecting {
+				lastReadiness = time.Time{}
+			}
 			eventsReconnecting = true
 			if eventsDisconnectedAt.IsZero() {
 				eventsDisconnectedAt = time.Now().Round(0)
@@ -2375,11 +2492,17 @@ func (c *Controller) Run(ctx context.Context) {
 				}
 				continue
 			}
-			if !slices.Equal(observed.query.SessionIDs, readinessQuery().SessionIDs) {
+			if current := readinessQuery(); !slices.Equal(observed.query.SessionIDs, current.SessionIDs) || current.PriorityHarness != observed.query.PriorityHarness {
 				continue
 			}
+			lastReady = observed.ready
+			device := client.DeviceID
 			c.post(func(m *Model) {
-				m.Readiness = observed.ready
+				if local {
+					m.Readiness = localCatalogPreview(m.Snapshot.DeviceID, device, m.Readiness, observed.ready)
+				} else {
+					m.Readiness = observed.ready
+				}
 				if c.paths == nil {
 					m.ConnectionTiming = observed.timing
 				}
@@ -2962,7 +3085,7 @@ func (c *Controller) Run(ctx context.Context) {
 			preparePreferredPath()
 			if service != nil && service.OperationID != "" &&
 				(service.Phase == WorkerUpdating || service.Phase == WorkerWaiting) &&
-				time.Since(lastUpgradeObservation) >= 3*time.Second {
+				time.Since(lastUpgradeObservation) >= service.observationInterval(local) {
 				observeWorkerBuild()
 			} else if (client.Worker != nil && client.Worker.Managed || service != nil && service.OperationID != "") &&
 				time.Since(lastUpgradeObservation) >= 15*time.Second {
@@ -2982,31 +3105,29 @@ func (c *Controller) Run(ctx context.Context) {
 			}
 			if time.Since(lastBackgroundCheck) > 30*time.Second {
 				checkBackground("status", nil)
-				if c.configuredSSH() == nil && c.currentSSH() == nil && c.paths == nil &&
-					(service == nil || service.Phase == WorkerCurrent || service.Phase == WorkerAvailable) {
-					prev := runtimeHostHealth
-					refreshRuntimeHostHealth(true)
-					if runtimeHostHealth.NeedsHandoff != prev.NeedsHandoff || runtimeHostHealth.Target != prev.Target {
-						observeWorkerBuild()
-					}
+			}
+			// A local controller without service management skips checkBackground.
+			// Keep host inspection on its own clock, off the profile polling path.
+			if local && c.currentSSH() == nil && time.Since(lastRuntimeHostCheck) > 30*time.Second &&
+				(service == nil || service.Phase == WorkerCurrent || service.Phase == WorkerAvailable) {
+				prev := runtimeHostHealth
+				refreshRuntimeHostHealth(true)
+				if runtimeHostHealth.NeedsHandoff != prev.NeedsHandoff || runtimeHostHealth.Target != prev.Target {
+					observeWorkerBuild()
 				}
 			}
-			if readinessResults == nil && time.Since(lastReadiness) > 5*time.Second {
-				lastReadiness = time.Now()
-				pending := make(chan readinessObservation, 1)
-				readinessResults = pending
-				current, query := client, readinessQuery()
-				c.networkWG.Add(1)
-				go func() {
-					defer c.networkWG.Done()
-					started := time.Now()
-					call, cancel := context.WithTimeout(ctx, 3*time.Second)
-					defer cancel()
-					observed := readinessObservation{client: current, query: query}
-					observed.err = current.Call(call, "readiness", query, &observed.ready)
-					observed.timing = &DeviceTiming{Milliseconds: float64(time.Since(started)) / float64(time.Millisecond), ObservedAt: time.Now()}
-					pending <- observed
-				}()
+			interval := 5 * time.Second
+			if local && client.Worker != nil && client.Worker.ReadinessHints {
+				interval = readinessInterval(lastReady, time.Now())
+				if c.localProfile() != lastProfile {
+					interval = 0
+				}
+			}
+			if local && service != nil && service.Phase == WorkerUpdating && service.OperationID != "" && client.Worker != nil && client.Worker.ReadinessHints {
+				interval = min(interval, 500*time.Millisecond)
+			}
+			if readinessResults == nil && time.Since(lastReadiness) >= interval {
+				pollReadiness()
 				continue
 			}
 

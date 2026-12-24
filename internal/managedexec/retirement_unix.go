@@ -18,7 +18,7 @@ func (s *Scope) Terminate(ctx context.Context, force bool) error {
 	if err := s.Fence(); err != nil {
 		return err
 	}
-	records, err := s.tickets()
+	records, st, err := s.retirementTickets()
 	if err != nil {
 		return err
 	}
@@ -60,7 +60,7 @@ func (s *Scope) Terminate(ctx context.Context, force bool) error {
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		err = s.VerifyStopped()
+		err = verifyGroupsStopped(records)
 		if err == nil {
 			for _, t := range records {
 				removeLaunchLeaf(t)
@@ -69,7 +69,7 @@ func (s *Scope) Terminate(ctx context.Context, force bool) error {
 					return e
 				}
 			}
-			return nil
+			return s.finishRetirement(st, records)
 		}
 		select {
 		case <-ctx.Done():

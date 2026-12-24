@@ -70,7 +70,12 @@ func stripProfileEnvironment(env []string) []string {
 				return true
 			}
 		}
-		return name == "MODEL_PROVIDER"
+		// Supervisor state is private to this worker and changes on every handoff.
+		switch name {
+		case "MODEL_PROVIDER", "SHIOJI_WORKER_INSTANCE", "SHIOJI_SUPERVISOR_OPERATION", "SHIOJI_WORKER_LIFECYCLE_FD", "SHIOJI_WORKER_PAUSED":
+			return true
+		}
+		return false
 	})
 }
 

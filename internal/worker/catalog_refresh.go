@@ -9,16 +9,20 @@ import (
 
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/supervisor"
 )
 
 // A catalog is either ready, refreshing, or unavailable. Its last confirmed
 // choices remain visible while replacement starts; they cannot accept new work.
 type catalogState struct {
-	models   modelRefreshState
-	phase    domain.ReadinessState
-	previous domain.Readiness
-	revision string
-	retryAt  time.Time
+	models                   modelRefreshState
+	phase                    domain.ReadinessState
+	previous                 domain.Readiness
+	revision                 string
+	retryAt, limitedUntil    time.Time
+	revisionNumber           uint64
+	attempts, startupOrdinal int
+	queued, permanent        bool
 }
 
 func (s *Server) catalogSourceVersion(id string) (string, error) {
@@ -55,10 +59,16 @@ func (s *Server) markCatalogRefreshing(id, revision string) error {
 	if previous != nil && !previous.Stopped() {
 		state.previous = previous.Readiness()
 	}
+	if state.revision != revision {
+		state.attempts = 0
+	}
+	state.revisionNumber++
+	state.queued = false
 	state.phase = domain.RuntimeRefreshing
 	state.revision = revision
 	s.catalogStates[id] = state
 	s.catalogErrors[id] = errCatalogRefreshing
+	s.readinessChangedLocked()
 	return nil
 }
 
@@ -66,19 +76,27 @@ func (s *Server) markCatalogRefreshing(id, revision string) error {
 // does not hold dispatchMu while waiting on native processes.
 func (s *Server) startCatalog(ctx context.Context, id string, stop bool, revision string, refresh bool) (next harness.Runtime, err error) {
 	previous := s.catalogRuntime(id)
-	attempted := false
+
+	defer s.scheduleRetry()
+	var firstReady int
+	defer func() {
+		if firstReady != 0 && s.config.ServiceOperation != "" {
+			supervisor.RecordProfileReady(s.Directory(), s.config.ServiceOperation, firstReady)
+		}
+	}()
 	defer func() {
 		s.runtimeMu.Lock()
 		defer s.runtimeMu.Unlock()
 		state := s.catalogStates[id]
-		state.phase = domain.RuntimeReady
-		state.retryAt = time.Time{}
 		if err != nil {
-			state.phase = domain.RuntimeUnavailable
-			if attempted {
-				state.retryAt = time.Now().Add(time.Minute)
-			}
+			state.failed(err, time.Now())
 		} else {
+			firstReady, state.startupOrdinal = state.startupOrdinal, 0
+			state.phase = domain.RuntimeReady
+			state.attempts = 0
+			state.limitedUntil = time.Time{}
+			state.permanent = false
+			state.retryAt = time.Time{}
 			state.previous = next.Readiness()
 			last := time.Now()
 			if source, ok := next.(interface{ InitialModelRead() time.Time }); ok {
@@ -88,6 +106,7 @@ func (s *Server) startCatalog(ctx context.Context, id string, stop bool, revisio
 		}
 		s.catalogStates[id] = state
 		s.catalogErrors[id] = err
+		s.readinessChangedLocked()
 	}()
 	if err = s.runtimeSettingError(id); err != nil {
 		return nil, err
@@ -127,7 +146,7 @@ func (s *Server) startCatalog(ctx context.Context, id string, stop bool, revisio
 			return nil, err
 		}
 	}
-	attempted = true
+
 	next, err = a.Start(ctx, harness.StartOptions{CatalogOnly: true, CatalogDirectory: dir, RefreshCatalog: refresh, ImportResource: func(image harness.OutputResource) (domain.Attachment, error) {
 		return s.importOutputResource(id, "", image)
 	}, OnEvent: func(e domain.Event) error { return s.onHarnessEvent(id, "", e) }, OnStart: func(pid int) error { return recordProcess(dir, pid) }})
@@ -236,86 +255,6 @@ func (s *Server) wakeCatalog() {
 	default:
 	}
 }
-func (s *Server) catalogLoop() {
-	defer s.wg.Done()
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		case <-ticker.C:
-		case <-s.catalogWake:
-		}
-		if s.updating.Load() || s.backgroundStopping.Load() {
-			continue
-		}
-		for _, id := range s.adapterIDs() {
-			if !s.agentEnabled(id) {
-				continue
-			}
-			_, _ = s.refreshModels(id, modelPeriodic, time.Now())
-			if _, ok := s.adapter(id).(harness.CatalogVersion); !ok {
-				continue
-			}
-			r := s.catalogRuntime(id)
-			installed, err := s.catalogSourceVersion(id)
-			s.runtimeMu.RLock()
-			state := s.catalogStates[id]
-			s.runtimeMu.RUnlock()
-			if r != nil && !r.Stopped() {
-				running, ok := r.(harness.CatalogVersion)
-				if !ok {
-					continue
-				}
-				version, e := running.CatalogVersion()
-				// A timed-out version check does not invalidate an already verified
-				// catalog. The next check can still detect a replacement or removal.
-				if e == nil && state.phase == domain.RuntimeReady &&
-					(errors.Is(err, context.DeadlineExceeded) || err == nil && installed == version) {
-					continue
-				}
-			}
-			if state.phase == domain.RuntimeUnavailable && state.revision == installed && time.Now().Before(state.retryAt) {
-				continue
-			}
-			gate := s.catalogGate(id)
-			if gate == nil || !gate.TryLock() {
-				continue
-			}
-			if err != nil {
-				s.runtimeMu.Lock()
-				state.phase = domain.RuntimeUnavailable
-				state.revision = installed
-				state.retryAt = time.Now().Add(time.Minute)
-				if r != nil && !r.Stopped() {
-					state.previous = r.Readiness()
-				}
-				s.catalogStates[id] = state
-				s.catalogErrors[id] = err
-				s.runtimeMu.Unlock()
-			} else {
-				s.maintenance.RLock()
-				s.dispatchMu.Lock()
-				err = s.markCatalogRefreshing(id, installed)
-				s.dispatchMu.Unlock()
-				s.maintenance.RUnlock()
-				if err == nil {
-					ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
-					_, err = s.startCatalog(ctx, id, false, installed, false)
-					cancel()
-				}
-			}
-			gate.Unlock()
-			if err == nil {
-				s.recoveryRefresh.Add(1)
-				s.wakeRecovery()
-				s.wakeQueue()
-			}
-		}
-	}
-}
-
 func validateAvailableConfiguration(runtime harness.Runtime, config domain.RunConfig) error {
 	for _, model := range runtime.Readiness().Models {
 		if model.ID == config.Model {

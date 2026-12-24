@@ -55,20 +55,23 @@ type SessionQuery struct {
 	Limit int    `json:"limit"`
 }
 type EventsQuery struct {
-	After      int64  `json:"after"`
-	AfterQuota int64  `json:"afterQuota,omitempty"`
-	Generation string `json:"generation"`
-	WaitMS     int    `json:"waitMs,omitempty"`
-	Coalesce   bool   `json:"coalesce,omitempty"`
+	WatchReadiness bool   `json:"watchReadiness,omitempty"`
+	AfterReadiness uint64 `json:"afterReadiness,omitempty"`
+	After          int64  `json:"after"`
+	AfterQuota     int64  `json:"afterQuota,omitempty"`
+	Generation     string `json:"generation"`
+	WaitMS         int    `json:"waitMs,omitempty"`
+	Coalesce       bool   `json:"coalesce,omitempty"`
 }
 type EventPage struct {
-	Sequence     int64                  `json:"sequence,omitempty"`
-	FromSequence int64                  `json:"fromSequence,omitempty"`
-	Coalesced    bool                   `json:"coalesced,omitempty"`
-	QuotaVersion int64                  `json:"quotaVersion,omitempty"`
-	Generation   string                 `json:"generation"`
-	Events       []domain.Event         `json:"events"`
-	QuotaUpdates []domain.QuotaSnapshot `json:"quotaUpdates,omitempty"`
+	ReadinessVersion uint64                 `json:"readinessVersion,omitempty"`
+	Sequence         int64                  `json:"sequence,omitempty"`
+	FromSequence     int64                  `json:"fromSequence,omitempty"`
+	Coalesced        bool                   `json:"coalesced,omitempty"`
+	QuotaVersion     int64                  `json:"quotaVersion,omitempty"`
+	Generation       string                 `json:"generation"`
+	Events           []domain.Event         `json:"events"`
+	QuotaUpdates     []domain.QuotaSnapshot `json:"quotaUpdates,omitempty"`
 }
 type AnswerInput struct {
 	SessionID string        `json:"sessionId"`

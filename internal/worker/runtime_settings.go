@@ -211,34 +211,43 @@ func (s *Server) recheckRuntime(id string) (domain.Readiness, error) {
 	if adapter := s.adapter(id); adapter == nil || adapter.Descriptor().ProfileOnly {
 		return domain.Readiness{}, errors.New("Agent 不存在")
 	}
-	s.dispatchMu.Lock()
-	defer s.dispatchMu.Unlock()
 	gate := s.catalogGate(id)
-	if !gate.TryLock() {
+	if gate == nil || !gate.TryLock() {
 		return domain.Readiness{}, errCatalogRefreshing
 	}
 	defer gate.Unlock()
+	ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+	defer cancel()
+	select {
+	case <-ctx.Done():
+		return domain.Readiness{}, ctx.Err()
+	case s.probeSlots <- struct{}{}:
+	}
+	defer func() { <-s.probeSlots }()
+	if gate != s.catalogGate(id) {
+		return domain.Readiness{}, errCatalogRefreshing
+	}
+	s.runtimeMu.RLock()
+	state := s.catalogStates[id]
+	s.runtimeMu.RUnlock()
+	if time.Now().Before(state.limitedUntil) {
+		return s.runtimeReadiness(), nil
+	}
 	version, err := s.catalogSourceVersion(id)
 	if err == nil {
+		s.dispatchMu.Lock()
 		err = s.markCatalogRefreshing(id, version)
-	}
-	if err == nil {
-		ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
-		_, err = s.startCatalogOutsideDispatch(ctx, id, false, version, true)
-		cancel()
+		s.dispatchMu.Unlock()
+		if err != nil {
+			return domain.Readiness{}, err
+		}
+		_, _ = s.startCatalog(ctx, id, false, version, true)
+	} else {
+		s.recordVersionFailure(id, version, err)
 	}
 	s.wakeQueue()
 	s.recoveryRefresh.Add(1)
 	s.wakeRecovery()
-	// Detection failures are readable status, not a successful-ready claim.
-	if err != nil {
-		s.runtimeMu.Lock()
-		state := s.catalogStates[id]
-		state.phase = domain.RuntimeUnavailable
-		s.catalogStates[id] = state
-		s.catalogErrors[id] = err
-		s.runtimeMu.Unlock()
-	}
 	return s.runtimeReadiness(), nil
 }
 

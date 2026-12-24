@@ -268,16 +268,26 @@ func (v *View) deviceView(t *n.Theme) {
 }
 
 func (v *View) deviceRowStatus(c *n.Context, theme *n.Theme, key string) {
-	type rowStatus struct{ connected, unavailable, tailnet bool }
+	type rowStatus struct {
+		connected, unavailable, tailnet bool
+		progress                        string
+	}
 	n.DynamicOn(func() rowStatus {
 		v.signals().devicesRev.Get()
 		v.signals().tailnetRev.Get()
 		state := v.deviceState(key)
 		_, tailnet := v.connectionPeer(key)
-		return rowStatus{state.Connected, state.WorkerUnavailable(), tailnet}
+		progress := ""
+		if key == "local" && state.WorkerService != nil && (state.Connected || state.WorkerService.Phase == app.WorkerUpdating) && state.ConnectionPhase != app.ConnectionSyncFailed && state.ConnectionPhase != app.ConnectionUnavailable {
+			progress = state.WorkerService.LocalProgress()
+		}
+		return rowStatus{state.Connected, state.WorkerUnavailable() && progress == "", tailnet, progress}
 	}, func(status rowStatus) {
 		label := func() string {
 			if key == "local" {
+				if status.progress != "" {
+					return status.progress
+				}
 				if status.unavailable {
 					return "这台 Mac · 服务未就绪"
 				}

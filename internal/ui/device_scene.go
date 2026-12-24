@@ -100,10 +100,20 @@ func (v *View) deviceSceneProjection(key string, state *app.DeviceState, now tim
 		p.Title = "Agent 不可用"
 	}
 	phase := connectionPhase(state.Connected, state.ConnectionPhase, state.Paths)
-	if service := state.WorkerService; service != nil && service.Phase == app.WorkerUpdating && phase != app.ConnectionUnavailable {
+	if service := state.WorkerService; key == "local" && state.Connected && service != nil && service.Phase == app.WorkerWaiting && service.LocalProgress() != "" {
+		p.Title = service.LocalProgress()
+	} else if key == "local" && state.Connected && phase == app.ConnectionIdle && service != nil && service.OperationID != "" && service.Phase == app.WorkerUpdateFailed {
+		p.Title = "更新未完成，当前版本可用"
+	} else if service != nil && service.Phase == app.WorkerUpdating && phase != app.ConnectionUnavailable && phase != app.ConnectionSyncFailed {
 		p.WorkerReady = false
 		p.WorkerStatus = "更新中"
 		p.Title = "执行服务正在更新"
+		if key == "local" && service.LocalProgress() != "" {
+			p.Title = service.LocalProgress()
+			if service.OperationPhase == "observing" || service.OperationPhase == "applied" {
+				p.WorkerStatus = "恢复中"
+			}
+		}
 		p.Busy = true
 		if !state.Connected {
 			p.AgentReady, p.AgentBusy = false, false
@@ -241,6 +251,9 @@ func deviceSceneGeometry(count int) (float32, []deviceSceneRouteGeometry) {
 }
 
 func (v *View) deviceRecheckAction(key string, state *app.DeviceState, ui *deviceSceneUI) {
+	if service := state.WorkerService; key == "local" && service != nil && service.Phase == app.WorkerUpdating && service.LocalProgress() != "" && state.ConnectionPhase != app.ConnectionSyncFailed && state.ConnectionPhase != app.ConnectionUnavailable {
+		return
+	}
 	action, label := "重新检测", "重新检测设备"
 	if !state.Connected {
 		action, label = "重新连接", "重新连接设备"

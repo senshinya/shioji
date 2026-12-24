@@ -250,6 +250,9 @@ func (s *Server) trySelfHealRuntimeHost(ctx context.Context) (bool, bool) {
 		RuntimeHandoff:  true,
 	}
 
+	if supervisor.RuntimeHandoffHeld(s.config.Directory, s.store.DeviceID(), health.Target, in) {
+		return false, false
+	}
 	s.runtimeHostMu.Lock()
 	s.runtimeHostAttempted = health.Target
 	s.runtimeHostMu.Unlock()

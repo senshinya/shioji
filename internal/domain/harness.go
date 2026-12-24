@@ -56,6 +56,8 @@ type ModelRefreshFailure struct {
 }
 
 type HarnessInfo struct {
+	ProbeQueued            bool                 `json:"probeQueued,omitempty"`
+	ProbeRetryAt           int64                `json:"probeRetryAt,omitempty"`
 	PluginUsage            bool                 `json:"pluginUsage,omitempty"`
 	ModelRefresh           *ModelRefreshFailure `json:"modelRefresh,omitempty"`
 	EffortOverrides        map[string][]string  `json:"effortOverrides,omitempty"`

@@ -50,6 +50,7 @@ func StartSchemaUpgrade(ctx context.Context, directory, executable, device strin
 	}
 	start := supervisor.StartSchemaMigration
 	if in.RuntimeHandoff && !in.SchemaMigration {
+		candidate.RuntimeHostTarget = transport.CheckLocalRuntimeHost(ctx, directory, executable).Target
 		start = supervisor.StartRuntimeMigration
 	}
 	return start(ctx, directory, device, in, candidate, func(guard *os.File) error {

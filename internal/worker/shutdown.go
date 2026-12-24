@@ -6,14 +6,21 @@ import (
 	"os"
 	"path/filepath"
 	"shioji/internal/managedexec"
+	"shioji/internal/supervisor"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 func (s *Server) shutdown() error {
+	s.drainMu.Lock()
+	id := s.drainOperation
+	s.drainMu.Unlock()
+	trace := func(stage string) func(error) { return supervisor.Measure(s.config.Directory, id, stage) }
 	deadline := time.Now().Add(7 * time.Second)
 	work, cancel := context.WithDeadline(context.Background(), deadline.Add(-time.Second))
 	defer cancel()
+	closed := trace("connections")
 	s.backgroundStopping.Store(true)
 	s.orchCoalescer.stopAll()
 	s.store.SuspendCompletionPublication()
@@ -24,26 +31,34 @@ func (s *Server) shutdown() error {
 		conn.Close()
 	}
 	s.mu.Unlock()
+	closed(nil)
 	var result error
 	var resultMu sync.Mutex
 	var release sync.WaitGroup
-	add := func(run func() error) {
+	add := func(stage string, run func() error) {
 		release.Add(1)
 		go func() {
 			defer release.Done()
+			end := trace(stage)
 			err := run()
+			end(err)
 			resultMu.Lock()
 			result = errors.Join(result, err)
 			resultMu.Unlock()
 		}()
 	}
-	add(func() error { s.closeToolAuthorizations(); return nil })
-	add(func() error { s.closeSignIns(); return nil })
-	add(func() error { return s.retireAuxiliaryExecutions(work) })
-	add(func() error { return s.retireRuntimesForShutdown(work) })
-	add(func() error { s.wg.Wait(); return nil })
+	add("tools", func() error { s.closeToolAuthorizations(); return nil })
+	add("sign-ins", func() error { s.closeSignIns(); return nil })
+	add("titles", func() error { return s.retireAuxiliaryExecutions(work) })
+	var generations atomic.Int64
+	reads := s.executions.TicketReads()
+	defer func() {
+		supervisor.RecordCleanup(s.config.Directory, id, int(generations.Load()), s.executions.TicketReads()-reads)
+	}()
+	add("sessions", func() error { return s.retireRuntimesForShutdown(work, &generations) })
+	add("producers", func() error { s.wg.Wait(); return nil })
 	if s.health != nil {
-		add(s.health.Close)
+		add("health", s.health.Close)
 	}
 	done := make(chan struct{})
 	go func() { release.Wait(); close(done) }()
@@ -53,9 +68,16 @@ func (s *Server) shutdown() error {
 		failure := result
 		resultMu.Unlock()
 		failure = errors.Join(failure, s.store.RecordShutdownUnknown(work))
-		failure = errors.Join(failure, s.store.Close())
-		return errors.Join(failure, s.owner.Close())
+		end := trace("storage")
+		closeErr := s.store.Close()
+		end(closeErr)
+		failure = errors.Join(failure, closeErr)
+		end = trace("owner-release")
+		ownerErr := s.owner.Close()
+		end(ownerErr)
+		return errors.Join(failure, ownerErr)
 	case <-work.Done():
+		trace("shutdown")(work.Err())
 		record, stop := context.WithDeadline(context.Background(), deadline)
 		defer stop()
 		failure := s.store.RecordShutdownUnknown(record)
@@ -105,7 +127,10 @@ func (s *Server) retireAuxiliaryExecutions(ctx context.Context) error {
 
 // Capture and fence under admission; callbacks and native cleanup settle after
 // releasing it, so their last messages can finish within the common deadline.
-func (s *Server) retireRuntimesForShutdown(ctx context.Context) error {
+func (s *Server) retireRuntimesForShutdown(ctx context.Context, generations *atomic.Int64) error {
+	s.drainMu.Lock()
+	operation := s.drainOperation
+	s.drainMu.Unlock()
 	s.dispatchMu.Lock()
 	ids := map[string]bool{}
 	s.runtimeMu.RLock()
@@ -123,6 +148,7 @@ func (s *Server) retireRuntimesForShutdown(ctx context.Context) error {
 			ids[entry.Name()] = true
 		}
 	}
+	generations.Store(int64(len(ids)))
 	var tasks []func() error
 	var result error
 	for id := range ids {
@@ -132,9 +158,10 @@ func (s *Server) retireRuntimesForShutdown(ctx context.Context) error {
 			tasks = append(tasks, func() error { return waitRuntimeRetirement(ctx, op) })
 		}
 	}
+	var catalogs []func() error
 	for _, id := range s.adapterIDs() {
 		if r := s.catalogRuntime(id); r != nil {
-			tasks = append(tasks, func() error {
+			catalogs = append(catalogs, func() error {
 				err := r.Close(ctx)
 				if err == nil {
 					os.Remove(filepath.Join(s.catalogDirectory(id), "runtime-process.json"))
@@ -162,6 +189,16 @@ func (s *Server) retireRuntimesForShutdown(ctx context.Context) error {
 		})
 	}
 	s.dispatchMu.Unlock()
+	tasks = append(tasks, func() error {
+		end := supervisor.Measure(s.config.Directory, operation, "catalogs")
+		err := waitShutdownTasks(catalogs)
+		end(err)
+		return err
+	})
+	return errors.Join(result, waitShutdownTasks(tasks))
+}
+func waitShutdownTasks(tasks []func() error) error {
+	var result error
 	var group sync.WaitGroup
 	var mu sync.Mutex
 	for _, task := range tasks {

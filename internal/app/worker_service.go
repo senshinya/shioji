@@ -30,6 +30,8 @@ const (
 )
 
 type WorkerService struct {
+	WaitSeconds                 int
+	ProgressSince               time.Time
 	OperationID, OperationPhase string
 	UploadPhase                 transport.WorkerUploadPhase
 	Legacy                      *domain.LegacyWorkerInfo
@@ -166,3 +168,31 @@ const (
 	updateWaitingForIdle
 	updateAwaitingReceipt
 )
+
+func (s *WorkerService) observationInterval(local bool) time.Duration {
+	if local && s.Phase == WorkerUpdating {
+		return time.Second
+	}
+	return 3 * time.Second
+}
+
+func (s *WorkerService) LocalProgress() string {
+	if s == nil || s.OperationID == "" {
+		return ""
+	}
+	if s.Phase == WorkerWaiting && s.OperationPhase == "waiting" {
+		return "等待任务完成后更新"
+	}
+	if s.Phase != WorkerUpdating {
+		return ""
+	}
+	switch s.OperationPhase {
+	case "applied", "observing":
+		return "正在恢复会话"
+	case "switching", "restarting", "installing", "rollback-stop":
+		return "正在更新执行服务"
+	case "migrating":
+		return "正在迁移数据库"
+	}
+	return ""
+}

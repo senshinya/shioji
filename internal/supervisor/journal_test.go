@@ -50,3 +50,27 @@ func TestOfflineStatusNeverClaimsUnresumedAppliedCandidate(t *testing.T) {
 		t.Fatal("offline journal published unconfirmed acceptance", observed, err)
 	}
 }
+
+func TestNoAutomaticRedrainAfterSourceRestored(t *testing.T) {
+	j := journal{t.TempDir()}
+	in := domain.WorkerReplacement{ID: "first", ExpectedBuildID: "old", BuildID: "new", Policy: "when-idle"}
+	op, err := j.accept(in, "s", "device")
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.Phase = "failed"
+	op.ReasonCode = "drain_unconfirmed"
+	if err = j.save(op); err != nil {
+		t.Fatal(err)
+	}
+	in.ID = "second"
+	if joined, e := j.accept(in, "replacement", "device"); e == nil && joined.Input.ID != "first" {
+		t.Fatal("automatically started a second drain")
+	}
+	in.ID = "explicit"
+	in.Explicit = true
+	retry, err := j.accept(in, "replacement", "device")
+	if err != nil || retry.RetryOf != "first" {
+		t.Fatal("explicit retry lost failed operation", retry, err)
+	}
+}

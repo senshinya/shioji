@@ -173,7 +173,18 @@ func (v *View) connectionRecoveryAction() statusAction {
 	}}
 }
 
+func (v *View) localHandoff() string {
+	m := v.Model
+	if m.ConnectionID() != "local" || m.ConnectionPhase == app.ConnectionSyncFailed || m.ConnectionPhase == app.ConnectionUnavailable || m.WorkerService == nil || m.WorkerService.Phase != app.WorkerUpdating {
+		return ""
+	}
+	return m.WorkerService.LocalProgress()
+}
+
 func (v *View) connectionBlocker() string {
+	if v.localHandoff() != "" {
+		return ""
+	}
 	switch v.currentConnectionPhase() {
 	case app.ConnectionWorkerUnavailable:
 		return v.Model.CurrentDeviceName() + " 执行服务未就绪"

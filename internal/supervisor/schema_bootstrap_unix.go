@@ -77,6 +77,17 @@ func StartRuntimeMigration(ctx context.Context, directory, device string, in dom
 	}
 	lease, err := acquireSchemaBootstrap(directory)
 	if err != nil {
+		// The winner publishes its pointer under the inherited bootstrap lease.
+		for range 20 {
+			if prior, e := j.latestRuntime(); e == nil && !prior.Terminal() && sameRuntimeRequest(prior, device, candidate.RuntimeHostTarget, in) {
+				return prior, nil
+			}
+			select {
+			case <-ctx.Done():
+				return Operation{}, ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
 		return refuse("该设备已有执行服务接管正在准备")
 	}
 	defer lease.Close()
@@ -88,11 +99,39 @@ func StartRuntimeMigration(ctx context.Context, directory, device string, in dom
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return Operation{}, e
 	}
+	prior, err := j.latestRuntime()
+	if err != nil {
+		return Operation{}, err
+	}
+	var retryOf string
+	if sameInstallation(prior, device, candidate.RuntimeHostTarget, in) {
+		current, e := j.current()
+		if e != nil {
+			return Operation{}, e
+		}
+		if current.Input.ID == prior.Input.ID && !current.Terminal() {
+			return refuse("执行服务仍在接管中")
+		}
+		if current.Created.After(prior.Created) && current.Phase == "applied" && current.Input.BuildID == in.BuildID {
+			return refuse("执行服务已更新，请重新检查")
+		}
+		if !in.Explicit {
+			if sameRuntimeRequest(prior, device, candidate.RuntimeHostTarget, in) {
+				return checkSchemaBootstrapStatus(directory, prior), nil
+			}
+			return refuse("本次安装已有更新记录，请核对后手动重试")
+		}
+		retryOf = prior.Input.ID
+	}
 	now := time.Now().UTC()
-	op := Operation{Legacy: true, Input: in, Phase: "preparing", DeviceID: device, PreviousBuild: in.ExpectedBuildID,
+	op := Operation{Installation: runtimeTarget(candidate.RuntimeHostTarget), RetryOf: retryOf, Legacy: true, Input: in, Phase: "preparing", DeviceID: device, PreviousBuild: in.ExpectedBuildID,
 		TargetSchema: candidate.Schema, Created: now, ExpiresAt: now.Add(24 * time.Hour)}
 	if err := j.saveRecord(op); err != nil {
 		return op, err
+	}
+	if err := atomicJSON(j.runtimePointer(), struct{ ID string }{in.ID}); err != nil {
+		op.Phase, op.Error = "failed", "无法保存执行服务接管记录"
+		return op, errors.Join(err, j.saveRecord(op))
 	}
 	if err := start(lease); err != nil {
 		op.Phase, op.Error = "failed", err.Error()
@@ -196,7 +235,10 @@ func RunSchemaBootstrap(ctx context.Context, directory, id, device, path string,
 	ctx, cancel := context.WithDeadline(ctx, op.ExpiresAt)
 	defer cancel()
 	preflight, stop := context.WithTimeout(ctx, 8*time.Minute)
-	if err = probeCandidate(preflight, directory, path, candidate); err != nil {
+	endProbe := Measure(directory, id, "preflight")
+	err = probeCandidate(preflight, directory, path, candidate)
+	endProbe(err)
+	if err != nil {
 		stop()
 		return fail(err, false)
 	}
@@ -281,10 +323,16 @@ func RunSchemaBootstrap(ctx context.Context, directory, id, device, path string,
 	}
 	handoff, stop := context.WithTimeout(ctx, 45*time.Second)
 	defer stop()
-	if err = waitForSchemaDrain(handoff, directory, op, writer); err != nil {
+	endDrain := Measure(directory, id, "writer-exit")
+	err = waitForSchemaDrain(handoff, directory, op, writer)
+	endDrain(err)
+	if err != nil {
+		op.ReasonCode = "drain_unconfirmed"
 		return fail(err, true)
 	}
+	endLease := Measure(directory, id, "writer-lock")
 	writerLease, err := acquireDatabaseLease(directory)
+	endLease(err)
 	if err != nil {
 		return fail(errors.New("原 writer 已被其他实例接手，请重新检查设备"), false)
 	}

@@ -192,6 +192,19 @@ func (s *Server) openCatalog(ctx context.Context, id string, stop bool) (harness
 		return nil, errCatalogRefreshing
 	}
 	defer gate.Unlock()
+	// Recovery releases dispatchMu before this call. It must respect the same
+	// device-wide limit as startup and an explicit check.
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-s.ctx.Done():
+		return nil, s.ctx.Err()
+	case s.probeSlots <- struct{}{}:
+	}
+	defer func() { <-s.probeSlots }()
+	if gate != s.catalogGate(id) {
+		return nil, errCatalogRefreshing
+	}
 	revision, err := s.catalogSourceVersion(id)
 	if err != nil {
 		return nil, err
@@ -199,7 +212,7 @@ func (s *Server) openCatalog(ctx context.Context, id string, stop bool) (harness
 	s.runtimeMu.RLock()
 	state := s.catalogStates[id]
 	s.runtimeMu.RUnlock()
-	if !stop && state.phase == domain.RuntimeUnavailable && state.revision == revision && time.Now().Before(state.retryAt) {
+	if time.Now().Before(state.limitedUntil) || !stop && state.phase == domain.RuntimeUnavailable && state.revision == revision && (state.permanent || time.Now().Before(state.retryAt)) {
 		return nil, s.catalogFailure(id)
 	}
 	s.dispatchMu.Lock()
@@ -253,6 +266,10 @@ func (s *Server) runtimeProfiles(sessions []string, allAdapters bool) domain.Rea
 		err := s.catalogErrors[id]
 		_, info.SystemProfile = s.systemAgentProfiles[id]
 		s.runtimeMu.RUnlock()
+		info.ProbeQueued = state.queued
+		if !state.retryAt.IsZero() {
+			info.ProbeRetryAt = state.retryAt.UnixMilli()
+		}
 		info.ModelRefresh = state.models.failure
 		if state.models.authFailed {
 			info.State = domain.RuntimeUnavailable

@@ -800,6 +800,10 @@ func (v *View) deviceWorker(t *n.Theme, key string, state *app.DeviceState, revi
 		}
 		if service != nil && service.Phase == app.WorkerUpdating && flow == nil {
 			label = ""
+			if key == "local" && service.LocalProgress() != "" && service.WaitSeconds >= 10 {
+				label = service.LocalProgress()
+				action, method, disabled = "检查服务", "$worker.check", v.Controller == nil
+			}
 		}
 		n.Row().Style(s.Width(s.Fill), s.Height(configurationRowHeight), s.Gap(8), s.Align(s.Center)).Children(func() {
 			n.Row().Style(s.Gap(8), s.Align(s.Baseline)).Children(func() {
@@ -887,6 +891,16 @@ func (v *View) deviceWorker(t *n.Theme, key string, state *app.DeviceState, revi
 		message := ""
 		if curState.WorkerService != nil {
 			message = curState.WorkerService.Message
+			if service := curState.WorkerService; key == "local" && service.LocalProgress() != "" {
+				message = service.LocalProgress()
+				if service.WaitSeconds >= 10 {
+					if service.Phase == app.WorkerUpdating {
+						message = "已等待 " + strconv.Itoa(service.WaitSeconds) + " 秒"
+					} else {
+						message += "，已等待 " + strconv.Itoa(service.WaitSeconds) + " 秒"
+					}
+				}
+			}
 		}
 		if flow := v.migrationForConnection(key); flow != nil {
 			message = migrationMessage(flow)
