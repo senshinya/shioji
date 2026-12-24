@@ -34,7 +34,7 @@ class LANPreviewTests(unittest.TestCase):
             with subprocess.Popen(["node", str(server)], stdout=subprocess.PIPE, text=True) as process:
                 try:
                     port = int(process.stdout.readline())
-                    (state / "server-info").write_text(json.dumps({"pid": process.pid, "port": port, "version": version}))
+                    (state / "server-info").write_text(json.dumps({"pid": process.pid, "port": port, "version": "1.146.2"}))
                     (state / "launch.json").write_text(json.dumps({
                         "args": [instance], "env": {"RYUGI_VIEWER_DIR": str(managed)},
                     }))

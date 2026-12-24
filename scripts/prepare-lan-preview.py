@@ -38,12 +38,14 @@ try {
 </script>'''
 
 
-def managed_viewer(port, pid, version, instance):
+def managed_viewer(port, pid, instance):
     state = Path(os.environ.get("RYUGI_SERVER_HOME") or Path.home() / ".artideck" / "server")
     try:
         info = json.loads((state / "server-info").read_text())
         launch = json.loads((state / "launch.json").read_text())
-        if (info["port"], info["pid"], info["version"]) != (port, int(pid), version):
+        # The daemon title can retain the previous build during a viewer
+        # upgrade. Match the live listener and its exact launch instance.
+        if (info["port"], info["pid"]) != (port, int(pid)):
             return None
         if f"--artifacts-server-id={instance}" not in launch["args"]:
             return None
@@ -62,7 +64,7 @@ def running_viewer(port):
         # Newer releases overwrite argv with a versioned hub title on macOS.
         hub = re.match(r"^(Ryugi|Artideck) hub \((\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\) --artifacts-server-id=([\da-f]+)", command)
         if hub:
-            viewer = managed_viewer(port, pid, hub[2], hub[3])
+            viewer = managed_viewer(port, pid, hub[3])
             if viewer is not None:
                 return viewer
             cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
