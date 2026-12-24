@@ -45,8 +45,8 @@ func (s *Server) admitMemoryPressure(exclude string) error {
 				at := s.idleRuntimes[id].since
 				if at.IsZero() {
 					at = time.Now()
-					if d, err := s.store.Session(id, 0, 1); err == nil && d.Session.Completion != nil {
-						at = d.Session.Completion.CompletedAt
+					if d, err := s.store.SessionRecord(id); err == nil && d.Completion != nil {
+						at = d.Completion.CompletedAt
 					}
 				}
 				idleSince[id] = at

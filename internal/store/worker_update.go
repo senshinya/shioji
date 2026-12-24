@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"shioji/internal/domain"
+	"shioji/internal/perf"
+	"time"
 )
 
 const SchemaVersion = 19
@@ -30,7 +32,18 @@ func (s *Store) BackupWorker(backup string) (domain.WorkerUpdateResult, error) {
 	defer s.mu.Unlock()
 	return s.backupWorkerLocked(backup)
 }
-func (s *Store) backupWorkerLocked(backup string) (domain.WorkerUpdateResult, error) {
+func (s *Store) backupWorkerLocked(backup string) (_ domain.WorkerUpdateResult, failure error) {
+	if perf.Enabled {
+		start := time.Now()
+		defer func() {
+			perf.Since("upgrade.backup", start, failure)
+			if failure == nil {
+				if info, e := os.Stat(backup); e == nil {
+					perf.Counts("upgrade.backup_bytes", 0, info.Size())
+				}
+			}
+		}()
+	}
 	f, err := os.OpenFile(backup, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return domain.WorkerUpdateResult{}, err

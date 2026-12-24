@@ -242,12 +242,12 @@ func (s *Server) steerLocked(in protocol.SteerInput, revision int64) (domain.Ope
 	if _, err := s.store.Operation(in.Input.OperationID); err == nil {
 		return s.store.AcceptSteer(in.Input, in.TurnID)
 	}
-	before, err := s.store.Session(in.Input.SessionID, 0, 1)
+	before, err := s.store.SessionRecord(in.Input.SessionID)
 	if err != nil {
 		return domain.Operation{}, err
 	}
 	target := s.currentRuntime(in.Input.SessionID)
-	if a := before.Session.ContextAction; a != nil && a.SourceRef == before.Session.ThreadID && a.State.Active() {
+	if a := before.ContextAction; a != nil && a.SourceRef == before.ThreadID && a.State.Active() {
 		return domain.Operation{}, errors.New("上下文压缩期间请将消息加入待发送队列")
 	}
 	if err := s.updateAdmission(); err != nil {
@@ -261,7 +261,7 @@ func (s *Server) steerLocked(in protocol.SteerInput, revision int64) (domain.Ope
 	if err := s.updateAdmission(); err != nil {
 		return domain.Operation{}, err
 	}
-	if !s.capturedRuntimeCurrent(in.Input.SessionID, target, before.Session.ThreadID) {
+	if !s.capturedRuntimeCurrent(in.Input.SessionID, target, before.ThreadID) {
 		return domain.Operation{}, workNotSent(errRuntimeRetired)
 	}
 	var op domain.Operation
@@ -273,7 +273,7 @@ func (s *Server) steerLocked(in protocol.SteerInput, revision int64) (domain.Ope
 	if err != nil {
 		return op, err
 	}
-	d, err := s.store.Session(op.SessionID, 0, 1)
+	d, err := s.store.SessionRecord(op.SessionID)
 	if err != nil {
 		return op, err
 	}
@@ -320,7 +320,7 @@ func (s *Server) steerLocked(in protocol.SteerInput, revision int64) (domain.Ope
 		defer cancel()
 		inputs, err := s.attachmentInputsOutsideDispatch(in.Input)
 		current, e := s.store.Operation(op.ID)
-		if e != nil || current.State != "accepted" || !s.capturedRuntimeCurrent(op.SessionID, runtime, d.Session.ThreadID) {
+		if e != nil || current.State != "accepted" || !s.capturedRuntimeCurrent(op.SessionID, runtime, d.ThreadID) {
 			return
 		}
 		if err == nil {
@@ -343,7 +343,7 @@ func (s *Server) steerLocked(in protocol.SteerInput, revision int64) (domain.Ope
 			s.runtimeMu.RUnlock()
 			s.dispatchMu.Unlock()
 			locked = false
-			turnText, turnSkills := s.expandTeamSkills(in.Input.Text, in.Input.Skills, append([]string{d.Session.Context.CWD}, d.Session.Context.AdditionalDirectories...))
+			turnText, turnSkills := s.expandTeamSkills(in.Input.Text, in.Input.Skills, append([]string{d.Context.CWD}, d.Context.AdditionalDirectories...))
 			input := harness.TurnInput{RequestPromptSuggestion: in.Input.RequestPromptSuggestion, Origin: in.Input.Origin, Text: turnText, Attachments: inputs, Skills: turnSkills, QuestionReply: in.Input.QuestionReply}
 			claim := func() error {
 				err := s.claimInput(gate, runtime, op)
@@ -352,7 +352,7 @@ func (s *Server) steerLocked(in protocol.SteerInput, revision int64) (domain.Ope
 			}
 			if deferred, ok := runtime.(harness.DeferredInputRuntime); ok {
 				var receipt <-chan error
-				receipt, err = deferred.SteerDeferred(ctx, d.Session, in.TurnID, op.ID, input, claim)
+				receipt, err = deferred.SteerDeferred(ctx, d, in.TurnID, op.ID, input, claim)
 				releaseOrder()
 				if err == nil {
 					err = awaitNativeInput(s.ctx, runtime, receipt)
@@ -361,9 +361,9 @@ func (s *Server) steerLocked(in protocol.SteerInput, revision int64) (domain.Ope
 					}
 				}
 			} else if nativeHandoff {
-				err = delayed.SteerWithHandoff(ctx, d.Session, in.TurnID, op.ID, input, claim)
+				err = delayed.SteerWithHandoff(ctx, d, in.TurnID, op.ID, input, claim)
 			} else {
-				err = runtime.Steer(ctx, d.Session, in.TurnID, op.ID, input)
+				err = runtime.Steer(ctx, d, in.TurnID, op.ID, input)
 			}
 			s.dispatchMu.Lock()
 			locked = true

@@ -39,3 +39,15 @@ func TestCoalesceEventsCollapsesSupersededItemUpsertsAndPreservesBarriers(t *tes
 		t.Fatalf("unexpected coalesced payloads: %+v", got)
 	}
 }
+
+func TestCoalesceNeverDropsItemsAcrossLifecycleChanges(t *testing.T) {
+	for _, kind := range []string{"request.open", "turn", "context.usage", "history.reset"} {
+		first := domain.Event{Sequence: 1, Type: "item.upsert", Item: &domain.Item{ID: "a", Kind: "assistant", Text: "first"}}
+		last := first
+		last.Sequence = 3
+		got := coalesceEvents([]domain.Event{first, {Sequence: 2, Type: kind}, last}, 3)
+		if len(got) != 3 {
+			t.Errorf("merged across %s", kind)
+		}
+	}
+}

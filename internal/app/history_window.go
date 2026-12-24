@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"shioji/internal/domain"
+	"shioji/internal/perf"
 	"shioji/internal/protocol"
 	"slices"
 	"sort"
@@ -18,6 +19,7 @@ import (
 type HistoryRead struct {
 	// ReturningToLatest records the destination while the latest page is in flight.
 	ReturningToLatest bool
+	Preview           bool
 	Pending           bool
 	Error             string
 	Events            []domain.Event
@@ -72,7 +74,17 @@ func (c *Controller) queueInitialHistoryPage(parent context.Context, id, epoch, 
 			}
 			m.FoldToolHistory[id] = true
 		}
-		if !c.Do(Job{Context: ctx, ConnectionEpoch: epoch, Method: "session.history", Input: q, Apply: func(m *Model, b json.RawMessage, err error) {
+		q.TailFirst = opening && target.item == "" && !d.HasLoadedHistory()
+		var result domain.SessionDetail
+		preview := func(page domain.SessionDetail) {
+			c.postContext(ctx, func(m *Model) {
+				if ctx.Err() != nil || m.ConnectionEpoch != epoch {
+					return
+				}
+				m.MergeHistoryPreview(page, r, q)
+			})
+		}
+		if !c.Do(Job{Context: ctx, ConnectionEpoch: epoch, Method: "session.history", Input: q, historyResult: &result, historyPreview: preview, Apply: func(m *Model, b json.RawMessage, err error) {
 			defer cancel()
 			if m.ConnectionEpoch != epoch || m.HistoryReads[id] != r {
 				return
@@ -82,8 +94,8 @@ func (c *Controller) queueInitialHistoryPage(parent context.Context, id, epoch, 
 				delete(m.HistoryReads, id)
 				return
 			}
-			var page domain.SessionDetail
-			if err == nil && (json.Unmarshal(b, &page) != nil || page.Session.ID != id || page.History == nil) {
+			page := result
+			if err == nil && (b != nil && json.Unmarshal(b, &page) != nil || page.Session.ID != id || page.History == nil) {
 				err = errors.New("设备返回了无效的会话历史")
 			}
 			if err == nil {
@@ -95,6 +107,9 @@ func (c *Controller) queueInitialHistoryPage(parent context.Context, id, epoch, 
 			if err != nil {
 				r.Error = err.Error()
 				m.HistoryReads[id] = r
+				return
+			}
+			if r.Preview {
 				return
 			}
 			if opening {
@@ -161,7 +176,9 @@ func historyOpeningTail(d domain.SessionDetail, rounds int) domain.SessionDetail
 }
 
 func (r *HistoryRead) observe(e domain.Event) {
-	if e.Type == "item.upsert" && e.Item != nil {
+	if e.Type != "item.upsert" || e.Item == nil || e.Item.Kind == "user" || e.Item.Kind == "request" || e.Item.WorkID != "" {
+		clear(r.items)
+	} else {
 		if r.items == nil {
 			r.items = map[string]int{}
 		}
@@ -368,7 +385,7 @@ func (c *Controller) executeHistoryRead(ctx context.Context, peer *protocol.Clie
 	}
 	if q, ok := job.Input.(domain.HistoryQuery); ok && job.Method == "session.history" && q.Rounds > 0 && !q.SummaryOnly {
 		first := true
-		detail, err := readRoundHistory(ctx, q, func(ctx context.Context, query domain.HistoryQuery) (domain.SessionDetail, error) {
+		detail, err := readHistoryChunks(ctx, q, func(ctx context.Context, query domain.HistoryQuery) (domain.SessionDetail, error) {
 			timeout := historyRPCTimeout
 			if first {
 				timeout = firstTimeout
@@ -377,11 +394,19 @@ func (c *Controller) executeHistoryRead(ctx context.Context, peer *protocol.Clie
 			rpc, done := context.WithTimeout(ctx, timeout)
 			defer done()
 			var page domain.SessionDetail
+			started := time.Now()
 			e := peer.Call(rpc, job.Method, query, &page)
+			if query.WindowFirst == 0 {
+				perf.Since("history.first_chunk", started, e)
+			}
 			return page, e
-		})
+		}, job.historyPreview)
 		if err != nil {
 			return nil, err
+		}
+		if job.historyResult != nil {
+			*job.historyResult = detail
+			return nil, nil
 		}
 		return json.Marshal(detail)
 	}
@@ -453,7 +478,9 @@ func (c *Controller) startHistoryRead(parent context.Context, current *protocol.
 			stopDialTimeout := context.AfterFunc(dialCtx, connCancel)
 			// The handshake deadline must abort a stalled dial, yet must not
 			// kill the transport once connected so the peer can be reused.
+			dialAt := time.Now()
 			peer, err := protocol.Dial(dialCtx, func(_ context.Context) (net.Conn, error) { return dial(connCtx) }, device)
+			perf.Since("history.connect", dialAt, err)
 			timedOut := !stopDialTimeout()
 			dialCancel()
 			stopJobCancel()
@@ -485,10 +512,17 @@ func (c *Controller) startHistoryRead(parent context.Context, current *protocol.
 		var err error
 		route := initialRoute
 		key := historyPoolKey{device: device, epoch: epoch, route: route}
-		pooled, poolGen := c.historyPool.take(key, time.Now())
+		start := time.Now()
+		pooled, poolGen := c.historyPool.take(key, start)
+		stage := "history.cold"
+		if pooled != nil {
+			stage = "history.pooled"
+		}
+		defer func() { perf.Since(stage, start, err) }()
 		if pooled != nil {
 			out, err = c.executeHistoryRead(ctx, pooled.client, job, historyReusedFirstWait)
 			if isRetryable(err) {
+				perf.Since("history.pool_retry", start, err)
 				pooled.close()
 				pooled = nil
 				if c.paths != nil {
@@ -501,6 +535,7 @@ func (c *Controller) startHistoryRead(parent context.Context, current *protocol.
 		if pooled == nil && (err == nil || isRetryable(err)) {
 			for attempt := 0; attempt < 2; attempt++ {
 				if attempt > 0 {
+					perf.Since("history.route_retry", start, err)
 					nextRoute := ""
 					if c.paths != nil {
 						nextRoute = c.paths.streamRoute(route)
@@ -608,6 +643,28 @@ func (m *Model) BeginHistoryRead(id string) *HistoryRead {
 	r := &HistoryRead{Pending: true}
 	m.HistoryReads[id] = r
 	return r
+}
+
+// MergeHistoryPreview exposes the latest chunk while retaining the original
+// read and its event buffer until the entire selected window has arrived.
+func (m *Model) MergeHistoryPreview(page domain.SessionDetail, r *HistoryRead, q domain.HistoryQuery) {
+	id := q.SessionID
+	if r == nil || !r.Pending || r.Preview || m.HistoryReads[id] != r || page.Session.ID != id {
+		return
+	}
+	// Replay the same event buffer on the final page. Never mutate slices
+	// still owned by the goroutine collecting the remaining WAL snapshot.
+	page.Items = slices.Clone(page.Items)
+	page.Turns = slices.Clone(page.Turns)
+	page.Requests = slices.Clone(page.Requests)
+	page.Works = slices.Clone(page.Works)
+	if err := m.MergeHistoryPage(page, r, true, q); err == nil {
+		m.FoldToolHistory[id] = true
+		m.HistoryOpenings[id] = true
+		r.Preview = true
+	}
+	r.Pending = true
+	m.HistoryReads[id] = r
 }
 
 // MergeHistoryPage changes only display history. Worker execution and the

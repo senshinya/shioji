@@ -1333,7 +1333,7 @@ func (v *View) submitActive(in domain.Submission, method, turn string) {
 	var prepare func() error
 	if v.Saver != nil {
 		state, _ := v.persistenceModel().EncodeState()
-		v.Saver.Queue(state)
+		v.Saver.QueueEncoded(state)
 		v.lastQueued = state
 		prepare = v.Saver.FlushLatest
 	}

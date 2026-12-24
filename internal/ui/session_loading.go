@@ -11,8 +11,10 @@ import (
 )
 
 const (
-	loadingCurveSize    = 168
-	sessionLoadingDelay = 200 * time.Millisecond
+	loadingCurveSize = 168
+	// Keep the static skeleton for short reads. Starting a second
+	// indicator just before the first chunk arrives looks like a flash.
+	sessionLoadingDelay = 320 * time.Millisecond
 	sessionLoadingFade  = 120 * time.Millisecond
 )
 
@@ -33,6 +35,7 @@ type sessionLoading struct {
 	frameLoop                  *n.FrameLoop
 	delayCancel                func()
 	pendingScrollEnd           bool
+	measuring, measured        bool
 }
 
 func (s *sessionLoading) ensureRev() *n.Signal[uint64] {
@@ -131,8 +134,10 @@ func (v *View) syncSessionLoading() {
 			ready = true
 		}
 	}
+	read := m.HistoryReads[m.SessionID]
+	preview := read != nil && read.Pending && read.Preview
 	if v.sessionLoad == nil {
-		if ready {
+		if ready && !preview {
 			v.sessionLoad = &sessionLoading{session: m.SessionID, connection: m.ConnectionID(), epoch: m.ConnectionEpoch, thread: thread, rev: n.NewSignal(uint64(0))}
 			v.sessionLoad.finish()
 			return // Cached history, including an authoritative empty history.
@@ -171,6 +176,38 @@ func (v *View) syncSessionLoading() {
 			return v.sessionLoad == s && !s.finished && s.frameLoop != nil
 		})
 	}
+	if ready && preview && s.ready.IsZero() {
+		// Let the native list measure the tail behind the skeleton. A tail
+		// shorter than the viewport needs leading room before it is revealed.
+		if !s.measuring && !s.measured {
+			s.measuring = true
+			var mounted bool
+			n.OnFrame(func(_ n.Frame) bool {
+				if v.sessionLoad != s || m.HistoryReads[s.session] != read || !read.Pending {
+					s.measuring = false
+					return false
+				}
+				list := v.lists[s.session]
+				if list == nil || list.preview != read || list.el == nil {
+					return true
+				}
+				if !mounted {
+					mounted = true
+					return true
+				}
+				list.previewInset = max(0, list.el.Bounds().H-list.el.ContentHeight())
+				list.el.ResetFollowBaseline()
+				v.bump(v.transcriptRev(s.session))
+				s.measured = true
+				s.measuring = false
+				v.syncSessionLoading()
+				return false
+			})
+		}
+		if !s.measured {
+			return
+		}
+	}
 	if ready {
 		if s.ready.IsZero() {
 			pendingForkGlide := v.historyExit != nil && !v.historyExit.in.Restart && v.historyExit.targetSession == m.SessionID && !v.historyExit.targetAnchored()
@@ -197,11 +234,12 @@ func (v *View) syncSessionLoading() {
 		s.progress = s.readyProgress * (1 - exit)
 		s.body = s.readyFrame * (1 - exit)
 		s.frame = s.readyFrame + (1-s.readyFrame)*exit
-		if s.ready.Sub(s.started) < sessionLoadingDelay {
-			// Fast history appears while the skeleton leaves. Preserve the
-			// skeleton's effective alpha as its enclosing frame fades in.
-			s.skeleton = s.body / s.frame
-			s.history, s.content = exit, exit
+		// Crossfade in the same frames. Waiting until the loader has
+		// vanished leaves the whole reading area blank at the handoff.
+		s.history = exit
+		if s.readyProgress == 0 {
+			s.skeleton = s.body
+			s.content = exit
 			if elapsed >= sessionLoadingFade {
 				s.finish()
 				v.bump(v.transcriptRev(m.SessionID), v.signals().composerRev)
@@ -213,7 +251,6 @@ func (v *View) syncSessionLoading() {
 			return
 		}
 		s.skeleton = 1 - loadingFraction(elapsed-sessionLoadingFade, 180*time.Millisecond)
-		s.history = loadingFraction(elapsed-sessionLoadingFade, 120*time.Millisecond)
 		s.content = loadingFraction(elapsed-sessionLoadingFade-20*time.Millisecond, 220*time.Millisecond)
 		if elapsed >= sessionLoadingFade+240*time.Millisecond {
 			s.finish()
@@ -239,10 +276,11 @@ func (v *View) syncSessionLoading() {
 	elapsed := c.Now().Sub(s.started)
 	s.frame = loadingFraction(elapsed, sessionLoadingFade)
 	s.body, s.progress = s.frame, 0
-	s.skeleton, s.content, s.history = 1, 0, 0
+	s.content, s.history = 0, 0
 	if c.Preferences().ReduceMotion || s.error != "" {
 		s.frame, s.body = 1, 1
 	}
+	s.skeleton = s.body
 	if elapsed < sessionLoadingDelay && s.error == "" {
 		if s.frame < 1 {
 			ensureFrameLoop()
@@ -323,17 +361,6 @@ func (v *View) loadingBlocksComposer() bool {
 	return false
 }
 
-func (v *View) loadingComposerFrame(frame n.Element) {
-	rev := v.signals().sessionLoadRev
-	frame.Style(n.LiveOpacity(func() float32 {
-		_ = rev.Get()
-		if s := v.sessionLoad; s != nil {
-			return s.frame
-		}
-		return 1
-	}))
-}
-
 func (v *View) loadingComposerContent(content n.Element, home bool) {
 	if home {
 		return
@@ -364,7 +391,7 @@ func (v *View) loadingComposerSkeleton(t *n.Theme) {
 	rev := v.signals().sessionLoadRev
 	n.Show(func() bool {
 		_ = rev.Get()
-		return v.sessionLoad != nil && v.sessionLoad.skeleton > 0
+		return v.sessionLoad != nil && (v.sessionLoad.skeleton > 0 || v.sessionLoad.content == 0)
 	}, func() {
 		n.Column().Key("opening-composer-skeleton").Style(
 			style.Position(style.Absolute),

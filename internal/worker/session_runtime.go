@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/perf"
 	"shioji/internal/store"
 	"strings"
 	"time"
@@ -40,7 +41,7 @@ func (s *Server) openSessionRuntime(ctx context.Context, id string, startup *ses
 	if err := s.updateAdmission(); err != nil {
 		return nil, err
 	}
-	d, err := s.store.Session(id, 0, 1)
+	d, err := s.store.SessionExecution(id)
 	if err != nil {
 		return nil, err
 	}
@@ -261,21 +262,21 @@ func (s *Server) openSessionRuntime(ctx context.Context, id string, startup *ses
 	}
 	// Close drains callbacks already admitted before retirement. An unexpected
 	// loss during that drain must be reconciled before a new generation exists.
-	latest, err := s.store.Session(id, 0, 1)
+	latest, err := s.store.SessionRecord(id)
 	if err != nil {
 		return nil, err
 	}
-	if latest.Session.Archived {
+	if latest.Archived {
 		return nil, errors.New("会话已归档，输入未发送")
 	}
-	workspace, err = s.store.Workspace(latest.Session.WorkspaceID)
+	workspace, err = s.store.Workspace(latest.WorkspaceID)
 	if err != nil {
 		return nil, err
 	}
 	if workspace.Archived {
 		return nil, errors.New("工作区已归档，输入未发送")
 	}
-	if latest.Session.ExecutionGuard != "" {
+	if latest.ExecutionGuard != "" {
 		return nil, errors.New("执行状态发生变化，正在重新核对；本次输入未发送")
 	}
 	if err := recordSessionProcess(dir, id, 0); err != nil {
@@ -308,16 +309,17 @@ func (s *Server) openSessionRuntime(ctx context.Context, id string, startup *ses
 	s.dispatchMu.Unlock()
 	started := make(chan runtimeStartResult, 1)
 	var initial *domain.RunConfig
-	if startup != nil && latest.Session.ThreadID == "" && latest.Session.Origin == nil {
-		initial = &latest.Session.Config
+	if startup != nil && latest.ThreadID == "" && latest.Origin == nil {
+		initial = &latest.Config
 	}
 	var historyReader domain.HistoryReader
-	if bindings, bErr := s.store.SessionHarnessBindings(id); (bErr == nil && len(bindings) > 0) || latest.Session.PortableFork {
+	if bindings, bErr := s.store.SessionHarnessBindings(id); (bErr == nil && len(bindings) > 0) || latest.PortableFork {
 		historyReader = s.store.HistoryReader(id, 0)
 	}
 	orchCtrl := s.orchestrationController()
 	go func() {
-		r, err := adapter.Start(startCtx, harness.StartOptions{Scope: scope, InitialConfig: initial, SessionDirectory: dir, PluginTools: s.pluginTools(latest.Session), HistoryReader: historyReader, Orchestration: orchCtrl, CallerSessionID: id, ImportResource: func(image harness.OutputResource) (domain.Attachment, error) {
+		startedAt := time.Now()
+		r, err := adapter.Start(startCtx, harness.StartOptions{Scope: scope, InitialConfig: initial, SessionDirectory: dir, PluginTools: s.pluginTools(latest), HistoryReader: historyReader, Orchestration: orchCtrl, CallerSessionID: id, ImportResource: func(image harness.OutputResource) (domain.Attachment, error) {
 			return s.importOutputResource(d.Session.HarnessID, id, image)
 		}, OnMessage: func(ctx context.Context, input harness.IncomingMessage) error {
 			if !accepting.Load() {
@@ -329,6 +331,15 @@ func (s *Server) openSessionRuntime(ctx context.Context, id string, startup *ses
 			defer accepting.mu.RUnlock()
 			if !accepting.Load() {
 				return nil
+			}
+			if perf.Enabled && e.SessionID == id {
+				if e.Type == "item.upsert" && e.Item != nil && e.Item.Kind == "assistant" && e.Item.WorkID == "" && e.Item.Text != "" || e.Type == "item.delta" && e.Text != "" && e.WorkID == "" {
+					if at := accepting.firstOutput.Swap(nil); at != nil {
+						perf.Since("turn.first_output", *at, nil)
+					}
+				} else if e.Type == "turn" && e.Turn != nil && !e.Turn.Status.Active() {
+					accepting.firstOutput.Store(nil)
+				}
 			}
 			if err := s.onHarnessEvent(d.Session.HarnessID, id, e); err != nil {
 				return err
@@ -364,6 +375,7 @@ func (s *Server) openSessionRuntime(ctx context.Context, id string, startup *ses
 			s.wakeRecovery()
 			return nil
 		}})
+		perf.Since("runtime.launch", startedAt, err)
 		started <- runtimeStartResult{runtime: r, err: err}
 	}()
 	var r harness.Runtime
@@ -463,15 +475,15 @@ func (s *Server) failRuntimeLaunch(op domain.Operation, cause error) {
 		}
 		return
 	}
-	d, err := s.store.Session(op.SessionID, 0, 1)
+	d, err := s.store.SessionRecord(op.SessionID)
 	if err != nil {
 		s.cancel()
 		return
 	}
-	if d.Session.ExecutionGuard != "" {
-		d.Session.Status = domain.ExecutionUnknown
-		d.Session.Error = cause.Error()
-		if _, err = s.store.Apply(op.SessionID, domain.Event{Type: "session", Session: &d.Session}); err != nil {
+	if d.ExecutionGuard != "" {
+		d.Status = domain.ExecutionUnknown
+		d.Error = cause.Error()
+		if _, err = s.store.Apply(op.SessionID, domain.Event{Type: "session", Session: &d}); err != nil {
 			s.cancel()
 			return
 		}

@@ -60,6 +60,10 @@ func (h *connectionHistory) handle(s *Server, method string, body []byte) (any, 
 		h.close()
 		return nil, err
 	}
+	if q.TailFirst && (method != "session.history" || q.Rounds == 0 || q.SummaryOnly) {
+		h.close()
+		return nil, errors.New("invalid latest history request")
+	}
 	if q.Rounds == 0 || q.SummaryOnly {
 		h.close()
 		return s.handle(method, body)
@@ -72,7 +76,7 @@ func (h *connectionHistory) handle(s *Server, method string, body []byte) (any, 
 		}
 		h.query = q
 		h.work, h.method = work, method
-	} else if h.snapshot == nil || work != h.work || method != h.method || q.SessionID != h.query.SessionID || q.ThreadID != h.query.ThreadID || q.Generation != h.query.Generation || q.Rounds != h.query.Rounds || q.WindowFirst != h.query.WindowFirst || q.WindowLast != h.query.WindowLast || q.After != h.after {
+	} else if h.snapshot == nil || work != h.work || method != h.method || q.SessionID != h.query.SessionID || q.ThreadID != h.query.ThreadID || q.Generation != h.query.Generation || q.Rounds != h.query.Rounds || q.WindowFirst != h.query.WindowFirst || q.WindowLast != h.query.WindowLast || q.TailFirst != h.query.TailFirst || q.After != h.after || q.TailFirst && q.Before != h.query.Before {
 		h.close()
 		return nil, errors.New("历史分页已失效，请重新加载")
 	}
@@ -90,7 +94,13 @@ func (h *connectionHistory) handle(s *Server, method string, body []byte) (any, 
 	}
 	h.query.WindowFirst, h.query.WindowLast = window.WindowFirst, window.WindowLast
 	h.after = window.Last
-	if h.after >= h.query.WindowLast || h.after == 0 {
+	if q.TailFirst {
+		h.after = 0
+		h.query.Before = window.First
+		if window.First <= window.WindowFirst {
+			h.close()
+		}
+	} else if h.after >= h.query.WindowLast || h.after == 0 {
 		h.close()
 	}
 	return out, nil

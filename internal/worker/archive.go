@@ -95,21 +95,21 @@ func (s *Server) deleteArchive(method string, in protocol.ArchiveDeleteInput) (d
 		if in.SessionID == "" || in.WorkspaceID != "" {
 			return zero, errors.New("无效的会话删除请求")
 		}
-		d, err := s.store.Session(in.SessionID, 0, 1)
+		d, err := s.store.SessionRecord(in.SessionID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return s.archiveDeletionReceipt(in)
 		}
 		if err != nil {
 			return zero, err
 		}
-		w, err := s.store.Workspace(d.Session.WorkspaceID)
+		w, err := s.store.Workspace(d.WorkspaceID)
 		if err != nil {
 			return zero, err
 		}
-		if !in.Force && d.Session.Revision != in.Revision || !d.Session.Archived && !w.Archived {
+		if !in.Force && d.Revision != in.Revision || !d.Archived && !w.Archived {
 			return zero, errors.New("会话已改变或未归档，请重新核对")
 		}
-		sessions = []domain.Session{d.Session}
+		sessions = []domain.Session{d}
 	}
 	// Deletion is accepted before physical cleanup. The durable tombstone owns
 	// every retry; paused input and a failed shutdown cannot veto this intent.

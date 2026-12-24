@@ -31,13 +31,13 @@ func (s *Server) receiveHarnessMessage(ctx context.Context, harnessID, session, 
 	if runtime == nil || !runtime.ExecutionReady() {
 		return errors.New("callback runtime is unavailable")
 	}
-	d, err := s.store.Session(session, 0, 1)
+	d, err := s.store.SessionRecord(session)
 	if err != nil {
 		return err
 	}
-	if d.Session.HarnessID != harnessID || input.SourceRef == "" || d.Session.ThreadID != input.SourceRef {
+	if d.HarnessID != harnessID || input.SourceRef == "" || d.ThreadID != input.SourceRef {
 		return fmt.Errorf("callback history is no longer current: %w", harness.ErrCallbackRetired)
 	}
-	_, err = s.enqueueLocked(domain.Submission{Origin: domain.InputAgent, OperationID: input.OperationID, SessionID: session, WorkspaceID: d.Session.WorkspaceID, HarnessID: harnessID, Text: input.Text, Config: d.Session.Config})
+	_, err = s.enqueueLocked(domain.Submission{Origin: domain.InputAgent, OperationID: input.OperationID, SessionID: session, WorkspaceID: d.WorkspaceID, HarnessID: harnessID, Text: input.Text, Config: d.Config})
 	return err
 }

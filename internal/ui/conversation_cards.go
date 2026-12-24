@@ -487,7 +487,7 @@ func (v *View) autoApprovalReviewCard(t *n.Theme, item domain.Item) {
 			btn.OnClick(func() {
 				next := !collapsedSig.Peek()
 				collapsedSig.Set(next)
-				v.Model.Collapsed[key] = next
+				v.Model.SetCollapsed(key, next)
 			})
 			body := n.Column().Key("rationale-body").Style(style.Width(style.Fill), style.Overflow(style.Clip))
 			v.transcriptContentHeight(body, func() bool { return !collapsedSig.Get() }, !collapsedSig.Peek(), 180*time.Millisecond, func() {

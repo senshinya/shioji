@@ -259,3 +259,34 @@ func pauseArchiveQueue(tx *sql.Tx, id string) error {
 	}
 	return nil
 }
+
+// SessionExecution reads the admission guards together under the writer lock.
+// It never materializes transcript bodies, plans, or resolved requests.
+func (s *Store) SessionExecution(id string) (d domain.SessionDetail, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d.Session, err = load[domain.Session](s.db.QueryRow("SELECT body FROM sessions WHERE id=?", id))
+	if err != nil {
+		return
+	}
+	d.Requests, err = rowsOf[domain.PendingRequest](s.db, "SELECT body FROM requests WHERE session_id=? AND json_extract(body,'$.state') IN ('pending','submitting') ORDER BY rowid", id)
+	if err != nil {
+		return
+	}
+	d.Turns, err = rowsOf[domain.Turn](s.db, "SELECT body FROM turns WHERE session_id=? AND json_extract(body,'$.status') IN ('starting','running') ORDER BY rowid", id)
+	return
+}
+
+// SessionResume pairs the authoritative session with the same bounded roster
+// used to restore work after the harness reconnects.
+func (s *Store) SessionResume(id string) (d domain.SessionDetail, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d.Session, err = load[domain.Session](s.db.QueryRow("SELECT body FROM sessions WHERE id=?", id))
+	if err != nil {
+		return
+	}
+	d.Works, err = rowsOf[domain.WorkActivity](s.db, workRosterSQL, id)
+	d.Works, d.WorksTruncated = domain.LimitWorkRoster(d.Works)
+	return
+}

@@ -439,11 +439,11 @@ func (s *Server) removedWorktreeStatus(q protocol.GitQuery) (domain.GitStatus, b
 	if q.SessionID == "" {
 		return domain.GitStatus{}, false, nil
 	}
-	d, err := s.store.Session(q.SessionID, 0, 1)
+	d, err := s.store.SessionRecord(q.SessionID)
 	if err != nil {
 		return domain.GitStatus{}, false, err
 	}
-	if d.Session.WorkspaceID != q.WorkspaceID {
+	if d.WorkspaceID != q.WorkspaceID {
 		return domain.GitStatus{}, false, errors.New("session is not in this workspace")
 	}
 	records, err := s.store.OwnedWorktrees()
@@ -451,7 +451,7 @@ func (s *Server) removedWorktreeStatus(q protocol.GitQuery) (domain.GitStatus, b
 		return domain.GitStatus{}, false, err
 	}
 	for _, w := range records {
-		if worktreeUsesPaths(w, []string{d.Session.Context.CWD}) {
+		if worktreeUsesPaths(w, []string{d.Context.CWD}) {
 			if _, e := os.Lstat(w.Path); !os.IsNotExist(e) {
 				continue
 			}
@@ -459,11 +459,11 @@ func (s *Server) removedWorktreeStatus(q protocol.GitQuery) (domain.GitStatus, b
 			if e != nil {
 				return domain.GitStatus{}, true, e
 			}
-			current, readErr := s.store.Session(q.SessionID, 0, 1)
+			current, readErr := s.store.SessionRecord(q.SessionID)
 			if readErr != nil {
 				return domain.GitStatus{}, true, readErr
 			}
-			if current.Session.ThreadID != d.Session.ThreadID || current.Session.Context.CWD != d.Session.Context.CWD {
+			if current.ThreadID != d.ThreadID || current.Context.CWD != d.Context.CWD {
 				return domain.GitStatus{}, true, errors.New("会话执行目录已改变")
 			}
 			if _, err := os.Lstat(w.Path); !os.IsNotExist(err) {

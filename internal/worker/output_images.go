@@ -21,11 +21,11 @@ func (s *Server) importOutputResource(harnessID, sessionID string, source harnes
 	if (source.Kind != "image" && source.Kind != "file" && source.Kind != "audio") || source.SessionID == "" || source.ItemID == "" || source.Index < 0 || source.Index >= 8 || sessionID != "" && source.SessionID != sessionID {
 		return none, errors.New("资源不属于当前会话")
 	}
-	detail, err := s.store.Session(source.SessionID, 0, 1)
+	detail, err := s.store.SessionRecord(source.SessionID)
 	if err != nil {
 		return none, err
 	}
-	session := detail.Session
+	session := detail
 	if session.HarnessID != harnessID {
 		return none, errors.New("资源不属于当前 Agent")
 	}

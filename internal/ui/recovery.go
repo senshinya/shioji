@@ -372,7 +372,7 @@ func (v *View) continueSession(origin n.Rect) {
 	var prepare func() error
 	if v.Saver != nil {
 		state, _ := v.persistenceModel().EncodeState()
-		v.Saver.Queue(state)
+		v.Saver.QueueEncoded(state)
 		v.lastQueued = state
 		prepare = v.Saver.FlushLatest
 	}

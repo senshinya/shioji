@@ -278,11 +278,11 @@ func (s *Server) historyPreflight(in domain.HistoryChange) error {
 	if err := s.updateAdmission(); err != nil {
 		return err
 	}
-	d, err := s.store.Session(in.SessionID, 0, 1)
+	d, err := s.store.SessionRecord(in.SessionID)
 	if err != nil {
 		return err
 	}
-	if d.Session.Revision != in.Revision {
+	if d.Revision != in.Revision {
 		return errors.New("会话已改变，请重新载入后再试")
 	}
 	runtime, runtimeErr := s.inputRuntime(domain.Submission{SessionID: in.SessionID})
@@ -296,7 +296,7 @@ func (s *Server) historyPreflight(in domain.HistoryChange) error {
 	if !in.Restart && !caps.Fork {
 		return harness.Unsupported("fork")
 	}
-	paths := append([]string{d.Session.Context.CWD}, d.Session.Context.AdditionalDirectories...)
+	paths := append([]string{d.Context.CWD}, d.Context.AdditionalDirectories...)
 	if err := s.restoreOwnedWorktrees(paths); err != nil {
 		return err
 	}
@@ -307,7 +307,7 @@ func (s *Server) historyPreflight(in domain.HistoryChange) error {
 	if strings.Join(paths, "\x00") != strings.Join(valid, "\x00") {
 		return errors.New("执行目录身份已改变")
 	}
-	if _, err = s.prepareGitLocked(domain.Submission{SessionID: d.Session.ID, WorkspaceID: d.Session.WorkspaceID, Config: d.Session.Config}, d.Session.Context); err != nil {
+	if _, err = s.prepareGitLocked(domain.Submission{SessionID: d.ID, WorkspaceID: d.WorkspaceID, Config: d.Config}, d.Context); err != nil {
 		return err
 	}
 	if err := s.updateAdmission(); err != nil {
@@ -317,7 +317,7 @@ func (s *Server) historyPreflight(in domain.HistoryChange) error {
 		return errSessionTransitionRetired
 	}
 	if in.Restart {
-		target, release, e := s.borrowCatalog(d.Session.HarnessID)
+		target, release, e := s.borrowCatalog(d.HarnessID)
 		if e != nil {
 			return e
 		}

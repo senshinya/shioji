@@ -31,6 +31,8 @@ type InspectorLayout struct {
 type Model struct {
 	presentationReports        []presentationReport
 	stateEncoding              *clientStateEncoding
+	layout                     *layoutState
+	layoutLoaded               bool
 	RemotePathUploads          map[string]bool
 	ArchivePolicyChanges       map[string]ArchivePolicyChange
 	OrchestrationPolicy        *domain.OrchestrationPolicy
@@ -962,6 +964,7 @@ type savedState struct {
 	Answers                    map[string]string                          `json:"answers"`
 	Pager                      map[string]int                             `json:"pager"`
 	Collapsed                  map[string]bool                            `json:"collapsed,omitempty"`
+	LayoutSeparate             bool                                       `json:"layoutSeparate,omitempty"`
 	Pending                    map[string]domain.Submission               `json:"pending"`
 	IndependentInputs          map[string]bool                            `json:"independentInputs,omitempty"`
 	GitDrafts                  map[string]domain.GitChoice                `json:"gitDrafts,omitempty"`
@@ -1126,9 +1129,7 @@ func (m *Model) Load(path string) error {
 	if saved.Pager != nil {
 		m.Pager = saved.Pager
 	}
-	if saved.Collapsed != nil {
-		m.Collapsed = saved.Collapsed
-	}
+	m.loadLayout(path, saved)
 	if saved.IndependentInputs != nil {
 		m.independentInputs = saved.IndependentInputs
 	}

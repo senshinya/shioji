@@ -19,10 +19,11 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/richtext"
 	"shioji/internal/app"
-	"shioji/internal/conversationui/interactive"
 	"shioji/internal/attachments"
 	"shioji/internal/conversationui"
+	"shioji/internal/conversationui/interactive"
 	"shioji/internal/domain"
+	"shioji/internal/perf"
 	"shioji/internal/protocol"
 	"shioji/internal/transport"
 )
@@ -380,7 +381,7 @@ func (v *View) queueState() {
 	}
 	sameData := len(data) == len(v.lastQueued) && (len(data) == 0 || &data[0] == &v.lastQueued[0])
 	if !sameData && !bytes.Equal(data, v.lastQueued) {
-		v.Saver.Queue(data)
+		v.Saver.QueueEncoded(data)
 		v.lastQueued = data
 	}
 }
@@ -1838,9 +1839,8 @@ func (v *View) composer(t *n.Theme, home bool) (goalShown bool) {
 			}),
 		)
 
-		if !home {
-			v.loadingComposerFrame(heightFrame)
-		}
+		// Only the skeleton and content fade. Keep the editor surface visible
+		// across a session switch, including the first pending frame.
 		heightFrame.Children(func() {
 			var input composerInput
 			composer := n.Column().Key("composer:"+stackKey).Style(
@@ -2931,6 +2931,9 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 
 		firstProjection := true
 		computeSnap := func() transcriptSnapshot {
+			if perf.Enabled {
+				defer perf.Since("ui.transcript", time.Now(), nil)
+			}
 			sid := curSID()
 			v.transcriptRev(sid).Get()
 			sig.appearanceSig.Get()
@@ -2952,6 +2955,20 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			detail.Items = v.projectQueuedSends(detail.Items)
 			v.prefetchSessionArtideckMeta(sid, detail.Items)
 
+			read := m.HistoryReads[sid]
+			if state.preview != nil && state.preview != read {
+				// The prefix replaces any temporary leading space in one layout.
+				// Preserve a detached reader and suppress live-arrival animations.
+				state.preview = nil
+				state.previewInset = 0
+				v.historyBaseline = true
+				if state.el != nil {
+					state.el.ResetFollowBaseline()
+				}
+			}
+			if read != nil && read.Preview {
+				state.preview = read
+			}
 			reopening := m.FoldToolHistory[sid]
 			// Projection consumes the opening flag before layout. A second sync
 			// in this frame must not animate the difference from cached history.
@@ -3213,7 +3230,7 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 				historyEndRow := snap.historyEndRow
 
 			if row == 0 {
-				height := float32(transcriptStartInset)
+				height := float32(transcriptStartInset) + state.previewInset
 				if v.hasHistoryPageControl() {
 					height = 48 + 20 + 8
 				}
@@ -3744,7 +3761,9 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			}
 		})
 
-		// Conversation outline rail (only rebuilds when outline entries or load block actually change)
+		// Own the rail motion in the pane so a new page or outline index
+		// can rebuild its ticks without discarding the displayed height.
+		railHeight := n.NewAnimated(outlineMinHeight, n.Animation{Duration: 260 * time.Millisecond, Ease: n.EaseInOut})
 		n.DynamicOn(func() uint64 {
 			snap := snapMemo.Get()
 			if v.loadingBlocksComposer() {
@@ -3780,10 +3799,11 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			return sum
 		}, func(key uint64) {
 			if key == 0 {
+				railHeight.Jump(outlineMinHeight)
 				return
 			}
 			snap := n.Untrack(snapMemo.Get)
-			v.conversationOutline(n.Untrack(c.Theme), state, snap.rows, snap.projection)
+			v.conversationOutline(railHeight, state, snap.rows, snap.projection)
 		})
 	})
 
@@ -3965,7 +3985,7 @@ func (v *View) itemWithTitle(t *n.Theme, item domain.Item, titleInfo *conversati
 			key := v.commandOutputKey(item.ID, "")
 			display := conversationui.CommandOutputTextFor(item, titleInfo)
 			hasBody := commandHasBodyText(item, display)
-			openSig := v.disclosureOpenSig(key, hasBody && !v.Model.Collapsed[key])
+			openSig := v.disclosureOpenSig(key, hasBody && v.commandOpen(key))
 			heading := v.activityHeadingReactive(t, item, openSig, hasBody, titleInfo)
 			listRow := v.currentTranscriptRow
 			heading.OnClick(func() {
@@ -3975,8 +3995,8 @@ func (v *View) itemWithTitle(t *n.Theme, item domain.Item, titleInfo *conversati
 				if list := v.lists[v.Model.SessionID]; len(item.Parts)+len(item.Files) > 0 && list != nil && list.el != nil {
 					list.el.KeepDisclosure(key, listRow.Index(), heading.Bounds().Y-list.el.Bounds().Y, !openSig.Peek(), 180*time.Millisecond)
 				}
-				v.Model.Collapsed[key] = !v.Model.Collapsed[key]
-				v.setDisclosureOpen(key, hasBody && !v.Model.Collapsed[key])
+				v.Model.SetCollapsed(key, v.commandOpen(key))
+				v.setDisclosureOpen(key, hasBody && v.commandOpen(key))
 				v.bump(v.transcriptRev(v.Model.SessionID))
 			})
 			v.commandOutputWithText(t, item, heading, display, hasBody)
@@ -4819,7 +4839,7 @@ func (v *View) submitNewTurn(in domain.Submission, source n.Rect) {
 	var prepare func() error
 	if v.Saver != nil {
 		state, _ := v.persistenceModel().EncodeState()
-		v.Saver.Queue(state)
+		v.Saver.QueueEncoded(state)
 		v.lastQueued = state
 		prepare = v.Saver.FlushLatest
 	}
@@ -4859,7 +4879,7 @@ func (v *View) nextAttention() bool {
 	if s, ok := v.attentionSession(); ok {
 		v.navigateSession(s.ID, s.WorkspaceID)
 		v.revealNavigationSession(s)
-		v.Model.Collapsed[s.ID] = false
+		v.Model.SetCollapsed(s.ID, false)
 		v.devices = false
 		v.Sync()
 		return true

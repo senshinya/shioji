@@ -34,14 +34,14 @@ func (s *Server) sendWork(in domain.WorkInput) (domain.WorkInputOperation, error
 	if err = s.sessionMaintenanceAdmission(in.SessionID); err != nil {
 		return none, err
 	}
-	d, err := s.store.Session(in.SessionID, 0, 1)
+	d, err := s.store.SessionRecord(in.SessionID)
 	if err != nil {
 		return none, workNotSent(err)
 	}
 	releasePreparation := s.reservePreparation(in.SessionID)
 	defer releasePreparation()
 	if in.Mode == "continue" {
-		paths := append([]string{d.Session.Context.CWD}, d.Session.Context.AdditionalDirectories...)
+		paths := append([]string{d.Context.CWD}, d.Context.AdditionalDirectories...)
 		if err := s.restoreOwnedWorktrees(paths); err != nil {
 			return none, workNotSent(err)
 		}
@@ -52,10 +52,10 @@ func (s *Server) sendWork(in domain.WorkInput) (domain.WorkInputOperation, error
 		if !slices.Equal(validated, paths) {
 			return none, workNotSent(errors.New("execution directory identity changed"))
 		}
-		if _, err = s.prepareGitLocked(domain.Submission{SessionID: in.SessionID, WorkspaceID: d.Session.WorkspaceID}, d.Session.Context); err != nil {
+		if _, err = s.prepareGitLocked(domain.Submission{SessionID: in.SessionID, WorkspaceID: d.WorkspaceID}, d.Context); err != nil {
 			return none, workNotSent(err)
 		}
-		d, err = s.store.Session(in.SessionID, 0, 1)
+		d, err = s.store.SessionRecord(in.SessionID)
 		if err != nil {
 			return none, workNotSent(err)
 		}
@@ -65,7 +65,7 @@ func (s *Server) sendWork(in domain.WorkInput) (domain.WorkInputOperation, error
 		return none, workNotSent(err)
 	}
 	w := work.Work
-	if w.Kind != "agent" || w.OriginRef == "" || w.OriginRef != d.Session.ThreadID || d.Session.Archived || d.Session.ContextChanged || d.Session.ExecutionGuard != "" {
+	if w.Kind != "agent" || w.OriginRef == "" || w.OriginRef != d.ThreadID || d.Archived || d.ContextChanged || d.ExecutionGuard != "" {
 		return none, workNotSent(errors.New("子 Agent 的执行上下文已改变"))
 	}
 	if in.Mode == "steer" {
@@ -76,7 +76,7 @@ func (s *Server) sendWork(in domain.WorkInput) (domain.WorkInputOperation, error
 		return none, workNotSent(harness.Unsupported("independent-work-continue"))
 	}
 	r := s.currentRuntime(in.SessionID)
-	if r == nil || r.Stopped() || !r.Observes(d.Session) {
+	if r == nil || r.Stopped() || !r.Observes(d) {
 		return none, workNotSent(errors.New("没有可确认的子 Agent 运行实例"))
 	}
 	messenger, ok := r.(harness.WorkMessenger)
@@ -104,8 +104,8 @@ func (s *Server) sendWork(in domain.WorkInput) (domain.WorkInputOperation, error
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
-	_, err = s.runtimeCallOutsideDispatch(ctx, in.SessionID, r, func() (bool, error) { return false, messenger.SendWork(ctx, d.Session, in) })
-	if !s.capturedRuntimeCurrent(in.SessionID, r, d.Session.ThreadID) {
+	_, err = s.runtimeCallOutsideDispatch(ctx, in.SessionID, r, func() (bool, error) { return false, messenger.SendWork(ctx, d, in) })
+	if !s.capturedRuntimeCurrent(in.SessionID, r, d.ThreadID) {
 		return s.uncertainWorkInput(in.OperationID)
 	}
 	outcome := domain.DeliveryOutcome(err != nil, harness.IsUncertain(err))
@@ -139,12 +139,12 @@ func (s *Server) queryWorkInput(in domain.WorkInput) (domain.WorkInputOperation,
 	if op.State != "indeterminate" {
 		return op, nil
 	}
-	d, err := s.store.Session(in.SessionID, 0, 1)
+	d, err := s.store.SessionRecord(in.SessionID)
 	if err != nil {
 		return op, err
 	}
 	r := s.currentRuntime(in.SessionID)
-	if r == nil || r.Stopped() || !r.Observes(d.Session) {
+	if r == nil || r.Stopped() || !r.Observes(d) {
 		return op, nil
 	}
 	messenger, ok := r.(harness.WorkMessenger)
@@ -153,8 +153,8 @@ func (s *Server) queryWorkInput(in domain.WorkInput) (domain.WorkInputOperation,
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
-	found, err := s.runtimeCallOutsideDispatch(ctx, in.SessionID, r, func() (bool, error) { return messenger.WorkInputReceived(ctx, d.Session, in) })
-	if !s.capturedRuntimeCurrent(in.SessionID, r, d.Session.ThreadID) {
+	found, err := s.runtimeCallOutsideDispatch(ctx, in.SessionID, r, func() (bool, error) { return messenger.WorkInputReceived(ctx, d, in) })
+	if !s.capturedRuntimeCurrent(in.SessionID, r, d.ThreadID) {
 		return s.uncertainWorkInput(in.OperationID)
 	}
 	if err != nil {

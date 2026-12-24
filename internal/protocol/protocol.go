@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"shioji/internal/perf"
 	"sync"
 	"time"
 
@@ -542,7 +543,9 @@ func Dial(ctx context.Context, dial func(context.Context) (net.Conn, error), tar
 	if err != nil {
 		return nil, err
 	}
+	started := time.Now()
 	client, err := Connect(ctx, conn, target)
+	perf.Since("worker.handshake", started, err)
 	if err == nil {
 		return client, nil
 	}
@@ -632,6 +635,11 @@ func (c *Client) Call(ctx context.Context, method string, in, out any) error {
 	id := domain.NewID()
 	if err = c.codec.Write(Frame{Type: "command", ID: id, Method: method, DeviceID: c.DeviceID, Epoch: c.Epoch, Body: b}); err != nil {
 		return err
+	}
+	if perf.Enabled && method == "session.history" {
+		started := time.Now()
+		_, peekErr := c.codec.br.Peek(1)
+		perf.Since("history.first_byte", started, peekErr)
 	}
 	var f Frame
 	if err = c.codec.Read(&f); err != nil {

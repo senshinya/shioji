@@ -68,6 +68,10 @@ func run() error {
 	model := app.NewModel()
 	if err = model.Load(*state); err != nil {
 		model.Error = "无法读取草稿：" + err.Error()
+	} else if err = model.SeparateLayout(*state); err != nil {
+		model.Error = "折叠状态将随草稿保存：" + err.Error()
+	} else {
+		defer model.CloseLayout()
 	}
 	controller := app.NewDeviceController(*dir, model.LocalDeviceID, model.Connections, *workerBin, model.RestoredSubmissionQueries())
 	controller.SetWorkerAutoUpdate(!*noStart)

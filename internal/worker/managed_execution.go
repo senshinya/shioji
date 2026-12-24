@@ -43,7 +43,7 @@ func (s *Server) reapExecutions() {
 }
 
 func (s *Server) guardManagedExecution(id string) error {
-	d, err := s.store.Session(id, 0, 1)
+	d, err := s.store.SessionRecord(id)
 	if err != nil {
 		return err
 	}
@@ -51,7 +51,7 @@ func (s *Server) guardManagedExecution(id string) error {
 	if err != nil || scope == nil {
 		return err
 	}
-	if !d.Session.Status.BlocksCheckout() && !scope.Admitting() {
+	if !d.Status.BlocksCheckout() && !scope.Admitting() {
 		return nil
 	}
 	return s.store.GuardExecution(id, scope.Generation)

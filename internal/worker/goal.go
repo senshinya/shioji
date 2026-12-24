@@ -269,11 +269,11 @@ func (s *Server) dispatchManagedGoals() {
 			s.dispatchMu.Unlock()
 			continue
 		}
-		d, err := s.store.Session(id, 0, 1)
-		if err == nil && d.Session.Goal.Managed() && d.Session.Goal.Active() && d.Session.Goal.ContinueFrom != "" {
-			goal := d.Session.Goal
-			in := domain.Submission{Origin: domain.InputAutomation, OperationID: goal.ContinuationID(), SessionID: id, WorkspaceID: d.Session.WorkspaceID,
-				Config: d.Session.Config, Text: "继续目标"}
+		d, err := s.store.SessionRecord(id)
+		if err == nil && d.Goal.Managed() && d.Goal.Active() && d.Goal.ContinueFrom != "" {
+			goal := d.Goal
+			in := domain.Submission{Origin: domain.InputAutomation, OperationID: goal.ContinuationID(), SessionID: id, WorkspaceID: d.WorkspaceID,
+				Config: d.Config, Text: "继续目标"}
 			if _, err := s.prepareSubmissionLocked(in, 0, false, nil, goal, nil); err != nil &&
 				!errors.Is(err, errCatalogRefreshing) && !errors.Is(err, errSessionTransitionRetired) && s.updateAdmission() == nil {
 				_ = s.store.BlockManagedGoalContinuation(id, goal)

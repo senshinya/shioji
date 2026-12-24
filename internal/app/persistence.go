@@ -12,6 +12,17 @@ import (
 func (m *Model) EncodeState() ([]byte, error) {
 	completed := !m.FirstRun
 	state := savedState{RemotePathUploads: m.RemotePathUploads, WorkerRecoveryIDs: m.WorkerRecoveryIDs, WorkerMaintenanceIDs: m.WorkerMaintenanceIDs, ArchivePolicyChanges: m.ArchivePolicyChanges, Navigation: m.Navigation, QuotaPanel: m.QuotaPanel.Normalized(), ServicePreparations: m.ServicePreparations, ServicePreparationDeviceID: m.ServicePreparationDeviceID, WorkerMigrations: m.WorkerMigrations, SignInIDs: m.SignInIDs, SetupCompleted: &completed, ModelMenus: m.ModelMenus, LocalDeviceName: m.LocalDeviceName, LocalDeviceIcon: m.LocalDeviceIcon, DraftSkills: m.DraftSkills, HomeConfigContext: m.homeConfigContext, HomeHarnesses: m.HomeHarnesses, HarnessConfigs: m.HarnessConfigs, RecentHarnessConfigs: m.RecentHarnessConfigs, HistoryActions: m.HistoryActions, HistoryEdits: m.HistoryEdits, Preferences: m.Preferences, SecondaryWorkspaceID: m.SecondaryWorkspaceID, SecondarySessionID: m.SecondarySessionID, FocusSecondary: m.FocusSecondary, Attachments: m.Attachments, DeviceCache: m.cachedDevices(), Connections: normalizedConnections(m.Connections), ActiveConnection: m.ActiveConnection, PendingDevices: m.PendingDevices, PendingGenerations: m.pendingGenerations, QueueExpanded: m.QueueExpanded, QueueEdits: m.QueueEdits, WorkspaceID: m.WorkspaceID, Drafts: m.Drafts, Configs: m.Configs, SessionConfigDrafts: m.sessionConfigDrafts, Answers: m.Answers, Pager: m.Pager, Collapsed: m.Collapsed, Pending: m.Pending, IndependentInputs: m.independentInputs, DeviceID: m.localIdentity(), GitDrafts: m.GitDrafts, GitRepositories: m.GitRepositories, Inspectors: m.Inspectors, InspectorLayout: m.InspectorLayout, InspectorSplitHeight: m.InspectorSplitHeight, InspectorWidth: m.InspectorWidth, InspectorRailHidden: m.InspectorRailHidden, SidebarCollapsed: m.SidebarCollapsed, SidebarWidth: m.SidebarWidth, MutedSessions: m.MutedSessions}
+	if m.layout != nil {
+		m.queueLayout()
+		// A failed sidecar must not silently drop a choice. The next core
+		// save carries the current map until a layout write succeeds again.
+		if _, err := m.layout.writer.Result(); err != nil {
+			return m.encodeState(state)
+		}
+		state.Collapsed = nil
+		state.LayoutSeparate = true
+		return json.Marshal(state)
+	}
 	return m.encodeState(state)
 }
 

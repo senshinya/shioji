@@ -128,7 +128,7 @@ func (v *View) sendAsyncQuestionReply(c *n.Context, session domain.Session, item
 	var prepare func() error
 	if v.Saver != nil {
 		state, _ := v.persistenceModel().EncodeState()
-		v.Saver.Queue(state)
+		v.Saver.QueueEncoded(state)
 		prepare = v.Saver.FlushLatest
 	}
 	if !v.do(app.Job{Prepare: prepare, Method: "question.reply", Input: reply, Apply: func(m *app.Model, data json.RawMessage, err error) {

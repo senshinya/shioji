@@ -14,10 +14,11 @@ import (
 
 type runtimeEventGate struct {
 	atomic.Bool
-	activity atomic.Uint64
-	mu       sync.RWMutex
-	done     chan struct{}
-	doneOnce sync.Once
+	activity    atomic.Uint64
+	firstOutput atomic.Pointer[time.Time]
+	mu          sync.RWMutex
+	done        chan struct{}
+	doneOnce    sync.Once
 }
 
 func (g *runtimeEventGate) deactivate() {

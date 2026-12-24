@@ -478,7 +478,7 @@ func (v *View) pending(t *n.Theme, detail domain.SessionDetail) {
 				list := v.lists[sid]
 				composing := v.composerHadFocus && (strings.TrimSpace(m.Drafts[m.DraftKey()]) != "" || len(m.Attachments[m.DraftKey()]) > 0)
 				if composing || list != nil && !list.FollowingEnd() {
-					m.Collapsed[sid] = true
+					m.SetCollapsed(sid, true)
 				}
 			}
 			if active {
@@ -690,7 +690,7 @@ func (v *View) pending(t *n.Theme, detail domain.SessionDetail) {
 							Label(func() string { _, _, r := headerTitleOf(); return r.Title }).
 							Description(func() string { t1, sum, _ := headerTitleOf(); return t1 + " " + sum }).
 							OnClick(func() {
-								v.Model.Collapsed[sid] = !v.Model.Collapsed[sid]
+								v.Model.SetCollapsed(sid, !v.Model.Collapsed[sid])
 								v.bump(sig.requestsRev)
 							})
 						title.Children(func() {
@@ -765,7 +765,7 @@ func (v *View) pending(t *n.Theme, detail domain.SessionDetail) {
 							}).OnClick(func() {
 								if idx := firstUnread(); idx >= 0 {
 									v.Model.Pager[sid] = idx
-									v.Model.Collapsed[sid] = false
+									v.Model.SetCollapsed(sid, false)
 									v.bump(sig.requestsRev)
 								}
 							})

@@ -287,9 +287,9 @@ func (v *View) requestSource(t *n.Theme, item domain.Item, child bool, stream *r
 			} else if showDetails {
 				next := !expandedSig.Peek()
 				if next {
-					v.Model.Collapsed[detailKey] = true
+					v.Model.SetCollapsed(detailKey, true)
 				} else {
-					delete(v.Model.Collapsed, detailKey)
+					v.Model.ForgetCollapsed(detailKey)
 				}
 				expandedSig.Set(next)
 				v.bump(sig.requestsRev)

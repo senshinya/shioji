@@ -1040,7 +1040,7 @@ func (v *View) openSourceRequest(item domain.Item) {
 		if item.ID == "request:"+r.ID {
 			if r.State.AwaitingResolution() {
 				v.Model.Pager[v.Model.SessionID] = page
-				v.Model.Collapsed[v.Model.SessionID] = false
+				v.Model.SetCollapsed(v.Model.SessionID, false)
 				v.bump(v.signals().requestsRev)
 			}
 			return
@@ -1137,9 +1137,9 @@ func (v *View) answeredQuestion(t *n.Theme, item domain.Item, child bool, progre
 		button.OnClick(func() {
 			next := !expandedSig.Peek()
 			if next {
-				v.Model.Collapsed[key] = true
+				v.Model.SetCollapsed(key, true)
 			} else {
-				delete(v.Model.Collapsed, key)
+				v.Model.ForgetCollapsed(key)
 			}
 			expandedSig.Set(next)
 		})

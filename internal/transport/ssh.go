@@ -291,6 +291,9 @@ func (w *boundedWriter) Write(p []byte) (int, error) {
 // private proxy, even when present in a user's OpenSSH configuration.
 func (s SSH) proxyArguments() ([]string, error) {
 	if s.TailnetPeer == "" {
+		if s.ProxySocket != "" {
+			return nil, errors.New("Tailnet 私有桥缺少设备节点标识，请重新连接网络")
+		}
 		return nil, nil
 	}
 	if !strings.HasPrefix(s.ProxySocket, "/") || strings.ContainsAny(s.ProxySocket, "\x00\r\n%") {

@@ -603,7 +603,7 @@ func (v *View) delegationReportDisclosure(t *n.Theme, item domain.Item, wakesPar
 			}
 			next := !collapsedSig.Peek()
 			collapsedSig.Set(next)
-			v.Model.Collapsed[key] = next
+			v.Model.SetCollapsed(key, next)
 		})
 
 		bodyFrame := n.Column().Key("body").Style(style.Width(style.Fill), style.Overflow(style.Clip))

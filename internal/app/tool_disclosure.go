@@ -64,6 +64,6 @@ func (m *Model) SetToolDisclosure(key string, state ToolDisclosure) {
 		m.Collapsed[proseKey] = sawProse
 	}
 	if changed {
-		m.CollapsedVersion++
+		m.changedLayout()
 	}
 }

@@ -704,8 +704,8 @@ func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string
 				oldDiscKey := "delegation-report:" + v.Model.SessionID + "/" + prevID
 				newDiscKey := "delegation-report:" + v.Model.SessionID + "/" + item.ID
 				if collapsed, ok := v.Model.Collapsed[oldDiscKey]; ok {
-					v.Model.Collapsed[newDiscKey] = collapsed
-					delete(v.Model.Collapsed, oldDiscKey)
+					v.Model.SetCollapsed(newDiscKey, collapsed)
+					v.Model.ForgetCollapsed(oldDiscKey)
 				}
 			}
 			liveStandaloneCompaction := domain.ContextCompaction(item) && !item.Final && item.WorkID == "" &&

@@ -83,6 +83,10 @@ func Open(path string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), state TEXT NOT NULL, digest TEXT NOT NULL, error TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS items (session_id TEXT NOT NULL REFERENCES sessions(id), id TEXT NOT NULL, position INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY(session_id,id));
  CREATE INDEX IF NOT EXISTS items_order ON items(session_id,position);
+ CREATE INDEX IF NOT EXISTS items_completed_compactions ON items(session_id)
+ WHERE json_extract(body,'$.kind')='activity' AND json_extract(body,'$.presentation')='compaction' AND json_extract(body,'$.status')='completed';
+ CREATE INDEX IF NOT EXISTS items_history_find ON items(session_id,position)
+ WHERE json_extract(body,'$.kind') IN ('user','assistant');
  CREATE INDEX IF NOT EXISTS items_history_round_starts ON items(session_id,position) WHERE ` + historyRoundMarkerSQL + `;
  CREATE INDEX IF NOT EXISTS items_recorded_input_date ON items(session_id,` + sessionInputEpoch + ` DESC,position DESC) WHERE ` + recordedSessionInput + `;
  CREATE TABLE IF NOT EXISTS requests (session_id TEXT NOT NULL REFERENCES sessions(id), id TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY(session_id,id));
@@ -1469,6 +1473,15 @@ func (s *Store) sessionLocked(id string, after int64, limit int, window *domain.
 		window = &q
 		queryItems = "SELECT body FROM items WHERE " + historyVisibleSQL + " AND position>=? AND position<=? AND position>? ORDER BY position"
 		itemArgs = []any{id, q.WindowFirst, q.WindowLast, q.After}
+		if q.TailFirst {
+			end := q.WindowLast
+			if continuation {
+				end = q.Before - 1
+			}
+			queryItems = "SELECT body FROM items WHERE " + historyVisibleSQL + " AND position>=? AND position<=? ORDER BY position DESC"
+			itemArgs = []any{id, q.WindowFirst, end}
+			backwards = true
+		}
 	} else if window != nil {
 		queryItems, itemArgs, backwards, err = s.historyItemsQueryLocked(*window, limit)
 		if err != nil {
@@ -1476,7 +1489,11 @@ func (s *Store) sessionLocked(id string, after int64, limit int, window *domain.
 		}
 	}
 	if rounds {
-		out.Items, err = s.historyRoundChunkLocked(queryItems, itemArgs)
+		budget := 512 << 10
+		if window.TailFirst && !continuation {
+			budget = 128 << 10
+		}
+		out.Items, err = s.historyRoundChunkLocked(queryItems, itemArgs, budget)
 	} else {
 		out.Items, err = rowsOf[domain.Item](s.historyQueries(), queryItems, itemArgs...)
 	}
@@ -1606,7 +1623,10 @@ func (s *Store) sessionLocked(id string, after int64, limit int, window *domain.
 		if len(out.Items) <= 1 {
 			return out, errors.New("session metadata exceeds history page budget")
 		}
-		if backwards {
+		if backwards && rounds {
+			// Reverse chunks must remain contiguous, including user messages.
+			out.Items = out.Items[1:]
+		} else if backwards {
 			at := 0
 			if contextID != "" {
 				at = 1

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"shioji/internal/perf"
 	"strings"
 	"time"
 
@@ -72,10 +73,7 @@ func coalesceEvents(events []domain.Event, head int64) []domain.Event {
 		}
 		limit = i + 1
 		kept[i] = true
-		if e.Type == "history.reset" {
-			clear(lastIdx)
-			continue
-		}
+
 		if key, ok := isCoalesceableItemUpsert(e); ok {
 			if prev, exists := lastIdx[key]; exists {
 				kept[prev] = false
@@ -88,7 +86,10 @@ func coalesceEvents(events []domain.Event, head int64) []domain.Event {
 				kept[prev] = false
 			}
 			lastIdx[key] = i
+			continue
 		}
+		// Preserve requests, resets, usage, terminal and other ordered boundaries.
+		clear(lastIdx)
 	}
 	out := make([]domain.Event, 0, limit)
 	for i := 0; i < limit; i++ {
@@ -151,6 +152,12 @@ func (s *Server) buildEventPage(after, afterQuota int64, generation string, allo
 		}
 		size += len(b)
 		page.Events = append(page.Events, e)
+	}
+	if perf.Enabled && len(raw) > 0 {
+		before, _ := json.Marshal(raw)
+		after, _ := json.Marshal(selected)
+		perf.Counts("stream.events", int64(len(raw)), int64(len(selected)))
+		perf.Counts("stream.bytes", int64(len(before)), int64(len(after)))
 	}
 	return page, nil
 }

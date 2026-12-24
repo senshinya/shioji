@@ -72,7 +72,9 @@ func mergeHistoryOutline(base []outlineEntry, rows []transcriptRow, index domain
 	return entries
 }
 
-func (v *View) conversationOutline(_ *n.Theme, state *transcriptList, rows []transcriptRow, proj *transcriptProjection) {
+const outlineMinHeight = 26 // one tick plus the two edge insets
+
+func (v *View) conversationOutline(railHeight *n.Animated, state *transcriptList, rows []transcriptRow, proj *transcriptProjection) {
 	c := n.Current()
 	if state == nil || state.el == nil {
 		return
@@ -103,7 +105,7 @@ func (v *View) conversationOutline(_ *n.Theme, state *transcriptList, rows []tra
 			dockH = 108
 		}
 		available := max(float32(0), sz.Height-top-dockH-16)
-		if available < 26 {
+		if available < outlineMinHeight {
 			return 0, 0, dockH, false
 		}
 		// Center in the window rather than the shorter area above the composer.
@@ -125,6 +127,19 @@ func (v *View) conversationOutline(_ *n.Theme, state *transcriptList, rows []tra
 	}, func() {
 		if v.outline == nil || v.outline.Session != v.Model.SessionID {
 			v.outline = &conversationOutline{Session: v.Model.SessionID, Hover: -1, Current: -1, KeyboardIndex: -1}
+		}
+		n.Effect(func() {
+			_ = v.signals().overlayRev.Get()
+			_, target, _, ok := calcGeometry(listSize.Get())
+			if ok && target != railHeight.Target() {
+				railHeight.Set(target)
+			}
+		})
+		railGeometry := func() (float32, float32) {
+			_ = v.signals().overlayRev.Get()
+			top, h, _, _ := calcGeometry(listSize.Get())
+			shown := min(h, railHeight.Get())
+			return top + (h-shown)/2, shown
 		}
 		outline := v.outline
 		// Force the newly mounted outline list to sync to the current reader position.
@@ -213,14 +228,12 @@ func (v *View) conversationOutline(_ *n.Theme, state *transcriptList, rows []tra
 				s.Position(s.Absolute),
 				s.Left(16),
 				s.Top(func() s.Length {
-					_ = v.signals().overlayRev.Get()
-					top, _, _, _ := calcGeometry(listSize.Get())
+					top, _ := railGeometry()
 					return s.Px(top)
 				}),
 				s.Width(36),
 				s.Height(func() s.Length {
-					_ = v.signals().overlayRev.Get()
-					_, h, _, _ := calcGeometry(listSize.Get())
+					_, h := railGeometry()
 					return s.Px(h)
 				}),
 			).
@@ -344,8 +357,7 @@ func (v *View) conversationOutline(_ *n.Theme, state *transcriptList, rows []tra
 		})
 
 		n.Effect(func() {
-			_ = v.signals().overlayRev.Get()
-			_, h, _, _ := calcGeometry(listSize.Get())
+			_, h := railGeometry()
 			cur := currentMemo.Get()
 			hovered := trackHovered.Get()
 			if cur < 0 || cur >= len(entries) {

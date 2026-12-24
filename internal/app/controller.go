@@ -23,6 +23,8 @@ import (
 
 type Update func(*Model)
 type Job struct {
+	historyResult   *domain.SessionDetail
+	historyPreview  func(domain.SessionDetail)
 	Context         context.Context
 	ConnectionID    string
 	ConnectionEpoch string

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"shioji/internal/perf"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1147,12 +1148,12 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		if !work.Work.Active() || !work.Work.CanStop {
 			return nil, harness.Unsupported("independent-work-stop")
 		}
-		detail, err := s.store.Session(q.SessionID, 0, 1)
+		detail, err := s.store.SessionRecord(q.SessionID)
 		if err != nil {
 			return nil, err
 		}
 		r := s.currentRuntime(q.SessionID)
-		if r == nil || r.Stopped() || !r.Observes(detail.Session) {
+		if r == nil || r.Stopped() || !r.Observes(detail) {
 			return nil, errors.New("此任务没有可确认的运行实例")
 		}
 		controller, ok := r.(harness.WorkController)
@@ -1161,7 +1162,7 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		}
 		ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 		defer cancel()
-		return nil, controller.StopWork(ctx, detail.Session, q.ID)
+		return nil, controller.StopWork(ctx, detail, q.ID)
 	case "session.work.history":
 		q, err := decode[domain.WorkHistoryQuery](body)
 		if err != nil {
@@ -1265,11 +1266,11 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		if err != nil {
 			return nil, err
 		}
-		d, err := s.store.Session(in.SessionID, 0, 1)
+		d, err := s.store.SessionRecord(in.SessionID)
 		if err != nil {
 			return nil, err
 		}
-		return domain.ContextActionResult{Operation: op, Session: d.Session}, nil
+		return domain.ContextActionResult{Operation: op, Session: d}, nil
 	case "events", "events.watch":
 		q, err := decode[EventsQuery](body)
 		if err != nil {
@@ -1742,7 +1743,7 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 		return domain.Operation{}, errors.New("继续需要原会话标识")
 	}
 	if in.SessionID != "" {
-		d, err := s.store.Session(in.SessionID, 0, 1)
+		d, err := s.store.SessionExecution(in.SessionID)
 		if err != nil {
 			return domain.Operation{}, err
 		}
@@ -1823,7 +1824,9 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 		return domain.Operation{}, err
 	}
 	launch := domain.LaunchContext{DeviceID: s.store.DeviceID(), CWD: paths[0], AdditionalDirectories: append([]string(nil), paths[1:]...)}
+	gitAt := time.Now()
 	launch, err = s.prepareGitLocked(in, launch)
+	perf.Since("submit.git", gitAt, err)
 	if err != nil {
 		return domain.Operation{}, err
 	}
@@ -1845,6 +1848,7 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 			return domain.Operation{}, errors.New("工作区在准备会话期间已变化，消息未发送")
 		}
 	}
+	acceptAt := time.Now()
 	var op domain.Operation
 	if queueRevision > 0 && switching {
 		op, err = s.store.AcceptQueuedHarnessSwitch(in, queueRevision, immediate, s.harnessDisplayName(fromHarnessID), s.harnessDisplayName(id), launch)
@@ -1869,6 +1873,7 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 			op, err = s.store.AcceptReceivedForHarness(in, id, launch)
 		}
 	}
+	perf.Since("submit.accept", acceptAt, err)
 	if err != nil {
 		if in.Git.NewWorktree {
 			s.removeUnacceptedWorktree(in)
@@ -1897,7 +1902,14 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 			return
 		}
 		startup := &sessionStartup{operationID: op.ID}
+		previous := s.currentRuntime(op.SessionID)
+		startAt := time.Now()
 		runtime, startErr := s.openSessionRuntime(s.ctx, op.SessionID, startup)
+		stage := "runtime.cold"
+		if previous != nil && runtime != nil && previous.Done() == runtime.Done() {
+			stage = "runtime.reuse"
+		}
+		perf.Since(stage, startAt, startErr)
 		if startErr != nil && !errors.Is(startErr, errRuntimeStartCancelled) {
 			s.failRuntimeLaunch(op, startErr)
 		}
@@ -1927,7 +1939,7 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 	defer s.wakeQueue()
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
-	detail, err := s.store.Session(op.SessionID, 0, 1)
+	detail, err := s.store.SessionResume(op.SessionID)
 	if err != nil {
 		return
 	}
@@ -1952,6 +1964,7 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 	}
 	settled := make(chan result, 1)
 	go func(session domain.Session) {
+		threadAt := time.Now()
 		var turnID string
 		var receipt <-chan error
 		var err error
@@ -1987,14 +2000,18 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 				})
 			}
 			if err == nil && session.Origin != nil {
+				resumeAt := time.Now()
 				err = runtime.Resume(ctx, session)
+				perf.Since("thread.resume", resumeAt, err)
 			}
 		} else {
 			s.mu.Lock()
 			bound := s.bound[session.ID]
 			s.mu.Unlock()
 			if !bound {
+				resumeAt := time.Now()
 				err = runtime.Resume(ctx, session)
+				perf.Since("thread.resume", resumeAt, err)
 				if err != nil && hasSwitch && gate.Load() && ctx.Err() == nil {
 					// Saved target thread could not be resumed (e.g. pruned externally).
 					// Fall back to creating a fresh thread and pushing a full handoff.
@@ -2014,6 +2031,11 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 				}
 			}
 		}
+		if detail.Session.ThreadID == "" {
+			perf.Since("thread.create", threadAt, err)
+		} else {
+			perf.Since("thread.bind", threadAt, err)
+		}
 		startup.finish()
 		if err == nil {
 			var inputs []harness.AttachmentInput
@@ -2031,6 +2053,10 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 				claim := func() error {
 					err := s.claimInput(gate, runtime, op, commit)
 					handed = err == nil
+					if handed && perf.Enabled {
+						now := time.Now()
+						gate.firstOutput.Store(&now)
+					}
 					return err
 				}
 				turnText, turnSkills := s.expandTeamSkills(in.Text, in.Skills, append([]string{session.Context.CWD}, session.Context.AdditionalDirectories...))
@@ -2126,6 +2152,7 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 		}
 		settled <- result{session: session, turnID: turnID, handed: handed, err: err, receipt: receipt}
 	}(session)
+	submittedAt := time.Now()
 	var turnID string
 	var handed bool
 	var receipt <-chan error
@@ -2143,6 +2170,7 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 		}
 	}
 
+	perf.Since("turn.dispatch_receipt", submittedAt, err)
 	s.dispatchMu.Lock()
 	locked = true
 	if errors.Is(err, errRuntimeRetired) || errors.Is(err, store.ErrInputHandoffRevoked) {

@@ -258,24 +258,24 @@ func (s *Server) reportRuntimeSetup(sessionID string, runtime harness.Runtime, c
 	if !errors.As(cause, &setup) {
 		return
 	}
-	d, err := s.store.Session(sessionID, 0, 1)
+	d, err := s.store.SessionRecord(sessionID)
 	if err != nil {
 		return
 	}
 	s.runtimeMu.Lock()
 	defer s.runtimeMu.Unlock()
-	current := s.catalogs[d.Session.HarnessID]
-	if d.Session.HarnessID == s.config.DefaultHarnessID {
+	current := s.catalogs[d.HarnessID]
+	if d.HarnessID == s.config.DefaultHarnessID {
 		current = s.runtime
 	}
 	if s.runtimes[sessionID] != runtime || s.runtimeCatalogs[sessionID] != current {
 		return
 	}
-	state := s.catalogStates[d.Session.HarnessID]
+	state := s.catalogStates[d.HarnessID]
 	state.phase = domain.RuntimeUnavailable
 	state.retryAt = time.Now().Add(time.Minute)
-	s.catalogStates[d.Session.HarnessID] = state
-	s.catalogErrors[d.Session.HarnessID] = setup
+	s.catalogStates[d.HarnessID] = state
+	s.catalogErrors[d.HarnessID] = setup
 }
 
 type runtimeSettingsDocument struct {

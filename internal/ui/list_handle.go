@@ -3,6 +3,7 @@ package ui
 import (
 	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
 	"shioji/internal/conversationui"
 )
 
@@ -35,6 +36,8 @@ func (r *transcriptReveals) Peek() []n.ListReveal {
 // its *n.ScrollState so streaming, history, queue, find, and content motion
 // modules share one retained handle.
 type transcriptList struct {
+	preview           *app.HistoryRead
+	previewInset      float32
 	process           conversationui.ProcessState
 	el                *n.ListElement[transcriptListItem, string]
 	scroll            *n.ScrollState
@@ -54,10 +57,10 @@ type pendingEndFromRow struct {
 }
 
 type pendingRowAnchor struct {
-	kind   uint8 // 1=keep, 2=keepWithin, 3=anchor, 4=scrollToRow, 5=scrollToRowWithin
-	row    int
-	y      float32
-	anim   []n.Animation
+	kind uint8 // 1=keep, 2=keepWithin, 3=anchor, 4=scrollToRow, 5=scrollToRowWithin
+	row  int
+	y    float32
+	anim []n.Animation
 }
 
 func newTranscriptList() *transcriptList {

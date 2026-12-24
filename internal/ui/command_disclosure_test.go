@@ -87,6 +87,7 @@ func TestLongCommandHeadingUsesTwoLinesAndCopiesOriginal(t *testing.T) {
 			command := "/bin/zsh -lc 'python3 - <<\"PY\"\n" + strings.Repeat("print(\"一条很长的多行命令，需要保留完整原文\")\n", 60) + "PY'"
 			code := 1
 			item := domain.Item{ID: "long", Kind: "tool", Presentation: "command", Name: command, Text: "output remains visible", Status: "failed", ExitCode: &code, Final: true}
+			v.Model.SetCollapsed(v.commandOutputKey(item.ID, ""), false)
 			ui := n.NewTester(func() {
 				theme := applyAppearance(v.Model.Preferences)
 				// TODO(mygo 1.0): .Background(theme.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})

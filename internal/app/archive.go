@@ -277,7 +277,7 @@ func (m *Model) ApplyArchiveDeletion(d domain.ArchiveDeletion) {
 		delete(m.QueueEdits, id)
 		delete(m.QueueExpanded, id)
 		delete(m.FoldToolHistory, id)
-		delete(m.Collapsed, id)
+		m.ForgetCollapsed(id)
 		delete(m.Pager, id)
 		delete(m.Inspectors, id)
 		delete(m.CompletedReplies, id)

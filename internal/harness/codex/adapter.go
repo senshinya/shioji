@@ -8,6 +8,7 @@ import (
 	"shioji/internal/harness"
 	"shioji/internal/harness/managedagent"
 	"shioji/internal/harness/modelapi"
+	"shioji/internal/perf"
 	"strings"
 	"sync"
 	"time"
@@ -107,12 +108,16 @@ func (a Adapter) effortHome() string {
 }
 
 func (a Adapter) startNative(ctx context.Context, opts harness.StartOptions) (*adapterRuntime, error) {
+	envAt := time.Now()
 	env, _ := a.environment(ctx)
+	perf.Since("runtime.environment", envAt, ctx.Err())
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	if a.profileMode != "" && !a.modelProbe {
+		configAt := time.Now()
 		a.syncProfileSharedConfig(env)
+		perf.Since("runtime.profile_config", configAt, nil)
 	}
 	a.launchEnv = env
 	titleAdapter := a
@@ -173,7 +178,9 @@ func (a Adapter) CatalogVersion() (string, error) {
 	// Allow the shared probe to finish process cleanup and publish its result.
 	ctx, cancel := context.WithTimeout(context.Background(), shellEnvironmentTimeout+time.Second)
 	defer cancel()
+	envAt := time.Now()
 	env, _ := a.environment(ctx)
+	perf.Since("runtime.environment", envAt, ctx.Err())
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}

@@ -42,17 +42,17 @@ func (s *Server) compactContext(in domain.ContextActionRequest) (domain.Operatio
 	if err := s.sessionMaintenanceAdmission(in.SessionID); err != nil {
 		return none, err
 	}
-	d, err := s.store.Session(in.SessionID, 0, 1)
+	d, err := s.store.SessionRecord(in.SessionID)
 	if err != nil {
 		return none, workNotSent(err)
 	}
-	if d.Session.Revision != in.Revision || !d.Session.Status.CanSubmit() || d.Session.ExecutionGuard != "" || d.Session.ContextChanged || d.Session.Archived || d.Session.ThreadID == "" {
+	if d.Revision != in.Revision || !d.Status.CanSubmit() || d.ExecutionGuard != "" || d.ContextChanged || d.Archived || d.ThreadID == "" {
 		return none, workNotSent(errors.New("当前会话暂不可压缩上下文"))
 	}
 	if err = s.store.ValidateContextAction(in); err != nil {
 		return none, workNotSent(err)
 	}
-	paths := append([]string{d.Session.Context.CWD}, d.Session.Context.AdditionalDirectories...)
+	paths := append([]string{d.Context.CWD}, d.Context.AdditionalDirectories...)
 	if err := s.restoreOwnedWorktrees(paths); err != nil {
 		return none, workNotSent(err)
 	}
@@ -63,7 +63,7 @@ func (s *Server) compactContext(in domain.ContextActionRequest) (domain.Operatio
 	if !slices.Equal(paths, validated) {
 		return none, workNotSent(errors.New("execution directory identity changed"))
 	}
-	if _, err = s.prepareGitLocked(domain.Submission{SessionID: in.SessionID, WorkspaceID: d.Session.WorkspaceID}, d.Session.Context); err != nil {
+	if _, err = s.prepareGitLocked(domain.Submission{SessionID: in.SessionID, WorkspaceID: d.WorkspaceID}, d.Context); err != nil {
 		return none, workNotSent(err)
 	}
 	if !transition.active() {
@@ -76,7 +76,7 @@ func (s *Server) compactContext(in domain.ContextActionRequest) (domain.Operatio
 	defer cancelSetup()
 	r := s.currentRuntime(in.SessionID)
 	if in.Background {
-		if r == nil || r.Stopped() || !r.Observes(d.Session) || !r.Readiness().Capabilities.BackgroundCompact || !backgroundDue(d.Session, time.Now()) {
+		if r == nil || r.Stopped() || !r.Observes(d) || !r.Readiness().Capabilities.BackgroundCompact || !backgroundDue(d, time.Now()) {
 			return none, workNotSent(errors.New("后台压缩条件已变化"))
 		}
 	} else {
@@ -96,12 +96,12 @@ func (s *Server) compactContext(in domain.ContextActionRequest) (domain.Operatio
 	if !ok || !sessionScoped && !r.Readiness().Capabilities.Compact {
 		return none, workNotSent(harness.Unsupported("context-compaction"))
 	}
-	if !r.Observes(d.Session) {
+	if !r.Observes(d) {
 		if in.Background {
 			return none, workNotSent(errRuntimeRetired)
 		}
 		s.dispatchMu.Unlock()
-		err = r.Resume(setup, d.Session)
+		err = r.Resume(setup, d)
 		s.dispatchMu.Lock()
 		if !transition.active() {
 			return none, errSessionTransitionRetired
@@ -112,7 +112,7 @@ func (s *Server) compactContext(in domain.ContextActionRequest) (domain.Operatio
 	}
 	if sessionScoped {
 		s.dispatchMu.Unlock()
-		err = preparer.PrepareCompaction(setup, d.Session)
+		err = preparer.PrepareCompaction(setup, d)
 		s.dispatchMu.Lock()
 		if !transition.active() {
 			return none, errSessionTransitionRetired
@@ -124,19 +124,19 @@ func (s *Server) compactContext(in domain.ContextActionRequest) (domain.Operatio
 	if err := s.updateAdmission(); err != nil {
 		return none, workNotSent(err)
 	}
-	if !s.capturedRuntimeCurrent(in.SessionID, r, d.Session.ThreadID) {
+	if !s.capturedRuntimeCurrent(in.SessionID, r, d.ThreadID) {
 		return none, workNotSent(errRuntimeRetired)
 	}
 	// The caller revision was checked before setup. Resume can publish a title;
 	// admission now rechecks the complete state against that refreshed revision.
-	latest, err := s.store.Session(in.SessionID, 0, 1)
+	latest, err := s.store.SessionRecord(in.SessionID)
 	if err != nil {
 		return none, workNotSent(err)
 	}
-	if latest.Session.ThreadID != d.Session.ThreadID || in.Background && latest.Session.Revision != in.Revision {
+	if latest.ThreadID != d.ThreadID || in.Background && latest.Revision != in.Revision {
 		return none, workNotSent(errors.New("压缩目标已改变"))
 	}
-	op, err := s.store.AcceptContextAction(in, latest.Session.Revision)
+	op, err := s.store.AcceptContextAction(in, latest.Revision)
 	if err != nil {
 		return none, workNotSent(err)
 	}
@@ -146,7 +146,7 @@ func (s *Server) compactContext(in domain.ContextActionRequest) (domain.Operatio
 	ctx, cancel := context.WithTimeout(transition.ctx, 30*time.Second)
 	defer cancel()
 	s.dispatchMu.Unlock()
-	err = compactor.Compact(ctx, d.Session)
+	err = compactor.Compact(ctx, d)
 	s.dispatchMu.Lock()
 	if !transition.active() {
 		return op, errSessionTransitionRetired
@@ -176,12 +176,12 @@ func (s *Server) queryContextOperation(in domain.ContextActionRequest) (domain.O
 	if op.State != "indeterminate" && op.State != "confirmed" {
 		return op, nil
 	}
-	d, err := s.store.Session(in.SessionID, 0, 1)
+	d, err := s.store.SessionRecord(in.SessionID)
 	if err != nil {
 		return op, err
 	}
-	a := d.Session.ContextAction
-	if a == nil || a.OperationID != op.ID || a.SourceRef != d.Session.ThreadID {
+	a := d.ContextAction
+	if a == nil || a.OperationID != op.ID || a.SourceRef != d.ThreadID {
 		return op, errors.New("压缩目标已改变")
 	}
 	if op.State == "confirmed" && a.State != "unknown" {
@@ -189,7 +189,7 @@ func (s *Server) queryContextOperation(in domain.ContextActionRequest) (domain.O
 	}
 	r := s.currentRuntime(in.SessionID)
 	if r == nil || r.Stopped() {
-		r = s.catalogRuntime(d.Session.HarnessID)
+		r = s.catalogRuntime(d.HarnessID)
 	}
 	compactor, ok := r.(harness.ContextCompactor)
 	if !ok {
@@ -198,7 +198,7 @@ func (s *Server) queryContextOperation(in domain.ContextActionRequest) (domain.O
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
 	s.dispatchMu.Unlock()
-	observation, err := compactor.InspectCompaction(ctx, d.Session, *a)
+	observation, err := compactor.InspectCompaction(ctx, d, *a)
 	s.dispatchMu.Lock()
 	if err != nil {
 		return op, err

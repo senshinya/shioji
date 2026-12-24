@@ -410,12 +410,12 @@ func (v *View) childCommandItem(t *n.Theme, workID string, item domain.Item, tit
 		key := v.commandOutputKey(item.ID, workID)
 		display := conversationui.CommandOutputTextFor(item, titleInfo)
 		hasBody := commandHasBodyText(item, display)
-		openSig := v.disclosureOpenSig(key, hasBody && !v.Model.Collapsed[key])
+		openSig := v.disclosureOpenSig(key, hasBody && v.commandOpen(key))
 		heading := v.activityHeadingReactive(t, item, openSig, hasBody, titleInfo)
 		if hasBody {
 			heading.OnClick(func() {
-				v.Model.Collapsed[key] = !v.Model.Collapsed[key]
-				v.setDisclosureOpen(key, hasBody && !v.Model.Collapsed[key])
+				v.Model.SetCollapsed(key, v.commandOpen(key))
+				v.setDisclosureOpen(key, hasBody && v.commandOpen(key))
 				v.Sync()
 			})
 		}

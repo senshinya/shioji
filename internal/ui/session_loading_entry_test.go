@@ -18,7 +18,7 @@ func switchToLoadingSession(dark, reduced bool) (*View, *n.Tester) {
 	v, ui := sessionLoadingFixture()
 	other := domain.Session{ID: "cached", WorkspaceID: "w", Title: "已有会话"}
 	v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, other)
-	v.Model.Details[other.ID] = domain.SessionDetail{Session: other, Items: []domain.Item{{ID: "cached-reply", Kind: "assistant", Text: "之前会话的正文", Final: true}}}
+	v.Model.Details[other.ID] = domain.SessionDetail{Session: other, HistoryLoaded: true, Items: []domain.Item{{ID: "cached-reply", Kind: "assistant", Text: "之前会话的正文", Final: true}}}
 	ui.SetDark(dark)
 	ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
 	v.navigateSession(other.ID, "w")
@@ -74,7 +74,7 @@ func TestSessionLoadingSkeletonStartsWithSessionSwitch(t *testing.T) {
 // unchanged, rather than jumping skeleton/progress opacity to one.
 func TestSessionLoadingHandoffContinuesFromEntranceOpacity(t *testing.T) {
 	for _, dark := range []bool{false, true} {
-		for _, at := range []time.Duration{40 * time.Millisecond, 240 * time.Millisecond} {
+		for _, at := range []time.Duration{40 * time.Millisecond, sessionLoadingDelay + 40*time.Millisecond} {
 			t.Run(fmt.Sprintf("dark=%v/ready=%v", dark, at), func(t *testing.T) {
 				v, ui := switchToLoadingSession(dark, false)
 				ui.Advance(at)
@@ -92,7 +92,7 @@ func TestSessionLoadingHandoffContinuesFromEntranceOpacity(t *testing.T) {
 				if differentPixels(before, ui.Image(), bodyArea) != 0 {
 					t.Fatal("history arrival jumps body skeleton opacity during its entrance fade")
 				}
-				if at < 200*time.Millisecond && ui.HasText("正在读取会话") {
+				if at < sessionLoadingDelay && ui.HasText("正在读取会话") {
 					t.Fatal("a fast reply introduced progress feedback during handoff")
 				}
 				ui.Advance(time.Second)
@@ -108,7 +108,7 @@ func TestSessionLoadingHandoffContinuesFromEntranceOpacity(t *testing.T) {
 // rather than waiting for the slow loader's exit sequence.
 func TestSessionLoadingFastReadDoesNotWaitForSkeletonExit(t *testing.T) {
 	for _, dark := range []bool{false, true} {
-		for _, at := range []time.Duration{0, 16 * time.Millisecond, 50 * time.Millisecond, 150 * time.Millisecond, 199 * time.Millisecond} {
+		for _, at := range []time.Duration{0, 16 * time.Millisecond, 50 * time.Millisecond, 150 * time.Millisecond, 199 * time.Millisecond, 300 * time.Millisecond} {
 			t.Run(fmt.Sprintf("dark=%v/ready=%v", dark, at), func(t *testing.T) {
 				v, ui := switchToLoadingSession(dark, false)
 				if at >= 16*time.Millisecond {
@@ -133,6 +133,49 @@ func TestSessionLoadingFastReadDoesNotWaitForSkeletonExit(t *testing.T) {
 					t.Fatal("fast history still runs the slow loading handoff")
 				}
 			})
+		}
+	}
+}
+
+func TestSessionLoadingKeepsEditorSurface(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		v, ui := switchToLoadingSession(dark, false)
+		v.navigateSession("cached", "w")
+		ui.Advance(time.Second)
+		editor, ok := ui.Find("消息编辑器")
+		if !ok {
+			t.Fatal("missing editor")
+		}
+		// The fill and border above the controls survive a conversation switch.
+		x, y := int(editor.X+editor.W/2), int(editor.Y)
+		area := image.Rect(x-40, y, x+40, y+6)
+		before := copyFrame(ui)
+		v.navigateSession("s", "w")
+		ui.Render()
+		for i := 0; i < 12; i++ {
+			if differentPixels(before, ui.Image(), area) != 0 {
+				t.Fatalf("editor surface flashed at frame %d", i)
+			}
+			ui.Frame()
+		}
+	}
+}
+
+func TestSessionLoadingSlowHandoffHasNoBlankFrame(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		v, ui := switchToLoadingSession(dark, false)
+		ui.Advance(500 * time.Millisecond)
+		if !ui.HasText("正在读取会话") {
+			t.Fatal("missing slow feedback")
+		}
+		completeSessionLoading(v)
+		ui.Render()
+		for i := 0; i < 24; i++ {
+			ui.Frame()
+			s := v.sessionLoad
+			if s.history+s.body < .999 || s.history+s.progress < .999 {
+				t.Fatalf("blank handoff at frame %d: body %g progress %g history %g", i, s.body, s.progress, s.history)
+			}
 		}
 	}
 }

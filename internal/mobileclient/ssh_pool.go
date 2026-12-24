@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"shioji/internal/perf"
 	"strconv"
 	"strings"
 	"sync"
@@ -94,6 +95,7 @@ type SSHPool struct {
 	keepaliveTimeout     time.Duration
 	keepaliveMaxMiss     int
 	backgrounded         atomic.Bool
+	resumed              atomic.Bool
 }
 
 // SetBackgrounded pauses proactive SSH keepalive probes while the mobile app
@@ -107,6 +109,7 @@ func (p *SSHPool) SetBackgrounded(bg bool) {
 	}
 	wasBg := p.backgrounded.Swap(bg)
 	if wasBg && !bg {
+		p.resumed.Store(true)
 		p.mu.Lock()
 		for _, entries := range p.clients {
 			for _, entry := range entries {
@@ -644,6 +647,7 @@ func (p *SSHPool) dialBridge(ctx context.Context, e Endpoint, signer ssh.Signer,
 		return nil, err
 	}
 	for attempt := 0; attempt < 2; attempt++ {
+		start := time.Now()
 		entry, reused, err := p.acquire(ctx, e, signer, route)
 		if err != nil {
 			return nil, err
@@ -658,7 +662,16 @@ func (p *SSHPool) dialBridge(ctx context.Context, e Endpoint, signer ssh.Signer,
 		var released sync.Once
 		release := func() { released.Do(func() { p.release(entry) }) }
 		conn, err := openBridgeSession(openCtx, entry.client, e.bridgeCommand(relay), release)
+		openErr := openCtx.Err()
 		openCancel()
+		stage := "mobile.bridge.cold"
+		if reused {
+			stage = "mobile.bridge.pooled"
+		}
+		if p.resumed.Swap(false) {
+			stage += ".resume"
+		}
+		perf.Since(stage, start, err)
 		if err == nil {
 			return conn, nil
 		}
@@ -668,9 +681,9 @@ func (p *SSHPool) dialBridge(ctx context.Context, e Endpoint, signer ssh.Signer,
 			p.retire(entry)
 			continue
 		}
-		if openCtx.Err() != nil && ctx.Err() == nil {
+		if openErr != nil && ctx.Err() == nil {
 			p.retire(entry)
-			return nil, openCtx.Err()
+			return nil, openErr
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

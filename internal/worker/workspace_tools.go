@@ -25,11 +25,11 @@ func (s *Server) inspectToolServices(in protocol.ToolInspectionInput) (domain.To
 		if in.Directory != "" {
 			return empty, errors.New("会话使用已接纳目录，不能覆盖查询目录")
 		}
-		detail, err := s.store.Session(in.SessionID, 0, 1)
+		detail, err := s.store.SessionRecord(in.SessionID)
 		if err != nil {
 			return empty, err
 		}
-		session = detail.Session
+		session = detail
 		if session.HarnessID != in.HarnessID {
 			return empty, errors.New("会话不属于此 Agent")
 		}
@@ -51,8 +51,8 @@ func (s *Server) inspectToolServices(in protocol.ToolInspectionInput) (domain.To
 				return empty, harness.Unsupported("tool-service-inspection")
 			}
 			out, err := inspector.InspectToolServices(ctx, launch, session.ThreadID)
-			current, e := s.store.Session(in.SessionID, 0, 1)
-			if e != nil || current.Session.ThreadID != session.ThreadID || current.Session.Context.CWD != launch.CWD {
+			current, e := s.store.SessionRecord(in.SessionID)
+			if e != nil || current.ThreadID != session.ThreadID || current.Context.CWD != launch.CWD {
 				return empty, errors.New("会话上下文已变化，请重新核对")
 			}
 			return out, err

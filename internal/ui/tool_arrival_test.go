@@ -204,6 +204,7 @@ func TestCommandOutputTrailingNewlineDoesNotAddBottomPadding(t *testing.T) {
 func TestCommandAppendKeepsExistingLinesStillWhileTheViewportGrows(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	item := domain.Item{ID: "command", Kind: "tool", Name: "command", Text: "existing output", Status: "running"}
+	v.Model.SetCollapsed(v.commandOutputKey(item.ID, ""), false)
 	itemSig := n.NewSignalFunc(item, nil)
 	ui := n.NewTester(func() {
 		c := n.Current()
@@ -246,6 +247,7 @@ func TestCommandAppendAtHeightLimitGlidesInsteadOfJumping(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		item.Text += fmt.Sprintf("output %02d\n", i)
 	}
+	v.Model.SetCollapsed(v.commandOutputKey(item.ID, ""), false)
 	itemSig := n.NewSignalFunc(item, nil)
 	ui := n.NewTester(func() {
 		c := n.Current()

@@ -18,6 +18,7 @@ type HistoryQuery struct {
 	Rounds      int    `json:"rounds,omitempty"`
 	WindowFirst int64  `json:"windowFirst,omitempty"`
 	WindowLast  int64  `json:"windowLast,omitempty"`
+	TailFirst   bool   `json:"tailFirst,omitempty"`
 	SummaryOnly bool   `json:"summaryOnly,omitempty"`
 }
 

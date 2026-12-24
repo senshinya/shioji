@@ -31,11 +31,11 @@ func (s *Server) hookContext(in domain.HookRequest, mutation bool) (domain.Launc
 	roots := w.Folders
 	var session domain.Session
 	if in.SessionID != "" {
-		detail, e := s.store.Session(in.SessionID, 0, 1)
+		detail, e := s.store.SessionRecord(in.SessionID)
 		if e != nil {
 			return domain.LaunchContext{}, session, e
 		}
-		session = detail.Session
+		session = detail
 		if session.WorkspaceID != w.ID || session.HarnessID != in.HarnessID || mutation && session.Archived {
 			return domain.LaunchContext{}, session, errors.New("会话不属于此工作区或 Agent，或已归档")
 		}
@@ -61,8 +61,8 @@ func (s *Server) listHooks(ctx context.Context, in domain.HookRequest) (domain.H
 		if r := s.currentRuntime(session.ID); r != nil && !r.Stopped() && r.Observes(session) && r.Readiness().HarnessID == in.HarnessID && r.Readiness().Capabilities.HookInspection {
 			if provider, ok := r.(harness.HookProvider); ok {
 				out, err := provider.Hooks(ctx, launch, session.ThreadID)
-				current, e := s.store.Session(session.ID, 0, 1)
-				if e != nil || current.Session.ThreadID != session.ThreadID || current.Session.Context.CWD != launch.CWD || !slices.Equal(current.Session.Context.AdditionalDirectories, launch.AdditionalDirectories) || current.Session.HarnessID != in.HarnessID {
+				current, e := s.store.SessionRecord(session.ID)
+				if e != nil || current.ThreadID != session.ThreadID || current.Context.CWD != launch.CWD || !slices.Equal(current.Context.AdditionalDirectories, launch.AdditionalDirectories) || current.HarnessID != in.HarnessID {
 					return domain.HookCatalog{}, errors.New("会话上下文已变化，请重新核对")
 				}
 				return out, err

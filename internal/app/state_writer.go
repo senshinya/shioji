@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"sync"
 	"time"
 )
@@ -9,6 +10,7 @@ import (
 type stateWrite struct {
 	version uint64
 	data    []byte
+	layout  map[string]bool
 }
 
 // StateWriter coalesces local saves independently of IPC. Version ordering also
@@ -56,12 +58,19 @@ func (w *StateWriter) Debounce() time.Duration {
 
 func (w *StateWriter) SetInvalidate(fn func()) { w.mu.Lock(); w.invalidate = fn; w.mu.Unlock() }
 func (w *StateWriter) Queue(data []byte) {
+	w.QueueEncoded(bytes.Clone(data))
+}
+
+// QueueEncoded takes immutable bytes returned by Model.EncodeState.
+func (w *StateWriter) QueueEncoded(data []byte) { w.queue(stateWrite{data: data}) }
+func (w *StateWriter) queue(next stateWrite) {
 	w.mu.Lock()
-	if w.latest.version > 0 && w.latest.version == w.written && bytes.Equal(data, w.latest.data) {
+	if next.layout == nil && w.latest.version > 0 && w.lastErr == nil && bytes.Equal(next.data, w.latest.data) {
 		w.mu.Unlock()
 		return
 	}
-	w.latest = stateWrite{version: w.latest.version + 1, data: append([]byte(nil), data...)}
+	next.version = w.latest.version + 1
+	w.latest = next
 	w.mu.Unlock()
 	select {
 	case w.wake <- struct{}{}:
@@ -118,7 +127,13 @@ func (w *StateWriter) FlushLatest() error {
 		return nil
 	}
 	w.mu.Unlock()
-	err := WriteState(w.path, request.data)
+	var err error
+	if request.layout != nil {
+		request.data, err = json.Marshal(request.layout)
+	}
+	if err == nil {
+		err = WriteState(w.path, request.data)
+	}
 	w.mu.Lock()
 	if err == nil {
 		w.written = request.version

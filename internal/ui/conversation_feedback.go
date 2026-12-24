@@ -719,7 +719,7 @@ func (v *View) renderConversationStatus(t *n.Theme, s conversationStatus, count,
 					label = "展开会话状态"
 				}
 				processingPanelDisclosure().Label(label).Children(func() { heading(true) }).OnClick(func() {
-					v.Model.Collapsed[foldKey] = !folded
+					v.Model.SetCollapsed(foldKey, !folded)
 					v.bumpFeedback()
 				})
 			}
@@ -827,7 +827,7 @@ func (v *View) conversationStatusPanel(t *n.Theme) {
 		if selected.id != v.feedbackStatusID {
 			v.feedbackDetail, v.feedbackOriginal = false, false
 			if v.requestBeingEdited() {
-				v.Model.Collapsed["feedback:"+scope.connection+":"+scope.workspace+":"+scope.session] = true
+				v.Model.SetCollapsed("feedback:"+scope.connection+":"+scope.workspace+":"+scope.session, true)
 			}
 			v.feedbackStatusID = selected.id
 		}

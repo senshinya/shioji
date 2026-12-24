@@ -111,10 +111,17 @@ func (s *Store) historyRoundRangeLocked(q domain.HistoryQuery) (first, last int6
 		return 0, 0, errors.New("invalid history round count")
 	}
 	if q.WindowFirst != 0 || q.WindowLast != 0 {
-		if q.WindowFirst < 1 || q.WindowLast < q.WindowFirst || q.After < q.WindowFirst-1 || q.After > q.WindowLast || q.Before != 0 || q.AroundID != "" {
+		validCursor := q.After >= q.WindowFirst-1 && q.After <= q.WindowLast && q.Before == 0
+		if q.TailFirst {
+			validCursor = q.Before > q.WindowFirst && q.Before <= q.WindowLast && q.After == 0
+		}
+		if q.WindowFirst < 1 || q.WindowLast < q.WindowFirst || !validCursor || q.AroundID != "" {
 			return 0, 0, errors.New("invalid history continuation range")
 		}
 		return q.WindowFirst, q.WindowLast, nil
+	}
+	if q.TailFirst && (q.Before != 0 || q.After != 0 || q.AroundID != "") {
+		return 0, 0, errors.New("invalid latest history range")
 	}
 	// Separate seeks use items_order to find both ends without parsing every body.
 	lastQuery := "SELECT COALESCE(MAX(position),0) FROM items WHERE " + historyVisibleSQL
@@ -187,7 +194,7 @@ func (s *Store) historyRoundRangeLocked(q domain.HistoryQuery) (first, last int6
 
 // Read only one transport-sized piece. A round can contain any number of
 // records; the client continues to the selected window's stable end position.
-func (s *Store) historyRoundChunkLocked(query string, args []any) ([]domain.Item, error) {
+func (s *Store) historyRoundChunkLocked(query string, args []any, budget int) ([]domain.Item, error) {
 	rows, err := s.historyQueries().Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -200,7 +207,7 @@ func (s *Store) historyRoundChunkLocked(query string, args []any) ([]domain.Item
 		if err = rows.Scan(&body); err != nil {
 			return nil, err
 		}
-		if len(items) > 0 && bytes+len(body) > 512<<10 {
+		if len(items) > 0 && bytes+len(body) > budget {
 			break
 		}
 		var item domain.Item

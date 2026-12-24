@@ -315,7 +315,7 @@ func (v *View) deviceDetail(t *n.Theme, key string) {
 								renameErrSig.Set("")
 								if v.Saver != nil {
 									if data, err := m.EncodeState(); err == nil {
-										v.Saver.Queue(data)
+										v.Saver.QueueEncoded(data)
 									}
 								}
 								if strings.HasPrefix(m.Error, "无法保存草稿：") {

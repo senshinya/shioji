@@ -83,11 +83,11 @@ func (s *Server) ResumeService(in supervisor.Control) (err error) {
 			return e
 		}
 		if q.Paused && q.Reason == "worker restarted" {
-			detail, e := s.store.Session(id, 0, 1)
+			detail, e := s.store.SessionRecord(id)
 			if e != nil {
 				return e
 			}
-			if detail.Session.ExecutionGuard != "" || detail.Session.Status.BlocksCheckout() {
+			if detail.ExecutionGuard != "" || detail.Status.BlocksCheckout() {
 				continue
 			}
 			safe := true

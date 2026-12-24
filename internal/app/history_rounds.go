@@ -11,6 +11,10 @@ import (
 // Chunks use one authenticated connection and one worker-owned read snapshot.
 // Byte boundaries stay below transport limits without becoming UI page edges.
 func readRoundHistory(ctx context.Context, q domain.HistoryQuery, read func(context.Context, domain.HistoryQuery) (domain.SessionDetail, error)) (domain.SessionDetail, error) {
+	return readHistoryChunks(ctx, q, read, nil)
+}
+
+func readHistoryChunks(ctx context.Context, q domain.HistoryQuery, read func(context.Context, domain.HistoryQuery) (domain.SessionDetail, error), preview func(domain.SessionDetail)) (domain.SessionDetail, error) {
 	out, err := read(ctx, q)
 	if err != nil {
 		return out, err
@@ -23,8 +27,21 @@ func readRoundHistory(ctx context.Context, q domain.HistoryQuery, read func(cont
 	}
 	h := *out.History
 	out.History = &h
-	if h.First != h.WindowFirst || h.Last < h.First || h.Last > h.WindowLast {
+	// Older workers ignore TailFirst and send the leading chunk as usual.
+	reverse := q.TailFirst && h.First > h.WindowFirst && h.Last == h.WindowLast
+	if h.First < h.WindowFirst || !reverse && h.First != h.WindowFirst || h.Last < h.First || h.Last > h.WindowLast {
 		return out, errors.New("历史窗口边界无效")
+	}
+	if h.First == h.WindowFirst && h.Last == h.WindowLast {
+		return out, nil
+	}
+	if reverse && preview != nil {
+		partial := out
+		window := h
+		window.Older = true
+		partial.History = &window
+		partial.HasMore = true
+		preview(partial)
 	}
 	items := map[string]domain.Item{}
 	groups := map[string]domain.HistoryToolGroup{}
@@ -55,21 +72,30 @@ func readRoundHistory(ctx context.Context, q domain.HistoryQuery, read func(cont
 	q.ThreadID = out.Session.ThreadID
 	q.Before, q.AroundID = 0, ""
 	q.WindowFirst, q.WindowLast = h.WindowFirst, h.WindowLast
-	for h.Last < h.WindowLast {
+	q.TailFirst = reverse
+	for h.Last < h.WindowLast || h.First > h.WindowFirst {
 		if err = ctx.Err(); err != nil {
 			return out, err
 		}
-		q.After = h.Last
+		if reverse {
+			q.Before = h.First
+		} else {
+			q.After = h.Last
+		}
 		var page domain.SessionDetail
 		page, err = read(ctx, q)
 		if err != nil {
 			return out, err
 		}
-		if page.History == nil || page.Session.ID != out.Session.ID || page.Session.ThreadID != out.Session.ThreadID || page.Sequence != out.Sequence || page.History.WindowFirst != h.WindowFirst || page.History.WindowLast != h.WindowLast || page.History.Last <= h.Last || page.History.Last > h.WindowLast {
+		if page.History == nil || page.Session.ID != out.Session.ID || page.Session.ThreadID != out.Session.ThreadID || page.Sequence != out.Sequence || page.History.WindowFirst != h.WindowFirst || page.History.WindowLast != h.WindowLast || page.History.First < h.WindowFirst || page.History.Last > h.WindowLast || page.History.First > page.History.Last || reverse && page.History.Last >= h.First || !reverse && page.History.First <= h.Last {
 			return out, errors.New("历史快照已改变，请重新加载")
 		}
 		collect(page)
-		h.Last = page.History.Last
+		if reverse {
+			h.First = page.History.First
+		} else {
+			h.Last = page.History.Last
+		}
 	}
 	out.Items, h.Groups = nil, nil
 	out.Requests, out.Turns = nil, nil

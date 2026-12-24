@@ -1,10 +1,13 @@
 package ui
 
 import (
+	"encoding/binary"
 	"fmt"
 	"hash"
 	"hash/fnv"
+	"hash/maphash"
 	"math"
+	"shioji/internal/perf"
 	"slices"
 	"strings"
 	"sync"
@@ -405,6 +408,9 @@ func (v *View) hashTranscriptRow(sid string, row int, rows []transcriptRow, deta
 		writeInt(h, row)
 	}
 	if row == 0 {
+		if list := v.lists[sid]; list != nil {
+			writeFloat32(h, list.previewInset)
+		}
 		writeBool(h, v.hasHistoryPageControl())
 		if v.historyPage != nil {
 			writeBool(h, v.historyPage.read != nil)
@@ -1044,6 +1050,9 @@ func (v *View) syncBody(s *viewSignals) {
 	if s.inSync {
 		return
 	}
+	if perf.Enabled {
+		defer perf.Since("ui.sync", time.Now(), nil)
+	}
 	s.inSync = true
 	defer func() { s.inSync = false }()
 	if v.Model != nil && v.Controller != nil && v.parent == nil {
@@ -1406,6 +1415,28 @@ type transcriptFingerprint struct {
 	text      []string
 }
 
+var transcriptSeed = maphash.MakeSeed()
+
+type transcriptItemHash struct{ maphash.Hash }
+
+func (h *transcriptItemHash) str(v string) {
+	h.integer(len(v))
+	h.WriteString(v)
+}
+func (h *transcriptItemHash) flag(v bool) {
+	if v {
+		h.WriteByte(1)
+	} else {
+		h.WriteByte(0)
+	}
+}
+func (h *transcriptItemHash) integer(v int) { h.integer64(int64(v)) }
+func (h *transcriptItemHash) integer64(v int64) {
+	var buf [8]byte
+	binary.LittleEndian.PutUint64(buf[:], uint64(v))
+	h.Write(buf[:])
+}
+
 func (v *View) transcriptFingerprint(sid string, d *domain.SessionDetail) transcriptFingerprint {
 	var text []string
 	h := fnv.New64a()
@@ -1426,43 +1457,47 @@ func (v *View) transcriptFingerprint(sid string, d *domain.SessionDetail) transc
 			writeInt64(h, d.History.SummaryDirty)
 		}
 		writeInt(h, len(d.Items))
+		// Hash the per-item fields without escaping one temporary slice per field.
+		var items transcriptItemHash
+		items.SetSeed(transcriptSeed)
+		text = make([]string, 0, len(d.Items))
 		for i := range d.Items {
 			it := &d.Items[i]
-			writeStr(h, it.ID)
-			writeStr(h, it.Kind)
-			writeStr(h, it.TurnID)
-			writeStr(h, it.Status)
-			writeStr(h, it.Name)
-			writeStr(h, it.Phase)
-			writeStr(h, it.Presentation)
-			writeBool(h, it.Final)
-			writeBool(h, it.Truncated)
-			writeInt64(h, it.Order)
-			writeInt64(h, it.ActivityOrder)
-			writeBool(h, it.SentAt != nil)
+			items.str(it.ID)
+			items.str(it.Kind)
+			items.str(it.TurnID)
+			items.str(it.Status)
+			items.str(it.Name)
+			items.str(it.Phase)
+			items.str(it.Presentation)
+			items.flag(it.Final)
+			items.flag(it.Truncated)
+			items.integer64(it.Order)
+			items.integer64(it.ActivityOrder)
+			items.flag(it.SentAt != nil)
 			if it.SentAt != nil {
-				writeInt64(h, it.SentAt.UnixNano())
+				items.integer64(it.SentAt.UnixNano())
 			}
-			writeInt(h, len(it.Files))
-			writeInt(h, len(it.Agents))
-			writeInt(h, len(it.Questions))
-			writeInt(h, len(it.Attachments))
-			writeInt(h, len(it.Parts))
-			writeInt(h, len(it.CommandActions))
-			writeInt(h, len(it.SearchResults))
-			writeInt(h, len(it.Locations))
-			writeBool(h, it.ExitCode != nil)
+			items.integer(len(it.Files))
+			items.integer(len(it.Agents))
+			items.integer(len(it.Questions))
+			items.integer(len(it.Attachments))
+			items.integer(len(it.Parts))
+			items.integer(len(it.CommandActions))
+			items.integer(len(it.SearchResults))
+			items.integer(len(it.Locations))
+			items.flag(it.ExitCode != nil)
 			if it.ExitCode != nil {
-				writeInt(h, *it.ExitCode)
+				items.integer(*it.ExitCode)
 			}
-			writeBool(h, it.PlanProposal != nil)
-			writeBool(h, it.SystemNotice != nil)
-			writeBool(h, it.DelegationGroup != nil)
-			writeBool(h, it.DelegationReport != nil)
-			writeBool(h, it.McpApp != nil)
-			writeBool(h, it.AutoApprovalReview != nil)
+			items.flag(it.PlanProposal != nil)
+			items.flag(it.SystemNotice != nil)
+			items.flag(it.DelegationGroup != nil)
+			items.flag(it.DelegationReport != nil)
+			items.flag(it.McpApp != nil)
+			items.flag(it.AutoApprovalReview != nil)
 			if it.AutoApprovalReview != nil {
-				writeStr(h, it.AutoApprovalReview.Status)
+				items.str(it.AutoApprovalReview.Status)
 			}
 			// Non-streaming items compare their text & parts so edits/reasoning/tool outputs refresh.
 			// Streaming assistant items exclude plain prose growth (handled by streamItemSignals),
@@ -1470,31 +1505,32 @@ func (v *View) transcriptFingerprint(sid string, d *domain.SessionDetail) transc
 			if !isStreamingTextKind(it.Kind) {
 				text = append(text, it.Text)
 				for _, p := range it.Parts {
-					writeStr(h, p.Kind)
+					items.str(p.Kind)
 					text = append(text, p.Label, p.Text)
 				}
 			} else {
-				writeBool(h, domain.HistorySpacer(*it))
+				items.flag(domain.HistorySpacer(*it))
 				if strings.Contains(it.Text, "://") {
 					blocks, links, inPlace := v.splitArtideckReplyBlocks(sid, it.Text, it.Final)
-					writeBool(h, inPlace)
+					items.flag(inPlace)
 					if inPlace {
-						writeInt(h, len(blocks))
+						items.integer(len(blocks))
 						for _, blk := range blocks {
-							writeBool(h, blk.Link != nil)
+							items.flag(blk.Link != nil)
 							if blk.Link != nil {
-								writeStr(h, app.ArtideckLinkKey(*blk.Link))
+								items.str(app.ArtideckLinkKey(*blk.Link))
 							}
 						}
-						writeStr(h, it.Text)
+						items.str(it.Text)
 					}
-					writeInt(h, len(links))
+					items.integer(len(links))
 					for _, lk := range links {
-						writeStr(h, app.ArtideckLinkKey(lk))
+						items.str(app.ArtideckLinkKey(lk))
 					}
 				}
 			}
 		}
+		writeUint64(h, items.Sum64())
 		writeInt(h, len(d.Turns))
 		for i := range d.Turns {
 			writeTurnHash(h, &d.Turns[i])

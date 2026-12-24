@@ -720,3 +720,30 @@ func BenchmarkDialRouteUnpooledVsPooledOver40msRTT(b *testing.B) {
 		}
 	})
 }
+
+func TestSSHPoolReusesBridgeOnForeground(t *testing.T) {
+	f := startSSHPoolFixture(t)
+	p := NewSSHPool()
+	defer p.CloseAll()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	for range 31 {
+		c, err := p.DialRoute(ctx, f.endpoint(), f.clientKey, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = c.Write([]byte("ok")); err != nil {
+			t.Fatal(err)
+		}
+		var reply [2]byte
+		if _, err = io.ReadFull(c, reply[:]); err != nil || string(reply[:]) != "ok" {
+			t.Fatal(err)
+		}
+		c.Close()
+		p.SetBackgrounded(true)
+		p.SetBackgrounded(false)
+	}
+	if n := f.conns.Load(); n != 1 {
+		t.Fatalf("unexpected transport count %d", n)
+	}
+}

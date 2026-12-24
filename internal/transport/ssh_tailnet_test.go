@@ -30,4 +30,24 @@ func TestTailnetSSHNeverFallsBackToSystemRouting(t *testing.T) {
 	}
 }
 
-func TestTailnetSSHDefaultPortMatchesPinnedBridge(t *testing.T){s:=SSH{Target:"user@100.64.0.1",TailnetPeer:"peer",ProxySocket:"/tmp/private.sock"};args,err:=s.arguments();if err!=nil{t.Fatal(err)};if !strings.Contains(strings.Join(args," "),"Port=22"){t.Fatal("SSH config may select a different port than the pinned bridge",args)}}
+func TestTailnetSSHDefaultPortMatchesPinnedBridge(t *testing.T) {
+	s := SSH{Target: "user@100.64.0.1", TailnetPeer: "peer", ProxySocket: "/tmp/private.sock"}
+	args, err := s.arguments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(args, " "), "Port=22") {
+		t.Fatal("SSH config may select a different port than the pinned bridge", args)
+	}
+}
+
+func TestSSHRejectsPrivateBridgeWithoutPeer(t *testing.T) {
+	s := SSH{Target: "user@100.64.0.1", ProxySocket: "/private/tmp/shioji/ssh.sock"}
+	if _, err := s.arguments(); err == nil {
+		t.Fatal("incomplete embedded route fell back to system SSH")
+	}
+	s.ProxySocket = ""
+	if _, err := s.arguments(); err != nil {
+		t.Fatal("normal direct SSH blocked", err)
+	}
+}

@@ -443,7 +443,7 @@ func (s *Server) updateCheckout(in protocol.CheckoutInput, observedHead *string)
 	if err = s.updateAdmission(); err != nil {
 		return status, err
 	}
-	d, err := s.store.Session(in.SessionID, 0, 1)
+	d, err := s.store.SessionExecution(in.SessionID)
 	if err != nil {
 		return status, err
 	}
@@ -477,7 +477,7 @@ func (s *Server) updateCheckout(in protocol.CheckoutInput, observedHead *string)
 		if err = s.updateAdmission(); err != nil {
 			return status, err
 		}
-		latest, e := s.store.Session(in.SessionID, 0, 1)
+		latest, e := s.store.SessionExecution(in.SessionID)
 		if e != nil {
 			return status, e
 		}
@@ -522,7 +522,7 @@ func (s *Server) updateCheckout(in protocol.CheckoutInput, observedHead *string)
 			return status, err
 		}
 	}
-	d, err = s.store.Session(in.SessionID, 0, 1)
+	d, err = s.store.SessionExecution(in.SessionID)
 	if err != nil {
 		return status, err
 	}
@@ -578,11 +578,11 @@ func (s *Server) prepareGitLocked(in domain.Submission, launch domain.LaunchCont
 			}
 		}
 		if in.SessionID != "" {
-			d, e := s.store.Session(in.SessionID, 0, 1)
+			d, e := s.store.SessionRecord(in.SessionID)
 			if e != nil {
 				return e
 			}
-			if d.Session.Archived || d.Session.Context.CWD != launch.CWD {
+			if d.Archived || d.Context.CWD != launch.CWD {
 				return errors.New("会话执行上下文已改变")
 			}
 		}
@@ -637,15 +637,15 @@ func (s *Server) prepareGitLocked(in domain.Submission, launch domain.LaunchCont
 		return launch, err
 	}
 	if in.SessionID != "" {
-		d, e := s.store.Session(in.SessionID, 0, 1)
+		d, e := s.store.SessionRecord(in.SessionID)
 		if e != nil {
 			return launch, e
 		}
 		if in.Git.NewWorktree {
 			return launch, errors.New("existing sessions cannot be relocated")
 		}
-		firstImport := firstImportedExecution(d.Session)
-		if d.Session.ContextChanged || (d.Session.GitBranch == "" && d.Session.GitHead == "" && !firstImport) {
+		firstImport := firstImportedExecution(d)
+		if d.ContextChanged || (d.GitBranch == "" && d.GitHead == "" && !firstImport) {
 			return launch, errors.New("执行分支已改变，请在分支选择中明确确认后继续")
 		}
 		if in.Git.Branch != "" && in.Git.Branch != status.Branch {

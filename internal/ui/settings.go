@@ -190,7 +190,7 @@ func (s *Settings) changed() {
 		if err != nil {
 			s.error = "无法保存设置：" + err.Error()
 		} else {
-			root.Saver.Queue(data)
+			root.Saver.QueueEncoded(data)
 		}
 	}
 	if source := mygo.ThemeSource(root.Model.Preferences.Appearance); s.window != nil && mygo.Theme.Source() != source {

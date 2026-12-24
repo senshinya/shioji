@@ -38,15 +38,21 @@ func (v *View) syncCommandOutputs(ids []string, previous *string, work string) {
 	if len(ids) > 0 {
 		latest = ids[len(ids)-1]
 	}
-	changed := latest != *previous
-	for _, id := range ids {
-		key := v.commandOutputKey(id, work)
-		if _, exists := v.Model.Collapsed[key]; changed || !exists {
-			v.Model.Collapsed[key] = true
-			v.setDisclosureOpen(key, false)
+	if *previous != "" && *previous != latest {
+		for _, id := range ids {
+			key := v.commandOutputKey(id, work)
+			if v.commandOpen(key) {
+				v.Model.ForgetCollapsed(key)
+				v.setDisclosureOpen(key, false)
+			}
 		}
 	}
 	*previous = latest
+}
+
+func (v *View) commandOpen(key string) bool {
+	folded, exists := v.Model.Collapsed[key]
+	return exists && !folded
 }
 
 type commandOutputAppend struct {
@@ -90,7 +96,7 @@ func (v *View) commandOutputStateFor(key, display, itemID, workID string, hasBod
 		scroll:    n.NewScrollState(),
 		text:      display,
 		following: arriving,
-		open:      hasBody && !v.Model.Collapsed[key],
+		open:      hasBody && v.commandOpen(key),
 	}
 	commandOutputStates[sk] = st
 	return st
@@ -126,7 +132,7 @@ func (v *View) commandOutputForWork(t *n.Theme, item domain.Item, _ n.Element, w
 		state.following = true
 	}
 	follow := state.following // Finish laying out/scrolling the final batch too.
-	open := hasBody && !v.Model.Collapsed[key]
+	open := hasBody && v.commandOpen(key)
 	openSig := v.disclosureOpenSig(key, open)
 	wasOpen := state.open
 	state.open = open
@@ -140,7 +146,7 @@ func (v *View) commandOutputForWork(t *n.Theme, item domain.Item, _ n.Element, w
 	}
 	if !open {
 		state.appends = nil
-		if v.Model.Collapsed[key] {
+		if !v.commandOpen(key) {
 			state.following = false
 		}
 		if display == "" {

@@ -257,7 +257,7 @@ func (v *View) activityItemWithTitle(t *n.Theme, item domain.Item, titleInfo *co
 			if list := v.lists[sid]; list != nil && list.el != nil && anchor {
 				list.el.KeepDisclosure(key, listRow.Index(), button.Bounds().Y-list.el.Bounds().Y, !openSig.Peek(), 180*time.Millisecond)
 			}
-			v.Model.Collapsed[key] = !v.activityCollapsed(key)
+			v.Model.SetCollapsed(key, !v.activityCollapsed(key))
 			v.setDisclosureOpen(key, !v.activityCollapsed(key))
 			v.bump(v.transcriptRev(sid))
 		})
@@ -536,7 +536,7 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 		entry.wasLive = false
 		entry.collapsedByUser = false
 		if collapsed, ok := v.Model.Collapsed[key]; ok && !collapsed {
-			v.Model.Collapsed[key] = true
+			v.Model.SetCollapsed(key, true)
 		}
 	}
 	open := hasBody && !v.activityCollapsed(key)
@@ -816,7 +816,7 @@ func (v *View) reasoningActivityItem(t *n.Theme, item domain.Item, key string, h
 				entry.collapsedByUser = !entry.collapsedByUser
 				v.setDisclosureOpen(key, !entry.collapsedByUser)
 			} else {
-				v.Model.Collapsed[key] = !v.activityCollapsed(key)
+				v.Model.SetCollapsed(key, !v.activityCollapsed(key))
 				v.setDisclosureOpen(key, !v.activityCollapsed(key))
 			}
 			v.bump(v.transcriptRev(sid))
@@ -1023,7 +1023,7 @@ func (v *View) activityResultContents(t *n.Theme, item domain.Item, key string, 
 			n.Column().Key("raw-tool-result").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 				v.activityHeading(t, details, collapsedSig.Peek(), true).OnClick(func() {
 					next := !collapsedSig.Peek()
-					v.Model.Collapsed[rawKey] = next
+					v.Model.SetCollapsed(rawKey, next)
 					collapsedSig.Set(next)
 				})
 				frame := n.Column().Key("body").Style(s.Width(s.Fill), s.Overflow(s.Clip))
@@ -1311,7 +1311,7 @@ func (v *View) activityItemLive(t *n.Theme, itemFn func() domain.Item, transcrip
 			return
 		}
 		next := !collapsedSig.Peek()
-		v.Model.Collapsed[key] = next
+		v.Model.SetCollapsed(key, next)
 		collapsedSig.Set(next)
 		v.setDisclosureOpen(key, !next)
 	})
