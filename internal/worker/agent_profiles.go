@@ -71,6 +71,10 @@ func (s *Server) prepareAgentProfile(in domain.AgentProfile) (harness.Adapter, e
 	if s.adapter(in.ID) != nil {
 		return nil, errors.New("Profile 标识已被使用")
 	}
+	return s.profileAdapter(in)
+}
+
+func (s *Server) profileAdapter(in domain.AgentProfile) (harness.Adapter, error) {
 	provider := s.profileProviders[in.HarnessID]
 	if provider == nil || !slices.Contains(provider.ProfileModes(), in.Mode) {
 		return nil, errors.New("此 Agent 不支持所选登录方式")
@@ -334,7 +338,28 @@ func (s *Server) deleteSystemAgentProfileLocked(id string) (protocol.AgentSetupR
 func (s *Server) createAgentProfile(in domain.AgentProfile) (protocol.AgentSetupResult, error) {
 	in.Name = strings.TrimSpace(in.Name)
 	in.PluginID = ""
-	in.Disabled, in.Authorized, in.Executable = false, false, ""
+	in.Disabled, in.Authorized = false, false
+	custom := domain.IsCustomAgent(in.HarnessID)
+	in.Executable = strings.TrimSpace(in.Executable)
+	if !custom {
+		in.Executable = ""
+	}
+	// Avoid holding dispatch while a new binary is probed. An idempotent
+	// retry only needs the record already accepted by the owning worker.
+	var candidate harness.Adapter
+	if in.Executable != "" && s.adapter(in.ID) == nil {
+		if err := s.updateAdmission(); err != nil {
+			return protocol.AgentSetupResult{}, err
+		}
+		var err error
+		candidate, err = s.prepareAgentProfile(in)
+		if err != nil {
+			return protocol.AgentSetupResult{}, err
+		}
+		if err = validateProfileExecutable(candidate, in.Executable); err != nil {
+			return protocol.AgentSetupResult{}, err
+		}
+	}
 	s.dispatchMu.Lock()
 	if err := s.updateAdmission(); err != nil {
 		s.dispatchMu.Unlock()
@@ -343,14 +368,26 @@ func (s *Server) createAgentProfile(in domain.AgentProfile) (protocol.AgentSetup
 	if existing, ok := s.agentProfile(in.ID); ok {
 		s.dispatchMu.Unlock()
 		existing.PluginID = ""
-		existing.Disabled, existing.Authorized, existing.Executable = false, false, ""
+		existing.Disabled, existing.Authorized = false, false
+		if !custom {
+			existing.Executable = ""
+		}
 		if existing != in {
 			return protocol.AgentSetupResult{}, errors.New("Profile 标识已被使用")
 		}
 		return s.agentSetupResult(), nil
 	}
-	in.Executable = s.runtimeSettings[in.HarnessID]
-	adapter, err := s.prepareAgentProfile(in)
+	if !custom {
+		in.Executable = s.runtimeSettings[in.HarnessID]
+	} else if in.Executable != "" && candidate == nil {
+		s.dispatchMu.Unlock()
+		return protocol.AgentSetupResult{}, errors.New("Profile 已改变，请重新读取")
+	}
+	adapter := candidate
+	var err error
+	if adapter == nil {
+		adapter, err = s.prepareAgentProfile(in)
+	}
 	if err == nil {
 		err = s.checkAgentProfileHome(in.ID, true)
 	}
@@ -478,4 +515,100 @@ func applyProfileBinding(info *domain.HarnessInfo) {
 	info.Installation.SignInCommand = nil
 	info.Installation.APISetup = false
 	info.Installation.Guide = "此 Profile 已绑定账号或服务。请为新的账号或服务创建 Profile"
+}
+
+// Probe only an explicit user choice. A removed binary must not prevent
+// loading the worker and editing the Profile again after a restart.
+func validateProfileExecutable(adapter harness.Adapter, path string) error {
+	if !filepath.IsAbs(path) || len(path) > 4096 || strings.ContainsAny(path, "\x00\r\n") {
+		return errors.New("请输入所属设备上的绝对可执行文件路径")
+	}
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0111 == 0 {
+		return errors.New("所属设备上不存在可执行的普通文件")
+	}
+	probe, ok := adapter.(harness.InstallationProvider)
+	if !ok || probe.Installation().Executable != path {
+		return errors.New("所选可执行文件不可用或与此 Profile 不兼容")
+	}
+	return nil
+}
+
+func (s *Server) editAgentProfile(in protocol.ProfileEditInput) (protocol.AgentSetupResult, error) {
+	profile, ok := s.agentProfile(in.ID)
+	if !ok || !domain.IsCustomAgent(profile.HarnessID) {
+		return protocol.AgentSetupResult{}, errors.New("未找到自定义 Profile")
+	}
+	next := profile
+	next.Name, next.Executable = strings.TrimSpace(in.Name), strings.TrimSpace(in.Executable)
+	next.UsageNotes, next.SystemPrompt = strings.TrimSpace(in.UsageNotes), strings.TrimSpace(in.SystemPrompt)
+	if next.Name == "" || len(next.Name) > 256 || strings.ContainsFunc(next.Name, unicode.IsControl) {
+		return protocol.AgentSetupResult{}, errors.New("请输入有效的 Profile 名称")
+	}
+	if len(next.SystemPrompt) > domain.MaxOrchestrationSystemPromptBytes || len(next.UsageNotes) > domain.MaxOrchestrationUsageNotesBytes {
+		return protocol.AgentSetupResult{}, errors.New("编排系统提示词最多 16 KiB，适用场景说明最多 1 KiB")
+	}
+	prev := in.Previous
+	if prev.ID != profile.ID || prev.Name != profile.Name || prev.Executable != profile.Executable || prev.SystemPrompt != profile.SystemPrompt || prev.UsageNotes != profile.UsageNotes {
+		return protocol.AgentSetupResult{}, errors.New("Profile 已被其他客户端修改，请重新打开")
+	}
+	if err := s.updateAdmission(); err != nil {
+		return protocol.AgentSetupResult{}, err
+	}
+	if err := s.checkAgentProfileHome(in.ID, false); err != nil {
+		return protocol.AgentSetupResult{}, err
+	}
+	adapter, err := s.profileAdapter(next)
+	if err != nil {
+		return protocol.AgentSetupResult{}, err
+	}
+	if next.Executable != profile.Executable && next.Executable != "" {
+		if err = validateProfileExecutable(adapter, next.Executable); err != nil {
+			return protocol.AgentSetupResult{}, err
+		}
+	}
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+	if err := s.updateAdmission(); err != nil {
+		return protocol.AgentSetupResult{}, err
+	}
+	current, exists := s.agentProfile(in.ID)
+	if !exists || current != profile {
+		return protocol.AgentSetupResult{}, errors.New("Profile 已被其他客户端修改，请重新打开")
+	}
+	gate := s.catalogGate(in.ID)
+	if !gate.TryLock() {
+		return protocol.AgentSetupResult{}, errCatalogRefreshing
+	}
+	defer gate.Unlock()
+	s.signInMu.Lock()
+	op := s.signIns[in.ID]
+	active := op != nil && op.status.Phase.Active()
+	s.signInMu.Unlock()
+	if active {
+		return protocol.AgentSetupResult{}, errors.New("请在授权或安装结束后再编辑 Profile")
+	}
+	adapter, err = s.applyRuntimeOptions(in.ID, adapter, nil)
+	if err != nil {
+		return protocol.AgentSetupResult{}, err
+	}
+	if err = s.writeAgentProfile(next); err != nil {
+		return protocol.AgentSetupResult{}, err
+	}
+	s.runtimeMu.Lock()
+	s.agentProfiles[in.ID] = next
+	s.adapters[in.ID] = adapter
+	s.runtimeMu.Unlock()
+	if next.Executable != profile.Executable {
+		if err = s.markCatalogRefreshing(in.ID, ""); err != nil {
+			return protocol.AgentSetupResult{}, err
+		}
+		ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+		defer cancel()
+		_, _ = s.startCatalogOutsideDispatch(ctx, in.ID, false, "", true)
+		s.wakeQueue()
+		s.recoveryRefresh.Add(1)
+		s.wakeRecovery()
+	}
+	return s.agentSetupResult(), nil
 }

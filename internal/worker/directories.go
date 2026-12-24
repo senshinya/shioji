@@ -44,12 +44,14 @@ func (s *Server) directories(q protocol.DirectoryQuery) (domain.DirectoryPage, e
 		}
 		full := filepath.Join(name, entry.Name())
 		dir := entry.IsDir()
-		if !dir && entry.Type()&os.ModeSymlink != 0 {
+		executable := false
+		if !dir && (q.Executables || entry.Type()&os.ModeSymlink != 0) {
 			info, e := os.Stat(full)
 			dir = e == nil && info.IsDir()
+			executable = q.Executables && e == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0
 		}
-		if dir {
-			folders = append(folders, domain.DirectoryEntry{Name: entry.Name(), Path: full})
+		if dir || executable {
+			folders = append(folders, domain.DirectoryEntry{Name: entry.Name(), Path: full, Executable: executable})
 		}
 	}
 	sort.Slice(folders, func(i, j int) bool {

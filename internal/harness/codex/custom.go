@@ -22,6 +22,9 @@ func (a Adapter) responsesExecutable(ctx context.Context, install bool, updates 
 			return binary, nil
 		}
 	}
+	if a.override != "" {
+		return "", &harness.SetupError{Issue: domain.RuntimeIncompatible, Message: "指定的 Codex 可执行文件不可用或不兼容，请编辑 Profile"}
+	}
 	if path := managedagent.Codex.Find(a.managedState); path != "" {
 		return path, nil
 	}

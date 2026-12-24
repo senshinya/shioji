@@ -106,6 +106,13 @@ func canDeleteDeviceProfile(info domain.HarnessInfo, workerMinor int) bool {
 	return info.HasExplicitSystemProfile() && workerMinor >= protocol.SystemProfileLifecycleMinor
 }
 
+func (v *View) showProfileUpdate(e *deviceAgentEditor) {
+	e.pageID = ""
+	v.stringSignal("device-tab", &v.deviceTab).Set("settings")
+	v.bump(v.signals().devicesRev)
+	v.Sync()
+}
+
 func (v *View) deviceProfileRows(t *n.Theme, key string, connected bool, e *deviceAgentEditor) {
 	c := n.Current()
 	font := n.Font{Family: t.Font, Size: 14, Weight: 500}
@@ -203,16 +210,20 @@ func (v *View) deviceProfileRows(t *n.Theme, key string, connected bool, e *devi
 				button.ScrollIntoView(n.ScrollIntoViewOptions{})
 			})
 		}
-		if canDeleteDeviceProfile(info, workerMinor) {
-			profileInfo := info
-			button.ContextMenu(func(menu *n.Menu) {
-				menu.Item("删除 Profile").Disabled(!connected || e.busy).OnClick(func() {
-					e.profileAnchor = ""
-					e.deletingProfileID = profileInfo.ID
-					v.bump(v.signals().devicesRev)
-				})
+		button.ContextMenu(func(menu *n.Menu) {
+			if info.Profile != nil && domain.IsCustomAgent(info.Profile.HarnessID) && workerMinor >= protocol.ProfileEditMinor {
+				menu.Item("编辑 Profile").Disabled(!connected || e.busy).OnClick(func() { v.openCustomProfileEdit(key, e, info.ID) })
+			}
+			if !canDeleteDeviceProfile(info, workerMinor) {
+				menu.Item("删除 Profile 需更新执行服务…").OnClick(func() { v.showProfileUpdate(e) })
+				return
+			}
+			menu.Item("删除 Profile").Disabled(!connected || e.busy).OnClick(func() {
+				e.profileAnchor = ""
+				e.deletingProfileID = info.ID
+				v.bump(v.signals().devicesRev)
 			})
-		}
+		})
 		button.OnClick(func() {
 			e.profileAnchor = ""
 			e.deletingProfileID = ""
@@ -623,15 +634,11 @@ func (v *View) agentRows(t *n.Theme, key string, connected bool, e *deviceAgentE
 	})
 }
 
-func (v *View) saveAgentRuntimeSettings(key string, e *deviceAgentEditor, id string) {
+func (v *View) saveAgentRuntimeSettings(key string, e *deviceAgentEditor, in protocol.RuntimeConfiguration) {
 	e.busy = true
 	e.error = ""
 	v.bump(v.signals().devicesRev)
-	in := protocol.RuntimeConfiguration{HarnessID: id, Executable: e.paths[id]}
-	if e.optionSupport[id] {
-		options := e.options[id]
-		in.Options = &options
-	}
+	id := in.HarnessID
 	if !v.do(app.Job{ConnectionID: key, Method: "runtime.configure", Input: in, Apply: func(m *app.Model, b json.RawMessage, err error) {
 		defer func() {
 			v.bump(v.signals().devicesRev)
@@ -644,16 +651,27 @@ func (v *View) saveAgentRuntimeSettings(key string, e *deviceAgentEditor, id str
 		}
 		if err != nil {
 			e.error = err.Error()
-		} else {
-			var ready domain.Readiness
-			if json.Unmarshal(b, &ready) != nil {
-				e.error = "设备返回的配置结果无效"
-			} else {
-				current.Readiness = ready
-				m.RefreshDevices()
-			}
+			return
 		}
-		v.loadDeviceAgents(key, current, e)
+		var ready domain.Readiness
+		if json.Unmarshal(b, &ready) != nil || ready.Harnesses == nil && ready.State == "" {
+			e.error = "设备返回的配置结果无效"
+			return
+		}
+		ready.Sessions = current.Readiness.Sessions
+		current.Readiness = ready
+		m.RefreshDevices()
+		e.paths[id] = in.Executable
+		if in.Options != nil {
+			e.options[id] = *in.Options
+		}
+		if e.openID == id && strings.TrimSpace(e.path) == in.Executable {
+			e.path = in.Executable
+			v.stringSignal("agent-cfg:"+key+":"+id+":path", &e.path).Set(e.path)
+		}
+		if !slices.ContainsFunc(ready.Harnesses, func(info domain.HarnessInfo) bool { return info.ID == id }) {
+			v.loadDeviceAgents(key, current, e)
+		}
 	}}) {
 		e.busy = false
 		e.error = "设备操作繁忙，请重试"

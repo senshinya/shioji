@@ -99,8 +99,11 @@ func (a Adapter) WithAgentProfile(id, name, home string, mode domain.AgentProfil
 	return a, nil
 }
 func (a Adapter) WithExecutable(path string) (harness.Adapter, error) {
-	if a.id != "" && path != "" {
-		return nil, harness.Unsupported("profile-executable")
+	if a.id != "" {
+		if path != "" {
+			return nil, harness.Unsupported("profile-executable")
+		}
+		return a, nil
 	}
 	a.Executable = path
 	return a, nil
@@ -142,6 +145,10 @@ func (a Adapter) Installation() domain.RuntimeInstallation {
 	i := domain.RuntimeInstallation{APISetup: true, Executable: binary, Documentation: "https://code.claude.com/docs/en/setup"}
 	if err != nil || managedagent.ClaudeNode.Find(a.State) == "" || managedagent.ClaudeSDK.Find(a.State) == "" {
 		i.Issue = domain.RuntimeMissing
+		if err != nil && a.Executable != "" {
+			i.Issue = domain.RuntimeIncompatible
+			return i
+		}
 		if a.id != "" {
 			_, configErr := a.config()
 			i.CanRepair = configErr == nil
@@ -156,6 +163,9 @@ func (a Adapter) executable(ctx context.Context) (string, []string, error) {
 		if compatible(ctx, path, env) {
 			return path, env, nil
 		}
+	}
+	if a.Executable != "" {
+		return "", nil, &harness.SetupError{Issue: domain.RuntimeIncompatible, Message: "指定的 Claude Code 可执行文件不可用或不兼容"}
 	}
 	if path := managedagent.Claude.Find(a.State); path != "" {
 		return path, env, nil
@@ -220,6 +230,9 @@ func (a Adapter) runtimeVersion(policy string, env []string) string {
 
 func (a Adapter) ensureToolchain(ctx context.Context, progress func(domain.RuntimeSetupProgress)) error {
 	_, _, missing := a.executable(ctx)
+	if missing != nil && a.Executable != "" {
+		return missing
+	}
 	err := managedagent.EnsureClaudeToolchain(ctx, a.State, missing != nil, func(done, total int64) {
 		if progress != nil {
 			progress(domain.RuntimeSetupProgress{Phase: "downloading", Downloaded: done, Total: total})

@@ -30,7 +30,7 @@ type directoryPicker struct {
 	page                                domain.DirectoryPage
 	history                             []string
 	scroll                              map[string]*n.ScrollState
-	hidden                              bool
+	hidden, executables                 bool
 	loadedHidden                        bool
 	phase                               directoryPhase
 	closingFrom                         directoryPhase
@@ -156,7 +156,7 @@ func (v *View) readDirectory(p *directoryPicker, name string, offset, direction 
 	}
 	v.bump(v.signals().overlayRev)
 	v.Sync()
-	q := protocol.DirectoryQuery{Path: name, Offset: offset, Hidden: p.hidden}
+	q := protocol.DirectoryQuery{Path: name, Offset: offset, Hidden: p.hidden, Executables: p.executables}
 	if !v.do(app.Job{ConnectionID: p.key, Method: "device.directories", Input: q, Apply: func(_ *app.Model, body json.RawMessage, err error) {
 		if !v.directoryCurrent(p) || p.request != request {
 			return
@@ -300,6 +300,10 @@ func (v *View) directoryDialog(t *n.Theme) {
 			_ = v.signals().overlayRev.Get()
 			return p.phase == directoryClosing
 		}
+		dialogLabel := "远程文件夹选择器"
+		if p.executables {
+			dialogLabel = "远程可执行文件选择器"
+		}
 		n.DialogBase(openSig, func(backdrop, panel n.Element) {
 			backdrop.Style(
 				s.Background(s.RGBA(0, 0, 0, dialogBackdropOpacity)),
@@ -311,7 +315,7 @@ func (v *View) directoryDialog(t *n.Theme) {
 				s.Width(func() float32 { return min(float32(640), size.Get().Width-48) }),
 				s.Height(func() float32 { return min(float32(444), size.Get().Height-48) }),
 				s.Overflow(s.Clip),
-			).IgnoreInput(closingFn).AccessHidden(closingFn).Label("远程文件夹选择器")
+			).IgnoreInput(closingFn).AccessHidden(closingFn).Label(dialogLabel)
 			panel.Children(func() {
 				// Header stays fixed while only the directory list slides.
 				n.Row().Style(s.Width(s.Fill), s.Height(directoryHeaderHeight), s.Padding(0, directoryActionInset, 0, configurationDialogInset), s.Gap(12), s.Align(s.Center)).Children(func() {
@@ -344,15 +348,20 @@ func (v *View) directoryDialog(t *n.Theme) {
 						v.closeDirectoryPicker(p)
 					})
 					label := "选择文件夹"
-					if p.title == "选择附加目录" {
+					if p.executables {
+						label = "选取文件"
+					} else if p.title == "选择附加目录" {
 						label = "添加文件夹"
 					}
 					n.PrimaryButton(label).Style(s.Height(32), s.Padding(0, 14, 0, 14), s.Radius(6), s.FontSize(13)).Disabled(func() bool {
 						_ = v.signals().overlayRev.Get()
 						_ = v.signals().devicesRev.Get()
 						curInput := inputSig.Get()
-						return !(p.phase == directoryReady && v.directoryCurrent(p) && curInput == p.page.Path)
+						return !(p.phase == directoryReady && v.directoryCurrent(p) && curInput == p.page.Path && (!p.executables || p.selectedExecutable()))
 					}).OnClick(func() {
+						if !v.directoryCurrent(p) || p.executables && !p.selectedExecutable() {
+							return
+						}
 						selected := p.selected
 						if selected == "" {
 							selected = p.page.Path
@@ -470,7 +479,11 @@ func (v *View) directoryContents(t *n.Theme, p *directoryPicker) {
 						n.Text("正在读取").Style(s.FontSize(13), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
 					})
 				} else {
-					n.Text("此文件夹为空").Style(s.FontSize(13), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
+					empty := "此文件夹为空"
+					if p.executables {
+						empty = "没有可选的文件或文件夹"
+					}
+					n.Text(empty).Style(s.FontSize(13), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
 				}
 			})
 			return
@@ -488,6 +501,10 @@ func (v *View) directoryContents(t *n.Theme, p *directoryPicker) {
 			n.Column().Style(s.Width(s.Fill)).FocusGroup(n.Vertical).Children(func() {
 				for _, entry := range p.page.Entries {
 					entry := entry
+					prefix, icon := "文件夹：", workspaceIcon
+					if entry.Executable {
+						prefix, icon = "可执行文件：", fileItemIcon
+					}
 					row := control(5).Key(entry.Path).Style(
 						s.Width(s.Fill),
 						s.Height(32),
@@ -498,13 +515,15 @@ func (v *View) directoryContents(t *n.Theme, p *directoryPicker) {
 							_ = v.signals().overlayRev.Get()
 							return p.selected == entry.Path
 						}, s.Background(s.Palette.Selection)),
-					).Label("文件夹：" + entry.Name).Disabled(p.visiblePhase() == directoryLoading)
+					).Label(prefix + entry.Name).Disabled(p.visiblePhase() == directoryLoading)
 					row.Children(func() {
 						n.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Baseline)).Children(func() {
 							font := n.Font{Family: t.Font, Size: 13, Weight: 400}
-							inlineSymbol(workspaceIcon, entry.Name, font, directoryRowIconSize, s.Palette.TextMuted)
+							inlineSymbol(icon, entry.Name, font, directoryRowIconSize, s.Palette.TextMuted)
 							n.Text(entry.Name).Style(s.FontSize(13), s.FixedLineHeight(20), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
-							inlineSymbol(disclosureRight, entry.Name, font, directoryRowIconSize, s.Palette.TextMuted)
+							if !entry.Executable {
+								inlineSymbol(disclosureRight, entry.Name, font, directoryRowIconSize, s.Palette.TextMuted)
+							}
 						})
 					})
 					row.OnClick(func() {
@@ -519,17 +538,28 @@ func (v *View) directoryContents(t *n.Theme, p *directoryPicker) {
 							v.bump(v.signals().overlayRev)
 						}
 					})
+					open := func() {
+						if !v.directoryCurrent(p) || p.phase != directoryReady {
+							return
+						}
+						if !entry.Executable {
+							v.navigateDirectory(p, entry.Path, 1)
+							return
+						}
+						if p.executables {
+							p.apply([]string{entry.Path})
+							v.closeDirectoryPicker(p)
+						}
+					}
 					row.OnPointer(func(ev n.PointerEvent) {
 						if ev.Kind == n.PointerPress && ev.Button == 0 && ev.Clicks >= 2 {
-							v.navigateDirectory(p, entry.Path, 1)
+							open()
 						}
 					})
-					row.OnShortcut(0, n.KeyEnter, func() {
-						v.navigateDirectory(p, entry.Path, 1)
-					})
-					row.OnShortcut(0, n.KeyRight, func() {
-						v.navigateDirectory(p, entry.Path, 1)
-					})
+					row.OnShortcut(0, n.KeyEnter, open)
+					if !entry.Executable {
+						row.OnShortcut(0, n.KeyRight, open)
+					}
 				}
 				if p.page.More {
 					configurationAction("载入更多").Disabled(p.visiblePhase() == directoryLoading).OnClick(func() {
@@ -546,4 +576,13 @@ func (p *directoryPicker) visiblePhase() directoryPhase {
 		return p.closingFrom
 	}
 	return p.phase
+}
+
+func (p *directoryPicker) selectedExecutable() bool {
+	for _, entry := range p.page.Entries {
+		if entry.Path == p.selected {
+			return entry.Executable
+		}
+	}
+	return false
 }

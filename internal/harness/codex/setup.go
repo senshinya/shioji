@@ -25,6 +25,10 @@ func (a Adapter) Installation() domain.RuntimeInstallation {
 			OptionsSupported: domain.RuntimeOptionSupport{Instructions: true, TitleModel: true}}
 		if err != nil {
 			out.Issue = domain.RuntimeMissing
+			if a.override != "" {
+				out.Issue = domain.RuntimeIncompatible
+				return out
+			}
 			out.AutoInstall = a.managedState != ""
 			out.CanRepair = out.AutoInstall && a.profileID != ""
 		}

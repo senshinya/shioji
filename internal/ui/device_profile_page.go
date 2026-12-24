@@ -35,6 +35,9 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 	title := "新增 Profile"
 	if p.info.ID != "" && p.draft.Mode != domain.AgentProfileSystem {
 		title = p.info.Name
+		if p.editing {
+			title = "编辑 Profile"
+		}
 	}
 	isBusy := func() bool {
 		v.signals().devicesRev.Get()
@@ -78,6 +81,10 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 		n.Text(device).Style(s.FontSize(configurationValueSize), s.TextColor(s.Palette.TextMuted), s.FixedLineHeight(configurationTextLine), s.SingleLine(true)).TooltipTruncated()
 	})
 
+	if p.editing {
+		v.customProfileEditPage(key, e, p, nameSig)
+		return
+	}
 	n.ScrollView().Key("profile-scroll").Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 		n.Column().Style(s.Width(s.Fill), s.Padding(configurationSubpageHeaderGap, configurationInset, configurationSectionGap, configurationInset)).Children(func() {
 			// Only changes to this editor or its own authorization can replace inputs.
@@ -233,8 +240,11 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 									}
 									if p.apiDrafts == nil {
 										p.apiDrafts = map[string]runtimeOptionDraft{}
+										p.executableDrafts = map[string]string{}
 									}
 									p.apiDrafts[p.draft.HarnessID] = p.auth
+									p.executableDrafts[p.draft.HarnessID] = p.draft.Executable
+									p.draft.Executable = p.executableDrafts[next]
 									p.draft.HarnessID, p.auth = next, p.apiDrafts[next]
 									p.models, p.hiddenModels = nil, nil
 									p.modelRequest++
@@ -298,6 +308,11 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 					runtimeRow := managed || systemMode
 					missing := p.needsRuntime(e)
 					needsInstall := managed && missing
+					var executable *n.Signal[string]
+					if custom && curState.WorkerMinor >= protocol.ProfileEditMinor && p.info.ID == "" {
+						executable = v.profileExecutableSignal(p)
+					}
+					explicit := func() bool { return executable != nil && strings.TrimSpace(executable.Get()) != "" }
 					if !models || repair {
 						n.Column().Key("profile-access:" + p.draft.HarnessID).Style(s.Width(s.Fill)).Children(func() {
 							modeIndex := slices.Index(agent.ProfileModes, p.draft.Mode)
@@ -318,6 +333,11 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 							configurationTabPanel(func() (string, int) { return modeID, modeIndex }, configurationPanelFit, func(string) {
 								if !repair && api {
 									if custom {
+										if executable != nil {
+											v.profileExecutableField(e, p, executable, disabled || busy || locked, bumpProfile)
+										} else if p.info.ID == "" {
+											deviceProfileRow("可执行文件", func() { deviceProfileValue("更新执行服务后可指定路径") })
+										}
 										v.customProfileFields(curTheme, curState, e, p, disabled || busy, triggerSubmit, bumpProfile)
 									} else if keyOnly {
 										v.agentAPIKeyField("profile-auth:"+key, deviceProfileRow, &p.auth, disabled || busy, true, triggerSubmit)
@@ -347,7 +367,17 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 											}
 										}
 									}
-									profileRuntimeRow(curTheme, p, runtimeAgent, device, op, missing, curState.Connected)
+									n.DynamicOn(explicit, func(chosen bool) {
+										if chosen && !busy {
+											hint := "创建时在 " + device + " 验证所选文件。"
+											if missing && p.draft.HarnessID == domain.AgentAnthropic {
+												hint = "验证所选文件，并按需安装 Claude Code 依赖。"
+											}
+											deviceProfileRow("运行环境", func() { deviceProfileValue(hint) })
+										} else {
+											profileRuntimeRow(curTheme, p, runtimeAgent, device, op, missing, curState.Connected)
+										}
+									})
 								}
 								v.profileSignInStatus(curTheme, p, op, disabled, curState.Connected)
 							}, false)
@@ -449,16 +479,22 @@ func (v *View) deviceProfilePage(t *n.Theme, key, device string, state *app.Devi
 						if cannotSubmit {
 							fill, ink = s.Palette.SurfacePressed, s.Palette.TextMuted
 						}
-						primary := controlFeedback(n.ButtonBase().Key("primary"), configurationFieldRadius, true).
-							Style(s.Height(configurationControlHeight), s.Padding(0, 12, 0, 12), s.Radius(configurationFieldRadius), s.Background(fill), s.TextColor(ink), s.FontSize(configurationValueSize)).Label(label).Disabled(cannotSubmit)
-						primary.Children(func() {
-							if installAction {
-								inlineIconText(profileDownloadIcon, label, n.Font{Family: curTheme.Font, Size: configurationValueSize, Weight: 500}, 14, 6, ink)
-							} else {
-								n.Text(label).Style(s.FontSize(configurationValueSize), s.FontWeight(500))
+						n.DynamicOn(explicit, func(chosen bool) {
+							label, installAction := label, installAction
+							if chosen && installAction && p.draft.HarnessID == domain.AgentResponses {
+								label, installAction = "创建并连接", false
 							}
+							primary := controlFeedback(n.ButtonBase().Key("primary"), configurationFieldRadius, true).
+								Style(s.Height(configurationControlHeight), s.Padding(0, 12, 0, 12), s.Radius(configurationFieldRadius), s.Background(fill), s.TextColor(ink), s.FontSize(configurationValueSize)).Label(label).Disabled(cannotSubmit)
+							primary.Children(func() {
+								if installAction {
+									inlineIconText(profileDownloadIcon, label, n.Font{Family: curTheme.Font, Size: configurationValueSize, Weight: 500}, 14, 6, ink)
+								} else {
+									n.Text(label).Style(s.FontSize(configurationValueSize), s.FontWeight(500))
+								}
+							})
+							primary.OnClick(triggerSubmit)
 						})
-						primary.OnClick(triggerSubmit)
 					})
 				})
 			})

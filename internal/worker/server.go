@@ -747,6 +747,12 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return result.Models, err
 		}
 		return provider.APIModels(s.ctx, in.API)
+	case "runtime.profile.edit":
+		in, err := decode[protocol.ProfileEditInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.editAgentProfile(in)
 	case "runtime.profile.create":
 		in, err := decode[domain.AgentProfile](body)
 		if err != nil {

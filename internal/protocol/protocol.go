@@ -89,7 +89,9 @@ const Major = 2
 // Minor 82 supports device plugins and plugin-backed API setup.
 // Minor 83 adds scoped reads of immutable presentation data.
 // Minor 84 adds optional, source-bound native presentation feedback.
-const Minor = 84
+// Minor 85 adds custom Profile editing and executable selection on the owning device.
+const Minor = 85
+const ProfileEditMinor = 85
 const PresentationFeedbackMinor = 84
 const PresentationMinor = 83
 const PluginMinor = 82
@@ -738,10 +740,20 @@ type WorkerMaintenanceQuery struct {
 	ID       string `json:"id,omitempty"`
 }
 
+type ProfileEditInput struct {
+	ID           string              `json:"id"`
+	Previous     domain.AgentProfile `json:"previous"`
+	Name         string              `json:"name"`
+	Executable   string              `json:"executable"`
+	UsageNotes   string              `json:"usageNotes,omitempty"`
+	SystemPrompt string              `json:"systemPrompt,omitempty"`
+}
+
 type DirectoryQuery struct {
-	Path   string `json:"path"`
-	Offset int    `json:"offset,omitempty"`
-	Hidden bool   `json:"hidden,omitempty"`
+	Executables bool   `json:"executables,omitempty"`
+	Path        string `json:"path"`
+	Offset      int    `json:"offset,omitempty"`
+	Hidden      bool   `json:"hidden,omitempty"`
 }
 
 // Empty Executable restores automatic discovery on the owning device.

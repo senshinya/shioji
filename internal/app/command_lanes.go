@@ -108,7 +108,7 @@ func commandTimeout(method string) time.Duration {
 		return 60 * time.Second
 	case "session.reconcile":
 		return 25 * time.Second
-	case "runtime.check", "runtime.configure", "runtime.profile.create":
+	case "runtime.check", "runtime.configure", "runtime.profile.create", "runtime.profile.edit":
 		return 30 * time.Second
 	case "runtime.quota":
 		// Worker enforces a 20s per-query timeout; allow transport headroom.

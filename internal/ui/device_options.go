@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"shioji/internal/app"
 	"shioji/internal/domain"
+	"shioji/internal/protocol"
 	"slices"
 	"strconv"
 	"strings"
@@ -205,6 +206,20 @@ func (v *View) agentConfigurationContent(t *n.Theme, key string, connected bool,
 							placeholder = install.Executable
 						}
 						if info.Profile != nil {
+							if domain.IsCustomAgent(info.Profile.HarnessID) && !e.setup {
+								if info.Profile.Executable != "" {
+									placeholder = info.Profile.Executable
+								}
+								n.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
+									n.Text(placeholder).Style(s.Grow(1), s.MinWidth(0), s.FontSize(configurationValueSize), s.Padding(0, configurationFieldInset), s.SingleLine(true), s.Ellipsis("…")).TooltipTruncated().Selectable()
+									if minor >= protocol.ProfileEditMinor {
+										configurationAction("编辑 Profile").Disabled(disabled).OnClick(func() { v.openCustomProfileEdit(key, e, info.ID) })
+									} else {
+										configurationAction("更新执行服务后可编辑").OnClick(func() { v.showProfileUpdate(e) })
+									}
+								})
+								return
+							}
 							n.Text(placeholder).Style(s.FontSize(configurationValueSize), s.Padding(0, configurationFieldInset, 0, configurationFieldInset), s.SingleLine(true)).TooltipTruncated().Selectable()
 							return
 						}
@@ -597,7 +612,8 @@ func (v *View) agentConfiguration(t *n.Theme, key string, connected bool, e *dev
 func (v *View) agentConfigurationActions(t *n.Theme, key string, connected bool, e *deviceAgentEditor, info domain.HarnessInfo, onboarding bool, save func()) {
 	install := info.Installation
 	minor := v.deviceState(key).WorkerMinor
-	disabled := e.readOnly || e.busy || e.loading || !connected
+	busy := func() bool { v.signals().devicesRev.Get(); return e.busy }
+	disabled := func() bool { return busy() || e.readOnly || e.loading || !connected }
 	if e.setup {
 		return
 	}
@@ -624,7 +640,7 @@ func (v *View) agentConfigurationActions(t *n.Theme, key string, connected bool,
 	actions := n.Column().Key("save-actions").Style(s.Width(s.Fill), s.Overflow(s.Clip))
 	animatedContentHeight(actions, isChanged, 180*time.Millisecond, func() {
 		n.Row().Style(s.Width(s.Fill), s.Height(36), s.Justify(s.End), s.Gap(6)).Children(func() {
-			configurationAction("取消").Disabled(e.busy).OnClick(func() {
+			configurationAction("取消").Disabled(busy).OnClick(func() {
 				advanced, login := e.draft.advanced, e.draft.login
 				e.edit(info)
 				e.draft.advanced, e.draft.login = advanced, login
@@ -642,6 +658,14 @@ func (v *View) agentConfigurationActions(t *n.Theme, key string, connected bool,
 					v.bump(v.signals().devicesRev)
 					return
 				}
+				if !onboarding && (minor >= protocol.AgentProfileMinor || !info.Configured || info.Profile != nil) {
+					input := protocol.RuntimeConfiguration{HarnessID: info.ID, Executable: strings.TrimSpace(e.path)}
+					if e.optionSupport[info.ID] {
+						input.Options = &options
+					}
+					v.saveAgentRuntimeSettings(key, e, input)
+					return
+				}
 				e.paths[info.ID] = e.path
 				if install != nil && minor >= 18 {
 					e.options[info.ID] = options
@@ -649,11 +673,7 @@ func (v *View) agentConfigurationActions(t *n.Theme, key string, connected bool,
 				if onboarding {
 					e.openID = ""
 				} else {
-					if info.Configured && info.Profile == nil {
-						save()
-					} else {
-						v.saveAgentRuntimeSettings(key, e, info.ID)
-					}
+					save()
 				}
 				v.bump(v.signals().devicesRev)
 			})

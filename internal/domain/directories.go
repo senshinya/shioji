@@ -2,8 +2,9 @@ package domain
 
 // Directory paths belong to the responding device, before a workspace exists.
 type DirectoryEntry struct {
-	Name string `json:"name"`
-	Path string `json:"path"`
+	Executable bool   `json:"executable,omitempty"`
+	Name       string `json:"name"`
+	Path       string `json:"path"`
 }
 type DirectoryPage struct {
 	Path    string           `json:"path"`

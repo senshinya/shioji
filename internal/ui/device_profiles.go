@@ -28,6 +28,8 @@ type deviceProfileEditor struct {
 	hiddenModels                               []string
 	modelError, modelEndpoint, modelCredential string
 	apiDrafts                                  map[string]runtimeOptionDraft
+	executableDrafts                           map[string]string
+	editing                                    bool
 	installRequested                           bool
 	confirmDelete                              bool
 	seenSignIn                                 string
@@ -122,6 +124,7 @@ func (v *View) openDeviceProfile(key string, info *domain.HarnessInfo) {
 
 func (p *deviceProfileEditor) selectAgent(info domain.HarnessInfo) {
 	p.apiDrafts = nil
+	p.executableDrafts = nil
 	p.models, p.hiddenModels = nil, nil
 	p.modelRequest++
 	p.loadingModels = false
@@ -438,12 +441,16 @@ func (v *View) submitDeviceProfile(key string, state *app.DeviceState, e *device
 		return
 	}
 	p.installRequested = (domain.IsCustomAgent(p.draft.HarnessID) || p.autoInstallRuntime(e)) && p.needsRuntime(e)
+	if p.draft.HarnessID == domain.AgentResponses && strings.TrimSpace(p.draft.Executable) != "" {
+		p.installRequested = false
+	}
 	if p.info.ID != "" {
 		v.connectDeviceProfile(p)
 		return
 	}
 	draft := p.draft
 	draft.Name = strings.TrimSpace(draft.Name)
+	draft.Executable = strings.TrimSpace(draft.Executable)
 	if keyOnly {
 		draft.Name = draft.HarnessID
 	}
@@ -501,7 +508,7 @@ func (v *View) createDeviceProfile(key string, state *app.DeviceState, e *device
 		i := slices.IndexFunc(result.Catalog, func(info domain.HarnessInfo) bool {
 			a := info.Profile
 			return info.ID == request.ID && a != nil && a.ID == request.ID &&
-				a.Name == request.Name && a.Mode == request.Mode && a.HarnessID == request.HarnessID
+				a.Name == request.Name && (request.Executable == "" || a.Executable == request.Executable) && a.Mode == request.Mode && a.HarnessID == request.HarnessID
 		})
 		if i < 0 {
 			p.error = "设备未返回新建的 Profile，重试会核对同一个 Profile"
@@ -558,6 +565,9 @@ func (v *View) connectDeviceProfile(p *deviceProfileEditor) {
 }
 
 func (v *View) syncDeviceProfileSetup(state *app.DeviceState, e *deviceAgentEditor, p *deviceProfileEditor) {
+	if p.editing {
+		return
+	}
 	if p.info.ID == "" {
 		return
 	}
