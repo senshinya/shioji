@@ -617,23 +617,141 @@ func TestProcessLateReportDoesNotSplitNewerTurn(t *testing.T) {
 
 func TestProcessUnphasedTextBeforeExecution(t *testing.T) {
 	for _, mode := range []app.ProcessMode{app.ProcessFocus, app.ProcessFold} {
+		t.Run(string(mode), func(t *testing.T) {
+			var p ProcessState
+			opt := ProcessOptions{Mode: mode, Connected: true, Following: true, Reduced: true}
+			d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}, Items: []domain.Item{
+				{ID: "u", Kind: "user", TurnID: "t"},
+				{ID: "note", Kind: "assistant", TurnID: "t", Text: "我先检查", Final: true},
+			}}
+			rows := p.Project(d, opt)
+			if mode == app.ProcessFocus {
+				if !slices.Equal(processIDs(rows), []string{"u", "process:note"}) || rows[1].Status != "live" || p.Live != "t" || p.LiveAnswer {
+					t.Fatalf("active unphased narration escaped focus process: %v %+v", processIDs(rows), rows)
+				}
+			} else if !slices.Equal(processIDs(rows), []string{"u", "note"}) {
+				t.Fatalf("sole unphased text added premature fold header: %v", processIDs(rows))
+			}
+
+			d.Items = append(d.Items, domain.Item{ID: "tool", Kind: "tool", TurnID: "t", Status: "running"})
+			rows = p.Project(d, opt)
+			if len(rows) < 2 || rows[1].ID != "process:note" || mode == app.ProcessFocus && len(rows) != 2 || mode == app.ProcessFold && (len(rows) != 4 || rows[2].Phase != "commentary" || rows[3].ID != "tool") {
+				t.Fatal(processIDs(rows))
+			}
+
+			d.Items = append(d.Items, domain.Item{Kind: "assistant", ID: "answer", TurnID: "t", Text: "结果"})
+			rows = p.Project(d, opt)
+			if mode == app.ProcessFocus {
+				if !slices.Equal(processIDs(rows), []string{"u", "process:note"}) || p.LiveAnswer {
+					t.Fatalf("active unphased reply escaped focus process: %v", processIDs(rows))
+				}
+				p.Toggle(rows[1].ID, opt.Now, true, false)
+				expanded := p.Project(d, opt)
+				if !slices.Equal(processIDs(expanded), []string{"u", "process:note", "note", "tool", "answer"}) || !p.InProcess(&expanded[4]) {
+					t.Fatalf("expanded active process lost unphased reply membership: %v", processIDs(expanded))
+				}
+				p.Toggle(rows[1].ID, opt.Now, true, false)
+				p.Project(d, opt)
+			} else if !slices.Equal(processIDs(rows), []string{"u", "process:note", "note", "tool", "answer"}) || rows[1].Status != "open" || !p.InProcess(&rows[4]) {
+				t.Fatalf("active unphased reply prematurely collapsed fold process: %v status=%q", processIDs(rows), rows[1].Status)
+			}
+
+			d.Turns[0].Status = domain.ExecutionCompleted
+			rows = p.Project(d, opt)
+			if !slices.Equal(processIDs(rows), []string{"u", "process:note", "answer"}) || rows[1].Status != "closed" || rows[2].Phase != "" || d.Items[1].Phase != "" || d.Items[3].Phase != "" {
+				t.Fatalf("settled turn did not reveal final answer cleanly: %v", processIDs(rows))
+			}
+		})
+	}
+}
+
+func TestProcessActiveUnphasedPureReplyAndInterruption(t *testing.T) {
+	t.Run("pure-reply-settles-without-header", func(t *testing.T) {
+		for _, mode := range []app.ProcessMode{app.ProcessFocus, app.ProcessFold} {
+			var p ProcessState
+			opt := ProcessOptions{Mode: mode, Connected: true, Following: true, Reduced: true}
+			d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}, Items: []domain.Item{
+				{ID: "u", Kind: "user", TurnID: "t"},
+				{ID: "reply", Kind: "assistant", TurnID: "t", Text: "直接回答"},
+			}}
+			rows := p.Project(d, opt)
+			if mode == app.ProcessFocus && !slices.Equal(processIDs(rows), []string{"u", "process:reply"}) {
+				t.Fatalf("focus leaked active pure reply: %v", processIDs(rows))
+			}
+			if mode == app.ProcessFold && !slices.Equal(processIDs(rows), []string{"u", "reply"}) {
+				t.Fatalf("fold added header to active pure reply: %v", processIDs(rows))
+			}
+			d.Turns[0].Status = domain.ExecutionCompleted
+			rows = p.Project(d, opt)
+			if !slices.Equal(processIDs(rows), []string{"u", "reply"}) || rows[1].Phase != "" {
+				t.Fatalf("%s left header on completed pure reply: %v", mode, processIDs(rows))
+			}
+		}
+	})
+
+	t.Run("interrupted-and-failed-reveal-partial-reply", func(t *testing.T) {
+		for _, status := range []domain.ExecutionState{domain.ExecutionInterrupted, domain.ExecutionFailed} {
+			for _, mode := range []app.ProcessMode{app.ProcessFocus, app.ProcessFold} {
+				var p ProcessState
+				opt := ProcessOptions{Mode: mode, Connected: true, Following: true, Reduced: true}
+				d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}, Items: []domain.Item{
+					{ID: "u", Kind: "user", TurnID: "t"},
+					{ID: "note", Kind: "assistant", TurnID: "t", Text: "先查一下", Final: true},
+					{ID: "tool", Kind: "tool", TurnID: "t", Final: true},
+					{ID: "partial", Kind: "assistant", TurnID: "t", Text: "已查到一半"},
+				}}
+				p.Project(d, opt)
+				d.Turns[0].Status = status
+				rows := p.Project(d, opt)
+				if !slices.Equal(processIDs(rows), []string{"u", "process:note", "partial"}) || rows[1].Status != "closed" {
+					t.Fatalf("%s/%s did not reveal partial reply: %v", status, mode, processIDs(rows))
+				}
+			}
+		}
+	})
+
+	t.Run("explicit-final-answer-still-streams-live", func(t *testing.T) {
+		for _, mode := range []app.ProcessMode{app.ProcessFocus, app.ProcessFold} {
+			var p ProcessState
+			opt := ProcessOptions{Mode: mode, Connected: true, Following: true, Reduced: true}
+			d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}, Items: []domain.Item{
+				{ID: "u", Kind: "user", TurnID: "t"},
+				{ID: "note", Kind: "assistant", TurnID: "t", Text: "先查一下", Final: true},
+				{ID: "tool", Kind: "tool", TurnID: "t", Final: true},
+				{ID: "final", Kind: "assistant", TurnID: "t", Phase: "final_answer", Text: "正在流式输出"},
+			}}
+			rows := p.Project(d, opt)
+			if !slices.Equal(processIDs(rows), []string{"u", "process:note", "final"}) || rows[1].Status != "live" || !p.LiveAnswer {
+				t.Fatalf("%s did not stream explicit final_answer live: %v liveAnswer=%v", mode, processIDs(rows), p.LiveAnswer)
+			}
+		}
+	})
+
+	t.Run("fold-collapses-once-on-completion-with-motion", func(t *testing.T) {
 		var p ProcessState
-		opt := ProcessOptions{Mode: mode, Connected: true, Following: true, Reduced: true}
+		now := time.Unix(100, 0)
+		opt := ProcessOptions{Mode: app.ProcessFold, Connected: true, Following: true, Now: now}
 		d := domain.SessionDetail{Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}, Items: []domain.Item{
 			{ID: "u", Kind: "user", TurnID: "t"},
-			{ID: "note", Kind: "assistant", TurnID: "t", Text: "我先检查", Final: true},
-			{ID: "tool", Kind: "tool", TurnID: "t", Status: "running"},
+			{ID: "tool", Kind: "tool", TurnID: "t", Presentation: "command", Final: true},
+			{ID: "answer", Kind: "assistant", TurnID: "t", Text: "已完成"},
 		}}
 		rows := p.Project(d, opt)
-		if len(rows) < 2 || rows[1].ID != "process:note" || mode == app.ProcessFocus && len(rows) != 2 || mode == app.ProcessFold && (len(rows) != 4 || rows[2].Phase != "commentary" || rows[3].ID != "tool") {
-			t.Fatal(processIDs(rows))
+		if !slices.Equal(processIDs(rows), []string{"u", "process:tool", "tool", "answer"}) || p.Animating() {
+			t.Fatalf("fold animated prematurely while active: %v animating=%v", processIDs(rows), p.Animating())
 		}
-		d.Items = append(d.Items, domain.Item{Kind: "assistant", ID: "answer", TurnID: "t", Text: "结果"})
+		opt.Now = now.Add(50 * time.Millisecond)
+		d.Turns[0].Status = domain.ExecutionCompleted
 		rows = p.Project(d, opt)
-		if len(rows) != 3 || rows[2].ID != "answer" || rows[1].Status == "open" || d.Items[1].Phase != "" {
-			t.Fatal(processIDs(rows))
+		if !p.Animating() || !slices.Equal(processIDs(rows), []string{"u", "process:tool", "tool"}) {
+			t.Fatalf("fold did not animate collapse with held answer on completion: %v animating=%v", processIDs(rows), p.Animating())
 		}
-	}
+		opt.Now = opt.Now.Add(ProcessDuration)
+		rows = p.Project(d, opt)
+		if p.Animating() || !slices.Equal(processIDs(rows), []string{"u", "process:tool", "answer"}) || rows[1].Status != "closed" {
+			t.Fatalf("fold did not reveal final answer after collapse: %v animating=%v", processIDs(rows), p.Animating())
+		}
+	})
 }
 
 func TestLatestProcessHeaderRequiresTranscriptEnd(t *testing.T) {

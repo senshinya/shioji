@@ -332,11 +332,13 @@ func answerProse(item *domain.Item, turn string) bool {
 	return (item.Phase == "final_answer" || item.Phase == "") && !domain.HistorySpacer(*item)
 }
 
-// Keep late records with their own process. For older unphased transcripts,
+// Keep late records with their own process. For unphased transcripts, prose
+// stays inside the process while its turn is active; once the turn settles,
 // only the last prose reply in a segment is the answer. Never reorder across
 // an outstanding interaction, user message or turn boundary.
-func (p *ProcessState) processOrder(items []domain.Item) []domain.Item {
+func (p *ProcessState) processOrder(items []domain.Item, turns map[string]domain.Turn) ([]domain.Item, map[string]bool) {
 	var out []domain.Item
+	var provisional map[string]bool
 	cursor := 0
 	for i := 0; i < len(items); {
 		if !answerProse(&items[i], items[i].TurnID) {
@@ -344,11 +346,15 @@ func (p *ProcessState) processOrder(items []domain.Item) []domain.Item {
 			continue
 		}
 		start, turn := i, items[i].TurnID
-		last, explicit := i, false
+		active := turns[turn].Status.Active()
+		last, explicit := -1, false
 		for i < len(items) && items[i].TurnID == turn {
 			if answerProse(&items[i], turn) {
-				last = i
-				explicit = explicit || items[i].Phase == "final_answer"
+				if items[i].Phase == "final_answer" {
+					explicit = true
+				} else if !active {
+					last = i
+				}
 			} else if !p.InProcess(&items[i]) {
 				break
 			} else if last >= 0 && (items[i].Kind == "tool" || domain.ReasoningSummary(items[i]) || items[i].Phase == "commentary") {
@@ -361,7 +367,7 @@ func (p *ProcessState) processOrder(items []domain.Item) []domain.Item {
 			}
 			i++
 		}
-		if i == start+1 {
+		if i == start+1 && (!active || items[start].Phase == "final_answer") {
 			continue
 		}
 		if out == nil {
@@ -373,6 +379,12 @@ func (p *ProcessState) processOrder(items []domain.Item) []domain.Item {
 			if answerProse(&item, turn) {
 				if item.Phase == "final_answer" || (!explicit && j == last) {
 					continue
+				}
+				if active && item.Phase == "" && item.ID != "" {
+					if provisional == nil {
+						provisional = make(map[string]bool)
+					}
+					provisional[item.ID] = true
 				}
 				item.Phase = "commentary"
 			}
@@ -390,9 +402,9 @@ func (p *ProcessState) processOrder(items []domain.Item) []domain.Item {
 		cursor = i
 	}
 	if out == nil {
-		return items
+		return items, provisional
 	}
-	return append(out, items[cursor:]...)
+	return append(out, items[cursor:]...), provisional
 }
 
 // Each category owns its roll and reveal timestamps outside the mounted row.
@@ -596,11 +608,12 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 			p.answered[item.ReplyTo] = true
 		}
 	}
-	items = p.processOrder(items)
 	turns := make(map[string]domain.Turn, len(d.Turns))
 	for _, t := range d.Turns {
 		turns[t.ID] = t
 	}
+	var provisional map[string]bool
+	items, provisional = p.processOrder(items, turns)
 	clear(p.summaries)
 	prev := p.blocks
 	previousTurn, previousKey := p.Live, p.LiveHeader
@@ -632,7 +645,7 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 		turn, ok := turns[it.TurnID]
 		start := i
 		released := -1
-		toolsOnly, visible, compact := true, false, false
+		toolsOnly, provisionalOnly, visible, compact := true, true, false, false
 		for i < len(items) && items[i].TurnID == it.TurnID && p.InProcess(&items[i]) {
 			if outstanding[items[i].ID] {
 				released = i
@@ -641,6 +654,7 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 				visible = true
 				compact = compact || domain.ContextCompaction(items[i])
 				toolsOnly = toolsOnly && domain.ToolGroupMember(items[i])
+				provisionalOnly = provisionalOnly && provisional[items[i].ID]
 			}
 			i++
 		}
@@ -717,8 +731,9 @@ func (p *ProcessState) Project(d domain.SessionDetail, opt ProcessOptions) []dom
 			p.blocks = map[string]processBlock{}
 		}
 		// A lone tool group already has a disclosure and a live indicator.
-		// Keep its mounted row stable until a real answer needs a summary.
-		if opt.Mode != app.ProcessFocus && !closeSegment && toolsOnly && !b.manual {
+		// Unphased prose in an active turn may still be the sole reply.
+		// Keep mounted rows stable until a real answer or mixed work needs a summary.
+		if opt.Mode != app.ProcessFocus && !closeSegment && (toolsOnly || provisionalOnly) && !b.manual {
 			p.blocks[key] = b
 			continue
 		}
