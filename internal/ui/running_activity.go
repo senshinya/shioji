@@ -1072,8 +1072,10 @@ func (v *View) bodyMetadataGap() float32 {
 		line := n.ShapeText("国", s.Of(fontStyleAttr(font), s.LineHeight(lineHeight/size)), 0).Lines[0]
 		return line.Baseline + font.InkBounds("国").Y
 	}
-	bodySize := float32(prefs.ReplySize)
-	gap := 8 + max(0, float32(math.Round(float64(inkTop(bodySize, bodySize*24/14)-inkTop(11, 20)))))
+	theme := replyTheme(prefs)
+	bodySize := theme.FontSize
+	blockGap := theme.BlockSpacing * bodySize
+	gap := blockGap + max(0, float32(math.Round(float64(inkTop(bodySize, bodySize*theme.LineHeight)-inkTop(11, 20)))))
 	v.bodyGapCache = bodyMetadataGapCache{valid: true, font: prefs.InterfaceFont, replySize: prefs.ReplySize, gap: gap}
 	return gap
 }
