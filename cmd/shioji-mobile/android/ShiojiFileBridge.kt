@@ -152,26 +152,6 @@ internal class ShiojiFileBridge {
             lp.height = (target * baseAspect).toInt().coerceAtLeast(1)
             content.layoutParams = lp
         }
-        fun animateZoomTo(next: Double) {
-            val clamped = next.coerceIn(1.0, 4.0)
-            zoom = clamped
-            if (pdf) {
-                render()
-                return
-            }
-            if (Navigation.reduceMotion || !ValueAnimator.areAnimatorsEnabled() || baseAspect <= 0.0) {
-                applyZoom(clamped)
-                return
-            }
-            zoomAnim?.cancel()
-            val start = displayedZoom
-            zoomAnim = ValueAnimator.ofFloat(start.toFloat(), clamped.toFloat()).apply {
-                duration = 200
-                interpolator = PathInterpolator(.32f, .72f, 0f, 1f)
-                addUpdateListener { anim -> applyZoom((anim.animatedValue as Float).toDouble()) }
-                start()
-            }
-        }
         val pinchDetector = ScaleGestureDetector(a, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 if (pdf) return false
@@ -236,6 +216,26 @@ internal class ShiojiFileBridge {
                         pageLabel.text = "${page+1} / $count"
                     }
                 } catch (_: Exception) { main.post { if (generation.get()==serial) pageLabel.text="无法预览" } }
+            }
+        }
+        fun animateZoomTo(next: Double) {
+            val clamped = next.coerceIn(1.0, 4.0)
+            zoom = clamped
+            if (pdf) {
+                render()
+                return
+            }
+            if (Navigation.reduceMotion || !ValueAnimator.areAnimatorsEnabled() || baseAspect <= 0.0) {
+                applyZoom(clamped)
+                return
+            }
+            zoomAnim?.cancel()
+            val start = displayedZoom
+            zoomAnim = ValueAnimator.ofFloat(start.toFloat(), clamped.toFloat()).apply {
+                duration = 200
+                interpolator = PathInterpolator(.32f, .72f, 0f, 1f)
+                addUpdateListener { anim -> applyZoom((anim.animatedValue as Float).toDouble()) }
+                start()
             }
         }
         fun button(title: String,action: () -> Unit) {
