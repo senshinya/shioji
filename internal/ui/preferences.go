@@ -20,7 +20,10 @@ func replyTheme(p app.ClientPreferences) *markdown.Theme {
 		t := min(float32(1), (size-14)/6)
 		lineHeight = float32(24.0/14) - t*(float32(24.0/14)-1.6)
 	}
-	blockSpacing := max(float32(8), size*0.62) / size
+	blockSpacing := float32(8) / size
+	if size > 14 {
+		blockSpacing = max(float32(8), size*0.62) / size
+	}
 	return &markdown.Theme{
 		Font:          p.InterfaceFont,
 		FontSize:      size,
