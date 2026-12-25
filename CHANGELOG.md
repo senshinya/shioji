@@ -5,6 +5,28 @@
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-25
+
+[源码](https://github.com/senshinya/shioji/tree/v0.37.0) · [与上一正式版 v0.36.2 比较](https://github.com/senshinya/shioji/compare/v0.36.2...v0.37.0)
+
+### Added
+
+- iPhone、iPad 和 Android 接入会话远程 HTML 资源按需转发，可通过系统浏览器打开带静态资源的页面，在 Shioji 内预览时保留源码行号定位。
+- iPhone、iPad 和 Android 补齐多项原生会话与设备操作：文件打开方式选择与会话目录外单文件确认授权、按会话开启空闲时自动压缩、已完成同设备子会话工作树的合并与丢弃、自定义 Profile 编辑与所属设备可执行文件选择、设备与项目范围的团队剧本管理，以及多设备多 Profile 额度选择与刷新面板。
+
+### Fixed
+
+- 修复断线重连、备用路径切换、事件订阅、归档删除及远程 SSH 终端拨号超时失效导致的长时间卡死；远程终端超时后不再回退开启额外 SSH 连接。
+- 修复网络路径切换时重复读取事件导致切换失败、断线或休眠恢复后旧路径拨号未取消，以及备用路径接管后误发过期完成通知的问题。
+- 修复协议取消回调晚到导致同一连接下一次读取立即超时的偶发故障。
+- 修复 Mac 上运行 Artideck Chromium 引擎或辅助子进程时，Tailnet 误判网络服务被占用而阻止自动恢复的问题。
+- 修复关闭带 Artideck 画板的窗口时偶发崩溃，以及远程 SSH 终端关闭重开后残留上次查找内容的问题。
+- 修复 Mac 会话加载在连接转历史读取期间动画中断及曲线呼吸缩放问题，并在折叠过程和专注模式下保留会话内切换 Agent 的分隔线。
+
+### 安装与更新
+
+Mac 可在应用内检查更新，或下载 Apple Silicon DMG。在移动端新建和删除项目级团队剧本，请同时更新客户端和所属设备的执行服务。协议升至 2.86，数据库 schema 仍为 19。本版同时提供可选 Chromium 组件、Android 11 及以上版本的 arm64-v8a APK 和 Linux x86_64、ARM64 执行服务。iPhone 和 iPad 通过 TestFlight 内部构建 128 分发。
+
 ## [0.36.2] - 2026-12-24
 
 [源码](https://github.com/senshinya/shioji/tree/v0.36.2) · [与上一正式版 v0.36.1 比较](https://github.com/senshinya/shioji/compare/v0.36.1...v0.36.2)
