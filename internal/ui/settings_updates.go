@@ -39,7 +39,6 @@ func (s *Settings) appUpdateSettings(t *n.Theme) {
 			settingsLinkContentDyn(t, "检查更新", actionLabel)
 		})
 		s.revealSetting("检查更新", button)
-		n.Column().Style(style.Width(style.Fill), style.Height(.5), style.Background(style.Palette.Border))
 		button.OnClick(func() {
 			s.updateCheckedAt = c.Now()
 			if s.updateStop != nil {
@@ -52,24 +51,27 @@ func (s *Settings) appUpdateSettings(t *n.Theme) {
 			s.Sync()
 			u.Check()
 		})
-		s.row("自动检查更新", func() {
-			onSig := n.NewSignal(u.Enabled() && u.AutomaticChecks())
-			n.Watch(func() bool {
-				s.rev.Get()
-				return u.Enabled() && u.AutomaticChecks()
-			}, func(on, _ bool) {
-				onSig.Set(on)
-			})
-			configurationSwitch(onSig).Label("自动检查 App 更新").Disabled(func() bool {
-				s.rev.Get()
-				return !u.Enabled()
-			}).OnChange(func() {
-				s.error = ""
-				if err := u.SetAutomaticChecks(onSig.Peek()); err != nil {
-					s.error = "无法保存更新设置：" + err.Error()
-					onSig.Set(u.Enabled() && u.AutomaticChecks())
-				}
-				s.Sync()
+		s.group(func() {
+			s.groupRows = 1 // Keep inter-row divider above 自动检查更新 without a trailing divider below it.
+			s.row("自动检查更新", func() {
+				onSig := n.NewSignal(u.Enabled() && u.AutomaticChecks())
+				n.Watch(func() bool {
+					s.rev.Get()
+					return u.Enabled() && u.AutomaticChecks()
+				}, func(on, _ bool) {
+					onSig.Set(on)
+				})
+				configurationSwitch(onSig).Label("自动检查 App 更新").Disabled(func() bool {
+					s.rev.Get()
+					return !u.Enabled()
+				}).OnChange(func() {
+					s.error = ""
+					if err := u.SetAutomaticChecks(onSig.Peek()); err != nil {
+						s.error = "无法保存更新设置：" + err.Error()
+						onSig.Set(u.Enabled() && u.AutomaticChecks())
+					}
+					s.Sync()
+				})
 			})
 		})
 		n.Show(func() bool {

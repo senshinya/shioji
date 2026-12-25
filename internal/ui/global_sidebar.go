@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -39,21 +40,21 @@ type quickDeviceItem struct {
 }
 
 type quickSidebar struct {
-	selected, last, focus     string
+	selected, last, focus      string
 	reset, menuOpen, menuEvent bool
-	selectedSig           *n.Signal[string]
-	quotaPickerSig        *n.Signal[bool]
-	devices               *n.ListElement[quickDeviceItem, string]
-	peers                 *n.ListElement[tailnet.Peer, string]
-	ports                 *n.ListElement[portforward.Mapping, string]
-	quotaPickerOpen       bool
-	quotaHeight           float32
-	quotaTabs             *n.ScrollState
-	quotaScroll           *n.ScrollState
-	quotaPickerList       *n.ScrollState
-	quotaLastTab          string
-	quotaTimer            *time.Timer
-	quotaTimerAt          time.Time
+	selectedSig                *n.Signal[string]
+	quotaPickerSig             *n.Signal[bool]
+	devices                    *n.ListElement[quickDeviceItem, string]
+	peers                      *n.ListElement[tailnet.Peer, string]
+	ports                      *n.ListElement[portforward.Mapping, string]
+	quotaPickerOpen            bool
+	quotaHeight                float32
+	quotaTabs                  *n.ScrollState
+	quotaScroll                *n.ScrollState
+	quotaPickerList            *n.ScrollState
+	quotaLastTab               string
+	quotaTimer                 *time.Timer
+	quotaTimerAt               time.Time
 }
 
 func (v *View) quickUI() *quickSidebar {
@@ -554,7 +555,7 @@ func quickRowWithAction(_ *n.Theme, label, name, secondary, value string, availa
 			n.Row().Style(style.Height(18), style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline)).Children(func() {
 				statusDotSize(name, font, color, 4, false).Style(style.FixedLineHeight(18)).Label("连接状态点").Role(n.RoleNone)
 				n.Text(name).Style(style.FontSize(12), style.FixedLineHeight(18), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Grow(1)).TooltipTruncated()
-				n.Text(value).Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+				n.Text(strings.ReplaceAll(value, " ms", "\u00A0ms")).Style(style.FontSize(11), style.FontFeatures("tnum"), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
 			})
 			n.Text(secondary).Style(style.FontSize(11), style.FixedLineHeight(16), style.PaddingStart(12), style.Width(style.Fill), style.SingleLine(true), style.Ellipsis("…"), style.TextColor(style.Palette.TextMuted)).TooltipTruncated()
 		})

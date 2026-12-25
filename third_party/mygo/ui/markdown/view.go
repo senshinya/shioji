@@ -1244,6 +1244,14 @@ func (st *viewState) blocks(c *ui.Context, r *blockRow) {
 	ui.For(r.kids, rowKey, func(r *blockRow) { st.block(c, r) })
 }
 
+func isProseBlock(kind parser.Kind) bool {
+	switch kind {
+	case parser.Paragraph, parser.Heading, parser.List, parser.Quote, parser.ThematicBreak, parser.FootnoteDefinition:
+		return true
+	}
+	return false
+}
+
 // block makes the elements of a block: a box holding the room above it,
 // fading as a whole where it does, and what it shows.
 func (st *viewState) block(c *ui.Context, r *blockRow) {
@@ -1256,6 +1264,9 @@ func (st *viewState) block(c *ui.Context, r *blockRow) {
 			}
 		}
 		s := style.Padding(top, 0, 0, 0)
+		if st.th.ProseMaxWidth > 0 && isProseBlock(r.key.kind) {
+			s = style.Of(s, style.MaxWidth(st.th.ProseMaxWidth))
+		}
 		if a := r.alpha.Get(); a < 1 {
 			s = style.Of(s, style.Opacity(a))
 		}
@@ -1313,7 +1324,16 @@ func (st *viewState) content(c *ui.Context, r *blockRow) {
 		st.text(r, style.Attr{})
 	case parser.Heading:
 		h := th.Headings[r.key.level-1]
-		s := style.Of(style.FontSize(th.em(h.Size)), style.FontWeight(h.Weight), style.TextColor(h.Color))
+		headingSize := th.em(h.Size)
+		attrs := make([]style.Attr, 0, 5)
+		attrs = append(attrs, style.FontSize(headingSize), style.FontWeight(h.Weight), style.TextColor(h.Color))
+		if h.LineHeight > 0 {
+			attrs = append(attrs, style.LineHeight(h.LineHeight))
+		}
+		if h.LetterSpacing != 0 {
+			attrs = append(attrs, style.LetterSpacing(headingSize*h.LetterSpacing))
+		}
+		s := style.Of(attrs...)
 		// Assistive technology reads a heading of its level.
 		heading := func() { st.text(r, s).Role(ui.RoleHeading).Level(r.key.level) }
 		if !h.Rule {

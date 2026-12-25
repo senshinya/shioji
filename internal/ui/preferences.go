@@ -12,13 +12,22 @@ func replyTheme(p app.ClientPreferences) *markdown.Theme {
 	if size <= 0 {
 		size = 14
 	}
+	codeSize := max(float32(11), size*0.86) / size
+	lineHeight := float32(24.0 / 14)
+	if size > 14 {
+		// Smoothly tighten leading at larger reply sizes while preserving 14px/24px
+		// default and comfortable line spacing at 18-20px.
+		t := min(float32(1), (size-14)/6)
+		lineHeight = float32(24.0/14) - t*(float32(24.0/14)-1.6)
+	}
+	blockSpacing := max(float32(8), size*0.62) / size
 	return &markdown.Theme{
 		Font:          p.InterfaceFont,
 		FontSize:      size,
 		CodeFont:      p.CodeFont,
-		CodeSize:      12 / size,
-		LineHeight:    24.0 / 14,
-		BlockSpacing:  8 / size,
+		CodeSize:      codeSize,
+		LineHeight:    lineHeight,
+		BlockSpacing:  blockSpacing,
 		Link:          s.Palette.Text,
 		LinkWeight:    500,
 		LinkUnderline: true,

@@ -52,6 +52,11 @@ type Theme struct {
 	// beside it. A line starting or ending with code has none there.
 	InlineCodeMargin float32
 
+	// ProseMaxWidth limits the width of prose blocks (paragraphs, headings,
+	// lists, block quotes and thematic breaks) in DIPs while code blocks and
+	// tables remain free to use the full view width: 0 for no cap.
+	ProseMaxWidth float32
+
 	// BlockSpacing is the space between blocks, in ems: 0.75. ItemSpacing
 	// is that between the items of a tight list: 0.25.
 	BlockSpacing, ItemSpacing float32
@@ -104,6 +109,12 @@ type HeadingStyle struct {
 	// Size is their size in ems, and Weight their weight.
 	Size   float32
 	Weight style.Weight
+	// LineHeight is the height of their lines as a multiple of their size;
+	// zero inherits Theme.LineHeight.
+	LineHeight float32
+	// LetterSpacing is tracking in ems of their size (negative tightens);
+	// zero leaves default tracking.
+	LetterSpacing float32
 	// Color colors them: Theme.Text when zero.
 	Color Color
 	// Top and Bottom are the room above and below them in ems, which
@@ -212,8 +223,20 @@ func DefaultTheme(t *ui.Theme) *Theme {
 	}
 	sizes := [6]float32{1.6, 1.35, 1.15, 1, 0.95, 0.9}
 	weights := [6]style.Weight{700, 650, 600, 600, 600, 600}
+	lineHeights := [6]float32{1.25, 1.3, 1.38, 1.45, 1.45, 1.45}
+	letterSpacings := [6]float32{-0.015, -0.012, -0.008, 0, 0, 0}
+	tops := [6]float32{1.45, 1.3, 1.15, 1.0, 0.95, 0.9}
+	bottoms := [6]float32{0.5, 0.45, 0.35, 0.25, 0.25, 0.25}
 	for i := range th.Headings {
-		th.Headings[i] = HeadingStyle{Size: sizes[i], Weight: weights[i], Color: p.Text, Top: 1.4, Bottom: 0.55}
+		th.Headings[i] = HeadingStyle{
+			Size:          sizes[i],
+			Weight:        weights[i],
+			LineHeight:    lineHeights[i],
+			LetterSpacing: letterSpacings[i],
+			Color:         p.Text,
+			Top:           tops[i],
+			Bottom:        bottoms[i],
+		}
 	}
 	th.Headings[5].Color = p.TextMuted
 	return th
@@ -264,6 +287,7 @@ func resolve(th *Theme, def *Theme) Theme {
 	f(&out.CodeSize, def.CodeSize)
 	f(&out.InlineCodeSize, out.CodeSize)
 	f(&out.InlineCodeMargin, def.InlineCodeMargin)
+	f(&out.ProseMaxWidth, def.ProseMaxWidth)
 	f(&out.BlockSpacing, def.BlockSpacing)
 	f(&out.ItemSpacing, def.ItemSpacing)
 	for i := range out.Headings {
@@ -271,6 +295,10 @@ func resolve(th *Theme, def *Theme) Theme {
 		f(&h.Size, d.Size)
 		if h.Weight == 0 {
 			h.Weight = d.Weight
+		}
+		f(&h.LineHeight, d.LineHeight)
+		if h.LetterSpacing == 0 && h.Size >= 1.15 {
+			h.LetterSpacing = d.LetterSpacing
 		}
 		if i == 5 {
 			c(&h.Color, out.Muted)

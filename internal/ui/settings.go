@@ -73,6 +73,8 @@ type Settings struct {
 	lastErrSig   string
 	shortcutStop func()
 	updateStop   func()
+	inGroup      bool
+	groupRows    int
 }
 
 func NewSettings(owner *View) *Settings {
@@ -374,7 +376,7 @@ func (s *Settings) View() {
 				if version == "" {
 					version = "开发版"
 				}
-				n.Text("Shioji "+version).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.Padding(0, 8, 0, 8))
+				n.Text("Shioji "+version).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Padding(0, 8, 0, 8))
 			})
 		})
 		n.Column().Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0), style.Overflow(style.Clip)).Children(func() {
@@ -472,7 +474,7 @@ func (s *Settings) syncErrorMessage(id, message string) {
 
 func settingsPageHeading(title string) {
 	n.Row().Style(style.Margin(0, -configurationInset, configurationHeadingGap), style.Padding(0, configurationInset, 0, configurationInset)).DragWindow().Children(func() {
-		n.Text(title).Style(style.FontSize(configurationTitleSize), style.FontWeight(400), style.FixedLineHeight(configurationTitleLine))
+		n.Text(title).Style(style.FontSize(configurationTitleSize), style.FontWeight(400), style.FixedLineHeight(configurationTitleLine), style.LetterSpacing(-0.28))
 	})
 }
 
@@ -484,12 +486,30 @@ func settingsGroup(_ *n.Theme, build func()) {
 	n.Column().Style(style.Width(style.Fill)).Children(build)
 }
 
+func (s *Settings) group(build func()) {
+	prevIn, prevRows := s.inGroup, s.groupRows
+	s.inGroup, s.groupRows = true, 0
+	n.Column().Style(style.Width(style.Fill)).Children(func() {
+		build()
+	})
+	s.inGroup, s.groupRows = prevIn, prevRows
+}
+
 func settingsRow(_ *n.Theme, label string, build func()) n.Element {
 	return configurationFormRow(label, configurationSettingsForm, build)
 }
 
 func (s *Settings) row(label string, build func()) {
-	s.revealSetting(label, settingsRow(nil, label, build))
+	row := settingsRow(nil, label, build)
+	if s.inGroup {
+		if s.groupRows == 0 {
+			row.Style(style.BorderWidth(0))
+		} else {
+			row.Style(style.BorderWidth(.5, 0, 0, 0), style.BorderColor(style.Palette.Border))
+		}
+		s.groupRows++
+	}
+	s.revealSetting(label, row)
 }
 
 func (s *Settings) revealSetting(label string, target n.Element) {
@@ -589,7 +609,7 @@ func (s *Settings) appearance(t *n.Theme) {
 	})
 	n.Column().Style(style.Width(style.Fill), style.Margin(configurationSectionGap, 0, 0, 0)).Children(func() {
 		settingsHeading(t, "文字")
-		settingsGroup(t, func() {
+		s.group(func() {
 			s.row("界面字体", func() { s.fontPicker(t, false) })
 			s.row("回复字号", func() {
 				s.pickerDyn(t, "回复字号", func() string {
@@ -615,8 +635,8 @@ func (s *Settings) appearance(t *n.Theme) {
 				norm := p.Normalized()
 				theme := replyTheme(norm)
 				codeSize := int(theme.CodeSize*theme.FontSize + .5)
-				return fmt.Sprintf("%d px · %s %d px", norm.ReplySize, norm.CodeFont, codeSize)
-			}).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+				return fmt.Sprintf("%d\u00A0px · %s %d\u00A0px", norm.ReplySize, norm.CodeFont, codeSize)
+			}).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 		})
 		n.Column().Style(style.Width(style.Fill), style.Padding(14, 16, 16, 16)).Children(func() {
 			n.DynamicOn(func() settingsPreviewKey {
@@ -637,7 +657,7 @@ func (s *Settings) appearance(t *n.Theme) {
 	})
 	n.Column().Style(style.Width(style.Fill), style.Margin(configurationSectionGap, 0, 0, 0)).Children(func() {
 		settingsHeading(t, "终端")
-		settingsGroup(t, func() {
+		s.group(func() {
 			s.row("终端字体", func() { s.terminalFontPicker(t) })
 			s.row("终端字号", func() {
 				s.pickerDyn(t, "终端字号", func() string {
@@ -665,8 +685,8 @@ func (s *Settings) appearance(t *n.Theme) {
 			n.Text(func() string {
 				s.rev.Get()
 				norm := p.Normalized()
-				return fmt.Sprintf("%s %d px", norm.EffectiveTerminalFont(), norm.TerminalFontSize)
-			}).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+				return fmt.Sprintf("%s %d\u00A0px", norm.EffectiveTerminalFont(), norm.TerminalFontSize)
+			}).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 		})
 		termPalette := func() *terminalThemeColors {
 			s.rev.Get()
@@ -703,7 +723,7 @@ func (s *Settings) appearance(t *n.Theme) {
 	})
 	n.Column().Style(style.Width(style.Fill), style.Margin(configurationSectionGap, 0, 0, 0)).Children(func() {
 		settingsHeading(t, "动态效果")
-		settingsGroup(t, func() {
+		s.group(func() {
 			s.row("减少动态效果", func() {
 				s.pickerDyn(t, "减少动态效果", func() string {
 					s.rev.Get()
@@ -730,7 +750,7 @@ func (s *Settings) conversation(t *n.Theme) {
 	p := &s.owner.Model.Preferences
 	n.Column().Style(style.Width(style.Fill)).Children(func() {
 		settingsHeading(t, "历史与显示")
-		settingsGroup(t, func() {
+		s.group(func() {
 			s.row("每次加载轮次", func() {
 				s.pickerDyn(t, "每次加载轮次", func() string {
 					s.rev.Get()
@@ -767,8 +787,10 @@ func (s *Settings) conversation(t *n.Theme) {
 				})
 			})
 		})
+	})
+	n.Column().Style(style.Width(style.Fill), style.Margin(configurationSectionGap, 0, 0, 0)).Children(func() {
 		settingsHeading(t, "消息输入")
-		settingsGroup(t, func() {
+		s.group(func() {
 			s.row("输入预测", func() {
 				enabled := n.NewSignal(!p.DisablePromptSuggestions)
 				configurationSwitch(enabled).Label("输入预测开关").OnChange(func() {
@@ -962,7 +984,7 @@ func (s *Settings) shortcuts(t *n.Theme) {
 		{"newline", "换行", &p.Shortcuts.Newline},
 		{"steer", "立即介入当前轮", &p.Shortcuts.Steer},
 	}
-	settingsGroup(t, func() {
+	s.group(func() {
 		for _, item := range items {
 			item := item
 			s.row(item.label, func() {
@@ -1032,11 +1054,12 @@ func (s *Settings) shortcuts(t *n.Theme) {
 
 	n.Column().Style(style.Width(style.Fill), style.Margin(configurationSectionGap, 0, 0, 0)).Children(func() {
 		settingsHeading(t, "会话导航")
-		settingsGroup(t, func() {
+		codeFont := p.Normalized().CodeFont
+		s.group(func() {
 			for _, item := range []struct{ label, key string }{{"新建会话", "⌘ N"}, {"搜索会话", "⌘ K"}, {"下一个待处理", "⌘ ⇧ J"}, {"返回上一个会话", "⌘ ⇧ H"}} {
 				item := item
 				s.row(item.label, func() {
-					n.Text(item.key).Style(style.FontSize(configurationValueSize), style.FixedLineHeight(configurationTextLine), style.Padding(2, 8), style.Background(colorCodeSurface), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(5))
+					n.Text(item.key).Style(style.Font(codeFont), style.FontSize(configurationValueSize), style.FontFeatures("tnum"), style.LetterSpacing(0.24), style.FixedLineHeight(configurationTextLine), style.Padding(2, 8), style.Background(colorCodeSurface), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(5))
 				})
 			}
 		})
@@ -1061,20 +1084,20 @@ func (s *Settings) about(t *n.Theme) {
 		s.licenseView(t)
 		return
 	}
-	n.Text("Shioji").Style(style.FontSize(32), style.FontWeight(500), style.FixedLineHeight(40), style.Margin(8, 0, 0, 0))
+	n.Text("Shioji").Style(style.FontSize(32), style.FontWeight(500), style.FixedLineHeight(36), style.LetterSpacing(-0.8), style.Margin(8, 0, 0, 0))
 	n.Text("潮路 / しおじ").Style(style.FontSize(13), style.FixedLineHeight(configurationTextLine), style.TextColor(style.Palette.TextMuted), style.Margin(4, 0, 0, 0))
 	version := mygo.App.Version()
 	if version == "" {
 		version = "开发版"
 	}
-	s.revealSetting("版本", n.Text("版本 "+version).Style(style.FontSize(configurationValueSize), style.FixedLineHeight(configurationTextLine), style.TextColor(style.Palette.TextMuted), style.Margin(16, 0, 0, 0)))
+	s.revealSetting("版本", n.Text("版本 "+version).Style(style.FontSize(configurationValueSize), style.FontFeatures("tnum"), style.FixedLineHeight(configurationTextLine), style.TextColor(style.Palette.TextMuted), style.Margin(16, 0, 0, 0)))
 	s.appUpdateSettings(t)
 	n.Column().Key("full-disk-access").Style(style.Width(style.Fill), style.Margin(configurationSectionGap, 0, 0, 0)).Children(func() {
 		s.fullDiskAccessSetting(t)
 	})
 	n.Column().Style(style.Width(style.Fill), style.Margin(configurationSectionGap, 0, 0, 0)).Children(func() {
 		settingsHeading(t, "信息")
-		settingsGroup(t, func() {
+		s.group(func() {
 			platform := "macOS · Apple Silicon"
 			if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 				platform = runtime.GOOS + " · " + runtime.GOARCH
@@ -1082,14 +1105,15 @@ func (s *Settings) about(t *n.Theme) {
 			s.row("运行平台", func() {
 				n.Text(platform).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 			})
-			button := configurationRowControl(6).Key("open-licenses").Style(style.Height(configurationRowHeight)).Label("查看第三方许可").Children(func() {
-				settingsLinkContent(t, "第三方许可", "查看")
-			})
-			s.revealSetting("第三方许可", button)
-			n.Column().Style(style.Width(style.Fill), style.Height(.5), style.Background(style.Palette.Border))
-			button.OnClick(func() {
-				s.licenses = true
-				s.Sync()
+			n.Column().Style(style.Width(style.Fill), style.BorderWidth(.5, 0, 0, 0), style.BorderColor(style.Palette.Border)).Children(func() {
+				button := configurationRowControl(6).Key("open-licenses").Style(style.Height(configurationRowHeight)).Label("查看第三方许可").Children(func() {
+					settingsLinkContent(t, "第三方许可", "查看")
+				})
+				s.revealSetting("第三方许可", button)
+				button.OnClick(func() {
+					s.licenses = true
+					s.Sync()
+				})
 			})
 		})
 	})

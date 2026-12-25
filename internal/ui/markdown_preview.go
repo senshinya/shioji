@@ -107,9 +107,10 @@ func (v *View) markdownPreviewContent(t *n.Theme, p *attachmentPreview, height f
 	th := markdown.DefaultTheme(t)
 	th.Font, th.CodeFont = v.Model.Preferences.InterfaceFont, v.Model.Preferences.CodeFont
 	th.FontSize, th.LineHeight, th.BlockSpacing, th.CodeSize = 14, 24.0/14, 1, 12.0/14
+	th.ProseMaxWidth = 640
 	th.Link, th.Checkbox, th.LinkWeight, th.LinkUnderline = t.Text, t.Text, 500, true
-	th.Headings[0] = markdown.HeadingStyle{Size: 26.0 / 14, Weight: 600, Top: 0, Bottom: 16.0 / 14}
-	th.Headings[1] = markdown.HeadingStyle{Size: 18.0 / 14, Weight: 600, Top: 2, Bottom: 10.0 / 14}
+	th.Headings[0] = markdown.HeadingStyle{Size: 26.0 / 14, Weight: 600, LineHeight: 32.0 / 26, LetterSpacing: -0.018, Top: 0, Bottom: 14.0 / 14}
+	th.Headings[1] = markdown.HeadingStyle{Size: 18.0 / 14, Weight: 600, LineHeight: 23.5 / 18, LetterSpacing: -0.012, Top: 1.6, Bottom: 8.0 / 14}
 	m.options.Theme = th
 	v.bindPreviewMarkdown(p)
 	n.Show(func() bool { return m.errorSig.Get() != "" }, func() {
@@ -128,7 +129,7 @@ func (v *View) markdownPreviewContent(t *n.Theme, p *attachmentPreview, height f
 				return
 			}
 			n.ScrollView().Key("markdown-scroll").Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).TrackScroll(m.scroll).Label("Markdown 预览").Children(func() {
-				n.Column().Style(s.Width(s.Fill), s.MaxWidth(688), s.AlignSelf(s.Center), s.Padding(14, 0, 44, 0)).Children(func() {
+				n.Column().Style(s.Width(s.Fill), s.MaxWidth(844), s.AlignSelf(s.Center), s.Padding(14, 0, 44, 0)).Children(func() {
 					textFn := func() string {
 						_ = v.signals().overlayRev.Get()
 						return p.Text

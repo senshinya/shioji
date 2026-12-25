@@ -316,7 +316,7 @@ func (v *View) deviceRowStatus(c *n.Context, theme *n.Theme, key string) {
 			color = style.Palette.Warning
 		}
 		statusDot(n.Untrack(label), n.Font{Family: theme.Font, Size: 11, Weight: 400}, color, false)
-		n.Text(label).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted))
+		n.Text(label).Style(style.FontSize(11), style.FontFeatures("tnum"), style.FixedLineHeight(16), style.SingleLine(true), style.TextColor(style.Palette.TextMuted))
 	})
 }
 

@@ -60,7 +60,7 @@ func (s *Settings) notifications(t *n.Theme) {
 		s.rev.Get()
 		return !p.Enabled
 	}
-	settingsGroup(t, func() {
+	s.group(func() {
 		s.row("系统通知", func() {
 			enabledSig := n.NewSignal(p.Enabled || s.notificationPending)
 			n.Watch(func() bool {
@@ -85,7 +85,7 @@ func (s *Settings) notifications(t *n.Theme) {
 	})
 	n.Column().Style(style.Width(style.Fill), style.Margin(configurationSectionGap, 0, 0, 0)).Children(func() {
 		settingsHeading(t, "提醒时机")
-		settingsGroup(t, func() {
+		s.group(func() {
 			for _, item := range []struct {
 				label string
 				value *bool
@@ -109,7 +109,7 @@ func (s *Settings) notifications(t *n.Theme) {
 	})
 	n.Column().Style(style.Width(style.Fill), style.Margin(configurationSectionGap, 0, 0, 0)).Children(func() {
 		settingsHeading(t, "显示与声音")
-		settingsGroup(t, func() {
+		s.group(func() {
 			s.row("前台也通知", func() {
 				sig := n.NewSignal(p.Foreground)
 				n.Watch(func() bool {

@@ -40,7 +40,7 @@ func (a *mobileApp) drawTranscriptMarkdown(parent *mygo.Window, source domain.Se
 			FontSize:     size * ui.Untrack(c.Preferences).TextScale,
 			CodeFont:     a.codeFont(),
 			LineHeight:   transcriptLeading,
-			BlockSpacing: transcriptItemGap / size,
+			BlockSpacing: 0.6,
 			ItemSpacing:  .15,
 		}),
 	}

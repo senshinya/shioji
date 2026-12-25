@@ -22,7 +22,7 @@ func (s *Settings) fullDiskAccessSetting(t *n.Theme) {
 	}, func() {
 		row := settingsRow(t, "完全磁盘访问权限", func() {
 			n.Text("已授予").Style(style.FontSize(configurationValueSize), style.FixedLineHeight(configurationTextLine), style.TextColor(style.Palette.TextMuted))
-		})
+		}).Style(style.BorderWidth(0))
 		s.revealSetting("授予完全磁盘访问权限", row)
 	}, func() {
 		s.fullDiskAccessAction(t, "授予完全磁盘访问权限", "未授予 · 打开系统设置")
@@ -36,7 +36,6 @@ func (s *Settings) fullDiskAccessAction(t *n.Theme, title, action string) {
 		settingsLinkContent(t, title, action)
 	})
 	s.revealSetting(title, button)
-	n.Column().Style(style.Width(style.Fill), style.Height(.5), style.Background(style.Palette.Border))
 	button.OnClick(func() {
 		s.error = ""
 		result := func(err error) {
