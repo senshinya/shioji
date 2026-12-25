@@ -1074,7 +1074,7 @@ func (v *View) bodyMetadataGap() float32 {
 	}
 	theme := replyTheme(prefs)
 	bodySize := theme.FontSize
-	blockGap := theme.BlockSpacing * bodySize
+	blockGap := float32(math.Round(float64(theme.BlockSpacing * bodySize)))
 	gap := blockGap + max(0, float32(math.Round(float64(inkTop(bodySize, bodySize*theme.LineHeight)-inkTop(11, 20)))))
 	v.bodyGapCache = bodyMetadataGapCache{valid: true, font: prefs.InterfaceFont, replySize: prefs.ReplySize, gap: gap}
 	return gap
