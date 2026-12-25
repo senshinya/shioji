@@ -232,7 +232,11 @@ func (c *Controller) preparePath(ctx context.Context, id, generation string, aft
 	var events []domain.Event
 	call, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	client, err := protocol.Dial(call, func(_ context.Context) (net.Conn, error) { return c.paths.dialRoute(ctx, id) }, c.ExpectedDeviceID)
+	client, err := protocol.Dial(call, func(attempt context.Context) (net.Conn, error) {
+		return dialWorkerTransport(ctx, attempt, func(life context.Context) (net.Conn, error) {
+			return c.paths.dialRoute(life, id)
+		})
+	}, c.ExpectedDeviceID)
 	if err != nil {
 		return nil, snapshot, ready, nil, err
 	}
@@ -258,6 +262,9 @@ func (c *Controller) preparePath(ctx context.Context, id, generation string, aft
 		if page.Sequence > snapshot.Sequence {
 			return nil, snapshot, ready, nil, errors.New("连接交接落后过多，需要刷新快照")
 		}
+		// This page already contains the gap. Only a snapshot-only handshake
+		// needs to fetch it below.
+		after = snapshot.Sequence
 	} else if snapshot, err = client.ReadSnapshot(call); err != nil {
 		return nil, snapshot, ready, nil, err
 	}

@@ -44,6 +44,16 @@ var processPIDPathCall = sync.OnceValue(func() func(int32, unsafe.Pointer, uint3
 
 var checkAppHostGUIRunning = isAppHostGUIRunning
 
+// These entry points return before the desktop GUI opens its profile.
+func isAppHelperProcess(argv []string) bool {
+	if len(argv) < 2 {
+		return false
+	}
+	args := argv[1:]
+	return background.IsHelper(args) || background.IsRuntimeHostArgs(args) || mygo.IsUpdateHelper(args) ||
+		diagram.IsHelper(args) || diagram.IsDaemonHelper(args) || args[0] == "orch"
+}
+
 // isAppHostGUIRunning reports whether the verified Shioji.app GUI executable
 // (Contents/MacOS/shioji) is currently running as a live process for this user.
 func isAppHostGUIRunning(appHost string) bool {
@@ -92,11 +102,8 @@ func isAppHostGUIRunning(appHost string) bool {
 		if err != nil || proc.Eproc.Ucred.Uid != uid || proc.Proc.P_stat == 5 {
 			continue
 		}
-		if procInfo, err := WorkerProcess(int(pid)); err == nil && len(procInfo.Arguments) > 1 {
-			args := procInfo.Arguments[1:]
-			if background.IsHelper(args) || background.IsRuntimeHostArgs(args) || diagram.IsHelper(args) || mygo.IsUpdateHelper(args) {
-				continue
-			}
+		if procInfo, err := WorkerProcess(int(pid)); err == nil && isAppHelperProcess(procInfo.Arguments) {
+			continue
 		}
 		return true
 	}
@@ -244,8 +251,7 @@ func workerSocketPeerPID(ctx context.Context, directory string) (int, error) {
 // and compares the Runtime host's live executable vnode against the verified
 // Shioji.app bundle on disk.
 func CheckLocalRuntimeHost(ctx context.Context, directory, workerBinary string) RuntimeHostHealth {
-	appHost := resolveAppHost(ctx, workerBinary)
-	return checkLocalRuntimeHost(ctx, directory, appHost)
+	return checkLocalRuntimeHost(ctx, directory, func() string { return resolveAppHost(ctx, workerBinary) })
 }
 
 // CheckCurrentWorkerRuntimeHost inspects the current worker business process's
@@ -257,15 +263,15 @@ func CheckCurrentWorkerRuntimeHost(ctx context.Context) RuntimeHostHealth {
 	return checkWorkerPIDRuntimeHost(os.Getpid(), appHost)
 }
 
-func checkLocalRuntimeHost(ctx context.Context, directory, appHost string) RuntimeHostHealth {
-	if directory == "" || appHost == "" {
+func checkLocalRuntimeHost(ctx context.Context, directory string, resolveHost func() string) RuntimeHostHealth {
+	if directory == "" {
 		return RuntimeHostHealth{}
 	}
 	writerPID, err := workerSocketPeerPID(ctx, directory)
 	if err != nil {
 		return RuntimeHostHealth{}
 	}
-	return checkWorkerPIDRuntimeHost(writerPID, appHost)
+	return checkWorkerPIDRuntimeHost(writerPID, resolveHost())
 }
 
 func checkWorkerPIDRuntimeHost(writerPID int, appHost string) RuntimeHostHealth {

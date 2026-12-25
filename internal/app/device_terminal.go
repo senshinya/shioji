@@ -155,21 +155,21 @@ func (c *Controller) OpenRemoteTerminalStream(ctx context.Context, connectionID 
 		TargetLabel:  sshCfg.Target,
 	}
 
-	dial := func(callCtx context.Context) (net.Conn, error) {
-		streamLife := life
-		if streamLife == nil {
-			streamLife = context.Background()
-		}
-		if streamLife.Err() != nil {
-			return nil, streamLife.Err()
-		}
-		if owner.paths != nil && owner.paths.open != nil {
-			return owner.paths.dialStream(streamLife)
-		}
-		if owner.Dial != nil {
-			return owner.Dial(streamLife)
-		}
-		return nil, errors.New("设备连接尚未就绪")
+	if life == nil {
+		life = context.Background()
+	}
+	if err := life.Err(); err != nil {
+		return nil, route, err
+	}
+	open := owner.Dial
+	if owner.paths != nil && owner.paths.open != nil {
+		open = owner.paths.dialStream
+	}
+	if open == nil {
+		return nil, route, errors.New("设备连接尚未就绪")
+	}
+	dial := func(attempt context.Context) (net.Conn, error) {
+		return dialWorkerTransport(life, attempt, open)
 	}
 
 	stream, err := protocol.OpenTerminal(ctx, dial, deviceID, req)

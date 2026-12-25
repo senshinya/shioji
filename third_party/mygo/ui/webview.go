@@ -589,6 +589,10 @@ func (p *platformView) leave() {
 		p.n.Close()
 		p.n = nil
 	}
+	// An owner can detach from OnClosed, after the engine dropped its nodes.
+	if p.w.e.closed {
+		return
+	}
 	p.w.dirty = true
 	// The next frame, placing the views after it paints, lets it go.
 	p.w.e.mark(p.w.e.root, dirtyPaint)

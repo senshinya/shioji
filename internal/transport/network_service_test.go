@@ -625,3 +625,19 @@ func TestGUIWaitCancellationDoesNotCancelDetachedHandoff(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestNetworkRestoreIgnoresNonGUIHelpers(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, "Library", "Application Support", "Shioji", "client", "tailnet")
+	for _, args := range [][]string{
+		{"shioji-chromium", "/tmp/shioji-chromium-profile"},
+		{"shioji", "--render-diagram-daemon", "/tmp/usvg"},
+		{"shioji", "orch", "inspect"},
+	} {
+		p := WorkerProcessIdentity{UID: uint32(os.Getuid()), Executable: filepath.Join("/Applications", args[0]), Arguments: args}
+		if legacyNetworkOwner(p, dir) {
+			t.Errorf("%v incorrectly blocked network restore", args)
+		}
+	}
+}

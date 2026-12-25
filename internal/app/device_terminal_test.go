@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"shioji/internal/protocol"
@@ -109,7 +110,9 @@ func TestOpenRemoteTerminalStreamUpgradesAndReportsLegacyWorker(t *testing.T) {
 	source.ctx = context.Background()
 
 	// 1. Modern worker advertising TerminalStreamVersion == 1 upgrades cleanly.
-	source.controller.Dial = func(context.Context) (net.Conn, error) {
+	var transportCtx context.Context
+	source.controller.Dial = func(ctx context.Context) (net.Conn, error) {
+		transportCtx = ctx
 		c1, c2 := net.Pipe()
 		go func() {
 			defer c2.Close()
@@ -128,12 +131,17 @@ func TestOpenRemoteTerminalStreamUpgradesAndReportsLegacyWorker(t *testing.T) {
 		}()
 		return c1, nil
 	}
-	stream, route, err := root.OpenRemoteTerminalStream(context.Background(), "air", conn, protocol.TerminalOpenRequest{Cols: 80, Rows: 24})
+	attempt, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	stream, route, err := root.OpenRemoteTerminalStream(attempt, "air", conn, protocol.TerminalOpenRequest{Cols: 80, Rows: 24})
+	cancel()
 	if err != nil {
 		t.Fatalf("expected worker terminal stream to open: %v", err)
 	}
 	if route.DeviceID != "device-air" || route.RouteKind != "直连 SSH" {
 		t.Fatalf("unexpected route: %+v", route)
+	}
+	if transportCtx.Err() != nil {
+		t.Fatal("canceling the successful attempt killed the terminal")
 	}
 	buf := make([]byte, 8)
 	n, err := stream.Read(buf)
@@ -141,6 +149,9 @@ func TestOpenRemoteTerminalStreamUpgradesAndReportsLegacyWorker(t *testing.T) {
 		t.Fatalf("unexpected read: n=%d data=%q err=%v", n, string(buf[:n]), err)
 	}
 	_ = stream.Close()
+	if transportCtx.Err() == nil {
+		t.Fatal("closing the terminal left its transport alive")
+	}
 
 	// 2. Legacy worker (no TerminalStreamVersion) returns ErrTerminalStreamUnsupported.
 	source.controller.Dial = func(context.Context) (net.Conn, error) {
@@ -160,4 +171,28 @@ func TestOpenRemoteTerminalStreamUpgradesAndReportsLegacyWorker(t *testing.T) {
 	if !errors.Is(err, protocol.ErrTerminalStreamUnsupported) {
 		t.Fatalf("expected ErrTerminalStreamUnsupported, got %v", err)
 	}
+}
+
+func TestOpenRemoteTerminalStreamBoundsDial(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn := DeviceConnection{ID: "air", DeviceID: "device-air", SSH: transport.SSH{Target: "air"}}.Normalized()
+		root := NewDeviceController("", "local-id", []DeviceConnection{conn}, "", nil)
+		src := root.fleet.sources["air"]
+		life, closeLife := context.WithTimeout(t.Context(), time.Minute)
+		defer closeLife()
+		src.ctx = life
+		p := src.controller.paths
+		p.record(p.active(), time.Millisecond, time.Now(), nil)
+		p.open = func(ctx context.Context, _ transport.SSH) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		start := time.Now()
+		attempt, cancel := context.WithTimeout(life, 12*time.Second)
+		defer cancel()
+		_, _, err := root.OpenRemoteTerminalStream(attempt, "air", conn, protocol.TerminalOpenRequest{Cols: 100, Rows: 32})
+		if elapsed := time.Since(start); elapsed != 12*time.Second || !errors.Is(err, context.DeadlineExceeded) || life.Err() != nil {
+			t.Fatalf("terminal call returned after %s (budget 12s), err=%v", elapsed, err)
+		}
+	})
 }

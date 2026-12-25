@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"path"
 	"strings"
 	"sync"
@@ -216,27 +217,32 @@ func (w *RemoteTerminalWindow) ensureSignals() (*n.Signal[uint64], *n.Signal[boo
 	return w.rev, w.findOpenSig, w.findQuerySig
 }
 
-func (w *RemoteTerminalWindow) ensureOpener() remoteTerminalOpener {
+func (w *RemoteTerminalWindow) ensureOpener(connectionID string) remoteTerminalOpener {
 	if w.opener != nil {
 		return w.opener
 	}
-	return w.defaultOpen
+	// Capture the model on the UI thread before starting the SSH dial.
+	root := w.owner.splitRoot()
+	conn, ok := root.remoteConnection(connectionID)
+	controller := root.Controller
+	connected := ok && controller != nil && root.deviceState(connectionID).Connected
+	return func(params remoteTerminalOpenParams) (remoteTerminalBackend, app.RemoteTerminalRoute, error) {
+		if !ok {
+			return nil, app.RemoteTerminalRoute{}, errors.New("未找到该远程设备的连接配置")
+		}
+		return openRemoteTerminal(params, controller, conn, connected)
+	}
 }
 
-func (w *RemoteTerminalWindow) defaultOpen(params remoteTerminalOpenParams) (remoteTerminalBackend, app.RemoteTerminalRoute, error) {
-	root := w.owner.splitRoot()
-	conn, ok := root.remoteConnection(params.ConnectionID)
-	if !ok {
-		return nil, app.RemoteTerminalRoute{}, errors.New("未找到该远程设备的连接配置")
-	}
+func openRemoteTerminal(params remoteTerminalOpenParams, controller *app.Controller, conn app.DeviceConnection, connected bool) (remoteTerminalBackend, app.RemoteTerminalRoute, error) {
 	termFont := remoteTerminalFontFromParams(params.Font, params.FontSize)
 
 	// Phase 2: prefer worker-proxied PTY over the authenticated Shioji tunnel.
 	// Falls back transparently to Phase 1 direct interactive SSH on older workers
 	// or when the SSH transport is reachable but shioji-worker is unavailable.
-	if root.Controller != nil && root.deviceState(params.ConnectionID).Connected {
+	if connected {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-		stream, route, err := root.Controller.OpenRemoteTerminalStream(ctx, params.ConnectionID, conn, protocol.TerminalOpenRequest{
+		stream, route, err := controller.OpenRemoteTerminalStream(ctx, params.ConnectionID, conn, protocol.TerminalOpenRequest{
 			Workdir: params.Workdir,
 			Cols:    100,
 			Rows:    32,
@@ -274,26 +280,17 @@ func (w *RemoteTerminalWindow) defaultOpen(params remoteTerminalOpenParams) (rem
 			}
 			return &ghosttyTerminalBackend{term: term}, route, nil
 		}
-		if !errors.Is(err, protocol.ErrTerminalStreamUnsupported) {
-			// Fall back to direct SSH only when worker protocol lacks PTY streams;
-			// surface real auth/network failures directly.
-			if route.SSH.Target == "" {
-				return nil, route, err
-			}
-			// If the worker bridge itself isn't running/compatible, still attempt direct SSH.
+		// Don't start another SSH connection after the opening budget expired.
+		var timeout net.Error
+		if errors.Is(err, context.Canceled) || errors.As(err, &timeout) && timeout.Timeout() {
+			return nil, route, err
+		}
+		if route.SSH.Target == "" && !errors.Is(err, protocol.ErrTerminalStreamUnsupported) {
+			return nil, route, err
 		}
 	}
 
-	var (
-		route app.RemoteTerminalRoute
-		err   error
-	)
-	if root.Controller != nil {
-		route, err = root.Controller.ResolveRemoteTerminal(params.ConnectionID, conn)
-	} else {
-		var nilController *app.Controller
-		route, err = nilController.ResolveRemoteTerminal(params.ConnectionID, conn)
-	}
+	route, err := controller.ResolveRemoteTerminal(params.ConnectionID, conn)
 	if err != nil {
 		return nil, app.RemoteTerminalRoute{}, err
 	}
@@ -361,9 +358,8 @@ func (w *RemoteTerminalWindow) postSync() {
 				w.syncNow()
 			}
 		})
-		return
 	}
-	w.syncNow()
+	// Until mount, only update the locked tab state. The first render reads it directly.
 }
 
 func (w *RemoteTerminalWindow) invalidate() {
@@ -427,6 +423,7 @@ func (w *RemoteTerminalWindow) Open(connectionID, workdir string) bool {
 	w.activeID = id
 	w.focusTerminal = true
 	w.findOpen = false
+	w.findFocus = false
 	w.findQuery = ""
 	w.findApplied = ""
 	w.findAppliedTab = ""
@@ -472,7 +469,7 @@ func (w *RemoteTerminalWindow) startTab(tab *remoteTerminalTab) {
 		w.appliedFont = initialFont
 	}
 	w.mu.Unlock()
-	opener := w.ensureOpener()
+	opener := w.ensureOpener(connectionID)
 	params := remoteTerminalOpenParams{
 		ConnectionID: connectionID,
 		DeviceID:     deviceID,
@@ -547,7 +544,10 @@ func (w *RemoteTerminalWindow) startTab(tab *remoteTerminalTab) {
 			tab.phase = remoteTermRunning
 		}
 		tab.mu.Unlock()
-		if current := remoteTerminalFont(w.owner.splitRoot().Model.Preferences); current.Family != initialFont.Family || current.Size != initialFont.Size {
+		w.mu.Lock()
+		current := w.appliedFont
+		w.mu.Unlock()
+		if current.Family != initialFont.Family || current.Size != initialFont.Size {
 			backend.SetFont(current)
 		}
 		w.invalidate()
@@ -618,6 +618,7 @@ func (w *RemoteTerminalWindow) closeAllTabs() {
 	w.tabs = nil
 	w.activeID = ""
 	w.findOpen = false
+	w.findFocus = false
 	w.findQuery = ""
 	w.findApplied = ""
 	w.findAppliedTab = ""
@@ -935,6 +936,9 @@ func (w *RemoteTerminalWindow) View() {
 	w.mu.Lock()
 	w.postFn = c.Post
 	w.mu.Unlock()
+	// The window can reopen on another device after the previous view unmounted.
+	// Publish the current state before the find bar subscribes to its signals.
+	w.syncNow()
 	n.OnCleanup(func() {
 		w.mu.Lock()
 		w.postFn = nil

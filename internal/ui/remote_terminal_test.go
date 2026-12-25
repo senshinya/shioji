@@ -708,3 +708,52 @@ func TestEmbeddedLocalTerminalOpensSynchronouslyOnceLibraryPreloaded(t *testing.
 		t.Fatalf("expected synchronous running backend once library is preloaded, got phase=%v backend=%v err=%q", phase, backend, errText)
 	}
 }
+
+func TestRemoteTerminalReopenClearsFind(t *testing.T) {
+	v, h := remoteTerminalTestView()
+	w := v.ensureRemoteTerminal()
+	open := func(id string) {
+		t.Helper()
+		if !w.Open(id, "") {
+			t.Fatalf("cannot open terminal on %s", id)
+		}
+		tab := w.activeTab()
+		waitForCondition(t, time.Second, func() bool {
+			b, _, _, _, _, _, _, _ := tab.snapshot()
+			return b != nil
+		})
+	}
+	open("air")
+	win := n.NewTester(w.View, 960, 620)
+	w.openFind()
+	win.Frame()
+	if _, found := win.Find("终端查找栏"); !found {
+		t.Fatal("missing find before close")
+	}
+	w.mu.Lock()
+	w.findQuery = "old-search"
+	w.mu.Unlock()
+	w.postSync()
+	win.Frame()
+	first := h.backend(0)
+	first.mu.Lock()
+	query := first.searchQuery
+	first.mu.Unlock()
+	win.Close()
+	w.closeAllTabs()
+	if query != "old-search" {
+		t.Fatal("first terminal never applied the query")
+	}
+	v.Model.DeviceStates["offline-box"].Connected = true
+	open("offline-box")
+	win = n.NewTester(w.View, 960, 620)
+	defer win.Close()
+	defer w.Close()
+	win.Frame()
+	b := h.backend(1)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, found := win.Find("终端查找栏"); found || b.searchQuery != "" {
+		t.Fatalf("new terminal showed search bar=%t previous query applied=%q", found, b.searchQuery)
+	}
+}

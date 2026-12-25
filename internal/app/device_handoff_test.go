@@ -459,3 +459,99 @@ func TestDeviceReconnectKeepsHealthyEqualLatencyRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestDeviceHandoffReadsPendingEventsOnce(t *testing.T) {
+	var reads atomic.Int32
+	route := AuthenticatedDevicePath{ID: "mesh", Dial: func(ctx context.Context) (net.Conn, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			codec, _, err := protocol.WelcomeWorker(server, "worker", "generation", domain.WorkerBuild{})
+			if err != nil {
+				return
+			}
+			for {
+				var f protocol.Frame
+				if codec.Read(&f) != nil {
+					return
+				}
+				switch f.Method {
+				case "events":
+					reads.Add(1)
+					result(codec, f, protocol.EventPage{Generation: "generation", Sequence: 12,
+						Events: []domain.Event{{Sequence: 11}, {Sequence: 12}}})
+				case "readiness":
+					result(codec, f, domain.Readiness{State: "ready"})
+				}
+			}
+		}()
+		return client, nil
+	}}
+	c := NewAuthenticatedDeviceController(t.TempDir(), "worker", "mesh", []AuthenticatedDevicePath{route})
+	next, snapshot, _, gap, err := c.preparePath(t.Context(), "mesh", "generation", 10, protocol.ReadinessQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if snapshot.Sequence != 12 || len(gap) != 2 || gap[0].Sequence != 11 || gap[1].Sequence != 12 || reads.Load() != 1 {
+		t.Fatalf("cursor %d, got %d events from %d reads, want 11 and 12 in one read", snapshot.Sequence, len(gap), reads.Load())
+	}
+}
+
+func TestResumeAbandonsInFlightPathHandoff(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	lan := AuthenticatedDevicePath{ID: "lan", Dial: func(life context.Context) (net.Conn, error) {
+		return handoffPipe(life, "lan"), nil
+	}}
+	var dials atomic.Int32
+	started, stopped := make(chan struct{}), make(chan struct{})
+	mesh := AuthenticatedDevicePath{ID: "mesh", Dial: func(life context.Context) (net.Conn, error) {
+		// The probe succeeds. The replacement business connection stalls.
+		if dials.Add(1) == 2 {
+			close(started)
+			<-life.Done()
+			close(stopped)
+			return nil, life.Err()
+		}
+		return handoffPipe(life, "mesh"), nil
+	}}
+	c := NewAuthenticatedDeviceController(t.TempDir(), "worker", "lan", []AuthenticatedDevicePath{lan})
+	done := make(chan struct{})
+	go func() { defer close(done); c.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	m := NewModel()
+	wait := func(ready func() bool) {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for !ready() {
+			select {
+			case u := <-c.Updates:
+				u(m)
+			case <-deadline:
+				t.Fatalf("unexpected phase %v, paths %+v", m.ConnectionPhase, m.DevicePaths)
+			}
+		}
+	}
+	wait(func() bool { return m.ConnectionEpoch != "" })
+	old := m.ConnectionEpoch
+	c.UpdateAuthenticatedDevicePaths([]AuthenticatedDevicePath{lan, mesh})
+	wait(func() bool { return len(m.DevicePaths) == 2 && m.DevicePaths[1].Phase == PathReady })
+	c.paths.record("lan", 0, time.Now(), net.ErrClosed)
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("standby path never started")
+	}
+	c.ResumeFromBackground()
+	wait(func() bool { return m.ConnectionEpoch != "" && m.ConnectionEpoch != old })
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("abandoned path dial survived the connection reset")
+	}
+	for _, path := range c.paths.states(time.Now()) {
+		if path.Phase == PathSwitching {
+			t.Fatal("abandoned route still switching", path.ID)
+		}
+	}
+}

@@ -28,6 +28,39 @@ func (c *Controller) activeWorkerDial() func(context.Context) (net.Conn, error) 
 
 const defaultWorkerHandshakeTimeout = 8 * time.Second
 
+// SSH processes inherit the dial context. Limit the opening attempt without
+// killing an admitted transport when its handshake timer is released.
+type workerConn struct {
+	net.Conn
+	cancel context.CancelFunc
+}
+
+func (c *workerConn) Close() error {
+	defer c.cancel()
+	return c.Conn.Close()
+}
+
+func dialWorkerTransport(lifetime, attempt context.Context, dial func(context.Context) (net.Conn, error)) (net.Conn, error) {
+	if err := attempt.Err(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(lifetime)
+	stop := context.AfterFunc(attempt, cancel)
+	conn, err := dial(ctx)
+	if !stop() || attempt.Err() != nil {
+		cancel()
+		if conn != nil {
+			conn.Close()
+		}
+		return nil, attempt.Err()
+	}
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	return &workerConn{conn, cancel}, nil
+}
+
 func (c *Controller) adaptiveHandshakeTimeout() time.Duration {
 	if c == nil || c.paths == nil {
 		return defaultWorkerHandshakeTimeout
@@ -61,8 +94,9 @@ func connectWorkerGenerationWithTimeout(ctx context.Context, dial func(context.C
 	}
 	call, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	// A remote SSH process must outlive the handshake deadline.
-	peer, err := protocol.Dial(call, func(context.Context) (net.Conn, error) { return dial(ctx) }, device)
+	peer, err := protocol.Dial(call, func(attempt context.Context) (net.Conn, error) {
+		return dialWorkerTransport(ctx, attempt, dial)
+	}, device)
 	if err != nil {
 		return nil, err
 	}

@@ -622,8 +622,19 @@ func deadline(ctx context.Context, c net.Conn) func() {
 		d = time.Now().Add(15 * time.Second)
 	}
 	c.SetDeadline(d)
-	stop := context.AfterFunc(ctx, func() { c.SetDeadline(time.Now()) })
-	return func() { stop(); c.SetDeadline(time.Time{}) }
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		c.SetDeadline(time.Now())
+		close(interrupted)
+	})
+	return func() {
+		// A callback already running must finish before the next RPC or
+		// stream read installs its deadline on this connection.
+		if !stop() {
+			<-interrupted
+		}
+		c.SetDeadline(time.Time{})
+	}
 }
 func (c *Client) Call(ctx context.Context, method string, in, out any) error {
 	c.mu.Lock()

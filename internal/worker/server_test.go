@@ -480,16 +480,17 @@ func TestRealSteerUsesActiveTurnAndLeavesQueueIntact(t *testing.T) {
 		t.Fatal("not running")
 	}
 	var d domain.SessionDetail
-	call(t, c, "session", protocol.SessionQuery{ID: op.SessionID}, &d)
 	turn := ""
-	for _, v := range d.Turns {
-		if v.Status == "running" {
-			turn = v.ID
+	wait(t, func() bool {
+		call(t, c, "session", protocol.SessionQuery{ID: op.SessionID}, &d)
+		for _, v := range d.Turns {
+			if v.Status == "running" {
+				turn = v.ID
+				return true
+			}
 		}
-	}
-	if turn == "" {
-		t.Fatal("no turn")
-	}
+		return false
+	})
 	var steered domain.Operation
 	call(t, c, "turn.steer", protocol.SteerInput{TurnID: turn, Input: domain.Submission{OperationID: "steering", WorkspaceID: w.ID, SessionID: op.SessionID, Text: "explain briefly", Config: cfg}}, &steered)
 	wait(t, func() bool {

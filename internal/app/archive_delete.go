@@ -22,11 +22,7 @@ func (c *Controller) startArchiveDelete(parent context.Context, current *protoco
 		return
 	}
 	device := current.DeviceID
-	dial := c.dial
-	if c.paths != nil {
-		route := c.paths.active()
-		dial = func(ctx context.Context) (net.Conn, error) { return c.paths.dialRoute(ctx, route) }
-	}
+	dial := c.activeWorkerDial()
 	c.mu.Lock()
 	epoch := c.epoch
 	c.mu.Unlock()
@@ -35,7 +31,9 @@ func (c *Controller) startArchiveDelete(parent context.Context, current *protoco
 		defer cancel()
 		var out json.RawMessage
 		dialCtx, dialCancel := context.WithTimeout(ctx, 10*time.Second)
-		peer, err := protocol.Dial(dialCtx, func(_ context.Context) (net.Conn, error) { return dial(ctx) }, device)
+		peer, err := protocol.Dial(dialCtx, func(attempt context.Context) (net.Conn, error) {
+			return dialWorkerTransport(ctx, attempt, dial)
+		}, device)
 		dialCancel()
 		if err == nil {
 			defer peer.Close()

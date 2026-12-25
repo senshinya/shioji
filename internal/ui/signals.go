@@ -861,11 +861,8 @@ func (v *View) post(fn func()) {
 	}
 	if v.settings != nil && v.settings.postFn != nil {
 		v.settings.postFn(run)
-		return
 	}
-	if n.TryCurrent() != nil {
-		run()
-	}
+	// Without a mounted target, never inspect MyGo's UI context from a background goroutine.
 }
 
 // postSync schedules a View.Sync on the UI thread.

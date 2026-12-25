@@ -351,7 +351,9 @@ func TestKnownSessionLaunchFailurePreservesInputAndAllowsExplicitRetry(t *testin
 	w, _ := s.store.CreateWorkspace("retry", []string{folder})
 	cfg := domain.RunConfig{Model: s.currentRuntime().Readiness().Models[0].ID, Permission: "read-only"}
 	s.dispatchMu.Lock()
+	s.runtimeMu.Lock()
 	s.adapters[s.config.DefaultHarnessID] = codex.Adapter{Home: p.Home, Executable: filepath.Join(dir, "not-installed")}
+	s.runtimeMu.Unlock()
 	s.dispatchMu.Unlock()
 	op, err := s.submit(domain.Submission{OperationID: "failed-launch", WorkspaceID: w.ID, Text: "preserve original text", Config: cfg})
 	if err != nil {
@@ -376,7 +378,9 @@ func TestKnownSessionLaunchFailurePreservesInputAndAllowsExplicitRetry(t *testin
 		t.Fatal("known unsent input was not rejected", receipt)
 	}
 	s.dispatchMu.Lock()
+	s.runtimeMu.Lock()
 	s.adapters[s.config.DefaultHarnessID] = codex.Adapter{Home: p.Home}
+	s.runtimeMu.Unlock()
 	s.dispatchMu.Unlock()
 	_, err = s.submit(domain.Submission{OperationID: "explicit-retry", SessionID: op.SessionID, WorkspaceID: w.ID, Text: "new explicit input", Config: cfg})
 	if err != nil {

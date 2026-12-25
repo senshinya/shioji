@@ -239,13 +239,8 @@ func TestQueueWaitOnOneSessionLeavesIndependentQueueRunnable(t *testing.T) {
 	}
 	opid := q.Items[0].Input.OperationID
 	s.wakeQueue()
-	time.Sleep(350 * time.Millisecond)
-	if op, err := s.store.Operation(opid); err != nil || op.State != domain.OperationConfirmed {
-		t.Fatalf("independent B did not dispatch while A gate was pending: %+v %v", op, err)
-	}
-	cleanup()
 	if op := awaitReceipt(t, s, opid); op.State != domain.OperationConfirmed {
-		t.Fatalf("queue B did not run after releasing A: %+v", op)
+		t.Fatalf("independent B did not dispatch while A gate was pending: %+v", op)
 	}
 }
 

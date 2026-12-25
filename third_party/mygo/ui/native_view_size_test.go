@@ -70,3 +70,45 @@ func TestNativeViewKeepsFractionalLayoutAndExplicitTransforms(t *testing.T) {
 		t.Fatalf("explicit transform lost: %g, %g", sx, sy)
 	}
 }
+
+type hostedTestView struct {
+	platform.WebView
+	closes int
+}
+
+func (v *hostedTestView) Close() { v.closes++ }
+
+func TestNativeViewDetachAroundWindowClose(t *testing.T) {
+	for _, order := range []string{"window first", "view first"} {
+		t.Run(order, func(t *testing.T) {
+			var detach func()
+			view := &hostedTestView{}
+			tt := newTesterWith(func(h *testHost) {
+				h.plat.embed = func(_ uintptr, gone func()) platform.WebView {
+					detach = gone
+					return view
+				}
+			}, func() {
+				NativeView(bitmapView{true}).Style(style.Width(80), style.Height(60))
+			}, 100, 100)
+			defer tt.Close()
+			if detach == nil || len(tt.h.plat.placed) != 1 {
+				t.Fatal("view was not embedded")
+			}
+			if order == "window first" {
+				// The app releases its board from the window's OnClosed callback.
+				tt.Close()
+				detach()
+			} else {
+				detach()
+				tt.Frame()
+				if len(tt.h.plat.placed) != 0 {
+					t.Fatal("detached view still visible")
+				}
+			}
+			if view.closes != 1 {
+				t.Fatalf("host view closed %d times, want once", view.closes)
+			}
+		})
+	}
+}

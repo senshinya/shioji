@@ -8,7 +8,7 @@ sha=$(git rev-parse HEAD)
   python3 scripts/bundle-diagram.py
   go test -timeout 20m ./...
   swift test --package-path native/permission-flow --scratch-path build/native/permission-flow --force-resolved-versions
-  (cd third_party/mygo && go test . ./plugins/updater)
+  (cd third_party/mygo && go test . ./ui ./plugins/updater)
   python3 scripts/verify-design-freeze.py --repository
   python3 scripts/generate-third-party-notices.py --check
   python3 -m unittest discover -s scripts -p 'test_*.py'

@@ -1115,6 +1115,14 @@ func (c *Controller) Run(ctx context.Context) {
 			if recoverPath != nil && recoverPath() {
 				return
 			}
+			// No receiver will remain for a handoff from this connection.
+			// Cancelling readEpochCtx below also releases an in-flight dial.
+			pathHandoffs = nil
+			if preparedPath != nil && preparedPath.next != nil {
+				preparedPath.next.Close()
+			}
+			preparedPath = nil
+			c.paths.preparing("")
 		}
 		c.mu.Lock()
 		logicalEpoch, c.epoch = "", ""
@@ -1350,6 +1358,19 @@ func (c *Controller) Run(ctx context.Context) {
 		}
 		return true
 	}
+	// A replacement route can deliver the first catch-up page before the
+	// original watch reconnects. Both paths share the same replay boundary.
+	applyObservedPage := func(page protocol.EventPage) bool {
+		suppressReplay := eventsReconnecting && !eventsDisconnectedAt.IsZero() &&
+			time.Now().Round(0).Sub(eventsDisconnectedAt) >= eventReconnectReplayThreshold
+		if !applyPage(page, suppressReplay) {
+			return false
+		}
+		eventsReconnecting = false
+		eventsDisconnectedAt = time.Time{}
+		eventRetry = time.Second
+		return true
+	}
 	adoptPath := func(result pathHandoff) bool {
 		if result.err != nil || result.base != client || result.epoch != logicalEpoch || !catalogReady {
 			if result.next != nil {
@@ -1367,7 +1388,7 @@ func (c *Controller) Run(ctx context.Context) {
 		}
 		id, next, snapshot, ready, gap := result.id, result.next, result.snapshot, result.ready, result.events
 		start := sort.Search(len(gap), func(i int) bool { return gap[i].Sequence > sequence })
-		if !applyPage(protocol.EventPage{Generation: generation, Events: gap[start:]}) {
+		if !applyObservedPage(protocol.EventPage{Generation: generation, Events: gap[start:]}) {
 			next.Close()
 			c.paths.preparing("")
 			c.publishPaths()
@@ -1380,8 +1401,6 @@ func (c *Controller) Run(ctx context.Context) {
 		}
 		eventResults = nil
 		retryEventsAt = time.Time{}
-		eventsReconnecting = false
-		eventsDisconnectedAt = time.Time{}
 		old := client
 		oldCancel := clientCancel
 		client = next
@@ -1453,14 +1472,15 @@ func (c *Controller) Run(ctx context.Context) {
 		c.publishPaths()
 		results := make(chan pathHandoff)
 		pathHandoffs = results
+		handoffCtx := readEpochCtx
 		base, epoch, gen, cursor, query := client, logicalEpoch, generation, sequence, readinessQuery()
 		c.networkWG.Add(1)
 		go func() {
 			defer c.networkWG.Done()
-			next, snapshot, ready, gap, err := c.preparePath(ctx, id, gen, cursor, query)
+			next, snapshot, ready, gap, err := c.preparePath(handoffCtx, id, gen, cursor, query)
 			select {
 			case results <- pathHandoff{base, next, id, epoch, snapshot, ready, gap, err}:
-			case <-ctx.Done():
+			case <-handoffCtx.Done():
 				if next != nil {
 					next.Close()
 				}
@@ -1482,10 +1502,7 @@ func (c *Controller) Run(ctx context.Context) {
 			}
 		}
 		handshakeTimeout := c.adaptiveHandshakeTimeout()
-		call, cancel := context.WithTimeout(ctx, handshakeTimeout)
-		defer cancel()
-		dial := c.activeWorkerDial()
-		next, err := connectWorkerGenerationWithTimeout(call, func(context.Context) (net.Conn, error) { return dial(ctx) }, client.DeviceID, generation, handshakeTimeout)
+		next, err := connectWorkerGenerationWithTimeout(ctx, c.activeWorkerDial(), client.DeviceID, generation, handshakeTimeout)
 		if err != nil {
 			return false
 		}
@@ -1955,13 +1972,6 @@ func (c *Controller) Run(ctx context.Context) {
 			return
 		}
 		lastResumeAt = time.Now()
-		if preparedPath != nil {
-			if preparedPath.next != nil {
-				preparedPath.next.Close()
-			}
-			preparedPath = nil
-		}
-		pathHandoffs = nil
 		requireSnapshot = true
 		catalogReady = false
 		if dialCancel != nil {
@@ -2468,14 +2478,8 @@ func (c *Controller) Run(ctx context.Context) {
 					refreshCatalog()
 					continue
 				}
-				suppressReplay := eventsReconnecting && !eventsDisconnectedAt.IsZero() &&
-					time.Now().Round(0).Sub(eventsDisconnectedAt) >= eventReconnectReplayThreshold
-				eventsReconnecting = false
-				eventsDisconnectedAt = time.Time{}
-				if !applyPage(result.page, suppressReplay) {
+				if !applyObservedPage(result.page) {
 					refreshCatalog()
-				} else {
-					eventRetry = time.Second
 				}
 				continue
 			}

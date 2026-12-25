@@ -19,10 +19,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/egoist/mygo"
 	"golang.org/x/sys/unix"
 	"shioji/internal/background"
-	"shioji/internal/diagram"
 	"shioji/internal/domain"
 	"shioji/internal/runtimebuild"
 	"shioji/internal/tailnet"
@@ -90,14 +88,11 @@ func RegisterNetworkClient(directory string) (func(), error) {
 
 func legacyNetworkOwner(p WorkerProcessIdentity, directory string) bool {
 	name := filepath.Base(p.Executable)
-	if p.UID != uint32(os.Getuid()) || !strings.HasPrefix(name, "shioji") || strings.Contains(name, "worker") || strings.Contains(name, "runtime") {
+	if p.UID != uint32(os.Getuid()) || !strings.HasPrefix(name, "shioji") || strings.Contains(name, "worker") || strings.Contains(name, "runtime") || name == "shioji-chromium" {
 		return false
 	}
-	if len(p.Arguments) > 1 {
-		args := p.Arguments[1:]
-		if background.IsHelper(args) || background.IsRuntimeHostArgs(args) || diagram.IsHelper(args) || mygo.IsUpdateHelper(args) {
-			return false
-		}
+	if isAppHelperProcess(p.Arguments) {
+		return false
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

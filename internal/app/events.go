@@ -36,15 +36,18 @@ func (c *Controller) observeEvents(ctx context.Context, device, generation strin
 				return false
 			}
 		}
-		conn, err := dial(ctx)
+		attempt, done := context.WithTimeout(ctx, c.adaptiveHandshakeTimeout())
+		conn, err := dialWorkerTransport(ctx, attempt, dial)
 		if err != nil {
+			done()
 			send(eventResult{err: err})
 			return
 		}
 		defer conn.Close()
 		stop := context.AfterFunc(ctx, func() { conn.Close() })
 		defer stop()
-		client, err := protocol.Connect(ctx, conn, device)
+		client, err := protocol.Connect(attempt, conn, device)
+		done()
 		if err != nil {
 			send(eventResult{err: err})
 			return

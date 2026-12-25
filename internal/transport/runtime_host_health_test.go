@@ -144,7 +144,8 @@ func TestCheckLocalRuntimeHostDetectsHealthyMovedUnlinkedAndStandaloneHosts(t *t
 	defer stop()
 
 	// 1. Healthy: running Runtime matches Shioji.app on disk.
-	health := checkLocalRuntimeHost(context.Background(), stateDir, appHost)
+	resolveHost := func() string { return appHost }
+	health := checkLocalRuntimeHost(context.Background(), stateDir, resolveHost)
 	if health.NeedsHandoff {
 		t.Fatalf("healthy runtime host unexpectedly flagged for handoff: %+v", health)
 	}
@@ -173,7 +174,7 @@ func TestCheckLocalRuntimeHostDetectsHealthyMovedUnlinkedAndStandaloneHosts(t *t
 	}
 	copyAndSignTestBinary(t, runtimeBin)
 
-	moved := checkLocalRuntimeHost(context.Background(), stateDir, appHost)
+	moved := checkLocalRuntimeHost(context.Background(), stateDir, resolveHost)
 	if !moved.NeedsHandoff {
 		t.Fatalf("moved old.app runtime host was not detected as stale: %+v", moved)
 	}
@@ -188,7 +189,7 @@ func TestCheckLocalRuntimeHostDetectsHealthyMovedUnlinkedAndStandaloneHosts(t *t
 	if err := os.RemoveAll(retainedWork); err != nil {
 		t.Fatal(err)
 	}
-	unlinked := checkLocalRuntimeHost(context.Background(), stateDir, appHost)
+	unlinked := checkLocalRuntimeHost(context.Background(), stateDir, resolveHost)
 	if !unlinked.NeedsHandoff {
 		t.Fatalf("unlinked (ENOENT) runtime host was not detected as stale: %+v", unlinked)
 	}
@@ -207,7 +208,7 @@ func TestCheckLocalRuntimeHostDetectsHealthyMovedUnlinkedAndStandaloneHosts(t *t
 	_, stop2 := startTestRuntimeChain(t, stateDir2, standaloneRuntime, workerBin)
 	defer stop2()
 
-	standalone := checkLocalRuntimeHost(context.Background(), stateDir2, appHost)
+	standalone := checkLocalRuntimeHost(context.Background(), stateDir2, resolveHost)
 	if !standalone.NeedsHandoff {
 		t.Fatalf("standalone runtime host was not flagged when Shioji.app is installed: %+v", standalone)
 	}
@@ -281,6 +282,8 @@ func TestIsAppHostGUIRunningDetectsExactBundleExecutable(t *testing.T) {
 		{"--network-serve", "--network-dir", root},
 		{"--background-service", "--action", "status"},
 		{"--mygo-apply-update"},
+		{"--render-diagram-daemon", "/tmp/usvg"},
+		{"orch", "inspect"},
 	} {
 		helperProc := exec.Command(guiBin, helperArgs...)
 		if err := helperProc.Start(); err != nil {

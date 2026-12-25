@@ -474,3 +474,102 @@ func TestResumeAndWakeFromUnavailablePublishReconnecting(t *testing.T) {
 		})
 	}
 }
+
+func TestDeviceHandoffSuppressesHistoricalNotifications(t *testing.T) {
+	prevThreshold := eventReconnectReplayThreshold
+	eventReconnectReplayThreshold = 200 * time.Millisecond
+	t.Cleanup(func() { eventReconnectReplayThreshold = prevThreshold })
+	retried := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	completed := time.Now().UTC().Add(time.Second)
+	var watches atomic.Int32
+	serve := func(life context.Context, id string, conn net.Conn) {
+		defer conn.Close()
+		stop := context.AfterFunc(life, func() { conn.Close() })
+		defer stop()
+		codec, _, err := protocol.WelcomeWorker(conn, "audit-device", "audit-journal", domain.WorkerBuild{})
+		if err != nil {
+			return
+		}
+		for {
+			var f protocol.Frame
+			if codec.Read(&f) != nil {
+				return
+			}
+			switch f.Method {
+			case "device.ping":
+				result(codec, f, map[string]string{"deviceId": "audit-device"})
+			case "snapshot":
+				result(codec, f, baseBackgroundSnapshot(1, 1, domain.ExecutionRunning, nil))
+			case "readiness":
+				result(codec, f, domain.Readiness{State: "ready"})
+			case "events.watch":
+				if id == "lan" {
+					if watches.Add(1) == 2 {
+						close(retried)
+					}
+					return
+				}
+				var q protocol.EventsQuery
+				if json.Unmarshal(f.Body, &q) != nil {
+					return
+				}
+				if q.After == 2 {
+					result(codec, f, protocol.EventPage{
+						Generation: "audit-journal", Sequence: 3,
+						Events: []domain.Event{completionEvent(3, "sess-1", "comp-live", 3, time.Now().UTC())},
+					})
+				} else {
+					<-life.Done()
+					return
+				}
+			case "events":
+				result(codec, f, protocol.EventPage{
+					Generation: "audit-journal", Sequence: 2,
+					Events: []domain.Event{completionEvent(2, "sess-1", "comp-missed", 2, completed)},
+				})
+			default:
+				result(codec, f, struct{}{})
+			}
+		}
+	}
+	route := func(id string) AuthenticatedDevicePath {
+		return AuthenticatedDevicePath{ID: id, Dial: func(life context.Context) (net.Conn, error) {
+			client, server := net.Pipe()
+			go serve(life, id, server)
+			return client, nil
+		}}
+	}
+	lan, mesh := route("lan"), route("mesh")
+	c := NewAuthenticatedDeviceController("", "audit-device", "lan", []AuthenticatedDevicePath{lan})
+	done := make(chan struct{})
+	go func() { defer close(done); c.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	m := NewModel()
+	m.Preferences = enabledNotificationsPreferences()
+	deadline := time.After(6 * time.Second)
+	wait := func(check func() bool) {
+		for !check() {
+			select {
+			case u := <-c.Updates:
+				u(m)
+			case <-deadline:
+				t.Fatalf("wait timeout: phase=%v err=%s paths=%+v seq=%v", m.ConnectionPhase, m.ConnectionError, m.DevicePaths, m.Sequence)
+			}
+		}
+	}
+	wait(func() bool { return m.Connected })
+	// Let the event stream fail and retry while the command connection stays healthy.
+	select {
+	case <-retried:
+	case <-deadline:
+		t.Fatal("event stream did not retry before handoff")
+	}
+	c.UpdateAuthenticatedDevicePaths([]AuthenticatedDevicePath{lan, mesh})
+	wait(func() bool { return len(m.DevicePaths) == 2 && m.DevicePaths[1].Phase == PathReady })
+	c.paths.record("lan", 0, time.Now(), net.ErrClosed)
+	wait(func() bool { return m.Sequence == 3 && c.paths.active() == "mesh" })
+	if len(m.Notifications) != 1 || m.Notifications[0].ID != "local:audit-journal:sess-1:completion:comp-live" {
+		t.Fatalf("expected only the live completion after handoff, got %+v", m.Notifications)
+	}
+}
