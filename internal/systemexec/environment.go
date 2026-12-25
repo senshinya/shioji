@@ -143,7 +143,9 @@ func readLoginEnvironment(ctx context.Context, base []string) ([]string, error) 
 		script += "printf '%s' '" + shellEnvironmentMarker + "'; /usr/bin/env -0 2>/dev/null || /usr/bin/env; printf '%s' '" + shellEnvironmentMarker + "'"
 		cmd := exec.CommandContext(ctx, candidate, "-ilc", script)
 		cmd.Env = append(slices.Clone(base), "DISABLE_AUTO_UPDATE=true", "ZSH_TMUX_AUTOSTART=false", "ZSH_TMUX_AUTOSTARTED=true")
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		// Detach from any controlling terminal so interactive shells (-i) cannot
+		// stop on SIGTTIN/SIGTTOU while still owning a process group for cancel.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 		cmd.WaitDelay = 200 * time.Millisecond
 		var output BoundedOutput
