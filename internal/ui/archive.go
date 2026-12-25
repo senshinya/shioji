@@ -460,9 +460,9 @@ func (v *View) archivePage(t *n.Theme) {
 					})
 				})
 				if scope.ID == "" {
-					configurationTabs(tabSig, []configurationTabItem{{ID: "sessions", Label: "会话"}, {ID: "workspaces", Label: "工作区"}}, configurationUnderline, false).Key("archive-tabs")
+					configurationTabs(tabSig, []configurationTabItem{{ID: "sessions", Label: "会话"}, {ID: "workspaces", Label: "工作区"}}, configurationUnderline, false).Key("archive-tabs").Style(fadeStyle(160 * time.Millisecond))
 				} else {
-					n.Row().Style(style.Width(style.Fill), style.Height(36), style.Gap(8), style.Align(style.Center)).Children(func() {
+					n.Row().Key("archive-workspace-bar").Style(style.Width(style.Fill), style.Height(36), style.Gap(8), style.Align(style.Center), fadeStyle(160*time.Millisecond)).Children(func() {
 						n.Text("工作区已归档").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 						n.Spacer().Style(style.Grow(1))
 						label := "恢复工作区"

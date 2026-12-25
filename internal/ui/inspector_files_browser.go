@@ -434,6 +434,7 @@ func (v *View) workspaceFilesView(t *n.Theme, state *changesState, width float32
 				n.Animate(&n.Transition{
 					Animation: motionAnimation(260 * time.Millisecond),
 					Position:  true,
+					Pose:      true,
 					Colors:    true,
 				}),
 			)
@@ -570,79 +571,82 @@ func (v *View) workspaceFilesView(t *n.Theme, state *changesState, width float32
 						content: fb.ViewerContent,
 					}
 				}, func(vk viewerContentKey) {
+					contentFade := fadeStyle(150 * time.Millisecond)
 					if vk.loading {
-						n.Text("正在加载只读预览…").Style(style.Padding(12, 12), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+						n.Text("正在加载只读预览…").Key("vf-loading").Style(style.Padding(12, 12), style.FontSize(12), style.TextColor(style.Palette.TextMuted), contentFade)
 						return
 					}
 					if vk.err != "" {
-						n.Text(vk.err).Style(style.Padding(12, 12), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+						n.Text(vk.err).Key("vf-error").Style(style.Padding(12, 12), style.FontSize(12), style.TextColor(style.Palette.TextMuted), contentFade)
 						return
 					}
 					if vk.content == nil {
 						return
 					}
 					if vk.content.Binary {
-						n.Textf("二进制文件（%s，%d 字节），不支持文本预览。", vk.content.MIME, vk.content.Size).Style(style.Padding(12, 12), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+						n.Textf("二进制文件（%s，%d 字节），不支持文本预览。", vk.content.MIME, vk.content.Size).Key("vf-binary").Style(style.Padding(12, 12), style.FontSize(12), style.TextColor(style.Palette.TextMuted), contentFade)
 						return
 					}
-					if vk.content.Truncated {
-						n.Text("文件超过 512 KiB，当前仅显示前部只读内容。").Style(style.Padding(6, 12), style.FontSize(11), style.TextColor(style.Palette.TextMuted))
-					}
-					if fb.cachedSource != vk.content.Content || len(fb.cachedLines) == 0 {
-						fb.cachedSource = vk.content.Content
-						fb.cachedLines = strings.Split(vk.content.Content, "\n")
-					}
-					lines := make([]workspaceFileViewerLine, len(fb.cachedLines))
-					for i, line := range fb.cachedLines {
-						lines[i] = workspaceFileViewerLine{no: i + 1, text: line}
-					}
-					n.List(lines, func(l workspaceFileViewerLine) int {
-						return l.no
-					}, func(item workspaceFileViewerLine, _ n.ListRow) {
-						lineNo := item.no
-						row := n.Row().Key(fmt.Sprintf("fl:%d", lineNo)).Style(
-							style.Width(style.Fill), style.Padding(0, 10, 0, 8), style.Gap(8), style.Align(style.Start),
-							style.Dynamic(func() style.Attr {
-								fb.signal().Get()
-								selStart, selEnd := fb.SelectStartLine, fb.SelectEndLine
-								if selEnd < selStart {
-									selStart, selEnd = selEnd, selStart
-								}
-								if selStart > 0 && lineNo >= selStart && lineNo <= selEnd {
-									return style.Background(style.Palette.SurfacePressed)
-								}
-								return style.Of()
-							}),
-						)
-						row.Children(func() {
-							gutter := n.ButtonBase().Key(fmt.Sprintf("fg:%d", lineNo)).Style(style.Width(34), style.NoShrink(true), style.Justify(style.End)).Label(fmt.Sprintf("选择第 %d 行", lineNo)).Children(func() {
-								n.Textf("%d", lineNo).Style(
+					n.Column().Key("vf-content").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), contentFade).Children(func() {
+						if vk.content.Truncated {
+							n.Text("文件超过 512 KiB，当前仅显示前部只读内容。").Style(style.Padding(6, 12), style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+						}
+						if fb.cachedSource != vk.content.Content || len(fb.cachedLines) == 0 {
+							fb.cachedSource = vk.content.Content
+							fb.cachedLines = strings.Split(vk.content.Content, "\n")
+						}
+						lines := make([]workspaceFileViewerLine, len(fb.cachedLines))
+						for i, line := range fb.cachedLines {
+							lines[i] = workspaceFileViewerLine{no: i + 1, text: line}
+						}
+						n.List(lines, func(l workspaceFileViewerLine) int {
+							return l.no
+						}, func(item workspaceFileViewerLine, _ n.ListRow) {
+							lineNo := item.no
+							row := n.Row().Key(fmt.Sprintf("fl:%d", lineNo)).Style(
+								style.Width(style.Fill), style.Padding(0, 10, 0, 8), style.Gap(8), style.Align(style.Start),
+								style.Dynamic(func() style.Attr {
+									fb.signal().Get()
+									selStart, selEnd := fb.SelectStartLine, fb.SelectEndLine
+									if selEnd < selStart {
+										selStart, selEnd = selEnd, selStart
+									}
+									if selStart > 0 && lineNo >= selStart && lineNo <= selEnd {
+										return style.Background(style.Palette.SurfacePressed)
+									}
+									return style.Of()
+								}),
+							)
+							row.Children(func() {
+								gutter := n.ButtonBase().Key(fmt.Sprintf("fg:%d", lineNo)).Style(style.Width(34), style.NoShrink(true), style.Justify(style.End)).Label(fmt.Sprintf("选择第 %d 行", lineNo)).Children(func() {
+									n.Textf("%d", lineNo).Style(
+										style.Font(func() string {
+											v.signals().appearanceSig.Get()
+											return v.Model.Preferences.CodeFont
+										}),
+										style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted),
+									)
+								})
+								gutter.OnClick(func() {
+									if fb.SelectStartLine > 0 && fb.SelectStartLine == fb.SelectEndLine && lineNo != fb.SelectStartLine {
+										fb.SelectEndLine = lineNo
+									} else {
+										fb.SelectStartLine = lineNo
+										fb.SelectEndLine = lineNo
+									}
+									fb.bump()
+								})
+								n.Text(item.text).Style(
+									style.Grow(1), style.MinWidth(0),
 									style.Font(func() string {
 										v.signals().appearanceSig.Get()
 										return v.Model.Preferences.CodeFont
 									}),
-									style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted),
-								)
+									style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.Text),
+								).Selectable()
 							})
-							gutter.OnClick(func() {
-								if fb.SelectStartLine > 0 && fb.SelectStartLine == fb.SelectEndLine && lineNo != fb.SelectStartLine {
-									fb.SelectEndLine = lineNo
-								} else {
-									fb.SelectStartLine = lineNo
-									fb.SelectEndLine = lineNo
-								}
-								fb.bump()
-							})
-							n.Text(item.text).Style(
-								style.Grow(1), style.MinWidth(0),
-								style.Font(func() string {
-									v.signals().appearanceSig.Get()
-									return v.Model.Preferences.CodeFont
-								}),
-								style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.Text),
-							).Selectable()
-						})
-					}).Key("workspace-file-scroll").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(6, 0))
+						}).Key("workspace-file-scroll").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Padding(6, 0))
+					})
 				})
 			})
 		})

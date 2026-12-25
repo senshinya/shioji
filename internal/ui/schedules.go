@@ -362,56 +362,56 @@ func (v *View) schedulePage(t *n.Theme) {
 		return configurationInset
 	}
 
-	modeKey := func() string {
-		v.signals().schedulesRev.Get()
-		if g.draft != nil {
-			return "editor"
-		}
-		if isCompact.Get() {
-			return "compact"
-		}
-		return "wide"
-	}
-
 	n.Row().Key("schedule-page").Style(s.Height(s.Fill), s.Grow(1), s.MinWidth(0)).Children(func() {
-		n.DynamicOn(modeKey, func(mode string) {
-			inset := insetFor(isCompact.Peek())
-			switch mode {
-			case "editor":
-				v.scheduleEditor(t, g, inset)
-			case "compact":
-				selectedPanel := func() (string, int) {
-					v.signals().schedulesRev.Get()
-					v.signals().devicesRev.Get()
-					if _, ok := g.task(g.selected); ok {
-						return "detail", 1
+		configurationTabPanel(func() (string, int) {
+			v.signals().schedulesRev.Get()
+			if g.draft != nil {
+				return "editor", 1
+			}
+			return "browse", 0
+		}, configurationPanelFill, func(panel string) {
+			if panel == "editor" {
+				v.scheduleEditor(t, g, insetFor(isCompact.Peek()))
+				return
+			}
+			n.DynamicOn(isCompact.Get, func(compact bool) {
+				inset := insetFor(compact)
+				if compact {
+					selectedPanel := func() (string, int) {
+						v.signals().schedulesRev.Get()
+						v.signals().devicesRev.Get()
+						if _, ok := g.task(g.selected); ok {
+							return "detail", 1
+						}
+						return "catalog", 0
 					}
-					return "catalog", 0
+					configurationTabPanel(selectedPanel, configurationPanelFill, func(page string) {
+						if page == "detail" {
+							v.scheduleInspector(t, g, inset, true)
+						} else {
+							v.scheduleCatalog(t, g, inset).Style(s.Width(s.Fill))
+						}
+					}, false).Key("schedule-compact-panel")
+					return
 				}
-				configurationTabPanel(selectedPanel, configurationPanelFill, func(page string) {
-					if page == "detail" {
-						v.scheduleInspector(t, g, inset, true)
-					} else {
-						v.scheduleCatalog(t, g, inset).Style(s.Width(s.Fill))
-					}
-				}, false).Key("schedule-compact-panel")
-			default:
-				v.scheduleCatalog(t, g, inset).Style(n.Animate(&n.Transition{
-					Animation: n.Animation{Duration: 200 * time.Millisecond, Ease: n.EaseOut},
-					Size:      true,
-				}))
-				n.Show(func() bool {
-					v.signals().schedulesRev.Get()
-					v.signals().devicesRev.Get()
-					_, ok := g.task(g.selected)
-					return ok
-				}, func() {
-					n.Column().Key("schedule-inspector-column").Style(s.Height(s.Fill), s.NoShrink(true), s.Overflow(s.Clip), columnMotionStyle(scheduleInspectorWidth)).Children(func() {
-						v.scheduleInspector(t, g, 16, false)
+				n.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0)).Children(func() {
+					v.scheduleCatalog(t, g, inset).Style(n.Animate(&n.Transition{
+						Animation: n.Animation{Duration: 200 * time.Millisecond, Ease: n.EaseOut},
+						Size:      true,
+					}))
+					n.Show(func() bool {
+						v.signals().schedulesRev.Get()
+						v.signals().devicesRev.Get()
+						_, ok := g.task(g.selected)
+						return ok
+					}, func() {
+						n.Column().Key("schedule-inspector-column").Style(s.Height(s.Fill), s.NoShrink(true), s.Overflow(s.Clip), columnMotionStyle(scheduleInspectorWidth)).Children(func() {
+							v.scheduleInspector(t, g, 16, false)
+						})
 					})
 				})
-			}
-		})
+			})
+		}, false).Key("schedule-mode-panel")
 	})
 
 	v.scheduleDeleteDialog(t, g)

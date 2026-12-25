@@ -278,50 +278,56 @@ func fileExt(name string) string {
 func (v *View) imageMarkupDialog(t *n.Theme) {
 	c := n.Current()
 	sig := v.signals()
+	open := n.NewSignal(v.imageMarkupModal != nil)
+	var activeEd *imageMarkupEditorState
+	if v.imageMarkupModal != nil {
+		activeEd = v.imageMarkupModal
+	}
+	n.Watch(sig.overlayRev.Get, func(_, _ uint64) {
+		if v.imageMarkupModal != nil {
+			activeEd = v.imageMarkupModal
+			open.Set(true)
+		} else {
+			open.Set(false)
+		}
+	})
+	n.Watch(open.Get, func(on, was bool) {
+		if was && !on && v.imageMarkupModal != nil {
+			v.imageMarkupModal = nil
+			v.bump(sig.overlayRev)
+		}
+	})
+	trackPopupOpen(open)
 
-	n.DynamicOn(func() *imageMarkupEditorState {
-		_ = sig.overlayRev.Get()
-		return v.imageMarkupModal
-	}, func(ed *imageMarkupEditorState) {
+	n.DialogBase(open, func(backdrop, panel n.Element) {
+		ed := activeEd
+		if v.imageMarkupModal != nil {
+			ed = v.imageMarkupModal
+		}
 		if ed == nil {
 			return
 		}
-		n.Overlay(func() {
-			edRev := n.NewSignal(uint64(0))
-			bumpEd := func() { edRev.Set(edRev.Peek() + 1) }
-			dismiss := func() {
-				v.imageMarkupModal = nil
-				v.bump(sig.overlayRev)
-			}
+		edRev := n.NewSignal(uint64(0))
+		bumpEd := func() { edRev.Set(edRev.Peek() + 1) }
+		dismiss := func() {
+			v.imageMarkupModal = nil
+			open.Set(false)
+			v.bump(sig.overlayRev)
+		}
 
-			panelWOf := func() float32 { return min(float32(900), c.Size().Get().Width-48) }
-			panelHOf := func() float32 { return min(float32(680), c.Size().Get().Height-64) }
+		panelWOf := func() float32 { return min(float32(900), c.Size().Get().Width-48) }
+		panelHOf := func() float32 { return min(float32(680), c.Size().Get().Height-64) }
 
-			n.ButtonBase().Key("image-markup-backdrop:"+ed.AttachmentID).
-				Style(
-					style.Position(style.Absolute),
-					style.Left(0), style.Top(0), style.Right(0), style.Bottom(0),
-					style.Background(style.RGBA(0, 0, 0, dialogBackdropOpacity)),
-					fadeStyle(180*time.Millisecond),
-				).Modal().
-				OverlayShortcut(0, n.KeyEscape, dismiss).
-				OnClick(dismiss)
+		backdrop.Key("image-markup-backdrop:" + ed.AttachmentID).Style(dialogBackdropStyle)
 
-			panel := n.Column().Key("image-markup-panel:"+ed.AttachmentID).
-				Style(
-					style.Position(style.Absolute),
-					style.Left(func() style.Length { return style.Px((c.Size().Get().Width - panelWOf()) / 2) }),
-					style.Top(func() style.Length { return style.Px((c.Size().Get().Height - panelHOf()) / 2) }),
-				).Role(n.RoleDialog)
-
-			dialogSurface(panel, t).Style(
-				style.Width(func() style.Length { return style.Px(panelWOf()) }),
-				style.Height(func() style.Length { return style.Px(panelHOf()) }),
-				style.Padding(14),
-				style.Gap(10),
-				style.Overflow(style.Clip),
-				popupMotionStyle(),
-			).Label("图片标注").Children(func() {
+		dialogSurface(panel, t).Key("image-markup-panel:" + ed.AttachmentID).Style(
+			style.Width(func() style.Length { return style.Px(panelWOf()) }),
+			style.Height(func() style.Length { return style.Px(panelHOf()) }),
+			style.Padding(14),
+			style.Gap(10),
+			style.Overflow(style.Clip),
+			popupMotionStyle(),
+		).Label("图片标注").Children(func() {
 				var canvas n.Element
 				// Top toolbar: 5 tools + colors + Undo + Clear + Cancel/Apply.
 				n.Row().Style(style.Width(style.Fill), style.Height(32), style.NoShrink(true), style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -615,7 +621,6 @@ func (v *View) imageMarkupDialog(t *n.Theme) {
 					})
 				})
 			})
-		})
 	})
 }
 

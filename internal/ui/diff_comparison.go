@@ -407,6 +407,10 @@ func (v *View) diffEndpointMenu(t *n.Theme, trigger n.Element, state *changesSta
 				}).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Padding(6, 7))
 			})
 
+			refListHeight := n.AnimateTo(func() float32 {
+				return min(272, float32(len(pickerRows()))*26)
+			}, motionAnimation(160*time.Millisecond))
+
 			n.Show(func() bool {
 				return len(filteredChoices()) > 0
 			}, func() {
@@ -454,7 +458,7 @@ func (v *View) diffEndpointMenu(t *n.Theme, trigger n.Element, state *changesSta
 				}).Style(
 					style.Width(style.Fill),
 					style.Height(func() style.Length {
-						return style.Px(min(272, float32(len(pickerRows()))*26))
+						return style.Px(refListHeight.Get())
 					}),
 				).FocusGroup(n.Vertical)
 			})

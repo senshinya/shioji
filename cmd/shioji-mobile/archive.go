@@ -80,8 +80,20 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 				}
 				ui.Show(func() bool { sig.padLayoutRev.Get(); return a.landscapePad() }, func() { mobileContent(180).Children(tabs) }, tabs)
 			}
-			ui.Dynamic(func() {
+			mobileInlineSlidePanel(func() (string, int) {
+				if scope.WorkspaceID != "" {
+					return "workspace:" + scope.WorkspaceID, 0
+				}
 				curTab := tabSig.Get()
+				if curTab == "工作区" {
+					return curTab, 1
+				}
+				return curTab, 0
+			}, func(activeTab string) {
+				curTab := activeTab
+				if scope.WorkspaceID != "" {
+					curTab = "会话"
+				}
 				querySig := queries[curTab]
 				placeholder := archivedSessionSearch
 				if scope.WorkspaceID == "" && curTab == "工作区" {
@@ -93,15 +105,13 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 							KeepFocus().Style(style.Margin(0, -9, 0, 0))
 					})
 				})
-			})
-			ui.Dynamic(func() {
-				localRev.Get()
-				req.signal().Get()
-				sig.archiveRev.Get()
-				sig.sessionsRev.Get()
-				sig.devicesRev.Get()
-				curTab := tabSig.Get()
-				query := queries[curTab].Get()
+				ui.Dynamic(func() {
+					localRev.Get()
+					req.signal().Get()
+					sig.archiveRev.Get()
+					sig.sessionsRev.Get()
+					sig.devicesRev.Get()
+					query := querySig.Get()
 				if opening != nil {
 					dev := a.poolDevice(opening.Device.ID)
 					switch {
@@ -240,6 +250,7 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 					mobileMessage(message)
 				}
 				req.status()
+				})
 			})
 		}).DrawOver(func(_ *ui.Painter, viewport ui.Rect) { menu.publish(a, w, lastFrame, viewport) })
 		mobilePullToRefresh(scroll, isBusy, func() {

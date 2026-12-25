@@ -462,7 +462,26 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                     navigation?.dismiss(animated: true)
                 })
                 preview.navigationItem.leftBarButtonItem?.accessibilityIdentifier = "shioji-close-quick-look"
-                navigation.modalPresentationStyle = .fullScreen
+                if #available(iOS 18.0, *), !UIAccessibility.isReduceMotionEnabled,
+                   let rectMap = args["sourceRect"] as? [String: Any],
+                   let rx = (rectMap["x"] as? NSNumber)?.doubleValue,
+                   let ry = (rectMap["y"] as? NSNumber)?.doubleValue,
+                   let rw = (rectMap["w"] as? NSNumber)?.doubleValue,
+                   let rh = (rectMap["h"] as? NSNumber)?.doubleValue,
+                   rw > 4, rh > 4 {
+                    let anchor = UIView(frame: CGRect(x: rx, y: ry, width: rw, height: rh))
+                    anchor.isUserInteractionEnabled = false
+                    anchor.backgroundColor = .clear
+                    anchor.layer.cornerRadius = 8
+                    anchor.clipsToBounds = true
+                    page.view.addSubview(anchor)
+                    preview.onDeinit = { [weak anchor] in
+                        DispatchQueue.main.async { anchor?.removeFromSuperview() }
+                    }
+                    navigation.preferredTransition = .zoom { _ in anchor }
+                } else {
+                    navigation.modalPresentationStyle = .fullScreen
+                }
                 page.present(navigation, animated: true)
             } catch {
                 reply(.failure(PluginFailure("AttachmentPreviewUnavailable", "无法预览此附件")))
@@ -1964,6 +1983,7 @@ private final class SessionSplitController: UISplitViewController, UISplitViewCo
 private final class AttachmentPreview: QLPreviewController, QLPreviewControllerDataSource {
     private let item: AttachmentPreviewItem
     private let temporaryDirectory: URL?
+    var onDeinit: (() -> Void)?
 
     init(url: URL, name: String, temporaryDirectory: URL? = nil) {
         item = AttachmentPreviewItem(url: url, name: name)
@@ -1996,6 +2016,7 @@ private final class AttachmentPreview: QLPreviewController, QLPreviewControllerD
     }
 
     deinit {
+        onDeinit?()
         if let temporaryDirectory { try? FileManager.default.removeItem(at: temporaryDirectory) }
     }
 

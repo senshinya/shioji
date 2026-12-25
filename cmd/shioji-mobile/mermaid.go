@@ -227,6 +227,7 @@ func (a *mobileApp) openMermaidFullscreen(parent *mygo.Window, image *ui.SVG) {
 	scaleSig := ui.NewSignal(float32(1))
 	w := a.page("Mermaid 图表", func() {
 		width, height := image.Size()
+		scaleAnim := ui.AnimateTo(scaleSig.Get, ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut})
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas)).Children(func() {
 			ui.Row().Key("zoom-bar").Style(s.Width(s.Fill), s.Padding(6, pageInset), s.Gap(8), s.Align(s.Center)).Children(func() {
 				oneLineDyn(func() string {
@@ -245,8 +246,8 @@ func (a *mobileApp) openMermaidFullscreen(parent *mygo.Window, image *ui.SVG) {
 			})
 			ui.ScrollView().Style(s.Overflow(s.ScrollBoth), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(12)).Key("zoom-scroll").Children(func() {
 				ui.Image(image).Style(
-					s.Width(func() s.Length { return s.Px(width * scaleSig.Get()) }),
-					s.Height(func() s.Length { return s.Px(height * scaleSig.Get()) }),
+					s.Width(func() s.Length { return s.Px(width * scaleAnim.Get()) }),
+					s.Height(func() s.Length { return s.Px(height * scaleAnim.Get()) }),
 				).Label("Mermaid 图表")
 			})
 		})

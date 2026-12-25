@@ -691,11 +691,15 @@ func (v *View) navigationRows() []navigationRow {
 			title:    title,
 			presence: sectionPresence(items),
 		})
-		if v.collapsedGroups[key] {
+		open := !v.collapsedGroups[key]
+		groupOpen := v.navigationPresence("group-open:"+key, open)
+		if groupOpen <= 0 && !open {
 			return
 		}
 		for _, it := range items {
-			rows = append(rows, it.row)
+			row := it.row
+			row.presence = min(row.presence, groupOpen)
+			rows = append(rows, row)
 		}
 	}
 	appendDaySection(navigationGroupToday, "今天", todayItems)
@@ -1099,11 +1103,20 @@ func (v *View) updateNavigationReveals(rows []navigationRow, now time.Time) bool
 		r := &rows[i]
 		switch r.kind {
 		case navigationSession:
+			sessionP := r.presence
 			if st := v.navVisibility["session:"+r.session.ID]; st != nil {
-				r.presence = min(st.value(now), v.sessionEntryProgress(r.session.ID, false))
-				moving = moving || r.presence != st.To
+				sessionP = min(st.value(now), v.sessionEntryProgress(r.session.ID, false))
+				moving = moving || sessionP != st.To
 			}
-			progress = max(progress, r.presence)
+			progress = max(progress, sessionP)
+			r.presence = sessionP
+			if r.groupKey != "" {
+				if st := v.navVisibility["group-open:"+r.groupKey]; st != nil {
+					gv := st.value(now)
+					r.presence = min(r.presence, gv)
+					moving = moving || gv != st.To
+				}
+			}
 		case navigationPinnedHeading:
 			if st := v.navVisibility["global-pinned-heading"]; st != nil {
 				r.presence = st.value(now)
@@ -1175,7 +1188,7 @@ func (v *View) navigationRow(t *n.Theme, r navigationRow) {
 				btn := control(4).Style(style.Height(20), style.Padding(0, 2, 0, 2), style.MarginStart(-2)).Label("分区：" + r.title).Expanded(func() bool { return !isCollapsed() }).Children(func() {
 					n.Row().Style(style.Gap(4), style.Align(style.Baseline)).Children(func() {
 						n.Text(r.title).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted))
-						inlineSymbolRotated(disclosureDown, r.title, n.Font{Family: n.Untrack(c.Theme).Font, Size: 11, Weight: 400}, 10, style.Palette.TextMuted.Alpha(.7), n.Animation{}, func() float32 {
+						inlineSymbolRotated(disclosureDown, r.title, n.Font{Family: n.Untrack(c.Theme).Font, Size: 11, Weight: 400}, 10, style.Palette.TextMuted.Alpha(.7), motionAnimation(180*time.Millisecond), func() float32 {
 							if isCollapsed() {
 								return -90
 							}
@@ -1327,11 +1340,13 @@ func (v *View) navigationRow(t *n.Theme, r navigationRow) {
 			groupKey := r.groupKey
 			control().Style(style.Height(24), style.Grow(1), style.MinWidth(0), style.Gap(3), style.PaddingEnd(sidebarMetadataInset), style.Justify(style.Start)).Label("分组：" + r.title).Description(description).Expanded(expanded).Children(func() {
 				n.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(sidebarIconLabelGap), style.Align(style.Baseline)).Children(func() {
-					angle := float32(0)
-					if !expanded {
-						angle = -90
-					}
-					inlineSymbol(disclosureDown, r.title, n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 500}, 11, style.Palette.TextMuted, angle).Style(style.Width(sidebarIconColumnWidth), style.TextAlign(style.Center))
+					inlineSymbolRotated(disclosureDown, r.title, n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 500}, 11, style.Palette.TextMuted, motionAnimation(180*time.Millisecond), func() float32 {
+						v.signals().sidebarRev.Get()
+						if v.collapsedGroups[groupKey] {
+							return -90
+						}
+						return 0
+					}).Style(style.Width(sidebarIconColumnWidth), style.TextAlign(style.Center))
 					n.Text(r.title).Style(style.SingleLine(true), style.Grow(1), style.MinWidth(0), style.Ellipsis("…"), style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(20)).TooltipTruncated()
 				})
 				if r.pending > 0 {
@@ -1363,11 +1378,14 @@ func (v *View) navigationRow(t *n.Theme, r navigationRow) {
 		group.Children(func() {
 			control().Style(style.Height(24), style.Grow(1), style.MinWidth(0), style.Gap(3), style.PaddingEnd(sidebarMetadataInset), style.Justify(style.Start)).Label(w.Name).Description(description).Expanded(expanded).Children(func() {
 				n.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(sidebarIconLabelGap), style.Align(style.Baseline)).Children(func() {
-					angle := float32(0)
-					if v.collapsedWorkspaces[w.ID] {
-						angle = -90
-					}
-					inlineSymbol(disclosureDown, w.Name, n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 500}, 11, style.Palette.TextMuted, angle).Style(style.Width(sidebarIconColumnWidth), style.TextAlign(style.Center))
+					wsID := w.ID
+					inlineSymbolRotated(disclosureDown, w.Name, n.Font{Family: n.Untrack(c.Theme).Font, Size: 12, Weight: 500}, 11, style.Palette.TextMuted, motionAnimation(180*time.Millisecond), func() float32 {
+						v.signals().sidebarRev.Get()
+						if v.collapsedWorkspaces[wsID] {
+							return -90
+						}
+						return 0
+					}).Style(style.Width(sidebarIconColumnWidth), style.TextAlign(style.Center))
 					n.Text(w.Name).Style(style.SingleLine(true), style.Grow(1), style.MinWidth(0), style.Ellipsis("…"), style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(20)).TooltipTruncated()
 				})
 				n.Text(m.DeviceName(w.DeviceID)).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.PaddingStart(sidebarMetadataInset))
@@ -1521,6 +1539,11 @@ func (v *View) navigationSessionRow(t *n.Theme, r navigationRow) {
 		p := r.presence
 		if st := v.navVisibility["session:"+s.ID]; st != nil {
 			p = st.value(c.Now())
+		}
+		if r.groupKey != "" {
+			if st := v.navVisibility["group-open:"+r.groupKey]; st != nil {
+				p = min(p, st.value(c.Now()))
+			}
 		}
 		return min(p, v.sessionEntryProgress(s.ID, false))
 	}

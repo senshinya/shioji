@@ -200,16 +200,18 @@ func (v *View) sessionMigrationDialog(t *n.Theme) {
 			style.Width(func() style.Length { return style.Px(min(488, max(0, size.Get().Width-2*compactDialogWindowInset))) }),
 			style.MaxHeight(func() style.Length { return style.Px(min(580, max(0, size.Get().Height-2*compactDialogWindowInset))) }),
 			style.Padding(18, 20),
-			style.Gap(12),
 			style.Overflow(style.Clip),
 			popupMotionStyle(),
 		).Label("迁移会话到其他工作区").Children(func() {
-			n.Dynamic(func() {
-				_ = v.signals().overlayRev.Get()
-				modal := v.migrationModal
-				if modal == nil {
-					return
-				}
+			heightFrame := n.Column().Key("mig-height-frame").Style(style.Width(style.Fill), style.Overflow(style.Clip))
+			animatedContentHeight(heightFrame, func() bool { return true }, 180*time.Millisecond, func() {
+				n.Column().Key("mig-body-stack").Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+					n.Dynamic(func() {
+						_ = v.signals().overlayRev.Get()
+						modal := v.migrationModal
+						if modal == nil {
+							return
+						}
 				var sameDeviceWS, crossDeviceWS []domain.Workspace
 				for _, ws := range v.Model.NavigationWorkspaces() {
 					if ws.Archived || ws.ID == modal.Session.WorkspaceID || len(ws.Folders) == 0 {
@@ -341,6 +343,8 @@ func (v *View) sessionMigrationDialog(t *n.Theme) {
 					})
 					okBtn.OnClick(func() {
 						v.executeSessionMigration(modal)
+					})
+				})
 					})
 				})
 			})

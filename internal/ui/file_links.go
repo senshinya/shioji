@@ -449,14 +449,17 @@ func (v *View) fileLinkDialog(t *n.Theme) {
 		}
 	})
 	compactDialog(t, open, 360, func(panel n.Element) {
-		panel.Style(style.Gap(8)).Label("文件链接")
+		panel.Label("文件链接")
 		panel.Children(func() {
-			n.Dynamic(func() {
-				_ = v.signals().overlayRev.Get()
-				s := v.fileLink
-				if s == nil {
-					return
-				}
+			bodyFrame := n.Column().Key("file-link-height-frame").Style(style.Width(style.Fill), style.Overflow(style.Clip))
+			animatedContentHeight(bodyFrame, func() bool { return true }, 180*time.Millisecond, func() {
+				n.Column().Key("file-link-body").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					n.Dynamic(func() {
+						_ = v.signals().overlayRev.Get()
+						s := v.fileLink
+						if s == nil {
+							return
+						}
 				if s.choice != nil && !s.loading && s.result == nil && s.error == "" {
 					v.fileOpenChoice(t, s)
 					return
@@ -552,6 +555,8 @@ func (v *View) fileLinkDialog(t *n.Theme) {
 						}
 					})
 				}
+					})
+				})
 			})
 		})
 	})

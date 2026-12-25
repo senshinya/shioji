@@ -74,6 +74,9 @@ class ShiojiShell : MyGoPlugin {
     private var tracking = false
     private lateinit var shade: View
     private var search: EditText? = null
+    private var searchAnim: ValueAnimator? = null
+    private var navBarVisible = true
+    private var navBarAnim: ValueAnimator? = null
     private var pageSlide: ValueAnimator? = null
     private var reduced = false
         set(value) { field = value; Navigation.reduceMotion = value }
@@ -602,7 +605,48 @@ class ShiojiShell : MyGoPlugin {
         nav.setBackgroundColor(bg)
         val pushed = tabs.stacks[tabs.selected].pages.size > 1
         if (wide || medium || reduced || pushed) pageSlide?.end()
-        nav.visibility = if (wide || (!medium && pushed)) View.GONE else View.VISIBLE
+        val showNav = !wide && (medium || !pushed)
+        if (wide || medium || reduced || !ValueAnimator.areAnimatorsEnabled() || !nav.isLaidOut) {
+            navBarAnim?.cancel()
+            navBarAnim = null
+            navBarVisible = showNav
+            nav.translationY = 0f
+            nav.alpha = if (showNav) 1f else 0f
+            nav.visibility = if (showNav) View.VISIBLE else View.GONE
+        } else if (showNav != navBarVisible) {
+            navBarVisible = showNav
+            navBarAnim?.cancel()
+            val travel = (nav.height.takeIf { it > 0 } ?: dp(64)).toFloat()
+            val startT = if (nav.visibility == View.VISIBLE) nav.translationY else travel
+            val endT = if (showNav) 0f else travel
+            val startA = if (nav.visibility == View.VISIBLE) nav.alpha else 0f
+            val endA = if (showNav) 1f else 0f
+            if (showNav) {
+                nav.visibility = View.VISIBLE
+                nav.translationY = startT
+                nav.alpha = startA
+            }
+            navBarAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 220
+                interpolator = PathInterpolator(.22f, .61f, .36f, 1f)
+                addUpdateListener { a ->
+                    val f = a.animatedValue as Float
+                    nav.translationY = startT + (endT - startT) * f
+                    nav.alpha = startA + (endA - startA) * f
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (navBarAnim !== animation) return
+                        navBarAnim = null
+                        if (!navBarVisible) {
+                            nav.visibility = View.GONE
+                            nav.translationY = 0f
+                        }
+                    }
+                })
+                start()
+            }
+        }
         val buttons = HostImpl.tappable
         val base = if (buttons.bottom > 0) b.bottom else 0
         tabs.setPadding(b.left,0,b.right,base)
@@ -721,9 +765,33 @@ class ShiojiShell : MyGoPlugin {
     private fun closeSearch() {
         search?.let { field ->
             field.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(field.windowToken,0)
-            (field.parent as? ViewGroup)?.removeView(field)
             search = null
+            searchAnim?.cancel()
+            searchAnim = null
             emit("searchActive",false)
+            if (reduced || !ValueAnimator.areAnimatorsEnabled() || !field.isLaidOut) {
+                (field.parent as? ViewGroup)?.removeView(field)
+                return
+            }
+            field.pivotX = field.width.toFloat()
+            field.pivotY = field.height / 2f
+            val anim = ValueAnimator.ofFloat(1f, 0f)
+            searchAnim = anim
+            anim.duration = 200
+            anim.interpolator = PathInterpolator(.22f, .61f, .36f, 1f)
+            anim.addUpdateListener { a ->
+                val f = a.animatedValue as Float
+                field.alpha = f
+                field.scaleX = 0.86f + 0.14f * f
+                field.translationY = -dp(6) * (1f - f)
+            }
+            anim.addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (searchAnim === animation) searchAnim = null
+                    (field.parent as? ViewGroup)?.removeView(field)
+                }
+            })
+            anim.start()
         }
     }
 
@@ -732,10 +800,16 @@ class ShiojiShell : MyGoPlugin {
         tabs.select(0)
         showSidebar(true)
         val stack = tabs.stacks.first()
+        val capsule = GradientDrawable().apply {
+            setColor(canvasColor)
+            cornerRadius = dp(22).toFloat()
+            setStroke(dp(1), if (lightCanvas) 0x1818181b else 0x22ffffff)
+        }
         val field = EditText(stack.context).apply {
             hint = "搜索会话"
             isSingleLine = true
-            setBackgroundColor(canvasColor)
+            background = capsule
+            setPadding(dp(16), 0, dp(16), 0)
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setOnEditorActionListener { _,_,_ -> emit("searchSubmit"); true }
             setOnKeyListener { _,code,event ->
@@ -748,8 +822,39 @@ class ShiojiShell : MyGoPlugin {
             doAfterTextChanged { emit("searchQuery",it.toString()) }
         }
         search = field
-        stack.addView(field,FrameLayout.LayoutParams(FILL,dp(48)).apply { topMargin=HostImpl.bars.top })
+        stack.addView(field,FrameLayout.LayoutParams(FILL,dp(44)).apply {
+            topMargin = HostImpl.bars.top + dp(4)
+            marginStart = dp(12)
+            marginEnd = dp(12)
+        })
         emit("searchActive",true)
+        if (!reduced && ValueAnimator.areAnimatorsEnabled()) {
+            field.alpha = 0f
+            field.scaleX = 0.86f
+            field.translationY = -dp(6).toFloat()
+            field.post {
+                if (search !== field) return@post
+                field.pivotX = field.width.toFloat()
+                field.pivotY = field.height / 2f
+                searchAnim?.cancel()
+                searchAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 230
+                    interpolator = PathInterpolator(.22f, .61f, .36f, 1f)
+                    addUpdateListener { a ->
+                        val f = a.animatedValue as Float
+                        field.alpha = f
+                        field.scaleX = 0.86f + 0.14f * f
+                        field.translationY = -dp(6) * (1f - f)
+                    }
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) {
+                            if (searchAnim === animation) searchAnim = null
+                        }
+                    })
+                    start()
+                }
+            }
+        }
         field.requestFocus()
         field.post { field.context.getSystemService(InputMethodManager::class.java)?.showSoftInput(field,0) }
     }
@@ -803,6 +908,24 @@ class ShiojiShell : MyGoPlugin {
         dialog.present()
         if (settings) arrange()
         dialog.window?.setLayout(minOf(dp(args.optInt("width",560)),root.width),minOf(dp(args.optInt("height",560)),root.height))
+        if (!reduced && ValueAnimator.areAnimatorsEnabled()) {
+            val phoneSheet = !wide && !medium
+            box.alpha = 0f
+            if (phoneSheet) {
+                box.translationY = dp(48).toFloat()
+            } else {
+                box.scaleX = 0.94f
+                box.scaleY = 0.94f
+            }
+            box.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(if (phoneSheet) 300 else 220)
+                .setInterpolator(PathInterpolator(.32f, .72f, 0f, 1f))
+                .start()
+        }
     }
 
     override fun call(method: String,args: JSONObject,reply: PluginReply) {

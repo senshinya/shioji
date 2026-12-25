@@ -1,5 +1,8 @@
 package dev.mygo
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.app.*
 import android.content.*
 import android.graphics.*
@@ -8,6 +11,7 @@ import android.net.Uri
 import android.os.*
 import android.util.Base64
 import android.view.*
+import android.view.animation.PathInterpolator
 import android.widget.*
 import androidx.core.content.FileProvider
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -73,9 +77,17 @@ internal class ShiojiFileBridge {
                         File(path).copyTo(copy)
                         main.post {
                             if (PluginHost.activity == null || !owner.view.isShown) { io.execute { copy.delete() }; reply.success(false); return@post }
+                            val srcRect = args.optJSONObject("sourceRect")?.let { r ->
+                                val d = HostImpl.density
+                                val x = (r.optDouble("x", 0.0) * d).toFloat()
+                                val y = (r.optDouble("y", 0.0) * d).toFloat()
+                                val w = (r.optDouble("w", 0.0) * d).toFloat()
+                                val h = (r.optDouble("h", 0.0) * d).toFloat()
+                                if (w > 4f && h > 4f) RectF(x, y, x + w, y + h) else null
+                            }
                             when {
-                                !system && (mime=="application/pdf" || name.endsWith(".pdf",true)) -> preview(copy,true)
-                                !system && mime.startsWith("image/") -> preview(copy,false)
+                                !system && (mime=="application/pdf" || name.endsWith(".pdf",true)) -> preview(copy,true,srcRect)
+                                !system && mime.startsWith("image/") -> preview(copy,false,srcRect)
                                 else -> {
                                     val uri = FileProvider.getUriForFile(ctx,ctx.packageName+".mygo.files",copy)
                                     val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri,mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -114,7 +126,7 @@ internal class ShiojiFileBridge {
             decoder.setTargetSize(maxOf(1,(size.width*ratio).toInt()),maxOf(1,(size.height*ratio).toInt()))
         }
 
-    private fun preview(file: File,pdf: Boolean) {
+    private fun preview(file: File,pdf: Boolean,sourceRect: RectF? = null) {
         val a = activity
         val dialog = Dialog(a,android.R.style.Theme_Material_NoActionBar)
         val container = LinearLayout(a).apply { orientation=LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK) }
@@ -126,7 +138,75 @@ internal class ShiojiFileBridge {
         var page = 0
         var count = 1
         var zoom = 1.0
+        var displayedZoom = 1.0
+        var baseAspect = 0.0
+        var zoomAnim: ValueAnimator? = null
+        var dismissing = false
         val generation = AtomicInteger()
+        fun applyZoom(z: Double) {
+            displayedZoom = z
+            if (baseAspect <= 0.0) return
+            val target = (HostImpl.root.width * z).toInt().coerceAtLeast(1)
+            val lp = content.layoutParams ?: return
+            lp.width = target
+            lp.height = (target * baseAspect).toInt().coerceAtLeast(1)
+            content.layoutParams = lp
+        }
+        fun animateZoomTo(next: Double) {
+            val clamped = next.coerceIn(1.0, 4.0)
+            zoom = clamped
+            if (pdf) {
+                render()
+                return
+            }
+            if (Navigation.reduceMotion || !ValueAnimator.areAnimatorsEnabled() || baseAspect <= 0.0) {
+                applyZoom(clamped)
+                return
+            }
+            zoomAnim?.cancel()
+            val start = displayedZoom
+            zoomAnim = ValueAnimator.ofFloat(start.toFloat(), clamped.toFloat()).apply {
+                duration = 200
+                interpolator = PathInterpolator(.32f, .72f, 0f, 1f)
+                addUpdateListener { anim -> applyZoom((anim.animatedValue as Float).toDouble()) }
+                start()
+            }
+        }
+        val pinchDetector = ScaleGestureDetector(a, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                if (pdf) return false
+                zoomAnim?.cancel()
+                val next = (displayedZoom * detector.scaleFactor).coerceIn(1.0, 4.0)
+                zoom = next
+                applyZoom(next)
+                return true
+            }
+        })
+        scroll.setOnTouchListener { _, ev -> pinchDetector.onTouchEvent(ev); false }
+        fun dismissSmooth() {
+            if (dismissing) return
+            dismissing = true
+            if (Navigation.reduceMotion || !ValueAnimator.areAnimatorsEnabled() || !container.isLaidOut) {
+                dialog.dismiss()
+                return
+            }
+            val sr = sourceRect
+            val anim = container.animate().setDuration(if (sr != null) 300 else 180).setInterpolator(PathInterpolator(.32f, .72f, 0f, 1f))
+            if (sr != null && container.width > 0 && container.height > 0) {
+                val sx = (sr.width() / container.width).coerceIn(0.15f, 1f)
+                val sy = (sr.height() / container.height).coerceIn(0.15f, 1f)
+                val s = maxOf(sx, sy)
+                anim.scaleX(s).scaleY(s)
+                    .translationX(sr.centerX() - container.width / 2f)
+                    .translationY(sr.centerY() - container.height / 2f)
+                    .alpha(0f)
+            } else {
+                anim.alpha(0f).scaleX(0.95f).scaleY(0.95f)
+            }
+            anim.setListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) { dialog.dismiss() }
+            }).start()
+        }
         fun render() {
             val serial = generation.incrementAndGet()
             val index = page
@@ -149,6 +229,8 @@ internal class ShiojiFileBridge {
                     }
                     main.post {
                         if (generation.get() != serial) { bitmap.recycle(); return@post }
+                        baseAspect = bitmap.height.toDouble() / bitmap.width.coerceAtLeast(1)
+                        displayedZoom = zoom
                         content.layoutParams = content.layoutParams.apply { width=target; height=(target.toDouble()*bitmap.height/bitmap.width).toInt() }
                         content.setImageBitmap(bitmap)
                         pageLabel.text = "${page+1} / $count"
@@ -159,21 +241,51 @@ internal class ShiojiFileBridge {
         fun button(title: String,action: () -> Unit) {
             controls.addView(Button(a).apply { text=title; minWidth=0; minimumWidth=0; setOnClickListener { action() } })
         }
-        button("关闭") { dialog.dismiss() }
+        button("关闭") { dismissSmooth() }
         if (pdf) button("‹") { if (page>0) { page--; render(); scroll.scrollTo(0,0) } }
         controls.addView(pageLabel)
         if (pdf) button("›") { if (page+1<count) { page++; render(); scroll.scrollTo(0,0) } }
-        button("−") { zoom=maxOf(1.0,zoom/1.5); render() }
-        button("+") { zoom=minOf(4.0,zoom*1.5); render() }
+        button("−") { animateZoomTo(zoom / 1.5) }
+        button("+") { animateZoomTo(zoom * 1.5) }
         horizontal.addView(content)
         scroll.addView(horizontal)
         container.addView(controls,-1,-2)
         container.addView(scroll,-1,-1)
         container.observeInsets({null}) { bars,_,_ -> container.setPadding(bars.left,bars.top,bars.right,bars.bottom) }
         dialog.setContentView(container)
-        dialog.setOnDismissListener { generation.incrementAndGet(); content.setImageDrawable(null); io.execute { file.parentFile?.deleteRecursively() } }
+        dialog.setOnKeyListener { _, code, e ->
+            if (code == KeyEvent.KEYCODE_BACK && e.action == KeyEvent.ACTION_UP) { dismissSmooth(); true } else false
+        }
+        dialog.setOnDismissListener { zoomAnim?.cancel(); generation.incrementAndGet(); content.setImageDrawable(null); io.execute { file.parentFile?.deleteRecursively() } }
         dialog.show()
         dialog.window?.edgeToEdge(false)
+        if (!Navigation.reduceMotion && ValueAnimator.areAnimatorsEnabled()) {
+            container.alpha = 0f
+            container.post {
+                val sr = sourceRect
+                if (sr != null && container.width > 0 && container.height > 0) {
+                    val sx = (sr.width() / container.width).coerceIn(0.15f, 1f)
+                    val sy = (sr.height() / container.height).coerceIn(0.15f, 1f)
+                    val s = maxOf(sx, sy)
+                    container.scaleX = s
+                    container.scaleY = s
+                    container.translationX = sr.centerX() - container.width / 2f
+                    container.translationY = sr.centerY() - container.height / 2f
+                } else {
+                    container.scaleX = 0.94f
+                    container.scaleY = 0.94f
+                }
+                container.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .translationX(0f)
+                    .translationY(0f)
+                    .setDuration(if (sr != null) 360 else 220)
+                    .setInterpolator(PathInterpolator(.32f, .72f, 0f, 1f))
+                    .start()
+            }
+        }
         render()
     }
 }

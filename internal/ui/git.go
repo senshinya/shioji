@@ -546,6 +546,10 @@ func (v *View) branchPickerPopover(t *n.Theme, trigger n.Element, openSig *n.Sig
 				n.Text("没有匹配的分支").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Padding(8))
 			})
 
+			branchHeight := n.AnimateTo(func() float32 {
+				return min(240, float32(len(choicesFn()))*28)
+			}, motionAnimation(160*time.Millisecond))
+
 			v.branchList = n.List(choicesFn, func(name string) string { return name }, func(name string, _ n.ListRow) {
 				isCurrent := func() bool { return v.readBranchViewSnap(home).branch == name }
 				isDisabled := func() bool { return !enabledFor(v.readBranchViewSnap(home), name) }
@@ -579,7 +583,7 @@ func (v *View) branchPickerPopover(t *n.Theme, trigger n.Element, openSig *n.Sig
 				})
 			}).Style(
 				style.Width(style.Fill),
-				style.Height(func() style.Length { return style.Px(min(240, float32(len(choicesFn()))*28)) }),
+				style.Height(func() style.Length { return style.Px(branchHeight.Get()) }),
 			)
 		})
 	})

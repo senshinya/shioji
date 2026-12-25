@@ -297,12 +297,27 @@ func (l *mobileEmbedLayout) imageHeightChanged(height, previous float32) {
 }
 
 func mobileImageCard(name string, view ui.Reader[mobileImageView], compact bool, layout *mobileEmbedLayout, open func()) {
+	c := ui.Current()
 	image := func() *ui.Bitmap { return view.Get().image }
 	state := func() string { return view.Get().state }
-	button := mobileButton("预览 "+name, open).Style(s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.MinWidth(0)).Value(state).Disabled(open == nil)
+	var sourceBox ui.Element
+	activate := open
+	if open != nil {
+		activate = func() {
+			if sourceBox.Valid() {
+				b := sourceBox.Bounds()
+				if b.W > 0 && b.H > 0 {
+					setPendingPreviewSourceRect(mobileWindowRect(b, c.Zoom()))
+				}
+			}
+			open()
+		}
+	}
+	button := mobileButton("预览 "+name, activate).Style(s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.MinWidth(0)).Value(state).Disabled(open == nil)
 	if compact {
 		button.Style(s.Gap(8), s.Padding(4, 8, 4, 4), s.Radius(8), s.Background(mobilePalette.canvas)).Children(func() {
 			box := ui.Box().Style(s.Width(48), s.Height(48), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip), s.Radius(6), s.Background(mobilePalette.inset))
+			sourceBox = box
 			box.Children(func() {
 				transcriptPictureReactive(image)
 			})
@@ -330,6 +345,7 @@ func mobileImageCard(name string, view ui.Reader[mobileImageView], compact bool,
 				s.Radius(8),
 				s.Background(mobilePalette.inset),
 			)
+			sourceBox = box
 			if layout != nil {
 				ui.Watch(height.Get, layout.imageHeightChanged)
 			}

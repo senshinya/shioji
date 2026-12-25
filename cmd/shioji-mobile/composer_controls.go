@@ -4,6 +4,7 @@ package main
 
 import (
 	"slices"
+	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -358,7 +359,19 @@ func composerPermissionControl(choices []domain.OptionChoice, config domain.RunC
 		open := ui.NewSignal(false)
 		control.OnClick(func() { open.Set(!open.Peek()) })
 		ui.Popover(control, open, func(panel ui.Element) {
-			panel.Style(s.Width(264), s.MaxWidth(s.Percent(100)), s.Padding(6), s.Gap(6), s.Background(mobilePalette.canvas))
+			popoverMotion := s.Of(
+				s.Enter(s.Scale(.94), s.Opacity(0), s.Y(4)),
+				s.Exit(s.Scale(.96), s.Opacity(0), s.Y(4)),
+				ui.Animate(&ui.Transition{
+					Animation:    ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut},
+					ExitDuration: 110 * time.Millisecond,
+					ExitEase:     ui.EaseOut,
+					Pose:         true,
+					Opacity:      true,
+					Flip:         true,
+				}),
+			)
+			panel.Style(s.Width(264), s.MaxWidth(s.Percent(100)), s.Padding(6), s.Gap(6), s.Background(mobilePalette.canvas), popoverMotion)
 			if len(choices) > 0 {
 				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(264)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill)).Children(func() {

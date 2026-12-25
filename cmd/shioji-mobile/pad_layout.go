@@ -447,7 +447,7 @@ func (a *mobileApp) padDetailView() {
 	c.Root().Style(s.Background(p.canvas))
 
 	ui.DynamicOn(sig.padRoute.Get, func(route string) {
-		ui.Column().Key("pad-route:"+route).Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
+		ui.Column().Key("pad-route:"+route).Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip), mobileFeedbackFade(mobilePanelDuration)).Children(func() {
 			root.padRouteContent(size, route)
 		})
 	})
@@ -740,85 +740,131 @@ func (a *mobileApp) padInspectorPane(
 					return
 				}
 
-				ui.Dynamic(func() {
+				type inspectorHeaderMode struct {
+					filePath string
+				}
+				ui.DynamicOn(func() inspectorHeaderMode {
 					sig.padInspectorTab.Get()
 					sig.reviewRev.Get()
 					sig.padLayoutRev.Get()
-					sig.requestsRev.Get()
-					sig.activeSessionID.Get()
-					current, owner, sid, tab := resolveInspectorContext()
-					if sid != "" {
-						owner.transcriptRev(sid).Get()
+					current, _, _, tab := resolveInspectorContext()
+					if tab == padInspectorChanges && current.state != nil && current.state.path != "" {
+						return inspectorHeaderMode{filePath: current.state.path}
 					}
-					showAllLabels := showAllLabelsMemo.Get()
-					padTopBar("pad-inspector-header", func() {
-						const actionWidth float32 = 36
-						actionHeight := mobileTapSize()
-						if tab == padInspectorChanges && current.state != nil && current.state.path != "" {
+					return inspectorHeaderMode{}
+				}, func(hm inspectorHeaderMode) {
+					const actionWidth float32 = 36
+					actionHeight := mobileTapSize()
+					if hm.filePath != "" {
+						ui.Dynamic(func() {
+							sig.reviewRev.Get()
+							sig.padLayoutRev.Get()
+							current, _, _, _ := resolveInspectorContext()
 							r := current.state
-							iconButton("返回文件列表", backSymbol, toolbarIconSize, func() {
-								r.path, r.diff, r.err, r.loading = "", nil, "", false
-								r.pendingRange, r.note = nil, nil
-								r.request++
-								root.refresh()
-							}).Key("insp-back").Style(s.Width(actionWidth), s.Height(actionHeight))
-							oneLine(path.Base(r.path), 15, p.ink).Style(s.FontWeight(650), s.Grow(1))
-							ui.Row().Key("pad-inspector-file-actions").Style(s.NoShrink(true), s.Gap(2), s.Align(s.Center)).Children(func() {
-								iconButton("选择比较范围", compareSymbol, 16, func() { current.owner.openDiffComparison(r) }).Key("insp-compare").Style(s.Width(actionWidth), s.Height(actionHeight))
-								iconButton("刷新改动", refreshSymbol, 16, func() { current.owner.refreshReview(r) }).Key("insp-refresh").Style(s.Width(actionWidth), s.Height(actionHeight)).Disabled(r.loading)
-								iconButton("关闭检查器", closeSymbol, 16, closeInspector).Key("insp-close").Style(s.Width(actionWidth), s.Height(actionHeight))
-							})
-							return
-						}
-
-						type inspectorTab struct {
-							id    string
-							title string
-							a11y  string
-							icon  *ui.SVG
-							badge int
-						}
-						detail := owner.model.Details[sid]
-						changeCount := 0
-						if current.state != nil {
-							changeCount = len(current.state.files)
-						}
-						planCount := 0
-						if detail.Plan != nil {
-							planCount = len(detail.Plan.Steps)
-						}
-						agentCount, bgCount := 0, 0
-						for _, w := range detail.Works {
-							if w.Kind == "agent" {
-								agentCount++
-							} else if w.Kind == "background" {
-								bgCount++
+							if r == nil || r.path == "" {
+								return
 							}
+							padTopBar("pad-inspector-file-header", func() {
+								iconButton("返回文件列表", backSymbol, toolbarIconSize, func() {
+									r.path, r.diff, r.err, r.loading = "", nil, "", false
+									r.pendingRange, r.note = nil, nil
+									r.request++
+									root.refresh()
+								}).Key("insp-back").Style(s.Width(actionWidth), s.Height(actionHeight))
+								oneLine(path.Base(r.path), 15, p.ink).Style(s.FontWeight(650), s.Grow(1))
+								ui.Row().Key("pad-inspector-file-actions").Style(s.NoShrink(true), s.Gap(2), s.Align(s.Center)).Children(func() {
+									iconButton("选择比较范围", compareSymbol, 16, func() { current.owner.openDiffComparison(r) }).Key("insp-compare").Style(s.Width(actionWidth), s.Height(actionHeight))
+									iconButton("刷新改动", refreshSymbol, 16, func() { current.owner.refreshReview(r) }).Key("insp-refresh").Style(s.Width(actionWidth), s.Height(actionHeight)).Disabled(r.loading)
+									iconButton("关闭检查器", closeSymbol, 16, closeInspector).Key("insp-close").Style(s.Width(actionWidth), s.Height(actionHeight))
+								})
+							})
+						})
+						return
+					}
+
+					type inspectorTab struct {
+						id    string
+						title string
+						a11y  string
+						icon  *ui.SVG
+					}
+					tabs := []inspectorTab{
+						{padInspectorChanges, "改动", "改动", filesSymbol},
+						{padInspectorTasks, "计划", "计划", planSymbol},
+						{padInspectorAgents, "Agent", "子 Agent", branchSymbol},
+						{padInspectorBackground, "后台", "后台", terminalSymbol},
+					}
+					activeTabFn := func() string {
+						sig.padInspectorTab.Get()
+						sig.padLayoutRev.Get()
+						_, _, _, tab := resolveInspectorContext()
+						return tab
+					}
+					tabBadgeFn := func(id string) int {
+						sig.reviewRev.Get()
+						sig.padLayoutRev.Get()
+						sig.requestsRev.Get()
+						sig.activeSessionID.Get()
+						current, owner, sid, _ := resolveInspectorContext()
+						if sid != "" {
+							owner.transcriptRev(sid).Get()
 						}
-						hasChangeActions := tab == padInspectorChanges && current.state != nil
-						tabs := []inspectorTab{
-							{padInspectorChanges, "改动", "改动", filesSymbol, changeCount},
-							{padInspectorTasks, "计划", "计划", planSymbol, planCount},
-							{padInspectorAgents, "Agent", "子 Agent", branchSymbol, agentCount},
-							{padInspectorBackground, "后台", "后台", terminalSymbol, bgCount},
+						switch id {
+						case padInspectorChanges:
+							if current.state != nil {
+								return len(current.state.files)
+							}
+						case padInspectorTasks:
+							if d := owner.model.Details[sid]; d.Plan != nil {
+								return len(d.Plan.Steps)
+							}
+						case padInspectorAgents:
+							n := 0
+							for _, w := range owner.model.Details[sid].Works {
+								if w.Kind == "agent" {
+									n++
+								}
+							}
+							return n
+						case padInspectorBackground:
+							n := 0
+							for _, w := range owner.model.Details[sid].Works {
+								if w.Kind == "background" {
+									n++
+								}
+							}
+							return n
 						}
+						return 0
+					}
+					padTopBar("pad-inspector-header", func() {
 						ui.Row().Key("pad-inspector-tabs").Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip), s.Gap(2), s.Align(s.Center)).Children(func() {
 							for _, t := range tabs {
 								t := t
-								active := tab == t.id
-								showLabel := showAllLabels || active
-								ink, weight := p.secondary, 500
-								targetBg := p.selected.Alpha(0)
-								if active {
-									ink, weight = p.ink, 620
-									targetBg = p.selected
+								isActive := func() bool { return activeTabFn() == t.id }
+								showLabel := func() bool { return showAllLabelsMemo.Get() || isActive() }
+								inkFn := func() s.Color {
+									if isActive() {
+										return p.ink
+									}
+									return p.secondary
 								}
 								btn := ui.ButtonBase().Key("insp-tab-"+t.id).Style(
 									s.Height(32), s.Padding(0, 7, 0, 7), s.Radius(8),
 									s.Align(s.Center), s.Gap(4), s.NoShrink(true),
-									s.Background(targetBg),
-									ui.Animate(&ui.Transition{Animation: mobileNonMotion(140 * time.Millisecond), Colors: true}),
-								).Role(ui.RoleTab).Label(t.a11y).AccessSelected(active).
+									s.Background(func() s.Color {
+										if isActive() {
+											return p.selected
+										}
+										return p.selected.Alpha(0)
+									}),
+									ui.Animate(&ui.Transition{
+										Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut},
+										Colors:    true,
+										Position:  true,
+										Width:     true,
+									}),
+								).Role(ui.RoleTab).Label(t.a11y).AccessSelected(isActive).
 									OnClick(func() {
 										mygo.Haptics.Selection()
 										root.padInspectorTab = t.id
@@ -829,22 +875,47 @@ func (a *mobileApp) padInspectorPane(
 									})
 								applyButtonPress(btn)
 								btn.Children(func() {
-									ui.Icon(t.icon).Style(s.Width(14), s.Height(14), s.TextColor(ink), s.NoShrink(true)).PassThrough(true)
-									if showLabel {
-										oneLine(t.title, 12.5, ink).Style(s.FontWeight(s.Weight(weight))).PassThrough(true)
-									}
-									if t.badge > 0 {
-										oneLine(fmt.Sprint(t.badge), 11, p.secondary).PassThrough(true)
-									}
+									ui.Icon(t.icon).Style(s.Width(14), s.Height(14), s.TextColor(inkFn), s.NoShrink(true)).PassThrough(true)
+									ui.Show(showLabel, func() {
+										ui.Text(t.title).Key("insp-lbl-"+t.id).Style(
+											oneLineStyle,
+											s.FontSize(12.5),
+											s.TextColor(inkFn),
+											s.FontWeight(func() s.Weight {
+												if isActive() {
+													return 620
+												}
+												return 500
+											}),
+											s.Enter(s.Collapse(true), s.Opacity(0)),
+											s.Exit(s.Collapse(true), s.Opacity(0)),
+											ui.Animate(&ui.Transition{
+												Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut},
+												Width:     true,
+												Opacity:   true,
+											}),
+										).PassThrough(true)
+									})
+									ui.DynamicOn(func() int { return tabBadgeFn(t.id) }, func(badge int) {
+										if badge > 0 {
+											oneLine(fmt.Sprint(badge), 11, p.secondary).PassThrough(true)
+										}
+									})
 								})
 							}
 						})
 						ui.Row().Key("pad-inspector-actions").Style(s.NoShrink(true), s.Gap(2), s.Align(s.Center)).Children(func() {
-							if hasChangeActions {
-								r := current.state
-								iconButton("选择比较范围", compareSymbol, 16, func() { current.owner.openDiffComparison(r) }).Key("insp-compare").Style(s.Width(actionWidth), s.Height(actionHeight))
-								iconButton("刷新改动", refreshSymbol, 16, func() { current.owner.refreshReview(r) }).Key("insp-refresh").Style(s.Width(actionWidth), s.Height(actionHeight)).Disabled(r.loading)
-							}
+							ui.Dynamic(func() {
+								sig.padInspectorTab.Get()
+								sig.reviewRev.Get()
+								sig.padLayoutRev.Get()
+								current, _, _, tab := resolveInspectorContext()
+								if tab == padInspectorChanges && current.state != nil {
+									r := current.state
+									iconButton("选择比较范围", compareSymbol, 16, func() { current.owner.openDiffComparison(r) }).Key("insp-compare").Style(s.Width(actionWidth), s.Height(actionHeight))
+									iconButton("刷新改动", refreshSymbol, 16, func() { current.owner.refreshReview(r) }).Key("insp-refresh").Style(s.Width(actionWidth), s.Height(actionHeight)).Disabled(r.loading)
+								}
+							})
 							iconButton("关闭检查器", closeSymbol, 16, closeInspector).Key("insp-close").Style(s.Width(actionWidth), s.Height(actionHeight))
 						})
 					})
@@ -857,93 +928,114 @@ func (a *mobileApp) padInspectorPane(
 					reviewOwner *mobileApp
 					reviewState *reviewState
 				}
+				padInspectorTabIndex := func(tab string) int {
+					switch tab {
+					case padInspectorTasks:
+						return 1
+					case padInspectorAgents:
+						return 2
+					case padInspectorBackground:
+						return 3
+					default:
+						return 0
+					}
+				}
 				ui.Column().Key("pad-inspector-body").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-					ui.DynamicOn(func() inspectorBodyKey {
+					mobileSettingsPanel(func() (string, int) {
 						sig.padInspectorTab.Get()
 						sig.reviewRev.Get()
 						sig.padLayoutRev.Get()
 						sig.activeSessionID.Get()
-						current, owner, sid, tab := resolveInspectorContext()
-						r := current.state
-						reviewOwner := current.owner
-						if tab == padInspectorChanges && r == nil && root.padInspectorOpen {
-							ensured := root.ensurePadInspectorReview()
-							r, reviewOwner = ensured.state, ensured.owner
-						}
-						return inspectorBodyKey{
-							tab:         tab,
-							owner:       owner,
-							sid:         sid,
-							reviewOwner: reviewOwner,
-							reviewState: r,
-						}
-					}, func(bk inspectorBodyKey) {
-						switch bk.tab {
-						case padInspectorChanges:
-							if bk.reviewState != nil && bk.reviewOwner != nil {
-								bk.reviewOwner.reviewContent(bk.reviewState, nil)
-							} else {
-								ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-									label("暂无文件改动", controlTextSize, p.secondary)
+						_, _, _, tab := resolveInspectorContext()
+						return tab, padInspectorTabIndex(tab)
+					}, func(activeTab string) {
+						ui.DynamicOn(func() inspectorBodyKey {
+							sig.padInspectorTab.Get()
+							sig.reviewRev.Get()
+							sig.padLayoutRev.Get()
+							sig.activeSessionID.Get()
+							current, owner, sid, _ := resolveInspectorContext()
+							r := current.state
+							reviewOwner := current.owner
+							if activeTab == padInspectorChanges && r == nil && root.padInspectorOpen {
+								ensured := root.ensurePadInspectorReview()
+								r, reviewOwner = ensured.state, ensured.owner
+							}
+							return inspectorBodyKey{
+								tab:         activeTab,
+								owner:       owner,
+								sid:         sid,
+								reviewOwner: reviewOwner,
+								reviewState: r,
+							}
+						}, func(bk inspectorBodyKey) {
+							switch bk.tab {
+							case padInspectorChanges:
+								if bk.reviewState != nil && bk.reviewOwner != nil {
+									bk.reviewOwner.reviewContent(bk.reviewState, nil)
+								} else {
+									ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+										label("暂无文件改动", controlTextSize, p.secondary)
+									})
+								}
+							case padInspectorTasks:
+								ui.ScrollView().Key("pad-inspector-tasks").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(10, 16, 24)).Children(func() {
+									ui.Dynamic(func() {
+										sig.devicesRev.Get()
+										if bk.sid != "" && bk.owner != nil {
+											bk.owner.transcriptRev(bk.sid).Get()
+										}
+										if bk.owner == nil {
+											return
+										}
+										d := bk.owner.model.Details[bk.sid]
+										mobileSection("计划步骤")
+										if d.Plan == nil {
+											mobileMessage("本轮暂无计划")
+										} else {
+											if d.Plan.Narrative != "" {
+												markdown.View(d.Plan.Narrative, &markdown.Options{Theme: mobileMarkdownTheme(markdown.Theme{})}).Key("plan-narrative").Selectable()
+											}
+											if d.Plan.Explanation != "" {
+												mobileMessage(d.Plan.Explanation)
+											}
+											for _, step := range d.Plan.Steps {
+												mobilePlanStep(step, bk.owner.model.Connected)
+											}
+											if d.Plan.Truncated {
+												mobileMessage("任务内容过长，已截断显示")
+											}
+										}
+									})
+								})
+							case padInspectorAgents:
+								ui.ScrollView().Key("pad-inspector-agents").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(10, 16, 24)).Children(func() {
+									ui.Dynamic(func() {
+										sig.requestsRev.Get()
+										sig.devicesRev.Get()
+										if bk.sid != "" && bk.owner != nil {
+											bk.owner.transcriptRev(bk.sid).Get()
+										}
+										if bk.owner != nil {
+											bk.owner.workRows(root.detail, bk.sid, "agent")
+										}
+									})
+								})
+							case padInspectorBackground:
+								ui.ScrollView().Key("pad-inspector-bg").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(10, 16, 24)).Children(func() {
+									ui.Dynamic(func() {
+										sig.requestsRev.Get()
+										sig.devicesRev.Get()
+										if bk.sid != "" && bk.owner != nil {
+											bk.owner.transcriptRev(bk.sid).Get()
+										}
+										if bk.owner != nil {
+											bk.owner.workRows(root.detail, bk.sid, "background")
+										}
+									})
 								})
 							}
-						case padInspectorTasks:
-							ui.ScrollView().Key("pad-inspector-tasks").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(10, 16, 24)).Children(func() {
-								ui.Dynamic(func() {
-									sig.devicesRev.Get()
-									if bk.sid != "" && bk.owner != nil {
-										bk.owner.transcriptRev(bk.sid).Get()
-									}
-									if bk.owner == nil {
-										return
-									}
-									d := bk.owner.model.Details[bk.sid]
-									mobileSection("计划步骤")
-									if d.Plan == nil {
-										mobileMessage("本轮暂无计划")
-									} else {
-										if d.Plan.Narrative != "" {
-											markdown.View(d.Plan.Narrative, &markdown.Options{Theme: mobileMarkdownTheme(markdown.Theme{})}).Key("plan-narrative").Selectable()
-										}
-										if d.Plan.Explanation != "" {
-											mobileMessage(d.Plan.Explanation)
-										}
-										for _, step := range d.Plan.Steps {
-											mobilePlanStep(step, bk.owner.model.Connected)
-										}
-										if d.Plan.Truncated {
-											mobileMessage("任务内容过长，已截断显示")
-										}
-									}
-								})
-							})
-						case padInspectorAgents:
-							ui.ScrollView().Key("pad-inspector-agents").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(10, 16, 24)).Children(func() {
-								ui.Dynamic(func() {
-									sig.requestsRev.Get()
-									sig.devicesRev.Get()
-									if bk.sid != "" && bk.owner != nil {
-										bk.owner.transcriptRev(bk.sid).Get()
-									}
-									if bk.owner != nil {
-										bk.owner.workRows(root.detail, bk.sid, "agent")
-									}
-								})
-							})
-						case padInspectorBackground:
-							ui.ScrollView().Key("pad-inspector-bg").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(10, 16, 24)).Children(func() {
-								ui.Dynamic(func() {
-									sig.requestsRev.Get()
-									sig.devicesRev.Get()
-									if bk.sid != "" && bk.owner != nil {
-										bk.owner.transcriptRev(bk.sid).Get()
-									}
-									if bk.owner != nil {
-										bk.owner.workRows(root.detail, bk.sid, "background")
-									}
-								})
-							})
-						}
+						})
 					})
 				})
 			})

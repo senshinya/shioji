@@ -315,6 +315,7 @@ func (v *View) directoryDialog(t *n.Theme) {
 				s.Width(func() float32 { return min(float32(640), size.Get().Width-48) }),
 				s.Height(func() float32 { return min(float32(444), size.Get().Height-48) }),
 				s.Overflow(s.Clip),
+				fadeStyle(180 * time.Millisecond),
 			).IgnoreInput(closingFn).AccessHidden(closingFn).Label(dialogLabel)
 			panel.Children(func() {
 				// Header stays fixed while only the directory list slides.

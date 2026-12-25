@@ -137,142 +137,150 @@ func (v *View) revealForward(id string) {
 }
 func (v *View) portForwardDialog(t *n.Theme) {
 	sig := v.signals()
-	n.DynamicOn(func() *portForwardDraft {
-		_ = sig.overlayRev.Get()
-		return v.portForward
-	}, func(d *portForwardDraft) {
-		if d == nil {
-			return
+	openSig := n.NewSignal(v.portForward != nil && v.portForward.open)
+	var activeDraft *portForwardDraft
+	if v.portForward != nil && v.portForward.open {
+		activeDraft = v.portForward
+	}
+	n.Watch(sig.overlayRev.Get, func(_, _ uint64) {
+		if v.portForward != nil && v.portForward.open {
+			activeDraft = v.portForward
+			openSig.Set(true)
+		} else {
+			openSig.Set(false)
 		}
-		openSig := n.NewSignal(d.open)
-		n.Watch(openSig.Get, func(on, was bool) {
-			if was && !on {
+	})
+	n.Watch(openSig.Get, func(on, was bool) {
+		if was && !on {
+			if d := v.portForward; d != nil {
 				d.open = false
 				v.cancelPortForward(d)
 			}
-		})
-		n.Watch(sig.overlayRev.Get, func(_, _ uint64) {
-			if v.portForward != d || !d.open {
-				openSig.Set(false)
-			}
-		})
+		}
+	})
 
+	compactDialog(t, openSig, 380, func(panel n.Element) {
+		d := activeDraft
+		if v.portForward != nil {
+			d = v.portForward
+		}
+		if d == nil {
+			return
+		}
 		hostSig := v.stringSignal("pf-host:"+d.id, &d.host)
 		remoteSig := v.stringSignal("pf-remote:"+d.id, &d.remote)
 		localSig := v.stringSignal("pf-local:"+d.id, &d.local)
 		lastRemote := d.remote
 
-		compactDialog(t, openSig, 380, func(panel n.Element) {
-			panel.Key("port-forward-dialog").Children(func() {
-				compactDialogContent("创建端口转发", func() {
-					n.Column().Style(s.Width(s.Fill)).Children(func() {
-						configurationFormRow("设备", configurationSettingsForm, func() {
-							nameOf := func() string {
-								_ = sig.overlayRev.Get()
-								_ = sig.devicesRev.Get()
-								for _, conn := range v.Model.Connections {
-									if conn.ID == d.connection {
-										return conn.Name
-									}
-								}
-								return "选择设备"
-							}
-							disabledOf := func() bool {
-								_ = sig.overlayRev.Get()
-								_ = sig.devicesRev.Get()
-								return d.busy || len(v.Model.Connections) == 0
-							}
-							trigger := configurationChoiceFieldDyn("转发设备", nameOf, disabledOf).Style(s.Width(210))
-							v.choiceMenuDyn(t, "port-forward-device", trigger, func() []menuChoice {
-								var choices []menuChoice
-								for _, conn := range v.Model.Connections {
-									id := conn.ID
-									choices = append(choices, menuChoice{
-										id:      id,
-										name:    conn.Name,
-										checked: id == d.connection,
-										choose: func() {
-											d.connection = id
-											v.bump(sig.overlayRev)
-										},
-									})
-								}
-								return choices
-							})
-						})
-
-						for _, row := range []struct {
-							label     string
-							sig       *n.Signal[string]
-							autoFocus bool
-							isRemote  bool
-						}{
-							{"目标地址", hostSig, true, false},
-							{"目标端口", remoteSig, false, true},
-							{"本机端口", localSig, false, false},
-						} {
-							row := row
-							configurationFormRow(row.label, configurationSettingsForm, func() {
-								input := configurationTextField(row.sig).Label("转发" + row.label).Disabled(func() bool {
-									_ = sig.overlayRev.Get()
-									return d.busy
-								})
-								if row.autoFocus {
-									input.AutoFocus()
-								}
-								if row.isRemote {
-									input.OnChange(func() {
-										next := remoteSig.Peek()
-										if d.local == lastRemote || d.local == "" {
-											d.local = next
-											localSig.Set(next)
-										}
-										lastRemote = next
-									})
-								}
-								input.Style(s.Width(210))
-							})
-						}
-
-						n.Show(func() bool {
+		panel.Key("port-forward-dialog").Children(func() {
+			compactDialogContent("创建端口转发", func() {
+				n.Column().Style(s.Width(s.Fill)).Children(func() {
+					configurationFormRow("设备", configurationSettingsForm, func() {
+						nameOf := func() string {
 							_ = sig.overlayRev.Get()
-							return d.error != ""
-						}, func() {
-							n.Text(func() string {
-								_ = sig.overlayRev.Get()
-								return d.error
-							}).Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.Margin(8, 0, 0, 0))
+							_ = sig.devicesRev.Get()
+							for _, conn := range v.Model.Connections {
+								if conn.ID == d.connection {
+									return conn.Name
+								}
+							}
+							return "选择设备"
+						}
+						disabledOf := func() bool {
+							_ = sig.overlayRev.Get()
+							_ = sig.devicesRev.Get()
+							return d.busy || len(v.Model.Connections) == 0
+						}
+						trigger := configurationChoiceFieldDyn("转发设备", nameOf, disabledOf).Style(s.Width(210))
+						v.choiceMenuDyn(t, "port-forward-device", trigger, func() []menuChoice {
+							var choices []menuChoice
+							for _, conn := range v.Model.Connections {
+								id := conn.ID
+								choices = append(choices, menuChoice{
+									id:      id,
+									name:    conn.Name,
+									checked: id == d.connection,
+									choose: func() {
+										d.connection = id
+										v.bump(sig.overlayRev)
+									},
+								})
+							}
+							return choices
 						})
 					})
-				}, func() {
-					n.Spacer().Style(s.Grow(1))
-					configurationAction("取消").OnClick(func() {
-						v.cancelPortForward(d)
-					})
-					controlFeedback(n.Button(func() string {
+
+					for _, row := range []struct {
+						label     string
+						sig       *n.Signal[string]
+						autoFocus bool
+						isRemote  bool
+					}{
+						{"目标地址", hostSig, true, false},
+						{"目标端口", remoteSig, false, true},
+						{"本机端口", localSig, false, false},
+					} {
+						row := row
+						configurationFormRow(row.label, configurationSettingsForm, func() {
+							input := configurationTextField(row.sig).Label("转发" + row.label).Disabled(func() bool {
+								_ = sig.overlayRev.Get()
+								return d.busy
+							})
+							if row.autoFocus {
+								input.AutoFocus()
+							}
+							if row.isRemote {
+								input.OnChange(func() {
+									next := remoteSig.Peek()
+									if d.local == lastRemote || d.local == "" {
+										d.local = next
+										localSig.Set(next)
+									}
+									lastRemote = next
+								})
+							}
+							input.Style(s.Width(210))
+						})
+					}
+
+					n.Show(func() bool {
 						_ = sig.overlayRev.Get()
-						if d.busy {
-							return "正在创建"
-						}
-						return "创建"
-					}).Style(s.Radius(6)), 6, true).Style(
-						s.Height(configurationControlHeight),
-						s.MinWidth(78),
-						s.Padding(0, 12),
-						s.FontSize(configurationValueSize),
-						s.FontWeight(500),
-						s.Justify(s.Center),
-						s.Background(s.Palette.Text),
-						s.BorderWidth(0),
-						s.BorderColor(s.Transparent),
-						s.TextColor(s.Palette.Background),
-					).Label("创建").Disabled(func() bool {
-						_ = sig.overlayRev.Get()
-						_ = sig.devicesRev.Get()
-						return d.busy || v.Controller == nil || len(v.Model.Connections) == 0
-					}).OnClick(func() {
-						v.submitPortForward(d)
+						return d.error != ""
+					}, func() {
+						n.Text(func() string {
+							_ = sig.overlayRev.Get()
+							return d.error
+						}).Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.Margin(8, 0, 0, 0))
 					})
+				})
+			}, func() {
+				n.Spacer().Style(s.Grow(1))
+				configurationAction("取消").OnClick(func() {
+					v.cancelPortForward(d)
+				})
+				controlFeedback(n.Button(func() string {
+					_ = sig.overlayRev.Get()
+					if d.busy {
+						return "正在创建"
+					}
+					return "创建"
+				}).Style(s.Radius(6)), 6, true).Style(
+					s.Height(configurationControlHeight),
+					s.MinWidth(78),
+					s.Padding(0, 12),
+					s.FontSize(configurationValueSize),
+					s.FontWeight(500),
+					s.Justify(s.Center),
+					s.Background(s.Palette.Text),
+					s.BorderWidth(0),
+					s.BorderColor(s.Transparent),
+					s.TextColor(s.Palette.Background),
+				).Label("创建").Disabled(func() bool {
+					_ = sig.overlayRev.Get()
+					_ = sig.devicesRev.Get()
+					return d.busy || v.Controller == nil || len(v.Model.Connections) == 0
+				}).OnClick(func() {
+					v.submitPortForward(d)
 				})
 			})
 		})

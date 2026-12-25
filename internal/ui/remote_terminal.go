@@ -1150,10 +1150,24 @@ func (w *RemoteTerminalWindow) View() {
 			rev.Get()
 			return findOpenSig.Get() && w.activeTab() != nil
 		}, func() {
+			findBarMotion := style.Of(
+				style.Enter(style.Collapse(true), style.Opacity(0), style.Y(-4)),
+				style.Exit(style.Collapse(true), style.Opacity(0), style.Y(-4)),
+				n.Animate(&n.Transition{
+					Animation:    n.Animation{Duration: 160 * time.Millisecond, Ease: snappyEase},
+					ExitDuration: 120 * time.Millisecond,
+					ExitEase:     n.EaseOut,
+					Size:         true,
+					Pose:         true,
+					Opacity:      true,
+					Colors:       true,
+				}),
+			)
 			n.Row().Key("terminal-find-bar").Style(
-				style.Width(style.Fill), style.Height(36), style.NoShrink(true),
+				style.Width(style.Fill), style.Height(36), style.NoShrink(true), style.Overflow(style.Clip),
 				style.Padding(0, 12), style.Gap(6), style.Align(style.Center),
 				style.Background(colorTermSubBarBg), style.BorderColor(colorTermHairline), style.BorderWidth(0, 0, .5, 0),
+				findBarMotion,
 			).Label("终端查找栏").Children(func() {
 				n.Icon(searchIcon).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.TextMuted), style.NoShrink(true)).Role(n.RoleNone)
 				var input *n.TextInputElement

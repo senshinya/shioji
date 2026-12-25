@@ -35,8 +35,28 @@ func (a *mobileApp) tryNativeFilePreview(parent *mygo.Window, path, name, mime s
 	}
 }
 
+var pendingPreviewSourceRect ui.Rect
+
+func setPendingPreviewSourceRect(r ui.Rect) {
+	pendingPreviewSourceRect = r
+}
+
+func takePendingPreviewSourceRect() ui.Rect {
+	r := pendingPreviewSourceRect
+	pendingPreviewSourceRect = ui.Rect{}
+	return r
+}
+
 func mobilePreviewArgs(parent *mygo.Window, path, name, mime string) map[string]any {
-	return map[string]any{"window": parent.NativeHandle(), "path": path, "name": name, "mime": mime}
+	var win uintptr
+	if parent != nil {
+		win = parent.NativeHandle()
+	}
+	args := map[string]any{"window": win, "path": path, "name": name, "mime": mime}
+	if r := takePendingPreviewSourceRect(); r.W > 0 && r.H > 0 {
+		args["sourceRect"] = map[string]float32{"x": r.X, "y": r.Y, "w": r.W, "h": r.H}
+	}
+	return args
 }
 
 func (a *mobileApp) callUIKit(method string, args any, done func(error)) {

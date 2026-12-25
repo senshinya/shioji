@@ -92,6 +92,17 @@ func (a *mobileApp) fileTransferDialog(parent *mygo.Window) {
 	ui.DialogBase(open, func(backdrop, panel ui.Element) {
 		size := c.Size()
 		backdrop.Style(s.Background(s.RGBA(0, 0, 0, .28)))
+		panelMotion := s.Of(
+			s.Enter(s.Scale(.94), s.Opacity(0)),
+			s.Exit(s.Scale(.96), s.Opacity(0)),
+			ui.Animate(&ui.Transition{
+				Animation:    ui.Animation{Duration: mobilePanelDuration, Ease: ui.EaseOut},
+				ExitDuration: 120 * time.Millisecond,
+				ExitEase:     ui.EaseOut,
+				Pose:         true,
+				Opacity:      true,
+			}),
+		)
 		panel.Style(
 			s.Width(func() s.Length { return s.Px(min(float32(360), max(0, size.Get().Width-32))) }),
 			s.Radius(panelRadius),
@@ -99,6 +110,8 @@ func (a *mobileApp) fileTransferDialog(parent *mygo.Window) {
 			s.BorderWidth(1),
 			s.BorderColor(mobilePalette.line),
 			s.Padding(16),
+			s.Overflow(s.Clip),
+			panelMotion,
 		).Label("打开文件")
 		tick := ui.NewSignal(uint64(0))
 		var cancelTimer func()
@@ -124,35 +137,38 @@ func (a *mobileApp) fileTransferDialog(parent *mygo.Window) {
 				cancelTimer()
 			}
 		})
-		ui.Dynamic(func() {
-			_ = a.signals().overlayRev.Get()
-			_ = tick.Get()
-			t := activeTransfer()
-			if t == nil {
-				return
-			}
-			ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-				oneLine(t.name, controlTextSize, mobilePalette.ink).Style(s.FontWeight(650))
-				if t.choice != nil {
-					t.choice()
+		bodyFrame := ui.Column().Key("file-preview-height").Style(s.Width(s.Fill), s.Overflow(s.Clip))
+		mobilePanelPresenceReactive(bodyFrame, func() bool { return true }, mobilePanelDuration, func() {
+			ui.Dynamic(func() {
+				_ = a.signals().overlayRev.Get()
+				_ = tick.Get()
+				t := activeTransfer()
+				if t == nil {
 					return
 				}
-				if t.problem != "" {
-					label(t.problem, captionTextSize, mobilePalette.warning)
-				} else if total, done := t.total.Load(), t.done.Load(); total > 0 {
-					label(fmt.Sprintf("已下载 %s / %s", transferSize(done), transferSize(total)), captionTextSize, mobilePalette.secondary).Role(ui.RoleStatus)
-					ui.ProgressBar(float64(done)/float64(total)).Style(s.Width(s.Fill), s.TextColor(mobilePalette.secondary))
-				} else {
-					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-						ui.Spinner().Style(s.Width(14), s.Height(14), s.TextColor(mobilePalette.secondary))
-						label("正在连接所属设备…", captionTextSize, mobilePalette.secondary).Role(ui.RoleStatus)
-					})
-				}
-				ui.Row().Style(s.Gap(6), s.Justify(s.End)).Children(func() {
-					secondaryAction("取消", t.dismiss).Label("取消文件下载")
-					if t.problem != "" {
-						primaryAction("重试", t.retry)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					oneLine(t.name, controlTextSize, mobilePalette.ink).Style(s.FontWeight(650))
+					if t.choice != nil {
+						t.choice()
+						return
 					}
+					if t.problem != "" {
+						label(t.problem, captionTextSize, mobilePalette.warning)
+					} else if total, done := t.total.Load(), t.done.Load(); total > 0 {
+						label(fmt.Sprintf("已下载 %s / %s", transferSize(done), transferSize(total)), captionTextSize, mobilePalette.secondary).Role(ui.RoleStatus)
+						ui.ProgressBar(float64(done)/float64(total)).Style(s.Width(s.Fill), s.TextColor(mobilePalette.secondary))
+					} else {
+						ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+							ui.Spinner().Style(s.Width(14), s.Height(14), s.TextColor(mobilePalette.secondary))
+							label("正在连接所属设备…", captionTextSize, mobilePalette.secondary).Role(ui.RoleStatus)
+						})
+					}
+					ui.Row().Style(s.Gap(6), s.Justify(s.End)).Children(func() {
+						secondaryAction("取消", t.dismiss).Label("取消文件下载")
+						if t.problem != "" {
+							primaryAction("重试", t.retry)
+						}
+					})
 				})
 			})
 		})

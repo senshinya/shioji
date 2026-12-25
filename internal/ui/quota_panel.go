@@ -245,13 +245,22 @@ func (v *View) quickQuota(t *n.Theme) {
 		return quotaModeContent
 	}
 
-	n.DynamicOn(modeOf, func(mode quotaMode) {
-		pm := v.persistenceModel()
-		switch mode {
+	configurationTabPanel(func() (string, int) {
+		switch modeOf() {
 		case quotaModePicker:
+			return "picker", 1
+		case quotaModeEmpty:
+			return "empty", 0
+		default:
+			return "content", 0
+		}
+	}, configurationPanelFill, func(panelKey string) {
+		pm := v.persistenceModel()
+		switch panelKey {
+		case "picker":
 			v.quickQuotaPicker(t, pm)
 			return
-		case quotaModeEmpty:
+		case "empty":
 			v.quickQuotaEmpty(t)
 			return
 		}
@@ -476,7 +485,7 @@ func (v *View) quickQuota(t *n.Theme) {
 				})
 			}, false)
 		})
-	})
+	}, false)
 }
 
 func (v *View) quickQuotaEmpty(t *n.Theme) {

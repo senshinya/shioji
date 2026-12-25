@@ -192,8 +192,8 @@ func (v *View) pluginPanel(t *n.Theme) {
 	trackPopupOpen(open)
 	size := n.Current().Size()
 	n.DialogBase(open, func(backdrop, panel n.Element) {
-		backdrop.Style(s.Align(s.End), s.Padding(8), s.Background(s.RGBA(0, 0, 0, dialogBackdropOpacity)))
-		dialogSurface(panel, t).Style(s.Height(s.Fill), s.Width(func() s.Length { return s.Px(min(400, max(0, size.Get().Width-2*compactDialogWindowInset))) }), s.Padding(18, 20), s.Gap(12), popupMotionStyle()).Label("插件结果").Children(func() {
+		backdrop.Style(s.Align(s.End), s.Padding(8), dialogBackdropStyle)
+		dialogSurface(panel, t).Style(s.Height(s.Fill), s.Width(func() s.Length { return s.Px(min(400, max(0, size.Get().Width-2*compactDialogWindowInset))) }), s.Padding(18, 20), s.Gap(12), drawerMotionStyle()).Label("插件结果").Children(func() {
 			n.Dynamic(func() {
 				v.signals().overlayRev.Get()
 				v.signals().devicesRev.Get()

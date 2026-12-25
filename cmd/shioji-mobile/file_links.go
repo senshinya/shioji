@@ -460,44 +460,59 @@ func (a *mobileApp) linkedFileView(r *reviewState, close func()) {
 					action("重新读取", func() { a.loadLinkedFile(r, nil) }).Style(s.AlignSelf(s.Start))
 				}
 			})
-			switch {
-			case p.mode == "预览":
-				ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
-					mobileContent(contentMaxWidth).Style(s.Padding(8, pageInset, 24, pageInset)).Children(func() {
-						p.options.WrapCode = true
-						p.options.Theme = mobileMarkdownTheme(markdown.Theme{FontSize: bodyTextSize * prefs.TextScale, CodeFont: a.codeFont()})
-						if p.file.Resource.Path != "" {
-							a.bindMobileFileLinks(r.parent, r.session, p.file.Resource.Path, &p.options)
-							a.bindMobileMarkdownImages(r.parent, r.session, p.file.Resource.Path, &p.options, nil)
-						}
-						a.bindMobileDiagrams(root, p.target, &p.options)
-						markdown.View(p.text, &p.options).Selectable()
-					})
-				})
-			case p.reader != nil:
-				p.reader.Font = editor.Font{Family: a.codeFont(), Size: captionTextSize * prefs.TextScale}
-				p.reader.Theme = editor.DefaultTheme(c.Theme())
-				p.reader.Theme.Background, p.reader.Theme.Text = ink.canvas, ink.ink
-				if p.first != 0 {
-					p.reader.LineBackgrounds = []editor.LineBackground{{First: p.first - 1, Last: p.last - 1, Color: ink.inset}}
+			mobileSettingsPanel(func() (string, int) {
+				_ = a.signals().reviewRev.Get()
+				switch {
+				case p.mode == "预览":
+					return "preview", 0
+				case p.reader != nil:
+					return "source", 1
+				default:
+					return "fallback", 0
 				}
-				p.reader.Refresh()
-				editor.View(p.reader).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
-			default:
-				if p.file.Path != "" {
-					reason := "当前文件不支持内联文本预览"
-					if p.file.Resource.Size > 2<<20 {
-						reason = fmt.Sprintf("文件大小 %s（超过 2 MB），不支持内联预览", snapshotSize(p.file.Resource.Size))
+			}, func(tab string) {
+				switch tab {
+				case "preview":
+					ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
+						mobileContent(contentMaxWidth).Style(s.Padding(8, pageInset, 24, pageInset)).Children(func() {
+							p.options.WrapCode = true
+							p.options.Theme = mobileMarkdownTheme(markdown.Theme{FontSize: bodyTextSize * prefs.TextScale, CodeFont: a.codeFont()})
+							if p.file.Resource.Path != "" {
+								a.bindMobileFileLinks(r.parent, r.session, p.file.Resource.Path, &p.options)
+								a.bindMobileMarkdownImages(r.parent, r.session, p.file.Resource.Path, &p.options, nil)
+							}
+							a.bindMobileDiagrams(root, p.target, &p.options)
+							markdown.View(p.text, &p.options).Selectable()
+						})
+					})
+				case "source":
+					if p.reader == nil {
+						return
 					}
-					ui.Column().Key("fallback-preview").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(24, pageInset), s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
-						ui.Icon(filesSymbol).Style(s.Width(28), s.Height(28), s.TextColor(mobilePalette.secondary)).PassThrough(true)
-						oneLine(p.file.Resource.Name, bodyTextSize, mobilePalette.ink).Style(s.FontWeight(600))
-						label(reason, captionTextSize, mobilePalette.secondary)
-					})
-				} else {
-					ui.Spacer()
+					p.reader.Font = editor.Font{Family: a.codeFont(), Size: captionTextSize * prefs.TextScale}
+					p.reader.Theme = editor.DefaultTheme(c.Theme())
+					p.reader.Theme.Background, p.reader.Theme.Text = ink.canvas, ink.ink
+					if p.first != 0 {
+						p.reader.LineBackgrounds = []editor.LineBackground{{First: p.first - 1, Last: p.last - 1, Color: ink.inset}}
+					}
+					p.reader.Refresh()
+					editor.View(p.reader).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
+				default:
+					if p.file.Path != "" {
+						reason := "当前文件不支持内联文本预览"
+						if p.file.Resource.Size > 2<<20 {
+							reason = fmt.Sprintf("文件大小 %s（超过 2 MB），不支持内联预览", snapshotSize(p.file.Resource.Size))
+						}
+						ui.Column().Key("fallback-preview").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(24, pageInset), s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
+							ui.Icon(filesSymbol).Style(s.Width(28), s.Height(28), s.TextColor(mobilePalette.secondary)).PassThrough(true)
+							oneLine(p.file.Resource.Name, bodyTextSize, mobilePalette.ink).Style(s.FontWeight(600))
+							label(reason, captionTextSize, mobilePalette.secondary)
+						})
+					} else {
+						ui.Spacer()
+					}
 				}
-			}
+			})
 			if p.file.Path != "" {
 				mobileContent(contentMaxWidth).Style(s.Padding(4, pageInset, 8, pageInset)).Children(func() {
 					ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {

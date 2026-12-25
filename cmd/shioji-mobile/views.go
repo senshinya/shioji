@@ -294,23 +294,25 @@ func (a *mobileApp) conversation(parent *mygo.Window, split bool) {
 	type convShellKey struct {
 		sid            string
 		opening        bool
-		findOpen       bool
 		archived       bool
 		initialCaption string
 		covered        bool
 	}
+	ui.Watch(func() uint64 {
+		return sig.detailRev.Get() + sig.findRev.Get() + sig.overlayRev.Get()
+	}, func(_, _ uint64) {
+		if !split && a.openingSessionID() == "" && a.takeFindShortcut(parent) {
+			a.openConversationFind(parent, a.session(), false)
+		}
+	})
 	shellKey := func() convShellKey {
 		sig.detailRev.Get()
 		sig.activeSessionID.Get()
-		sig.findRev.Get()
 		sig.overlayRev.Get()
 		if id := a.openingSessionID(); id != "" {
 			return convShellKey{opening: true, sid: id}
 		}
 		s := a.session()
-		if !split && a.takeFindShortcut(parent) {
-			a.openConversationFind(parent, s, false)
-		}
 		detail := a.model.Details[s.ID]
 		initial := a.initialSubmissionDetail(parent, c.Now(), s, &detail)
 		covered := parent != nil && parent == a.detail && a.draftPage != nil &&
@@ -318,7 +320,6 @@ func (a *mobileApp) conversation(parent *mygo.Window, split bool) {
 		archived := s.Archived || a.workspace(s.WorkspaceID).Archived
 		return convShellKey{
 			sid:            s.ID,
-			findOpen:       *a.findSlot(false) != nil,
 			archived:       archived,
 			initialCaption: initial.caption,
 			covered:        covered,
@@ -356,7 +357,7 @@ func (a *mobileApp) conversation(parent *mygo.Window, split bool) {
 			}
 			find := a.resolveConversationFind(parent, s, detail, false, func(ui.Modifiers, ui.Key) bool { return false })
 			var draft *mobileDraftEditor
-			if (initial.caption == "" || s.ID != "") && find == nil && !s.Archived && !a.workspace(s.WorkspaceID).Archived {
+			if (initial.caption == "" || s.ID != "") && !s.Archived && !a.workspace(s.WorkspaceID).Archived {
 				draft = a.bindDraftEditor(a.draftTarget())
 			}
 			ui.Box().Key("conversation-stage").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
@@ -527,7 +528,7 @@ func (a *mobileApp) conversationBody(parent *mygo.Window, session domain.Session
 				if a.hasImportedHistoryFooter(curSession, curDetail) {
 					return conversationDockKey{mode: conversationDockImportFooter, sessionID: curSession.ID}
 				}
-				if find != nil || draft == nil {
+				if draft == nil {
 					return conversationDockKey{mode: conversationDockNone}
 				}
 				return conversationDockKey{
@@ -569,7 +570,15 @@ func (a *mobileApp) conversationBody(parent *mygo.Window, session domain.Session
 						a.importedHistoryFooter(parent, s, d)
 					})
 				case conversationDockComposer:
-					a.drawComposer(parent, curSession, draft, false, right)
+					composerFrame := ui.Column().Key("composer-find-yield:" + k.sessionID).Style(style.Width(style.Fill))
+					mobilePanelPresenceReactive(composerFrame, func() bool {
+						sig.findRev.Get()
+						s, _ := liveSession()
+						cur := *a.findSlot(right)
+						return cur == nil || !cur.matchesScope(a, parent, s)
+					}, mobilePanelDuration, func() {
+						a.drawComposer(parent, curSession, draft, false, right)
+					})
 				}
 			})
 		})
@@ -665,6 +674,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 	if initial.key != "" {
 		viewKey = initial.key
 	}
+	rightSlot := !interactive
 	if initial.caption != "" {
 		interactive = false
 	}
@@ -760,6 +770,19 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 
 		session := curSession
 		detail := curDetail
+		find := find
+		if preview == nil {
+			_ = a.signals().findRev.Get()
+			if cur := *a.findSlot(rightSlot); cur != nil && cur.matchesScope(a, parent, session) {
+				if cur.run == nil {
+					cur.ctx = c
+					cur.refresh(a, session.Revision, detail)
+				}
+				find = cur
+			} else {
+				find = nil
+			}
+		}
 		var warningItem string
 		if draft != nil && find == nil && preview == nil {
 			_, warningItem = conversationui.ComposerWarning(detail, a.model.UsageLimitForSession(sid, c.Now()), a.model.Readiness.HarnessKind(session.HarnessID))
@@ -1458,7 +1481,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 				a.historyJump = transcriptJump{}
 			}
 		}
-		if find != nil && find.run.mark != nil {
+		if find != nil && find.run != nil && find.run.mark != nil {
 			reveal = find.run.mark.reveal
 			if reveal {
 				target = find.run.mark.item
@@ -1694,7 +1717,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 					}
 				}
 				state.ScrollToRowWithinContent(scrollRow, listBounds().H*.25, mobilePositionMotion())
-				if find != nil {
+				if find != nil && find.run != nil && find.run.mark != nil {
 					find.run.mark.row = scrollRow
 					find.run.mark.reveal = false
 				}
@@ -1905,7 +1928,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			rh := fnv.New64a()
 			mWriteBool(rh, reduceMotion)
 			mWriteFloat32(rh, textScale)
-			if find != nil && find.run.mark != nil {
+			if find != nil && find.run != nil && find.run.mark != nil {
 				mWriteStr(rh, find.run.term)
 				mWriteInt(rh, find.run.current)
 				mWriteStr(rh, find.run.mark.item)
@@ -2435,7 +2458,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 							}
 							content.Children(func() {
 								var decorate func(domain.Item) *markdown.RangeDecoration
-								if find != nil && find.run.mark != nil {
+								if find != nil && find.run != nil && find.run.mark != nil {
 									decorate = func(item domain.Item) *markdown.RangeDecoration {
 										return find.decoration(item, state, content.Bounds)
 									}
@@ -2791,7 +2814,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 						}
 						content.Children(func() {
 							var decorate func(domain.Item) *markdown.RangeDecoration
-							if find != nil && find.run.mark != nil {
+							if find != nil && find.run != nil && find.run.mark != nil {
 								decorate = func(item domain.Item) *markdown.RangeDecoration {
 									return find.decoration(item, state, content.Bounds)
 								}

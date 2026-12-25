@@ -226,7 +226,7 @@ func (a *mobileApp) reviewContent(r *reviewState, close func()) {
 				})
 			})
 		}
-		ui.Show(func() bool {
+		mobileDisclosureBody(func() bool {
 			_ = r.signal().Get()
 			_ = a.signals().reviewRev.Get()
 			return r.path == ""
@@ -249,16 +249,16 @@ func (a *mobileApp) reviewContent(r *reviewState, close func()) {
 				})
 			})
 		})
-		ui.DynamicOn(func() string {
-			_ = r.signal().Get()
-			_ = a.signals().reviewRev.Get()
-			if r.path == "" && r.mode == "文件" {
-				return "文件"
-			}
-			return "改动"
-		}, func(mode string) {
-			if mode == "文件" {
-				ui.Box().Key("review-mode-stage").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Basis(0), s.Overflow(s.Clip)).Children(func() {
+		ui.Box().Key("review-mode-stage").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Basis(0), s.Overflow(s.Clip)).Children(func() {
+			ui.DynamicOn(func() string {
+				_ = r.signal().Get()
+				_ = a.signals().reviewRev.Get()
+				if r.path == "" && r.mode == "文件" {
+					return "文件"
+				}
+				return "改动"
+			}, func(mode string) {
+				if mode == "文件" {
 					ui.Column().Key("review-pane-files").Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas), mobileHorizontalStyle(100)).Children(func() {
 						ui.Dynamic(func() {
 							_ = r.signal().Get()
@@ -266,10 +266,8 @@ func (a *mobileApp) reviewContent(r *reviewState, close func()) {
 							a.reviewWorkspaceFilesView(r)
 						})
 					})
-				})
-				return
-			}
-			ui.Box().Key("review-mode-stage").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Basis(0), s.Overflow(s.Clip)).Children(func() {
+					return
+				}
 				ui.Column().Key("review-pane-changes").Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas), mobileHorizontalStyle(-100)).Children(func() {
 					mobileDisclosureBody(func() bool {
 						_ = r.signal().Get()
@@ -283,12 +281,15 @@ func (a *mobileApp) reviewContent(r *reviewState, close func()) {
 							a.reviewRange(r)
 						})
 					})
-					ui.DynamicOn(func() bool {
+					mobileSettingsPanel(func() (string, int) {
 						_ = r.signal().Get()
 						_ = a.signals().reviewRev.Get()
-						return r.showRange && r.refPicker != nil
-					}, func(pickingRef bool) {
-						if pickingRef {
+						if r.showRange && r.refPicker != nil {
+							return "ref-picker", 1
+						}
+						return "changes-body", 0
+					}, func(pane string) {
+						if pane == "ref-picker" {
 							ui.Dynamic(func() {
 								_ = r.signal().Get()
 								_ = a.signals().reviewRev.Get()
@@ -410,24 +411,34 @@ func (a *mobileApp) reviewContent(r *reviewState, close func()) {
 									}
 								})
 							})
-							ui.DynamicOn(func() string {
+							ui.Show(func() bool {
 								_ = r.signal().Get()
 								_ = a.signals().reviewRev.Get()
-								return r.path
-							}, func(filePath string) {
-								if filePath == "" {
-									return
-								}
-								ui.Column().Key("review-file:"+filePath).Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas), mobileHorizontalStyle(100)).Children(func() {
-									ui.Dynamic(func() {
+								return r.path != ""
+							}, func() {
+								ui.Column().Key("review-file-overlay").Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas), mobileHorizontalStyle(100)).Children(func() {
+									mobileSettingsPanel(func() (string, int) {
 										_ = r.signal().Get()
 										_ = a.signals().reviewRev.Get()
-										switch {
-										case r.diff != nil:
-											a.reviewDiff(r)
-										case r.loading:
-											oneLine("正在读取…", 13, mobilePalette.secondary).Style(s.Padding(12))
+										idx := 0
+										for i, f := range r.files {
+											if f.Path == r.path {
+												idx = i
+												break
+											}
 										}
+										return "review-file:" + r.path, idx
+									}, func(_ string) {
+										ui.Dynamic(func() {
+											_ = r.signal().Get()
+											_ = a.signals().reviewRev.Get()
+											switch {
+											case r.diff != nil:
+												a.reviewDiff(r)
+											case r.loading:
+												oneLine("正在读取…", 13, mobilePalette.secondary).Style(s.Padding(12))
+											}
+										})
 									})
 								})
 							})

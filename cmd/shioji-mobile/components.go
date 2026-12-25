@@ -721,6 +721,79 @@ func mobileSettingsPanel(selected func() (tab string, index int), content func(t
 	return frame
 }
 
+// mobileInlineSlidePanel slides ScrollView-hosted segmented content horizontally
+// by item order over 260ms EaseOut without imposing Basis(0) height collapse.
+func mobileInlineSlidePanel(selected func() (tab string, index int), content func(tab string)) ui.Element {
+	c := ui.Current()
+	readSel := func() mobileTabSelection {
+		t, idx := selected()
+		return mobileTabSelection{tab: t, index: idx}
+	}
+	initial := ui.Untrack(readSel)
+	shown := ui.NewSignal(initial)
+
+	frame := ui.Column().Style(s.Width(s.Fill), s.Overflow(s.Clip))
+
+	var activePage ui.Element
+	enterDir := float32(100)
+	switched := false
+
+	ui.Watch(readSel, func(next, prev mobileTabSelection) {
+		if next.tab == prev.tab {
+			return
+		}
+		dir := float32(100)
+		if next.index < prev.index {
+			dir = -100
+		}
+		enterDir = dir
+		switched = true
+		if activePage.Valid() {
+			if ui.Untrack(c.Preferences).ReduceMotion {
+				activePage.Style(s.Exit(s.Opacity(0)))
+			} else {
+				activePage.Style(s.Exit(s.Pose(s.Transform{XPercent: -dir})))
+			}
+		}
+		shown.Set(next)
+	})
+
+	frame.Children(func() {
+		ui.DynamicOn(func() string { return shown.Get().tab }, func(tab string) {
+			var attrs []s.Attr
+			attrs = append(attrs, s.Width(s.Fill))
+			if ui.Untrack(c.Preferences).ReduceMotion {
+				attrs = append(attrs,
+					s.Exit(s.Opacity(0)),
+					ui.Animate(&ui.Transition{Animation: mobileNonMotion(100 * time.Millisecond), Opacity: true}),
+				)
+				if switched {
+					attrs = append(attrs, s.Enter(s.Opacity(0)))
+				}
+			} else {
+				attrs = append(attrs,
+					s.Exit(s.Pose(s.Transform{XPercent: -enterDir})),
+					ui.Animate(&ui.Transition{
+						Animation: ui.Animation{Duration: mobileTabDuration, Ease: ui.EaseOut},
+						Pose:      true,
+					}),
+				)
+				if switched {
+					attrs = append(attrs, s.Enter(s.Pose(s.Transform{XPercent: enterDir})))
+				}
+			}
+			page := ui.Column().Key(tab).Style(attrs...)
+			activePage = page
+			page.Children(func() {
+				if content != nil {
+					content(tab)
+				}
+			})
+		})
+	})
+	return frame
+}
+
 func mobileSection(title string) {
 	ui.Row().Style(s.MinHeight(34), s.Align(s.Center)).Children(func() {
 		label(title, 13, mobilePalette.secondary).Style(s.FontWeight(600))

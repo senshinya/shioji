@@ -170,11 +170,17 @@ func (a *mobileApp) openReferences(parent *mygo.Window, target mobileDraftTarget
 						style.PlaceholderColor(mobilePalette.secondary),
 					).Label("搜索引用")
 				})
-				ui.Dynamic(func() {
-					revSig.Get()
-					sig.composerRev.Get()
-					showSkills := showSkillsSig.Get()
-					query := querySig.Get()
+				mobileInlineSlidePanel(func() (string, int) {
+					if showSkillsSig.Get() {
+						return "skills", 1
+					}
+					return "files", 0
+				}, func(tab string) {
+					showSkills := tab == "skills"
+					ui.Dynamic(func() {
+						revSig.Get()
+						sig.composerRev.Get()
+						query := querySig.Get()
 					if showSkills {
 						for _, skill := range skills {
 							skill := skill
@@ -255,6 +261,7 @@ func (a *mobileApp) openReferences(parent *mygo.Window, target mobileDraftTarget
 						}
 					}
 					req.status()
+					})
 				})
 			})
 			ui.Column().Style(style.Padding(7, 16, 0)).Children(func() {
