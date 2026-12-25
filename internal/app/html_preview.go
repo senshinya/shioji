@@ -46,6 +46,16 @@ type htmlPreview struct {
 	active   int
 }
 
+// HTMLPreviewAddress keeps the link's query and anchor without letting it
+// replace the resolved file path or the preview server's private origin.
+func HTMLPreviewAddress(page *url.URL, destination string) string {
+	u := *page
+	if dest, err := url.Parse(destination); err == nil {
+		u.RawQuery, u.Fragment, u.RawFragment = dest.RawQuery, dest.Fragment, dest.RawFragment
+	}
+	return u.String()
+}
+
 // RemoteHTMLPreview resolves the clicked entry with the owning device before
 // returning a loopback URL. The click context ends when the browser launches.
 func (c *Controller) RemoteHTMLPreview(ctx context.Context, connection string, target AttachmentTarget, session, name string) (*url.URL, error) {

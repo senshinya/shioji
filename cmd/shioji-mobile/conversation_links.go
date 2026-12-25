@@ -67,7 +67,7 @@ func (a *mobileApp) conversationLinkMenu(menu *ui.Menu, parent *mygo.Window, sou
 	var filePath string
 	if target, err := portforward.URLTarget(dest); err == nil && source.ID != "" {
 		menu.Item("端口转发并打开").Disabled(!a.model.Connected || a.controller == nil || a.preview).OnClick(func() {
-			a.openForwardedConversationLink(parent, source, dest, target)
+			a.openConversationPage(parent, source, conversationPage{dest: dest, forward: target})
 		})
 	} else if ui.SafeToOpen(dest) {
 		menu.Item("在浏览器中打开").OnClick(func() {
@@ -109,7 +109,7 @@ func (a *mobileApp) activateConversationLink(parent *mygo.Window, source domain.
 		return
 	}
 	if target, err := portforward.URLTarget(dest); err == nil && (target.Host == "localhost" || loopbackAddress(target.Host)) {
-		a.openForwardedConversationLink(parent, source, dest, target)
+		a.openConversationPage(parent, source, conversationPage{dest: dest, forward: target})
 		return
 	}
 	if ui.SafeToOpen(dest) {
@@ -121,6 +121,10 @@ func (a *mobileApp) activateConversationLink(parent *mygo.Window, source domain.
 	target, position, err := mobileFileLinkTarget(sourcePath, dest)
 	if err != nil {
 		a.linkError(err)
+		return
+	}
+	if position.Line == 0 && app.IsHTMLFile(target) {
+		a.openConversationPage(parent, source, conversationPage{dest: dest, htmlPath: target})
 		return
 	}
 	a.openLinkedFile(parent, source, sourcePath, &mobileLinkedPreview{target: target, position: position})
@@ -160,14 +164,20 @@ func (a *mobileApp) visibleLinkSource(parent *mygo.Window, source domain.Session
 	return parent != a.chat || a.model.SessionID == source.ID
 }
 
-func (a *mobileApp) openForwardedConversationLink(parent *mygo.Window, source domain.Session, dest string, target portforward.Target) {
+// HTML files use a scoped worker preview. Only HTTP links create TCP mappings.
+type conversationPage struct {
+	dest, htmlPath string
+	forward        portforward.Target
+}
+
+func (a *mobileApp) openConversationPage(parent *mygo.Window, source domain.Session, page conversationPage) {
 	if !a.visibleLinkSource(parent, source) {
 		return
 	}
 	root := a.splitRoot()
 	m, controller, manager := a.model, a.controller, root.forwards
 	device := m.Snapshot.DeviceID
-	if a.preview || manager == nil || controller == nil || !m.Connected || device == "" ||
+	if a.preview || (page.htmlPath == "" && manager == nil) || controller == nil || !m.Connected || device == "" ||
 		source.Context.DeviceID != "" && source.Context.DeviceID != device {
 		a.linkError(errors.New("连接会话所属设备后再打开网页"))
 		return
@@ -180,8 +190,7 @@ func (a *mobileApp) openForwardedConversationLink(parent *mygo.Window, source do
 	generation := m.Snapshot.Generation
 	ctx, cancel := context.WithCancel(context.Background())
 	unregister := parent.OnClosed(cancel)
-	req := portforward.Request{ID: domain.NewID(), DeviceID: device, Name: a.endpoint.Address,
-		Target: target, LocalPort: target.Port, AutoPort: true}
+	endpoint := a.endpoint
 	dial := root.forwardDial(device)
 	visible := func() bool {
 		return ctx.Err() == nil && a.model == m && a.controller == controller && m.ConnectionEpoch == epoch &&
@@ -189,9 +198,20 @@ func (a *mobileApp) openForwardedConversationLink(parent *mygo.Window, source do
 	}
 	go func() {
 		probe, done := context.WithTimeout(ctx, 20*time.Second)
-		mapping, err := manager.Create(probe, req, dial)
-		if err == nil && mapping.State != "available" {
-			err = manager.Retry(probe, mapping.ID)
+		var address string
+		var mapping portforward.Mapping
+		var created bool
+		var err error
+		if page.htmlPath != "" {
+			address, err = page.previewHTML(probe, controller, endpoint.RouteID(), device, source)
+		} else {
+			req := portforward.Request{ID: domain.NewID(), DeviceID: device, Name: endpoint.Address,
+				Target: page.forward, LocalPort: page.forward.Port, AutoPort: true}
+			mapping, err = manager.Create(probe, req, dial)
+			created = mapping.ID == req.ID
+			if err == nil && mapping.State != "available" {
+				err = manager.Retry(probe, mapping.ID)
+			}
 		}
 		done()
 		finish := func(err error) {
@@ -210,16 +230,29 @@ func (a *mobileApp) openForwardedConversationLink(parent *mygo.Window, source do
 		}
 		mygo.RunOnMain(func() {
 			if !visible() {
-				if mapping.ID == req.ID {
-					go manager.CloseID(req.ID)
+				if created {
+					go manager.CloseID(mapping.ID)
 				}
 				finish(nil)
 				return
 			}
 			window := parent.NativeHandle()
 			go func() {
-				finish(showManagedForward(ctx, window, manager, mapping.ID, dest))
+				if page.htmlPath != "" {
+					finish(showForwardedPage(ctx, window, address))
+				} else {
+					finish(showManagedForward(ctx, window, manager, mapping.ID, page.dest))
+				}
 			}()
 		})
 	}()
+}
+
+func (page conversationPage) previewHTML(ctx context.Context, controller *app.Controller, connection, device string, source domain.Session) (string, error) {
+	target := app.RemoteAttachmentTarget(device, source.WorkspaceID, controller.DialDeviceStream)
+	u, err := controller.RemoteHTMLPreview(ctx, connection, target, source.ID, page.htmlPath)
+	if err != nil {
+		return "", err
+	}
+	return app.HTMLPreviewAddress(u, page.dest), nil
 }

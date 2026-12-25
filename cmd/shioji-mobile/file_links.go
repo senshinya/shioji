@@ -104,7 +104,7 @@ func (a *mobileApp) openLinkedFile(parent *mygo.Window, source domain.Session, s
 		return
 	}
 	r := &reviewState{parent: parent, session: source, linked: p}
-	if mobileMarkdownFile(p.target, p.file.Resource.MIME) {
+	if mobileMarkdownFile(p.target, p.file.Resource.MIME) || (p.position.Line > 0 && app.IsHTMLFile(p.target)) {
 		a.showLinkedFile(r, sourcePath)
 		return
 	}

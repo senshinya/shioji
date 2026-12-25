@@ -325,9 +325,7 @@ func (v *View) openLinkedHTML(ctx context.Context, target app.AttachmentTarget, 
 		if err != nil {
 			return finish(err)
 		}
-		if dest, err := url.Parse(s.destination); err == nil {
-			page.RawQuery, page.Fragment, page.RawFragment = dest.RawQuery, dest.Fragment, dest.RawFragment
-		}
+		address := app.HTMLPreviewAddress(page, s.destination)
 		return func(*app.Model) {
 			if !v.fileLinkCurrent(s) {
 				s.cancel()
@@ -338,7 +336,7 @@ func (v *View) openLinkedHTML(ctx context.Context, target app.AttachmentTarget, 
 				return
 			}
 			controller.AttachmentTask(func() app.Update {
-				return finish(openHTMLInBrowser(ctx, page.String()))
+				return finish(openHTMLInBrowser(ctx, address))
 			})
 		}
 	})

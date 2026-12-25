@@ -306,5 +306,9 @@ func showManagedForward(ctx context.Context, window uintptr, manager *portforwar
 	}); err != nil {
 		return err
 	}
+	return showForwardedPage(ctx, window, address)
+}
+
+func showForwardedPage(ctx context.Context, window uintptr, address string) error {
 	return uikit.Call(ctx, "openForwardedPage", map[string]any{"window": window, "url": address}, nil)
 }
