@@ -138,6 +138,7 @@ func (a *mobileApp) devicesView() {
 				row.AccessSelected(true).Style(style.Background(p.selected))
 			}
 		})
+		mobileRow("额度", "", "", layersSymbol, func() { a.openQuotas(a.devices) }).Key("quotas")
 		mobileGroupHeading("自动化")
 		mobileRow("定时任务", "", "", clockSymbol, func() {
 			a.openSchedules(a.devices, "")
@@ -811,8 +812,13 @@ func (a *mobileApp) openActivity(parent *mygo.Window, sid string) {
 					a.openPlan(w, sid)
 				}).Key("plan")
 				mobileGroupHeading("操作")
+				mobileRow("额度", "", "", layersSymbol, func() { a.openQuotas(w) }).Key("quotas")
+				if a.model.WorkerMinor >= protocol.OrchestrationMinor {
+					mobileRow("团队剧本", "", "", layersSymbol, func() { a.openDeviceTeamSkills(w) }).Key("team-skills")
+				}
 				mobileRow("会话操作", "", "", moreSymbol, func() { a.openSessionActions(w, sid) }).Key("actions")
 				if session := a.sessionByID(sid); session.ID != "" {
+					mobileRow("上下文用量", "", "", compactSymbol, func() { a.openContextUsage(w, sid, nil) }).Key("usage")
 					if a.model.SessionReadiness(session).Capabilities.CanRequestCompaction() {
 						state := a.compaction(session)
 						if a.compactionReason(session, state) == "" {

@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -213,6 +214,7 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 	var probedInfo *domain.HarnessInfo
 	formRev := ui.NewSignal(uint64(0))
 	bumpForm := func() { formRev.Set(formRev.Peek() + 1) }
+	paths := map[string]*ui.Signal[string]{}
 	nameSig := ui.NewSignal(name)
 	credSig := ui.NewSignal(credential)
 	return pageTitle, func(w *mygo.Window) {
@@ -281,6 +283,11 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 					bumpForm()
 				}
 			})
+			executable := paths[selectedAPI]
+			if executable == nil {
+				executable = ui.NewSignal("")
+				paths[selectedAPI] = executable
+			}
 			installation := customProviders[selectedAPI].Installation
 			if saved.Installation != nil {
 				installation = saved.Installation
@@ -403,6 +410,23 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 						}
 					}
 				}).Disabled(locked)
+				if saved.ID == "" && a.model.WorkerMinor >= protocol.ProfileEditMinor {
+					a.profileExecutableRow(w, executable, locked)
+				} else if saved.ID != "" && saved.Profile != nil && a.model.WorkerMinor >= protocol.ProfileEditMinor {
+					mobileRow("编辑 Profile", "", "", nil, func() {
+						a.editCustomProfile(w, saved, func(out protocol.AgentSetupResult) {
+							for _, info := range out.Catalog {
+								if info.ID == saved.ID {
+									saved = info
+									nameSig.Set(info.Name)
+									sent = *info.Profile
+								}
+							}
+							apply(out)
+							bumpForm()
+						})
+					}).Disabled(busy)
+				}
 				if repair {
 					plainFormRow("运行环境", func() { oneLine("Claude Code · 未安装", bodyTextSize, mobilePalette.secondary) })
 					return
@@ -531,7 +555,7 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 				if !custom && !systemMode && !keyOnly && provider.Installation != nil && provider.Installation.AutoInstall && provider.Installation.Issue == domain.RuntimeMissing {
 					caption = "安装并登录"
 				}
-				if missing {
+				if missing && (saved.Profile == nil || saved.Profile.Executable == "") {
 					caption = "安装并连接"
 				}
 				if custom && saved.ID != "" && !missing {
@@ -581,7 +605,7 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 							}))
 					}).Style(s.AlignSelf(s.Start)).Disabled(busy || !a.model.Connected)
 				}
-				primaryAction(caption, func() {
+				submit := func() {
 					if systemMode {
 						targetID := provider.ID
 						a.pageJob(w, &request, "runtime.profile.add_system", protocol.SystemProfileInput{HarnessID: targetID}, decodePage(func(result protocol.AgentSetupResult) error {
@@ -609,7 +633,7 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 						if custom {
 							configuration = mobilePluginAPI(*api)
 							configuration.Model = modelChoices(api).DefaultID(strings.TrimSpace(api.Model))
-							configuration.InstallRuntime = missing
+							configuration.InstallRuntime = missing && (info.Profile == nil || info.Profile.Executable == "")
 						}
 						if !a.startAgentSignIn(info, domain.SignInAPI, &configuration) {
 							return errors.New("未能发起 API 连接，请重试")
@@ -629,6 +653,9 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 					}
 					if custom {
 						input.HarnessID, input.Icon = selectedAPI, icon
+						if a.model.WorkerMinor >= protocol.ProfileEditMinor {
+							input.Executable = strings.TrimSpace(executable.Peek())
+						}
 					}
 					if input.ID == "" || input != sent {
 						input.ID = domain.NewID()
@@ -656,12 +683,94 @@ func (a *mobileApp) agentProfileForm(providers []domain.HarnessInfo, apply func(
 						w.Pop()
 						return nil
 					}))
-				}).Disabled(func() bool {
-					return busy || !a.model.Connected || (!systemMode && (keyOnly && strings.TrimSpace(credSig.Get()) == "" ||
-						!keyOnly && strings.TrimSpace(nameSig.Get()) == "" || custom && !repair &&
-						(api.PluginID == "" && (strings.TrimSpace(apiEndpointSig.Get()) == "" || strings.TrimSpace(apiCredSig.Get()) == "") || modelRequest.busy)))
+				}
+				ui.DynamicOn(func() bool { return custom && saved.ID == "" && strings.TrimSpace(executable.Get()) != "" }, func(explicit bool) {
+					title := caption
+					if explicit {
+						title = "创建并连接"
+					}
+					primaryAction(title, submit).Disabled(func() bool {
+						return busy || !a.model.Connected || (!systemMode && (keyOnly && strings.TrimSpace(credSig.Get()) == "" ||
+							!keyOnly && strings.TrimSpace(nameSig.Get()) == "" || custom && !repair &&
+							(api.PluginID == "" && (strings.TrimSpace(apiEndpointSig.Get()) == "" || strings.TrimSpace(apiCredSig.Get()) == "") || modelRequest.busy)))
+					})
 				})
 			})
 		})
 	}
+}
+
+func (a *mobileApp) profileExecutableRow(w *mygo.Window, value *ui.Signal[string], disabled bool) {
+	plainFormRow("可执行文件", func() {
+		profileFormInput("Profile 可执行文件", "留空自动检测", value).Autocorrect(false).Capitalize(ui.CapitalizeNone).Disabled(disabled)
+		iconButton("选择可执行文件", folderSymbol, inlineIconSize, func() {
+			initial := ""
+			if file := strings.TrimSpace(value.Peek()); path.IsAbs(file) {
+				initial = path.Dir(file)
+			}
+			a.openDevicePicker(w, initial, true, func(next string) { value.Set(next) })
+		}).Disabled(disabled)
+	})
+}
+
+func profileEditConfirmed(in protocol.ProfileEditInput, out protocol.AgentSetupResult) bool {
+	return out.Ready && slices.ContainsFunc(out.Catalog, func(h domain.HarnessInfo) bool {
+		p := h.Profile
+		return h.ID == in.ID && p != nil && p.HarnessID == in.Previous.HarnessID && p.Name == in.Name && p.Executable == in.Executable && p.SystemPrompt == in.SystemPrompt && p.UsageNotes == in.UsageNotes
+	})
+}
+
+func (a *mobileApp) editCustomProfile(parent *mygo.Window, info domain.HarnessInfo, apply func(protocol.AgentSetupResult)) {
+	if info.Profile == nil || !domain.IsCustomAgent(info.Profile.HarnessID) || a.model.WorkerMinor < protocol.ProfileEditMinor {
+		return
+	}
+	previous := *info.Profile
+	name, pathSig, notes, prompt := ui.NewSignal(previous.Name), ui.NewSignal(previous.Executable), ui.NewSignal(previous.UsageNotes), ui.NewSignal(previous.SystemPrompt)
+	m, epoch := a.model, a.model.ConnectionEpoch
+	var req mobileRequest
+	var w *mygo.Window
+	w = a.page("编辑 Profile", func() {
+		online := ui.NewMemo(func() bool {
+			a.signals().devicesRev.Get()
+			return a.model == m && m.Connected && m.ConnectionEpoch == epoch
+		})
+		ui.Dynamic(func() {
+			req.signal().Get()
+			stale := a.model != m || m.ConnectionEpoch != epoch
+			blocked := !online.Get() || req.busy || stale
+			mobilePageWithFooter(func() {
+				mobilePageContext(a.deviceName() + " · " + mobileCustomAPILabel(previous.HarnessID))
+				plainFormRow("名称", func() { profileFormInput("名称", "Profile 名称", name).Disabled(blocked) })
+				a.profileExecutableRow(w, pathSig, blocked)
+				mobileSection("适用场景")
+				mobileTextField(notes, "适用场景", "例如，审查代码和测试").Disabled(blocked)
+				mobileGroupHeading("编排系统提示词")
+				mobileTextArea(prompt, "编排系统提示词").Style(s.Width(s.Fill), s.Height(200)).Disabled(blocked)
+				if stale {
+					mobileMessage("连接已变化，请重新打开 Profile")
+				}
+				req.status()
+			}, func() {
+				primaryAction("保存", func() {
+					if a.model != m || m.ConnectionEpoch != epoch {
+						req.err = "连接已变化，请重新打开 Profile"
+						req.bump()
+						return
+					}
+					in := protocol.ProfileEditInput{ID: info.ID, Previous: previous, Name: strings.TrimSpace(name.Peek()), Executable: strings.TrimSpace(pathSig.Peek()), UsageNotes: strings.TrimSpace(notes.Peek()), SystemPrompt: strings.TrimSpace(prompt.Peek())}
+					a.pageJob(w, &req, "runtime.profile.edit", in, decodePage(func(out protocol.AgentSetupResult) error {
+						if m.ConnectionEpoch != epoch || !a.pageCurrent(parent) || !profileEditConfirmed(in, out) {
+							return errors.New("设备未确认 Profile 修改，请重新读取")
+						}
+						out.Readiness.Sessions = m.Readiness.Sessions
+						m.Readiness = redactRuntimeReadiness(out.Readiness)
+						apply(out)
+						w.Pop()
+						return nil
+					}))
+				}).Style(s.Width(s.Fill)).Disabled(func() bool { return blocked || strings.TrimSpace(name.Get()) == "" })
+			})
+		})
+	})
+	a.pushNative(parent, w)
 }

@@ -780,6 +780,10 @@ func (a *mobileApp) mobileContextUsageStrip(session domain.Session) {
 }
 
 func (a *mobileApp) mobileContextUsageStripReactive(sessionFn func() domain.Session) {
+	a.contextUsageStrip(nil, sessionFn, nil)
+}
+
+func (a *mobileApp) contextUsageStrip(parent *mygo.Window, sessionFn func() domain.Session, editor *mobileDraftEditor) {
 	c := ui.Current()
 	sig := a.signals()
 	fadeAnim := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
@@ -972,7 +976,7 @@ func (a *mobileApp) mobileContextUsageStripReactive(sessionFn func() domain.Sess
 					s.Padding(2, 6),
 				)
 			}),
-		).PassThrough(true)
+		).PassThrough(parent == nil)
 
 		row.Children(func() {
 			ui.Show(func() bool {
@@ -984,6 +988,9 @@ func (a *mobileApp) mobileContextUsageStripReactive(sessionFn func() domain.Sess
 					s.MinWidth(0),
 					s.Opacity(ctxAlphaAnim.Get),
 				).PassThrough(true)
+				if parent != nil {
+					ctxGroup.PassThrough(false).Role(ui.RoleButton).Label("上下文用量").OnClick(func() { a.openContextUsage(parent, sessionFn().ID, editor) })
+				}
 				ctxGroup.Children(func() {
 					ui.Show(func() bool {
 						return retainedSig.Get().contextRatio > 0 || barScaleAnim.Get() > 0.01
@@ -1036,11 +1043,15 @@ func (a *mobileApp) mobileContextUsageStripReactive(sessionFn func() domain.Sess
 			ui.Show(func() bool {
 				return (hasQuotaSig.Get() || quotaAlphaAnim.Get() > 0) && retainedSig.Get().quotaLabel != ""
 			}, func() {
-				ui.Row().Key("quota-group").Style(
+				group := ui.Row().Key("quota-group").Style(
 					s.Align(s.Center),
 					s.NoShrink(true),
 					s.Opacity(quotaAlphaAnim.Get),
-				).PassThrough(true).Children(func() {
+				).PassThrough(parent == nil)
+				if parent != nil {
+					group.Role(ui.RoleButton).Label("额度").OnClick(func() { a.openQuotas(parent) })
+				}
+				group.Children(func() {
 					ui.Text(func() string { return retainedSig.Get().quotaLabel }).Style(
 						s.FontSize(func() float32 { return mobileToolTextSize * c.Preferences().TextScale }),
 						s.TextColor(func() s.Color { return retainedSig.Get().quotaColor }),

@@ -58,7 +58,8 @@ internal class ShiojiFileBridge {
                     reply.success(Base64.encodeToString(bytes.toByteArray(),Base64.NO_WRAP))
                 } catch (_: Exception) { reply.failure(PluginFailure("Thumbnail","无法读取图片")) }
             }
-            "quickLook" -> {
+            "quickLook","openSystemFile" -> {
+                val system = method == "openSystemFile"
                 val owner = window(args.getLong("window")) ?: return reply.success(false)
                 val name = HostImpl.safeName(args.optString("name"))
                 val mime = args.optString("mime").substringBefore(';').ifEmpty {
@@ -73,14 +74,14 @@ internal class ShiojiFileBridge {
                         main.post {
                             if (PluginHost.activity == null || !owner.view.isShown) { io.execute { copy.delete() }; reply.success(false); return@post }
                             when {
-                                mime=="application/pdf" || name.endsWith(".pdf",true) -> preview(copy,true)
-                                mime.startsWith("image/") -> preview(copy,false)
+                                !system && (mime=="application/pdf" || name.endsWith(".pdf",true)) -> preview(copy,true)
+                                !system && mime.startsWith("image/") -> preview(copy,false)
                                 else -> {
                                     val uri = FileProvider.getUriForFile(ctx,ctx.packageName+".mygo.files",copy)
                                     val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri,mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     try { activity.startActivity(intent) }
-                                    catch (_: ActivityNotFoundException) { export(copy,mime,reply); return@post }
-                                    catch (_: SecurityException) { export(copy,mime,reply); return@post }
+                                    catch (_: ActivityNotFoundException) { if (system) reply.failure(PluginFailure("OpenFile","没有可打开此文件的应用")) else export(copy,mime,reply); return@post }
+                                    catch (_: SecurityException) { if (system) reply.failure(PluginFailure("OpenFile","没有可打开此文件的应用")) else export(copy,mime,reply); return@post }
                                 }
                             }
                             reply.success(true)

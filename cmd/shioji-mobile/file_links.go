@@ -22,10 +22,14 @@ import (
 	"shioji/internal/app"
 	"shioji/internal/attachments"
 	"shioji/internal/domain"
+	"shioji/internal/protocol"
 )
 
 type mobileLinkedPreview struct {
 	target      string
+	choice      *protocol.FileChoice
+	system      bool
+	retryChoice func()
 	position    app.FileLinkPosition
 	snapshot    *domain.Attachment
 	file        app.LinkedFile
@@ -99,16 +103,114 @@ func (p *mobileLinkedPreview) stop() {
 	}
 }
 
+func forwardChosenHTML(choice protocol.FileChoice, position app.FileLinkPosition) bool {
+	return choice.Challenge == "" && position.Line == 0 && app.IsHTMLFile(choice.Resource.Path)
+}
+
+func (a *mobileApp) inspectLinkedFile(parent *mygo.Window, source domain.Session, sourcePath, dest, target string, position app.FileLinkPosition) {
+	if !a.visibleLinkSource(parent, source) || a.controller == nil || !a.model.Connected {
+		return
+	}
+	device := a.model.Snapshot.DeviceID
+	if device == "" || source.Context.DeviceID != "" && source.Context.DeviceID != device {
+		a.linkError(fmt.Errorf("请重新连接会话所属设备"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t := a.beginFileTransfer(parent, source, path.Base(target), cancel)
+	worker := app.RemoteAttachmentTarget(device, source.WorkspaceID, a.controller.DialDeviceStream)
+	t.retry = func() {
+		if t.current() {
+			a.inspectLinkedFile(parent, source, sourcePath, dest, target, position)
+		} else {
+			t.dismiss()
+		}
+	}
+	go func() {
+		defer cancel()
+		choice, err := worker.InspectFile(ctx, source.ID, target)
+		mygo.RunOnMain(func() {
+			if t.root.filePreviewTransfer != t || !t.current() {
+				t.finish()
+				return
+			}
+			defer a.bump(a.signals().overlayRev)
+			if err != nil {
+				t.problem = err.Error()
+				return
+			}
+			f := choice.Resource
+			t.name = f.Name
+			open := func(system bool) {
+				if t.root.filePreviewTransfer != t || !t.current() {
+					t.finish()
+					return
+				}
+				t.finish()
+				if system && forwardChosenHTML(choice, position) {
+					a.openConversationPage(parent, source, conversationPage{dest: dest, htmlPath: f.Path})
+					return
+				}
+				a.openLinkedFile(parent, source, sourcePath, &mobileLinkedPreview{target: f.Path, position: position, choice: &choice, system: system, retryChoice: t.retry})
+			}
+			t.choice = func() {
+				mobileFileChoices(a.deviceName(), choice, position, open, func() {
+					if t.root.filePreviewTransfer == t && t.current() {
+						t.finish()
+						a.exportConversationLink(parent, source, f.Path, false)
+					}
+				}, t.dismiss)
+			}
+		})
+	}()
+}
+
+func mobileFileChoices(device string, choice protocol.FileChoice, position app.FileLinkPosition, open func(bool), save, cancel func()) {
+	f := choice.Resource
+	label(device+" · "+transferSize(f.Size), captionTextSize, mobilePalette.secondary)
+	ui.ScrollView().Style(s.MaxHeight(84)).Children(func() { label(f.Path, captionTextSize, mobilePalette.secondary) })
+	if choice.Challenge != "" {
+		label("文件在会话允许的目录外。仅本次读取此文件，不允许访问同目录的其他文件。", captionTextSize, mobilePalette.warning)
+	}
+	preview, external, download := "", "", ""
+	if app.IsHTMLFile(f.Path) {
+		preview = "查看 HTML 源码"
+		download = "仅保存 HTML 文件"
+	}
+	if forwardChosenHTML(choice, position) {
+		external = "在浏览器中打开，转发页面引用的资源"
+	} else if choice.Challenge != "" {
+		external = "仅传递所选文件的副本"
+	}
+	mobileRow("在 Shioji 中预览", preview, "", filesSymbol, func() { open(false) })
+	mobileRow("通过系统应用打开", external, "", markupArrowSymbol, func() { open(true) })
+	if choice.Challenge == "" {
+		mobileRow("另存为…", download, "", downloadSymbol, save)
+	}
+	secondaryAction("取消", cancel)
+}
+
 func (a *mobileApp) openLinkedFile(parent *mygo.Window, source domain.Session, sourcePath string, p *mobileLinkedPreview) {
 	if !a.visibleLinkSource(parent, source) {
 		return
 	}
 	r := &reviewState{parent: parent, session: source, linked: p}
-	if mobileMarkdownFile(p.target, p.file.Resource.MIME) || (p.position.Line > 0 && app.IsHTMLFile(p.target)) {
+	if p.choice == nil && (mobileMarkdownFile(p.target, p.file.Resource.MIME) || (p.position.Line > 0 && app.IsHTMLFile(p.target))) {
 		a.showLinkedFile(r, sourcePath)
 		return
 	}
 	show := func() {
+		if p.choice != nil {
+			f := p.file.Resource
+			if p.system {
+				a.callUIKit("openSystemFile", mobilePreviewArgs(parent, p.file.Path, f.Name, f.MIME), nil)
+				return
+			}
+			if p.reader != nil || !(strings.HasPrefix(f.MIME, "image/") || f.MIME == "application/pdf") {
+				a.showLinkedFile(r, sourcePath)
+				return
+			}
+		}
 		if p.file.Path == "" || p.req.err != "" || mobileMarkdownFile(p.file.Resource.Name, p.file.Resource.MIME) {
 			a.showLinkedFile(r, sourcePath)
 			return
@@ -137,6 +239,9 @@ func (a *mobileApp) openLinkedFile(parent *mygo.Window, source domain.Session, s
 			if p.req.err != "" {
 				transfer.problem = p.req.err
 				transfer.retry = func() { a.openLinkedFile(parent, source, sourcePath, p) }
+				if p.retryChoice != nil {
+					transfer.retry = p.retryChoice
+				}
 				a.bump(a.signals().overlayRev)
 				return
 			}
@@ -196,7 +301,7 @@ func (a *mobileApp) loadLinkedFile(r *reviewState, ready func()) {
 		a.refresh()
 		return
 	}
-	device, owner, epoch := a.endpoint.DeviceID, a.controller, a.model.ConnectionEpoch
+	device, owner, epoch := a.model.Snapshot.DeviceID, a.controller, a.model.ConnectionEpoch
 	dir := filepath.Join(a.directory, "cache", "linked-files")
 	staging := filepath.Join(a.directory, "attachments")
 	name, snapshot := p.target, p.snapshot
@@ -218,7 +323,11 @@ func (a *mobileApp) loadLinkedFile(r *reviewState, ready func()) {
 					transfer.done.Store(done)
 				}
 			}
-			file, err = target.FetchFile(ctx, dir, r.session.ID, name, progress)
+			if p.choice != nil {
+				file, err = target.FetchChosenFile(ctx, dir, r.session.ID, *p.choice, progress)
+			} else {
+				file, err = target.FetchFile(ctx, dir, r.session.ID, name, progress)
+			}
 		} else {
 			// Resolve by the saved attachment identity. The original file may
 			// have moved or changed since the tool completed.

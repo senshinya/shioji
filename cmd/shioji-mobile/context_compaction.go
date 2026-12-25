@@ -5,10 +5,12 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
@@ -620,4 +622,84 @@ func compactCommandChip(text string) {
 		alignedSymbol(compactSymbol, text, ui.Font{Family: ui.Untrack(c.Theme).Font, Size: captionTextSize * ui.Untrack(c.Preferences).TextScale}, 14, mobilePalette.secondary)
 		label(text, controlTextSize, mobilePalette.ink).Selectable()
 	})
+}
+
+func applyBackgroundCompaction(m *app.Model, original domain.Session, enabled bool, saved domain.Session) error {
+	if saved.ID != original.ID || saved.ThreadID != original.ThreadID || saved.BackgroundCompact != enabled || saved.Revision < original.Revision {
+		return errors.New("未能确认自动压缩设置")
+	}
+	for i, old := range m.Snapshot.Sessions {
+		if old.ID == saved.ID && old.ThreadID == saved.ThreadID && old.Revision <= saved.Revision {
+			m.Snapshot.Sessions[i] = saved
+		}
+	}
+	if d, ok := m.Details[saved.ID]; ok && d.Session.ThreadID == saved.ThreadID && d.Session.Revision <= saved.Revision {
+		d.Session = saved
+		m.Details[saved.ID] = d
+	}
+	return nil
+}
+
+func (a *mobileApp) openContextUsage(parent *mygo.Window, sid string, editor *mobileDraftEditor) {
+	var req mobileRequest
+	var w *mygo.Window
+	w = a.page("上下文用量", func() {
+		mobilePageBody(func() {
+			ui.Dynamic(func() {
+				a.signals().sessionsRev.Get()
+				a.transcriptRev(sid).Get()
+				a.signals().detailRev.Get()
+				a.signals().devicesRev.Get()
+				req.signal().Get()
+				session := a.sessionByID(sid)
+				if session.ID == "" {
+					mobileMessage("找不到此会话")
+					return
+				}
+				mobileSection("当前会话 · " + session.Title)
+				usage := session.ContextUsage
+				if usage == nil || usage.UsedTokens == nil {
+					mobileMessage("暂无上下文用量")
+				} else {
+					used := *usage.UsedTokens
+					if usage.LimitTokens != nil && *usage.LimitTokens > 0 {
+						limit := *usage.LimitTokens
+						ratio := min(1, max(0, float64(used)/float64(limit)))
+						label(fmt.Sprintf("%.0f%% · %s / %s tokens", 100*ratio, mobileFormatCompactTokens(used), mobileFormatCompactTokens(limit)), bodyTextSize, mobilePalette.ink)
+						ui.ProgressBar(ratio).Style(style.Width(style.Fill), style.TextColor(mobilePalette.secondary))
+					} else {
+						mobileMessage(mobileFormatCompactTokens(used) + " tokens")
+					}
+				}
+				mobileGroupHeading("上下文压缩")
+				if a.model.WorkerMinor >= 77 && (session.BackgroundCompact || a.model.LiveSessionReadiness(session).Capabilities.BackgroundCompact && !session.Lineage.IsDelegated()) {
+					enabled := ui.NewSignal(session.BackgroundCompact)
+					formRow("空闲时自动压缩", func() {
+						mobileSwitch("空闲时自动压缩", enabled, func() {
+							in := domain.BackgroundCompactionChange{SessionID: sid, Revision: session.Revision, Enabled: enabled.Peek()}
+							a.pageJob(w, &req, "session.context.background", in, decodePage(func(saved domain.Session) error {
+								return applyBackgroundCompaction(a.model, session, in.Enabled, saved)
+							}))
+						}).Disabled(req.busy || session.Archived || !a.model.Connected || a.controller == nil || a.workspace(session.WorkspaceID).Archived)
+					})
+					mobileMessage("用量达到 85% 且空闲 30 秒后，由执行设备自动压缩，可能消耗模型额度。")
+				} else {
+					mobileMessage("此会话暂不支持自动压缩")
+				}
+				req.status()
+				reason := a.compactionReason(session, a.compaction(session))
+				if sid != a.model.SessionID && editor == nil {
+					reason = "请先打开该会话"
+				}
+				primaryAction("立即压缩", func() {
+					a.beginCompaction(a.sessionByID(sid), editor)
+					a.callUIKit("showPage", map[string]uintptr{"window": parent.NativeHandle()}, nil)
+				}).Disabled(req.busy || reason != "")
+				if reason != "" {
+					mobileMessage(reason)
+				}
+			})
+		})
+	})
+	a.pushNative(parent, w)
 }

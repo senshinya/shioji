@@ -883,7 +883,7 @@ class ShiojiShell : MyGoPlugin {
             "rowContextMenus","fitContextPreview","mountContextPreview" -> menus.call(method,args)
             "reorderNavigation" -> return reorderDialog(args,reply)
             "composerAttachments" -> return attachments(args,reply)
-            "thumbnail","quickLook","beginLinkExport","finishLinkExport" -> return files.call(method,args,reply)
+            "thumbnail","quickLook","openSystemFile","beginLinkExport","finishLinkExport" -> return files.call(method,args,reply)
             else -> throw PluginFailure("Unsupported",method)
         }
         reply.success(null)

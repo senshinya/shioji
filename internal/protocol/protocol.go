@@ -91,7 +91,9 @@ const Major = 2
 // Minor 83 adds scoped reads of immutable presentation data.
 // Minor 84 adds optional, source-bound native presentation feedback.
 // Minor 85 adds custom Profile editing and executable selection on the owning device.
-const Minor = 85
+// Minor 86 supports exclusive creation and path checks for team playbooks.
+const Minor = 86
+const TeamSkillCreateMinor = 86
 const ProfileEditMinor = 85
 const PresentationFeedbackMinor = 84
 const PresentationMinor = 83

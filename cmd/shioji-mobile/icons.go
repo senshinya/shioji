@@ -71,6 +71,7 @@ var (
 	goalSymbol          = mobileSymbol(`<path d="M20.1 10a8.4 8.4 0 1 1-6.2-6.2M16 12a4 4 0 1 1-4-4m0 4L21 3m-5 0h5v5"/>`)
 	downSymbol          = mobileSymbol(`<path d="m6 9 6 6 6-6"></path>`)
 	branchSymbol        = mobileSymbol(`<path d="M15 6a9 9 0 0 0-9 9V3"></path><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle>`)
+	mergeSymbol         = mobileSymbol(`<circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M6 9v12M6 9c0 6 3 9 9 9"/>`)
 	forkSymbol          = mobileSymbol(`<circle cx="12" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><circle cx="18" cy="6" r="3"></circle><path d="M18 9v2a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9m6 4v2"></path>`)
 	infoSymbol          = mobileSymbol(`<circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path>`)
 	alertTriangleSymbol = mobileSymbol(`<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path>`)

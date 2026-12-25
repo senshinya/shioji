@@ -15,9 +15,9 @@ import (
 )
 
 const (
-	teamSkillIDPrefix   = "shioji:team:"
-	teamSkillRevMarker  = ":team-"
-	teamSkillStateFile  = "state.json"
+	teamSkillIDPrefix  = "shioji:team:"
+	teamSkillRevMarker = ":team-"
+	teamSkillStateFile = "state.json"
 )
 
 type teamSkillState struct {
@@ -516,16 +516,35 @@ func (s *Server) saveTeamSkill(in domain.TeamSkillSaveInput) (domain.ManagedSkil
 		return domain.ManagedSkill{}, err
 	}
 	dir := filepath.Join(root, name)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return domain.ManagedSkill{}, err
-	}
 	path := filepath.Join(dir, "SKILL.md")
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0600); err != nil {
+	if in.ExpectedPath != "" && in.ExpectedPath != path {
+		return domain.ManagedSkill{}, errors.New("剧本目录已变化，请刷新后重试")
+	}
+	if in.CreateOnly {
+		if isBuiltIn || in.ResetDefault {
+			return domain.ManagedSkill{}, errors.New("请使用其他名称，内置剧本不能覆盖")
+		}
+		if err := os.MkdirAll(root, 0700); err != nil {
+			return domain.ManagedSkill{}, err
+		}
+		if err := os.Mkdir(dir, 0700); err != nil {
+			if os.IsExist(err) {
+				return domain.ManagedSkill{}, errors.New("同名剧本已存在")
+			}
+			return domain.ManagedSkill{}, err
+		}
+	} else if err := os.MkdirAll(dir, 0700); err != nil {
 		return domain.ManagedSkill{}, err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	tmp := path + ".tmp"
+	if err = os.WriteFile(tmp, []byte(content), 0600); err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
 		_ = os.Remove(tmp)
+		if in.CreateOnly {
+			_ = os.Remove(dir)
+		} // Only remove our empty reservation.
 		return domain.ManagedSkill{}, err
 	}
 	st := s.loadTeamSkillState()
@@ -568,5 +587,9 @@ func (s *Server) deleteTeamSkill(in domain.TeamSkillDeleteInput) error {
 	if err != nil {
 		return err
 	}
-	return os.RemoveAll(filepath.Join(root, name))
+	dir := filepath.Join(root, name)
+	if in.ExpectedPath != "" && in.ExpectedPath != filepath.Join(dir, "SKILL.md") {
+		return errors.New("剧本目录已变化，请刷新后重试")
+	}
+	return os.RemoveAll(dir)
 }

@@ -30,6 +30,7 @@ type mobileFileTransfer struct {
 	cancel, off func()
 	retry       func()
 	problem     string
+	choice      func()
 	total, done atomic.Int64
 }
 
@@ -39,9 +40,10 @@ func (a *mobileApp) beginFileTransfer(parent *mygo.Window, source domain.Session
 		previous.dismiss()
 	}
 	model, epoch := a.model, a.model.ConnectionEpoch
+	controller, device, generation := a.controller, model.Snapshot.DeviceID, model.Snapshot.Generation
 	t := &mobileFileTransfer{root: root, parent: parent, name: name, cancel: cancel,
 		current: func() bool {
-			return a.model == model && model.ConnectionEpoch == epoch && a.visibleLinkSource(parent, source)
+			return a.model == model && a.controller == controller && model.Snapshot.DeviceID == device && model.Snapshot.Generation == generation && model.ConnectionEpoch == epoch && a.visibleLinkSource(parent, source)
 		},
 	}
 	t.off = parent.OnClosed(t.dismiss)
@@ -97,7 +99,7 @@ func (a *mobileApp) fileTransferDialog(parent *mygo.Window) {
 			s.BorderWidth(1),
 			s.BorderColor(mobilePalette.line),
 			s.Padding(16),
-		).Label("文件下载")
+		).Label("打开文件")
 		tick := ui.NewSignal(uint64(0))
 		var cancelTimer func()
 		var schedule func()
@@ -107,7 +109,7 @@ func (a *mobileApp) fileTransferDialog(parent *mygo.Window) {
 				cancelTimer = nil
 			}
 			t := a.splitRoot().filePreviewTransfer
-			if t == nil || t.parent != parent || t.problem != "" {
+			if t == nil || t.parent != parent || t.choice != nil || t.problem != "" {
 				return
 			}
 			cancelTimer = c.After(80*time.Millisecond, func() {
@@ -131,6 +133,10 @@ func (a *mobileApp) fileTransferDialog(parent *mygo.Window) {
 			}
 			ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 				oneLine(t.name, controlTextSize, mobilePalette.ink).Style(s.FontWeight(650))
+				if t.choice != nil {
+					t.choice()
+					return
+				}
 				if t.problem != "" {
 					label(t.problem, captionTextSize, mobilePalette.warning)
 				} else if total, done := t.total.Load(), t.done.Load(); total > 0 {

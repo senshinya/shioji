@@ -5,6 +5,8 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -20,9 +22,9 @@ import (
 )
 
 type mobileSkillScope struct {
-	device, epoch, harness, installation, directory string
-	revision                                        int64
-	teamOnly                                        bool
+	device, epoch, workspace, harness, installation, directory string
+	revision                                                   int64
+	teamOnly                                                   bool
 }
 
 type mobileSkillRequests struct {
@@ -41,13 +43,13 @@ type mobileManagedSkills struct {
 	searchSig                     *ui.Signal[string]
 	rev                           *ui.Signal[uint64]
 	standaloneDetail, editingTeam bool
-	editDraft, editErr            string
+	editDraft                     string
 	editEditor                    *editor.State
 	editEditorSeed                string
-	editBusy                      bool
-	loaded                        bool
-	listScroll                    *ui.ScrollState
-	detailScroll                  *ui.ScrollState
+
+	loaded       bool
+	listScroll   *ui.ScrollState
+	detailScroll *ui.ScrollState
 }
 
 func (s *mobileManagedSkills) signal() *ui.Signal[uint64] {
@@ -89,7 +91,7 @@ func (s *mobileManagedSkills) detailScrollState() *ui.ScrollState {
 func (a *mobileApp) openDeviceTeamSkills(parent *mygo.Window) {
 	skills := mobileManagedSkills{teamOnly: true}
 	var w *mygo.Window
-	w = a.page("Team Skills", func() {
+	w = a.page("团队剧本", func() {
 		ui.Dynamic(func() {
 			_ = a.signals().devicesRev.Get()
 			_ = a.signals().skillsRev.Get()
@@ -111,6 +113,19 @@ func (a *mobileApp) openDeviceTeamSkills(parent *mygo.Window) {
 				}
 			}
 			skills.harness = agent.ID
+			if a.model.WorkerMinor >= protocol.DeviceTeamSkillsMinor {
+				a.signals().sessionsRev.Get()
+				mobileContent(contentMaxWidth).Style(style.Padding(0, pageInset)).Children(func() {
+					ui.Show(func() bool { skills.signal().Get(); return skills.detail == "" }, func() {
+						a.teamScopePicker(skills.workspace, func(id string) {
+							if id != skills.workspace {
+								skills.workspace = id
+								a.bump(a.signals().skillsRev)
+							}
+						})
+					})
+				})
+			}
 			skills.view(a, w, agent, nil, false)
 		})
 	})
@@ -123,7 +138,15 @@ func (s *mobileManagedSkills) currentScope(a *mobileApp, agent domain.HarnessInf
 			return mobileSkillScope{}
 		}
 		if a.model.WorkerMinor >= protocol.DeviceTeamSkillsMinor {
-			return mobileSkillScope{device: a.model.Snapshot.DeviceID, epoch: a.model.ConnectionEpoch, teamOnly: true}
+			scope := mobileSkillScope{device: a.model.Snapshot.DeviceID, epoch: a.model.ConnectionEpoch, workspace: s.workspace, teamOnly: true}
+			if s.workspace != "" {
+				ws := a.workspace(s.workspace)
+				if ws.ID == "" || ws.Archived || ws.DeviceID != scope.device || len(ws.Folders) == 0 {
+					return mobileSkillScope{}
+				}
+				scope.revision, scope.directory = ws.Revision, ws.Folders[0]
+			}
+			return scope
 		}
 	}
 	for _, entry := range a.model.Readiness.Harnesses {
@@ -289,6 +312,7 @@ func (s *mobileManagedSkills) view(a *mobileApp, w *mygo.Window, agent domain.Ha
 		if s.requests != nil && previous != scope {
 			s.catalog, s.document = domain.SkillInventory{}, domain.SkillDocument{}
 			s.detail = ""
+			s.editingTeam, s.editEditor = false, nil
 			s.listScroll, s.detailScroll = ui.NewScrollState(), ui.NewScrollState()
 		}
 		s.scope, s.requests, s.loaded = scope, &mobileSkillRequests{detail: &mobileRequest{}}, false
@@ -356,12 +380,12 @@ func (s *mobileManagedSkills) notice(a *mobileApp) {
 		message = recovery
 	case !a.presentationConnected():
 		message = "设备未连接，显示上次结果"
-	case req.change.busy:
+	case req.change.busy && !req.change.confirming:
 		message = "正在保存…"
 	case req.list.busy:
 		message = "正在读取 Skills…"
 	case req.change.err != "":
-		message, warning = "切换未生效："+friendlyMobileError(req.change.err), true
+		message, warning = "操作未完成："+friendlyMobileError(req.change.err), true
 	case req.list.err != "":
 		message, warning = "无法读取 Skills："+friendlyMobileError(req.list.err), true
 	case s.detail != "" && req.detail.busy:
@@ -410,6 +434,9 @@ func (s *mobileManagedSkills) list(a *mobileApp, w *mygo.Window, agent domain.Ha
 				_ = s.requests.list.signal().Get()
 				_ = s.requests.change.signal().Get()
 			}
+			if s.teamOnly || s.workspace != "" {
+				action("新建剧本", func() { s.newPlaybook(a, w, agent) }).Disabled(!s.loaded || !s.ready(a, w, agent) || a.model.WorkerMinor < protocol.TeamSkillCreateMinor || s.requests.change.busy)
+			}
 			s.refreshButton(a, w, agent)
 		})
 	})
@@ -420,6 +447,9 @@ func (s *mobileManagedSkills) list(a *mobileApp, w *mygo.Window, agent domain.Ha
 			_ = s.requests.change.signal().Get()
 		}
 		s.notice(a)
+		if (s.teamOnly || s.workspace != "") && a.model.WorkerMinor < protocol.TeamSkillCreateMinor {
+			mobileMessage("更新执行服务后可新建剧本或删除项目剧本")
+		}
 	})
 	ui.ScrollView().Key("inventory").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).TrackScroll(s.listScrollState()).Label("Skills 列表").Children(func() {
 		ui.Dynamic(func() {
@@ -467,7 +497,7 @@ func (s *mobileManagedSkills) list(a *mobileApp, w *mygo.Window, agent domain.Ha
 					}
 					mobileButton("查看 Skill："+rowEntry.Name, func() {
 						s.detail, s.document, s.detailScroll = rowEntry.ID, domain.SkillDocument{}, ui.NewScrollState()
-						s.editingTeam, s.editErr = false, ""
+						s.editingTeam = false
 						s.requests.detail = &mobileRequest{}
 						s.read(a, w, agent)
 						s.bump()
@@ -597,13 +627,13 @@ func (s *mobileManagedSkills) showDetail(a *mobileApp, w *mygo.Window, agent dom
 		rowDivider(ui.Row().Style(style.MinHeight(mobileTapSize()), style.Gap(4), style.Align(style.Center)), mobilePalette.line).Children(func() {
 			iconButton("返回 Skills 列表", backSymbol, 18, func() {
 				s.detail = ""
-				s.editingTeam, s.editErr = false, ""
+				s.editingTeam = false
 				s.editEditor, s.editEditorSeed = nil, ""
 				s.requests.detail = &mobileRequest{}
 				s.bump()
 			})
 			oneLine(title, 16, mobilePalette.ink).Style(style.FontWeight(550), style.Grow(1), style.MinWidth(0))
-			if entry.Team && entry.Editable && s.document.ID == s.detail && (a.controller != nil || a.preview) {
+			if s.editablePlaybook(entry) && s.document.ID == s.detail && (a.controller != nil || a.preview) {
 				btnLabel := "编辑"
 				if s.editingTeam {
 					btnLabel = "取消"
@@ -613,16 +643,14 @@ func (s *mobileManagedSkills) showDetail(a *mobileApp, w *mygo.Window, agent dom
 						s.editingTeam = true
 						s.editDraft = s.document.Text
 						s.editEditor, s.editEditorSeed = nil, ""
-						s.editErr = ""
 					} else {
 						s.editingTeam = false
 						s.editEditor, s.editEditorSeed = nil, ""
-						s.editErr = ""
 					}
 					s.bump()
-				}).Style(style.Padding(0, 3, 0, 3)).Disabled(!a.model.Connected || s.editBusy)
+				}).Style(style.Padding(0, 3, 0, 3)).Disabled(!a.model.Connected || s.requests.change.busy)
 			}
-			if s.workspace != "" && entry.ID != "" && entry.Scope != domain.SkillProject && !s.editingTeam {
+			if s.workspace != "" && entry.ID != "" && entry.Scope != domain.SkillProject && !s.editingTeam && !s.teamOnly {
 				action("设备管理", func() {
 					a.openAgentSettingsAt(w, agent, "Skills", entry.ID, func() { s.load(a, w, agent) })
 				}).Label("管理设备 Skills").Style(style.Padding(0, 3, 0, 3)).Disabled(!a.model.Connected || s.requests.change.busy)
@@ -671,11 +699,7 @@ func (s *mobileManagedSkills) showDetail(a *mobileApp, w *mygo.Window, agent dom
 					ui.Column().Key("team-md-box").Style(style.Width(style.Fill), style.Height(320), style.Radius(cardRadius), style.BorderWidth(1), style.BorderColor(mobilePalette.line), style.Background(mobilePalette.panel), style.Overflow(style.Clip)).Children(func() {
 						editor.View(s.editEditor).Key("team-md").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
 					})
-					if s.editErr != "" {
-						ui.Column().Key("team-edit-err").Style(mobilePanelStyle).Children(func() {
-							label(s.editErr, captionTextSize, mobilePalette.danger).Style(style.Padding(6, 0))
-						})
-					}
+
 				})
 			} else {
 				ui.Column().Key("team-preview-panel").Style(style.Width(style.Fill), mobilePanelStyle).Children(func() {
@@ -689,60 +713,70 @@ func (s *mobileManagedSkills) showDetail(a *mobileApp, w *mygo.Window, agent dom
 			}
 		}
 	})
-	if s.document.ID == s.detail && s.document.Text != "" && s.editingTeam && entry.Team && entry.Editable && (a.controller != nil || a.preview) {
-		ui.Column().Key("team-edit-footer").Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(10, 0), style.Gap(8), style.BorderColor(mobilePalette.line), style.BorderWidth(1, 0, 0, 0), mobilePanelStyle).Children(func() {
-			primaryAction("保存剧本", func() {
+	if s.document.ID == s.detail && s.document.Text != "" && s.editingTeam && s.editablePlaybook(entry) && (a.controller != nil || a.preview) {
+		busy := s.requests.change.busy || !a.model.Connected || s.requests.list.busy
+		mobilePageFooter(func() {
+			save := func(reset bool) {
 				full := s.editDraft
 				if s.editEditor != nil {
 					full = s.editEditor.Buffer.String()
 					s.editDraft, s.editEditorSeed = full, full
 				}
-				if a.controller == nil {
+				if a.preview {
 					s.editingTeam = false
 					s.document.Text = full
 					s.bump()
 					return
 				}
-				s.editBusy, s.editErr = true, ""
-				s.bump()
-				in := domain.TeamSkillSaveInput{Name: entry.Name, Scope: entry.Scope, WorkspaceID: s.workspace, Content: full}
-				a.controller.Do(a.model.SaveTeamSkillJob(a.model.ActiveConnection, in, func(_ domain.ManagedSkill, err error) {
-					s.editBusy = false
-					if err != nil {
-						s.editErr = err.Error()
-						s.bump()
-						return
+				if !s.ready(a, w, agent) {
+					return
+				}
+				in := domain.TeamSkillSaveInput{Name: entry.Name, Scope: entry.Scope, WorkspaceID: s.workspace, Content: full, ResetDefault: reset}
+				if a.model.WorkerMinor >= protocol.TeamSkillCreateMinor {
+					in.ExpectedPath = entry.Path
+				}
+				req := s.requests
+				a.pageJob(w, &req.change, "orchestration.team_skills.save", in, decodePage(func(next domain.ManagedSkill) error {
+					if req != s.requests || s.detail != entry.ID || !s.ready(a, w, agent) || next.ID != entry.ID || next.Path != entry.Path {
+						return errors.New("剧本来源已变化，请重新读取")
 					}
 					s.editingTeam = false
 					s.editEditor, s.editEditorSeed = nil, ""
-					s.document.Text = full
+					s.document = domain.SkillDocument{}
 					s.load(a, w, agent)
 					s.bump()
+					return nil
 				}))
-			}).Style(style.Width(style.Fill)).Disabled(s.editBusy || !a.model.Connected)
-			if entry.BuiltIn {
-				secondaryAction("恢复默认", func() {
-					if a.controller == nil {
-						s.editingTeam = false
-						s.bump()
-						return
-					}
-					s.editBusy, s.editErr = true, ""
-					s.bump()
-					in := domain.TeamSkillSaveInput{Name: entry.Name, Scope: entry.Scope, WorkspaceID: s.workspace, ResetDefault: true}
-					a.controller.Do(a.model.SaveTeamSkillJob(a.model.ActiveConnection, in, func(_ domain.ManagedSkill, err error) {
-						s.editBusy = false
-						if err != nil {
-							s.editErr = err.Error()
-							s.bump()
-							return
-						}
-						s.editingTeam = false
-						s.load(a, w, agent)
-						s.bump()
-					}))
-				}).Style(style.Width(style.Fill)).Disabled(s.editBusy || !a.model.Connected)
 			}
+			ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Justify(style.End)).Children(func() {
+				if entry.BuiltIn {
+					secondaryAction("恢复默认", func() { save(true) }).Disabled(busy)
+				} else {
+					secondaryAction("删除剧本", func() {
+						req := s.requests
+						a.confirmDeviceAction(w, &req.change, "删除剧本？", entry.Path+"\n将删除此剧本所在目录及其中的文件，无法撤销。", "删除", true, func() {
+							if s.requests != req || s.detail != entry.ID || !s.ready(a, w, agent) {
+								req.change.err = "剧本来源已变化，请重新读取"
+								return
+							}
+							in := domain.TeamSkillDeleteInput{Name: entry.Name, Scope: entry.Scope, WorkspaceID: s.workspace}
+							if a.model.WorkerMinor >= protocol.TeamSkillCreateMinor {
+								in.ExpectedPath = entry.Path
+							}
+							a.pageJob(w, &req.change, "orchestration.team_skills.delete", in, func(json.RawMessage) error {
+								if s.requests == req && s.ready(a, w, agent) {
+									s.detail, s.editingTeam, s.document = "", false, domain.SkillDocument{}
+									s.editEditor = nil
+									s.load(a, w, agent)
+									s.bump()
+								}
+								return nil
+							})
+						})
+					}).Disabled(busy || a.controller == nil || entry.Scope == domain.SkillProject && a.model.WorkerMinor < protocol.TeamSkillCreateMinor)
+				}
+				primaryAction("保存剧本", func() { save(false) }).Disabled(busy)
+			})
 		})
 	}
 }
@@ -764,4 +798,103 @@ func mobileSkillScopeOrder(scope domain.SkillScope) int {
 
 func mobileSkillScopeTitle(scope domain.SkillScope) string {
 	return [...]string{"项目级", "用户级", "内置", "受管理", "其他来源"}[mobileSkillScopeOrder(scope)]
+}
+
+func (s *mobileManagedSkills) editablePlaybook(entry domain.ManagedSkill) bool {
+	if !entry.Team || !entry.Editable || !playbookName.MatchString(entry.Name) {
+		return false
+	}
+	if entry.Scope == domain.SkillUser {
+		return s.workspace == ""
+	}
+	return entry.Scope == domain.SkillProject && s.workspace != "" && s.scope.directory != "" && entry.Path == path.Join(s.scope.directory, ".shioji/team-skills", entry.Name, "SKILL.md")
+}
+
+func (a *mobileApp) teamScopePicker(id string, set func(string)) ui.Element {
+	title := "设备 · " + a.deviceName()
+	if id != "" {
+		title = "项目 · " + a.workspace(id).Name
+	}
+	return profileFormChoice("适用范围", title, func(menu *ui.Menu) {
+		menuChoice(menu, "设备 · "+a.deviceName(), id == "", func() { set("") })
+		for _, ws := range a.model.Snapshot.Workspaces {
+			if !ws.Archived && ws.DeviceID == a.model.Snapshot.DeviceID && len(ws.Folders) > 0 {
+				menuChoice(menu, "项目 · "+ws.Name, id == ws.ID, func() { set(ws.ID) })
+			}
+		}
+	})
+}
+
+var playbookName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+func (s *mobileManagedSkills) newPlaybook(a *mobileApp, parent *mygo.Window, agent domain.HarnessInfo) {
+	var w *mygo.Window
+	var req mobileRequest
+	name, body, ws := ui.NewSignal(""), ui.NewSignal(""), ui.NewSignal(s.workspace)
+	original := s.requests
+	w = a.page("新建剧本", func() {
+		ui.Dynamic(func() {
+			req.signal().Get()
+			id := ws.Get()
+			project := a.workspace(id)
+			mobilePageWithFooter(func() {
+				if s.teamOnly {
+					a.teamScopePicker(id, func(next string) { ws.Set(next) }).Disabled(req.busy)
+				} else {
+					mobilePageContext("项目 · " + a.workspace(id).Name)
+				}
+				mobileSection("剧本名称")
+				mobileTextField(name, "剧本名称", "例如 release-check").Capitalize(ui.CapitalizeNone).Autocorrect(false).Disabled(req.busy)
+				mobileMessage("使用小写字母、数字、连字符和下划线，以字母或数字开头，最多 64 个字符。")
+				mobileGroupHeading("剧本内容 · Markdown")
+				mobileTextArea(body, "剧本内容").Style(style.Width(style.Fill), style.Height(280)).Disabled(req.busy)
+				req.status()
+			}, func() {
+				primaryAction("创建剧本", func() {
+					in := domain.TeamSkillSaveInput{Name: strings.TrimSpace(name.Peek()), WorkspaceID: id, Content: body.Peek(), Scope: domain.SkillUser, CreateOnly: true}
+					if !playbookName.MatchString(in.Name) {
+						req.err = "请检查剧本名称"
+						req.bump()
+						return
+					}
+					if len(in.Content) > 64<<10 || strings.TrimSpace(in.Content) == "" {
+						req.err = "请输入不超过 64 KiB 的剧本内容"
+						req.bump()
+						return
+					}
+					if s.requests != original || !s.ready(a, parent, agent) || a.model.WorkerMinor < protocol.TeamSkillCreateMinor {
+						req.err = "连接已变化，请重新打开"
+						req.bump()
+						return
+					}
+					if id != "" {
+						if len(project.Folders) == 0 || project.Archived || project.Revision != a.workspace(id).Revision {
+							req.err = "工作区不可用"
+							req.bump()
+							return
+						}
+						in.Scope = domain.SkillProject
+						in.ExpectedPath = path.Join(project.Folders[0], ".shioji/team-skills", in.Name, "SKILL.md")
+					}
+					a.pageJob(w, &req, "orchestration.team_skills.save", in, decodePage(func(created domain.ManagedSkill) error {
+						if !created.Team || created.Name != in.Name || created.Scope != in.Scope || s.requests != original || !s.ready(a, parent, agent) {
+							return errors.New("请刷新核对新建剧本")
+						}
+						s.search = ""
+						s.searchSignal().Set("")
+						if id != s.workspace {
+							s.workspace = id
+							a.bump(a.signals().skillsRev)
+						} else {
+							s.load(a, parent, agent)
+							s.bump()
+						}
+						w.Pop()
+						return nil
+					}))
+				}).Style(style.Width(style.Fill)).Disabled(req.busy)
+			})
+		})
+	})
+	a.pushNative(parent, w)
 }

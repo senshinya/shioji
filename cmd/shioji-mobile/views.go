@@ -3807,7 +3807,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 				},
 			}).Key("usage-limit:" + key)
 			if !waitingForSession {
-				a.mobileContextUsageStripReactive(currentSession)
+				a.contextUsageStrip(parent, currentSession, editor)
 				suggestVisible := func() bool {
 					sig.detailRev.Get()
 					sig.composerRev.Get()

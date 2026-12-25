@@ -494,6 +494,8 @@ type OrchestrationWorktreeActionResult struct {
 // TeamSkillSaveInput creates, updates, or resets an in-app editable team
 // orchestration Skill Markdown playbook (SKILL.md).
 type TeamSkillSaveInput struct {
+	CreateOnly   bool       `json:"createOnly,omitempty"`
+	ExpectedPath string     `json:"expectedPath,omitempty"`
 	Name         string     `json:"name"`
 	Scope        SkillScope `json:"scope"`                 // user or project
 	WorkspaceID  string     `json:"workspaceId,omitempty"` // required when Scope == project
@@ -502,9 +504,10 @@ type TeamSkillSaveInput struct {
 }
 
 type TeamSkillDeleteInput struct {
-	Name        string     `json:"name"`
-	Scope       SkillScope `json:"scope"`
-	WorkspaceID string     `json:"workspaceId,omitempty"`
+	ExpectedPath string     `json:"expectedPath,omitempty"`
+	Name         string     `json:"name"`
+	Scope        SkillScope `json:"scope"`
+	WorkspaceID  string     `json:"workspaceId,omitempty"`
 }
 
 // OrchestrationClearFinishedInput archives and clears settled, un-detached

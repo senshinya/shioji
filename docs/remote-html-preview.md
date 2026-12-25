@@ -3,8 +3,8 @@
 在会话中打开远程 `.html` 和 `.htm` 文件时，Shioji 在当前控制设备上启动临时 HTTP 服务，按需从所属 worker 读取页面与资源。预览地址只能在当前控制设备上使用。
 
 - macOS 选择“用系统默认应用打开”后使用默认浏览器。本机 HTML 仍打开原始路径。超出会话允许目录的单文件授权不提供资源转发。
-- iPhone、iPad 和 Android 直接点按文件链接或长按选择“预览文件”即可打开网页。iOS 和 iPadOS 使用 Safari 视图，Android 使用浏览器自定义标签页。不会新增普通端口转发记录。移动系统挂起或结束 Shioji 进程后，资源请求可能中断。
-- 各端保留查询参数和页内锚点。带源码行号的链接（如 `report.html#L20-L25`）仍走文件预览，“另存为…”只保存原文件。附件快照不使用文件名去查找同目录资源。
+- iPhone、iPad 和 Android 点按会话文件链接或长按选择“打开文件…”，再选“通过系统应用打开”即可打开网页。选择“在 Shioji 中预览”可阅读源码。iOS 和 iPadOS 使用 Safari 视图，Android 使用浏览器自定义标签页。不会新增普通端口转发记录。移动系统挂起或结束 Shioji 进程后，资源请求可能中断。
+- 各端保留查询参数和页内锚点。带源码行号的链接（如 `report.html#L20-L25`）在 Shioji 内预览时定位源码行，“另存为…”只保存原文件。附件快照不使用文件名去查找同目录资源。
 
 ## 生成产物
 
@@ -33,6 +33,6 @@ go test ./internal/app ./internal/worker ./internal/ui -run 'HTML|FileResource|L
 go test -race ./internal/app ./internal/worker -run 'HTMLPreview'
 ```
 
-移动端在 iOS 和 Android 测试目标运行 `TestMobileConversationHTMLRouting` 与 `TestMobileConversationHTMLPreview`。路由测试核对 Markdown 链接和源码行号，资源测试使用模拟 worker 协议对端和真实回环 HTTP 服务，不启动系统浏览器。
+移动端在 iOS 和 Android 测试目标运行 `TestMobileParityFileChoice`、`TestMobileConversationHTMLRouting` 与 `TestMobileConversationHTMLPreview`。路由测试核对 Markdown 链接和源码行号，资源测试使用模拟 worker 协议对端和真实回环 HTTP 服务，不启动系统浏览器。
 
 真实设备验收时分别使用直连 SSH 和内嵌 Tailnet 连接。在浏览器检查首次播放、向后跳转的 206 响应、刷新后的新版本、断线与重新连接，以及退出 Shioji 后预览地址失效。

@@ -401,3 +401,34 @@ func TestManageSkillsEmptyHarnessListsReadsAndTogglesDeviceTeamSkills(t *testing
 		t.Fatal("expected non-team skill change with empty harness to fail")
 	}
 }
+
+func TestTeamSkillCreateOnlyAndCheckedRemoval(t *testing.T) {
+	s := &Server{config: Config{Directory: t.TempDir()}}
+	in := domain.TeamSkillSaveInput{Name: "review-change", Scope: domain.SkillUser, Content: "v1", CreateOnly: true}
+	entry, err := s.saveTeamSkill(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Content = "v2"
+	if _, err = s.saveTeamSkill(in); err == nil {
+		t.Fatal("overwrote existing playbook")
+	}
+	del := domain.TeamSkillDeleteInput{Scope: in.Scope, Name: in.Name, ExpectedPath: entry.Path + ".moved"}
+	if err = s.deleteTeamSkill(del); err == nil {
+		t.Fatal("removed a different path")
+	}
+	if b, err := os.ReadFile(entry.Path); err != nil || string(b) != "v1" {
+		t.Fatalf("%s: %v", b, err)
+	}
+	del.ExpectedPath = entry.Path
+	if err = s.deleteTeamSkill(del); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(entry.Path); !os.IsNotExist(err) {
+		t.Fatal("file remains")
+	}
+	in.Name = "feature-team"
+	if _, err = s.saveTeamSkill(in); err == nil {
+		t.Fatal("created built-in replacement")
+	}
+}

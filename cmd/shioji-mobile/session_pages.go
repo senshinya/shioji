@@ -1506,3 +1506,39 @@ func (a *mobileApp) historyActionAvailable(s domain.Session) bool {
 		!s.Archived && !a.workspace(s.WorkspaceID).Archived && !s.ContextChanged && s.ExecutionGuard == "" && !s.Goal.Active() &&
 		!a.model.HasPendingInputForSession(s.ID)
 }
+
+// A confirmation is valid only for the connection that supplied its contents.
+func (a *mobileApp) confirmDeviceAction(w *mygo.Window, req *mobileRequest, title, detail, action string, destructive bool, run func()) {
+	if req.busy || !a.pageCurrent(w) || !a.model.Connected || a.controller == nil {
+		return
+	}
+	m, epoch, gen := a.model, a.model.ConnectionEpoch, a.model.Snapshot.Generation
+	args := map[string]any{"window": w.NativeHandle(), "title": title, "detail": detail, "confirmTitle": action, "destructive": destructive}
+	ctx, cancel := context.WithCancel(context.Background())
+	off := w.OnClosed(cancel)
+	req.busy, req.confirming, req.err = true, true, ""
+	req.bump()
+	go func() {
+		defer cancel()
+		var confirmed bool
+		err := uikit.Call(ctx, "confirmAction", args, &confirmed)
+		mygo.RunOnMain(func() {
+			off()
+			req.busy, req.confirming = false, false
+			if !a.pageCurrent(w) {
+				return
+			}
+			defer req.bump()
+			switch {
+			case err != nil:
+				req.err = err.Error()
+			case !confirmed:
+				return
+			case a.model != m || !m.Connected || m.ConnectionEpoch != epoch || m.Snapshot.Generation != gen:
+				req.err = "连接已改变，请重新核对"
+			default:
+				run()
+			}
+		})
+	}()
+}

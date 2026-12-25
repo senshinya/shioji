@@ -33,6 +33,7 @@ import (
 )
 
 type mobileShared struct {
+	quotaProfiles             []mobileQuotaSelection
 	sig                       *mobileSignals
 	deferredNotices           map[string]*mobileDeferredNoticeState
 	rootDirectory             string

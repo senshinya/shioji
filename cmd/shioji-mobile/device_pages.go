@@ -204,10 +204,11 @@ func (a *mobileApp) drawDeviceDetailBody(parent *mygo.Window) {
 			})
 		}
 		if a.model.WorkerMinor >= protocol.OrchestrationMinor {
-			mobileRow("Team Skills", "", "", layersSymbol, func() {
+			mobileRow("团队剧本", "", "", layersSymbol, func() {
 				a.openDeviceTeamSkills(parent)
 			})
 		}
+		mobileRow("额度", "", "", layersSymbol, func() { a.openQuotas(parent) })
 		if a.model.WorkerMinor >= protocol.ArtideckMinor {
 			mobileRow("Artideck", "", "", layersSymbol, func() {
 				a.openDeviceArtideck(parent)
@@ -1246,6 +1247,16 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 							switch activeTab {
 							case "常规":
 								if current.Profile != nil && domain.IsCustomAgent(current.Profile.HarnessID) {
+									if a.model.WorkerMinor >= protocol.ProfileEditMinor {
+										mobileRow("编辑 Profile", "", current.Name, nil, func() {
+											a.editCustomProfile(w, current, func(result protocol.AgentSetupResult) {
+												applyAgent(domain.Readiness{Harnesses: result.Catalog})
+												if onReturn != nil {
+													onReturn()
+												}
+											})
+										}).Disabled(blocked || authBusy || unsaved)
+									}
 									formRow("图标", func() {
 										mobileProfileIcon(current.Icon, blocked || authBusy, func(icon string) {
 											in := protocol.ProfileIconInput{ID: current.ID, Previous: current.Profile.Icon, Icon: icon}
@@ -1764,6 +1775,16 @@ func (a *mobileApp) workspaceForm(parent *mygo.Window, workspace domain.Workspac
 }
 
 func (a *mobileApp) openDirectory(parent *mygo.Window, initial string, accept func(string)) {
+	a.openDevicePicker(parent, initial, false, accept)
+}
+
+func (a *mobileApp) openDevicePicker(parent *mygo.Window, initial string, executables bool, accept func(string)) {
+	title := "选择远程目录"
+	if executables {
+		title = "选择可执行文件"
+	}
+	model, epoch := a.model, a.model.ConnectionEpoch
+	valid := func() bool { return a.pageCurrent(parent) && a.model == model && model.ConnectionEpoch == epoch }
 	req := mobileRequest{}
 	revSig := ui.NewSignal(uint64(0))
 	bump := func() { revSig.Update(func(v uint64) uint64 { return v + 1 }) }
@@ -1779,7 +1800,7 @@ func (a *mobileApp) openDirectory(parent *mygo.Window, initial string, accept fu
 		if req.busy {
 			return
 		}
-		requested = protocol.DirectoryQuery{Path: name, Offset: offset, Hidden: hiddenSig.Get()}
+		requested = protocol.DirectoryQuery{Path: name, Offset: offset, Hidden: hiddenSig.Get(), Executables: executables}
 		apply := func(next domain.DirectoryPage) error {
 			if offset > 0 {
 				if next.Path != current.Path {
@@ -1825,7 +1846,7 @@ func (a *mobileApp) openDirectory(parent *mygo.Window, initial string, accept fu
 		}
 		_ = apply(next)
 	}
-	w = a.page("选择远程目录", func() {
+	w = a.page(title, func() {
 		a.capturePost()
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(mobilePalette.canvas)).Children(func() {
 			mobilePageContent(0).Children(func() {
@@ -1903,10 +1924,26 @@ func (a *mobileApp) openDirectory(parent *mygo.Window, initial string, accept fu
 						mobileContent(contentMaxWidth).Style(s.Padding(0, pageInset, pageInset)).Children(func() {
 							for _, entry := range current.Entries {
 								ent := entry
+								if executables && ent.Executable {
+									mobileRow(ent.Name, "", "", filesSymbol, func() {
+										if !valid() {
+											req.err = "连接已变化，请重新选择"
+											req.bump()
+											return
+										}
+										accept(ent.Path)
+										w.Pop()
+									}).Key("exec-entry-" + ent.Path).Disabled(req.busy)
+									continue
+								}
 								mobileRow(ent.Name, "", "", folderSymbol, func() { read(ent.Path, 0, 1) }).Key("dir-entry-" + ent.Path).Disabled(req.busy)
 							}
 							if current.Path != "" && len(current.Entries) == 0 && !req.busy && req.err == "" {
-								mobileMessage("此目录为空，仍可选择。")
+								if executables {
+									mobileMessage("此目录没有可执行文件或子目录")
+								} else {
+									mobileMessage("此目录为空，仍可选择。")
+								}
 							}
 							if current.More {
 								action("加载更多", func() { read(current.Path, current.Next, 0) }).Disabled(req.busy)
@@ -1918,7 +1955,15 @@ func (a *mobileApp) openDirectory(parent *mygo.Window, initial string, accept fu
 			mobilePageFooter(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
 					secondaryAction("取消", w.Pop)
+					if executables {
+						return
+					}
 					primaryAction("选择此目录", func() {
+						if !valid() {
+							req.err = "连接已变化，请重新选择"
+							req.bump()
+							return
+						}
 						accept(current.Path)
 						w.Pop()
 					}).Disabled(func() bool {

@@ -76,7 +76,7 @@ func (a *mobileApp) conversationLinkMenu(menu *ui.Menu, parent *mygo.Window, sou
 	} else if !strings.HasPrefix(dest, "#") {
 		if path, _, err := mobileFileLinkTarget(sourcePath, dest); err == nil && source.ID != "" {
 			filePath = path
-			menu.Item("预览文件").OnClick(func() {
+			menu.Item("打开文件…").OnClick(func() {
 				a.activateConversationLink(parent, source, sourcePath, dest)
 			})
 		}
@@ -121,6 +121,10 @@ func (a *mobileApp) activateConversationLink(parent *mygo.Window, source domain.
 	target, position, err := mobileFileLinkTarget(sourcePath, dest)
 	if err != nil {
 		a.linkError(err)
+		return
+	}
+	if !a.preview && a.controller != nil && a.model.Connected {
+		a.inspectLinkedFile(parent, source, sourcePath, dest, target, position)
 		return
 	}
 	if position.Line == 0 && app.IsHTMLFile(target) {

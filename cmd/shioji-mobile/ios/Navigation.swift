@@ -433,7 +433,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                     }
                 }
             }
-        case "quickLook":
+        case "quickLook", "openSystemFile":
             guard let id = args["window"] as? Int, let page = controller(id),
                   page.viewIfLoaded?.window != nil, page.presentedViewController == nil,
                   page.navigationController == nil || page.navigationController?.topViewController === page,
@@ -444,6 +444,15 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
             }
             do {
                 let preview = try AttachmentPreview(stagedFile: URL(fileURLWithPath: path), name: name, mime: mime)
+                if method == "openSystemFile", let url = preview.previewController(preview, previewItemAt: 0).previewItemURL {
+                    let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                    sheet.completionWithItemsHandler = { [preview] _, _, _, _ in _ = preview }
+                    sheet.popoverPresentationController?.sourceView = page.view
+                    sheet.popoverPresentationController?.sourceRect = CGRect(x: page.view.bounds.midX, y: page.view.bounds.midY, width: 1, height: 1)
+                    page.present(sheet, animated: true)
+                    reply(.success(true))
+                    return
+                }
                 guard preview.canShowItem else {
                     reply(.success(false))
                     return

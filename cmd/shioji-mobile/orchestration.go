@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"shioji/internal/conversationui"
 	"shioji/internal/domain"
+	"shioji/internal/protocol"
 )
 
 func mobileDelegatedStateColor(p colors, state string) s.Color {
@@ -517,35 +518,58 @@ func (a *mobileApp) openDelegatedChildDetail(parent *mygo.Window, ch domain.Dele
 func (a *mobileApp) openDelegatedChildActions(parent *mygo.Window, ch domain.DelegatedChild) {
 	var w *mygo.Window
 	sig := a.signals()
+	var req mobileRequest
+	var result domain.OrchestrationWorktreeActionResult
 	w = a.page(ch.Title, func() {
 		mobilePageBody(func() {
 			ui.Dynamic(func() {
 				sig.sessionsRev.Get()
 				sig.devicesRev.Get()
 				sig.detailRev.Get()
+				req.signal().Get()
+				a.transcriptRev(ch.ParentSessionID).Get()
+				for _, current := range a.model.DelegatedChildren(ch.ParentSessionID) {
+					if current.ID == ch.ID && current.SessionID == ch.SessionID {
+						ch = current
+						break
+					}
+				}
 				_, connected := a.model.DirectConnectionForDevice(ch.DeviceID)
-				mobileSection("归属与隔离")
-				deviceLabel := "本机"
+				mobileSection("子会话")
+				deviceLabel := a.deviceName()
 				if ch.Remote && ch.DeviceName != "" {
 					deviceLabel = ch.DeviceName
 				}
-				mobileMessage(fmt.Sprintf("设备：%s · Agent：%s · 权限上限：%s", deviceLabel, a.mobileDelegatedHarnessLabel(ch), ch.Permission))
-				if ch.Branch != "" {
-					mobileMessage(fmt.Sprintf("分支 / 隔离：%s（%s）", ch.Branch, ch.Isolation))
+				state := ch.Phase
+				if state == "" {
+					state = mobileDelegatedStateText(ch.State)
 				}
-				if ch.Phase != "" {
-					mobileMessage("当前状态：" + ch.Phase)
+				mobileMetadataField("状态", state, "")
+				mobileMetadataField("设备", deviceLabel, "")
+				mobileMetadataField("Agent", a.mobileDelegatedHarnessLabel(ch), "")
+				mobileMetadataField("权限上限", ch.Permission, "")
+				canManageTree := mobileWorktreeEligible(ch) && a.model.WorkerMinor >= protocol.OrchestrationMinor
+				if !canManageTree && ch.Branch != "" {
+					isolation := ch.Isolation
+					switch isolation {
+					case domain.IsolationShared:
+						isolation = "共享目录"
+					case domain.IsolationWorktree:
+						isolation = "独立工作树"
+					}
+					mobileMetadataField("隔离方式", isolation, "")
+					mobileMetadataField("分支", ch.Branch, "")
 				}
 				if ch.Remote && !connected {
 					mobileMessage("本客户端尚未连接并验证目标设备，仅展示只读摘要。请先连接目标设备以查看完整对话并执行审批、Steer 或提升独立会话。")
 					return
 				}
-				immediate := func(key, title string, symbol *ui.SVG, run func()) {
-					mobileRowContent(rowDivider(mobileButton(title, run).Key(key), mobilePalette.line), title, "", symbol, false, nil)
+				if canManageTree {
+					a.delegatedWorktreeActions(w, ch, &req, &result)
 				}
-				mobileGroupHeading("操作")
+				mobileGroupHeading("会话操作")
 				if ch.ParentSessionID != "" {
-					immediate("back-parent", "返回父会话", backSymbol, func() {
+					delegatedActionRow(req.busy, "back-parent", "返回父会话", backSymbol, func() {
 						a.selectConversation(ch.ParentSessionID, transcriptJump{})
 						if a.detail != nil {
 							a.callUIKit("showPage", map[string]uintptr{"window": a.detail.NativeHandle()}, nil)
@@ -553,21 +577,21 @@ func (a *mobileApp) openDelegatedChildActions(parent *mygo.Window, ch domain.Del
 					})
 				}
 				if ch.CircuitBroken && (a.controller != nil || a.preview) {
-					immediate("reset-breaker", "重置熔断并重试", moreSymbol, func() {
+					delegatedActionRow(req.busy, "reset-breaker", "重置熔断并重试", moreSymbol, func() {
 						if a.controller != nil {
 							a.controller.Do(a.model.ResetDelegatedBreakerJob(a.model.ConnectionID(), ch.ParentSessionID, ch.SessionID, false, nil))
 						}
 					})
 				}
 				if ch.Active() && (a.controller != nil || a.preview) {
-					immediate("stop-child", "停止此子会话", closeSymbol, func() {
+					delegatedActionRow(req.busy, "stop-child", "停止此子会话", closeSymbol, func() {
 						if a.controller != nil {
 							a.controller.Do(a.model.StopDelegatedChildJob(a.model.ConnectionID(), ch.ParentSessionID, ch.SessionID, false, nil))
 						}
 					})
 				}
 				if !ch.Detached && (a.controller != nil || a.preview) {
-					immediate("detach-child", "提升为独立会话", branchSymbol, func() {
+					delegatedActionRow(req.busy, "detach-child", "提升为独立会话", branchSymbol, func() {
 						if a.controller != nil {
 							if job, err := a.model.DetachDelegatedSessionJob(ch, 0, nil); err == nil {
 								a.controller.Do(job)
@@ -579,4 +603,56 @@ func (a *mobileApp) openDelegatedChildActions(parent *mygo.Window, ch domain.Del
 		})
 	})
 	a.pushNative(parent, w)
+}
+
+func mobileWorktreeEligible(ch domain.DelegatedChild) bool {
+	return !ch.Remote && !ch.Detached && !ch.CancelRequested && ch.State == domain.DelegatedStateCompleted && ch.Isolation == domain.IsolationWorktree && ch.Branch != "" && ch.WorktreePath != "" && ch.ParentSessionID != "" && ch.SessionID != ""
+}
+
+func delegatedActionRow(disabled bool, key, title string, icon *ui.SVG, run func()) {
+	row := mobileButton(title, run).Key(key).Disabled(disabled)
+	mobileRowContent(rowDivider(row, mobilePalette.line), title, "", icon, false, nil)
+}
+
+func (a *mobileApp) delegatedWorktreeActions(w *mygo.Window, ch domain.DelegatedChild, req *mobileRequest, result *domain.OrchestrationWorktreeActionResult) {
+	branch := a.sessionByID(ch.ParentSessionID).GitBranch
+	mobileGroupHeading("独立工作树")
+	mobileMetadataField("子会话分支", ch.Branch, "")
+	mobileMetadataField("父会话分支", branch, "")
+	if !result.Cleaned {
+		mobileMetadataField("工作目录", ch.WorktreePath, "复制工作树路径")
+	}
+	if result.Message != "" {
+		mobileMessage(result.Message)
+	}
+	if result.Cleaned {
+		return
+	}
+	disabled := req.busy || a.controller == nil || !a.model.Connected
+	run := func(discard bool) {
+		title, detail, verb, method := "合并到父会话", ch.Branch+" → "+branch+"\n合并后保留子会话工作树。", "合并", "orchestration.worktree.merge"
+		input := domain.OrchestrationWorktreeActionInput{ParentSessionID: ch.ParentSessionID, ChildSessionID: ch.SessionID, TargetBranch: branch, Strategy: "merge"}
+		if discard {
+			title, detail, verb, method = "丢弃工作树？", ch.WorktreePath+"\n仅移除独立工作树，保留分支 "+ch.Branch+" 和会话历史。", "丢弃", "orchestration.worktree.discard"
+			input.Strategy, input.TargetBranch = "", ""
+		}
+		a.confirmDeviceAction(w, req, title, detail, verb, discard, func() {
+			for _, current := range a.model.DelegatedChildren(ch.ParentSessionID) {
+				if current.ID == ch.ID && current.SessionID == ch.SessionID && current.Revision == ch.Revision && mobileWorktreeEligible(current) {
+					a.pageJob(w, req, method, input, decodePage(func(out domain.OrchestrationWorktreeActionResult) error {
+						if out.ChildSessionID != ch.SessionID || out.Branch != ch.Branch || out.Cleaned != discard || !discard && (out.TargetBranch != branch || out.Commit == "") {
+							return fmt.Errorf("操作结果待核对，请检查仓库")
+						}
+						*result = out
+						return nil
+					}))
+					return
+				}
+			}
+			req.err = "子会话已变化，请重新核对"
+		})
+	}
+	delegatedActionRow(disabled || branch == "" || result.Commit != "", "merge-worktree", "合并到父会话", mergeSymbol, func() { run(false) })
+	delegatedActionRow(disabled, "discard-worktree", "丢弃工作树", trashSymbol, func() { run(true) })
+	req.status()
 }

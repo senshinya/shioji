@@ -23,9 +23,10 @@ import (
 )
 
 type mobileRequest struct {
-	busy bool
-	err  string
-	rev  *ui.Signal[uint64]
+	busy       bool
+	confirming bool
+	err        string
+	rev        *ui.Signal[uint64]
 }
 
 func (r *mobileRequest) signal() *ui.Signal[uint64] {
@@ -80,7 +81,7 @@ func (r *mobileRequest) status() {
 		r.signal().Get()
 		if r.err != "" {
 			label(friendlyMobileError(r.err), 13, mobilePalette.warning).Style(s.Padding(8, 0))
-		} else if r.busy {
+		} else if r.busy && !r.confirming {
 			mobileMessage("正在处理…")
 		}
 	})
