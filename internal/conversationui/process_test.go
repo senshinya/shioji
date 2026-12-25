@@ -1,6 +1,7 @@
 package conversationui
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -42,6 +43,32 @@ func TestProcessBoundaries(t *testing.T) {
 		if d.Items[1].ID != "c" || d.Items[5].ID != "cmd" {
 			t.Fatal("mutated canonical data")
 		}
+	}
+}
+
+func TestProcessKeepsHarnessSwitchBeforeInput(t *testing.T) {
+	d := domain.SessionDetail{
+		Turns: []domain.Turn{{ID: "new", Status: domain.ExecutionCompleted}},
+		Items: []domain.Item{
+			{ID: "previous", TurnID: "old", Kind: "assistant", Phase: "final_answer", Text: "已修复"},
+			{ID: "switch", TurnID: "new", Kind: "system", Presentation: "system_notice", SystemNotice: &domain.SystemNotice{Category: "harness_switch"}},
+			{ID: "input", TurnID: "new", Kind: "user", Status: "sent"},
+			{ID: "tool", TurnID: "new", Kind: "tool"},
+			{ID: "answer", TurnID: "new", Kind: "assistant", Phase: "final_answer", Text: "复审完成"},
+		},
+	}
+	for _, mode := range app.ProcessModes {
+		t.Run(string(mode), func(t *testing.T) {
+			var p ProcessState
+			opt := ProcessOptions{Mode: mode, Reduced: true}
+			want := []string{"previous", "switch", "input", "process:tool", "answer"}
+			if mode == app.ProcessFull {
+				want[3] = "tool"
+			}
+			if got := processIDs(p.Project(d, opt)); !slices.Equal(got, want) {
+				t.Fatalf("got %v, want %v", got, want)
+			}
+		})
 	}
 }
 

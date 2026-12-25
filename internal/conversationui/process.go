@@ -295,6 +295,10 @@ func (p *ProcessState) InProcess(item *domain.Item) bool {
 	if item.TurnID == "" && !processNotice(item) && !domain.ContextCompaction(*item) {
 		return false
 	}
+	// The switch precedes the new input but shares its turn ID.
+	if item.SystemNotice != nil && item.SystemNotice.Category == "harness_switch" {
+		return false
+	}
 	switch item.Kind {
 	case "user", "command", ProcessHeader:
 		return false
