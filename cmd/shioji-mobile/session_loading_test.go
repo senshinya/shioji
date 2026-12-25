@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"math"
 	"runtime"
 	"testing"
@@ -67,6 +68,7 @@ func TestMobileSessionLoadingSurvivesRefresh(t *testing.T) {
 				a.sessionLoadingTarget = s.ID
 				m.Connected = true
 			}
+			var previousTrace []byte
 			for frame := range 36 {
 				if frame%12 == 0 {
 					m.HistoryReads[s.ID].Pending = !m.HistoryReads[s.ID].Pending
@@ -93,8 +95,18 @@ func TestMobileSessionLoadingSurvivesRefresh(t *testing.T) {
 					}
 					return total
 				}
-				if contrast(int(caption.Y)-138, int(caption.Y)-3) < 1000 || contrast(int(caption.Y+caption.H)+8, int(caption.Y+caption.H)+97) < 1000 {
+				top, bottom := int(caption.Y)-138, int(caption.Y)-3
+				if contrast(top, bottom) < 1000 || contrast(int(caption.Y+caption.H)+8, int(caption.Y+caption.H)+97) < 1000 {
 					t.Fatalf("frame %d: curve or skeleton went blank at %v", frame, caption)
+				}
+				// Two 16ms tester steps span a full 60Hz paint interval even
+				// when the standalone host does not report a display rate.
+				if frame%2 == 0 {
+					trace := img.Pix[img.PixOffset(0, top):img.PixOffset(0, bottom)]
+					if bytes.Equal(trace, previousTrace) {
+						t.Fatalf("frame %d: curve stopped moving", frame)
+					}
+					previousTrace = trace
 				}
 			}
 			m.HistoryReads[s.ID] = &app.HistoryRead{Error: "offline"}

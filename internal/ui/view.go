@@ -2889,10 +2889,12 @@ func (v *View) conversation(t *n.Theme, switchPane func() bool) {
 			}
 		})
 		v.syncSessionLoading()
-		n.Watch(func() [3]uint64 {
+		// A path can fail or recover without changing the connection epoch
+		// or transcript. The header tracks those changes while the fades rest.
+		n.Watch(func() [4]uint64 {
 			sid := curSID()
-			return [3]uint64{v.transcriptRev(sid).Get(), sig.findRev.Get(), uint64(len(sid))}
-		}, func(_, _ [3]uint64) {
+			return [4]uint64{v.transcriptRev(sid).Get(), sig.findRev.Get(), sig.headerRev.Get(), uint64(len(sid))}
+		}, func(_, _ [4]uint64) {
 			v.syncSessionLoading()
 		})
 

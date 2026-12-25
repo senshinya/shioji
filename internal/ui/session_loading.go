@@ -31,18 +31,10 @@ type sessionLoading struct {
 	frame, skeleton, content   float32
 	history, progress, body    float32
 	readyFrame, readyProgress  float32
-	rev                        *n.Signal[uint64]
 	frameLoop                  *n.FrameLoop
 	delayCancel                func()
 	pendingScrollEnd           bool
 	measuring, measured        bool
-}
-
-func (s *sessionLoading) ensureRev() *n.Signal[uint64] {
-	if s.rev == nil {
-		s.rev = n.NewSignal(uint64(0))
-	}
-	return s.rev
 }
 
 func (s *sessionLoading) stopTimers() {
@@ -85,6 +77,7 @@ func (v *View) syncSessionLoading() {
 	}
 	d := m.Details[m.SessionID]
 	thread := d.Session.ThreadID
+	started := c.Now()
 	if s := v.sessionLoad; s != nil {
 		switch {
 		case s.session != m.SessionID || s.connection != m.ConnectionID():
@@ -102,6 +95,11 @@ func (v *View) syncSessionLoading() {
 				// An already visible reader keeps its transcript across brief reconnects.
 				s.epoch = m.ConnectionEpoch
 			} else {
+				// Connecting and reading are one visible wait. Carry only its
+				// clock across epochs, never the previous read or measurements.
+				if !s.finished && s.ready.IsZero() && s.error == "" {
+					started = s.started
+				}
 				v.clearSessionLoading()
 			}
 		}
@@ -138,7 +136,7 @@ func (v *View) syncSessionLoading() {
 	preview := read != nil && read.Pending && read.Preview
 	if v.sessionLoad == nil {
 		if ready && !preview {
-			v.sessionLoad = &sessionLoading{session: m.SessionID, connection: m.ConnectionID(), epoch: m.ConnectionEpoch, thread: thread, rev: n.NewSignal(uint64(0))}
+			v.sessionLoad = &sessionLoading{session: m.SessionID, connection: m.ConnectionID(), epoch: m.ConnectionEpoch, thread: thread}
 			v.sessionLoad.finish()
 			return // Cached history, including an authoritative empty history.
 		}
@@ -149,32 +147,22 @@ func (v *View) syncSessionLoading() {
 		if !known {
 			return
 		}
-		v.sessionLoad = &sessionLoading{session: m.SessionID, connection: m.ConnectionID(), epoch: m.ConnectionEpoch, thread: thread, started: c.Now(), rev: n.NewSignal(uint64(0))}
+		v.sessionLoad = &sessionLoading{session: m.SessionID, connection: m.ConnectionID(), epoch: m.ConnectionEpoch, thread: thread, started: started}
 	}
 	s := v.sessionLoad
-	rev := s.ensureRev()
 	if thread != "" {
 		s.thread = thread
 	}
 	if s.finished {
 		return // Paging and history replacement in this visit stay silent.
 	}
+	// The transcript owns one loop for opacity changes. Stop that same
+	// loop between fades so only the animated drawings request frames.
 	ensureFrameLoop := func() {
-		if v.sessionLoadLoop != nil {
-			v.sessionLoadLoop.Start()
-			return
-		}
+		s.frameLoop = v.sessionLoadLoop
 		if s.frameLoop != nil {
-			return
+			s.frameLoop.Start()
 		}
-		s.frameLoop = n.OnFrame(func(_ n.Frame) bool {
-			if v.sessionLoad != s || s.finished {
-				s.frameLoop = nil
-				return false
-			}
-			v.syncSessionLoading()
-			return v.sessionLoad == s && !s.finished && s.frameLoop != nil
-		})
 	}
 	if ready && preview && s.ready.IsZero() {
 		// Let the native list measure the tail behind the skeleton. A tail
@@ -220,7 +208,6 @@ func (v *View) syncSessionLoading() {
 		}
 		if s.frame == 0 && s.progress == 0 || c.Preferences().ReduceMotion {
 			s.finish()
-			rev.Update(func(x uint64) uint64 { return x + 1 })
 			v.bumpSessionLoad()
 			v.bump(v.transcriptRev(m.SessionID), v.signals().composerRev)
 			return
@@ -246,7 +233,6 @@ func (v *View) syncSessionLoading() {
 			} else {
 				ensureFrameLoop()
 			}
-			rev.Update(func(x uint64) uint64 { return x + 1 })
 			v.bumpSessionLoad()
 			return
 		}
@@ -258,7 +244,6 @@ func (v *View) syncSessionLoading() {
 		} else {
 			ensureFrameLoop()
 		}
-		rev.Update(func(x uint64) uint64 { return x + 1 })
 		v.bumpSessionLoad()
 		return
 	}
@@ -298,7 +283,6 @@ func (v *View) syncSessionLoading() {
 				})
 			}
 		}
-		rev.Update(func(x uint64) uint64 { return x + 1 })
 		v.bumpSessionLoad()
 		return
 	}
@@ -312,7 +296,6 @@ func (v *View) syncSessionLoading() {
 		s.frameLoop.Stop()
 		s.frameLoop = nil
 	}
-	rev.Update(func(x uint64) uint64 { return x + 1 })
 	v.bumpSessionLoad()
 }
 
@@ -523,13 +506,19 @@ func (v *View) sessionLoadingOverlay(t *n.Theme) {
 							if cur == nil {
 								return
 							}
-							v.sessionLoadingCurve(t, cur)
-							caption := "正在读取会话"
-							if !v.Model.Connected || v.currentConnectionPhase() == app.ConnectionSwitching {
-								caption = "等待设备连接后读取会话"
+							visibleAt := cur.started.Add(sessionLoadingDelay)
+							v.sessionLoadingCurve(t, visibleAt)
+							label := n.Text(func() string {
+								_ = rev.Get()
+								if !v.Model.Connected || v.currentConnectionPhase() == app.ConnectionSwitching {
+									return "等待设备连接后读取会话"
+								}
+								return "正在读取会话"
+							}).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
+							if !n.Untrack(n.Current().Preferences).ReduceMotion {
+								label.ContentTransition(n.ContentTransition{Animation: motionAnimation(sessionLoadingFade)})
 							}
-							label := n.Text(caption).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
-							shimmer(label, t.TextMuted, t.Text, cur.started.Add(sessionLoadingDelay))
+							shimmer(label, t.TextMuted, t.Text, visibleAt)
 						})
 					})
 					n.Column().Style(
@@ -569,18 +558,11 @@ func (v *View) retrySessionLoading() {
 	}
 }
 
-func (v *View) sessionLoadingCurve(t *n.Theme, s *sessionLoading) {
-	c := n.Current()
-	reduced := n.Untrack(c.Preferences).ReduceMotion
+func (v *View) sessionLoadingCurve(t *n.Theme, visibleAt time.Time) {
 	n.Column().Key("opening-rose").Style(style.Width(loadingCurveSize), style.Height(loadingCurveSize)).Role(n.RoleNone).Label("会话加载曲线").Draw(func(p *n.Painter, box n.Rect) {
-		now := p.Now()
-		if !s.ready.IsZero() {
-			// Freeze the exit pose while the curve fades.
-			now = s.ready
-		}
-		conversationui.PaintSessionLoadingCurve(p, box, t.Text, now.Sub(s.started.Add(sessionLoadingDelay)), reduced)
-		if !reduced && s.ready.IsZero() {
-			p.AnimationFrameRate(60)
+		conversationui.PaintSessionLoadingCurve(p, box, t.Text, p.Now().Sub(visibleAt), p.ReduceMotion())
+		if !p.ReduceMotion() {
+			p.AnimationFrame()
 		}
 	})
 }

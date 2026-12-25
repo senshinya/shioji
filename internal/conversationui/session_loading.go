@@ -11,8 +11,8 @@ import (
 const loadingCurveCycle = 6400 * time.Millisecond
 
 // Rose Curve and Lissajous Drift from Paidax01's Math Curve Loaders:
-// https://paidax01.github.io/math-curve-loaders/ . Preserve each shape's
-// relative pulse and rotation rates at the shared 6.4 second trace speed.
+// https://paidax01.github.io/math-curve-loaders/ . Both trails take 6.4
+// seconds per lap. Only the conversation rose pulses and rotates.
 type loadingCurve struct {
 	point                func(progress, detail float64) (float32, float32)
 	particles            int
@@ -42,17 +42,20 @@ func PaintSessionLoadingCurve(p *n.Painter, box n.Rect, ink s.Color, elapsed tim
 // PaintArtideckLoadingCurve follows a stationary 3:4 Lissajous figure.
 func PaintArtideckLoadingCurve(p *n.Painter, box n.Rect, ink s.Color, elapsed time.Duration, reduced bool) {
 	paintLoadingCurve(p, box, ink, elapsed, reduced, loadingCurve{
-		point: lissajousPoint, particles: 68, trail: .34, stroke: 4.7, pulses: 6 / 5.4,
+		point: lissajousPoint, particles: 68, trail: .34, stroke: 4.7,
 	})
 }
 
 func paintLoadingCurve(p *n.Painter, box n.Rect, ink s.Color, elapsed time.Duration, reduced bool, curve loadingCurve) {
 	cycles := max(0, elapsed.Seconds()) / loadingCurveCycle.Seconds()
 	progress := math.Mod(cycles, 1)
-	detail := .52 + (math.Sin(cycles*curve.pulses*math.Pi*2+.55)+1)/2*.48
-	rotation := float32(-math.Mod(cycles*curve.turns, 1) * 360)
-	if reduced {
-		detail, rotation = .76, 0
+	detail := .76
+	if !reduced && curve.pulses != 0 {
+		detail += .24 * math.Sin(cycles*curve.pulses*math.Pi*2+.55)
+	}
+	var rotation float32
+	if !reduced && curve.turns != 0 {
+		rotation = float32(-math.Mod(cycles*curve.turns, 1) * 360)
 	}
 	scale := box.W / 100
 	p.Transform(n.Rotation(rotation).Around(box.X+box.W/2, box.Y+box.H/2), func() {
