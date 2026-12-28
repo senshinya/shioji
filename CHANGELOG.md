@@ -5,6 +5,29 @@
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-28
+
+[源码](https://github.com/senshinya/shioji/tree/v0.38.0) · [与上一正式版 v0.37.1 比较](https://github.com/senshinya/shioji/compare/v0.37.1...v0.38.0)
+
+### Added
+
+- iPhone 和 iPad 支持设备端听写。输入框为空时，轻点麦克风开始听写，或按住说话、松手完成、上滑取消。识别结果填入草稿，编辑确认后再发送。听写需要麦克风和语音识别权限，且当前语言须支持设备端识别。
+- iPhone、iPad 和 Android 将会话建议直接显示在空输入框内。按空格键或轻点「空格」即可填入，使用输入法组字时会暂时隐藏建议。
+
+### Changed
+
+- 加快 Git 分支搜索和切换确认。Mac 输入框刷新引用或分支候选时保留已有结果，减少闪烁和跳动。
+- 缩小 Mac 和 iPhone 会话列表首组上方的留白。
+
+### Fixed
+
+- 修复移动端会话分组标题吸顶时文字缺失的问题。
+- 修复专注模式折叠进度时指示器下方露出正文，以及确认异步回答后问题卡片短暂重新展开的问题。
+
+### 安装与更新
+
+Mac 可在应用内检查更新，或下载 Apple Silicon DMG。执行服务沿用协议 2.86 与数据库 schema 19，兼容上一版。要获得远程分支查询的性能改进，请更新对应设备的执行服务。另提供可选 Chromium 组件、Android 11 及以上版本的 arm64-v8a APK 和 Linux x86_64、ARM64 执行服务。iPhone 和 iPad 通过 TestFlight 内部构建 130 分发。
+
 ## [0.37.1] - 2026-12-25
 
 [源码](https://github.com/senshinya/shioji/tree/v0.37.1) · [与上一正式版 v0.37.0 比较](https://github.com/senshinya/shioji/compare/v0.37.0...v0.37.1)
