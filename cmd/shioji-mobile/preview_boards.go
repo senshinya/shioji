@@ -326,6 +326,17 @@ func (a *mobileApp) openPreviewBoard(board string) {
 		a.collectOperationFeedback()
 		a.operationHistory.Collect(remoteDevice, []app.Feedback{{ID: "recent-operation", WorkspaceID: workspace.ID,
 			SessionID: "artboard-1", Kind: app.FeedbackSuccess, Title: "备用 Mac 已核对"}}, nil)
+	case "prompt-suggestion":
+		a.seedArtboardConversation(false)
+		detail := a.model.Details[review.ID]
+		detail.Session.Status = domain.ExecutionCompleted
+		detail.Turns = detail.Turns[:1]
+		detail.Items = detail.Items[:len(detail.Items)-1]
+		detail.Plan, detail.Works, detail.Queue.Items = nil, nil, nil
+		a.model.Snapshot.Sessions[0] = detail.Session
+		a.model.Details[review.ID] = detail
+		a.model.PromptSuggestions = map[string]string{review.ID: "补上连接超时测试"}
+		a.openSession(review.ID)
 	case "chat", "queue-manager", "pad-chat", "pad-portrait", "work-rosters":
 		a.seedArtboardConversation(board == "queue-manager")
 		if board == "work-rosters" {

@@ -106,7 +106,7 @@ func (ed *editor) draw(id uint64, p *ui.Painter, r ui.Rect) {
 	ed.paintMarker(p, pv, x, y)
 	if i == 0 && ed.text.Len() == 0 && ed.compose == "" {
 		if ph := ed.placeholder(); ph != "" {
-			pl := ed.ts.Layout(text.Params{Text: ph, Style: lk.paraStyle(st), Width: max(r.W-pv.left-pv.right, 1)})
+			pl := ed.ts.Layout(text.Params{Text: ph, Style: lk.paraStyle(st), Width: max(r.W-pv.left-pv.right, 1), MaxLines: ed.opts.PlaceholderMaxLines})
 			p.Text(pl, x, y, lk.Muted)
 		}
 	}

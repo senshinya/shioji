@@ -210,6 +210,11 @@ not expose the following appearance settings required by the frozen design:
 - `ui/richtext/input.go`: editable fields consume plain/Shift Space keydown
   before ancestor page scrolling; the separate text event inserts the space
   exactly once. Covered by Shioji's history editor regression test.
+- Mobile composers use `ui/richtext.EditorOptions.OnType` for direct text
+  commits from software and hardware keyboards. Marked text and explicit
+  replacements bypass it. `OnCompositionChange` hides the completion hint
+  during preedit and `PlaceholderMaxLines` bounds the preview. Covered by
+  Shioji's `TestMobilePromptSuggestion` tests.
 - `ui/richtext.Document.RepaintPlaceholder` invalidates the cached paragraph
   that paints an empty editor. Delayed prompt suggestions update without focus
   or a caret blink. Covered by Shioji's `TestLivePromptSuggestionKeyboard`.

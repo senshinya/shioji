@@ -108,6 +108,23 @@ final class ShiojiMobileUITests: XCTestCase {
         ])
     }
 
+    func testSpaceAcceptsInlinePromptSuggestion() {
+        let app = launch("--preview-board-prompt-suggestion")
+        let editor = app.textFields["消息"].firstMatch
+        let suggestion = app.buttons["填入建议：补上连接超时测试"].firstMatch
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 8), app.debugDescription)
+        capture("Inline prompt suggestion", app: app)
+        editor.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        capture("Inline suggestion with keyboard", app: app)
+        app.typeText(" ")
+        XCTAssertTrue(suggestion.waitForNonExistence(timeout: 4))
+        XCTAssertEqual(editor.value as? String, "补上连接超时测试")
+        capture("Accepted suggestion in draft", app: app)
+        app.typeText(" 1")
+        XCTAssertEqual(editor.value as? String, "补上连接超时测试 1")
+    }
+
     func testForkOpensConversationWithoutAnIntermediatePage() {
         let tablet = UIDevice.current.userInterfaceIdiom == .pad
         if tablet {

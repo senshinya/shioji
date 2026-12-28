@@ -24,11 +24,15 @@ var (
 
 // setCompose sets what is composed, and where its caret is in it.
 func (ed *editor) setCompose(s string, caret int) {
+	wasComposing := ed.compose != ""
 	ed.compose, ed.composeCaret = s, caret
 	ed.composeShown = s
 	if strings.Contains(s, "\n") {
 		// The caret's line shows it whole.
 		ed.composeShown = strings.ReplaceAll(s, "\n", " ")
+	}
+	if composing := s != ""; composing != wasComposing && ed.opts.OnCompositionChange != nil {
+		ed.opts.OnCompositionChange(composing)
 	}
 }
 
@@ -165,6 +169,8 @@ func (ed *editor) ReplaceText(r *ui.TextInputRange, s string) {
 		ed.imeReplace(ed.caret, ed.caret, s)
 	case r == nil && s == "\n":
 		ed.enter()
+	case r == nil && ed.opts.OnType != nil && ed.opts.OnType(s):
+		ed.sync()
 	case r == nil:
 		ed.insert(s)
 		ed.typed(s)

@@ -19,6 +19,9 @@ type EditorOptions struct {
 	Placeholder string
 	// PlaceholderFunc, when non-nil, overrides Placeholder dynamically.
 	PlaceholderFunc func() string
+	// PlaceholderMaxLines truncates a long placeholder with an ellipsis.
+	// Zero leaves it unbounded.
+	PlaceholderMaxLines int
 	// Font is the family of the text, FontSize its size and LineHeight
 	// the height of its lines in ems: what they leave zero takes the
 	// window theme's font and size.
@@ -46,6 +49,11 @@ type EditorOptions struct {
 	// OnChange runs after each edit the user makes in the editor, not
 	// those the app makes through the document: the time to save it.
 	OnChange func()
+	// OnType may consume direct text input before insertion. Composition
+	// commits, explicit range replacements and paste commands bypass it.
+	OnType func(string) bool
+	// OnCompositionChange reports when marked text appears or disappears.
+	OnCompositionChange func(bool)
 	// OnPaste lets applications consume file/image or custom clipboard data
 	// before default paste handling runs.
 	OnPaste func(string) bool

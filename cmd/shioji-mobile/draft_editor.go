@@ -222,6 +222,88 @@ func (b *mobileDraftEditor) current(a *mobileApp, parent *mygo.Window) bool {
 	return current == b.target
 }
 
+func (b *mobileDraftEditor) promptSuggestion(a *mobileApp) string {
+	m, sid, key := b.model, b.target.session, b.target.key
+	text := m.PromptSuggestions[sid]
+	if text == "" || m != a.model || m.Preferences.DisablePromptSuggestions || b.Doc.Text().Len() != 0 ||
+		m.Drafts[key] != "" || len(m.Attachments[key]) != 0 || len(m.DraftSkills[key]) != 0 ||
+		m.ActiveQueueEdit(sid).ID != "" || m.HistoryEdits[sid].ItemID != "" || a.activeHistoryVisual(sid) != nil ||
+		m.HasPendingInputForSession(sid) || a.sessionByID(sid).Status.Active() {
+		return ""
+	}
+	return text
+}
+
+func (b *mobileDraftEditor) messageEditor(a *mobileApp, parent *mygo.Window, opts richtext.EditorOptions) ui.Element {
+	if opts.ReadOnly || b.target.session == "" || b.target.history || b.target.queueEdit != "" {
+		return richtext.EditorBase(b.Doc, opts)
+	}
+	sig := a.signals()
+	composing := ui.NewSignal(false).OwnedWrite()
+	opts.OnCompositionChange = composing.Set
+	suggestion := ui.NewMemo(func() string {
+		sig.composerRev.Get()
+		sig.detailRev.Get()
+		sig.queueRev.Get()
+		a.transcriptRev(b.target.session).Get()
+		if composing.Get() {
+			return ""
+		}
+		return b.promptSuggestion(a)
+	})
+	placeholder, onChange := opts.Placeholder, opts.OnChange
+	opts.PlaceholderMaxLines = 1
+	opts.PlaceholderFunc = func() string {
+		if text := suggestion.Peek(); text != "" {
+			return text
+		}
+		return placeholder
+	}
+	accept := func(text string) bool {
+		if text == "" || !b.current(a, parent) || b.pending() || b.promptSuggestion(a) != text {
+			return false
+		}
+		b.Doc.InsertText(text)
+		delete(b.model.PromptSuggestions, b.target.session)
+		onChange()
+		return true
+	}
+	// Both mobile hosts commit hardware space after keydown, just like
+	// software keyboards. Consume only that commit, never the key twice.
+	opts.OnType = func(text string) bool {
+		return text == " " && ui.Current().Modifiers() == 0 && accept(suggestion.Peek())
+	}
+	e := richtext.EditorBase(b.Doc, opts)
+	ui.Watch(suggestion.Get, func(_, _ string) { b.Doc.RepaintPlaceholder() })
+	hintWidth := max(mobileTapSize(), 2*ui.Untrack(mobileScaledSize(captionTextSize))+16)
+	e.Style(style.PaddingEnd(func() float32 {
+		if suggestion.Get() != "" {
+			return hintWidth + 4
+		}
+		return 0
+	}))
+	ui.DynamicOn(suggestion.Get, func(text string) {
+		if text == "" {
+			return
+		}
+		mobileButton("填入建议："+text, func() {
+			if accept(text) {
+				e.Focus(ui.FocusOptions{PreventScroll: true})
+			}
+		}).Key("accept-prompt-suggestion").KeepFocus().Style(
+			style.Position(style.Absolute), style.Right(4),
+			style.Top(mobileclient.ComposerEditorPadding+(composerLineHeight()-mobileTapSize())/2),
+			style.Width(hintWidth), style.Align(style.Center), style.Justify(style.Center),
+		).Children(func() {
+			oneLine("空格", captionTextSize, mobilePalette.secondary).Style(
+				style.Padding(1, 6), style.Background(mobilePalette.inset),
+				style.BorderWidth(1), style.BorderColor(mobilePalette.line), style.Radius(4),
+			).PassThrough(true)
+		})
+	})
+	return e
+}
+
 func (b *mobileDraftEditor) field(a *mobileApp, parent *mygo.Window, title, placeholder string, disabled bool, maxLines int, send func(steer bool)) ui.Element {
 	c := ui.TryCurrent()
 	b.openFile = func(ref mobileclient.DraftReference) {
@@ -260,7 +342,7 @@ func (b *mobileDraftEditor) field(a *mobileApp, parent *mygo.Window, title, plac
 	})
 	size := bodyTextSize * scale
 	lineH := ui.Untrack(composerLineHeight)
-	e := richtext.EditorBase(b.Doc, richtext.EditorOptions{
+	opts := richtext.EditorOptions{
 		PlainText:           true,
 		NoMarkdown:          true,
 		ReadOnly:            disabled,
@@ -341,7 +423,8 @@ func (b *mobileDraftEditor) field(a *mobileApp, parent *mygo.Window, title, plac
 			}
 			return true
 		},
-	}).Key("native-draft").Style(style.Width(style.Fill))
+	}
+	e := b.messageEditor(a, parent, opts).Key("native-draft").Style(style.Width(style.Fill))
 	if maxLines == 0 {
 		e.Style(style.Height(style.Fill))
 	}

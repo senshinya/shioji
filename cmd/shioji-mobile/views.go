@@ -7,9 +7,7 @@ import (
 	"hash/fnv"
 	"runtime"
 	"slices"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -51,7 +49,6 @@ type mobileTranscriptRuntime struct {
 	compNoticeSnap     mobileCompNoticeSnap
 	stopSnap           mobileStopSnap
 	attachErrSnap      string
-	suggestionSnap     string
 	historyFrameStop   func()
 	historyAfterCancel func()
 	sendAfterCancel    func()
@@ -3831,55 +3828,6 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 			}).Key("usage-limit:" + key)
 			if !waitingForSession {
 				a.contextUsageStrip(parent, currentSession, editor)
-				suggestVisible := func() bool {
-					sig.detailRev.Get()
-					sig.composerRev.Get()
-					a.transcriptRev(sid).Get()
-					m := a.model
-					curSession := currentSession()
-					var suggestion string
-					if !m.Preferences.DisablePromptSuggestions && !curSession.Status.Active() && !m.HasPendingInputForSession(sid) &&
-						!active.Get().Doc.Composing() && active.Get().VisibleText(m, key) == "" && len(m.Attachments[key]) == 0 && len(m.DraftSkills[key]) == 0 &&
-						m.HistoryEdits[sid].ItemID == "" && a.activeHistoryVisual(sid) == nil {
-						suggestion = strings.TrimSpace(m.PromptSuggestions[sid])
-					}
-					if suggestion != "" {
-						rt.suggestionSnap = suggestion
-						return true
-					}
-					return false
-				}
-				suggestFrame := ui.Column().Key("prompt-suggestion-presence:"+sid).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
-				mobileDockPanelPresence(suggestFrame, suggestVisible, mobileReplyFade, func() {
-					ui.Dynamic(func() {
-						sig.detailRev.Get()
-						sig.composerRev.Get()
-						_ = suggestVisible()
-						editor := active.Get()
-						text := rt.suggestionSnap
-						if text == "" {
-							return
-						}
-						mobileButton("填入建议："+text, func() {
-							if !editor.current(a, parent) || !suggestVisible() || a.model.PromptSuggestions[sid] != text || editor.Doc.Text().Len() != 0 {
-								return
-							}
-							delete(a.model.PromptSuggestions, sid)
-							editor.Doc.Edit(func(edit *richtext.Edit) {
-								edit.ReplaceString(0, 0, text, richtext.Attributes{})
-								caret := utf8.RuneCountInString(text)
-								edit.Select(caret, caret)
-							})
-							if editor.Publish(a.model, key) {
-								a.save()
-								a.refresh()
-							}
-						}).Key("prompt-suggestion-btn").Style(style.Width(style.Fill), style.MinHeight(36), style.Padding(6, 10), style.Radius(panelRadius), style.Background(p.panel), style.BorderWidth(1), style.BorderColor(p.line), style.Align(style.Center), style.Justify(style.Start), style.Gap(6)).KeepFocus().Children(func() {
-							oneLine("建议", mobileToolTextSize, p.secondary).Key("prompt-suggestion-tag").Style(style.FontWeight(500), style.NoShrink(true))
-							oneLine(text, captionTextSize, p.ink).Key("prompt-suggestion-text").Style(style.Grow(1), style.MinWidth(0))
-						})
-					})
-				})
 			}
 		}
 		if !home {

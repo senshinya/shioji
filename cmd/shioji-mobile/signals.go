@@ -1357,6 +1357,9 @@ func hashMobileComposerDevice(h hash.Hash64, dev *mobileApp) {
 	mWriteInt(h, len(m.DraftSkills[key]))
 	mWriteBool(h, m.Preferences.DisablePromptSuggestions)
 	mWriteStr(h, m.PromptSuggestions[m.SessionID])
+	if dev.parallel != "" {
+		mWriteStr(h, m.PromptSuggestions[dev.parallel])
+	}
 	cfg := m.Config()
 	mWriteStr(h, cfg.Model)
 	mWriteStr(h, cfg.Effort)
@@ -1408,6 +1411,9 @@ func (a *mobileApp) hashMobileComposer(focus *mobileApp) uint64 {
 	mWriteBool(h, a.prominentCompose)
 	mWriteInt(h, len(a.quoteTrayExpanded))
 	hashMobileComposerDevice(h, focus)
+	if pane := a.parallelDevice; pane != nil && pane != focus {
+		hashMobileComposerDevice(h, pane)
+	}
 	if a.draftOwner != nil && a.draftOwner != focus {
 		hashMobileComposerDevice(h, a.draftOwner)
 	}
