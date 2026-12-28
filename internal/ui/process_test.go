@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	"image"
 	"math"
 	"strings"
 	"testing"
@@ -1125,6 +1126,47 @@ func TestFocusDisclosureClippedToolKeepsMoving(t *testing.T) {
 				t.Fatalf("%s frame %d: dot %.1f -> %.1f", label, i, prev, y)
 			}
 			prev, prevGreen = y, dots[0].peakGreen
+		}
+	}
+}
+
+func TestFocusCollapseKeepsProcessContentAboveIndicator(t *testing.T) {
+	// The longer process starts closing from the list end, then stops
+	// scrolling once its remaining rows fit in the viewport.
+	for _, count := range []int{12, 36} {
+		for _, scale := range []float32{1, 2} {
+			t.Run(fmt.Sprintf("items=%d/scale=%g", count, scale), func(t *testing.T) {
+				_, ui := processFixture(app.ProcessFocus, count)
+				defer ui.Close()
+				ui.SetScale(scale)
+				ui.SetDark(scale == 2)
+				ui.Advance(time.Second)
+				collapsed := ui.Image()
+				header, ok := ui.Find("展开过程")
+				if !ok {
+					t.Fatal("missing process header")
+				}
+				if err := ui.Click("展开过程"); err != nil {
+					t.Fatal(err)
+				}
+				ui.Advance(time.Second)
+				if err := ui.Click("收起过程"); err != nil {
+					t.Fatal(err)
+				}
+				for frame := range 12 {
+					ui.Frame()
+					clock, ok := ui.Find("运行时长")
+					if !ok {
+						t.Fatalf("frame %d: missing live clock", frame)
+					}
+					left := int(header.X * scale)
+					bottom := int(math.Ceil(float64((clock.Y + clock.H) * scale)))
+					below := image.Rect(left, bottom, left+int(300*scale), bottom+int(clock.H*scale))
+					if !samePixelsIn(collapsed, ui.Image(), below) {
+						t.Fatalf("frame %d: process ink below live indicator in %v", frame, below)
+					}
+				}
+			})
 		}
 	}
 }

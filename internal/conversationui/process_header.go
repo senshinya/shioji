@@ -175,8 +175,11 @@ func (p *ProcessState) disclosureStatus(style ProcessLineStyle, live func(), che
 			if top < r.H {
 				width := max(r.W, head.W-2*(box.X-head.X))
 				bottom := r.H + ActivityGap/2
-				if !m.fromEnd && f.edge.Valid() {
-					bottom = max(bottom, f.edge.LayoutBounds().Y-box.Y)
+				if f.edge.Valid() {
+					// Even a trailing reveal can outlast bottom scrolling as the
+					// body shrinks. Cover its actual edge, including one device
+					// pixel for the independently snapped fill and list clip.
+					bottom = max(bottom, f.edge.LayoutBounds().Y-box.Y+1/painter.Scale())
 				}
 				painter.Fill(n.Rect{X: r.X, Y: r.Y + top, W: width, H: bottom - top}, style.Canvas, 0)
 			}
