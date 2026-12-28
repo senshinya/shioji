@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -189,7 +190,13 @@ func (a *mobileApp) sessionList() {
 		global := a.filter == (mobileclient.WorkspaceLocation{})
 		a.sessionListToolbar(devices, global)
 	})
-	ui.Column().Key("session-list-body").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+	// Keep the toolbar gap outside the viewport. Virtual headers pin to the
+	// content inset, while ordinary sticky headers pin to the viewport edge.
+	topInset := float32(pageTopInset)
+	if runtime.GOOS == "ios" && !isTablet() {
+		topInset = 2
+	}
+	ui.Column().Key("session-list-body").Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.PaddingTop(topInset)).Children(func() {
 		state := ui.NewScrollState()
 		// Unmeasured virtual rows have estimated heights. Change containers
 		// only at the top so a refresh cannot move the reader's anchor.
@@ -206,16 +213,15 @@ func (a *mobileApp) sessionList() {
 			scroll := a.sessionScroll(layout, large, func() []mobileSessionGroup { return snapshot.Get().groups })
 			scroll.Key("session-list-scroll").TrackScroll(state).Style(style.Width(style.Fill), style.Height(style.Fill), style.Dynamic(func() style.Attr {
 				sig.padLayoutRev.Get()
-				top := float32(6)
 				bottom := float32(28)
 				if a.landscapePad() {
-					return style.Padding(top, 12, padDockClearance/c.Zoom())
+					return style.Padding(0, 12, padDockClearance/c.Zoom())
 				} else if a.wide {
 					bottom = 12
 				} else if !a.prominentCompose {
 					bottom = max(bottom, mobileTapSize()+20)
 				}
-				return style.Padding(top, 16, bottom)
+				return style.Padding(0, 16, bottom)
 			}))
 			mobilePullToRefresh(scroll, func() bool { return false }, func() {
 				a.refreshSessionCatalogs()
@@ -888,9 +894,9 @@ func (a *mobileApp) sessionHeader(store *ui.Store[sessionListItem]) *sessionMenu
 		return ""
 	}
 	var entry sessionMenuRow
-	ui.Box().Key(group.key).Style(style.Width(style.Fill), style.Position(style.Sticky), style.Top(0), style.Margin(2, 0), style.Background(bg), sessionListItemStyle).Children(func() {
+	ui.Box().Key(group.key).Style(style.Width(style.Fill), style.Position(style.Sticky), style.Top(0), style.Background(bg), sessionListItemStyle).Children(func() {
 		header := ui.CollapsibleBase(expanded).Trigger.Style(
-			style.Width(style.Fill), style.MinHeight(mobileTapSize()), style.Padding(2, 0), style.Gap(8), style.Align(style.Center), style.Background(bg),
+			style.Width(style.Fill), style.MinHeight(mobileTapSize()+4), style.Padding(4, 0), style.Gap(8), style.Align(style.Center), style.Background(bg),
 		).Role(ui.RoleButton).Label(group.title).Value(value).Children(func() {
 			oneLine(group.title, 13, p.secondary).Style(style.FontWeight(640), style.Grow(1), style.MinWidth(0)).PassThrough(true)
 			ui.Show(func() bool { return !expanded.Get() && store.Get().pending > 0 }, func() {

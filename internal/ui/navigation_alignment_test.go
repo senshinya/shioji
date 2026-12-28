@@ -81,6 +81,28 @@ func TestSidebarNavigationColumnsShareVisibleAxes(t *testing.T) {
 	}
 }
 
+func TestSidebarFirstGroupSpacing(t *testing.T) {
+	for _, pinned := range []bool{false, true} {
+		m := navigationFixture()
+		label, gap := "筛选范围：全部设备", float32(4)
+		if pinned {
+			label, gap = "置顶", 8
+			m.Navigation.Pinned = []app.SessionLocation{{DeviceID: "A", WorkspaceID: "w", SessionID: "s"}}
+		}
+		v := New(m, nil, "")
+		ui := n.NewTester(macViewWithTrafficLights(v), 1280, 800)
+		ui.SetScale(2)
+		ui.Advance(time.Second)
+		saveNativeSkillImage(t, ui, fmt.Sprintf("sidebar-first-pinned-%t.png", pinned))
+		button, foundButton := ui.Find("新建会话")
+		first, foundFirst := ui.Find(label)
+		if !foundButton || !foundFirst || first.Y != button.Y+button.H+gap {
+			t.Errorf("%s should start %g DIP below the toolbar, got button=%v first=%v", label, gap, button, first)
+		}
+		ui.Close()
+	}
+}
+
 func TestSessionNavigationInkAlignment(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dark=%t", dark), func(t *testing.T) {

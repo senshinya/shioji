@@ -830,7 +830,7 @@ func (v *View) sidebar(t *n.Theme, widthFn func() float32, dragWidthSig *n.Signa
 		cardSize := card.Size()
 		card.Children(func() {
 			n.Column().Key("nav-top").
-				Style(style.Width(style.Fill), style.Padding(mainWindowTopInset, sidebarListTrailingInset, 4, sidebarLeadingInset), style.Gap(4)).
+				Style(style.Width(style.Fill), style.Padding(mainWindowTopInset, sidebarListTrailingInset, 0, sidebarLeadingInset)).
 				DragWindow().
 				Children(func() {
 					n.Row().Style(style.Width(style.Fill), style.Height(sidebarTitlebarHeight), style.Align(style.Center)).DragWindow().Children(func() {

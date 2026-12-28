@@ -754,6 +754,42 @@ func TestSessionListScrollDuringRefresh(t *testing.T) {
 	}
 }
 
+func TestSessionListStickyHeaderCoversScrollingText(t *testing.T) {
+	for _, count := range []int{100, 2000} {
+		root, dev := newSessionListTestApp(t, count)
+		for i := range dev.model.Snapshot.Sessions {
+			dev.model.Snapshot.Sessions[i].Status = domain.ExecutionRunning
+		}
+		tt := ui.NewTester(root.homeView, 390, 500)
+		t.Cleanup(tt.Close)
+		tt.Advance(time.Second)
+		search, ok := tt.Find("搜索会话")
+		row, found := tt.Find("会话 4")
+		if !ok || !found {
+			t.Fatal("missing toolbar or session row")
+		}
+		// Move the title across the seam between the toolbar and pinned header.
+		top := search.Y + search.H
+		wantGap := float32(2)
+		if isTablet() {
+			wantGap = 6
+		}
+		if header, ok := tt.Find("进行中"); !ok || header.Y != top+wantGap {
+			t.Fatalf("%d sessions: header=%v, toolbar bottom=%g, want gap=%g", count, header, top, wantGap)
+		}
+		before := tt.Image()
+		tt.Scroll(ui.Point{X: 195, Y: 250}, 0, row.Y+16-top)
+		after := tt.Image()
+		for y := int(top); y < int(top)+10; y++ {
+			for x := 20; x < 370; x++ {
+				if before.RGBAAt(x, y) != after.RGBAAt(x, y) {
+					t.Fatalf("%d sessions: content leaked above header at (%d,%d)", count, x, y)
+				}
+			}
+		}
+	}
+}
+
 func TestSessionListMenuFollowsScrollAndFold(t *testing.T) {
 	for _, count := range []int{100, 2000} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) { checkSessionMenu(t, count) })
@@ -776,7 +812,7 @@ func checkSessionMenu(t *testing.T, count int) {
 	tt.Advance(time.Second)
 	for _, delta := range []float32{0, 240, 48, 1234.5, -500, -5000} {
 		tt.Scroll(ui.Point{X: 195, Y: 250}, 0, delta)
-		if header, ok := tt.Find("工作区"); !ok || header.Y < -1 || header.Y > 5 {
+		if header, ok := tt.Find("工作区"); !ok || math.Abs(float64(header.Y)) > 0.5 || header.H != 48 {
 			t.Fatalf("sticky header lost at delta %g: %v", delta, header)
 		}
 		if len(menu.rows) == 0 || len(menu.rows) > 13 {
