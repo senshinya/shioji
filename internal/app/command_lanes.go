@@ -46,6 +46,10 @@ func commandLane(job Job) string {
 			return "workspace:" + in.WorkspaceID
 		}
 		return "session:" + in.SessionID
+	case protocol.CheckoutInput:
+		return "session:" + in.SessionID
+	case protocol.ConfirmCheckoutInput:
+		return "session:" + in.SessionID
 	case protocol.SteerInput:
 		return "session:" + in.Input.SessionID
 	case protocol.AnswerInput:

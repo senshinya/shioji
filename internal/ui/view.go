@@ -120,6 +120,7 @@ type View struct {
 	welcome                                                                                                         *welcomeFlow
 	composerDocuments                                                                                               map[string]*composerDocument
 	fileMention                                                                                                     *fileMention
+	skillChoices                                                                                                    mentionSkillCache
 	finds                                                                                                           map[string]*conversationFind
 	searchResultsQuery                                                                                              string
 	historyRowBounds                                                                                                map[string]n.Rect

@@ -67,8 +67,18 @@ func (s *Server) beginGitTransition(checkout, common string, others ...string) (
 	}, nil
 }
 
-func (s *Server) sameCheckoutOutsideDispatch(cwd, checkout string) bool {
-	s.dispatchMu.Unlock()
-	defer s.dispatchMu.Lock()
-	return sameCheckout(s.ctx, cwd, checkout)
+// One native probe per distinct directory within this pass. Never reuse a
+// result across observations, guards or a switch, even on the same branch.
+func (s *Server) checkoutMatcher(checkout string) func(string) bool {
+	seen := make(map[string]bool)
+	return func(cwd string) bool {
+		if match, ok := seen[cwd]; ok {
+			return match
+		}
+		s.dispatchMu.Unlock()
+		defer s.dispatchMu.Lock()
+		match := sameCheckout(s.ctx, cwd, checkout)
+		seen[cwd] = match
+		return match
+	}
 }

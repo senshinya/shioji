@@ -146,6 +146,8 @@ func TestGitStatusDoesNotWaitBehindSlowCommandAndDisconnectDrainsQueuedJobs(t *t
 					case <-callCtx.Done():
 						return
 					}
+				case "git.confirm", "git.checkout":
+					result(codec, f, domain.GitStatus{Applicable: true, Branch: "main"})
 				case "storage.usage":
 					result(codec, f, map[string]any{})
 				}
@@ -209,13 +211,43 @@ func TestGitStatusDoesNotWaitBehindSlowCommandAndDisconnectDrainsQueuedJobs(t *t
 
 secondPhase:
 	// Start a stalled git.status on its lane, then drop the connection so disconnected() runs.
-	c.Do(Job{Method: "git.status", Input: protocol.GitQuery{WorkspaceID: "w2"}, ConnectionEpoch: m.ConnectionEpoch, Apply: func(_ *Model, _ json.RawMessage, err error) {
+	c.Do(Job{Method: "git.status", Input: protocol.GitQuery{WorkspaceID: "w2", SessionID: "s1"}, ConnectionEpoch: m.ConnectionEpoch, Apply: func(_ *Model, _ json.RawMessage, err error) {
 		gitCanceled <- err
 	}})
 	select {
 	case <-gitBlocked:
 	case <-deadline:
 		t.Fatal("second git.status did not start")
+	}
+
+	// A menu refresh and an unrelated catalog read must not block an
+	// explicit action. Keep it ordered with input to the same session.
+	checkout := protocol.CheckoutInput{GitQuery: protocol.GitQuery{WorkspaceID: "w2", SessionID: "s1"}, Branch: "main"}
+	for _, job := range []Job{
+		{Method: "git.confirm", Input: protocol.ConfirmCheckoutInput{CheckoutInput: checkout, Head: "abc1234"}},
+		{Method: "git.checkout", Input: checkout},
+	} {
+		done := make(chan error, 1)
+		job.ConnectionEpoch = m.ConnectionEpoch
+		job.Apply = func(_ *Model, _ json.RawMessage, err error) { done <- err }
+		c.Do(job)
+	waitAction:
+		for {
+			select {
+			case u := <-c.Updates:
+				u(m)
+			case err := <-done:
+				if err != nil {
+					t.Fatal(job.Method, err)
+				}
+				break waitAction
+			case <-deadline:
+				t.Fatal(job.Method, "blocked behind catalog or refresh")
+			}
+		}
+		if commandLane(job) != "session:s1" || readOnlyPathQuery(job.Method) {
+			t.Fatalf("%s must serialize with session input and never replay", job.Method)
+		}
 	}
 
 	// Force disconnect by dropping events.watch and failing subsequent dials while runtime.agents is still blocked.

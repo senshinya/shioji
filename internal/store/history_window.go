@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/url"
 	"shioji/internal/domain"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -60,6 +61,39 @@ func (s *Store) sessionHistorySnapshot(q domain.HistoryQuery) (domain.SessionDet
 		return out, err
 	}
 	return s.sessionLocked(q.SessionID, 0, q.Limit, &q)
+}
+
+// SessionExcerpt reads only the session header and recent message text in
+// one snapshot. items_history_find skips tool output and other timeline items.
+func (s *Store) SessionExcerpt(id string, limit int) (out domain.SessionDetail, err error) {
+	reader, close, err := s.historySnapshot()
+	if err != nil {
+		return out, err
+	}
+	defer close()
+	q := reader.historyQueries()
+	out.Session, err = load[domain.Session](q.QueryRow("SELECT body FROM sessions WHERE id=?", id))
+	if err != nil {
+		return out, err
+	}
+	rows, err := q.Query(`SELECT json_extract(body,'$.kind'), json_extract(body,'$.text')
+		FROM items WHERE session_id=? AND json_extract(body,'$.kind') IN ('user','assistant')
+		AND json_extract(body,'$.text') IS NOT NULL ORDER BY position DESC`, id)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for len(out.Items) < limit && rows.Next() {
+		var item domain.Item
+		if err = rows.Scan(&item.Kind, &item.Text); err != nil {
+			return out, err
+		}
+		if strings.TrimSpace(item.Text) != "" {
+			out.Items = append(out.Items, item)
+		}
+	}
+	slices.Reverse(out.Items)
+	return out, rows.Err()
 }
 
 func (s *Store) HistoryMatches(q domain.HistorySearchQuery) (domain.HistoryMatches, error) {

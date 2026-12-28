@@ -27,6 +27,7 @@ const (
 
 type gitRequest struct {
 	connection, epoch string
+	refreshingChoices bool
 }
 
 type gitLoadState struct {
@@ -115,7 +116,7 @@ func (v *View) requestGit(force bool) {
 		return
 	}
 	key, q := v.gitQuery()
-	if q.WorkspaceID == "" {
+	if q.WorkspaceID == "" || v.activeBranchCheckout(key) != nil {
 		return
 	}
 	if v.gitLoads == nil {
@@ -156,7 +157,10 @@ func (v *View) requestGit(force bool) {
 	}
 	connection := v.Model.ConnectionID()
 	epoch := v.Model.ConnectionEpoch
-	req := &gitRequest{connection: connection, epoch: epoch}
+	req := &gitRequest{
+		connection: connection, epoch: epoch,
+		refreshingChoices: state.phase == gitReady && state.tag == tag && state.problem == "" && !state.recheckCheckout,
+	}
 	state.active = req
 	state.begin()
 	v.bump(v.signals().branchRev)
@@ -210,7 +214,16 @@ func (v *View) requestGit(force bool) {
 
 func (v *View) gitActionReady(key string) bool {
 	m := v.Model
-	return m.Connected && m.GitEpochs[key] == m.ConnectionEpoch && !v.gitLoading(key) && v.activeBranchCheckout(key) == nil
+	if !m.Connected || m.GitEpochs[key] != m.ConnectionEpoch || v.activeBranchCheckout(key) != nil {
+		return false
+	}
+	if !v.gitLoading(key) {
+		return true
+	}
+	// A menu refresh can run alongside a choice already observed in this
+	// connection and workspace revision. The worker still validates the action.
+	req := v.gitLoads[key].active
+	return req != nil && req.refreshingChoices && v.feedbackGitWait != key
 }
 
 func (v *View) canSwitchBranch() bool {
@@ -296,6 +309,12 @@ func (v *View) submitBranchAction(branch string, observedHead *string) {
 	}
 	if root.branchCheckouts == nil {
 		root.branchCheckouts = map[string]*branchCheckout{}
+	}
+	// The action's receipt supersedes any older menu read, even when the
+	// read returns after the checkout has completed.
+	if state := v.gitLoads[key]; state != nil && state.active != nil {
+		state.active = nil
+		state.finish()
 	}
 	root.branchCheckouts[key] = pending
 	v.bump(v.signals().branchRev)
@@ -439,17 +458,27 @@ func (v *View) branchPickerPopover(t *n.Theme, trigger n.Element, openSig *n.Sig
 		cursorSig := n.NewSignal("")
 		searchFocused := n.NewSignal(true)
 
-		choicesFn := func() []string {
-			snap := v.readBranchViewSnap(home)
+		var previousQuery string
+		var shown []string
+		choicesMemo := n.NewMemoFunc(func() []string {
+			branches := v.readBranchViewSnap(home).status.Branches
 			needle := strings.ToLower(searchSig.Get())
-			var choices []string
-			for _, name := range snap.status.Branches {
-				if strings.Contains(strings.ToLower(name), needle) {
-					choices = append(choices, name)
+			choices := branches
+			if needle != "" {
+				choices = nil
+				for _, name := range branches {
+					if strings.Contains(strings.ToLower(name), needle) {
+						choices = append(choices, name)
+					}
 				}
 			}
+			if needle == previousQuery {
+				choices = stableSearchResults(shown, choices, func(name string) string { return name })
+			}
+			previousQuery, shown = needle, choices
 			return choices
-		}
+		}, slices.Equal[[]string])
+		choicesFn := choicesMemo.Get
 
 		enabledFor := func(snap branchViewSnap, name string) bool {
 			if !home && name == snap.status.Branch {
@@ -481,8 +510,13 @@ func (v *View) branchPickerPopover(t *n.Theme, trigger n.Element, openSig *n.Sig
 					if key.Mods != 0 {
 						return false
 					}
+					switch key.Key {
+					case n.KeyDown, n.KeyUp, n.KeyHome, n.KeyEnd, n.KeyEnter:
+					default:
+						return false
+					}
 					snap := n.Untrack(func() branchViewSnap { return v.readBranchViewSnap(home) })
-					choices := n.Untrack(choicesFn)
+					choices := choicesMemo.Peek()
 					options := slices.DeleteFunc(slices.Clone(choices), func(name string) bool { return !enabledFor(snap, name) })
 					if len(options) == 0 {
 						return false
@@ -503,8 +537,6 @@ func (v *View) branchPickerPopover(t *n.Theme, trigger n.Element, openSig *n.Sig
 					case n.KeyEnter:
 						chooseBranchName(options[max(0, index)])
 						return true
-					default:
-						return false
 					}
 					next := options[index]
 					cursorSig.Set(next)

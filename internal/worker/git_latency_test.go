@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"shioji/internal/domain"
 )
@@ -128,5 +129,78 @@ func TestGitStatusUsesNormalUntrackedDetectionForNestedFiles(t *testing.T) {
 	}
 	if strings.Contains(string(data), "--untracked-files=all") || !strings.Contains(string(data), "--untracked-files=normal") {
 		t.Fatalf("detailed git status should use --untracked-files=normal instead of --untracked-files=all:\n%s", data)
+	}
+}
+
+func TestBranchPickerGitCallsDoNotScaleWithSessionCount(t *testing.T) {
+	s, w, dir := gitTestServer(t)
+	_, _, other := gitTestServer(t)
+	otherWorkspace, err := s.store.CreateWorkspace("Unrelated", []string{other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := gitTestSession(t, s, w, "main", "completed")
+	var sibling, unrelated string
+	for range 40 {
+		sibling = gitTestSession(t, s, w, "main", "completed")
+		unrelated = gitTestSession(t, s, otherWorkspace, "main", "running")
+	}
+	gitTestRun(t, dir, "switch", "other")
+	in := map[string]string{"workspaceId": w.ID, "sessionId": id}
+	calls := countGitCalls(t)
+	start := time.Now()
+	status, err := gitTestCall(s, "git.status", in)
+	if err != nil || status["branch"] != "other" {
+		t.Fatal(status, err)
+	}
+	n := calls()
+	t.Logf("git.status: %v, %d git calls", time.Since(start), n)
+	if n > 6 {
+		t.Errorf("opening the branch list ran %d Git commands", n)
+	}
+	in["branch"], in["head"] = "other", status["head"].(string)
+	start = time.Now()
+	if _, err = gitTestCall(s, "git.confirm", in); err != nil {
+		t.Fatal(err)
+	}
+	total := calls()
+	t.Logf("git.confirm: %v, %d git calls", time.Since(start), total-n)
+	if total-n > 6 {
+		t.Errorf("confirm ran %d Git commands", total-n)
+	}
+	for sid, changed := range map[string]bool{id: false, sibling: true, unrelated: false} {
+		record, err := s.store.SessionRecord(sid)
+		if err != nil || record.ContextChanged != changed {
+			t.Fatalf("session %s contextChanged=%t, want %t: %v", sid, record.ContextChanged, changed, err)
+		}
+	}
+	in["branch"] = "main"
+	start = time.Now()
+	if _, err = gitTestCall(s, "git.checkout", in); err != nil {
+		t.Fatal(err)
+	}
+	checkoutCalls := calls() - total
+	t.Logf("git.checkout: %v, %d git calls", time.Since(start), checkoutCalls)
+	if checkoutCalls > 15 {
+		t.Errorf("switch ran %d Git commands", checkoutCalls)
+	}
+}
+
+func TestGitConfirmationRejectsHeadChangedDuringSessionDetection(t *testing.T) {
+	s, w, dir := gitTestServer(t)
+	sid := gitTestSession(t, s, w, "main", "completed")
+	gitTestRun(t, dir, "switch", "other")
+	head := gitTestRun(t, dir, "rev-parse", "HEAD")
+	gate, release := holdNthLifecycleGit(t, "--show-toplevel", 3)
+	finished := make(chan error, 1)
+	go func() {
+		_, err := gitTestCall(s, "git.confirm", map[string]string{"workspaceId": w.ID, "sessionId": sid, "branch": "other", "head": head})
+		finished <- err
+	}()
+	awaitLifecycleGit(t, gate)
+	gitTestRun(t, dir, "commit", "--allow-empty", "-m", "external change")
+	release()
+	if err := <-finished; err == nil {
+		t.Fatal("accepted obsolete HEAD after waiting for a session directory check")
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -192,26 +191,7 @@ func (s *Server) searchFiles(q protocol.FileSearchQuery) (domain.FileSearchResul
 			break
 		}
 	}
-	rank := func(path string) int {
-		base := strings.ToLower(filepath.Base(path))
-		if strings.HasPrefix(base, query) {
-			return 0
-		}
-		if strings.Contains(base, query) {
-			return 1
-		}
-		return 2
-	}
-	sort.Slice(candidates, func(i, j int) bool {
-		a, b := candidates[i], candidates[j]
-		if rank(a.Path) != rank(b.Path) {
-			return rank(a.Path) < rank(b.Path)
-		}
-		if a.Path != b.Path {
-			return a.Path < b.Path
-		}
-		return a.Root < b.Root
-	})
+	domain.SortWorkspaceFiles(candidates, query)
 	openRoots := make(map[string]*os.Root, len(roots))
 	defer func() {
 		for _, r := range openRoots {

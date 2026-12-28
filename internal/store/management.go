@@ -23,6 +23,18 @@ func (s *Store) SessionRecord(id string) (domain.Session, error) {
 	return load[domain.Session](s.db.QueryRow("SELECT body FROM sessions WHERE id=?", id))
 }
 
+// SessionRecords returns session metadata without the operation, request
+// and input history queries of a full device snapshot.
+func (s *Store) SessionRecords() ([]domain.Session, error) {
+	const query = "SELECT body FROM sessions ORDER BY rowid"
+	if s.readDB != nil {
+		return rowsOf[domain.Session](s.readDB, query)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return rowsOf[domain.Session](s.db, query)
+}
+
 func (s *Store) SetSessionPermission(id, thread, previous, permission string, leavePlan bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

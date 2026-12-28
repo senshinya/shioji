@@ -199,47 +199,36 @@ func readGitStatusWithDir(ctx context.Context, cwd string, detailed bool) (domai
 	}
 	return out, gitDir, nil
 }
+
 func (s *Server) gitDirectory(q protocol.GitQuery) (string, error) {
-	snap, err := s.store.Snapshot()
+	w, err := s.store.Workspace(q.WorkspaceID)
 	if err != nil {
 		return "", err
 	}
-	for _, w := range snap.Workspaces {
-		if w.ID != q.WorkspaceID {
-			continue
+	dir := w.Folders[0]
+	if q.SessionID != "" {
+		session, err := s.store.SessionRecord(q.SessionID)
+		if err != nil {
+			return "", err
 		}
-		if q.SessionID == "" {
-			validated, e := s.validateFoldersOutsideDispatch([]string{w.Folders[0]})
-			if e != nil {
-				return "", e
-			}
-			if validated[0] != w.Folders[0] {
-				return "", errors.New("execution directory identity changed")
-			}
-			return validated[0], nil
+		if session.WorkspaceID != w.ID {
+			return "", errors.New("session is not in this workspace")
 		}
-		for _, session := range snap.Sessions {
-			if session.ID == q.SessionID && session.WorkspaceID == w.ID {
-				validated, e := s.validateFoldersOutsideDispatch([]string{session.Context.CWD})
-				if e != nil {
-					return "", e
-				}
-				if validated[0] != session.Context.CWD {
-					return "", errors.New("execution directory identity changed")
-				}
-				return validated[0], nil
-			}
-		}
-		return "", errors.New("session is not in this workspace")
+		dir = session.Context.CWD
 	}
-	return "", errors.New("workspace unavailable")
+	validated, err := s.validateFoldersOutsideDispatch([]string{dir})
+	if err != nil {
+		return "", err
+	}
+	if validated[0] != dir {
+		return "", errors.New("execution directory identity changed")
+	}
+	return dir, nil
 }
+
 func (s *Server) gitStatus(q protocol.GitQuery) (domain.GitStatus, error) {
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
-	return s.gitStatusLocked(q)
-}
-func (s *Server) gitStatusLocked(q protocol.GitQuery) (domain.GitStatus, error) {
 	if status, removed, err := s.removedWorktreeStatus(q); removed || err != nil {
 		return status, err
 	}
@@ -247,13 +236,18 @@ func (s *Server) gitStatusLocked(q protocol.GitQuery) (domain.GitStatus, error) 
 	if err != nil {
 		return domain.GitStatus{}, err
 	}
-	observed, err := s.store.Snapshot()
+	return s.observeGitDirectory(dir, true)
+}
+
+// Capture session identities before releasing dispatch for the Git read.
+func (s *Server) observeGitDirectory(dir string, detailed bool) (domain.GitStatus, error) {
+	observed, err := s.store.SessionRecords()
 	if err != nil {
 		return domain.GitStatus{}, err
 	}
-	status, gitDir, err := s.queryGitOutsideDispatchWithDir(s.ctx, dir)
+	status, gitDir, err := s.readGitOutsideDispatchWithDir(s.ctx, dir, detailed)
 	if err == nil && status.Applicable {
-		err = s.detectGitContext(status, gitDir, dir, observed.Sessions)
+		err = s.detectGitContext(status, gitDir, dir, observed)
 	}
 	return status, err
 }
@@ -289,19 +283,28 @@ func gitRebaseBranch(gitDir string) string {
 }
 
 func (s *Server) detectGitContext(status domain.GitStatus, gitDir, observedDir string, observed ...[]domain.Session) error {
-	snap, err := s.store.Snapshot()
-	if err != nil {
-		return err
-	}
-	sessions := snap.Sessions
+	var sessions []domain.Session
 	if len(observed) > 0 {
 		sessions = observed[0]
+	} else {
+		var err error
+		sessions, err = s.store.SessionRecords()
+		if err != nil {
+			return err
+		}
 	}
+	matchesCheckout := s.checkoutMatcher(status.Checkout)
 	rebaseBranch := ""
 	if status.Branch == "" {
 		rebaseBranch = gitRebaseBranch(gitDir)
 	}
 	for _, session := range sessions {
+		// Canonical execution paths in sibling worktrees cannot share this
+		// observation. Still probe nested repositories and subdirectories.
+		if session.Context.Repository != status.Checkout && session.Context.CWD != observedDir &&
+			!store.WorktreeContains(status.Checkout, session.Context.CWD) {
+			continue
+		}
 		nextChanged := session.ContextChanged
 		nextHead := session.GitHead
 		if session.GitBranch == "" && session.GitHead == "" {
@@ -316,7 +319,7 @@ func (s *Server) detectGitContext(status domain.GitStatus, gitDir, observedDir s
 			if session.ContextChanged == !matches {
 				continue
 			}
-			if !s.sameCheckoutOutsideDispatch(session.Context.CWD, status.Checkout) {
+			if !matchesCheckout(session.Context.CWD) {
 				continue
 			}
 			nextChanged = !matches
@@ -327,7 +330,7 @@ func (s *Server) detectGitContext(status domain.GitStatus, gitDir, observedDir s
 			// Detached HEAD session (GitBranch == "" && GitHead != "").
 			exactMatch := status.Branch == "" && status.Head == session.GitHead
 			if session.ContextChanged {
-				if !exactMatch || !s.sameCheckoutOutsideDispatch(session.Context.CWD, status.Checkout) {
+				if !exactMatch || !matchesCheckout(session.Context.CWD) {
 					continue
 				}
 				nextChanged = false
@@ -335,7 +338,7 @@ func (s *Server) detectGitContext(status domain.GitStatus, gitDir, observedDir s
 				if exactMatch {
 					continue
 				}
-				if !s.sameCheckoutOutsideDispatch(session.Context.CWD, status.Checkout) {
+				if !matchesCheckout(session.Context.CWD) {
 					continue
 				}
 				// Ordinary forward commits on the same detached HEAD advance GitHead
@@ -369,12 +372,13 @@ func (s *Server) checkoutGuard(status domain.GitStatus, own string) error {
 	if err != nil {
 		return err
 	}
+	matchesCheckout := s.checkoutMatcher(status.Checkout)
 	for _, scope := range retired {
 		session, e := s.store.SessionRecord(scope.Session)
 		if e != nil {
 			return e
 		}
-		if s.sameCheckoutOutsideDispatch(session.Context.CWD, status.Checkout) {
+		if matchesCheckout(session.Context.CWD) {
 			return fmt.Errorf("%s 的旧执行尚未确认停止；请等待或新建 worktree", session.Title)
 		}
 	}
@@ -383,7 +387,7 @@ func (s *Server) checkoutGuard(status domain.GitStatus, own string) error {
 		return err
 	}
 	for _, session := range snap.Sessions {
-		if !s.sameCheckoutOutsideDispatch(session.Context.CWD, status.Checkout) {
+		if !matchesCheckout(session.Context.CWD) {
 			continue
 		}
 		busy := session.Status.BlocksCheckout() || session.Goal.Active()
@@ -419,7 +423,14 @@ func (s *Server) updateCheckout(in protocol.CheckoutInput, observedHead *string)
 	if in.SessionID == "" {
 		return domain.GitStatus{}, errors.New("Home branch selection is applied only on submission")
 	}
-	status, err := s.gitStatusLocked(in.GitQuery)
+	dir, err := s.gitDirectory(in.GitQuery)
+	if err != nil {
+		return domain.GitStatus{}, err
+	}
+	// Discover drift without enumerating refs or untracked files. Session
+	// checks can release dispatch, so read the full status after them and
+	// after acquiring the checkout, immediately before admission.
+	status, err := s.observeGitDirectory(dir, false)
 	if err != nil {
 		return status, err
 	}
@@ -432,12 +443,12 @@ func (s *Server) updateCheckout(in protocol.CheckoutInput, observedHead *string)
 		return status, err
 	}
 	defer release()
-	status, err = s.queryGitOutsideDispatch(s.ctx, checkout)
+	status, err = s.queryGitOutsideDispatch(s.ctx, dir)
 	if err != nil {
 		return status, err
 	}
-	if observedHead != nil && (!status.Applicable || status.Checkout != checkout || status.CommonDir != common ||
-		status.Branch != in.Branch || status.Head != *observedHead) {
+	if !status.Applicable || status.Checkout != checkout || status.CommonDir != common ||
+		observedHead != nil && (status.Branch != in.Branch || status.Head != *observedHead) {
 		return status, &protocol.RemoteError{Code: "gitContextChanged", Message: "分支或提交已变化，请刷新后再确认"}
 	}
 	if err = s.updateAdmission(); err != nil {
@@ -446,6 +457,9 @@ func (s *Server) updateCheckout(in protocol.CheckoutInput, observedHead *string)
 	d, err := s.store.SessionExecution(in.SessionID)
 	if err != nil {
 		return status, err
+	}
+	if d.Session.WorkspaceID != in.WorkspaceID || d.Session.Context.CWD != dir {
+		return status, errors.New("会话执行目录已改变")
 	}
 	if observedHead != nil {
 		return status, s.confirmGitContext(d.Session, status)

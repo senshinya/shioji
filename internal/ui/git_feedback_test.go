@@ -357,3 +357,43 @@ func TestHomeSendRetriesFailedBranchReadWithoutSubmittingStaleChoice(t *testing.
 		t.Fatalf("explicit submission lost the confirmed branch or draft: %+v", in)
 	}
 }
+
+func TestBranchPickerAcceptsReviewedHeadDuringRefresh(t *testing.T) {
+	m := layoutModel()
+	m.WorkerMinor = protocol.ActiveGitConfirmationMinor
+	m.ConnectionEpoch = "git-epoch"
+	detail := m.Details["s"]
+	detail.Session.GitBranch, detail.Session.ContextChanged = "main", true
+	m.Details["s"] = detail
+	m.Snapshot.Sessions[0] = detail.Session
+	v := New(m, app.NewController(""), "")
+	ui := n.NewTester(v.View, 1100, 680)
+	status := json.RawMessage(`{"applicable":true,"branch":"topic","head":"abcdef","branches":["main","topic"]}`)
+	feedbackJob(t, v, "git.status").Apply(m, status, nil)
+	v.Sync()
+	ui.Frame()
+	ui.Advance(time.Second)
+	feedbackClick(t, ui, "选择分支")
+	refresh := feedbackJob(t, v, "git.status")
+	ui.Advance(time.Second)
+	feedbackClick(t, ui, "搜索分支")
+	ui.Type("TOP")
+	ui.Frame()
+	ui.Advance(time.Second)
+	saveNativeSkillImage(t, ui, "branch-search.png")
+	if _, ok := ui.Find("分支:topic"); !ok {
+		t.Fatal("cached search result missing")
+	}
+	ui.Key(0, n.KeyEnter)
+	job := feedbackJob(t, v, "git.confirm")
+	if in := job.Input.(protocol.ConfirmCheckoutInput); in.Branch != "topic" || in.Head != "abcdef" {
+		t.Fatal(in)
+	}
+	job.Apply(m, status, nil)
+	refresh.Apply(m, json.RawMessage(`{"applicable":true,"branch":"main","head":"old"}`), nil)
+	v.Sync()
+	ui.Frame()
+	if got := m.GitStatuses["session:s"]; got.Branch != "topic" || got.Head != "abcdef" {
+		t.Fatalf("older read overwrote confirmation: %+v", got)
+	}
+}
