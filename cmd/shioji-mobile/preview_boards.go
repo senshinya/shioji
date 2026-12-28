@@ -326,7 +326,7 @@ func (a *mobileApp) openPreviewBoard(board string) {
 		a.collectOperationFeedback()
 		a.operationHistory.Collect(remoteDevice, []app.Feedback{{ID: "recent-operation", WorkspaceID: workspace.ID,
 			SessionID: "artboard-1", Kind: app.FeedbackSuccess, Title: "备用 Mac 已核对"}}, nil)
-	case "prompt-suggestion":
+	case "dictation", "prompt-suggestion":
 		a.seedArtboardConversation(false)
 		detail := a.model.Details[review.ID]
 		detail.Session.Status = domain.ExecutionCompleted

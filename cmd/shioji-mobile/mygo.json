@@ -8,6 +8,8 @@
     "buildNumber": "129",
     "minimumSystemVersion": "17.0",
     "infoPlist": {
+      "NSMicrophoneUsageDescription": "用麦克风听写消息，松手后将文字填入草稿。",
+      "NSSpeechRecognitionUsageDescription": "在这台设备上将语音转为可编辑的消息草稿。",
       "NSLocalNetworkUsageDescription": "连接你选择的 Shioji 执行设备。"
     }
   },

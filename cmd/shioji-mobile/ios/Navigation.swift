@@ -18,6 +18,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     private let rowMenus = NSMapTable<UIView, RowContextMenus>.weakToStrongObjects()
     private var forwardedPage: (browser: SFSafariViewController, close: PluginReply)?
     private let linkExporter = LinkExporter()
+    private let dictation = ComposerDictation()
     private let composerPhotoPicker = ComposerPhotoPicker()
     private var split: SessionSplitController?
     private weak var tabs: UITabBarController?
@@ -173,6 +174,9 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                 }
             }
             reply(.success(nil))
+        case "dictation":
+            dictation.command(args)
+            reply(.success(nil))
         case "composerAttachments":
             guard let id = args["window"] as? Int, let page = controller(id), let container = page.viewIfLoaded,
                   container.window != nil, page.presentedViewController == nil,
@@ -181,7 +185,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                 return
             }
             let photoLimit = args["photoLimit"] as? Int ?? 0
-            let menu = ComposerAttachmentMenu(appearance: container.traitCollection, pickPhoto: { [weak page, composerPhotoPicker] completion in
+            let menu = ComposerAttachmentMenu(appearance: container.traitCollection, dictation: args["dictation"] as? Bool == true, pickPhoto: { [weak page, composerPhotoPicker] completion in
                 guard let page else {
                     completion(.success(nil))
                     return
@@ -528,8 +532,9 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
             browser.dismissButtonStyle = .done
             nav.present(browser, animated: true)
             reply(.success(nil))
-        case "openNotificationSettings":
-            guard let url = URL(string: UIApplication.openNotificationSettingsURLString) else {
+        case "openNotificationSettings", "openAppSettings":
+            let address = method == "openAppSettings" ? UIApplication.openSettingsURLString : UIApplication.openNotificationSettingsURLString
+            guard let url = URL(string: address) else {
                 reply(.failure(PluginFailure("NotificationSettingsUnavailable", "无法打开系统通知设置")))
                 return
             }

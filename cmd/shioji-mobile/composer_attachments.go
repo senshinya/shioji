@@ -16,7 +16,7 @@ import (
 	"shioji/internal/domain"
 )
 
-func (a *mobileApp) composerAttachmentMenu(parent *mygo.Window, editor *mobileDraftEditor, title string, size float32) ui.Element {
+func (a *mobileApp) composerAttachmentMenu(parent *mygo.Window, editor *mobileDraftEditor, title string, size float32, voice *composerDictation) ui.Element {
 	c := ui.Current()
 	chip := editor.chipMaker()
 	var button ui.Element
@@ -33,6 +33,9 @@ func (a *mobileApp) composerAttachmentMenu(parent *mygo.Window, editor *mobileDr
 			}
 		}
 		args := map[string]any{"window": parent.NativeHandle(), "rect": []float32{rect.X, rect.Y, rect.W, rect.H}, "photoLimit": max(0, remaining)}
+		if voice != nil && !editor.target.history && editor.target.queueEdit == "" {
+			args["dictation"] = true
+		}
 		start, end := editor.Doc.Selection()
 		if !editor.focused {
 			start = editor.Doc.Text().Len()
@@ -67,6 +70,14 @@ func (a *mobileApp) composerAttachmentMenu(parent *mygo.Window, editor *mobileDr
 					return
 				}
 				switch choice.Action {
+				case "dictate":
+					if voice != nil {
+						c.Post(func() {
+							if editor.Doc.Version() == version {
+								voice.start(editor, start, end, false)
+							}
+						})
+					}
 				case "reference":
 					editor.openReferences(a, parent, chip)
 				case "file":

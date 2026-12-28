@@ -471,6 +471,11 @@ func (a *mobileApp) conversationBody(parent *mygo.Window, session domain.Session
 			style.MaxHeight(style.Percent(dockHeightPercent)), style.ZIndex(1),
 		).PassThrough(true)
 		latest := a.renderTranscript(parent, session, detail, !right, find, nil, draft, dock, initial)
+		// The transcript is outside the dock's scroll clip. Dim just this pane.
+		voice := newComposerDictation(a, parent)
+		if voice != nil {
+			voice.backdrop()
+		}
 		dock.Children(func() {
 			sig := a.signals()
 			liveSession := func() (domain.Session, domain.SessionDetail) {
@@ -567,14 +572,22 @@ func (a *mobileApp) conversationBody(parent *mygo.Window, session domain.Session
 						a.importedHistoryFooter(parent, s, d)
 					})
 				case conversationDockComposer:
-					composerFrame := ui.Column().Key("composer-find-yield:" + k.sessionID).Style(style.Width(style.Fill))
-					mobilePanelPresenceReactive(composerFrame, func() bool {
+					composerFrame := ui.Column().Key("composer-find-yield:"+k.sessionID).Style(style.Width(style.Fill), style.Overflow(style.Clip))
+					visible := func() bool {
 						sig.findRev.Get()
 						s, _ := liveSession()
 						cur := *a.findSlot(right)
 						return cur == nil || !cur.matchesScope(a, parent, s)
-					}, mobilePanelDuration, func() {
-						a.drawComposer(parent, curSession, draft, false, right)
+					}
+					// The dictation transition already animates the full dock height.
+					// A second height ease here would clip the captured microphone.
+					conversationui.AnimatedContentHeightWith(composerFrame, visible, ui.Untrack(visible), func() *ui.Animation {
+						if voice.showing() {
+							return nil
+						}
+						return &ui.Animation{Duration: mobilePanelDuration, Ease: ui.EaseOut}
+					}, func() {
+						a.drawComposerWithHeader(parent, curSession, draft, false, right, nil, voice)
 					})
 				}
 			})
@@ -3216,10 +3229,10 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 }
 
 func (a *mobileApp) drawComposer(parent *mygo.Window, session domain.Session, editor *mobileDraftEditor, home, right bool) {
-	a.drawComposerWithHeader(parent, session, editor, home, right, nil)
+	a.drawComposerWithHeader(parent, session, editor, home, right, nil, newComposerDictation(a, parent))
 }
 
-func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.Session, editor *mobileDraftEditor, home, right bool, header func()) {
+func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.Session, editor *mobileDraftEditor, home, right bool, header func(), voice *composerDictation) {
 	c := ui.Current()
 	sig := a.signals()
 	p := mobilePalette
@@ -3369,9 +3382,24 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 		}
 	}
 
+	micAvailable := ui.NewMemo(func() bool {
+		if voice == nil || waitingForSession {
+			return false
+		}
+		sig.composerRev.Get()
+		sig.detailRev.Get()
+		sig.queueRev.Get()
+		sig.devicesRev.Get()
+		a.transcriptRev(sid).Get()
+		sendTick.Get()
+		st := readState()
+		e := active.Get()
+		return !st.active && !st.sending && !st.firstPending && !st.stopping && !e.sendScroll.awaitingTurn && st.queueEdit.ID == "" &&
+			!st.m.HasDraftContent(key) && e.Doc.Text().Len() == 0 && !e.Doc.Composing() && !st.m.HasPendingInputForSession(sid)
+	})
 	canComposeFor := func(st composerLiveState) bool {
 		editor := active.Get()
-		return !waitingForSession && st.connected && st.readyPhase && !st.session.ContextChanged && !a.draftSaveFailed() && st.attachmentsReady && !st.firstPending && !st.m.HasPendingInputForSession(sid) && !st.m.PermissionChangePending(sid) && st.queueEdit.ID == "" && !editor.pending() && !editor.attachmentMenuOpen && st.m.HasDraftContent(key)
+		return !voice.busy() && !waitingForSession && st.connected && st.readyPhase && !st.session.ContextChanged && !a.draftSaveFailed() && st.attachmentsReady && !st.firstPending && !st.m.HasPendingInputForSession(sid) && !st.m.PermissionChangePending(sid) && st.queueEdit.ID == "" && !editor.pending() && !editor.attachmentMenuOpen && st.m.HasDraftContent(key)
 	}
 	canSubmitFor := func(st composerLiveState) bool {
 		return canComposeFor(st) && ((!st.runtimeBlocked && !st.modelUnavailable) || mobileCompactCommand(st.m.Drafts[key]))
@@ -3850,6 +3878,9 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 			},
 			queueResize,
 		)
+		if voice != nil {
+			voice.holdHint(surface)
+		}
 		// Resolve wrapping once at the expanded width. Measuring the animated
 		// width would retarget the height on each frame of an edit.
 		size := surface.Size()
@@ -3866,10 +3897,14 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 		})
 		layoutMemo := ui.NewMemo(func() mobileclient.ComposerMetrics {
 			g := geometryMemo.Get()
+			if voice != nil && voice.landing.Get() && voice.fade() > 0 {
+				g = mobileclient.ComposerGeometry(1, home, composerLineHeight(), mobileTapSize())
+			}
 			growth := growthFor(g.ControlsProgress)
 			g.Height += growth
 			g.EditorHeight += growth
 			g.ControlsY += growth
+			g = voice.layout(g)
 			return g
 		})
 		body := surface
@@ -3947,9 +3982,9 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 					if send.hidingPlaceholder() && editor.Doc.Text().Len() == 0 && !editor.Doc.Composing() {
 						return 0
 					}
-					return 1
+					return voice.editorOpacity()
 				}),
-			).Children(func() {
+			).IgnoreInput(voice.busy).AccessHidden(voice.busy).Children(func() {
 				title := "消息"
 				if right {
 					title = "右侧会话草稿"
@@ -3978,7 +4013,8 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 				style.Height(mobileTapSize()),
 				style.Align(style.Center),
 				style.Gap(mobileclient.ComposerControlGap),
-			).PassThrough(true).Children(func() {
+				style.Opacity(voice.draftOpacity),
+			).IgnoreInput(voice.busy).AccessHidden(voice.busy).PassThrough(true).Children(func() {
 				ui.Dynamic(func() {
 					sig.composerRev.Get()
 					sig.queueRev.Get()
@@ -4002,7 +4038,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 					if right {
 						attachmentTitle = "添加右侧附件"
 					}
-					a.composerAttachmentMenu(parent, editor, attachmentTitle, attachmentSize).Disabled(waitingForSession).DimDisabled(false)
+					a.composerAttachmentMenu(parent, editor, attachmentTitle, attachmentSize, voice).Disabled(waitingForSession).DimDisabled(false)
 					controlsOpacity := func() float32 { return geometryMemo.Get().ControlsOpacity }
 					controlsInert := func() bool { return waitingForSession || geometryMemo.Get().ControlsOpacity < 1 }
 					row := ui.Row().Key("run-controls").Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(mobileclient.ComposerControlGap), style.Opacity(controlsOpacity)).
@@ -4015,6 +4051,8 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 					canSteer := canSteerFor(st)
 					canSaveQueue := canSaveQueueFor(st)
 					switch {
+					case micAvailable.Get() || voice.showing():
+						ui.Box().Style(style.Width(mobileTapSize), style.Height(mobileTapSize), style.NoShrink(true)).PassThrough(true)
 					case st.queueEdit.ID != "":
 						action("取消", func() {
 							m.CancelQueueEdit(sid)
@@ -4080,6 +4118,9 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 					}
 				})
 			})
+			if voice != nil {
+				voice.controls(active, micAvailable.Get, layoutMemo.Get, home)
+			}
 		})
 	})
 }

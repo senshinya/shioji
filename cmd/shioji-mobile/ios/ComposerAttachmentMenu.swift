@@ -4,16 +4,18 @@ import UniformTypeIdentifiers
 final class ComposerAttachmentMenu: UIViewController, UIPopoverPresentationControllerDelegate {
     let surfaceColor: UIColor
     private var reply: PluginReply?
+    private let dictation: Bool
     private let pickPhoto: (@escaping PluginReply) -> Void
     private var loading = false
 
-    init(appearance: UITraitCollection, pickPhoto: @escaping (@escaping PluginReply) -> Void, reply: @escaping PluginReply) {
+    init(appearance: UITraitCollection, dictation: Bool, pickPhoto: @escaping (@escaping PluginReply) -> Void, reply: @escaping PluginReply) {
         surfaceColor = UIColor.secondarySystemBackground.resolvedColor(with: appearance)
+        self.dictation = dictation
         self.pickPhoto = pickPhoto
         self.reply = reply
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .popover
-        preferredContentSize = CGSize(width: 224, height: 192)
+        preferredContentSize = CGSize(width: 224, height: dictation ? 238 : 192)
         pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.plainText.identifier, UTType.image.identifier])
     }
 
@@ -26,11 +28,13 @@ final class ComposerAttachmentMenu: UIViewController, UIPopoverPresentationContr
         stack.axis = .vertical
         stack.spacing = 2
         stack.translatesAutoresizingMaskIntoConstraints = false
-        for (title, image, action) in [
+        var entries = [
             ("文件与 Skill 引用", "doc.text", "reference"),
             ("从相册选择图片", "photo", "photos"),
             ("从文件选择附件", "folder", "file")
-        ] {
+        ]
+        if dictation { entries.append(("语音听写", "mic", "dictate")) }
+        for (title, image, action) in entries {
             var style = UIButton.Configuration.plain()
             style.title = title
             if let symbol = UIImage(systemName: image, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .regular)) {

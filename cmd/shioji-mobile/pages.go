@@ -631,7 +631,7 @@ func (a *mobileApp) newConversationView(startAtTop bool) {
 			}, func(target mobileDraftTarget) {
 				curEditor := a.bindDraftEditor(target)
 				if landscape {
-					a.drawComposerWithHeader(draftParent(), a.session(), curEditor, true, false, drawGit)
+					a.drawComposerWithHeader(draftParent(), a.session(), curEditor, true, false, drawGit, newComposerDictation(a, draftParent()))
 				} else {
 					a.drawComposer(draftParent(), a.session(), curEditor, true, false)
 				}

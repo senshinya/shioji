@@ -108,6 +108,49 @@ final class ShiojiMobileUITests: XCTestCase {
         ])
     }
 
+    func testComposerDictation() {
+        if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
+        let app = launch("--preview-board-dictation")
+        let mic = app.buttons["语音听写"].firstMatch
+        let suggestion = app.buttons["填入建议：补上连接超时测试"].firstMatch
+        let editor = app.textFields["消息"].firstMatch
+        XCTAssertTrue(mic.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(suggestion.exists)
+        capture("Dictation idle", app: app)
+        let origin = mic.frame
+        mic.tap()
+        let cancel = app.buttons["取消听写"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 4), app.debugDescription)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "补上连接超时")).firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        let confirm = app.buttons["完成听写"].firstMatch
+        XCTAssertEqual(confirm.frame.midX, origin.midX, accuracy: 1)
+        XCTAssertEqual(confirm.frame.midY, origin.midY, accuracy: 1)
+        capture("Dictation tap", app: app)
+        cancel.tap()
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 4))
+        let center = mic.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        center.press(forDuration: 1.1, thenDragTo: center.withOffset(CGVector(dx: 0, dy: -120)), withVelocity: .slow, thenHoldForDuration: 0.55)
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 4), app.debugDescription)
+        mic.press(forDuration: 1.7)
+        let send = app.buttons["发送"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 4), app.debugDescription)
+        XCTAssertEqual(send.frame.midX, origin.midX, accuracy: 1)
+        XCTAssertEqual(send.frame.midY, origin.midY, accuracy: 1)
+        let spoken = editor.value as? String ?? ""
+        XCTAssertTrue(spoken.hasPrefix("补上连接超时"), app.debugDescription)
+        capture("Dictation draft", app: app)
+        app.buttons["添加附件"].firstMatch.tap()
+        XCTAssertTrue(mic.waitForExistence(timeout: 4), app.debugDescription)
+        mic.tap()
+        let done = app.buttons["完成听写"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 4), app.debugDescription)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "补上连接超时")).firstMatch.waitForExistence(timeout: 5))
+        done.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 4))
+        XCTAssertTrue((editor.value as? String ?? "").hasPrefix(spoken + "补上"), app.debugDescription)
+        capture("Dictation append", app: app)
+    }
+
     func testSpaceAcceptsInlinePromptSuggestion() {
         let app = launch("--preview-board-prompt-suggestion")
         let editor = app.textFields["消息"].firstMatch
@@ -188,11 +231,11 @@ final class ShiojiMobileUITests: XCTestCase {
         let app = launch("--preview-board-create")
         let editor = app.textFields["消息"].firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 10), app.debugDescription)
-        let send = app.buttons["发送"].firstMatch
-        XCTAssertTrue(send.waitForExistence(timeout: 5), app.debugDescription)
+        let mic = app.buttons["语音听写"].firstMatch
+        XCTAssertTrue(mic.waitForExistence(timeout: 5), app.debugDescription)
         capture("Draft composer at accessibility text size", app: app)
         XCTAssertGreaterThanOrEqual(editor.frame.height, 37)
-        XCTAssertLessThanOrEqual(editor.frame.maxY, send.frame.minY)
+        XCTAssertLessThanOrEqual(editor.frame.maxY, mic.frame.minY)
         app.terminate()
 
         let conversation = launch("--preview-board-chat")
