@@ -427,6 +427,22 @@ func (m *Model) Accepted(in domain.Submission, op domain.Operation) {
 	m.Pending[in.OperationID] = in
 	m.ApplyOperation(op)
 }
+
+func (m *Model) rememberOperation(op domain.Operation) {
+	for i := range m.Snapshot.Operations {
+		current := &m.Snapshot.Operations[i]
+		if current.ID == op.ID {
+			// A receipt lookup can overtake the journal's initial submission.
+			if current.State != domain.OperationConfirmed || op.State.ReceiptObserved() {
+				*current = op
+			}
+			return
+		}
+	}
+	m.Snapshot.Operations = append([]domain.Operation{op}, m.Snapshot.Operations...)
+	m.Snapshot.Operations = m.Snapshot.Operations[:min(100, len(m.Snapshot.Operations))]
+}
+
 func (m *Model) ApplyOperation(op domain.Operation) {
 	if op.Deleted && op.State == "rejected" {
 		if _, ok := m.Pending[op.ID]; !ok {
@@ -470,6 +486,11 @@ func (m *Model) ApplyOperation(op domain.Operation) {
 		}
 		m.noteSubmissionAccepted(op)
 	} else if op.State == "confirmed" {
+		if in.QuestionReply != nil {
+			// Keep the answer confirmed when a lookup settles Pending before
+			// the corresponding user message reaches the transcript.
+			m.rememberOperation(op)
+		}
 		delete(m.UncertainSubmissions, op.ID)
 		key := m.submissionDraftKey(in)
 		if in.SessionID == "" && key != "home" {
@@ -796,12 +817,7 @@ func (m *Model) applyEventMode(e domain.Event, live, coalesced bool) error {
 	if e.Operation != nil {
 		// Keep the live receipt available to presentation after confirmation
 		// releases Pending. The command reply and event stream are independent.
-		if i := slices.IndexFunc(m.Snapshot.Operations, func(op domain.Operation) bool { return op.ID == e.Operation.ID }); i >= 0 {
-			m.Snapshot.Operations[i] = *e.Operation
-		} else {
-			m.Snapshot.Operations = append([]domain.Operation{*e.Operation}, m.Snapshot.Operations...)
-			m.Snapshot.Operations = m.Snapshot.Operations[:min(100, len(m.Snapshot.Operations))]
-		}
+		m.rememberOperation(*e.Operation)
 		m.ApplyOperation(*e.Operation)
 	}
 	if e.Queue != nil {

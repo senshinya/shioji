@@ -342,3 +342,77 @@ func TestRejectedAsyncAnswerReturnsToItsSelectedOption(t *testing.T) {
 		t.Fatalf("stale failure after retry: notice=%+v texts=%v", v.submissionFailure(), tester.Texts())
 	}
 }
+
+func TestAsyncAnswerStaysCollapsedWhenReceiptOvertakesJournal(t *testing.T) {
+	for _, mode := range app.ProcessModes {
+		t.Run(string(mode), func(t *testing.T) {
+			m := app.NewModel()
+			d := asyncMotionFixture(m)
+			m.Preferences.ProcessMode = mode
+			m.Readiness.Harnesses[0].Capabilities.Steer = true
+			d.Session.Status = domain.ExecutionRunning
+			d.Turns = []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}
+			d.Items = d.Items[:2]
+			d.History.Last = 2
+			d.Items[0].TurnID, d.Items[1].TurnID = "t", "t"
+			m.Snapshot.Sessions[0], m.Details["s"] = d.Session, d
+			v, ui := asyncMotionTester(t, m, app.NewController(""))
+			defer ui.Close()
+			ui.Advance(time.Second)
+			for _, label := range []string{probeChoice, "提交答案"} {
+				if err := ui.Click(label); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ui.Advance(350 * time.Millisecond)
+			if len(m.Pending) != 1 || !ui.HasText("正在提交答案") {
+				t.Fatal("missing pending answer")
+			}
+			var op domain.Operation
+			for id := range m.Pending {
+				op = domain.Operation{ID: id, SessionID: "s", Kind: "steer", State: domain.OperationConfirmed}
+			}
+			// A receipt lookup settles Pending independently of the event stream.
+			m.ApplyOperation(op)
+			v.Sync()
+			for range 24 {
+				ui.Frame()
+				if ui.HasExactText("提交答案") || ui.HasText("全部更新") {
+					t.Fatal("form reopened between confirmation and the first journal row")
+				}
+			}
+			prompt := d.Items[1].Questions[0].Text
+			visible := mode == app.ProcessFull
+			if ui.HasText(prompt) != visible || ui.HasText("已回答") != visible {
+				t.Fatalf("unexpected settled question in %s: %v", mode, ui.Texts())
+			}
+
+			// The older dispatching row must not bring a folded card back.
+			answer := domain.Item{ID: "input:" + op.ID, Kind: "user", ReplyTo: "q", TurnID: "t", Order: 3, Text: probeChoice, Status: "dispatching", Final: true}
+			accepted := op
+			accepted.State = domain.OperationAccepted
+			sent := answer
+			sent.Status = "sent"
+			for _, event := range []domain.Event{
+				{Type: "submission", Operation: &accepted, Item: &answer},
+				{Type: "operation", Operation: &op},
+				{Type: "item.upsert", Item: &sent},
+			} {
+				event.SessionID, event.Sequence = "s", m.Sequence+1
+				if err := m.ApplyEvent(event); err != nil {
+					t.Fatal(err)
+				}
+				v.Sync()
+				for range 20 {
+					ui.Frame()
+					if ui.HasText(prompt) != visible || ui.HasText("已回答") != visible || !ui.HasText(probeChoice) {
+						t.Fatalf("answer regressed after %s: %v", event.Type, ui.Texts())
+					}
+				}
+				if event.Item != nil && m.Details["s"].Items[2].Status != event.Item.Status {
+					t.Fatal("presentation changed the stored answer status")
+				}
+			}
+		})
+	}
+}

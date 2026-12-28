@@ -71,11 +71,12 @@ func (src *AsyncAnswerSource) Track(control n.Element, text string, fill s.Color
 // AsyncAnswers owns the view-only answer until the worker publishes its item.
 // The flight and the authoritative message share the worker's stable item ID.
 type AsyncAnswers struct {
-	replies      []asyncAnswer
-	projected    []domain.Item
-	base         *domain.Item
-	baseCount    int
-	baseSequence int64
+	replies       []asyncAnswer
+	projected     []domain.Item
+	confirmedRows []int
+	base          *domain.Item
+	baseCount     int
+	baseSequence  int64
 }
 
 type asyncAnswer struct {
@@ -83,7 +84,7 @@ type asyncAnswer struct {
 	session, thread, generation, source string
 	clicked, flying                     time.Time
 	origin                              AsyncAnswerSource
-	confirmed, observed                 bool
+	confirmed, observed, dispatching    bool
 }
 
 func (a *AsyncAnswers) Begin(c *n.Context, m *app.Model, session domain.Session, in domain.Submission, origin AsyncAnswerSource) {
@@ -178,6 +179,7 @@ func (a *AsyncAnswers) Project(c *n.Context, m *app.Model, detail domain.Session
 	now := c.Now()
 	active := false
 	var provisional []domain.Item
+	var confirmedRows []int
 	a.replies = slices.DeleteFunc(a.replies, func(reply asyncAnswer) bool {
 		return reply.session != detail.Session.ID || reply.thread != detail.Session.ThreadID || reply.generation != m.ConversationGeneration()
 	})
@@ -191,10 +193,18 @@ func (a *AsyncAnswers) Project(c *n.Context, m *app.Model, detail domain.Session
 				break
 			}
 		}
-		for _, item := range detail.Items {
+		reply.observed, reply.dispatching = false, false
+		for j, item := range detail.Items {
 			if item.ID == reply.item.ID {
 				reply.observed = true
+				reply.dispatching = item.Status == "dispatching"
+				if reply.confirmed && reply.dispatching {
+					// The journal's first row may trail the confirmation. Keep
+					// the process fold and the question card on the same status.
+					confirmedRows = append(confirmedRows, j)
+				}
 				if item.Status == "failed" || item.Status == "unknown" {
+					reply.confirmed = false
 					reply.origin = AsyncAnswerSource{}
 				}
 				break
@@ -232,10 +242,10 @@ func (a *AsyncAnswers) Project(c *n.Context, m *app.Model, detail domain.Session
 		if last.IsZero() {
 			last = reply.clicked
 		}
-		return (!pending && !reply.confirmed && !reply.observed) || (reply.observed && now.Sub(last) > asyncAnswerFlight)
+		return (!pending && !reply.confirmed && !reply.observed) || (reply.observed && !reply.dispatching && now.Sub(last) > asyncAnswerFlight)
 	})
-	if len(provisional) == 0 {
-		a.projected, a.base = nil, nil
+	if len(provisional) == 0 && len(confirmedRows) == 0 {
+		a.projected, a.base, a.confirmedRows = nil, nil, nil
 		return items, active
 	}
 	// Keep the virtual transcript's input slice stable across animation frames.
@@ -243,11 +253,15 @@ func (a *AsyncAnswers) Project(c *n.Context, m *app.Model, detail domain.Session
 	if len(items) > 0 {
 		base = &items[0]
 	}
-	if a.base != base || a.baseCount != len(items) || a.baseSequence != detail.Sequence ||
+	if a.base != base || a.baseCount != len(items) || a.baseSequence != detail.Sequence || !slices.Equal(a.confirmedRows, confirmedRows) ||
 		len(a.projected) != len(items)+len(provisional) || !slices.EqualFunc(a.projected[len(items):], provisional, func(a, b domain.Item) bool {
 		return a.ID == b.ID && a.Status == b.Status
 	}) {
 		a.projected = append(slices.Clone(items), provisional...)
+		for _, j := range confirmedRows {
+			a.projected[j].Status = "sent"
+		}
+		a.confirmedRows = confirmedRows
 		a.base, a.baseCount, a.baseSequence = base, len(items), detail.Sequence
 	}
 	return a.projected, active
