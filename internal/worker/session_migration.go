@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"shioji/internal/attachments"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 )
@@ -193,7 +194,7 @@ func (s *Server) copyAttachmentAcrossWorkspaces(srcWS, dstWS string, a domain.At
 		return err
 	}
 	defer f.Close()
-	buf := make([]byte, 256<<10)
+	buf := make([]byte, attachments.ChunkSize)
 	var offset int64
 	for {
 		n, rErr := f.Read(buf)

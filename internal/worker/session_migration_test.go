@@ -1,9 +1,11 @@
 package worker
 
 import (
+	"bytes"
 	"os"
 	"testing"
 
+	"shioji/internal/attachments"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 )
@@ -15,7 +17,9 @@ func TestWorkerSessionMigrationSameDeviceAndCrossDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	att, err := s1.attachments.SaveInlineReferenceForWorkspace(ws1.ID, domain.QuotedExcerptResource, "引用：note", "item:1", []byte("important context"))
+	// Exercise a full chunk followed by a one-byte tail.
+	content := append(bytes.Repeat([]byte("x"), attachments.ChunkSize), '!')
+	att, err := s1.attachments.SaveInlineReferenceForWorkspace(ws1.ID, domain.QuotedExcerptResource, "引用：note", "item:1", content)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,8 +64,8 @@ func TestWorkerSessionMigrationSameDeviceAndCrossDevice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected attachment copied to ws2: %v", err)
 	}
-	if raw, err := os.ReadFile(dstPath); err != nil || string(raw) != "important context" {
-		t.Fatalf("copied attachment mismatch: %q err=%v", string(raw), err)
+	if raw, err := os.ReadFile(dstPath); err != nil || !bytes.Equal(raw, content) {
+		t.Fatalf("copied attachment mismatch: got %d bytes, want %d, err=%v", len(raw), len(content), err)
 	}
 
 	// Cross-device export -> import onto a second independent worker.
