@@ -690,19 +690,21 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 	}
 	historyActions := interactive || preview != nil || parent != nil && parent == a.detail
 	var state *mobileTranscriptList
+	var rt *mobileTranscriptRuntime
 	if preview != nil {
+		rt = &preview.runtime
 		if preview.list == nil {
 			preview.list = newMobileTranscriptList()
 		}
 		state = preview.list
 	} else {
+		rt = a.transcriptRuntimeFor(viewKey)
 		if first := a.newSessionSend; first != nil && viewKey == first.operation {
 			state = &first.list
 		} else {
 			state = a.transcriptListFor(sid)
 		}
 	}
-	rt := a.transcriptRuntimeFor(viewKey)
 	ui.OnCleanup(rt.stopTimers)
 	prefetch := &rt.prefetch
 	tail := &rt.tail
@@ -934,8 +936,11 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			Mode:       processMode, Now: c.Now(), Following: state.FollowingEnd(), Reduced: reduceMotion,
 			Reset: reopening && frameSeq == 1, HistoryRefresh: reopening || filledHistory, Connected: presentConnected,
 		})
+		// A long-press card shows a snapshot. Refreshing cached history must
+		// not open a newly discovered group like a live conversation would.
+		foldTools := preview != nil || a.model.Preferences.CollapseLatestTools
 		projection := a.transcriptProjection(session, projectedDetail, compaction, timeline, !newer, interactive || preview != nil,
-			!a.preview && preview == nil && historyVisual == nil && !stop.pending() && compaction.action(session) == nil, presentConnected)
+			!a.preview && preview == nil && historyVisual == nil && !stop.pending() && compaction.action(session) == nil, presentConnected, foldTools)
 		items, transcript, groups := projection.items, projection.rows, projection.groups
 		liveCompaction := projection.liveCompaction
 		var questionStatuses map[string]string
@@ -943,12 +948,8 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			questionStatuses = a.asyncAnswers.Statuses(items, a.model, sid, interactive && preview == nil)
 		}
 		if preview != nil {
-			if older {
-				first, last := state.Visible()
-				before, _ := state.ScrollEdges()
-				if len(transcript) == 0 || first == 0 && last >= 0 && before < .5 && state.AtEnd() {
-					preview.fillEarlier()
-				}
+			if older && len(transcript) == 0 {
+				preview.fillEarlier()
 			}
 			older, newer = false, false
 		}
@@ -1035,7 +1036,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		reconnecting := !a.model.Connected || a.connectionPhase() == app.ConnectionSyncing
 		// Refreshing a window must not change the reader's follow intent.
 		wasFollowingEnd := state.FollowingEnd()
-		canStream := find == nil && !session.Archived && !session.ReadOnlyHistory() && !newer && !reduceMotion
+		canStream := preview == nil && find == nil && !session.Archived && !session.ReadOnlyHistory() && !newer && !reduceMotion
 		motionAllowed := canStream && !reopening && !filledHistory && a.model.Connected && detail.HasLoadedHistory() &&
 			(detail.History == nil || !detail.History.Invalidated) && (reading == nil || !reading.Pending) && front && initial.caption == ""
 		canAnimate := motionAllowed && wasFollowingEnd
@@ -1743,8 +1744,8 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			*readVisit = [3]string{}
 		}
 		tail.observe(c.Now(), scope, replyOrder, items, mobileReplyMotion{
-			stream:   motionAllowed && preview == nil,
-			resume:   canStream && preview == nil,
+			stream:   motionAllowed,
+			resume:   canStream,
 			arrivals: animateArrivals,
 			recovering: find == nil && !reduceMotion &&
 				(reconnecting || detail.History != nil && detail.History.Invalidated || reading != nil && reading.Pending),
@@ -1916,6 +1917,10 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		}
 		timeline.applyPendingToolReveal(state, displayRows, offset, startGap, newer)
 		endGap := float32(2)
+		if preview != nil {
+			// Preview rows already include the final gap.
+			endGap = 0
+		}
 		if draft != nil || initial.key != "" {
 			endGap = 8
 		}
@@ -2463,9 +2468,6 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 								}
 								historyVisual.paint(content, keyID, historyPose)
 							}
-							if previewTail {
-								preview.fitTail(content)
-							}
 							content.Children(func() {
 								var decorate func(domain.Item) *markdown.RangeDecoration
 								if find != nil && find.run != nil && find.run.mark != nil {
@@ -2600,9 +2602,6 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 							}
 							if receipt.PendingAnswer {
 								footer.Style(style.Invisible(true)).IgnoreInput(true).AccessHidden(true)
-							}
-							if previewTail {
-								preview.fitTail(footer)
 							}
 							if historyVisual != nil && baseIdx != progressRow && historyVisual.rowExits(entry, items) {
 								historyVisual.paint(footer, entry.Footer, historyPose)
@@ -2818,9 +2817,6 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 							content.Style(ui.LiveOpacity(arrivalP), style.Y(12*(1-arrivalP)))
 						} else if arriving && !reduceMotion && item.Kind == "request" {
 							content.Style(ui.LiveOpacity(.25+.75*arrivalP), style.Y(4*(1-arrivalP)))
-						}
-						if previewTail {
-							preview.fitTail(content)
 						}
 						content.Children(func() {
 							var decorate func(domain.Item) *markdown.RangeDecoration
@@ -3167,6 +3163,10 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 				state.attach(listEl)
 				state.SetEndOverlay(dock)
 				list := listEl.Key(viewKey).Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0), style.Padding(initSnap.startGap, 0, initSnap.endGap))
+				if preview != nil {
+					// Resizing a read-only preview should not flash a scroll indicator.
+					list.Scrollbars(false)
+				}
 				// Keep the initial alignment for this mount. Even the completed
 				// window may fit above the dock after tool groups are folded.
 				if initSnap.historyPreview {
@@ -3174,6 +3174,15 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 				}
 				list.DrawOver(func(_ *ui.Painter, r ui.Rect) {
 					snap := snapMemo.Peek()
+					if preview != nil {
+						// The last row may be pinned to a short viewport. Measure the
+						// laid-out rows, including the history above its visible top.
+						height := listEl.ContentHeight()
+						preview.fitHeight((r.Y + height) * ui.Untrack(c.Zoom))
+						if height <= r.H+0.5 && snap.detail.History != nil && snap.detail.History.Older {
+							preview.fillEarlier()
+						}
+					}
 					if snap != nil && snap.timeline != nil {
 						snap.timeline.rowBounds = rowBounds
 						snap.timeline.scrollY, _ = state.ScrollEdges()

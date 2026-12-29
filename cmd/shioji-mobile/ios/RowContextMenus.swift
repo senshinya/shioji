@@ -148,6 +148,7 @@ final class RowContextMenus: NSObject, UIContextMenuInteractionDelegate {
               let snapshot = captureSnapshot(of: view, rect: rect) else { return nil }
         let parameters = UIPreviewParameters()
         parameters.backgroundColor = .clear
+        if active?.preview == true { parameters.shadowPath = UIBezierPath() }
         parameters.visiblePath = UIBezierPath(roundedRect: snapshot.bounds, cornerRadius: 10)
         let target = UIPreviewTarget(container: view, center: CGPoint(x: rect.midX, y: rect.midY))
         return UITargetedPreview(view: snapshot, parameters: parameters, target: target)
@@ -184,7 +185,7 @@ final class RowContextMenus: NSObject, UIContextMenuInteractionDelegate {
                                 animator: any UIContextMenuInteractionCommitAnimating) {
         guard let row = active else { return }
         animator.preferredCommitStyle = .dismiss
-        if row.preview {
+        if row.preview, conversationPreview?.tappedAboveCard != true {
             picked = (row.key, "open")
         }
     }
@@ -287,78 +288,96 @@ private final class QueuedMessageContextPreview: UIViewController {
     }
 }
 
-private final class ConversationContextPreview: UIViewController {
+private final class ConversationContextPreview: UIViewController, UIGestureRecognizerDelegate {
     let request = UUID().uuidString
-    private let maximumSize: CGSize
     private let canvasColor: UIColor
-    private var contentHeight: CGFloat?
-    private var needsFit = false
-
+    private let card = UIView()
+    private let tapObserver = UITapGestureRecognizer()
+    private(set) var tappedAboveCard = false
+    private var visibleHeight: CGFloat = 88
     init(size: CGSize, canvasColor: UIColor) {
-        maximumSize = size
         self.canvasColor = canvasColor
         super.init(nibName: nil, bundle: nil)
+        // Keep the native menu stationary. Only the card at the bottom of this
+        // transparent area grows when another page of history arrives.
         preferredContentSize = size
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func fit(height: CGFloat) {
-        contentHeight = min(maximumSize.height, ceil(height))
-        fitToLayout()
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        fitToLayout()
-    }
-
-    private func fitToLayout() {
-        guard contentHeight != nil, !needsFit else { return }
-        needsFit = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let contentHeight = self.contentHeight else { return }
-            self.needsFit = false
-            guard let actualHeight = self.viewIfLoaded?.bounds.height, actualHeight > 0 else { return }
-            // UIKit can lay out the context card below its preferred size, particularly on iPad.
-            let current = self.preferredContentSize.height
-            let delta = contentHeight - actualHeight
-            let fitted = min(self.maximumSize.height, max(contentHeight, ceil(current + delta)))
-            if abs(delta) > 1 && abs(fitted - current) > 1 {
-                self.preferredContentSize = CGSize(width: self.maximumSize.width, height: fitted)
-            }
-        }
-    }
-
     override func loadView() {
         let container = UIView()
-        container.backgroundColor = canvasColor
-        container.accessibilityIdentifier = "archiveConversationPreview"
+        container.backgroundColor = .clear
+        card.backgroundColor = canvasColor
+        card.accessibilityIdentifier = "archiveConversationPreview"
+        card.layer.cornerRadius = 24
+        card.layer.cornerCurve = .continuous
+        container.addSubview(card)
         let loading = UILabel()
         loading.text = "正在读取会话…"
         loading.font = .preferredFont(forTextStyle: .subheadline)
         loading.textColor = .secondaryLabel
         loading.adjustsFontForContentSizeCategory = true
-        loading.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(loading)
-        NSLayoutConstraint.activate([
-            loading.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            loading.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-        ])
+        loading.textAlignment = .center
+        loading.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        loading.frame = card.bounds
+        card.addSubview(loading)
         view = container
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        layoutCard()
+    }
+
     func mount(_ child: UIViewController) {
-        let container = view!
-        for subview in container.subviews {
-            subview.removeFromSuperview()
-        }
+        loadViewIfNeeded()
+        card.subviews.forEach { $0.removeFromSuperview() }
         addChild(child)
         let content = child.view!
-        content.frame = container.bounds
-        content.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        card.backgroundColor = .clear
+        content.backgroundColor = .clear
+        content.isOpaque = false
+        (child as? WindowController)?.window.backgroundColor = .clear
+        content.frame = view.bounds
         content.isUserInteractionEnabled = false
-        container.addSubview(content)
+        card.addSubview(content)
+        layoutCard()
         child.didMove(toParent: self)
+    }
+
+    func fit(height: CGFloat) {
+        guard height > visibleHeight else { return }
+        visibleHeight = height
+        layoutCard()
+    }
+
+    private func layoutCard() {
+        // The card tracks the visible hit area. MyGo paints its own rounded edges.
+        let height = min(visibleHeight, view.bounds.height)
+        let top = view.bounds.height - height
+        card.frame = CGRect(x: 0, y: top, width: view.bounds.width, height: height)
+        children.first?.view.frame = view.bounds.offsetBy(dx: 0, dy: -top)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        tapObserver.delegate = self
+        view.window?.addGestureRecognizer(tapObserver)
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        tapObserver.view?.removeGestureRecognizer(tapObserver)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        // UIKit handles taps on a displayed copy, while our view is offscreen.
+        // Observe the local hit without competing with the native menu gesture.
+        tappedAboveCard = false
+        if let surface = touch.view, surface.bounds.size == view.bounds.size {
+            tappedAboveCard = touch.location(in: surface).y < card.frame.minY
+        }
+        return false
     }
 }

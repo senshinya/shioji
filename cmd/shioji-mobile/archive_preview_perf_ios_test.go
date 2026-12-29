@@ -6,6 +6,7 @@ import (
 	"time"
 
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
@@ -100,5 +101,143 @@ func TestMobileToolTimelineCachesDisplayRowsAcrossScrollFrames(t *testing.T) {
 	tester.Advance(time.Second)
 	if !tl.displayValid {
 		t.Fatal("expected display cache to repopulate after toggle settles")
+	}
+}
+
+func TestConversationPreviewKeepsLiveToolsFolded(t *testing.T) {
+	session := domain.Session{ID: "s", ThreadID: "thread", Status: domain.ExecutionRunning}
+	cached := domain.SessionDetail{
+		Session: session, HistoryLoaded: true,
+		Turns: []domain.Turn{{ID: "turn", Status: domain.ExecutionRunning}},
+		Items: []domain.Item{{ID: "prompt", TurnID: "turn", Order: 1, Kind: "user", Text: "使用 local-release", Status: "sent", Final: true}},
+	}
+	fresh := cached
+	for i := 1; i <= 12; i++ {
+		fresh.Items = append(fresh.Items, domain.Item{
+			ID: fmt.Sprint("cmd-", i), TurnID: "turn", Order: int64(i + 1), ActivityOrder: int64(i),
+			Kind: "tool", Presentation: "command", Name: fmt.Sprint("check-", i), Final: i < 12,
+		})
+	}
+	for _, refresh := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refresh=%t", refresh), func(t *testing.T) {
+			a := newAlignmentTestApp(session, cached)
+			a.model.Preferences.CollapseLatestTools = false
+			live := a.transcriptRuntimeFor(session.ID)
+			live.readVisit = [3]string{"s", "turn", "reply"}
+			preview := &archiveTranscript{
+				list:      newMobileTranscriptList(),
+				fitHeight: func(float32) {},
+				timeline:  mobileToolTimeline{thread: session.ThreadID, bodies: make(map[string]*bool)},
+			}
+			loaded := ui.NewSignal(!refresh)
+			tester := ui.NewTester(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					ui.Dynamic(func() {
+						detail := cached
+						if loaded.Get() {
+							detail = fresh
+						}
+						preview.list.ScrollToEnd()
+						a.renderTranscript(nil, session, detail, false, nil, preview, nil, ui.Element{}, firstSubmissionView{})
+					})
+				})
+			}, 370, 500)
+			defer tester.Close()
+			tester.Frame()
+			if refresh {
+				if !tester.HasText("使用 local-release") {
+					t.Fatal("expected cached prompt before refresh")
+				}
+				loaded.Set(true)
+				tester.Frame()
+			}
+			for _, dt := range []time.Duration{0, 100 * time.Millisecond, time.Second} {
+				tester.Advance(dt)
+				if tester.HasText("check-12") || preview.timeline.hasLiveOpenGroup || !tester.HasText("12 次工具调用") || !tester.HasText("使用 local-release") {
+					t.Fatalf("expected only the tool summary below the prompt: %v", tester.Texts())
+				}
+			}
+			if live.readVisit[2] != "reply" || a.model.Preferences.CollapseLatestTools {
+				t.Fatal("preview changed the open conversation's read state or disclosure preference")
+			}
+		})
+	}
+}
+
+func TestConversationPreviewMeasuresBeyondCompactViewport(t *testing.T) {
+	session := domain.Session{ID: "s", ThreadID: "thread", Status: domain.ExecutionCompleted}
+	detail := domain.SessionDetail{Session: session, HistoryLoaded: true,
+		Items: []domain.Item{
+			{ID: "question", Order: 1, Kind: "user", Text: "使用 local-release 检查发布准备情况。", Final: true},
+			{ID: "reply", Order: 2, Kind: "assistant", Text: "我会先核对版本号和工作区状态，再检查构建与签名配置。", Final: true},
+		},
+	}
+	a := newAlignmentTestApp(session, detail)
+	var height float32
+	var requests int
+	hasEarlier := ui.NewSignal(false)
+	filled := ui.NewSignal(false)
+	preview := &archiveTranscript{
+		list:        newMobileTranscriptList(),
+		fitHeight:   func(h float32) { height = h },
+		fillEarlier: func() { requests++ },
+	}
+	preview.list.ScrollToEnd()
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Text("使用local-release").Style(s.Height(44))
+			ui.Dynamic(func() {
+				page := detail
+				if filled.Get() {
+					page.Items = append([]domain.Item{{ID: "earlier", Kind: "assistant", Text: "更早的记录。", Final: true}}, page.Items...)
+				} else if hasEarlier.Get() {
+					page.History = &domain.HistoryWindow{First: 2, Last: 3, Older: true}
+				}
+				a.renderTranscript(nil, session, page, false, nil, preview, nil, ui.Element{}, firstSubmissionView{})
+			})
+		})
+	}, 370, 88)
+	defer tester.Close()
+	tester.Frame()
+	short := height
+	if short <= 88 || short >= 500 {
+		t.Fatalf("compact viewport should report the full height of the short conversation, got %.1f", short)
+	}
+	tester.Resize(370, 500)
+	tester.Frame()
+	if height < short-1 || height > short+1 {
+		t.Fatalf("content height changed from %.1f to %.1f with more space", short, height)
+	}
+	if requests != 0 {
+		t.Fatal("requested history for a complete conversation")
+	}
+	hasEarlier.Set(true)
+	tester.Frame()
+	if requests == 0 || height != short {
+		t.Fatalf("expected a read without reserving blank space, got %d reads, %.1f pt", requests, height)
+	}
+	tester.Resize(370, short)
+	tester.Frame()
+	prompt, ok := tester.Find(detail.Items[0].Text)
+	if !ok {
+		t.Fatal("missing current prompt before loading earlier history")
+	}
+	preview.list.ScrollToEnd()
+	filled.Set(true)
+	tester.Frame()
+	if height <= short || !tester.HasText("更早的记录。") {
+		t.Fatalf("expected the card to grow after receiving history, got %.1f pt", height)
+	}
+	// At every intermediate height the same prompt must keep its distance
+	// from the bottom, including the frame before the card starts growing.
+	full := height
+	for _, h := range []float32{short, (short + full) / 2, full} {
+		tester.Resize(370, h)
+		tester.Frame()
+		current, found := tester.Find(detail.Items[0].Text)
+		delta := (h - current.Y) - (short - prompt.Y)
+		if !found || delta < -1 || delta > 1 {
+			t.Fatalf("prompt moved relative to bottom at height %.1f: found=%v delta=%.1f", h, found, delta)
+		}
 	}
 }

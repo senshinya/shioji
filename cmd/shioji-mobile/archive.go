@@ -65,7 +65,7 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 		c := ui.Current()
 		sig := a.signals()
 		p := mobilePalette
-		var lastFrame contextMenuFrame
+		lastFrame := &contextMenuFrame{}
 		isBusy := func() bool {
 			localRev.Get()
 			req.signal().Get()
@@ -134,8 +134,9 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 				rows := mobileclient.CollectArchive(catalogs, scope)
 				deletion := a.archiveDeletion
 				busy := req.busy || opening != nil || deletion != nil && deletion.running
-				frame := contextMenuFrame{zoom: c.Zoom()}
-				defer func() { lastFrame = frame }()
+				// Row draw callbacks populate the hit areas after this builder returns.
+				frame := &contextMenuFrame{zoom: c.Zoom()}
+				lastFrame = frame
 
 				if scope.WorkspaceID != "" {
 					if len(rows.Workspaces) == 0 {
@@ -214,7 +215,7 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 						if !busy && a.canUseArchiveDevice(row.Device, 40) {
 							remove = func() { a.confirmArchiveDeletion(w, []mobileArchiveTarget{archiveWorkspaceTarget(row)}, false, "") }
 						}
-						a.archiveRow(&frame, key, row.Name, fmt.Sprintf("%s · %d 个会话", mobileDeviceName(row.Device.Name, row.Device.Address), row.Count),
+						a.archiveRow(frame, key, row.Name, fmt.Sprintf("%s · %d 个会话", mobileDeviceName(row.Device.Name, row.Device.Address), row.Count),
 							"恢复工作区", folderSymbol, contextMenuTarget{}, func() {
 								a.archivePage(w, mobileclient.WorkspaceLocation{DeviceID: row.Device.ID, WorkspaceID: row.ID}, row.Name, "会话")
 							}, restore, remove)
@@ -238,7 +239,7 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 						target := contextMenuTarget{session: s, location: app.SessionLocation{
 							DeviceID: row.Device.ID, WorkspaceID: row.Workspace.ID, SessionID: s.ID,
 						}}
-						a.archiveRow(&frame, key, s.Title, subtitle, "恢复会话", filesSymbol, target,
+						a.archiveRow(frame, key, s.Title, subtitle, "恢复会话", filesSymbol, target,
 							func() { open(row) }, restore, remove)
 					}
 				}
@@ -252,7 +253,7 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 				req.status()
 				})
 			})
-		}).DrawOver(func(_ *ui.Painter, viewport ui.Rect) { menu.publish(a, w, lastFrame, viewport) })
+		}).DrawOver(func(_ *ui.Painter, viewport ui.Rect) { menu.publish(a, w, *lastFrame, viewport) })
 		mobilePullToRefresh(scroll, isBusy, func() {
 			a.refreshSessionCatalogs()
 			a.refresh()

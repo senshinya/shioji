@@ -136,20 +136,11 @@ type archiveConversationPreview struct {
 
 type archiveTranscript struct {
 	list        *mobileTranscriptList
+	runtime     mobileTranscriptRuntime
 	timeline    mobileToolTimeline
 	compaction  mobileCompaction
 	fillEarlier func()
 	fitHeight   func(float32)
-}
-
-func (p *archiveTranscript) fitTail(row ui.Element) {
-	c := ui.Current()
-	row.DrawOver(func(_ *ui.Painter, r ui.Rect) {
-		before, _ := p.list.ScrollEdges()
-		if before < .5 && p.list.AtEnd() {
-			p.fitHeight((r.Y + r.H) * ui.Untrack(c.Zoom))
-		}
-	})
 }
 
 func (p *archiveConversationPreview) close() {
@@ -223,20 +214,6 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 			return a.savedDevice(location.DeviceID).Endpoint.DeviceID == location.DeviceID
 		}
 		return local && !poolDev.closed && poolDev.model == m && m.Connected && m.ConnectionEpoch == epoch && m.Snapshot.Generation == generation
-	}
-	var lastHeight float32
-	transcript.fitHeight = func(height float32) {
-		h := history.Details[session.ID].History
-		if pending || ctx.Err() != nil || h != nil && h.Older && h.First > 0 && canRead() {
-			return
-		}
-		if height >= lastHeight-1 && height <= lastHeight+1 {
-			return
-		}
-		lastHeight = height
-		a.callUIKit("fitContextPreview", map[string]any{
-			"window": owner.NativeHandle(), "request": request, "height": height,
-		}, nil)
 	}
 	belongs := func(detail domain.SessionDetail) bool {
 		return detail.Session.ID == session.ID && detail.Session.WorkspaceID == session.WorkspaceID &&
@@ -333,7 +310,32 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 		c := ui.Current()
 		p := mobilePalette
 		zoom := c.Zoom()
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.canvas)).Children(func() {
+		c.Root().Style(s.Background(s.Transparent))
+		// Keep the Metal surface at a fixed size. The title and list share a
+		// bottom-anchored viewport. UIKit only needs its hit area.
+		height := ui.NewAnimated(88/zoom, ui.Animation{Duration: 260 * time.Millisecond, Ease: ui.EaseInOut})
+		var contentBottom, lastHeight float32
+		transcript.fitHeight = func(bottom float32) { contentBottom = bottom / zoom }
+		card := ui.Column().Style(s.Position(s.Absolute), s.Bottom(0), s.Width(s.Fill), s.Height(height.Get), s.MaxHeight(s.Percent(100)), s.Background(p.canvas), s.Radius(24/zoom), s.Overflow(s.Clip))
+		card.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+			if ctx.Err() != nil {
+				return
+			}
+			if needed := min(contentBottom-r.Y, c.Size().Peek().Height); needed > height.Target()+0.5 {
+				if a.preferences.ReduceMotion {
+					height.Jump(needed)
+				} else {
+					height.Set(needed)
+				}
+			}
+			if visible := r.H * zoom; visible != lastHeight {
+				lastHeight = visible
+				a.callUIKit("fitContextPreview", map[string]any{
+					"window": owner.NativeHandle(), "request": request, "height": visible,
+				}, nil)
+			}
+		})
+		card.Children(func() {
 			label(session.Title, bodyTextSize, p.ink).Key("preview-title").Style(
 				s.FontWeight(640), s.MaxLines(2), s.Padding(14, pageInset, 8),
 			).Role(ui.RoleHeading)

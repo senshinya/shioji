@@ -56,7 +56,7 @@ func firstTranscriptEntry[T any](entries []T) *T {
 }
 
 func (a *mobileApp) transcriptProjection(session domain.Session, detail domain.SessionDetail, compaction *mobileCompaction,
-	timeline *mobileToolTimeline, latest, observe, cache, connected bool) *mobileTranscriptProjection {
+	timeline *mobileToolTimeline, latest, observe, cache, connected, fold bool) *mobileTranscriptProjection {
 	var compPhase mobileCompactionPhase
 	var compOp, compSettled string
 	var compAfter int64
@@ -83,7 +83,7 @@ func (a *mobileApp) transcriptProjection(session domain.Session, detail domain.S
 		items: firstTranscriptEntry(detail.Items), turns: firstTranscriptEntry(detail.Turns),
 		requests: firstTranscriptEntry(detail.Requests), works: firstTranscriptEntry(detail.Works),
 		itemCount: len(detail.Items), turnCount: len(detail.Turns), requestCount: len(detail.Requests), workCount: len(detail.Works),
-		disclosures: timeline.disclosureVersion, latest: latest, observe: observe, fold: a.model.Preferences.CollapseLatestTools,
+		disclosures: timeline.disclosureVersion, latest: latest, observe: observe, fold: fold,
 		connected: connected, loaded: detail.HasLoadedHistory(),
 		sessionStatus: session.Status, sessionArchived: session.Archived,
 		contextActionState: ctxState, contextActionTurn: ctxTurn,

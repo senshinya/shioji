@@ -993,6 +993,25 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(row.waitForNonExistence(timeout: 8))
     }
 
+    func testRunningSessionPreviewKeepsToolCallsFolded() {
+        let tablet = UIDevice.current.userInterfaceIdiom == .pad
+        if tablet { XCUIDevice.shared.orientation = .landscapeLeft }
+        let app = launch("--preview-board-transcript-tool-tail")
+        let call = app.descendants(matching: .any)["读取连接记录"].firstMatch
+        XCTAssertTrue(call.waitForExistence(timeout: 8), app.debugDescription)
+        if !tablet {
+            app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        }
+        let row = app.buttons["核对会话工具状态"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.press(forDuration: 0.8)
+        let preview = app.descendants(matching: .any)["archiveConversationPreview"].firstMatch
+        XCTAssertTrue(preview.buttons["2 次工具调用"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(preview.descendants(matching: .any)["读取连接记录"].exists)
+        XCTAssertFalse(preview.descendants(matching: .any)["核对连接恢复"].exists)
+        capture("Running tool group stays folded in the session preview", app: app)
+    }
+
     func testPinnedPreviewReadsOwningWorkerWithoutSwitchingDevices() throws {
         guard ProcessInfo.processInfo.environment["SHIOJI_PINNED_DEVICES"] == "1" else {
             throw XCTSkip("Requires two enrolled workers")
@@ -1043,12 +1062,29 @@ final class ShiojiMobileUITests: XCTestCase {
         }
     }
 
+    func testTappingAboveShortArchivePreviewDismissesWithoutOpening() {
+        if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
+        let app = launch("--preview-board-session-archive")
+        let row = app.buttons["整理运行日志"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.press(forDuration: 0.8)
+        let card = app.descendants(matching: .any)["archiveConversationPreview"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["彻底删除"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertLessThan(card.frame.height, app.frame.height / 4)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.31)).tap()
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.navigationBars["整理运行日志"].exists)
+    }
+
     func testTappingArchivePreviewOpensThatConversation() {
         if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
         let app = launch("--preview-board-session-archive")
         let row = app.buttons["旧版 SSH 配置迁移"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         row.press(forDuration: 0.8)
+        XCTAssertTrue(app.descendants(matching: .any)["archiveConversationPreview"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["已保留旧配置的备份。"].firstMatch.waitForExistence(timeout: 8))
         // UIKit exposes the preview content in its source view's offscreen
         // accessibility frame while the presented snapshot is onscreen.
@@ -1066,7 +1102,18 @@ final class ShiojiMobileUITests: XCTestCase {
         let latest = app.staticTexts["构建记录 12 已保留。"].firstMatch
         XCTAssertTrue(latest.waitForExistence(timeout: 8), app.debugDescription)
         let preview = app.descendants(matching: .any)["archiveConversationPreview"].firstMatch
-        XCTAssertGreaterThan(preview.frame.height, app.frame.height * (tablet ? 0.58 : 0.63))
+        let card = preview.frame
+        if tablet {
+            // UIKit scales the whole context menu to fit the space beside the row.
+            // Check the full requested height at the scale of the presented card.
+            let scale = card.width / min(370, app.frame.width - 32)
+            XCTAssertEqual(card.height, app.frame.height * 2 / 3 * scale, accuracy: 2)
+        } else {
+            XCTAssertGreaterThan(card.height, app.frame.height * 0.63)
+        }
+        let lastReply = latest.frame
+        XCTAssertTrue(card.contains(lastReply))
+        XCTAssertLessThan(card.maxY - lastReply.maxY, 60, "Only the reply footer should follow the latest message")
         XCTAssertFalse(app.staticTexts["构建记录 1 已保留。"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["彻底删除"].firstMatch.exists)
     }
