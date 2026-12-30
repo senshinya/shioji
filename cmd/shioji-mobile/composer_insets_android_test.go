@@ -10,6 +10,35 @@ import (
 	"shioji/internal/app"
 )
 
+func TestAndroidComposerShadowClearsNavigationBar(t *testing.T) {
+	const height = 844
+	a, sid, _ := newMobileIndicatorTestApp(false)
+	a.model.WorkspaceID = "w1"
+	draft := &mobileDraftEditor{model: a.model, target: a.draftTarget()}
+	draft.Sync(a.model, draft.target.key, nil)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(mobilePalette.canvas)).Children(func() {
+			a.conversationBody(nil, a.session(), a.model.Details[sid], nil, draft, false, firstSubmissionView{})
+		})
+	}, 390, height)
+	defer tester.Close()
+	// The host reserves the three-button bar outside the canvas, but
+	// reports the gesture bar as a bottom inset inside it.
+	for _, inset := range []float32{0, 24, 0} {
+		tester.SetInsets(40, 0, inset, 0)
+		tester.Advance(time.Second)
+		box := draft.sendScroll.composerBounds
+		x, bottom := int(box.X+box.W/2), int(box.Y+box.H)
+		if box.H <= 0 || bottom != height-max(conversationComposerInset, int(inset)) {
+			t.Fatalf("inset %g: unexpected composer bounds %+v", inset, box)
+		}
+		frame := tester.Image()
+		if frame.RGBAAt(x, bottom+2).R >= frame.RGBAAt(x, height-1).R {
+			t.Fatalf("inset %g: expected shadow to fade below composer", inset)
+		}
+	}
+}
+
 func TestAndroidLandscapeComposerClearsSplitKeyboard(t *testing.T) {
 	// OPPO Pad Mini at 420 dpi with the inspector, four queued messages
 	// and a split keyboard. Match the app's default zoom in layout units.

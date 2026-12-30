@@ -144,6 +144,52 @@ func TestMobileConversationDockNoPhantomGapBetweenQueueAndComposer(t *testing.T)
 	}
 }
 
+func TestMobileComposerShadowFadesIntoBottomSafeArea(t *testing.T) {
+	const sid = "sess-shadow"
+	a, draft := newAuditMobileApp(sid, makeFilledAuditDetail(sid, 1, true))
+	page := &mygo.Window{}
+	a.preview = true
+	a.chat = page
+	a.windows = map[*mygo.Window]bool{page: true}
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(mobilePalette.canvas)).Children(func() {
+			a.conversationBody(page, a.session(), a.model.Details[sid], nil, draft, false, firstSubmissionView{})
+		})
+	}, 402, 874)
+	defer tester.Close()
+	tester.SetInsets(62, 0, 34, 0)
+	checkShadow := func() {
+		t.Helper()
+		tester.Advance(500 * time.Millisecond)
+		if _, ok := tester.Find("消息"); !ok {
+			t.Fatal("missing composer")
+		}
+		box := draft.sendScroll.composerBounds
+		x, bottom := int(box.X+box.W/2), int(box.Y+box.H)
+		if box.H <= 0 || bottom != 874-34 {
+			t.Fatalf("unexpected composer bounds %+v", box)
+		}
+		frame := tester.Image()
+		near := frame.RGBAAt(x, bottom+2)
+		far := frame.RGBAAt(x, bottom+24)
+		if near.R >= far.R {
+			t.Errorf("expected shadow below composer to fade into canvas, near=%v far=%v", near, far)
+		}
+	}
+	checkShadow()
+	a.openConversationFind(page, a.session(), false)
+	a.Sync()
+	tester.Advance(500 * time.Millisecond)
+	if _, ok := tester.Find("消息"); ok {
+		t.Fatal("composer still visible during search")
+	}
+	a.closeConversationFind()
+	a.bump(a.signals().findRev)
+	checkShadow()
+	tester.SetDark(true)
+	checkShadow()
+}
+
 // Regression: keyboard safe-area inset updates must reactively move the
 // composer bottom inset without remounting the editor.
 func TestMobileComposerSafeAreaInsetUpdatesReactively(t *testing.T) {

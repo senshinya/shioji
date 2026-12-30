@@ -572,22 +572,41 @@ func (a *mobileApp) conversationBody(parent *mygo.Window, session domain.Session
 						a.importedHistoryFooter(parent, s, d)
 					})
 				case conversationDockComposer:
-					composerFrame := ui.Column().Key("composer-find-yield:"+k.sessionID).Style(style.Width(style.Fill), style.Overflow(style.Clip))
+					composerFrame := ui.Column().Key("composer-find-yield:" + k.sessionID).Style(style.Width(style.Fill))
 					visible := func() bool {
 						sig.findRev.Get()
 						s, _ := liveSession()
 						cur := *a.findSlot(right)
 						return cur == nil || !cur.matchesScope(a, parent, s)
 					}
-					// The dictation transition already animates the full dock height.
-					// A second height ease here would clip the captured microphone.
-					conversationui.AnimatedContentHeightWith(composerFrame, visible, ui.Untrack(visible), func() *ui.Animation {
-						if voice.showing() {
-							return nil
+					// Only animate and clip this wrapper when yielding to search. The
+					// dock already drives its own height and casts a shadow below it.
+					initiallyVisible := ui.Untrack(visible)
+					yielding := ui.NewSignal(!initiallyVisible)
+					ui.Watch(visible, func(shown, _ bool) {
+						if !shown {
+							yielding.Set(true)
 						}
-						return &ui.Animation{Duration: mobilePanelDuration, Ease: ui.EaseOut}
+					})
+					composerFrame.Style(style.Overflow(func() style.OverflowMode {
+						if yielding.Get() {
+							return style.Clip
+						}
+						return style.Visible
+					}))
+					animation := ui.Animation{Duration: mobilePanelDuration, Ease: ui.EaseOut}
+					height := conversationui.AnimatedContentHeightWith(composerFrame, visible, initiallyVisible, func() *ui.Animation {
+						if yielding.Get() && !voice.showing() {
+							return &animation
+						}
+						return nil
 					}, func() {
 						a.drawComposerWithHeader(parent, curSession, draft, false, right, nil, voice)
+					})
+					ui.Watch(func() bool { return visible() && !height.Pending() }, func(settled, _ bool) {
+						if settled {
+							yielding.Set(false)
+						}
 					})
 				}
 			})
@@ -3554,7 +3573,11 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 		bottomInset := float32(0)
 		if home {
 			bottomInset = composerBottomGap
-		} else if runtime.GOOS == "android" && visibleCover > 0 && visibleCover < 2*composerBottomGap {
+		} else if runtime.GOOS == "android" && visibleCover == 0 {
+			// The host already excludes tappable system bars. Keep the shadow
+			// inside the canvas with the same clearance as the sides.
+			bottomInset = conversationComposerInset
+		} else if runtime.GOOS == "android" && visibleCover < 2*composerBottomGap {
 			// A transient taskbar can report a smaller inset than its handle.
 			// Keep the composer clear without moving the canvas or padding lists.
 			bottomInset = min(composerBottomGap, 2*composerBottomGap-visibleCover) / zoom
