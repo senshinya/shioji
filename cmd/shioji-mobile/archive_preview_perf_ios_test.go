@@ -227,25 +227,18 @@ func TestConversationPreviewMeasuresBeyondCompactViewport(t *testing.T) {
 	a := newAlignmentTestApp(session, detail)
 	var height float32
 	var requests int
-	hasEarlier := ui.NewSignal(false)
-	filled := ui.NewSignal(false)
 	preview := &archiveTranscript{
+		page:        ui.NewSignal(&detail),
 		list:        newMobileTranscriptList(),
 		fitHeight:   func(h float32) { height = h },
 		fillEarlier: func() { requests++ },
 	}
-	preview.list.ScrollToEnd()
 	tester := ui.NewTester(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			preview.ctx = ui.Current()
 			ui.Text("使用local-release").Style(s.Height(44))
-			ui.Dynamic(func() {
-				page := detail
-				if filled.Get() {
-					page.Items = append([]domain.Item{{ID: "earlier", Kind: "assistant", Text: "更早的记录。", Final: true}}, page.Items...)
-				} else if hasEarlier.Get() {
-					page.History = &domain.HistoryWindow{First: 2, Last: 3, Older: true}
-				}
-				a.renderTranscript(nil, session, page, false, nil, preview, nil, ui.Element{}, firstSubmissionView{})
+			ui.Show(func() bool { return preview.page.Get() != nil }, func() {
+				a.renderTranscript(nil, session, *preview.page.Peek(), false, nil, preview, nil, ui.Element{}, firstSubmissionView{})
 			})
 		})
 	}, 370, 88)
@@ -263,7 +256,10 @@ func TestConversationPreviewMeasuresBeyondCompactViewport(t *testing.T) {
 	if requests != 0 {
 		t.Fatal("requested history for a complete conversation")
 	}
-	hasEarlier.Set(true)
+	mounted := preview.list.el
+	page := detail
+	page.History = &domain.HistoryWindow{First: 2, Last: 3, Older: true}
+	preview.showPage(page)
 	tester.Frame()
 	if requests == 0 || height != short {
 		t.Fatalf("expected a read without reserving blank space, got %d reads, %.1f pt", requests, height)
@@ -274,9 +270,13 @@ func TestConversationPreviewMeasuresBeyondCompactViewport(t *testing.T) {
 	if !ok {
 		t.Fatal("missing current prompt before loading earlier history")
 	}
-	preview.list.ScrollToEnd()
-	filled.Set(true)
+	filled := detail
+	filled.Items = append([]domain.Item{{ID: "earlier", Kind: "assistant", Text: "更早的记录。", Final: true}}, detail.Items...)
+	preview.showPage(filled)
 	tester.Frame()
+	if mounted == nil || preview.list.el != mounted {
+		t.Fatal("prefix load replaced the mounted list")
+	}
 	if height <= short || !tester.HasText("更早的记录。") {
 		t.Fatalf("expected the card to grow after receiving history, got %.1f pt", height)
 	}
@@ -291,5 +291,81 @@ func TestConversationPreviewMeasuresBeyondCompactViewport(t *testing.T) {
 		if !found || delta < -1 || delta > 1 {
 			t.Fatalf("prompt moved relative to bottom at height %.1f: found=%v delta=%.1f", h, found, delta)
 		}
+	}
+}
+
+func TestConversationPreviewLooksPastActivityOnlyPage(t *testing.T) {
+	session := domain.Session{ID: "s", ThreadID: "thread"}
+	detail := domain.SessionDetail{Session: session,
+		History: &domain.HistoryWindow{First: 3, Last: 3, Older: true},
+		Items:   []domain.Item{{ID: "work", Order: 3, Kind: "assistant", WorkID: "background", Text: "后台活动"}},
+	}
+	a := newAlignmentTestApp(session, detail)
+	reads := 0
+	preview := &archiveTranscript{list: newMobileTranscriptList(), fitHeight: func(float32) {}, fillEarlier: func() { reads++ }}
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			a.renderTranscript(nil, session, detail, false, nil, preview, nil, ui.Element{}, firstSubmissionView{})
+		})
+	}, 370, 240)
+	defer tester.Close()
+	tester.Frame()
+	if reads != 1 || tester.HasText("后台活动") {
+		t.Fatalf("expected one history read for an empty page, got %d, %v", reads, tester.Texts())
+	}
+}
+
+func TestConversationPreviewIgnoresLiveTranscriptRevisions(t *testing.T) {
+	session := domain.Session{ID: "s", ThreadID: "thread", Status: domain.ExecutionRunning}
+	detail := domain.SessionDetail{Session: session, HistoryLoaded: true,
+		Items: []domain.Item{{ID: "prompt", Order: 1, Kind: "user", Text: "原来的问题", Final: true},
+			{ID: "reply", Order: 2, Kind: "assistant", Text: "第一条回复", Final: true}},
+	}
+	a := newAlignmentTestApp(session, detail)
+	preview := &archiveTranscript{list: newMobileTranscriptList(), fitHeight: func(float32) {}}
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			a.renderTranscript(nil, session, snapshotPreviewDetail(detail), false, nil, preview, nil, ui.Element{}, firstSubmissionView{})
+		})
+	}, 370, 240)
+	defer tester.Close()
+	tester.Frame()
+	reply, ok := tester.Find("第一条回复")
+	if !ok {
+		t.Fatal(tester.Texts())
+	}
+	projection := preview.timeline.observeStamp.projection
+	if projection == nil {
+		t.Fatal("preview did not mount")
+	}
+	detail.Items[1].Text = "正在生成的另一条回复"
+	a.model.Sequence++
+	a.bump(a.transcriptRev(session.ID))
+	tester.Advance(time.Second)
+	if preview.timeline.observeStamp.projection != projection || projection.items[1].Text != "第一条回复" {
+		t.Fatal("live event rebuilt or mutated the preview projection")
+	}
+	after, ok := tester.Find("第一条回复")
+	if !ok || after != reply || tester.HasText("正在生成的另一条回复") {
+		t.Fatalf("open snapshot followed live session: %v", tester.Texts())
+	}
+}
+
+func TestConversationPreviewRefreshesBeforeShowingCachedHistory(t *testing.T) {
+	current := archivePreviewStamp{revision: 3, status: domain.ExecutionCompleted}
+	if !current.usable(current, true) {
+		t.Fatal("complete, unchanged history should be immediate")
+	}
+	running := archivePreviewStamp{revision: 3, status: domain.ExecutionRunning}
+	if running.usable(running, true) || running.usable(current, true) || current.usable(running, true) {
+		t.Fatal("must not flash stale history before reading the latest page")
+	}
+	if !running.usable(running, false) {
+		t.Fatal("lost offline preview")
+	}
+	edited := current
+	edited.revision++
+	if current.usable(edited, false) || current.usable(edited, true) {
+		t.Fatal("showed replaced history")
 	}
 }

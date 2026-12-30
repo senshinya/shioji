@@ -301,6 +301,7 @@ private final class QueuedMessageContextPreview: UIViewController {
 private final class ConversationContextPreview: UIViewController {
     let request = UUID().uuidString
     private let maximumSize: CGSize
+    private let loading = UILabel()
     private let canvasColor: UIColor
 
     init(size: CGSize, canvasColor: UIColor) {
@@ -317,7 +318,7 @@ private final class ConversationContextPreview: UIViewController {
         container.backgroundColor = canvasColor
         container.clipsToBounds = true
         container.accessibilityIdentifier = "archiveConversationPreview"
-        let loading = UILabel()
+        loading.backgroundColor = canvasColor
         loading.text = "正在读取会话…"
         loading.font = .preferredFont(forTextStyle: .subheadline)
         loading.textColor = .secondaryLabel
@@ -331,19 +332,22 @@ private final class ConversationContextPreview: UIViewController {
 
     func mount(_ child: UIViewController) {
         loadViewIfNeeded()
-        view.subviews.forEach { $0.removeFromSuperview() }
         addChild(child)
         let content = child.view!
         content.isUserInteractionEnabled = false
-        view.addSubview(content)
+        // Keep the loading cover until Go has rendered the latest page at
+        // its measured height. A cold first frame can contain just the footer.
+        view.insertSubview(content, at: 0)
         layoutContent()
         child.didMove(toParent: self)
     }
 
     func fit(height: CGFloat) {
         let height = min(ceil(height), maximumSize.height)
-        guard height > preferredContentSize.height else { return }
-        preferredContentSize = CGSize(width: maximumSize.width, height: height)
+        if height > preferredContentSize.height {
+            preferredContentSize = CGSize(width: maximumSize.width, height: height)
+        }
+        loading.removeFromSuperview()
     }
 
     override func viewDidLayoutSubviews() {

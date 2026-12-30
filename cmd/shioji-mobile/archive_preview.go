@@ -53,6 +53,30 @@ func makeArchivePreviewStamp(session domain.Session) archivePreviewStamp {
 	return stamp
 }
 
+// A running turn can produce new items without changing the session revision.
+// Don't show a cached page if we are about to replace it with a fresh read.
+func (stamp archivePreviewStamp) usable(current archivePreviewStamp, online bool) bool {
+	if !online {
+		return stamp.revision == current.revision
+	}
+	return stamp == current && !current.status.Active()
+}
+
+// The live model replaces entries in these slices as events arrive. Keep the
+// same items and turn receipts for the lifetime of this read-only list.
+func snapshotPreviewDetail(d domain.SessionDetail) domain.SessionDetail {
+	d.Items = slices.Clone(d.Items)
+	d.Turns = slices.Clone(d.Turns)
+	d.Requests = slices.Clone(d.Requests)
+	d.Works = slices.Clone(d.Works)
+	if d.History != nil {
+		h := *d.History
+		h.Groups = slices.Clone(h.Groups)
+		d.History = &h
+	}
+	return d
+}
+
 type archivePreviewCacheEntry struct {
 	key    archivePreviewCacheKey
 	stamp  archivePreviewStamp
@@ -137,12 +161,20 @@ type archiveConversationPreview struct {
 }
 
 type archiveTranscript struct {
+	ctx         *ui.Context
+	page        *ui.Signal[*domain.SessionDetail]
 	list        *mobileTranscriptList
 	runtime     mobileTranscriptRuntime
 	timeline    mobileToolTimeline
 	compaction  mobileCompaction
 	fillEarlier func()
 	fitHeight   func(float32)
+}
+
+// History callbacks can arrive in the owning session window or outside
+// any window. The retained list must recompute in the preview's context.
+func (p *archiveTranscript) showPage(detail domain.SessionDetail) {
+	p.ctx.Batch(func() { p.page.Set(&detail) })
 }
 
 // The read-only card has no way to open individual groups. Keep the
@@ -213,14 +245,13 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 	ctx, cancel := context.WithCancel(context.Background())
 	preview := &archiveConversationPreview{cancel: cancel, request: request}
 	transcript := archiveTranscript{
+		page:       ui.NewSignal[*domain.SessionDetail](nil),
 		list:       newMobileTranscriptList(),
 		timeline:   mobileToolTimeline{thread: session.ThreadID, bodies: make(map[string]*bool)},
 		compaction: mobileCompaction{thread: session.ThreadID},
 	}
-	previewRev := ui.NewSignal(uint64(0))
-	bumpPreview := func() { previewRev.Set(previewRev.Peek() + 1) }
 	history := app.NewModel()
-	status := "正在读取会话…"
+	status := ui.NewSignal("正在读取会话…")
 	poolDev := a.poolDevice(location.DeviceID)
 	if a.preview {
 		poolDev = a.focusDevice()
@@ -298,18 +329,22 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 				return
 			}
 			pending = false
-			failed = err != nil || !belongs(page) || page.History == nil || before > 0 && page.History.First >= before
+			failed = err != nil || !belongs(page) || page.History == nil || before > 0 && (page.History.First >= before || page.History.Last >= before)
 			if !failed {
 				failed = history.MergeHistoryPage(page, history.BeginHistoryRead(session.ID), before == 0, query) != nil
 			}
 			if failed {
-				status = "无法读取记录，轻点可打开会话"
-			} else {
-				history.Connected = true
-				a.previewHistoryCache().store(cacheKey, previewStamp, history.Details[session.ID])
-				transcript.list.ScrollToEnd()
+				// A failed prefix read must leave the visible page intact.
+				status.Set("无法读取记录，轻点可打开会话")
+				return
 			}
-			bumpPreview()
+			history.Connected = true
+			merged := history.Details[session.ID]
+			if before == 0 {
+				previewStamp = makeArchivePreviewStamp(merged.Session)
+			}
+			a.previewHistoryCache().store(cacheKey, previewStamp, merged)
+			transcript.showPage(merged)
 		}
 		if remote {
 			pool := a.splitRoot().sshPool
@@ -350,23 +385,23 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 	switch {
 	case local && belongs(detail) && detail.HasLoadedHistory() &&
 		(detail.History == nil || !detail.History.Newer && !detail.History.Invalidated):
-		history.Details[session.ID] = detail
+		history.Details[session.ID] = snapshotPreviewDetail(detail)
 		history.Connected = true
-		transcript.list.ScrollToEnd()
-	case cachedOK && belongs(cachedDetail) && cachedDetail.HasLoadedHistory():
+	case cachedOK && belongs(cachedDetail) && cachedDetail.HasLoadedHistory() && cachedStamp.usable(previewStamp, canRead()):
 		history.Details[session.ID] = cachedDetail
 		history.Connected = true
-		transcript.list.ScrollToEnd()
-		if (session.Status.Active() || cachedStamp != previewStamp) && canRead() {
-			needRead = true
-		}
 	case !canRead():
-		status = "连接设备后可预览会话记录"
+		status.Set("连接设备后可预览会话记录")
 	default:
 		needRead = true
 	}
+	if initial, ok := history.Details[session.ID]; ok {
+		transcript.showPage(initial)
+		previewStamp = makeArchivePreviewStamp(initial.Session)
+	}
 	preview.window = a.page(session.Title, func() {
 		c := ui.Current()
+		transcript.ctx = c
 		p := mobilePalette
 		zoom := c.Zoom()
 		c.Root().Style(s.Background(s.Transparent))
@@ -377,11 +412,17 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 		transcript.fitHeight = func(bottom float32) { contentBottom = bottom / zoom }
 		card := ui.Column().Style(s.Position(s.Absolute), s.Bottom(0), s.Width(s.Fill), s.Height(height.Get), s.MaxHeight(s.Percent(100)), s.Background(p.canvas), s.Radius(24/zoom), s.Overflow(s.Clip))
 		card.DrawOver(func(_ *ui.Painter, r ui.Rect) {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || runtime.GOOS == "ios" && pending && transcript.page.Peek() == nil {
 				return
 			}
 			if needed := min(contentBottom-r.Y, c.Size().Peek().Height); needed > height.Target()+0.5 {
-				if runtime.GOOS == "ios" || a.preferences.ReduceMotion {
+				if runtime.GOOS == "ios" {
+					// Only reveal the list after the virtual rows have been
+					// measured at the new height, never at an intermediate size.
+					height.Jump(needed)
+					return
+				}
+				if a.preferences.ReduceMotion {
 					height.Jump(needed)
 				} else {
 					height.Set(needed)
@@ -398,16 +439,16 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 			label(session.Title, bodyTextSize, p.ink).Key("preview-title").Style(
 				s.FontWeight(640), s.MaxLines(2), s.Padding(14, pageInset, 8),
 			).Role(ui.RoleHeading)
-			ui.Dynamic(func() {
-				previewRev.Get()
-				if detail, loaded := history.Details[session.ID]; loaded {
-					renderer.renderTranscript(preview.window, session, detail, false, nil, &transcript, nil, ui.Element{}, firstSubmissionView{})
-				} else {
-					label(status, controlTextSize, p.secondary).Key("preview-status").Style(
+			// Mount once. Older pages update the keyed rows of this same list.
+			ui.Show(func() bool { return transcript.page.Get() != nil }, func() {
+				renderer.renderTranscript(preview.window, session, *transcript.page.Peek(), false, nil, &transcript, nil, ui.Element{}, firstSubmissionView{})
+			}, func() {
+				ui.DynamicOn(status.Get, func(message string) {
+					label(message, controlTextSize, p.secondary).Key("preview-status").Style(
 						s.Padding(4, pageInset, transcriptItemGap),
 					).Role(ui.RoleStatus).
 						DrawOver(func(_ *ui.Painter, r ui.Rect) { transcript.fitHeight((r.Y + r.H) * zoom) })
-				}
+				})
 			})
 		})
 	})

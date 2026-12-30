@@ -21,15 +21,17 @@ func ReadDeviceSessionHistory(ctx context.Context, device SavedDevice, signer ss
 	}
 	return readVerifiedDevice(ctx, device, device.Endpoint, signer, route,
 		func(ctx context.Context, client *protocol.Client, _ Endpoint) (domain.SessionDetail, error) {
-			var page domain.SessionDetail
-			if err := client.Call(ctx, "session.history", query, &page); err != nil {
-				return domain.SessionDetail{}, err
-			}
-			session := page.Session
-			if session.ID != location.SessionID || session.WorkspaceID != location.WorkspaceID ||
-				session.ThreadID != query.ThreadID || session.Context.DeviceID != "" && session.Context.DeviceID != location.DeviceID {
-				return domain.SessionDetail{}, errors.New("会话记录不属于所选会话")
-			}
-			return page, nil
+			return app.ReadRoundHistory(ctx, query, func(ctx context.Context, chunk domain.HistoryQuery) (domain.SessionDetail, error) {
+				var page domain.SessionDetail
+				if err := client.Call(ctx, "session.history", chunk, &page); err != nil {
+					return domain.SessionDetail{}, err
+				}
+				session := page.Session
+				if session.ID != location.SessionID || session.WorkspaceID != location.WorkspaceID ||
+					session.ThreadID != query.ThreadID || session.Context.DeviceID != "" && session.Context.DeviceID != location.DeviceID {
+					return domain.SessionDetail{}, errors.New("会话记录不属于所选会话")
+				}
+				return page, nil
+			})
 		})
 }

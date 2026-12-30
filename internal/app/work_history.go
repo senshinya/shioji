@@ -12,7 +12,7 @@ import (
 func readWorkHistory(ctx context.Context, q domain.WorkHistoryQuery, read func(context.Context, domain.WorkHistoryQuery) (domain.WorkDetail, error)) (domain.WorkDetail, error) {
 	var out domain.WorkDetail
 	entries := map[string]domain.WorkItem{}
-	d, err := readRoundHistory(ctx, q.HistoryQuery, func(ctx context.Context, h domain.HistoryQuery) (domain.SessionDetail, error) {
+	d, err := ReadRoundHistory(ctx, q.HistoryQuery, func(ctx context.Context, h domain.HistoryQuery) (domain.SessionDetail, error) {
 		page, err := read(ctx, domain.WorkHistoryQuery{HistoryQuery: h, ID: q.ID})
 		if err != nil {
 			return domain.SessionDetail{}, err

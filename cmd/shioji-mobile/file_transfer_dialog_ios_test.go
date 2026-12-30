@@ -11,6 +11,26 @@ import (
 	"shioji/internal/protocol"
 )
 
+func checkFileCancelFill(t *testing.T, tester *ui.Tester, name string) {
+	t.Helper()
+	for _, dark := range []bool{true, false} {
+		tester.SetDark(dark)
+		tester.Advance(400 * time.Millisecond)
+		button, ok := tester.AccessByRole(ui.RoleButton, name)
+		if !ok {
+			t.Fatalf("missing %s", name)
+		}
+		// Compare the middle of the capsule's left end with the adjacent panel.
+		r := button.Bounds
+		x, y := int(r.X), int(r.Y+r.H/2)
+		img := tester.Image()
+		fill, panel := img.RGBAAt(x+6, y), img.RGBAAt(x-6, y)
+		if dark && int(fill.R)-int(panel.R) < 16 || !dark && fill.R != lightColors.inset.R {
+			t.Errorf("%s dark=%t fill=%v panel=%v", name, dark, fill, panel)
+		}
+	}
+}
+
 func TestFileTransferDialogKeepsHTMLChoiceMounted(t *testing.T) {
 	for _, slow := range []bool{false, true} {
 		name := "fast"
@@ -58,6 +78,7 @@ func TestFileTransferDialogKeepsHTMLChoiceMounted(t *testing.T) {
 			if builds != 1 {
 				t.Errorf("unrelated overlay changes mounted the HTML choices %d times", builds)
 			}
+			checkFileCancelFill(t, tester, "取消")
 			if err := tester.Click("取消"); err != nil {
 				t.Fatal(err)
 			}
@@ -107,6 +128,7 @@ func TestFileTransferDialogCancelsPendingProgressAndTracksDownloads(t *testing.T
 			t.Fatalf("missing download progress: %v", tester.Texts())
 		}
 	}
+	checkFileCancelFill(t, tester, "取消文件下载")
 	second.problem = "无法读取文件"
 	second.retry = second.dismiss
 	a.bump(a.signals().overlayRev)

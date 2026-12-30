@@ -65,6 +65,12 @@ func (t *mobileFileTransfer) dismiss() {
 	t.finish()
 }
 
+func fileDialogCancel(cancel func()) ui.Element {
+	// The default dark inset is nearly identical to the floating panel.
+	fill := s.LightDark(lightColors.inset, darkColors.selected)
+	return secondaryAction("取消", cancel).Style(s.Background(fill))
+}
+
 func (a *mobileApp) fileTransferDialog(parent *mygo.Window) {
 	c := ui.Current()
 	// Keep the dialog mounted across overlay changes. Only a new transfer
@@ -176,7 +182,7 @@ func (a *mobileApp) fileTransferDialog(parent *mygo.Window) {
 						})
 					}
 					ui.Row().Style(s.Gap(6), s.Justify(s.End)).Children(func() {
-						secondaryAction("取消", t.dismiss).Label("取消文件下载")
+						fileDialogCancel(t.dismiss).Label("取消文件下载")
 						if t.problem != "" {
 							primaryAction("重试", t.retry)
 						}

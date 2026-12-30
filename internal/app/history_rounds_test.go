@@ -40,7 +40,7 @@ func TestHistoryRoundReaderCombinesByteChunksAndRejectsChangedSnapshots(t *testi
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			calls := 0
-			out, err := readRoundHistory(ctx, domain.HistoryQuery{SessionID: "s", Rounds: 20, AroundID: "target"}, func(ctx context.Context, q domain.HistoryQuery) (domain.SessionDetail, error) {
+			out, err := ReadRoundHistory(ctx, domain.HistoryQuery{SessionID: "s", Rounds: 20, AroundID: "target"}, func(ctx context.Context, q domain.HistoryQuery) (domain.SessionDetail, error) {
 				calls++
 				first, last := int64(1), int64(2)
 				if calls > 1 {

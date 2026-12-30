@@ -187,7 +187,7 @@ func mobileFileChoices(device string, choice protocol.FileChoice, position app.F
 	if choice.Challenge == "" {
 		mobileRow("另存为…", download, "", downloadSymbol, save)
 	}
-	secondaryAction("取消", cancel)
+	fileDialogCancel(cancel)
 }
 
 func (a *mobileApp) openLinkedFile(parent *mygo.Window, source domain.Session, sourcePath string, p *mobileLinkedPreview) {

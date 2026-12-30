@@ -767,9 +767,11 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 
 	computeSnap := func() *mobileTranscriptSnap {
 		frameSeq++
-		_ = a.transcriptRev(sid).Get()
-		if sid == "" {
-			_ = a.signals().detailRev.Get()
+		if preview == nil {
+			_ = a.transcriptRev(sid).Get()
+			if sid == "" {
+				_ = a.signals().detailRev.Get()
+			}
 		}
 		_ = a.signals().appearanceSig.Get()
 		_ = tailTick.Get()
@@ -789,7 +791,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 
 		curSession := session
 		curDetail := detail
-		if preview == nil && initial.caption == "" && sid != "" && a.model != nil {
+		if preview != nil && preview.page != nil {
+			curDetail = *preview.page.Get()
+		} else if preview == nil && initial.caption == "" && sid != "" && a.model != nil {
 			if s := a.sessionByID(sid); s.ID != "" {
 				curSession = s
 			} else if d, ok := a.model.Details[sid]; ok && d.Session.ID != "" {
@@ -1924,7 +1928,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		}
 		state.SetReveals(reveals)
 		state.SetFollowAnimation(followAnim)
-		if jump := a.forkMotionTarget; jump.session != "" && jump.turn != "" && jump.session == sid && jump.thread == session.ThreadID {
+		if jump := a.forkMotionTarget; preview == nil && jump.session != "" && jump.turn != "" && jump.session == sid && jump.thread == session.ThreadID {
 			for i, row := range transcript {
 				if row.Footer == jump.turn && row.Receipt.BeforeInput == "" {
 					state.ScrollToEndFromRow(baseToDisplay[i]+offset, jump.y, mobilePositionMotion())

@@ -8,9 +8,9 @@ import (
 	"shioji/internal/domain"
 )
 
-// Chunks use one authenticated connection and one worker-owned read snapshot.
+// ReadRoundHistory joins one worker-owned snapshot over a single authenticated connection.
 // Byte boundaries stay below transport limits without becoming UI page edges.
-func readRoundHistory(ctx context.Context, q domain.HistoryQuery, read func(context.Context, domain.HistoryQuery) (domain.SessionDetail, error)) (domain.SessionDetail, error) {
+func ReadRoundHistory(ctx context.Context, q domain.HistoryQuery, read func(context.Context, domain.HistoryQuery) (domain.SessionDetail, error)) (domain.SessionDetail, error) {
 	return readHistoryChunks(ctx, q, read, nil)
 }
 
