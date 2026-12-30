@@ -1,11 +1,11 @@
 {
   "name": "Shioji",
   "identifier": "ai.shioji.mobile",
-  "version": "0.38.1",
+  "version": "0.38.2",
   "icon": "../../packaging/assets/Shioji-iOS.png",
   "out": "../../build/mobile",
   "ios": {
-    "buildNumber": "131",
+    "buildNumber": "132",
     "minimumSystemVersion": "17.0",
     "infoPlist": {
       "NSMicrophoneUsageDescription": "用麦克风听写消息，松手后将文字填入草稿。",

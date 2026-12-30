@@ -5,6 +5,25 @@
 
 ## [Unreleased]
 
+## [0.38.2] - 2026-12-30
+
+[源码](https://github.com/senshinya/shioji/tree/v0.38.2) · [与上一正式版 v0.38.1 比较](https://github.com/senshinya/shioji/compare/v0.38.1...v0.38.2)
+
+### Changed
+
+- iPhone 和 Android 手机底部导航常显「会话」「设备」「设置」三个标题，切换页面时图标和文字保持原位。
+- 移动端额度页改用下拉刷新，移除刷新按钮。刷新期间保留上次的额度数据，失败后可再次下拉重试。
+
+### Fixed
+
+- 修复 iPhone 和 iPad 长按会话时预览卡片短暂跳到屏幕上方，以及历史加载后多排工具调用标题挤掉对话的问题。
+- 修复从会话打开 HTML 文件时弹窗闪烁的问题。
+- 修复收到新回复时权限菜单意外关闭、旁聊旧消息重复播放动画，以及输入或切换查找结果时无关内容反复刷新的问题。
+
+### 安装与更新
+
+本次改动集中在移动端，无需更新执行服务。沿用协议 2.86 与数据库 schema 19。iPhone 和 iPad 通过 TestFlight 内部构建 132 分发。Android 11 及以上设备可安装 arm64-v8a APK。Mac 可在应用内检查更新，或下载 Apple Silicon DMG。另提供可选 Chromium 组件和 Linux x86_64、ARM64 执行服务。
+
 ## [0.38.1] - 2026-12-30
 
 [源码](https://github.com/senshinya/shioji/tree/v0.38.1) · [与上一正式版 v0.38.0 比较](https://github.com/senshinya/shioji/compare/v0.38.0...v0.38.1)
