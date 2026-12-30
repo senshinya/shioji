@@ -313,13 +313,17 @@ class ShiojiShell : MyGoPlugin {
     ) : FrameLayout(context) {
         private val icon = ImageView(context)
         private val label = TextView(context)
-        val iconSlot = dp(if (rail) 48 else 54)
-        val captionSize get() = if (rail) label.measuredHeight + dp(3) else label.measuredWidth + dp(6)
+        val iconSlot = dp(48)
+        val captionSize get() = label.measuredHeight + dp(if (rail) 3 else 1)
         var weight = 0f
             set(value) {
                 if (field == value) return
                 field = value
-                if (fixedLabel) alpha = .58f + .42f * weight else requestLayout()
+                when {
+                    !rail -> alpha = .70f + .30f * weight
+                    fixedLabel -> alpha = .58f + .42f * weight
+                    else -> requestLayout()
+                }
             }
 
         init {
@@ -331,33 +335,30 @@ class ShiojiShell : MyGoPlugin {
             label.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             label.isSingleLine = true
             label.includeFontPadding = false
-            label.textSize = if (rail) 12f else 14f
+            label.textSize = 12f
             if (!rail) {
                 label.typeface = Typeface.create(Typeface.DEFAULT, 600, false)
-                label.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+                label.setAutoSizeTextTypeUniformWithConfiguration(10, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
             }
             addView(label, LayoutParams(WRAP, WRAP, Gravity.CENTER))
         }
 
         override fun onMeasure(widthSpec: Int, heightSpec: Int) {
             super.onMeasure(widthSpec, heightSpec)
-            val extent = if (fixedLabel) dp(68) else iconSlot + (captionSize * weight).roundToInt()
-            if (rail) setMeasuredDimension(measuredWidth, extent)
-            else setMeasuredDimension(extent, measuredHeight)
+            if (rail) {
+                val extent = if (fixedLabel) dp(68) else iconSlot + (captionSize * weight).roundToInt()
+                setMeasuredDimension(measuredWidth, extent)
+            }
         }
 
         override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
             super.onLayout(changed, l, t, r, b)
-            val shift = -captionSize * (if (fixedLabel) 1f else weight) / 2f
-            if (rail) {
-                icon.translationY = shift
-                label.translationY = shift + (icon.height + label.height) / 2f + dp(3)
-            } else {
-                icon.translationX = shift
-                label.translationX = shift + (icon.width + label.width) / 2f + dp(6)
-            }
-            label.alpha = if (fixedLabel) 1f else if (rail) (weight * 2f - 1f).coerceAtLeast(0f) else weight
-            alpha = if (rail) .58f + .42f * weight else 1f
+            val stacked = !rail || fixedLabel
+            val shift = -captionSize * (if (stacked) 1f else weight) / 2f
+            icon.translationY = shift
+            label.translationY = shift + (icon.height + label.height) / 2f + dp(if (rail) 3 else 1)
+            label.alpha = if (stacked) 1f else (weight * 2f - 1f).coerceAtLeast(0f)
+            alpha = if (rail) .58f + .42f * weight else .70f + .30f * weight
         }
 
         fun style(active: Boolean, ink: Int) {
@@ -455,15 +456,22 @@ class ShiojiShell : MyGoPlugin {
                     val compose = getChildAt(childCount - 1)
                     drawCapsule(canvas, first.left - dp(4), compose.left - dp(8), first)
                     drawCapsule(canvas, compose.left, compose.right, compose)
+                    // All three phone destinations keep equal widths as selection moves.
+                    val x = first.left + first.width * (position + .5f)
+                    val r = first.height / 2f - dp(4)
+                    val halfWidth = first.width / 2f
+                    canvas.drawRoundRect(x - halfWidth, first.top + dp(4).toFloat(),
+                        x + halfWidth, first.bottom - dp(4).toFloat(), r, r, fill)
+                } else {
+                    val extent = if (first.fixedLabel) first.height else first.iconSlot + first.captionSize
+                    val offset = (if (first.fixedLabel) extent else first.iconSlot) * position + extent / 2f
+                    val x = first.left + first.width / 2f
+                    val y = first.top + offset
+                    val rx = if (first.fixedLabel) dp(30).toFloat() else first.width / 2f - dp(3)
+                    val ry = extent / 2f - dp(4)
+                    val radius = if (first.fixedLabel) dp(16).toFloat() else ry
+                    canvas.drawRoundRect(x-rx, y-ry, x+rx, y+ry, radius, radius, fill)
                 }
-                val extent = if (first.fixedLabel) first.height else first.iconSlot + first.captionSize
-                val offset = (if (first.fixedLabel) extent else first.iconSlot) * position + extent / 2f
-                val x = first.left + if (rail) first.width / 2f else offset
-                val y = first.top + if (rail) offset else first.height / 2f
-                val rx = if (first.fixedLabel) dp(30).toFloat() else if (rail) first.width / 2f - dp(3) else extent / 2f
-                val ry = (if (rail) extent else first.height) / 2f - dp(4)
-                val radius = if (first.fixedLabel) dp(16).toFloat() else ry
-                canvas.drawRoundRect(x-rx, y-ry, x+rx, y+ry, radius, radius, fill)
             }
             super.dispatchDraw(canvas)
         }
@@ -515,7 +523,7 @@ class ShiojiShell : MyGoPlugin {
                     }
                 }
             }
-            nav.addView(button, if (medium) LinearLayout.LayoutParams(FILL, WRAP) else LinearLayout.LayoutParams(WRAP, dp(62)))
+            nav.addView(button, if (medium) LinearLayout.LayoutParams(FILL, WRAP) else LinearLayout.LayoutParams(0, dp(62), 1f))
         }
         if (!medium) nav.addView(plus, LinearLayout.LayoutParams(dp(62),dp(62)).apply { leftMargin = dp(12) })
     }

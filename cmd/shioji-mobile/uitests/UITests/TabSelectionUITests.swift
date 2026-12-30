@@ -2,10 +2,11 @@ import XCTest
 import UIKit
 
 final class TabSelectionUITests: XCTestCase {
-    // Sample the glyph, excluding the surrounding glass and its highlights.
-    private func iconBounds(in button: XCUIElement, screenshot: CGImage, scale: CGFloat) throws -> CGRect {
+    // Sample icons and captions separately, excluding the surrounding glass.
+    private func inkBounds(in button: XCUIElement, screenshot: CGImage, scale: CGFloat,
+                           offsetY: CGFloat = 0, height: CGFloat = 32) throws -> CGRect {
         let frame = button.frame
-        let sample = CGRect(x: frame.midX - 16, y: frame.midY - 16, width: 32, height: 32)
+        let sample = CGRect(x: frame.midX - 16, y: frame.midY + offsetY - height / 2, width: 32, height: height)
             .applying(CGAffineTransform(scaleX: scale, y: scale)).integral
         let crop = try XCTUnwrap(screenshot.cropping(to: sample))
         let gray = try XCTUnwrap(CGContext(data: nil, width: crop.width, height: crop.height,
@@ -61,12 +62,23 @@ final class TabSelectionUITests: XCTestCase {
             if phone, #available(iOS 26.0, *) {
                 let image = try XCTUnwrap(screenshot.image.cgImage)
                 let scale = CGFloat(image.width) / app.frame.width
-                let compose = try iconBounds(in: app.buttons["新建会话"].firstMatch, screenshot: image, scale: scale)
+                let compose = try inkBounds(in: app.buttons["新建会话"].firstMatch, screenshot: image, scale: scale)
+                var iconCenter: CGFloat?
+                var captionCenter: CGFloat?
                 for title in names {
-                    let icon = try iconBounds(in: buttons[title].firstMatch, screenshot: image, scale: scale)
+                    let button = buttons[title].firstMatch
+                    let icon = try inkBounds(in: button, screenshot: image, scale: scale, offsetY: -7)
+                    let caption = try inkBounds(in: button, screenshot: image, scale: scale, offsetY: 14, height: 13)
                     XCTAssertEqual(icon.width, compose.width, accuracy: 0.5, title)
                     XCTAssertEqual(icon.height, compose.height, accuracy: 0.5, title)
-                    XCTAssertEqual(icon.midY, compose.midY, accuracy: 0.5, title)
+                    XCTAssertGreaterThan(caption.width, 14, title)
+                    XCTAssertGreaterThan(caption.height, 6, title)
+                    XCTAssertEqual(caption.midX, icon.midX, accuracy: 1, title)
+                    XCTAssertGreaterThan(caption.minY, icon.maxY, title)
+                    XCTAssertEqual(icon.midY, iconCenter ?? icon.midY, accuracy: 0.5, title)
+                    XCTAssertEqual(caption.midY, captionCenter ?? caption.midY, accuracy: 1, title)
+                    iconCenter = icon.midY
+                    captionCenter = caption.midY
                 }
             }
             let capture = XCTAttachment(screenshot: screenshot)

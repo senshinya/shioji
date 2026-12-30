@@ -147,6 +147,7 @@ func (a *mobileApp) fetchMobileQuotas(force bool, changed func()) {
 			}
 			if controller != dev.controller || dev.model != m || epoch != m.ConnectionEpoch || m.Snapshot.DeviceID != q.Device {
 				fetching.Loading = false
+				changed()
 				return
 			}
 			var result protocol.QuotaResult
@@ -194,42 +195,67 @@ func (a *mobileApp) openQuotas(parent *mygo.Window) {
 		}
 		cancel = c.After(500*time.Millisecond, tick)
 		ui.OnCleanup(func() { cancel() })
-		mobilePageBody(func() {
-			req.status()
-			ui.Dynamic(func() {
-				req.signal().Get()
-				a.signals().devicesRev.Get()
-				if len(a.quotaProfiles) == 0 {
-					mobileMessage("选择要一起查看的 Profile。")
-					primaryAction("选择 Profile", func() { a.chooseQuotas(w, changed) })
-					return
-				}
-				ui.Row().Style(s.Justify(s.End)).Children(func() {
-					action("刷新", func() { a.fetchMobileQuotas(true, changed) })
-				})
-				for _, q := range a.quotaProfiles {
-					dev, device, _, problem := a.quotaSource(q)
-					name := q.Name
-					if name == "" {
-						name = q.Profile
-					}
-					var state *app.QuotaProfileState
-					if dev != nil && dev.model.Snapshot.DeviceID == q.Device {
-						state = dev.model.QuotaState(app.QuotaTarget{ConnectionID: dev.model.ActiveConnection, ProfileID: q.Profile})
-						for _, h := range dev.model.Readiness.Harnesses {
-							if h.ID == q.Profile && h.Name != "" {
-								name = h.Name
-							}
-						}
-					}
-					mobileGroupHeading(name + " · " + device)
-					mobileQuotaSummary(state, problem)
-				}
-			})
-		})
+		a.quotaPageBody(w, &req, changed)
 	})
 	mygo.SetBarItems(w, mygo.BarItem{Title: "管理", OnClick: func() { a.chooseQuotas(w, changed) }})
 	a.pushNative(parent, w)
+}
+
+func (a *mobileApp) quotaPageBody(w *mygo.Window, req *mobileRequest, changed func()) {
+	// The periodic check also picks up worker pushes. Copy mutable state so
+	// unchanged profiles keep their views when another device replies.
+	type quotaRow struct {
+		profile          mobileQuotaSelection
+		heading, problem string
+		state            app.QuotaProfileState
+	}
+	rows := ui.NewMemoFunc(func() []quotaRow {
+		req.signal().Get()
+		a.signals().devicesRev.Get()
+		out := make([]quotaRow, 0, len(a.quotaProfiles))
+		for _, q := range a.quotaProfiles {
+			dev, device, _, problem := a.quotaSource(q)
+			name := q.Name
+			if name == "" {
+				name = q.Profile
+			}
+			row := quotaRow{profile: q, problem: problem}
+			if dev != nil && dev.model.Snapshot.DeviceID == q.Device {
+				target := app.QuotaTarget{ConnectionID: dev.model.ActiveConnection, ProfileID: q.Profile}
+				if st := dev.model.QuotaState(target); st != nil {
+					row.state = *st
+				} else if problem == "" {
+					row.problem = "等待刷新"
+				}
+				for _, h := range dev.model.Readiness.Harnesses {
+					if h.ID == q.Profile && h.Name != "" {
+						name = h.Name
+					}
+				}
+			}
+			row.heading = name + " · " + device
+			out = append(out, row)
+		}
+		return out
+	}, slices.Equal[[]quotaRow])
+	ui.Show(func() bool { return len(rows.Get()) > 0 }, func() {
+		scroll := mobilePageBody(func() {
+			req.status()
+			ui.For(rows.Get, func(row quotaRow) mobileQuotaSelection { return row.profile }, func(row quotaRow) {
+				mobileGroupHeading(row.heading)
+				mobileQuotaSummary(&row.state, row.problem)
+			})
+		})
+		mobilePullToRefresh(scroll, func() bool {
+			return slices.ContainsFunc(rows.Get(), func(row quotaRow) bool { return row.problem == "" && row.state.Loading })
+		}, func() { a.fetchMobileQuotas(true, changed) })
+	}, func() {
+		mobilePageBody(func() {
+			req.status()
+			mobileMessage("选择要一起查看的 Profile。")
+			primaryAction("选择 Profile", func() { a.chooseQuotas(w, changed) })
+		})
+	})
 }
 
 func mobileQuotaSummary(st *app.QuotaProfileState, problem string) {
@@ -239,7 +265,9 @@ func mobileQuotaSummary(st *app.QuotaProfileState, problem string) {
 	case st == nil:
 		mobileMessage("等待刷新")
 	case st.Loading:
-		mobileMessage("正在刷新…")
+		if st.Snapshot == nil {
+			mobileMessage("正在刷新…")
+		}
 	case st.Error != "":
 		label(friendlyMobileError(st.Error), captionTextSize, mobilePalette.warning)
 	}

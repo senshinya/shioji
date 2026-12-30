@@ -4,6 +4,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -112,7 +114,7 @@ func TestMobileParityPlaybook(t *testing.T) {
 	}
 }
 
-func TestMobileParityQuota(t *testing.T) {
+func quotaTestApp(t *testing.T) *mobileApp {
 	root := &mobileApp{mobileShared: newMobileShared(), model: app.NewModel()}
 	root.rootDirectory = t.TempDir()
 	for _, id := range []string{"device1", "device2"} {
@@ -124,6 +126,11 @@ func TestMobileParityQuota(t *testing.T) {
 		dev.model.WorkerMinor = protocol.Minor
 		dev.model.Readiness.Harnesses = []domain.HarnessInfo{{ID: "p", Name: "Review", Profile: &domain.AgentProfile{ID: "p", HarnessID: domain.QuotaKindCodex, Mode: domain.AgentProfileAccount}}}
 	}
+	return root
+}
+
+func TestMobileParityQuota(t *testing.T) {
+	root := quotaTestApp(t)
 	choices := root.quotaChoices()
 	if len(choices) != 2 || findQuotaSelection(choices, choices[1]) != 1 {
 		t.Fatal("profiles collided", choices)
@@ -179,5 +186,75 @@ func TestMobileParityQuota(t *testing.T) {
 	defer view.Close()
 	if !view.HasText("剩余 0%") || !view.HasText("设备离线") {
 		t.Fatal(view.Texts())
+	}
+}
+
+func TestMobileQuotaPullToRefresh(t *testing.T) {
+	root := quotaTestApp(t)
+	var req mobileRequest
+	view := ui.NewTester(func() { root.quotaPageBody(nil, &req, req.bump) }, 390, 780)
+	defer view.Close()
+	view.Advance(time.Second)
+	if !view.HasText("选择 Profile") {
+		t.Fatal(view.Texts())
+	}
+	root.quotaProfiles = root.quotaChoices()
+	first, second := root.poolDevices["device1"], root.poolDevices["device2"]
+	rem := 80.0
+	snapshot := domain.QuotaSnapshot{HarnessID: "p", Kind: domain.QuotaKindCodex, Windows: []domain.QuotaWindow{{Label: "每周", RemainingPercent: &rem}}}
+	first.model.ReceiveQuotaPush("", snapshot, time.Now())
+	req.bump()
+	view.Frame()
+	if slices.Contains(view.Texts(), "刷新") || !view.HasText("剩余 80%") {
+		t.Fatalf("unexpected controls: %v", view.Texts())
+	}
+	before := stableNodeID(t, view, "剩余 80%")
+	req.bump()
+	view.Frame()
+	if before != stableNodeID(t, view, "剩余 80%") {
+		t.Fatal("poll rebuilt unchanged quota")
+	}
+	pull := func() {
+		view.FingerDown(ui.Point{X: 170, Y: 180})
+		view.FingerMove(ui.Point{X: 170, Y: 210})
+		view.FingerMove(ui.Point{X: 170, Y: 500})
+		view.FingerUp(ui.Point{X: 170, Y: 500})
+		view.Frame()
+	}
+	pull()
+	take := func(dev *mobileApp) app.Job {
+		t.Helper()
+		if len(dev.controller.Jobs) != 1 {
+			t.Fatalf("expected one job on %s, got %d: %v", dev.endpoint.DeviceID, len(dev.controller.Jobs), view.Texts())
+		}
+		job := <-dev.controller.Jobs
+		if job.Method != "runtime.quota" || !job.Input.(protocol.QuotaQuery).Force {
+			t.Fatalf("expected forced quota refresh: %v", job.Input)
+		}
+		return job
+	}
+	one, two := take(first), take(second)
+	one.Apply(first.model, nil, errors.New("暂时不可用"))
+	view.Advance(time.Second)
+	if !view.HasText("剩余 80%") || !view.HasText("正在刷新…") {
+		t.Fatalf("missing cache or loading state: %v", view.Texts())
+	}
+	pull()
+	if len(first.controller.Jobs)+len(second.controller.Jobs) != 0 {
+		t.Fatal("second pull during batch sent duplicate jobs")
+	}
+	raw, _ := json.Marshal(protocol.QuotaResult{Snapshot: &snapshot})
+	two.Apply(second.model, raw, nil)
+	view.Advance(2 * time.Second)
+	pull()
+	retry, next := take(first), take(second)
+	if view.HasText("正在刷新…") {
+		t.Fatal("loading inserted extra lines above cached quotas")
+	}
+	retry.Apply(first.model, raw, nil)
+	next.Apply(second.model, raw, nil)
+	view.Advance(2 * time.Second)
+	if view.HasText("正在刷新…") || view.HasText("暂时不可用") || !view.HasText("剩余 80%") {
+		t.Fatalf("refresh did not settle: %v", view.Texts())
 	}
 }

@@ -120,10 +120,10 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                 if let tabs { rail.install(beside: tabs) }
                 installSplit(home: home, detail: detail, minimumWidth: args["minimumWidth"] as? Double ?? 840)
             }
-            // Compact iPad windows use the same system tab bar as iPhone.
+            // Compact iPad windows keep their icon-only system tab bar.
             if #available(iOS 26.0, *), let tabs {
                 installComposeTab(in: tabs, image: pencil)
-            } else {
+            } else if tabs?.traitCollection.userInterfaceIdiom != .phone {
                 for item in items {
                     item.accessibilityLabel = item.title
                     item.title = nil
@@ -1103,9 +1103,10 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     private func installComposeTab(in tabs: UITabBarController, image: UIImage?) {
         guard let roots = tabs.viewControllers, roots.count == 3 else { return }
         tabRoots = roots
+        let showTitles = tabs.traitCollection.userInterfaceIdiom == .phone
         let destinations = roots.enumerated().map { index, root in
             let item = root.tabBarItem
-            let tab = UITab(title: "", image: item?.image, identifier: "shioji.root.\(index)") { _ in root }
+            let tab = UITab(title: showTitles ? (item?.title ?? "") : "", image: item?.image, identifier: "shioji.root.\(index)") { _ in root }
             tab.accessibilityLabel = item?.title
             return tab
         }
