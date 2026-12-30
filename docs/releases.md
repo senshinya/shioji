@@ -1,12 +1,14 @@
 # Shioji 发布
 
-当前正式版为 `v0.38.0`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.38.1`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
 完整变更见 [CHANGELOG.md](../CHANGELOG.md)。每次发布前比较上一正式标签与待发布代码的实际差异，核对面向用户的行为、兼容性和升级要求；不能只根据 commit message 生成说明。
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
+
+v0.38.1 修复跨工作区迁移带大附件的会话时可能失败的问题，改进 iPhone 和 iPad 的长按会话预览，并修复移动端输入框下沿的阴影断层。大附件迁移修复需要更新会话所属设备的执行服务。协议 2.86 与 schema 19 不变。iPhone 和 iPad 使用 TestFlight 内部构建 131。
 
 v0.38.0 在 iPhone 和 iPad 上增加设备端听写，移动端可在输入框内按空格填入会话建议。分支搜索与切换确认提速，减少 Mac 输入框候选刷新时的跳动，并修复会话分组标题、专注模式和异步回答卡片的显示问题。协议 2.86 与 schema 19 不变，远程分支查询提速需更新对应设备的执行服务。GitHub Release 提供 Apple Silicon DMG、可选 Chromium 组件、Android APK 和 Linux 执行服务。iPhone 和 iPad 使用 TestFlight 内部构建 130。
 

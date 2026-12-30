@@ -5,6 +5,20 @@
 
 ## [Unreleased]
 
+## [0.38.1] - 2026-12-30
+
+[源码](https://github.com/senshinya/shioji/tree/v0.38.1) · [与上一正式版 v0.38.0 比较](https://github.com/senshinya/shioji/compare/v0.38.0...v0.38.1)
+
+### Fixed
+
+- 修复跨工作区迁移会话时，较大的附件因传输分块超出限制而导致迁移失败的问题。
+- 在 iPhone 和 iPad 上长按会话时，预览卡片随历史加载向上展开，菜单保持原位，工具调用保持折叠。
+- 修复 iPhone、iPad 和 Android 会话输入框底部的阴影断层，并让输入框在键盘升降和编辑待发消息时平滑调整位置。
+
+### 安装与更新
+
+Mac 可在应用内检查更新，或下载 Apple Silicon DMG。要修复大附件迁移问题，请更新会话所属设备的执行服务。沿用协议 2.86 与数据库 schema 19，兼容上一版。另提供可选 Chromium 组件、Android 11 及以上版本的 arm64-v8a APK 和 Linux x86_64、ARM64 执行服务。iPhone 和 iPad 通过 TestFlight 内部构建 131 分发。
+
 ## [0.38.0] - 2026-12-28
 
 [源码](https://github.com/senshinya/shioji/tree/v0.38.0) · [与上一正式版 v0.37.1 比较](https://github.com/senshinya/shioji/compare/v0.37.1...v0.38.0)
