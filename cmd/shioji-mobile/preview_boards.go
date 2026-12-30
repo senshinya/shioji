@@ -365,7 +365,7 @@ func (a *mobileApp) openPreviewBoard(board string) {
 	case "transcript-command-output":
 		a.seedPreviewCommandOutput(review.ID)
 		a.openSession(review.ID)
-	case "transcript-tool-tail", "transcript-tool-tail-completed", "transcript-tool-tail-settled", "transcript-tool-tail-disclosure", "transcript-tool-arrival", "running-session-entry", "running-session-cold-entry":
+	case "transcript-tool-tail", "transcript-tool-tail-completed", "transcript-tool-tail-settled", "transcript-tool-tail-disclosure", "transcript-tool-arrival", "running-session-entry", "running-session-cold-entry", "session-preview-mixed-tools":
 		a.seedArtboardConversation(false)
 		a.preferences.CollapseLatestTools = false
 		a.syncPreferences()
@@ -386,6 +386,18 @@ func (a *mobileApp) openPreviewBoard(board string) {
 			domain.Item{ID: "tool-tail-read", TurnID: "tool-tail", Kind: "tool", Name: "读取连接记录", ActivityOrder: 1, Final: true},
 			domain.Item{ID: "tool-tail-check", TurnID: "tool-tail", Kind: "tool", Presentation: "command", Name: "核对连接恢复", ActivityOrder: 2, Status: "running"},
 		)
+		if board == "session-preview-mixed-tools" {
+			check := detail.Items[len(detail.Items)-1]
+			detail.Items = detail.Items[:len(detail.Items)-1]
+			for i := 1; i <= 8; i++ {
+				detail.Items = append(detail.Items,
+					domain.Item{ID: fmt.Sprint("progress-", i), TurnID: "tool-tail", Kind: "assistant", Phase: "commentary", Text: fmt.Sprintf("正在核对第 %d 条记录。", i), Final: true},
+					domain.Item{ID: fmt.Sprint("read-", i), TurnID: "tool-tail", Kind: "tool", Name: "读取连接记录", ActivityOrder: int64(i + 1), Final: true},
+				)
+			}
+			check.ActivityOrder = 10
+			detail.Items = append(detail.Items, check)
+		}
 		if board == "transcript-tool-tail-disclosure" {
 			detail.Items[len(detail.Items)-1].Text = "已比对连接事件游标"
 		}

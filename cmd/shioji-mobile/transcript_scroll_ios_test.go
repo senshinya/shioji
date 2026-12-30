@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -35,17 +36,19 @@ func TestMobileMarkdownStreamingIsIndependentOfEndFollowing(t *testing.T) {
 				}
 			}
 			a := newAlignmentTestApp(session, detail)
-			findSig := ui.NewSignal[*mobileConversationFind](nil)
+			var page *mygo.Window
 			if mode == "search" {
-				findSig.Set(&mobileConversationFind{run: &transcriptFindRun{}})
+				page = &mygo.Window{}
+				a.preview = true
+				a.windows = map[*mygo.Window]bool{page: true}
+				a.openConversationFind(page, session, false)
 			}
 			tester := ui.NewTester(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-					ui.DynamicOn(findSig.Get, func(find *mobileConversationFind) {
-						a.renderTranscript(nil, session, a.model.Details[session.ID], mode != "parallel", find, nil, nil, ui.Element{}, firstSubmissionView{})
-					})
+					a.renderTranscript(page, session, a.model.Details[session.ID], mode != "parallel", a.find, nil, nil, ui.Element{}, firstSubmissionView{})
 				})
 			}, 393, 700)
+			defer tester.Close()
 			tester.Advance(time.Second)
 			state := a.history[session.ID]
 			if mode == "reading" {
@@ -101,7 +104,8 @@ func TestMobileMarkdownStreamingIsIndependentOfEndFollowing(t *testing.T) {
 					t.Fatal("returning to the right pane's end replayed received text")
 				}
 			} else if mode == "search" {
-				findSig.Set(nil)
+				a.closeConversationFind()
+				a.refresh()
 				tester.Frame()
 				if !tester.HasText(suffix) {
 					t.Fatal("closing search replayed text shown in the results")

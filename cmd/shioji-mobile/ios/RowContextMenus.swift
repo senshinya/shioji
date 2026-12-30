@@ -110,13 +110,19 @@ final class RowContextMenus: NSObject, UIContextMenuInteractionDelegate {
                 QueuedMessageContextPreview(text: message.text, attachments: message.attachments, viewport: viewport.size, canvasColor: fill)
             }
         } else if row.preview {
-            provider = { [weak self, weak view] in
-                guard let self, let view else { return nil }
-                let viewport = view.window?.bounds ?? view.bounds
-                let preview = ConversationContextPreview(size: CGSize(
-                    width: min(370, viewport.width - 32), height: viewport.height * 2 / 3), canvasColor: self.canvasColor)
-                self.conversationPreview = preview
-                self.emit(key: row.key, action: "preview", request: preview.request)
+            let viewport = view.window?.bounds ?? view.bounds
+            let preview = ConversationContextPreview(size: CGSize(
+                width: min(370, viewport.width - 32), height: viewport.height * 2 / 3), canvasColor: canvasColor)
+            conversationPreview = preview
+            // The Metal surface needs a window to measure its first frame.
+            // Size it during the row highlight, before UIKit places the menu.
+            preview.view.frame = CGRect(origin: .zero, size: preview.preferredContentSize)
+            preview.view.isHidden = true
+            view.addSubview(preview.view)
+            emit(key: row.key, action: "preview", request: preview.request)
+            provider = {
+                preview.view.removeFromSuperview()
+                preview.view.isHidden = false
                 return preview
             }
         } else {
@@ -185,20 +191,24 @@ final class RowContextMenus: NSObject, UIContextMenuInteractionDelegate {
                                 animator: any UIContextMenuInteractionCommitAnimating) {
         guard let row = active else { return }
         animator.preferredCommitStyle = .dismiss
-        if row.preview, conversationPreview?.tappedAboveCard != true {
+        if row.preview {
             picked = (row.key, "open")
         }
     }
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration,
                                 animator: (any UIContextMenuInteractionAnimating)?) {
+        // A short hold can end during highlight without asking for the provider.
+        let preview = conversationPreview
+        if preview?.viewIfLoaded?.isHidden == true { preview?.view.removeFromSuperview() }
+        conversationPreview = nil
         let complete = { [weak self] in
             guard let self else { return }
-            self.active = nil
-            if let preview = self.conversationPreview {
-                self.conversationPreview = nil
+            if let preview {
                 self.emit(key: "", action: "closePreview", request: preview.request)
             }
+            guard self.conversationPreview == nil else { return }
+            self.active = nil
             if let picked = self.picked {
                 self.picked = nil
                 self.emit(key: picked.key, action: picked.action)
@@ -288,31 +298,25 @@ private final class QueuedMessageContextPreview: UIViewController {
     }
 }
 
-private final class ConversationContextPreview: UIViewController, UIGestureRecognizerDelegate {
+private final class ConversationContextPreview: UIViewController {
     let request = UUID().uuidString
+    private let maximumSize: CGSize
     private let canvasColor: UIColor
-    private let card = UIView()
-    private let tapObserver = UITapGestureRecognizer()
-    private(set) var tappedAboveCard = false
-    private var visibleHeight: CGFloat = 88
+
     init(size: CGSize, canvasColor: UIColor) {
+        maximumSize = size
         self.canvasColor = canvasColor
         super.init(nibName: nil, bundle: nil)
-        // Keep the native menu stationary. Only the card at the bottom of this
-        // transparent area grows when another page of history arrives.
-        preferredContentSize = size
+        preferredContentSize = CGSize(width: size.width, height: 88)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
         let container = UIView()
-        container.backgroundColor = .clear
-        card.backgroundColor = canvasColor
-        card.accessibilityIdentifier = "archiveConversationPreview"
-        card.layer.cornerRadius = 24
-        card.layer.cornerCurve = .continuous
-        container.addSubview(card)
+        container.backgroundColor = canvasColor
+        container.clipsToBounds = true
+        container.accessibilityIdentifier = "archiveConversationPreview"
         let loading = UILabel()
         loading.text = "正在读取会话…"
         loading.font = .preferredFont(forTextStyle: .subheadline)
@@ -320,64 +324,38 @@ private final class ConversationContextPreview: UIViewController, UIGestureRecog
         loading.adjustsFontForContentSizeCategory = true
         loading.textAlignment = .center
         loading.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        loading.frame = card.bounds
-        card.addSubview(loading)
+        loading.frame = container.bounds
+        container.addSubview(loading)
         view = container
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        layoutCard()
     }
 
     func mount(_ child: UIViewController) {
         loadViewIfNeeded()
-        card.subviews.forEach { $0.removeFromSuperview() }
+        view.subviews.forEach { $0.removeFromSuperview() }
         addChild(child)
         let content = child.view!
-        card.backgroundColor = .clear
-        content.backgroundColor = .clear
-        content.isOpaque = false
-        (child as? WindowController)?.window.backgroundColor = .clear
-        content.frame = view.bounds
         content.isUserInteractionEnabled = false
-        card.addSubview(content)
-        layoutCard()
+        view.addSubview(content)
+        layoutContent()
         child.didMove(toParent: self)
     }
 
     func fit(height: CGFloat) {
-        guard height > visibleHeight else { return }
-        visibleHeight = height
-        layoutCard()
+        let height = min(ceil(height), maximumSize.height)
+        guard height > preferredContentSize.height else { return }
+        preferredContentSize = CGSize(width: maximumSize.width, height: height)
     }
 
-    private func layoutCard() {
-        // The card tracks the visible hit area. MyGo paints its own rounded edges.
-        let height = min(visibleHeight, view.bounds.height)
-        let top = view.bounds.height - height
-        card.frame = CGRect(x: 0, y: top, width: view.bounds.width, height: height)
-        children.first?.view.frame = view.bounds.offsetBy(dx: 0, dy: -top)
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        layoutContent()
     }
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        tapObserver.delegate = self
-        view.window?.addGestureRecognizer(tapObserver)
-    }
-
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        tapObserver.view?.removeGestureRecognizer(tapObserver)
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        // UIKit handles taps on a displayed copy, while our view is offscreen.
-        // Observe the local hit without competing with the native menu gesture.
-        tappedAboveCard = false
-        if let surface = touch.view, surface.bounds.size == view.bounds.size {
-            tappedAboveCard = touch.location(in: surface).y < card.frame.minY
-        }
-        return false
+    private func layoutContent() {
+        // Keep the Metal surface at its measurement size. UIKit presents only
+        // the bottom-aligned content and owns the entire menu transition.
+        let height = maximumSize.height * min(1, view.bounds.width / maximumSize.width)
+        children.first?.view.frame = CGRect(x: 0, y: view.bounds.height - height,
+                                            width: view.bounds.width, height: height)
     }
 }

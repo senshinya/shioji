@@ -67,20 +67,41 @@ func (t *mobileFileTransfer) dismiss() {
 
 func (a *mobileApp) fileTransferDialog(parent *mygo.Window) {
 	c := ui.Current()
-	activeTransfer := func() *mobileFileTransfer {
+	// Keep the dialog mounted across overlay changes. Only a new transfer
+	// or a change of phase should replace its content.
+	type phase struct {
+		transfer *mobileFileTransfer
+		choosing bool
+		problem  string
+	}
+	state := ui.NewSignal(phase{})
+	ui.Watch(a.signals().overlayRev.Get, func(_, _ uint64) {
 		t := a.splitRoot().filePreviewTransfer
 		if t == nil || t.parent != parent {
-			return nil
+			state.Set(phase{})
+			return
 		}
 		if !t.current() {
 			t.dismiss()
-			return nil
+			return
 		}
-		return t
-	}
-	open := ui.NewSignal(activeTransfer() != nil)
-	ui.Watch(a.signals().overlayRev.Get, func(_, _ uint64) {
-		open.Set(activeTransfer() != nil)
+		state.Set(phase{transfer: t, choosing: t.choice != nil, problem: t.problem})
+	})
+	open := ui.NewSignal(false)
+	ui.Watch(state.Get, func(next, _ phase) {
+		// Fast inspections should present the choices directly. When the
+		// result arrives, the watch cancels the pending progress timer.
+		if next.transfer != nil && !next.choosing && next.problem == "" && !open.Peek() {
+			ui.OnCleanup(c.After(150*time.Millisecond, func() {
+				if !next.transfer.current() {
+					next.transfer.dismiss()
+					return
+				}
+				open.Set(true)
+			}))
+			return
+		}
+		open.Set(next.transfer != nil)
 	})
 	ui.Watch(open.Get, func(isOpen, wasOpen bool) {
 		if wasOpen && !isOpen {
@@ -113,36 +134,26 @@ func (a *mobileApp) fileTransferDialog(parent *mygo.Window) {
 			s.Overflow(s.Clip),
 			panelMotion,
 		).Label("打开文件")
-		tick := ui.NewSignal(uint64(0))
-		var cancelTimer func()
-		var schedule func()
-		schedule = func() {
-			if cancelTimer != nil {
-				cancelTimer()
-				cancelTimer = nil
-			}
-			t := a.splitRoot().filePreviewTransfer
-			if t == nil || t.parent != parent || t.choice != nil || t.problem != "" {
+		type progress struct{ done, total int64 }
+		download := ui.NewSignal(progress{})
+		ui.Watch(state.Get, func(next, _ phase) {
+			t := next.transfer
+			if t == nil || next.choosing || next.problem != "" {
 				return
 			}
-			cancelTimer = c.After(80*time.Millisecond, func() {
-				tick.Update(func(v uint64) uint64 { return v + 1 })
-				schedule()
-			})
-		}
-		schedule()
-		ui.Watch(a.signals().overlayRev.Get, func(_, _ uint64) { schedule() })
-		ui.OnCleanup(func() {
-			if cancelTimer != nil {
-				cancelTimer()
+			var cancel func()
+			var sample func()
+			sample = func() {
+				download.Set(progress{done: t.done.Load(), total: t.total.Load()})
+				cancel = c.After(80*time.Millisecond, sample)
 			}
+			sample()
+			ui.OnCleanup(func() { cancel() })
 		})
 		bodyFrame := ui.Column().Key("file-preview-height").Style(s.Width(s.Fill), s.Overflow(s.Clip))
 		mobilePanelPresenceReactive(bodyFrame, func() bool { return true }, mobilePanelDuration, func() {
 			ui.Dynamic(func() {
-				_ = a.signals().overlayRev.Get()
-				_ = tick.Get()
-				t := activeTransfer()
+				t := state.Get().transfer
 				if t == nil {
 					return
 				}
@@ -154,7 +165,8 @@ func (a *mobileApp) fileTransferDialog(parent *mygo.Window) {
 					}
 					if t.problem != "" {
 						label(t.problem, captionTextSize, mobilePalette.warning)
-					} else if total, done := t.total.Load(), t.done.Load(); total > 0 {
+					} else if p := download.Get(); p.total > 0 {
+						done, total := p.done, p.total
 						label(fmt.Sprintf("已下载 %s / %s", transferSize(done), transferSize(total)), captionTextSize, mobilePalette.secondary).Role(ui.RoleStatus)
 						ui.ProgressBar(float64(done)/float64(total)).Style(s.Width(s.Fill), s.TextColor(mobilePalette.secondary))
 					} else {

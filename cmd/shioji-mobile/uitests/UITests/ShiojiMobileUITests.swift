@@ -996,7 +996,7 @@ final class ShiojiMobileUITests: XCTestCase {
     func testRunningSessionPreviewKeepsToolCallsFolded() {
         let tablet = UIDevice.current.userInterfaceIdiom == .pad
         if tablet { XCUIDevice.shared.orientation = .landscapeLeft }
-        let app = launch("--preview-board-transcript-tool-tail")
+        let app = launch("--preview-board-session-preview-mixed-tools")
         let call = app.descendants(matching: .any)["读取连接记录"].firstMatch
         XCTAssertTrue(call.waitForExistence(timeout: 8), app.debugDescription)
         if !tablet {
@@ -1006,7 +1006,10 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.press(forDuration: 0.8)
         let preview = app.descendants(matching: .any)["archiveConversationPreview"].firstMatch
-        XCTAssertTrue(preview.buttons["2 次工具调用"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(preview.buttons["10 次工具调用"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(preview.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "次工具调用")).count, 1)
+        XCTAssertTrue(preview.staticTexts["再核对一次连接记录。"].firstMatch.exists)
+        XCTAssertTrue(preview.staticTexts["正在核对第 8 条记录。"].firstMatch.exists)
         XCTAssertFalse(preview.descendants(matching: .any)["读取连接记录"].exists)
         XCTAssertFalse(preview.descendants(matching: .any)["核对连接恢复"].exists)
         capture("Running tool group stays folded in the session preview", app: app)
@@ -1072,7 +1075,9 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(card.waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["彻底删除"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertLessThan(card.frame.height, app.frame.height / 4)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.31)).tap()
+        // On iPad the compact card sits over the source row. Tap above it.
+        let above = UIDevice.current.userInterfaceIdiom == .pad ? 0.20 : 0.31
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: above)).tap()
         XCTAssertTrue(card.waitForNonExistence(timeout: 5))
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         XCTAssertFalse(app.navigationBars["整理运行日志"].exists)

@@ -57,6 +57,7 @@ type transcriptFindRun struct {
 	remote        bool
 	revision      int64
 	ready         time.Time
+	cancelDelay   func()
 	ctx           context.Context
 	cancel        context.CancelFunc
 	stopRead      func()
@@ -189,8 +190,16 @@ func (a *mobileApp) suspendRightPaneFind() {
 	}
 }
 
+func (r *transcriptFindRun) stopDelay() {
+	if r.cancelDelay != nil {
+		r.cancelDelay()
+		r.cancelDelay = nil
+	}
+}
+
 func (f *mobileConversationFind) stop() {
 	if r := f.run; r != nil {
+		r.stopDelay()
 		r.cancel()
 		if r.stopRead != nil {
 			r.stopRead()
@@ -304,12 +313,9 @@ func (a *mobileApp) renderConversationFindBar(parent *mygo.Window, source domain
 						if r == nil || typed != r.term || !r.ready.IsZero() {
 							f.query = key.Text()
 							qSig.Set(f.query)
-							if r != nil {
-								r.ready = time.Time{}
-							}
 							f.refresh(a, cur.Revision, curDetail)
 							if f.run != nil && !f.run.ready.IsZero() {
-								f.run.ready = time.Time{}
+								f.run.ready = c.Now()
 								f.refresh(a, cur.Revision, curDetail)
 							}
 							a.bump(a.signals().findRev, a.transcriptRev(cur.ID))
@@ -385,7 +391,11 @@ func (a *mobileApp) renderConversationFindBar(parent *mygo.Window, source domain
 			})
 			mobileHeaderButton(closeLabel, closeSymbol, closePanel)
 		})
-		ui.Dynamic(func() {
+		type findStatus struct {
+			caption string
+			retry   bool
+		}
+		ui.DynamicOn(func() findStatus {
 			sig := a.signals()
 			sig.findRev.Get()
 			sig.detailRev.Get()
@@ -393,7 +403,7 @@ func (a *mobileApp) renderConversationFindBar(parent *mygo.Window, source domain
 			_, curDetail := liveSessionDetail()
 			r := f.run
 			if r == nil {
-				return
+				return findStatus{}
 			}
 			showCount := r.current >= 0
 			caption := r.message
@@ -413,7 +423,9 @@ func (a *mobileApp) renderConversationFindBar(parent *mygo.Window, source domain
 				}
 				caption += "仅查找已加载的消息"
 			}
-			if caption != "" {
+			return findStatus{caption, r.message != "" && r.remote || r.readError != "" && r.item != ""}
+		}, func(status findStatus) {
+			if status.caption != "" {
 				ui.Row().Key("find-status").Style(
 					style.MinHeight(20),
 					style.Padding(0, 10, 0, 10),
@@ -421,9 +433,13 @@ func (a *mobileApp) renderConversationFindBar(parent *mygo.Window, source domain
 					style.Align(style.Center),
 					mobileLiftFadeStyle(140*time.Millisecond, -4),
 				).Children(func() {
-					label(caption, captionTextSize, mobilePalette.secondary).Style(style.Grow(1), style.MinWidth(0))
-					if r.message != "" && r.remote || r.readError != "" && r.item != "" {
+					label(status.caption, captionTextSize, mobilePalette.secondary).Style(style.Grow(1), style.MinWidth(0))
+					if status.retry {
 						action("重试查找", func() {
+							r := f.run
+							if r == nil {
+								return
+							}
 							if r.readError != "" {
 								f.selectMatch(a, r.current)
 							} else if r.remote && len(r.matches) > 0 {
@@ -441,7 +457,6 @@ func (a *mobileApp) renderConversationFindBar(parent *mygo.Window, source domain
 			}
 		})
 	})
-	_ = c
 }
 
 func (f *mobileConversationFind) refresh(a *mobileApp, revision int64, detail domain.SessionDetail) {
@@ -460,7 +475,7 @@ func (f *mobileConversationFind) refresh(a *mobileApp, revision int64, detail do
 	remote := a.model.Connected && a.model.WorkerMinor >= 37 && a.controller != nil
 	r := f.run
 	sameQuery := r != nil && r.term == term && r.remote == remote && r.epoch == a.model.ConnectionEpoch
-	changedHistory := sameQuery && r.revision != revision && !r.busy && !r.more && r.message == "" && r.stopRead == nil
+	changedHistory := sameQuery && r.ready.IsZero() && r.revision != revision && !r.busy && !r.more && r.message == "" && r.stopRead == nil
 	if !sameQuery || changedHistory {
 		f.stop()
 		ctx, cancel := context.WithCancel(context.Background())
@@ -481,14 +496,17 @@ func (f *mobileConversationFind) refresh(a *mobileApp, revision int64, detail do
 	}
 	if !r.ready.IsZero() {
 		if wait := r.ready.Sub(now); wait > 0 {
-			if c != nil {
-				c.After(wait, func() {
+			if c != nil && r.cancelDelay == nil {
+				r.cancelDelay = c.After(wait, func() {
+					r.cancelDelay = nil
 					a.bump(a.signals().findRev, a.transcriptRev(f.source.ID))
 				})
 			}
 			return
 		}
+		r.stopDelay()
 		r.ready = time.Time{}
+		r.revision = revision
 		if !r.remote {
 			if a.previewFind {
 				detail.Items = append(previewFindWindow(detail, "older-reply").Items, previewFindWindow(detail, "").Items...)

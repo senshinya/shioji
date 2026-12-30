@@ -49,20 +49,29 @@ func (p *transcriptPrefetch) stop() {
 	}
 }
 
-func (a *mobileApp) historyRefreshNotice(session domain.Session, detail domain.SessionDetail, interactive bool) {
+func (a *mobileApp) historyRefreshError(session domain.Session, detail domain.SessionDetail) string {
 	sid := session.ID
 	if sid == "" || (!a.preview && a.controller == nil) || !a.model.Connected ||
 		a.connectionPresentation().recovering() ||
 		a.latestSessionEntry == sid || a.sessionLoadingTarget == sid ||
 		len(detail.Items) == 0 || hasFreshLatestSessionHistory(detail, session) {
-		return
+		return ""
 	}
 	read := a.model.HistoryReads[sid]
 	if read == nil || read.Pending || read.Error == "" {
+		return ""
+	}
+	return read.Error
+}
+
+func (a *mobileApp) historyRefreshNotice(session domain.Session, detail domain.SessionDetail, interactive bool) {
+	reason := a.historyRefreshError(session, detail)
+	if reason == "" {
 		return
 	}
+	sid := session.ID
 	p := palette()
-	reason := friendlyMobileError(read.Error)
+	reason = friendlyMobileError(reason)
 	mobileOverlayCardStyle(
 		ui.Row().Style(s.Margin(3, pageInset), s.Padding(0, 10, 0, 10), s.MinHeight(mobileTapSize()), s.Gap(7), s.Align(s.Center)),
 		p,
@@ -82,7 +91,7 @@ func (a *mobileApp) historyRefreshNotice(session domain.Session, detail domain.S
 			if interactive || a.model.WorkerMinor < 37 {
 				a.controller.Select(sid)
 			} else {
-				a.readTranscriptHistory(sid, detail, domain.HistoryQuery{})
+				a.readTranscriptHistory(sid, a.model.Details[sid], domain.HistoryQuery{})
 			}
 			a.refresh()
 		}).Style(s.Padding(0, 2, 0, 2))

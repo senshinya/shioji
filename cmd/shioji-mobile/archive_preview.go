@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"runtime"
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -141,6 +143,63 @@ type archiveTranscript struct {
 	compaction  mobileCompaction
 	fillEarlier func()
 	fitHeight   func(float32)
+}
+
+// The read-only card has no way to open individual groups. Keep the
+// latest progress and one count for the current input. Use projected spans
+// so partially loaded groups retain their history totals. The preview owns
+// these rows and groups, but shares the original items with the conversation.
+func (p *mobileTranscriptProjection) compactPreview() {
+	if len(p.groups) == 0 {
+		return
+	}
+	progress := func(item domain.Item) bool {
+		return item.Kind == "assistant" && item.Phase == "commentary" && len(item.Questions) == 0 &&
+			item.PlanProposal == nil && item.McpApp == nil && item.SystemNotice == nil && item.AutoApprovalReview == nil &&
+			item.DelegationReport == nil && len(item.Attachments) == 0
+	}
+	summary, note, count := -1, -1, 0
+	var turn string
+	answered := false
+	for _, row := range p.rows {
+		if row.Footer != "" {
+			continue
+		}
+		item := p.items[row.First]
+		if item.TurnID != turn || item.Kind == "user" || item.Kind == "command" {
+			turn, answered = item.TurnID, false
+			summary, note, count = -1, -1, 0
+		}
+		if item.Kind == "assistant" && item.Phase == "final_answer" {
+			answered = true
+			summary, note = -1, -1
+		}
+		if answered {
+			continue
+		}
+		if g, ok := p.groups[row.First]; ok {
+			summary, count = row.First, count+g.Count
+		} else if progress(item) {
+			note = row.First
+		} else if item.Kind == "assistant" && !domain.HistorySpacer(item) {
+			summary, note, count = -1, -1, 0
+		}
+	}
+	p.rows = slices.DeleteFunc(p.rows, func(row mobileclient.TranscriptRow) bool {
+		if row.Footer != "" {
+			return false
+		}
+		if g, ok := p.groups[row.First]; ok {
+			if row.First != summary {
+				delete(p.groups, row.First)
+				return true
+			}
+			g.Count = count
+			p.groups[row.First] = g
+			return false
+		}
+		return row.First != note && progress(p.items[row.First])
+	})
 }
 
 func (p *archiveConversationPreview) close() {
@@ -311,8 +370,8 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 		p := mobilePalette
 		zoom := c.Zoom()
 		c.Root().Style(s.Background(s.Transparent))
-		// Keep the Metal surface at a fixed size. The title and list share a
-		// bottom-anchored viewport. UIKit only needs its hit area.
+		// Keep the title and list bottom-aligned on the measurement surface.
+		// UIKit owns the presentation, including changes to the menu size.
 		height := ui.NewAnimated(88/zoom, ui.Animation{Duration: 260 * time.Millisecond, Ease: ui.EaseInOut})
 		var contentBottom, lastHeight float32
 		transcript.fitHeight = func(bottom float32) { contentBottom = bottom / zoom }
@@ -322,7 +381,7 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 				return
 			}
 			if needed := min(contentBottom-r.Y, c.Size().Peek().Height); needed > height.Target()+0.5 {
-				if a.preferences.ReduceMotion {
+				if runtime.GOOS == "ios" || a.preferences.ReduceMotion {
 					height.Jump(needed)
 				} else {
 					height.Set(needed)

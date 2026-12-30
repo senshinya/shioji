@@ -79,16 +79,22 @@ func (a *mobileApp) conversationTopOverlay(
 		if showConnection {
 			a.connectionNotice(parent)
 		}
-		ui.Dynamic(func() {
+		type historyNoticeKey struct {
+			session, thread, reason string
+			appearance              mobileAppearanceSnap
+		}
+		ui.DynamicOn(func() historyNoticeKey {
 			sig.detailRev.Get()
 			sig.devicesRev.Get()
 			sig.overlayRev.Get()
-			sig.appearanceSig.Get()
 			if s.ID != "" {
 				a.transcriptRev(s.ID).Get()
 			}
 			cur, curDetail := resolveCurrent()
-			if cur.ID != "" {
+			return historyNoticeKey{cur.ID, cur.ThreadID, a.historyRefreshError(cur, curDetail), sig.appearanceSig.Get()}
+		}, func(key historyNoticeKey) {
+			if key.reason != "" {
+				cur, curDetail := resolveCurrent()
 				a.historyRefreshNotice(cur, curDetail, interactiveHistory)
 			}
 		})

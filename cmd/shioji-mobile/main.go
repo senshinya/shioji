@@ -419,10 +419,7 @@ func (a *mobileApp) page(title string, draw func()) *mygo.Window {
 		}, func() {
 			draw()
 		})
-		ui.Dynamic(func() {
-			sig.overlayRev.Get()
-			a.fileTransferDialog(w)
-		})
+		a.fileTransferDialog(w)
 		a.showZoomFeedback(w)
 		ui.Watch(func() uint64 {
 			return sig.detailRev.Get()

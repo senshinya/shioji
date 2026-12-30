@@ -81,7 +81,6 @@ func (a *mobileApp) openSideChat(sid, initialQuestion string) {
 		return
 	}
 	a.bump(a.signals().overlayRev)
-	a.refresh()
 }
 
 func (a *mobileApp) sendSideChat(sid string) {
@@ -90,6 +89,7 @@ func (a *mobileApp) sendSideChat(sid string) {
 	if q == "" || st.busy {
 		return
 	}
+	defer a.bump(a.signals().overlayRev)
 	history := slices.Clone(st.messages)
 	st.messages = append(st.messages, protocol.SideChatMessage{Role: "user", Text: q})
 	st.setDraft("")
@@ -99,16 +99,13 @@ func (a *mobileApp) sendSideChat(sid string) {
 			Role: "assistant",
 			Text: "当前预览已基于最近一轮上下文生成只读旁聊结论，主会话执行与状态保持独立。",
 		})
-		a.refresh()
 		return
 	}
 	if a.controller == nil || !a.model.Connected {
 		st.err = "连接执行设备后再试"
-		a.refresh()
 		return
 	}
 	st.busy = true
-	a.refresh()
 	model := a.model
 	req := protocol.SideChatAskRequest{
 		SessionID: sid,
@@ -124,26 +121,23 @@ func (a *mobileApp) sendSideChat(sid string) {
 			if a.closed || a.model != model {
 				return
 			}
+			defer a.bump(a.signals().overlayRev)
 			if err != nil {
 				st.err = err.Error()
-				a.refresh()
 				return
 			}
 			var res protocol.SideChatAskResult
 			if decErr := json.Unmarshal(data, &res); decErr != nil {
 				st.err = decErr.Error()
-				a.refresh()
 				return
 			}
 			if answer := strings.TrimSpace(res.Answer); answer != "" {
 				st.messages = append(st.messages, protocol.SideChatMessage{Role: "assistant", Text: answer})
 			}
-			a.refresh()
 		},
 	}) {
 		st.busy = false
 		st.err = "请求繁忙，请稍后重试"
-		a.refresh()
 	}
 }
 
@@ -203,12 +197,12 @@ func (a *mobileApp) mobileSideChatPanel(sid string) {
 				initialAngle = 180
 			}
 			chevAnim := ui.NewAnimated(initialAngle, ui.Animation{Duration: mobileToolDisclosureDuration, Ease: ui.EaseOut})
-			ui.Watch(a.signals().overlayRev.Get, func(_, _ uint64) {
-				if retained == nil {
-					return
-				}
+			ui.Watch(func() bool {
+				a.signals().overlayRev.Get()
+				return retained != nil && retained.collapsed
+			}, func(collapsed, _ bool) {
 				target := float32(0)
-				if retained.collapsed {
+				if collapsed {
 					target = 180
 				}
 				if ui.Untrack(c.Preferences).ReduceMotion {
@@ -318,7 +312,6 @@ func (a *mobileApp) mobileSideChatPanel(sid string) {
 						ui.ScrollView().Key("sc-scroll").TrackScroll(scroll).Style(style.Width(style.Fill), style.MaxHeight(256), style.Padding(8, 12, 8, 12)).Children(func() {
 							ui.Column().Key("sc-msgs").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 								ui.Dynamic(func() {
-									_ = a.signals().overlayRev.Get()
 									_ = a.signals().appearanceSig.Get()
 									dark := c.Theme().Dark
 									mdOpts := &markdown.Options{
@@ -330,10 +323,23 @@ func (a *mobileApp) mobileSideChatPanel(sid string) {
 											ItemSpacing:  0.15,
 										}),
 									}
-									if len(st.messages) == 0 && !st.busy {
+									ui.Show(func() bool {
+										a.signals().overlayRev.Get()
+										return len(st.messages) == 0 && !st.busy
+									}, func() {
 										oneLine("输入临时问题，随时提问", captionTextSize, mobilePalette.secondary)
-									}
-									for i, msg := range st.messages {
+									})
+									// Side chat is append-only until cleared. A new reply must not
+									// restart the entrance animation of earlier Markdown rows.
+									count := ui.NewMemo(func() int { a.signals().overlayRev.Get(); return len(st.messages) })
+									ui.For(func() []int {
+										indices := make([]int, count.Get())
+										for i := range indices {
+											indices[i] = i
+										}
+										return indices
+									}, func(i int) int { return i }, func(i int) {
+										msg := st.messages[i]
 										rowKey := fmt.Sprintf("sc-msg-%d", i)
 										if msg.Role == "user" {
 											ui.Row().Key(rowKey).Style(style.Width(style.Fill), style.Justify(style.End), mobileLiftFadeStyle(mobileReplyFade, 6)).Children(func() {
@@ -351,16 +357,18 @@ func (a *mobileApp) mobileSideChatPanel(sid string) {
 												markdown.View(msg.Text, &segOpts).Key(rowKey + ":md").Style(style.Width(style.Fill)).Selectable()
 											})
 										}
-									}
-									if st.busy {
+									})
+									ui.Show(func() bool { a.signals().overlayRev.Get(); return st.busy }, func() {
 										ui.Row().Key("sc-busy").Style(style.Gap(6), style.Align(style.Center), mobileLiftFadeStyle(160*time.Millisecond, 4)).Children(func() {
 											ui.Spinner().Style(style.Width(12), style.Height(12), style.TextColor(mobilePalette.secondary)).PassThrough(true)
 											oneLine("思考中…", captionTextSize, mobilePalette.secondary)
 										})
-									}
-									if st.err != "" {
-										label(st.err, captionTextSize, mobilePalette.warning).Style(mobileLiftFadeStyle(160*time.Millisecond, 4))
-									}
+									})
+									ui.DynamicOn(func() string { a.signals().overlayRev.Get(); return st.err }, func(reason string) {
+										if reason != "" {
+											label(reason, captionTextSize, mobilePalette.warning).Style(mobileLiftFadeStyle(160*time.Millisecond, 4))
+										}
+									})
 								})
 							})
 						})
@@ -481,30 +489,37 @@ func (a *mobileApp) locateDraftQuote(parent *mygo.Window, sessionID, sourcePath 
 }
 
 func (a *mobileApp) draftQuoteLabel(parent *mygo.Window, editor *mobileDraftEditor, entry app.DraftAttachment) {
-	status := ""
-	if legacyMobileQuote(entry.Attachment) {
-		status = "需重新引用"
-	} else if !entry.Ready {
-		status = "等待上传"
-		if a.draftAttachmentUploads[draftUploadKey(editor.target, entry.Attachment.ID)] != nil {
-			status = "上传中"
-		} else if entry.Error != "" {
-			status = "上传失败"
+	type uploadState struct{ uploading, connected bool }
+	ui.DynamicOn(func() uploadState {
+		a.signals().composerRev.Get()
+		a.signals().devicesRev.Get()
+		return uploadState{a.draftAttachmentUploads[draftUploadKey(editor.target, entry.Attachment.ID)] != nil, a.model.Connected}
+	}, func(upload uploadState) {
+		status := ""
+		if legacyMobileQuote(entry.Attachment) {
+			status = "需重新引用"
+		} else if !entry.Ready {
+			status = "等待上传"
+			if upload.uploading {
+				status = "上传中"
+			} else if entry.Error != "" {
+				status = "上传失败"
+			}
 		}
-	}
-	button := ui.ButtonBase().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(28)).KeepFocus().
-		Label("定位引用原文").OnClick(func() {
-		a.locateDraftQuote(parent, editor.target.session, entry.Attachment.SourcePath)
-	})
-	button.Children(func() {
-		oneLine(entry.Attachment.Name, 12.5, mobilePalette.ink).Style(style.Grow(1), style.MinWidth(0), style.Ellipsis("…"))
-		if status != "" {
-			oneLine(status, captionTextSize, mobilePalette.secondary)
+		button := ui.ButtonBase().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(28)).KeepFocus().
+			Label("定位引用原文").OnClick(func() {
+			a.locateDraftQuote(parent, editor.target.session, entry.Attachment.SourcePath)
+		})
+		button.Children(func() {
+			oneLine(entry.Attachment.Name, 12.5, mobilePalette.ink).Style(style.Grow(1), style.MinWidth(0), style.Ellipsis("…"))
+			if status != "" {
+				oneLine(status, captionTextSize, mobilePalette.secondary)
+			}
+		})
+		if canRetryDraftAttachment(entry, editor.target) && upload.connected && !upload.uploading {
+			action("重试", func() { a.uploadDraftAttachment(editor.target, entry.Attachment) }).KeepFocus()
 		}
 	})
-	if canRetryDraftAttachment(entry, editor.target) && a.model.Connected && a.draftAttachmentUploads[draftUploadKey(editor.target, entry.Attachment.ID)] == nil {
-		action("重试", func() { a.uploadDraftAttachment(editor.target, entry.Attachment) }).KeepFocus()
-	}
 }
 
 // mobileQuoteTray renders staged reply/selection quotes right above the
@@ -513,7 +528,7 @@ func (a *mobileApp) draftQuoteLabel(parent *mygo.Window, editor *mobileDraftEdit
 func (a *mobileApp) mobileQuoteTray(parent *mygo.Window, editor *mobileDraftEditor) {
 	target := editor.target
 	var retained []app.DraftAttachment
-	currentQuotes := func() []app.DraftAttachment {
+	currentQuotes := ui.NewMemoFunc(func() []app.DraftAttachment {
 		_ = a.signals().composerRev.Get()
 		var quotes []app.DraftAttachment
 		for _, entry := range editor.VisibleAttachments(a.model, target.key) {
@@ -525,16 +540,16 @@ func (a *mobileApp) mobileQuoteTray(parent *mygo.Window, editor *mobileDraftEdit
 			retained = quotes
 		}
 		return quotes
-	}
+	}, slices.Equal[[]app.DraftAttachment])
 	shell := ui.Column().Key("mobile-quote-tray-presence:"+target.key).Style(style.Width(style.Fill), style.Overflow(style.Clip), style.NoShrink(true))
-	mobileDockPanelPresence(shell, func() bool { return len(currentQuotes()) > 0 }, mobileReplyFade, func() {
+	mobileDockPanelPresence(shell, func() bool { return len(currentQuotes.Get()) > 0 }, mobileReplyFade, func() {
 		root := a.splitRoot()
 		if root.quoteTrayExpanded == nil {
 			root.quoteTrayExpanded = map[string]bool{}
 		}
 		accent := style.LightDark(lightColors.ink.Alpha(0.32), darkColors.ink.Alpha(0.32))
 		ui.Dynamic(func() {
-			quotes := currentQuotes()
+			quotes := currentQuotes.Get()
 			if len(quotes) == 0 {
 				quotes = retained
 			}
@@ -574,14 +589,16 @@ func (a *mobileApp) mobileQuoteTray(parent *mygo.Window, editor *mobileDraftEdit
 					ui.Icon(quoteSymbol).Style(style.Width(13), style.Height(13), style.TextColor(mobilePalette.secondary)).PassThrough(true)
 					oneLine(fmt.Sprintf("已引用 %d 段内容", len(quotes)), 12.5, mobilePalette.ink).Style(style.FontWeight(500))
 					ui.Spacer().Style(style.Grow(1))
-					toggleLabel := "展开"
-					if isExpanded() {
-						toggleLabel = "收起"
-					}
-					action(toggleLabel, func() {
-						root.quoteTrayExpanded[target.key] = !root.quoteTrayExpanded[target.key]
-						a.bump(a.signals().composerRev)
-					}).Style(style.Padding(0, 6, 0, 6), style.MinHeight(28)).KeepFocus()
+					ui.DynamicOn(isExpanded, func(expanded bool) {
+						toggleLabel := "展开"
+						if expanded {
+							toggleLabel = "收起"
+						}
+						action(toggleLabel, func() {
+							root.quoteTrayExpanded[target.key] = !root.quoteTrayExpanded[target.key]
+							a.bump(a.signals().composerRev)
+						}).Style(style.Padding(0, 6, 0, 6), style.MinHeight(28)).KeepFocus()
+					})
 					action("清空", func() {
 						for _, q := range quotes {
 							a.removeDraftAttachment(parent, editor, q)

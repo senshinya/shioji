@@ -85,11 +85,64 @@ func (a *mobileApp) composerRuntimeStatus(parent *mygo.Window, editor *mobileDra
 	})
 }
 
-func (a *mobileApp) runControls(parent *mygo.Window, editor *mobileDraftEditor, ready domain.Readiness, config domain.RunConfig, unavailable, home, right bool) {
-	c := ui.Current()
+type runControlsKey struct {
+	editor                    *mobileDraftEditor
+	target                    mobileDraftTarget
+	model                     *app.Model
+	epoch, thread, grant      string
+	config                    domain.RunConfig
+	modelName                 string
+	unavailable, changing     bool
+	editingQueue              bool
+	canChooseAgent, hasModels bool
+}
+
+type runControlsState struct {
+	runControlsKey
+	choices []domain.OptionChoice
+}
+
+func (state runControlsState) equal(next runControlsState) bool {
+	return state.runControlsKey == next.runControlsKey && slices.Equal(state.choices, next.choices)
+}
+
+func selectedRunModel(ready domain.Readiness, id string) domain.Model {
+	for _, model := range ready.Models {
+		if model.ID == id {
+			return model
+		}
+	}
+	return domain.Model{}
+}
+
+func (a *mobileApp) runControlsState(editor *mobileDraftEditor, session domain.Session, config domain.RunConfig) runControlsState {
+	ready := editor.readiness()
 	m, target := a.model, editor.target
+	name := config.Model
+	if selected := selectedRunModel(ready, config.Model); selected.ID != "" {
+		name = mobileModelName(selected)
+	}
+	return runControlsState{
+		runControlsKey: runControlsKey{
+			editor: editor, target: target, model: m,
+			epoch: m.ConnectionEpoch, thread: session.ThreadID, grant: session.AutoApprovalID,
+			config: config, modelName: name,
+			unavailable:    ready.ModelUnavailable(config.Model),
+			changing:       m.PermissionChangePending(target.session),
+			editingQueue:   m.ActiveQueueEdit(target.session).ID != "",
+			canChooseAgent: m.CanSwitchSessionHarness(target.session),
+			hasModels:      len(ready.Models) > 0,
+		},
+		choices: slices.Clone(ready.PermissionChoices),
+	}
+}
+
+func (a *mobileApp) runControls(parent *mygo.Window, state runControlsState, home, right bool) {
+	c := ui.Current()
+	editor, m, target := state.editor, state.model, state.target
+	config, unavailable := state.config, state.unavailable
 	current := func() bool {
-		return editor.target == target && editor.current(a, parent)
+		return editor.target == target && editor.current(a, parent) && m.ConnectionEpoch == state.epoch
 	}
 	setConfig := func(next domain.RunConfig) {
 		if current() {
@@ -102,17 +155,7 @@ func (a *mobileApp) runControls(parent *mygo.Window, editor *mobileDraftEditor, 
 		}
 	}
 
-	var selected domain.Model
-	for _, model := range ready.Models {
-		if model.ID == config.Model {
-			selected = model
-			break
-		}
-	}
-	modelName := config.Model
-	if selected.ID != "" {
-		modelName = mobileModelName(selected)
-	}
+	modelName := state.modelName
 	name := modelName
 	if name == "" {
 		name = "运行配置"
@@ -130,10 +173,10 @@ func (a *mobileApp) runControls(parent *mygo.Window, editor *mobileDraftEditor, 
 			}
 		}
 	}
-	editingQueue := m.ActiveQueueEdit(target.session).ID != ""
-	composerPermissionControl(ready.PermissionChoices, config, right, m.PermissionChangePending(target.session), editingQueue, revoke, func(permission string) {
+	editingQueue := state.editingQueue
+	composerPermissionControl(state.choices, config, right, state.changing, editingQueue, revoke, func(permission string) {
 		if current() {
-			m.SelectPermission(target.key, ready, config, permission, func(job app.Job) bool {
+			m.SelectPermission(target.key, editor.readiness(), config, permission, func(job app.Job) bool {
 				return a.controller != nil && a.controller.Do(job)
 			})
 			a.save()
@@ -189,9 +232,6 @@ func (a *mobileApp) runControls(parent *mygo.Window, editor *mobileDraftEditor, 
 	if unavailable {
 		modelControl.Description(domain.ModelUnavailableMessage).Tooltip(domain.ModelUnavailableMessage)
 	}
-	allAgents := m.Readiness.Harnesses
-	agents := m.SwitchableHarnesses(target.session)
-	canChooseAgent := m.CanSwitchSessionHarness(target.session)
 	if config.Plan {
 		modelName += " · Plan"
 	}
@@ -199,7 +239,13 @@ func (a *mobileApp) runControls(parent *mygo.Window, editor *mobileDraftEditor, 
 		modelName += " · Fast"
 	}
 	modelControl.Value(modelName).KeepFocus().Disabled(editingQueue).Menu(func(menu *ui.Menu) {
-		if current() && m.Connected && a.controller != nil && !a.preview && ready.HarnessID != "" {
+		if !current() {
+			return
+		}
+		ready := editor.readiness()
+		selected := selectedRunModel(ready, config.Model)
+		allAgents := m.Readiness.Harnesses
+		if m.Connected && a.controller != nil && !a.preview && ready.HarnessID != "" {
 			job := app.ModelRefreshJob("", ready.HarnessID)
 			job.ConnectionEpoch = m.ConnectionEpoch
 			a.controller.Do(job)
@@ -212,11 +258,11 @@ func (a *mobileApp) runControls(parent *mygo.Window, editor *mobileDraftEditor, 
 					break
 				}
 			}
-			if canChooseAgent {
+			if m.CanSwitchSessionHarness(target.session) {
 				// Keep the choices inside the popover on compact screens.
 				menu.Item("Agent").Disabled(true)
 				locked := m.HasPendingInputForSession(target.session) || editor.pending()
-				for _, info := range agents {
+				for _, info := range m.SwitchableHarnesses(target.session) {
 					info := info
 					label := info.Name
 					if label == "" {
@@ -312,7 +358,7 @@ func (a *mobileApp) runControls(parent *mygo.Window, editor *mobileDraftEditor, 
 				setConfig(next)
 			})
 		}
-	}).Disabled(len(ready.Models) == 0 && !canChooseAgent && !unavailable)
+	}).Disabled(!state.hasModels && !state.canChooseAgent && !unavailable)
 }
 
 func composerEffortName(effort string) string {

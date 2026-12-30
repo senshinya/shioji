@@ -627,6 +627,7 @@ const (
 )
 
 type mobileTranscriptSnap struct {
+	find                *mobileConversationFind
 	mode                mobileTranscriptMode
 	jumpErr             string
 	session             domain.Session
@@ -960,6 +961,9 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		foldTools := preview != nil || a.model.Preferences.CollapseLatestTools
 		projection := a.transcriptProjection(session, projectedDetail, compaction, timeline, !newer, interactive || preview != nil,
 			!a.preview && preview == nil && historyVisual == nil && !stop.pending() && compaction.action(session) == nil, presentConnected, foldTools)
+		if preview != nil {
+			projection.compactPreview()
+		}
 		items, transcript, groups := projection.items, projection.rows, projection.groups
 		liveCompaction := projection.liveCompaction
 		var questionStatuses map[string]string
@@ -1955,6 +1959,11 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 		rowHash := make(map[string]uint64, rows)
 		rowIndex := make(map[string]int, rows)
 		var footerStatus mobileProgressStatus
+		// Moving a match invalidates only the old and new highlighted rows.
+		var mark *transcriptFindMark
+		if find != nil && find.run != nil {
+			mark = find.run.mark
+		}
 		for i := 0; i < rows; i++ {
 			rk := fmt.Sprintf("%T:%v", rowKeyAt(i), rowKeyAt(i))
 			listItems[i] = mobileTranscriptItem{key: rk}
@@ -1962,11 +1971,6 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			rh := fnv.New64a()
 			mWriteBool(rh, reduceMotion)
 			mWriteFloat32(rh, textScale)
-			if find != nil && find.run != nil && find.run.mark != nil {
-				mWriteStr(rh, find.run.term)
-				mWriteInt(rh, find.run.current)
-				mWriteStr(rh, find.run.mark.item)
-			}
 			if i < offset || i-offset >= len(displayRows) {
 				mWriteBool(rh, older)
 				mWriteBool(rh, newer)
@@ -2006,6 +2010,10 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 						}
 					} else {
 						it := items[d.itemIndex]
+						if mark != nil && mark.item == it.ID && mark.text == it.Text {
+							mWriteInt(rh, mark.start)
+							mWriteInt(rh, mark.end)
+						}
 						mWriteStr(rh, it.ID)
 						mWriteStr(rh, it.Status)
 						mWriteStr(rh, it.Name)
@@ -2064,6 +2072,10 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 					}
 				} else {
 					it := items[entry.First]
+					if mark != nil && mark.item == it.ID && mark.text == it.Text {
+						mWriteInt(rh, mark.start)
+						mWriteInt(rh, mark.end)
+					}
 					isReasoningWithBody := domain.ReasoningSummary(it) && (it.Text != "" || len(it.Parts) != 0 || len(it.Files) != 0 || it.Truncated)
 					// The mounted Markdown stream observes text and completion together.
 					// Retain its visible prefix and fade clock through turn completion.
@@ -2200,6 +2212,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			offset:              offset,
 			target:              target,
 			reveal:              reveal,
+			find:                find,
 			displayRows:         displayRows,
 			baseToDisplay:       baseToDisplay,
 			sendMotion:          sendMotion,
@@ -2342,6 +2355,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 						}
 						state.process.TrackRow(index, listRow)
 						session := snap.session
+						find := snap.find
 						detail := snap.detail
 						warningItem := snap.warningItem
 						stop := snap.stop
@@ -3222,13 +3236,13 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 					}
 					wasNewer = snap.newer
 					listEl.SkipAnchor(snap.skipAnchor)
-					a.prefetchTranscript(list, state, prefetch, parent, snap.detail, snap.current, parent != nil && preview == nil && historyActions && find == nil && !snap.reveal)
+					a.prefetchTranscript(list, state, prefetch, parent, snap.detail, snap.current, parent != nil && preview == nil && historyActions && snap.find == nil && !snap.reveal)
 				})
 			})
 		}
 	})
 
-	if !interactive || find != nil {
+	if !interactive {
 		return nil
 	}
 	return func() {
@@ -3237,7 +3251,7 @@ func (a *mobileApp) renderTranscript(parent *mygo.Window, session domain.Session
 			if read := a.model.HistoryReads[sid]; read != nil && read.Pending && read.ReturningToLatest {
 				return false
 			}
-			return snap.mode == mobileTranscriptReady && conversationui.ShowLatest(state.ScrollState(), state.FollowingEnd(), snap.newer)
+			return snap.mode == mobileTranscriptReady && snap.find == nil && conversationui.ShowLatest(state.ScrollState(), state.FollowingEnd(), snap.newer)
 		}, func() {
 			snap := snapMemo.Peek()
 			a.transcriptLatestReactive(
@@ -3351,6 +3365,12 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 		attachmentsReady bool
 	}
 
+	runConfig := func(session domain.Session) domain.RunConfig {
+		if home || waitingForSession {
+			return a.model.Config()
+		}
+		return a.model.SessionConfig(session)
+	}
 	readState := func() composerLiveState {
 		editor := active.Get()
 		m := a.model
@@ -3365,12 +3385,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 		}
 		ready := editor.readiness()
 		runtimeBlocked := ready.State != domain.RuntimeReady
-		var config domain.RunConfig
-		if home || waitingForSession {
-			config = m.Config()
-		} else {
-			config = m.SessionConfig(curSession)
-		}
+		config := runConfig(curSession)
 		modelUnavailable := ready.ModelUnavailable(config.Model)
 		active := curSession.Status.Active()
 		stop := a.sessionStop(curSession)
@@ -3691,23 +3706,20 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 				return false
 			}
 			mobileDockPanelPresence(compNoticeFrame, compVisible, mobileReplyFade, func() {
-				ui.Dynamic(func() {
-					sig.detailRev.Get()
-					sig.devicesRev.Get()
-					a.transcriptRev(sid).Get()
-					curSession := currentSession()
-					compact := a.compaction(curSession)
-					if compact.message != "" {
-						rt.compNoticeSnap = mobileCompNoticeSnap{message: compact.message, unknown: compact.phase == mobileCompactionUnknown}
-					}
-					snap := rt.compNoticeSnap
+				ui.DynamicOn(func() mobileCompNoticeSnap {
+					compVisible()
+					return rt.compNoticeSnap
+				}, func(snap mobileCompNoticeSnap) {
 					if snap.message == "" {
 						return
 					}
 					ui.Row().Key("compaction-notice").Style(style.Align(style.Center), style.Gap(6)).Children(func() {
 						label(snap.message, 12, p.warning).Style(style.Grow(1), style.MinWidth(0))
 						if snap.unknown {
-							action("核对压缩结果", func() { a.queryCompaction(curSession, compact) }).KeepFocus().Disabled(!a.model.Connected).Style(style.Padding(0, 2, 0, 2))
+							action("核对压缩结果", func() {
+								cur := currentSession()
+								a.queryCompaction(cur, a.compaction(cur))
+							}).KeepFocus().Disabled(func() bool { sig.devicesRev.Get(); return !a.model.Connected }).Style(style.Padding(0, 2, 0, 2))
 						}
 					})
 				})
@@ -3749,23 +3761,24 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 			return stopErrVisible || stopProgVisible
 		}
 		mobileDockPanelPresence(stopFrame, stopVisible, mobileReplyFade, func() {
-			ui.Dynamic(func() {
-				sig.detailRev.Get()
-				sig.devicesRev.Get()
-				sig.composerRev.Get()
-				a.transcriptRev(sid).Get()
-				_ = stopVisible()
-				snap := rt.stopSnap
+			type stopNotice struct {
+				mobileStopSnap
+				connected bool
+			}
+			ui.DynamicOn(func() stopNotice {
+				stopVisible()
+				return stopNotice{rt.stopSnap, a.model.Connected}
+			}, func(snap stopNotice) {
 				if snap.errMsg != "" {
 					mobileInlinePanel().Key("stop-err-panel").Style(style.Padding(2, panelInset)).Children(func() {
 						ui.Row().Style(style.MinHeight(mobileTapSize()), style.Align(style.Center), style.Gap(6)).Children(func() {
 							label(snap.errMsg, captionTextSize, p.warning).Role(ui.RoleStatus).Style(style.Grow(1))
 							if snap.problem == "停止结果待确认" {
-								if !a.model.Connected {
+								if !snap.connected {
 									action("重新连接", a.retryConnection).KeepFocus()
 								}
 							} else {
-								action("重试停止", func() { a.stopSession(sid) }).Disabled(!a.model.Connected).KeepFocus()
+								action("重试停止", func() { a.stopSession(sid) }).Disabled(!snap.connected).KeepFocus()
 							}
 						})
 					})
@@ -3792,13 +3805,10 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 			return false
 		}
 		mobileDockPanelPresence(attachErrFrame, attachErrVisible, mobileReplyFade, func() {
-			ui.Dynamic(func() {
-				sig.composerRev.Get()
-				editor := active.Get()
-				if editor.attachmentError != "" {
-					rt.attachErrSnap = editor.attachmentError
-				}
-				msg := rt.attachErrSnap
+			ui.DynamicOn(func() string {
+				attachErrVisible()
+				return rt.attachErrSnap
+			}, func(msg string) {
 				if msg == "" {
 					return
 				}
@@ -3806,7 +3816,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 					ui.Row().Style(style.MinHeight(mobileTapSize()), style.Align(style.Center), style.Gap(6)).Children(func() {
 						label(msg, captionTextSize, p.warning).Key("attach-err-msg").Style(style.Grow(1), style.MinWidth(0)).Role(ui.RoleStatus)
 						iconButton("关闭附件提示", closeSymbol, 13, func() {
-							editor.attachmentError = ""
+							active.Peek().attachmentError = ""
 							a.refresh()
 						}).Key("attach-err-close").KeepFocus()
 					})
@@ -4047,21 +4057,7 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 				style.Gap(mobileclient.ComposerControlGap),
 				style.Opacity(voice.draftOpacity),
 			).IgnoreInput(voice.busy).AccessHidden(voice.busy).PassThrough(true).Children(func() {
-				ui.Dynamic(func() {
-					sig.composerRev.Get()
-					sig.queueRev.Get()
-					sig.requestsRev.Get()
-					sig.mentionRev.Get()
-					sig.devicesRev.Get()
-					sig.detailRev.Get()
-					sig.overlayRev.Get()
-					sig.appearanceSig.Get()
-					a.transcriptRev(sid).Get()
-					sendTick.Get()
-					st := readState()
-					m := st.m
-					curSession := st.session
-					editor := active.Get()
+				ui.DynamicOn(active.Get, func(editor *mobileDraftEditor) {
 					attachmentSize := float32(17)
 					if home {
 						attachmentSize = 12
@@ -4071,69 +4067,97 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 						attachmentTitle = "添加右侧附件"
 					}
 					a.composerAttachmentMenu(parent, editor, attachmentTitle, attachmentSize, voice).Disabled(waitingForSession).DimDisabled(false)
-					controlsOpacity := func() float32 { return geometryMemo.Get().ControlsOpacity }
-					controlsInert := func() bool { return waitingForSession || geometryMemo.Get().ControlsOpacity < 1 }
-					row := ui.Row().Key("run-controls").Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(mobileclient.ComposerControlGap), style.Opacity(controlsOpacity)).
-						PassThrough(true).IgnoreInput(controlsInert).AccessHidden(controlsInert)
-					row.Children(func() {
-						a.runControls(parent, editor, st.ready, st.config, st.modelUnavailable, home, right)
+				})
+				controlsOpacity := func() float32 { return geometryMemo.Get().ControlsOpacity }
+				controlsInert := func() bool { return waitingForSession || geometryMemo.Get().ControlsOpacity < 1 }
+				row := ui.Row().Key("run-controls").Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(mobileclient.ComposerControlGap), style.Opacity(controlsOpacity)).
+					PassThrough(true).IgnoreInput(controlsInert).AccessHidden(controlsInert)
+				row.Children(func() {
+					// Sending, typing and streaming invalidate the action button much
+					// more often than the permission popover or the model picker.
+					controls := ui.NewMemoFunc(func() runControlsState {
+						sig.composerRev.Get()
+						sig.queueRev.Get()
+						sig.requestsRev.Get()
+						sig.devicesRev.Get()
+						sig.detailRev.Get()
+						sig.overlayRev.Get()
+						a.transcriptRev(sid).Get()
+						session := currentSession()
+						return a.runControlsState(active.Get(), session, runConfig(session))
+					}, runControlsState.equal)
+					ui.Dynamic(func() {
+						sig.appearanceSig.Get()
+						state := controls.Get()
+						a.runControls(parent, state, home, right)
 					})
+				})
+				const (
+					voiceAction = iota
+					queueEditAction
+					submitAction
+					sendingAction
+					stopAction
+					optionsAction
+				)
+				type actionState struct {
+					kind                int
+					title               string
+					disabled, queueBusy bool
+					showSteer, canSteer bool
+					canQueue, canStop   bool
+					compact             bool
+				}
+				ui.DynamicOn(func() actionState {
+					sig.composerRev.Get()
+					sig.queueRev.Get()
+					sig.requestsRev.Get()
+					sig.mentionRev.Get()
+					sig.devicesRev.Get()
+					sig.detailRev.Get()
+					sig.overlayRev.Get()
+					a.transcriptRev(sid).Get()
+					sendTick.Get()
+					st := readState()
+					m := st.m
+					curSession := st.session
+					editor := active.Get()
 					canSubmit := canSubmitFor(st)
 					canStop := canStopFor(st)
 					canSteer := canSteerFor(st)
-					canSaveQueue := canSaveQueueFor(st)
 					switch {
 					case micAvailable.Get() || voice.showing():
-						ui.Box().Style(style.Width(mobileTapSize), style.Height(mobileTapSize), style.NoShrink(true)).PassThrough(true)
+						return actionState{kind: voiceAction}
 					case st.queueEdit.ID != "":
-						action("取消", func() {
-							m.CancelQueueEdit(sid)
-							a.save()
-							a.bump(sig.queueRev, sig.composerRev)
-						}).KeepFocus().Disabled(st.queue.busy)
-						sendButton("保存待发消息", checkSymbol, home, !canSaveQueue, saveQueue).Key("composer-action").KeepFocus()
+						return actionState{kind: queueEditAction, queueBusy: st.queue.busy, disabled: !canSaveQueueFor(st)}
 					case !st.active && mobileCompactCommand(m.Drafts[key]):
 						title := "执行压缩命令"
 						if right {
 							title = "执行右侧压缩命令"
 						}
-						sendButton(title, sendSymbol, home, !canSubmit, func() { submit(false) }).Key("composer-action")
+						return actionState{kind: submitAction, title: title, disabled: !canSubmit}
 					case (st.sending || !home && !st.active && !st.stopping && editor.sendScroll.awaitingTurn || st.firstPending && !st.firstUncertain) && st.connected:
 						title := "正在发送"
 						if right {
 							title = "正在发送右侧消息"
 						}
-						sendButton(title, nil, home, true, nil).Key("composer-action")
+						return actionState{kind: sendingAction, title: title}
 					case st.active && !st.stopping && (st.saveFailed || curSession.ContextChanged || st.runtimeBlocked && !canSteer ||
 						!m.HasDraftContent(key) || curSession.Status == domain.ExecutionStarting && m.HasPendingInputForSession(sid)):
 						title := "停止"
 						if right {
 							title = "停止右侧回复"
 						}
-						sendButton(title, stopSymbol, home, !canStop, stopTurn).Key("composer-action")
+						return actionState{kind: stopAction, title: title, disabled: !canStop}
 					case st.active && !st.stopping && (canStop || st.ready.Capabilities.Steer):
 						title := "发送选项"
 						if right {
 							title = "右侧发送选项"
 						}
 						isCompact := mobileCompactCommand(m.Drafts[key])
-						canQueueDraft := canSubmit && !isCompact
-						sendButton(title, sendSymbol, home, !canQueueDraft && !canSteer && !canStop, nil).Key("composer-action").Menu(func(menu *ui.Menu) {
-							if st.ready.Capabilities.Steer {
-								menu.Item("立即介入").Disabled(!canSteer).OnClick(func() {
-									submit(true)
-								})
-							}
-							queueItem := menu.Item("加入队列").Disabled(!canQueueDraft).OnClick(func() {
-								submit(false)
-							})
-							if isCompact {
-								queueItem.Subtitle("等待当前轮完成后再执行 /compact")
-							}
-							menu.Item("停止当前").Disabled(!canStop).OnClick(func() {
-								stopTurn()
-							})
-						})
+						canQueue := canSubmit && !isCompact
+						return actionState{kind: optionsAction, title: title, disabled: !canQueue && !canSteer && !canStop,
+							showSteer: st.ready.Capabilities.Steer, canSteer: canSteer, canQueue: canQueue, canStop: canStop, compact: isCompact}
 					default:
 						title := "发送"
 						if right {
@@ -4146,7 +4170,42 @@ func (a *mobileApp) drawComposerWithHeader(parent *mygo.Window, session domain.S
 							}
 						}
 						awaitingCompaction := st.compact.phase == mobileCompactionSending && !st.active
-						sendButton(title, sendSymbol, home, !canSubmit || awaitingCompaction, func() { submit(false) }).Key("composer-action")
+						return actionState{kind: submitAction, title: title, disabled: !canSubmit || awaitingCompaction}
+					}
+				}, func(btn actionState) {
+					switch btn.kind {
+					case voiceAction:
+						ui.Box().Style(style.Width(mobileTapSize), style.Height(mobileTapSize), style.NoShrink(true)).PassThrough(true)
+					case queueEditAction:
+						action("取消", func() {
+							a.model.CancelQueueEdit(sid)
+							a.save()
+							a.bump(sig.queueRev, sig.composerRev)
+						}).KeepFocus().Disabled(btn.queueBusy)
+						sendButton("保存待发消息", checkSymbol, home, btn.disabled, saveQueue).Key("composer-action").KeepFocus()
+					case submitAction:
+						sendButton(btn.title, sendSymbol, home, btn.disabled, func() { submit(false) }).Key("composer-action")
+					case sendingAction:
+						sendButton(btn.title, nil, home, true, nil).Key("composer-action")
+					case stopAction:
+						sendButton(btn.title, stopSymbol, home, btn.disabled, stopTurn).Key("composer-action")
+					case optionsAction:
+						sendButton(btn.title, sendSymbol, home, btn.disabled, nil).Key("composer-action").Menu(func(menu *ui.Menu) {
+							if btn.showSteer {
+								menu.Item("立即介入").Disabled(!btn.canSteer).OnClick(func() {
+									submit(true)
+								})
+							}
+							queueItem := menu.Item("加入队列").Disabled(!btn.canQueue).OnClick(func() {
+								submit(false)
+							})
+							if btn.compact {
+								queueItem.Subtitle("等待当前轮完成后再执行 /compact")
+							}
+							menu.Item("停止当前").Disabled(!btn.canStop).OnClick(func() {
+								stopTurn()
+							})
+						})
 					}
 				})
 			})

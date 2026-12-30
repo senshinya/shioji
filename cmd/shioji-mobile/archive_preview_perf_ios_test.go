@@ -111,15 +111,24 @@ func TestConversationPreviewKeepsLiveToolsFolded(t *testing.T) {
 		Turns: []domain.Turn{{ID: "turn", Status: domain.ExecutionRunning}},
 		Items: []domain.Item{{ID: "prompt", TurnID: "turn", Order: 1, Kind: "user", Text: "使用 local-release", Status: "sent", Final: true}},
 	}
-	fresh := cached
-	for i := 1; i <= 12; i++ {
-		fresh.Items = append(fresh.Items, domain.Item{
-			ID: fmt.Sprint("cmd-", i), TurnID: "turn", Order: int64(i + 1), ActivityOrder: int64(i),
-			Kind: "tool", Presentation: "command", Name: fmt.Sprint("check-", i), Final: i < 12,
-		})
-	}
-	for _, refresh := range []bool{false, true} {
-		t.Run(fmt.Sprintf("refresh=%t", refresh), func(t *testing.T) {
+	for _, tc := range []struct{ mixed, refresh bool }{
+		{false, false}, {false, true}, {true, false}, {true, true},
+	} {
+		mixed, refresh := tc.mixed, tc.refresh
+		fresh := cached
+		for i := 1; i <= 12; i++ {
+			if mixed && i > 1 {
+				fresh.Items = append(fresh.Items, domain.Item{
+					ID: fmt.Sprint("note-", i), TurnID: "turn", Order: int64(len(fresh.Items) + 1),
+					Kind: "assistant", Phase: "commentary", Text: fmt.Sprint("检查进度 ", i), Final: true,
+				})
+			}
+			fresh.Items = append(fresh.Items, domain.Item{
+				ID: fmt.Sprint("cmd-", i), TurnID: "turn", Order: int64(len(fresh.Items) + 1), ActivityOrder: int64(i),
+				Kind: "tool", Presentation: "command", Name: fmt.Sprint("check-", i), Final: i < 12,
+			})
+		}
+		t.Run(fmt.Sprintf("mixed=%t/refresh=%t", mixed, refresh), func(t *testing.T) {
 			a := newAlignmentTestApp(session, cached)
 			a.model.Preferences.CollapseLatestTools = false
 			live := a.transcriptRuntimeFor(session.ID)
@@ -153,7 +162,10 @@ func TestConversationPreviewKeepsLiveToolsFolded(t *testing.T) {
 			}
 			for _, dt := range []time.Duration{0, 100 * time.Millisecond, time.Second} {
 				tester.Advance(dt)
-				if tester.HasText("check-12") || preview.timeline.hasLiveOpenGroup || !tester.HasText("12 次工具调用") || !tester.HasText("使用 local-release") {
+				if mixed && !tester.HasText("检查进度 12") {
+					t.Fatalf("missing latest update: %v", tester.Texts())
+				}
+				if tester.HasText("check-12") || tester.HasText("1 次工具调用") || preview.timeline.hasLiveOpenGroup || !tester.HasText("12 次工具调用") || !tester.HasText("使用 local-release") {
 					t.Fatalf("expected only the tool summary below the prompt: %v", tester.Texts())
 				}
 			}
@@ -161,6 +173,46 @@ func TestConversationPreviewKeepsLiveToolsFolded(t *testing.T) {
 				t.Fatal("preview changed the open conversation's read state or disclosure preference")
 			}
 		})
+	}
+}
+
+func TestConversationPreviewCountsOnlyToolsAfterLatestInput(t *testing.T) {
+	items := []domain.Item{
+		{ID: "old", TurnID: "t", Order: 1, Kind: "tool"},
+		{ID: "steer", TurnID: "t", Order: 2, Kind: "user"},
+		{ID: "last-of-group", TurnID: "t", Order: 6, Kind: "tool"},
+		{ID: "note", TurnID: "t", Order: 7, Kind: "assistant", Phase: "commentary", Text: "继续核对"},
+		{ID: "last", TurnID: "t", Order: 8, Kind: "tool"},
+	}
+	history := &domain.HistoryWindow{Groups: []domain.HistoryToolGroup{
+		{ID: "partial", TurnID: "t", First: 3, Last: 6, Count: 4},
+	}}
+	detail := domain.SessionDetail{Items: items, History: history}
+	rows := mobileclient.TranscriptRows(items, nil, true, history)
+	var timeline mobileclient.ToolTimeline
+	p := mobileTranscriptProjection{items: items, rows: rows, groups: timeline.Groups(items, rows, detail, true, true)}
+	p.compactPreview()
+	if len(p.groups) != 1 || p.groups[4].Count != 5 || len(p.rows) != 3 || p.rows[0].First != 1 {
+		t.Fatalf("expected steer, progress and five calls, got %+v %+v", p.rows, p.groups)
+	}
+}
+
+func TestConversationPreviewPreservesAnswerAfterLateTools(t *testing.T) {
+	items := []domain.Item{
+		{ID: "prompt", TurnID: "t", Kind: "user"},
+		{ID: "note", TurnID: "t", Kind: "assistant", Phase: "commentary", Text: "核对中"},
+		{ID: "tool", TurnID: "t", Kind: "tool"},
+		{ID: "answer", TurnID: "t", Kind: "assistant", Phase: "final_answer", Text: "核对完成"},
+		{ID: "late", TurnID: "t", Kind: "tool"},
+		{ID: "ask", TurnID: "t", Kind: "assistant", Phase: "commentary", Questions: []domain.Question{{ID: "q"}}},
+	}
+	detail := domain.SessionDetail{Items: items}
+	rows := mobileclient.TranscriptRows(items, nil, true, nil)
+	var timeline mobileclient.ToolTimeline
+	p := mobileTranscriptProjection{items: items, rows: rows, groups: timeline.Groups(items, rows, detail, true, true)}
+	p.compactPreview()
+	if len(p.groups) != 0 || len(p.rows) != 3 || p.rows[0].First != 0 || p.rows[1].First != 3 || p.rows[2].First != 5 {
+		t.Fatalf("expected only prompt, answer and question, got %+v", p.rows)
 	}
 }
 
